@@ -50,7 +50,7 @@ use crate::selectable::{self, Text};
 use crate::theme::Tokens;
 use crate::viewer::{self, Shown};
 use crate::widgets::Widgets;
-use crate::{badge, style, theme};
+use crate::{badge, layout, style, theme};
 
 /// The space between two entries of the transcript, in logical pixels.
 pub(super) const ENTRY_GAP: f32 = 14.0;
@@ -163,7 +163,7 @@ pub(super) fn transcript<'a>(
 /// The window of the rows `all` of the session `model` to lay out: the one the Session tab
 /// keeps when it was picked for these rows, else one picked for the viewport now.
 fn shown(model: &SessionViewModel<'_>, state: &SessionState, all: &[TranscriptRow]) -> Window {
-    let width = super::text_width(model, state.visible);
+    let width = super::text_width(state.visible);
     match &state.shown {
         Some(kept) if kept.fits(&model.id, width, all.len()) => kept.window.clone(),
         _ => window::window(&extents(model, &state.heights, all, width), state.visible),
@@ -568,7 +568,10 @@ pub(super) fn answer<'a>(
 ) -> Element<'a, Message> {
     match items {
         Some(items) => markdown::view_with(items, *answers, &Prose::<InAnswer>::new()),
-        None => selectable::text(answer).line_height(LINE).into(),
+        // As wide as its paragraphs will be once it is parsed.
+        None => container(selectable::text(answer).line_height(LINE))
+            .max_width(layout::PROSE_WIDTH)
+            .into(),
     }
 }
 

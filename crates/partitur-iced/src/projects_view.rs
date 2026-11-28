@@ -77,7 +77,9 @@ use crate::ellipsis::{keep_end, keep_head, keep_start};
 use crate::icon::{self, Icon, icon};
 use crate::status_pills::CHILD_ASKS_YOU;
 use crate::theme::Tokens;
-use crate::{badge, home_path, new_session_sheet, session_view, style, theme, tokens_label};
+use crate::{
+    badge, home_path, layout, new_session_sheet, session_view, style, theme, tokens_label,
+};
 
 /// The height of a row of the tree, in logical pixels.
 const ROW_HEIGHT: f32 = 28.0;
@@ -91,12 +93,13 @@ const PROJECT_GAP: f32 = 22.0;
 /// The space above and below the tree.
 const TREE_MARGIN_Y: f32 = 28.0;
 
-/// The space between the window's edge and the tree's text, left and right, while the
-/// window is too narrow to centre the tree.
-const TREE_MARGIN_X: f32 = 40.0;
+/// The space between the window's edge and the tree's row backgrounds, left and right, while
+/// the window is too narrow to centre the tree: the margin of the frame every tab shares.
+const TREE_MARGIN_X: f32 = layout::MARGIN_X;
 
-/// The widest the tree gets, row backgrounds included; a wider window centres it.
-pub(crate) const CONTENT_WIDTH: f32 = 1080.0;
+/// The widest the tree gets, row backgrounds included; a wider window centres it. It is the
+/// frame every tab shares.
+pub(crate) const CONTENT_WIDTH: f32 = layout::FRAME_WIDTH;
 
 /// How far a row's background reaches beyond the tree's text edge on each side, so the
 /// highlighted row frames its text instead of touching it.
@@ -306,11 +309,11 @@ pub fn view<'a>(tree: &TreeModel, state: &ProjectsState, now: u64) -> Element<'a
         content = content.push(opening_header(opening, home.as_deref()));
     }
     content = content.push(open_folder_row());
-    // The rows' backgrounds reach `BLEED` beyond the text edge, so the tree keeps that much
-    // less margin and every row pads its content by it.
+    // The rows' backgrounds span the frame and every row pads its content by `BLEED`, so the
+    // tree's text stands where the transcript's does.
     let centred = container(content)
         .center_x(Length::Fill)
-        .padding([TREE_MARGIN_Y, TREE_MARGIN_X - BLEED]);
+        .padding([TREE_MARGIN_Y, TREE_MARGIN_X]);
     column![
         scrollable(centred).width(Length::Fill).height(Length::Fill),
         status_line(tree),

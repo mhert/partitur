@@ -9,7 +9,7 @@ use iced::widget::{Column, container, markdown, scrollable};
 use iced::{Element, Length, Padding, Pixels, Theme};
 
 use crate::app::Message;
-use crate::{selectable, theme};
+use crate::{layout, selectable, theme};
 
 /// The height of a line of prose, in logical pixels.
 const LINE: Pixels = Pixels(theme::LINE_HEIGHT);
@@ -42,11 +42,15 @@ impl<'a, Links: LinkTarget> markdown::Viewer<'a, Message> for Prose<Links> {
         settings: markdown::Settings,
         text: &markdown::Text,
     ) -> Element<'a, Message> {
-        selectable::rich(text.spans(settings.style))
-            .size(settings.text_size)
-            .line_height(LINE)
-            .on_link_click(Self::on_link_click)
-            .into()
+        // A paragraph stops at the readable measure, however wide the frame around it is.
+        container(
+            selectable::rich(text.spans(settings.style))
+                .size(settings.text_size)
+                .line_height(LINE)
+                .on_link_click(Self::on_link_click),
+        )
+        .max_width(layout::PROSE_WIDTH)
+        .into()
     }
 
     fn heading(

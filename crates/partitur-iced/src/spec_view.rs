@@ -108,7 +108,9 @@ pub fn view<'a>(
         .width(1)
         .height(Length::Fill)
         .style(style::fill(|tokens| tokens.border_soft));
-    page.push(row![outline(&workflow.outline, tokens), divider, document].height(Length::Fill))
+    // The outline and the document share the frame every tab keeps its content in.
+    let panes = row![outline(&workflow.outline, tokens), divider, document].height(Length::Fill);
+    page.push(layout::framed(panes, Padding::ZERO).height(Length::Fill))
         .into()
 }
 

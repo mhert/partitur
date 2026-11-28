@@ -1,30 +1,44 @@
-//! The layout every tab body shares, the bar that reports errors under the toolbar, and the
+//! The layout every tab body shares (one centered frame of one width), the bar that reports errors under the toolbar, and the
 //! banner that marks an archived session on the Session, Spec and Env tabs.
 
 use iced::widget::{button, container, row, space, text};
-use iced::{Alignment, Element, Length, Theme};
+use iced::{Alignment, Element, Length, Padding, Theme};
 use partitur_core::{Archived, SessionId, day_month};
 
 use crate::app::Message;
 use crate::projects_view::ProjectsMessage;
 use crate::{style, theme};
 
-/// The widest the content column grows, in logical pixels.
-const MAX_WIDTH: f32 = 900.0;
+/// The widest the frame grows, in logical pixels: the one column every tab keeps its content
+/// in, so its edges stay where they are when the tab changes.
+pub(crate) const FRAME_WIDTH: f32 = 1040.0;
 
-/// Places `content` in the centered column every tab uses.
-///
-/// The column is at most 900 logical pixels wide with 24 pixels of padding left and right,
-/// is centered horizontally and fills the height below the toolbar.
+/// The space between the window's edge and the frame, left and right, while the window is
+/// too narrow to centre the frame.
+pub(crate) const MARGIN_X: f32 = 40.0;
+
+/// The widest a paragraph of prose grows inside the frame, in logical pixels, so its lines
+/// stay readable; whatever has a box of its own fills the frame.
+pub(crate) const PROSE_WIDTH: f32 = 720.0;
+
+/// Places `content` in the frame every tab uses: at most [`FRAME_WIDTH`] wide, centered
+/// horizontally, with [`MARGIN_X`] left and right of it and `padding` above and below.
+pub(crate) fn framed<'a>(
+    content: impl Into<Element<'a, Message>>,
+    padding: Padding,
+) -> container::Container<'a, Message> {
+    container(
+        container(content)
+            .width(Length::Fill)
+            .max_width(FRAME_WIDTH),
+    )
+    .center_x(Length::Fill)
+    .padding(padding.left(MARGIN_X).right(MARGIN_X))
+}
+
+/// Places `content` in the frame, filling the height below the toolbar.
 pub fn centered(content: Element<'_, Message>) -> Element<'_, Message> {
-    let column = container(content)
-        .width(Length::Fill)
-        .max_width(MAX_WIDTH)
-        .padding([0, 24]);
-    container(column)
-        .center_x(Length::Fill)
-        .height(Length::Fill)
-        .into()
+    framed(content, Padding::ZERO).height(Length::Fill).into()
 }
 
 /// A tab body that only says `message`, for a tab with nothing to show.

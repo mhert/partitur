@@ -1334,7 +1334,7 @@ fn while_the_user_selects_streamed_rows_keep_the_first_row_laid_out() {
 fn assumed_extent(fixture: &Fixture, key: RowKey) -> f32 {
     let model = fixture.state.app.session_view().unwrap();
     let all = entries::rows(&model);
-    let width = text_width(&model, fixture.state.session.visible);
+    let width = text_width(fixture.state.session.visible);
     let extents = entries::extents(&model, &fixture.state.session.heights, &all, width);
     let index = all.iter().position(|row| row.key == key).unwrap();
     extents[index]
@@ -1406,9 +1406,7 @@ fn a_row_above_the_viewport_that_turns_out_taller_scrolls_nothing() {
 }
 
 #[test]
-fn rows_are_estimated_at_the_width_of_the_column() {
-    let fixture = long_transcript();
-    let model = fixture.state.app.session_view().unwrap();
+fn rows_are_estimated_at_the_width_of_the_frame() {
     let wide = Visible {
         width: 1600.0,
         ..AT_THE_TOP
@@ -1418,14 +1416,9 @@ fn rows_are_estimated_at_the_width_of_the_column() {
         ..AT_THE_TOP
     };
 
-    assert!((text_width(&model, None) - COLUMN_WIDTH).abs() < 1e-3);
-    assert!((text_width(&model, Some(wide)) - COLUMN_WIDTH).abs() < 1e-3);
-    assert!((text_width(&model, Some(narrow)) - (600.0 - 2.0 * MARGIN_X)).abs() < 1e-3);
-    let orchestrator = SessionViewModel {
-        orchestrator: true,
-        ..model
-    };
-    assert!((text_width(&orchestrator, Some(wide)) - ORCHESTRATOR_COLUMN_WIDTH).abs() < 1e-3);
+    assert!((text_width(None) - FRAME_WIDTH).abs() < 1e-3);
+    assert!((text_width(Some(wide)) - FRAME_WIDTH).abs() < 1e-3);
+    assert!((text_width(Some(narrow)) - (600.0 - 2.0 * MARGIN_X)).abs() < 1e-3);
 }
 
 #[test]
