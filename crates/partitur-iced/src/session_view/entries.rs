@@ -660,9 +660,7 @@ pub(super) fn tools<'a>(
         if below.is_empty() {
             return row;
         }
-        return Column::with_children(std::iter::once(row).chain(below))
-            .spacing(widget::GAP)
-            .into();
+        return Column::with_children(std::iter::once(row).chain(below)).into();
     }
 
     let lines = calls.iter().enumerate().filter_map(|(offset, call)| {
@@ -670,7 +668,7 @@ pub(super) fn tools<'a>(
         let expanded = state.expanded.contains(&(session.clone(), index));
         let line = tool_call(index, call, expanded)?;
         Some(match widget::below(widgets, session, call) {
-            Some(below) => column![line, below].spacing(widget::GAP).into(),
+            Some(below) => column![line, below].into(),
             None => line,
         })
     });

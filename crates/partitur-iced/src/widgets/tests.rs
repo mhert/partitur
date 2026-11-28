@@ -188,6 +188,20 @@ fn click(state: &mut State, view: ViewId) {
     }
 }
 
+/// The page of `view` reports that it is `height` pixels tall.
+fn measured(state: &mut State, view: ViewId, height: u32) {
+    let _task = page_says(state, view, &size_changed(height));
+}
+
+/// A window tall enough to show a view of the greatest height, which scrolls when its page
+/// is taller, whole under the rows above it.
+const TALL: Size = Size::new(1024.0, 1400.0);
+
+/// The simulator of the window of `state` at [`TALL`].
+fn tall(state: &State) -> Simulator<'_, Message> {
+    Simulator::with_size(iced::Settings::default(), TALL, view(state))
+}
+
 fn size_changed(height: u32) -> String {
     format!(
         r#"{{"jsonrpc":"2.0","method":"ui/notifications/size-changed","params":{{"height":{height}}}}}"#
@@ -317,6 +331,7 @@ fn loading_widget_shows_pending_row() {
 #[test]
 fn frame_replaces_pending_row() {
     let (mut fixture, view_id) = with_widget();
+    measured(&mut fixture.state, view_id, 160);
     let mut ui = simulator(view(&fixture.state));
     assert_eq!(shown(&mut ui, LOADING), 1);
     drop(ui);
@@ -341,6 +356,63 @@ fn frame_replaces_pending_row() {
     let bounds = ui.find(id(view_id)).unwrap().bounds();
     assert!((bounds.height - 160.0).abs() < 0.5, "{bounds:?}");
     assert!(bounds.width > 600.0, "{bounds:?}");
+}
+
+// A page that never says how tall it is, like one that found nothing to draw in its result,
+// takes no room under the tool call and shows no frame, yet is told its width inside the
+// frame and keeps painting, so that it can still report a height. Once it reports one, it
+// shows in its frame at that height.
+#[test]
+fn a_view_takes_no_room_until_its_page_reports_a_height() {
+    let (mut fixture, view_id) = with_widget();
+    paint(&mut fixture.state, view_id, 1, 1, &[0, 0, 0, 255]);
+    let mut ui = simulator(view(&fixture.state));
+    assert_eq!(shown(&mut ui, LOADING), 0);
+    let hidden = ui.find(id(view_id)).unwrap().bounds();
+    assert!(hidden.height.abs() < 0.5, "{hidden:?}");
+    let label = ui.find("tools").unwrap().bounds();
+    let control = ui.find("expand").unwrap().bounds();
+    // No gap is left under the row: the row's padding below its label is all there is.
+    assert!(
+        (below_the_row(&mut ui, hidden) - 8.0).abs() < 0.5,
+        "{hidden:?}"
+    );
+    drop(ui);
+    let (messages, _) = one_frame(
+        &fixture.state,
+        &mut renderer(),
+        user_interface::Cache::default(),
+    );
+    let told: Vec<f32> = messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::WidgetView(of, WidgetViewMessage::Sized { width, .. }) if *of == view_id => {
+                Some(*width)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{messages:?}");
+    assert!(
+        (told[0] - (control.x + control.width - label.x)).abs() < 0.5,
+        "{told:?}"
+    );
+    assert!(
+        !messages.iter().any(|message| matches!(
+            message,
+            Message::WidgetView(_, WidgetViewMessage::Visible(false))
+        )),
+        "{messages:?}"
+    );
+
+    let _task = page_says(&mut fixture.state, view_id, &size_changed(200));
+    let mut ui = simulator(view(&fixture.state));
+    let shown = ui.find(id(view_id)).unwrap().bounds();
+    assert!((shown.height - 200.0).abs() < 0.5, "{shown:?}");
+    assert!(
+        (below_the_row(&mut ui, shown) - (8.0 + 6.0 + 8.0)).abs() < 0.5,
+        "{shown:?}"
+    );
 }
 
 /// How far below the bottom of the `tools` row's label the text or view `what` starts.
@@ -369,6 +441,7 @@ fn a_widget_is_framed_like_the_tool_rows() {
 
     // An open view's loading row is as tall as the view, the words in its middle.
     let (mut fixture, view_id) = with_widget();
+    measured(&mut fixture.state, view_id, 160);
     let mut ui = simulator(view(&fixture.state));
     let opening = ui.find(LOADING).unwrap().bounds();
     let middle = (160.0 - opening.height) / 2.0;
@@ -1096,7 +1169,8 @@ fn a_tall_view_sticking_out_at_both_ends_stays_visible() {
 fn pointer_input_reaches_the_view() {
     let (mut fixture, view_id) = with_widget();
     paint(&mut fixture.state, view_id, 1, 1, &[0, 0, 0, 255]);
-    let mut ui: Simulator<'_, Message> = simulator(view(&fixture.state));
+    measured(&mut fixture.state, view_id, 2000);
+    let mut ui = tall(&fixture.state);
     let bounds = ui.find(id(view_id)).unwrap().bounds();
     let at = Point::new(bounds.x + 10.0, bounds.y + 20.0);
     ui.point_at(at);
@@ -1184,6 +1258,7 @@ fn interaction_at(state: &State, at: Point) -> mouse::Interaction {
 fn the_page_sets_the_pointers_look_over_its_view() {
     let (mut fixture, view_id) = with_widget();
     paint(&mut fixture.state, view_id, 1, 1, &[0, 0, 0, 255]);
+    measured(&mut fixture.state, view_id, 160);
     let bounds = simulator(view(&fixture.state))
         .find(id(view_id))
         .unwrap()
@@ -1255,7 +1330,8 @@ fn the_page_sets_the_pointers_look_over_its_view() {
 fn the_wheel_over_a_view_is_kept_from_the_transcript() {
     let (mut fixture, view_id) = with_widget();
     paint(&mut fixture.state, view_id, 1, 1, &[0, 0, 0, 255]);
-    let mut ui: Simulator<'_, Message> = simulator(view(&fixture.state));
+    measured(&mut fixture.state, view_id, 2000);
+    let mut ui = tall(&fixture.state);
     let bounds = ui.find(id(view_id)).unwrap().bounds();
     let wheel = iced::Event::Mouse(mouse::Event::WheelScrolled {
         delta: mouse::ScrollDelta::Lines { x: 0.0, y: -1.0 },
@@ -1282,7 +1358,7 @@ fn the_wheel_over_a_view_is_kept_from_the_transcript() {
 }
 
 /// A session on the Session tab long enough to scroll, ending in the call `w1` whose
-/// widget has painted, and the view.
+/// widget has painted a page taller than the greatest height, and the view.
 fn painted_below_a_long_transcript() -> (Plain, ViewId) {
     let mut fixture = on_screen();
     let session = fixture.session.clone();
@@ -1300,6 +1376,7 @@ fn painted_below_a_long_transcript() -> (Plain, ViewId) {
     );
     let view_id = opened(&fixture.host).unwrap();
     paint(&mut fixture.state, view_id, 1, 1, &[0, 0, 0, 255]);
+    measured(&mut fixture.state, view_id, 2000);
     (fixture, view_id)
 }
 
@@ -1345,7 +1422,7 @@ fn wheels_and_scrolls(messages: impl Iterator<Item = Message>, view: ViewId) -> 
 #[test]
 fn the_wheel_reaches_a_view_right_after_the_transcript_scrolled() {
     let (fixture, view_id) = painted_below_a_long_transcript();
-    let mut ui: Simulator<'_, Message> = simulator(view(&fixture.state));
+    let mut ui = tall(&fixture.state);
     let bounds = on_screen_bounds(&mut ui, view_id);
     // Scrolling up by a line moves the view down by less than this, so the point stays on it.
     let over = Point::new(bounds.x + 10.0, bounds.y + 100.0);
@@ -1368,7 +1445,7 @@ fn the_wheel_reaches_a_view_right_after_the_transcript_scrolled() {
     assert_eq!(wheels, 2, "the turns over the view reach it");
 
     // The transcript scrolls the view under a pointer that stays where it is.
-    let mut ui: Simulator<'_, Message> = simulator(view(&fixture.state));
+    let mut ui = tall(&fixture.state);
     ui.point_at(above);
     let _ = ui.simulate([
         iced::Event::Mouse(mouse::Event::CursorMoved { position: above }),
@@ -1399,7 +1476,7 @@ fn batch(
     events: &[iced::Event],
     redraw: bool,
 ) -> (usize, bool, user_interface::Cache) {
-    let mut ui = UserInterface::build(view(state), Size::new(1024.0, 768.0), cache, renderer);
+    let mut ui = UserInterface::build(view(state), TALL, cache, renderer);
     let mut messages = Vec::new();
     let cursor = mouse::Cursor::Available(at);
     let _ = ui.update(
@@ -1436,13 +1513,13 @@ fn batch(
 fn the_wheel_reaches_a_view_it_scrolled_under_a_resting_pointer() {
     for redraw in [false, true] {
         let (mut fixture, view_id) = painted_below_a_long_transcript();
-        let bounds = on_screen_bounds(&mut simulator(view(&fixture.state)), view_id);
+        let bounds = on_screen_bounds(&mut tall(&fixture.state), view_id);
         let mut renderer = renderer();
         // Scrolled up by 200 pixels, the view's top is 50 pixels below the pointer.
         let at = Point::new(bounds.x + 10.0, bounds.y + 150.0);
         let mut ui = UserInterface::build(
             view(&fixture.state),
-            Size::new(1024.0, 768.0),
+            TALL,
             user_interface::Cache::default(),
             &mut renderer,
         );
@@ -1546,8 +1623,7 @@ fn the_wheel_over_a_widget_that_fits_scrolls_the_transcript() {
 }
 
 // A page taller than the greatest height scrolls inside its view, so the wheel over it is
-// the widget's and the transcript stays. (A view whose page never reported a height may
-// overflow it as well; the tests above, whose pages report none, keep it the widget's.)
+// the widget's and the transcript stays.
 #[test]
 fn the_wheel_over_a_widget_taller_than_its_view_scrolls_the_widget() {
     let (mut fixture, view_id) = painted_below_a_long_transcript();
@@ -1580,7 +1656,7 @@ fn the_wheel_over_a_widget_taller_than_its_view_scrolls_the_widget() {
 #[test]
 fn the_wheel_is_left_to_the_transcript_while_a_button_is_held() {
     let (fixture, view_id) = painted_below_a_long_transcript();
-    let mut ui: Simulator<'_, Message> = simulator(view(&fixture.state));
+    let mut ui = tall(&fixture.state);
     let bounds = on_screen_bounds(&mut ui, view_id);
     let over = Point::new(bounds.x + 10.0, bounds.y + 100.0);
     let above = Point::new(bounds.x + 10.0, bounds.y - 30.0);
@@ -1606,7 +1682,8 @@ fn touchpad_scrolling_is_scaled_and_keeps_its_remainder() {
     let (mut fixture, view_id) = with_widget();
     let _task = update(&mut fixture.state, Message::Rescaled(2.0));
     paint(&mut fixture.state, view_id, 1, 1, &[0, 0, 0, 255]);
-    let mut ui: Simulator<'_, Message> = simulator(view(&fixture.state));
+    measured(&mut fixture.state, view_id, 2000);
+    let mut ui = tall(&fixture.state);
     let bounds = ui.find(id(view_id)).unwrap().bounds();
     let at = Point::new(bounds.x + 10.0, bounds.y + 20.0);
     ui.point_at(at);

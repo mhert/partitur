@@ -9,13 +9,17 @@
 //! The widget sits in a frame like the tool call's row above it: the same border, corners and
 //! padding, on the same panel, in either theme. Inside it the view fills the width at the
 //! view's height; the width the view is told, and every place of the pointer it is handed,
-//! are those of the inside, without the border and the padding. Until the engine paints the
-//! first frame, a pending row of that height stands in the view's place, framed alike. The
-//! line that says why a widget is not shown has no frame. The view reports the width it is
-//! laid out at with the window's scale factor, and whether it is in the viewport, each time
-//! that changes. It is in the viewport while any part of it is, also when it is taller than
-//! the viewport and sticks out at both ends; iced's sensor, which looks only at two corners,
-//! would count it out of sight then and stop its painting. Over the view, the pointer's moves,
+//! are those of the inside, without the border and the padding. Until the page reports its
+//! height ([`View::sized`]) the view shows nothing and takes no room, not even the gap under
+//! the row, yet it is laid out as wide as the inside of a frame and counts as in the viewport
+//! with the last line of the row above it, so that the page is told its width and keeps
+//! painting until it says how tall it is. Until the engine paints the first frame of a view
+//! that has its height, a pending row of that height stands in the view's place, framed
+//! alike. The line that says why a widget is not shown has no frame. The view reports the
+//! width it is laid out at with the window's scale factor, and whether it is in the viewport,
+//! each time that changes. It is in the viewport while any part of it is, also when it is
+//! taller than the viewport and sticks out at both ends; iced's sensor, which looks only at two
+//! corners, would count it out of sight then and stop its painting. Over the view, the pointer's moves,
 //! presses, releases and wheel turns go to the view with the pointer's place in it, and the
 //! pointer leaving it as well. A press, its release and a wheel turn are taken there: the
 //! wheel scrolls the widget, not the transcript, so the widget stays under the pointer. That
@@ -52,9 +56,10 @@
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::widget::{Operation, Tree, operation, tree};
 use iced::advanced::{Clipboard, Shell, Widget, renderer};
-use iced::widget::{container, sensor, text};
+use iced::widget::{Space, container, sensor, text};
 use iced::{
-    Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector, mouse, overlay, window,
+    Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
+    overlay, window,
 };
 use partitur_core::widget_host::{ViewId, WidgetCursor, WidgetInput};
 use partitur_core::{Entry, SessionId};
@@ -66,7 +71,7 @@ use crate::widgets::{LOADING, Look, View, WidgetViewMessage, Widgets, id};
 use crate::{style, theme};
 
 /// The space between a tool call's row and its widget.
-pub(super) const GAP: f32 = 6.0;
+const GAP: f32 = 6.0;
 
 /// How many pixels the wheel scrolls per line.
 const LINE_SCROLL: f32 = 40.0;
@@ -85,7 +90,7 @@ pub(super) fn below<'a>(
     else {
         return None;
     };
-    Some(match widgets.look(session, call, slot) {
+    let below = match widgets.look(session, call, slot) {
         Look::Pending(line) => entries::panel(pending(line, Length::Shrink)),
         Look::Unavailable(error) => container(
             text(format!("Widget unavailable: {error}"))
@@ -94,8 +99,38 @@ pub(super) fn below<'a>(
         )
         .padding([0, 12])
         .into(),
+        Look::View(view) if !view.sized() => return Some(unmeasured(view, widgets.scale())),
         Look::View(view) => shown(view, widgets.scale()),
-    })
+    };
+    Some(container(below).padding(Padding::ZERO.top(GAP)).into())
+}
+
+/// The open `view` whose page has not reported a height yet, in a window of the scale factor
+/// `scale`: nothing to see and no room taken, not even the gap under the row, but as wide as
+/// the inside of a frame, so that it reports the width the page is laid out at, and in the
+/// viewport where its row ends, so that the page keeps painting.
+fn unmeasured(view: &View, scale: f32) -> Element<'_, Message> {
+    let at = view.id;
+    let sized = sensor(Space::new().width(Length::Fill).height(0))
+        .key(at)
+        .on_resize(move |size: Size| {
+            Message::WidgetView(
+                at,
+                WidgetViewMessage::Sized {
+                    width: size.width,
+                    scale,
+                },
+            )
+        });
+    let visible = Element::new(InSight {
+        content: sized.into(),
+        view: at,
+    });
+    container(visible)
+        .id(id(at))
+        .padding([0, 12])
+        .width(Length::Fill)
+        .into()
 }
 
 /// The words `line` that say the widget is loading, or why it waits, `height` tall, for the
@@ -281,7 +316,19 @@ impl Widget<Message, Theme, Renderer> for InSight<'_> {
     ) {
         if let Event::Window(window::Event::RedrawRequested(_)) = event {
             let sighted = &mut tree.state.downcast_mut::<Sighted>().0;
-            let in_sight = layout.bounds().intersects(viewport);
+            // A view with no room yet is in sight with the last line of the row above it,
+            // since nothing with no height intersects anything.
+            let bounds = layout.bounds();
+            let seen = if bounds.height < 1.0 {
+                Rectangle {
+                    y: bounds.y - 1.0,
+                    height: 1.0,
+                    ..bounds
+                }
+            } else {
+                bounds
+            };
+            let in_sight = seen.intersects(viewport);
             // Another view in this place starts unseen, and is reported once it is in sight.
             let before = sighted
                 .filter(|(view, _)| *view == self.view)

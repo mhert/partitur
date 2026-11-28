@@ -260,10 +260,12 @@ such as a Jira issue card. Partitur shows it in the transcript, right under the 
 - The widget sits in a frame like the tool call's row: the same border, corners and padding,
   in the light and the dark theme. Inside the frame it takes the transcript's width. Its
   height, the frame's border and padding not counted, is the one the widget asks for, kept
-  between 80 and 640 pixels; until it asks, it is 160 pixels tall. The widget is told its
-  width, again whenever it changes, and that 640 pixels is the most it gets.
-- While the widget's page is being read, and until its first picture is ready, the place
-  says `Loading widget…`, in the same frame.
+  between 80 and 640 pixels. Until it asks, it shows nothing and takes no room under the
+  tool call, so a widget that finds nothing to draw in the tool's result leaves no empty
+  frame. The widget is told its width, again whenever it changes, and that 640 pixels is the
+  most it gets.
+- While the widget's page is being read, the place says `Loading widget…`, in the same
+  frame, and so does a widget that asked for its height until its first picture is ready.
 - Widgets are read-only. They see the tool's input and result, and the pointer works in
   them, but they take no keys and cannot call tools or send messages into the session.
 - Links open in the system's browser, never inside the widget. A link you click in a widget,
@@ -277,7 +279,7 @@ such as a Jira issue card. Partitur shows it in the transcript, right under the 
 - While the pointer is over a widget that can scroll, the wheel and the touchpad scroll the
   widget, not the transcript, also right after the transcript scrolled the widget under the
   pointer, with the pointer at rest, from the very next turn. A widget can scroll when its
-  content is taller than its frame, or when it never said how tall it is. Over a widget
+  content is taller than its frame. Over a widget
   whose content fits, and everywhere else, they scroll the transcript. While a mouse button
   is held, as when you select text, a wheel that is scrolling the transcript goes on
   scrolling it. Over a widget
