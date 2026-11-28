@@ -313,7 +313,8 @@ workflows; the buttons and texts named here are superpowers 7's, and BMAD's are 
 
 - `Approve design`, `Approve plan` or `Continue` closes the gate and sends the agent a fixed
   prompt as your message: `Design approved. Write the implementation plan.`, `Plan approved.
-  Execute it.` or `Continue.`.
+  Execute it.` or `Continue.`. A [question](sessions.md#questions) the session still has open
+  closes with it, as answered with that prompt.
 - `Request changes` shows the Session tab with the start of your answer in the prompt box:
   `Changes to the design: `, `Changes to the plan: ` or `Before continuing: `, put before
   anything you had typed there already. Write what should change and send it. It is

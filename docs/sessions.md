@@ -491,7 +491,8 @@ the options sit the `Other` field with `Send`, and `Cancel`.
 - `Cancel`, or `Escape` on the Session tab, closes the card and puts the cursor into the
   prompt box. Nothing is sent to the agent.
 - A prompt you send through the prompt box while the card is open also closes it, as the
-  answer.
+  answer. So does approving a [workflow gate](workflows.md#gates) the session waits at, with
+  the gate's approval prompt as the answer.
 - While the session is in its turn the options and `Send` take no click, and the digits do
   nothing; `Cancel` still works.
 
