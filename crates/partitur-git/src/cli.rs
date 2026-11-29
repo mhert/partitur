@@ -32,11 +32,13 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use partitur_core::{
-    GitAnswer, GitError, GitQuery, GitStep, Head, ProcessEnv, RepoInfo, no_window,
+    EMPTY_TREE, GitAnswer, GitError, GitQuery, GitStep, Head, ProcessEnv, RepoInfo, no_window,
     process::{kill_tree, own_group},
 };
 
-use crate::porcelain::{parse_branches, parse_remote_branches, parse_worktrees};
+use crate::porcelain::{
+    parse_branches, parse_diff, parse_log, parse_remote_branches, parse_worktrees,
+};
 
 /// How often a command with a limit is checked for having exited.
 const POLL: Duration = Duration::from_millis(20);
@@ -113,6 +115,31 @@ impl Runner {
             GitQuery::Toplevel(folder) => {
                 let top = self.read_text(folder, "rev-parse", &[OsStr::new("--show-toplevel")])?;
                 Ok(GitAnswer::Folder(top.trim_end_matches(['\n', '\r']).into()))
+            }
+            GitQuery::Head(folder) => {
+                let head = self.read_text(folder, "rev-parse", &[OsStr::new("HEAD")])?;
+                Ok(GitAnswer::Commit(head.trim().to_owned()))
+            }
+            GitQuery::MergeBase { folder, a, b } => {
+                let base = self.read_text(folder, "merge-base", &[a, b].map(OsStr::new))?;
+                Ok(GitAnswer::Commit(base.trim().to_owned()))
+            }
+            GitQuery::Log { folder, from, to } => {
+                let range = format!("{from}..{to}");
+                let args = [
+                    "--reverse",
+                    "--format=%H%x1f%s%x1f%an%x1f%at%x1f%b%x1e",
+                    &range,
+                ]
+                .map(OsStr::new);
+                let log = self.read_text(folder, "log", &args)?;
+                Ok(GitAnswer::Log(parse_log(&log)))
+            }
+            GitQuery::Diff { folder, from, to } => {
+                let from = from.as_deref().unwrap_or(EMPTY_TREE);
+                let args = ["-M", "--no-color", "--no-ext-diff", from, to].map(OsStr::new);
+                let diff = self.read_text(folder, "diff", &args)?;
+                Ok(GitAnswer::Diff(parse_diff(&diff)))
             }
         }
     }

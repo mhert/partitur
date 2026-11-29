@@ -5,7 +5,10 @@
 
 use std::path::PathBuf;
 
-use partitur_core::{Head, LocalBranch, WorktreeInfo};
+use partitur_core::{
+    CommitInfo, Diff, DiffLine, FileDiff, FileStatus, Head, Hunk, LineKind, LocalBranch,
+    WorktreeInfo,
+};
 
 /// The worktrees in the output of `git worktree list --porcelain -z`, main checkout first.
 ///
@@ -73,7 +76,132 @@ pub(crate) fn parse_remote_branches(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// The commits in the output of
+/// `git log --reverse --format=%H%x1f%s%x1f%an%x1f%at%x1f%b%x1e`: records end with the
+/// ASCII record separator, their fields (hash, subject, author, Unix time, body) are separated
+/// by the unit separator. A record that does not have all five fields, or whose time is not a
+/// number, is skipped.
+pub(crate) fn parse_log(text: &str) -> Vec<CommitInfo> {
+    text.split('\x1e').filter_map(parse_commit).collect()
+}
+
+fn parse_commit(record: &str) -> Option<CommitInfo> {
+    let mut fields = record.trim_start_matches('\n').splitn(5, '\x1f');
+    let sha = fields.next()?;
+    let subject = fields.next()?;
+    let author = fields.next()?;
+    let time = fields.next()?.parse().ok()?;
+    let body = fields.next()?;
+    Some(CommitInfo {
+        sha: sha.to_owned(),
+        subject: subject.to_owned(),
+        body: body.trim().to_owned(),
+        author: author.to_owned(),
+        time,
+    })
+}
+
+/// The files in the output of `git diff -M --no-color --no-ext-diff`, in git's order.
+///
+/// A `diff --git` line starts a file; `new file mode`, `deleted file mode` and `rename
+/// from`/`rename to` set its status and paths, `Binary files … differ` marks it binary, and
+/// every `@@` line starts a hunk whose lines run until the next header. Line numbers count up
+/// from the hunk header's starts. The `---` and `+++` lines name the paths, but only before a
+/// file's first hunk, since inside one they are removed and added lines.
+pub(crate) fn parse_diff(text: &str) -> Diff {
+    let mut files: Vec<FileDiff> = Vec::new();
+    let mut old = 0;
+    let mut new = 0;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let path = rest.split_once(" b/").map_or(rest, |(_, path)| path);
+            files.push(FileDiff {
+                path: path.to_owned(),
+                old_path: None,
+                status: FileStatus::Modified,
+                binary: false,
+                hunks: Vec::new(),
+                added: 0,
+                removed: 0,
+            });
+            continue;
+        }
+        let Some(file) = files.last_mut() else {
+            continue;
+        };
+        if let Some(header) = line.strip_prefix("@@ ") {
+            let Some((first_old, first_new)) = hunk_starts(header) else {
+                continue;
+            };
+            (old, new) = (first_old, first_new);
+            file.hunks.push(Hunk {
+                header: line.to_owned(),
+                lines: Vec::new(),
+            });
+        } else if let Some(hunk) = file.hunks.last_mut() {
+            let (kind, text) = match line.split_at_checked(1) {
+                Some((" ", text)) => (LineKind::Context, text),
+                Some(("+", text)) => (LineKind::Added, text),
+                Some(("-", text)) => (LineKind::Removed, text),
+                _ => continue,
+            };
+            let numbers = match kind {
+                LineKind::Context => (Some(old), Some(new)),
+                LineKind::Added => (None, Some(new)),
+                LineKind::Removed => (Some(old), None),
+            };
+            if numbers.0.is_some() {
+                old += 1;
+            }
+            if numbers.1.is_some() {
+                new += 1;
+            }
+            match kind {
+                LineKind::Added => file.added += 1,
+                LineKind::Removed => file.removed += 1,
+                LineKind::Context => {}
+            }
+            hunk.lines.push(DiffLine {
+                kind,
+                old: numbers.0,
+                new: numbers.1,
+                text: text.to_owned(),
+            });
+        } else if line.starts_with("new file mode") {
+            file.status = FileStatus::Added;
+        } else if line.starts_with("deleted file mode") {
+            file.status = FileStatus::Deleted;
+        } else if let Some(from) = line.strip_prefix("rename from ") {
+            file.status = FileStatus::Renamed;
+            file.old_path = Some(from.to_owned());
+        } else if let Some(to) = line.strip_prefix("rename to ") {
+            to.clone_into(&mut file.path);
+        } else if line.starts_with("Binary files ") {
+            file.binary = true;
+        } else if let Some(path) = line.strip_prefix("--- a/") {
+            if file.status == FileStatus::Deleted {
+                path.clone_into(&mut file.path);
+            }
+        } else if let Some(path) = line.strip_prefix("+++ b/") {
+            path.clone_into(&mut file.path);
+        }
+    }
+    Diff { files }
+}
+
+/// The first old and new line numbers of a hunk header without its leading `@@ `, as in
+/// `-10,3 +10,2 @@ context`.
+fn hunk_starts(header: &str) -> Option<(u32, u32)> {
+    let mut words = header.split(' ');
+    let start = |word: Option<&str>, marker| -> Option<u32> {
+        let range = word?.strip_prefix(marker)?;
+        range.split(',').next()?.parse().ok()
+    };
+    Some((start(words.next(), '-')?, start(words.next(), '+')?))
+}
+
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::panic)]
 mod tests {
     use super::*;
 
@@ -151,6 +279,222 @@ mod tests {
         assert_eq!(
             parse_remote_branches(text),
             ["origin/main", "origin/feat/HEAD", "up/dev"]
+        );
+    }
+
+    const MODIFY: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 111..222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -10,3 +10,2 @@ fn first() {
+ keep
+-gone
+ tail
+@@ -120,2 +119,3 @@ fn second() {
+ before
++added one
++added two
+";
+
+    #[test]
+    fn parse_diff_reads_hunks_and_line_numbers() {
+        let diff = parse_diff(MODIFY);
+
+        let [file] = diff.files.as_slice() else {
+            panic!("one file, got {diff:?}");
+        };
+        assert_eq!(file.path, "src/lib.rs");
+        assert_eq!(file.old_path, None);
+        assert_eq!(file.status, FileStatus::Modified);
+        assert!(!file.binary);
+        assert_eq!((file.added, file.removed), (2, 1));
+        assert_eq!(file.hunks.len(), 2);
+        assert_eq!(file.hunks[0].header, "@@ -10,3 +10,2 @@ fn first() {");
+        assert_eq!(
+            file.hunks[0].lines,
+            [
+                line(LineKind::Context, Some(10), Some(10), "keep"),
+                line(LineKind::Removed, Some(11), None, "gone"),
+                line(LineKind::Context, Some(12), Some(11), "tail"),
+            ]
+        );
+        assert_eq!(
+            file.hunks[1].lines,
+            [
+                line(LineKind::Context, Some(120), Some(119), "before"),
+                line(LineKind::Added, None, Some(120), "added one"),
+                line(LineKind::Added, None, Some(121), "added two"),
+            ]
+        );
+    }
+
+    fn line(kind: LineKind, old: Option<u32>, new: Option<u32>, text: &str) -> DiffLine {
+        DiffLine {
+            kind,
+            old,
+            new,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn parse_diff_keeps_lines_that_look_like_file_headers_inside_a_hunk() {
+        let text = "diff --git a/f b/f
+--- a/f
++++ b/f
+@@ -1,2 +1,2 @@
+--- a/not a header
++++ b/not a header
+";
+
+        let diff = parse_diff(text);
+
+        assert_eq!(diff.files.len(), 1);
+        assert_eq!(diff.files[0].path, "f");
+        assert_eq!((diff.files[0].added, diff.files[0].removed), (1, 1));
+        assert_eq!(diff.files[0].hunks[0].lines[0].text, "-- a/not a header");
+        assert_eq!(diff.files[0].hunks[0].lines[1].text, "++ b/not a header");
+    }
+
+    #[test]
+    fn parse_diff_skips_the_no_newline_marker() {
+        let text = "diff --git a/f b/f
+--- a/f
++++ b/f
+@@ -1 +1 @@
+-old
+\\ No newline at end of file
++new
+";
+
+        let diff = parse_diff(text);
+
+        assert_eq!(diff.files[0].hunks[0].lines.len(), 2);
+    }
+
+    #[test]
+    fn parse_diff_reads_a_rename() {
+        let text = "diff --git a/old name.rs b/new name.rs
+similarity index 90%
+rename from old name.rs
+rename to new name.rs
+index 111..222 100644
+--- a/old name.rs
++++ b/new name.rs
+@@ -1 +1 @@
+-a
++b
+diff --git a/pure.rs b/moved.rs
+similarity index 100%
+rename from pure.rs
+rename to moved.rs
+";
+
+        let diff = parse_diff(text);
+
+        assert_eq!(diff.files.len(), 2);
+        assert_eq!(diff.files[0].status, FileStatus::Renamed);
+        assert_eq!(diff.files[0].path, "new name.rs");
+        assert_eq!(diff.files[0].old_path.as_deref(), Some("old name.rs"));
+        assert_eq!((diff.files[0].added, diff.files[0].removed), (1, 1));
+        assert_eq!(diff.files[1].status, FileStatus::Renamed);
+        assert_eq!(diff.files[1].path, "moved.rs");
+        assert_eq!(diff.files[1].old_path.as_deref(), Some("pure.rs"));
+        assert!(diff.files[1].hunks.is_empty());
+    }
+
+    #[test]
+    fn parse_diff_reads_binary() {
+        let text = "diff --git a/x b/x
+index 111..222 100644
+Binary files a/x and b/x differ
+diff --git a/y b/y
+--- a/y
++++ b/y
+@@ -1 +1 @@
+-a
++b
+";
+
+        let diff = parse_diff(text);
+
+        assert_eq!(diff.files.len(), 2);
+        assert_eq!(diff.files[0].path, "x");
+        assert!(diff.files[0].binary);
+        assert!(diff.files[0].hunks.is_empty());
+        assert!(!diff.files[1].binary);
+    }
+
+    #[test]
+    fn parse_diff_reads_added_and_deleted_files() {
+        let text = "diff --git a/new.txt b/new.txt
+new file mode 100644
+index 000..111
+--- /dev/null
++++ b/new.txt
+@@ -0,0 +1,2 @@
++one
++two
+diff --git a/old.txt b/old.txt
+deleted file mode 100644
+index 111..000
+--- a/old.txt
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+";
+
+        let diff = parse_diff(text);
+
+        assert_eq!(diff.files.len(), 2);
+        assert_eq!(diff.files[0].path, "new.txt");
+        assert_eq!(diff.files[0].status, FileStatus::Added);
+        assert_eq!((diff.files[0].added, diff.files[0].removed), (2, 0));
+        assert_eq!(diff.files[0].hunks[0].lines[1].new, Some(2));
+        assert_eq!(diff.files[1].path, "old.txt");
+        assert_eq!(diff.files[1].status, FileStatus::Deleted);
+        assert_eq!((diff.files[1].added, diff.files[1].removed), (0, 1));
+        assert_eq!(diff.files[1].hunks[0].lines[0].old, Some(1));
+    }
+
+    #[test]
+    fn parse_diff_of_empty_text_is_empty() {
+        assert_eq!(parse_diff(""), Diff::default());
+        assert_eq!(parse_diff("noise\nmore noise\n"), Diff::default());
+    }
+
+    #[test]
+    fn parse_log_reads_multiline_bodies() {
+        let text = "aaa\x1ffirst\x1fAda\x1f100\x1fbody one\n\nsecond paragraph\n\x1e\n\
+                    bbb\x1fsecond\x1fBob\x1f200\x1f\x1e\n";
+
+        assert_eq!(
+            parse_log(text),
+            [
+                CommitInfo {
+                    sha: "aaa".into(),
+                    subject: "first".into(),
+                    body: "body one\n\nsecond paragraph".into(),
+                    author: "Ada".into(),
+                    time: 100,
+                },
+                CommitInfo {
+                    sha: "bbb".into(),
+                    subject: "second".into(),
+                    body: String::new(),
+                    author: "Bob".into(),
+                    time: 200,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_log_skips_records_it_does_not_understand() {
+        assert_eq!(parse_log(""), []);
+        assert_eq!(
+            parse_log("junk\x1e\nccc\x1fs\x1fA\x1fnot a time\x1fb\x1e"),
+            []
         );
     }
 }

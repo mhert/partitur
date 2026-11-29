@@ -56,6 +56,38 @@ pub enum GitQuery {
     /// The top folder of the worktree this path lies in, as git resolves it (absolute, with
     /// every symlink resolved), answered with [`GitAnswer::Folder`].
     Toplevel(PathBuf),
+    /// The commit `HEAD` names in this worktree, answered with [`GitAnswer::Commit`].
+    Head(PathBuf),
+    /// The best common ancestor of the revisions `a` and `b`, answered with
+    /// [`GitAnswer::Commit`].
+    MergeBase {
+        /// The repository or worktree to ask in.
+        folder: PathBuf,
+        /// The first revision.
+        a: String,
+        /// The second revision.
+        b: String,
+    },
+    /// The commits reachable from `to` and not from `from`, oldest first, answered with
+    /// [`GitAnswer::Log`].
+    Log {
+        /// The repository or worktree to ask in.
+        folder: PathBuf,
+        /// The revision the range starts after.
+        from: String,
+        /// The revision the range ends at.
+        to: String,
+    },
+    /// What changed from `from` to `to`, answered with [`GitAnswer::Diff`]. A `from` of `None`
+    /// compares with the empty tree.
+    Diff {
+        /// The repository or worktree to ask in.
+        folder: PathBuf,
+        /// The revision to compare with, or `None` for the empty tree.
+        from: Option<String>,
+        /// The revision compared.
+        to: String,
+    },
 }
 
 /// The answer to one [`GitQuery`], one variant per query kind.
@@ -69,6 +101,102 @@ pub enum GitAnswer {
     Merged(bool),
     /// The answer to [`GitQuery::Toplevel`].
     Folder(PathBuf),
+    /// The answer to [`GitQuery::Head`] and [`GitQuery::MergeBase`]: a full commit hash.
+    Commit(String),
+    /// The answer to [`GitQuery::Log`], oldest commit first.
+    Log(Vec<CommitInfo>),
+    /// The answer to [`GitQuery::Diff`].
+    Diff(Diff),
+}
+
+/// The empty tree's hash, which a diff with no `from` compares with.
+pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// One commit, as [`GitQuery::Log`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitInfo {
+    /// The full commit hash.
+    pub sha: String,
+    /// The first line of the message.
+    pub subject: String,
+    /// The rest of the message, without surrounding blank lines.
+    pub body: String,
+    /// The author's name.
+    pub author: String,
+    /// When it was authored, in Unix seconds.
+    pub time: u64,
+}
+
+/// What [`GitQuery::Diff`] learns: the changed files, in git's order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Diff {
+    /// The changed files.
+    pub files: Vec<FileDiff>,
+}
+
+/// One changed file of a [`Diff`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileDiff {
+    /// The path after the change (before it, for a deleted file).
+    pub path: String,
+    /// The path before the change, for a renamed file.
+    pub old_path: Option<String>,
+    /// How the file changed.
+    pub status: FileStatus,
+    /// Whether git calls the file binary; it then has no hunks.
+    pub binary: bool,
+    /// The changed regions.
+    pub hunks: Vec<Hunk>,
+    /// How many lines were added.
+    pub added: usize,
+    /// How many lines were removed.
+    pub removed: usize,
+}
+
+/// How a file changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileStatus {
+    /// The file is new.
+    Added,
+    /// The file's content changed.
+    Modified,
+    /// The file is gone.
+    Deleted,
+    /// The file moved, possibly with changes.
+    Renamed,
+}
+
+/// One region of a [`FileDiff`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hunk {
+    /// The `@@ … @@` line, with the function context git appends.
+    pub header: String,
+    /// The region's lines.
+    pub lines: Vec<DiffLine>,
+}
+
+/// One line of a [`Hunk`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffLine {
+    /// Whether the line is context, added or removed.
+    pub kind: LineKind,
+    /// Its line number before the change; `None` for an added line.
+    pub old: Option<u32>,
+    /// Its line number after the change; `None` for a removed line.
+    pub new: Option<u32>,
+    /// The line's text, without its marker.
+    pub text: String,
+}
+
+/// What a [`DiffLine`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineKind {
+    /// An unchanged line shown for context.
+    Context,
+    /// A line the change added.
+    Added,
+    /// A line the change removed.
+    Removed,
 }
 
 /// One change to a repository.

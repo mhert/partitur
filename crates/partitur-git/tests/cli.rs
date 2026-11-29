@@ -19,8 +19,8 @@ use futures::channel::oneshot;
 use futures::executor::block_on;
 use futures::future::{Either, select};
 use partitur_core::{
-    Git, GitAnswer, GitError, GitEvent, GitQuery, GitRequestId, GitStep, Head, LocalBranch,
-    ProcessEnv, RepoInfo,
+    FileStatus, Git, GitAnswer, GitError, GitEvent, GitQuery, GitRequestId, GitStep, Head,
+    LocalBranch, ProcessEnv, RepoInfo,
 };
 use partitur_git::GitCli;
 use tempfile::TempDir;
@@ -1052,4 +1052,109 @@ fn a_worktree_folder_deleted_by_hand_is_prunable() {
     assert!(!info.worktrees[0].prunable);
     assert!(info.worktrees[1].prunable);
     assert_eq!(info.checked_out_at("x"), None);
+}
+
+/// A fixture whose clone has a second commit; returns the first and second commit hashes.
+fn two_commits(fixture: &Fixture) -> (String, String) {
+    let first = git(&fixture.api, &["rev-parse", "HEAD"]);
+    commit(&fixture.api, "second.txt", "second");
+    let second = git(&fixture.api, &["rev-parse", "HEAD"]);
+    (first, second)
+}
+
+#[test]
+fn head_answers_the_commit() {
+    let mut fixture = fixture();
+    let (_, second) = two_commits(&fixture);
+
+    assert_eq!(
+        fixture.ask_one(GitQuery::Head(fixture.api.clone())),
+        Ok(GitAnswer::Commit(second))
+    );
+}
+
+#[test]
+fn merge_base_of_a_commit_and_its_child_is_the_commit() {
+    let mut fixture = fixture();
+    let (first, second) = two_commits(&fixture);
+
+    assert_eq!(
+        fixture.ask_one(GitQuery::MergeBase {
+            folder: fixture.api.clone(),
+            a: first.clone(),
+            b: second,
+        }),
+        Ok(GitAnswer::Commit(first))
+    );
+}
+
+#[test]
+fn log_lists_the_range_oldest_first() {
+    let mut fixture = fixture();
+    let (first, second) = two_commits(&fixture);
+    commit(&fixture.api, "third.txt", "third");
+    let third = git(&fixture.api, &["rev-parse", "HEAD"]);
+
+    let answer = fixture.ask_one(GitQuery::Log {
+        folder: fixture.api.clone(),
+        from: first,
+        to: "HEAD".into(),
+    });
+
+    let Ok(GitAnswer::Log(commits)) = answer else {
+        panic!("expected a log, got {answer:?}");
+    };
+    let shas: Vec<_> = commits.iter().map(|commit| commit.sha.as_str()).collect();
+    assert_eq!(shas, [second.as_str(), third.as_str()]);
+    assert_eq!(commits[0].subject, "second");
+    assert_eq!(commits[0].author, "Partitur Test");
+    assert!(commits[0].time > 1_600_000_000);
+}
+
+#[test]
+fn diff_between_two_commits_lists_the_file() {
+    let mut fixture = fixture();
+    let (first, second) = two_commits(&fixture);
+
+    let answer = fixture.ask_one(GitQuery::Diff {
+        folder: fixture.api.clone(),
+        from: Some(first),
+        to: second,
+    });
+
+    let Ok(GitAnswer::Diff(diff)) = answer else {
+        panic!("expected a diff, got {answer:?}");
+    };
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].path, "second.txt");
+    assert_eq!(diff.files[0].status, FileStatus::Added);
+    assert_eq!(diff.files[0].added, 1);
+}
+
+#[test]
+fn diff_from_none_is_against_the_empty_tree() {
+    let mut fixture = fixture();
+    let (first, _) = two_commits(&fixture);
+
+    let answer = fixture.ask_one(GitQuery::Diff {
+        folder: fixture.api.clone(),
+        from: None,
+        to: first,
+    });
+
+    let Ok(GitAnswer::Diff(diff)) = answer else {
+        panic!("expected a diff, got {answer:?}");
+    };
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].path, "README");
+    assert_eq!(diff.files[0].status, FileStatus::Added);
+}
+
+#[test]
+fn head_of_a_folder_that_is_no_repository_fails() {
+    let mut fixture = fixture();
+    let nowhere = fixture.root.join("nowhere");
+    fs::create_dir(&nowhere).expect("a plain folder");
+
+    assert_failed(&fixture.ask_one(GitQuery::Head(nowhere)), "rev-parse");
 }

@@ -31,8 +31,8 @@ use crate::app::{App, AppError};
 use crate::backend::{Backend, BackendError, PromptContent};
 use crate::clock::Clock;
 use crate::git::{
-    Git, GitAnswer, GitError, GitEvent, GitQuery, GitStep, Head, LocalBranch, RepoInfo,
-    WorktreeInfo,
+    CommitInfo, Diff, Git, GitAnswer, GitError, GitEvent, GitQuery, GitStep, Head, LocalBranch,
+    RepoInfo, WorktreeInfo,
 };
 use crate::history_marks::HistoryMarks;
 use crate::ids::{
@@ -929,6 +929,35 @@ pub enum GitCall {
     },
     /// [`GitQuery::Toplevel`].
     Toplevel(PathBuf),
+    /// [`GitQuery::Head`].
+    Head(PathBuf),
+    /// [`GitQuery::MergeBase`].
+    MergeBase {
+        /// The folder asked in.
+        folder: PathBuf,
+        /// The first revision.
+        a: String,
+        /// The second revision.
+        b: String,
+    },
+    /// [`GitQuery::Log`].
+    Log {
+        /// The folder asked in.
+        folder: PathBuf,
+        /// The revision the range starts after.
+        from: String,
+        /// The revision the range ends at.
+        to: String,
+    },
+    /// [`GitQuery::Diff`].
+    Diff {
+        /// The folder asked in.
+        folder: PathBuf,
+        /// The revision compared with, `None` for the empty tree.
+        from: Option<String>,
+        /// The revision compared.
+        to: String,
+    },
 }
 
 impl From<&GitQuery> for GitCall {
@@ -946,6 +975,10 @@ impl From<&GitQuery> for GitCall {
                 base,
             },
             GitQuery::Toplevel(path) => Self::Toplevel(path),
+            GitQuery::Head(path) => Self::Head(path),
+            GitQuery::MergeBase { folder, a, b } => Self::MergeBase { folder, a, b },
+            GitQuery::Log { folder, from, to } => Self::Log { folder, from, to },
+            GitQuery::Diff { folder, from, to } => Self::Diff { folder, from, to },
         }
     }
 }
@@ -1005,6 +1038,14 @@ pub enum GitOp {
     IsMerged,
     /// [`GitQuery::Toplevel`].
     Toplevel,
+    /// [`GitQuery::Head`].
+    Head,
+    /// [`GitQuery::MergeBase`].
+    MergeBase,
+    /// [`GitQuery::Log`].
+    Log,
+    /// [`GitQuery::Diff`].
+    Diff,
     /// [`GitStep::Fetch`].
     Fetch,
     /// [`GitStep::CreateBranch`].
@@ -1027,8 +1068,10 @@ impl GitOp {
         match self {
             Self::Inspect => "worktree list",
             Self::Changes => "status",
-            Self::IsMerged => "merge-base",
-            Self::Toplevel => "rev-parse",
+            Self::IsMerged | Self::MergeBase => "merge-base",
+            Self::Toplevel | Self::Head => "rev-parse",
+            Self::Log => "log",
+            Self::Diff => "diff",
             Self::Fetch => "fetch",
             Self::CreateBranch | Self::RestoreHead => "switch",
             Self::AddWorktree | Self::CheckoutWorktree => "worktree add",
@@ -1045,12 +1088,24 @@ enum GitRequest {
     Run(GitRequestId, Vec<GitStep>),
 }
 
+/// The failure a query answers when the model was not told its answer.
+fn not_known(op: GitOp) -> GitError {
+    GitError::Failed {
+        command: op.command().to_owned(),
+        stderr: "not known to the memory git".into(),
+    }
+}
+
 #[derive(Debug, Default)]
 struct GitModel {
     repositories: HashMap<PathBuf, RepoInfo>,
     changes: HashMap<PathBuf, usize>,
     toplevels: HashMap<PathBuf, PathBuf>,
     merged: HashMap<(PathBuf, String), bool>,
+    heads: HashMap<PathBuf, String>,
+    merge_bases: HashMap<(PathBuf, String, String), String>,
+    logs: HashMap<(PathBuf, String, String), Vec<CommitInfo>>,
+    diffs: HashMap<(PathBuf, Option<String>, String), Diff>,
     failures: Vec<(GitOp, PathBuf)>,
     refuse_next: bool,
     calls: Vec<GitCall>,
@@ -1122,6 +1177,36 @@ impl GitModel {
                         .get(path)
                         .cloned()
                         .unwrap_or_else(|| path.clone()),
+                ))
+            }
+            GitQuery::Head(path) => {
+                self.take_failure(GitOp::Head, path)?;
+                self.heads
+                    .get(path)
+                    .cloned()
+                    .map(GitAnswer::Commit)
+                    .ok_or_else(|| not_known(GitOp::Head))
+            }
+            GitQuery::MergeBase { folder, a, b } => {
+                self.take_failure(GitOp::MergeBase, folder)?;
+                self.merge_bases
+                    .get(&(folder.clone(), a.clone(), b.clone()))
+                    .cloned()
+                    .map(GitAnswer::Commit)
+                    .ok_or_else(|| not_known(GitOp::MergeBase))
+            }
+            GitQuery::Log { folder, from, to } => {
+                self.take_failure(GitOp::Log, folder)?;
+                let key = (folder.clone(), from.clone(), to.clone());
+                Ok(GitAnswer::Log(
+                    self.logs.get(&key).cloned().unwrap_or_default(),
+                ))
+            }
+            GitQuery::Diff { folder, from, to } => {
+                self.take_failure(GitOp::Diff, folder)?;
+                let key = (folder.clone(), from.clone(), to.clone());
+                Ok(GitAnswer::Diff(
+                    self.diffs.get(&key).cloned().unwrap_or_default(),
                 ))
             }
         }
@@ -1357,6 +1442,40 @@ impl MemoryGit {
         locked(&self.state)
             .merged
             .insert((repository.to_path_buf(), branch.to_owned()), merged);
+    }
+
+    /// Makes [`GitQuery::Head`] for `folder` answer `commit`; unset, it fails.
+    pub fn set_head(&self, folder: &Path, commit: &str) {
+        locked(&self.state)
+            .heads
+            .insert(folder.to_path_buf(), commit.to_owned());
+    }
+
+    /// Makes [`GitQuery::MergeBase`] of `a` and `b` in `folder` answer `commit`; unset, it
+    /// fails.
+    pub fn set_merge_base(&self, folder: &Path, a: &str, b: &str, commit: &str) {
+        locked(&self.state).merge_bases.insert(
+            (folder.to_path_buf(), a.to_owned(), b.to_owned()),
+            commit.to_owned(),
+        );
+    }
+
+    /// Makes [`GitQuery::Log`] of `from` to `to` in `folder` answer `commits`; unset, it
+    /// answers no commits.
+    pub fn set_log(&self, folder: &Path, from: &str, to: &str, commits: Vec<CommitInfo>) {
+        locked(&self.state).logs.insert(
+            (folder.to_path_buf(), from.to_owned(), to.to_owned()),
+            commits,
+        );
+    }
+
+    /// Makes [`GitQuery::Diff`] of `from` to `to` in `folder` answer `diff`; unset, it answers
+    /// an empty diff.
+    pub fn set_diff(&self, folder: &Path, from: Option<&str>, to: &str, diff: Diff) {
+        locked(&self.state).diffs.insert(
+            (folder.to_path_buf(), from.map(str::to_owned), to.to_owned()),
+            diff,
+        );
     }
 }
 
@@ -2756,6 +2875,153 @@ mod tests {
                     Ok(GitAnswer::Merged(true)),
                     Ok(GitAnswer::Merged(false)),
                     Ok(GitAnswer::Merged(false)),
+                ],
+            }]
+        );
+    }
+
+    #[test]
+    fn memory_git_answers_head_merge_base_log_and_diff() {
+        let git = git_with_api();
+        let commit = CommitInfo {
+            sha: "c1".into(),
+            subject: "s".into(),
+            body: String::new(),
+            author: "a".into(),
+            time: 7,
+        };
+        let diff = Diff {
+            files: vec![crate::FileDiff {
+                path: "f".into(),
+                old_path: None,
+                status: crate::FileStatus::Added,
+                binary: false,
+                hunks: Vec::new(),
+                added: 0,
+                removed: 0,
+            }],
+        };
+        git.set_head(&api(), "h1");
+        git.set_merge_base(&api(), "a", "b", "m1");
+        git.set_log(&api(), "a", "b", vec![commit.clone()]);
+        git.set_diff(&api(), Some("a"), "b", diff.clone());
+        let folder = api();
+        git.query(
+            GitRequestId(1),
+            vec![
+                GitQuery::Head(folder.clone()),
+                GitQuery::MergeBase {
+                    folder: folder.clone(),
+                    a: "a".into(),
+                    b: "b".into(),
+                },
+                GitQuery::Log {
+                    folder: folder.clone(),
+                    from: "a".into(),
+                    to: "b".into(),
+                },
+                GitQuery::Diff {
+                    folder: folder.clone(),
+                    from: Some("a".into()),
+                    to: "b".into(),
+                },
+                GitQuery::Head(PathBuf::from("/p/unknown")),
+                GitQuery::MergeBase {
+                    folder: folder.clone(),
+                    a: "x".into(),
+                    b: "y".into(),
+                },
+                GitQuery::Log {
+                    folder: folder.clone(),
+                    from: "x".into(),
+                    to: "y".into(),
+                },
+                GitQuery::Diff {
+                    folder,
+                    from: None,
+                    to: "y".into(),
+                },
+            ],
+        )
+        .unwrap();
+
+        let calls = git.calls();
+        assert_eq!(calls[0], GitCall::Head(api()));
+        assert_eq!(
+            calls[3],
+            GitCall::Diff {
+                folder: api(),
+                from: Some("a".into()),
+                to: "b".into(),
+            }
+        );
+        assert_eq!(calls.len(), 8);
+        let failed = |command: &str| GitError::Failed {
+            command: command.into(),
+            stderr: "not known to the memory git".into(),
+        };
+        assert_eq!(
+            git.answer(),
+            [GitEvent::Answered {
+                request: GitRequestId(1),
+                answers: vec![
+                    Ok(GitAnswer::Commit("h1".into())),
+                    Ok(GitAnswer::Commit("m1".into())),
+                    Ok(GitAnswer::Log(vec![commit])),
+                    Ok(GitAnswer::Diff(diff)),
+                    Err(failed("rev-parse")),
+                    Err(failed("merge-base")),
+                    Ok(GitAnswer::Log(Vec::new())),
+                    Ok(GitAnswer::Diff(Diff::default())),
+                ],
+            }]
+        );
+    }
+
+    #[test]
+    fn memory_git_fails_the_next_review_query_of_a_kind() {
+        let git = git_with_api();
+        git.set_head(&api(), "h1");
+        for op in [GitOp::Head, GitOp::MergeBase, GitOp::Log, GitOp::Diff] {
+            git.fail_next(op, &api());
+        }
+        let folder = api();
+
+        git.query(
+            GitRequestId(1),
+            vec![
+                GitQuery::Head(folder.clone()),
+                GitQuery::MergeBase {
+                    folder: folder.clone(),
+                    a: "a".into(),
+                    b: "b".into(),
+                },
+                GitQuery::Log {
+                    folder: folder.clone(),
+                    from: "a".into(),
+                    to: "b".into(),
+                },
+                GitQuery::Diff {
+                    folder: folder.clone(),
+                    from: None,
+                    to: "b".into(),
+                },
+                GitQuery::Head(folder),
+            ],
+        )
+        .unwrap();
+
+        let failure = |command: &str| Err(simulated(command));
+        assert_eq!(
+            git.answer(),
+            [GitEvent::Answered {
+                request: GitRequestId(1),
+                answers: vec![
+                    failure("rev-parse"),
+                    failure("merge-base"),
+                    failure("log"),
+                    failure("diff"),
+                    Ok(GitAnswer::Commit("h1".into())),
                 ],
             }]
         );

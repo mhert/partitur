@@ -62,8 +62,9 @@ pub use files::{
     ProjectListing, ResolvedPath,
 };
 pub use git::{
-    Git, GitAnswer, GitError, GitEvent, GitQuery, GitStep, Head, LocalBranch, RepoInfo,
-    WorktreeInfo, is_valid_branch_name,
+    CommitInfo, Diff, DiffLine, EMPTY_TREE, FileDiff, FileStatus, Git, GitAnswer, GitError,
+    GitEvent, GitQuery, GitStep, Head, Hunk, LineKind, LocalBranch, RepoInfo, WorktreeInfo,
+    is_valid_branch_name,
 };
 pub use git_card::{GitCardView, LiveGit, head_label};
 pub use history_marks::HistoryMarks;
