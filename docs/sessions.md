@@ -304,8 +304,8 @@ such as a Jira issue card. Partitur shows it in the transcript, right under the 
   loading when the session closed`).
 - Widgets are drawn by an embedded Chromium (CEF), which starts in the background with
   Partitur. When it cannot start, every widget falls back this way with `widget host
-  unavailable: widgets are not available`. On macOS it is not supported yet, so there every
-  widget falls back.
+  unavailable: widgets are not available`. That is what every widget does on macOS 11 and 12,
+  which Partitur runs on but CEF does not; widgets need macOS 13.
 - When the widget engine stops unexpectedly, each widget says `Restarting the widget engine…`
   in its frame, and so does an open HTML drawing, then reloads from the start once the engine
   runs again. If it stops again, every widget shows its tool call's text with the reason
@@ -347,7 +347,7 @@ which a session has where widgets run, and goes on without waiting. Nothing come
   scripts and styles and `data:` pictures and fonts, it cannot navigate away or open windows,
   and a link opens in the system's browser, per the `link_opener` setting, only on a click.
 - Pages are drawn by the same embedded Chromium as [widgets](#widgets), so where widgets are
-  not available (macOS for now) the agent is not offered `show_html`; SVG works everywhere.
+  not available (macOS 11 and 12) the agent is not offered `show_html`; SVG works everywhere.
 - A drawing may hold up to 2 MB of markup. An empty or a larger one is refused and the agent
   is told why.
 

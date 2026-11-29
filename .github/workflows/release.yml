@@ -153,8 +153,8 @@ jobs:
           fi
 
   # Every package carries what MCP App widgets need beside the binary: the pinned adapter with
-  # Partitur's widget patch (scripts/adapter-bundle.sh) and, but on macOS, CEF's runtime
-  # (scripts/cef-runtime.sh, out of the distribution export-cef-dir fetches and the cache keeps,
+  # Partitur's widget patch (scripts/adapter-bundle.sh) and CEF's runtime
+  # (scripts/cef-runtime.sh on Linux and Windows, scripts/widget-engine-app.sh on macOS, out of the distribution export-cef-dir fetches and the cache keeps,
   # as in ci.yml; the Arch package takes it from its PKGBUILD's sources). Each job asserts that its
   # package holds them and no `claude-agent-sdk-<platform>` package, whose Claude Code binary the
   # bundle leaves out on purpose.
