@@ -87,7 +87,7 @@ const CONTEXT_PATIENCE: Duration = Duration::from_secs(10);
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const PROBE_PATIENCE: Duration = Duration::from_secs(30);
 
-/// The view of the sandbox probe, one Partitur does not use.
+/// The view of the probe, one Partitur does not use.
 const PROBE_VIEW: ViewId = ViewId(u64::MAX);
 
 /// The switches the browser process starts with, each with its value if it has one. Extensions

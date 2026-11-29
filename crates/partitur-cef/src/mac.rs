@@ -97,7 +97,8 @@ pub(crate) fn ensure_framework(exe: &Path, helper: bool) -> Result<(), CefError>
             binary.display()
         )));
     }
-    // The path exists, so the loader's own lookup of it cannot fail.
+    // The path exists, so the loader's own lookup of it should find it; should it fail all the
+    // same (the file went away since, or cannot be read), `load` says so below.
     let loader = LibraryLoader::new(exe, helper);
     if loader.load() {
         // Should another thread have stored a loader first, this one is forgotten rather than
