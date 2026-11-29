@@ -782,10 +782,10 @@ impl App {
         self.queue_undo(steps, repositories)
     }
 
-    /// Starts the children of `approving` with their workspaces, records the decision and
-    /// wakes the orchestrator, as [`approve_proposal`](Self::approve_proposal) describes;
-    /// returns the children's sessions in order. A session that is no orchestrator proposed
-    /// one sibling, and is woken with the `session started` prompt instead. When a child cannot be started, what git
+    /// Starts the children of `approving` with their workspaces, records the decision and wakes the
+    /// orchestrator, as [`approve_proposal`](Self::approve_proposal) describes; returns the
+    /// children's sessions in order. A session that is no orchestrator proposed one sibling, and is
+    /// woken with the `session started` prompt instead. When a child cannot be started, what git
     /// made for the children not created yet is undone.
     ///
     /// # Errors
@@ -867,7 +867,10 @@ impl App {
                 workspace.clone(),
             )?;
             *created += 1;
-            self.queue_start_commit(&id)?;
+            // Queued before the first prompt, so git reads the head before any turn can
+            // commit. A refusal is noted in the child's transcript and must not stop the
+            // split, whose other children still start.
+            drop(self.queue_start_commit(&id));
             let cwd = self.session(&id)?.cwd.clone();
             let first = match &sibling {
                 Some(note) => Generated::Wake(format!("{note}\n\n{}", child.prompt)),

@@ -4336,3 +4336,18 @@ fn a_worktree_session_reads_its_start_commit_in_the_worktree() {
     assert_ne!(cwd, api);
     assert_eq!(heads, [GitCall::Head(cwd)]);
 }
+
+#[test]
+fn a_refused_reading_of_the_start_commit_is_reported_and_the_session_exists() {
+    let (_dir, mut fixture, _api) = settled_api_draft();
+    answer(&mut fixture, vec![]);
+    fixture.app.draft_review(ReviewMode::AtEnd).unwrap();
+    fixture.git.refuse_next_request();
+
+    let created = fixture.app.create_from_draft();
+
+    assert!(matches!(created, Err(AppError::Git(_))), "{created:?}");
+    let id = fixture.app.current_session().unwrap();
+    assert_eq!(fixture.app.session(&id).unwrap().review_state, None);
+    assert_eq!(fixture.app.draft(), None);
+}

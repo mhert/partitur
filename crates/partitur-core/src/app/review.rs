@@ -18,6 +18,11 @@ impl App {
     /// Queues the reading of the commit `session` works from, when its review is on and it
     /// is no orchestrator; does nothing otherwise.
     ///
+    /// Callers queue it before the session's agent gets its first prompt, and the git port
+    /// runs the reading at once on a thread of its own, so it reads the head before any turn
+    /// of the agent can commit. A refusal is also noted in the session's transcript, so it is
+    /// never lost even when the caller cannot report the returned error.
+    ///
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when the session does not exist and
@@ -31,7 +36,12 @@ impl App {
             session: session.clone(),
         };
         let queries = vec![GitQuery::Head(found.cwd.clone())];
-        self.git_work.query(&*self.git, work, queries)?;
+        if let Err(error) = self.git_work.query(&*self.git, work, queries) {
+            let note =
+                TranscriptRecord::Notice(format!("could not read the start commit: {error}"));
+            self.apply_update(session, &note)?;
+            return Err(error.into());
+        }
         Ok(())
     }
 

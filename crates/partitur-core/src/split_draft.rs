@@ -45,8 +45,9 @@ pub struct Blocker<'a> {
 
 impl SplitDraft {
     /// A draft of the proposed `children` as the orchestrator proposed them, each granting
-    /// permission requests without asking when `auto_allow`, reviewed as `review` says and starting from the branch
-    /// settings `branch` gives it, without a note and not checked yet.
+    /// permission requests without asking when `auto_allow`, reviewed as `review` says and
+    /// starting from the branch settings `branch` gives it, without a note and not checked
+    /// yet.
     pub fn from_entry(
         children: &[ProposedChild],
         auto_allow: bool,

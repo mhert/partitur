@@ -1,17 +1,17 @@
 //! The session the new-session sheet prepares before it exists.
 //!
-//! Opening the sheet starts a warm session: a backend session on the seeded backend, in the
-//! folder and with the orchestrator flag the real session will have, so the agent reports the
-//! models and efforts it offers before anything is created. The newest session of the project
-//! seeds the backend, model, effort, auto-allow and review mode; a seed whose backend is no
-//! longer configured gives only its auto-allow and review mode, and a project without sessions
-//! starts on the default backend with the agent's own choices and auto-allow off. While the sheet is open the warm
+//! Opening the sheet starts a warm session: a backend session on the seeded backend, in the folder
+//! and with the orchestrator flag the real session will have, so the agent reports the models and
+//! efforts it offers before anything is created. The newest session of the project seeds the
+//! backend, model, effort, auto-allow and review mode; a seed whose backend is no longer configured
+//! gives only its auto-allow and review mode, and a project without sessions starts on the default
+//! backend with the agent's own choices and auto-allow off. While the sheet is open the warm
 //! session lives outside the session list and the store. The wanted model is set on the warm
-//! session as soon as its agent answers, where the agent lists it, and picking a model sets it
-//! at once, so the Effort list the agent reports next is the wanted model's. When the agent
-//! rejects the change, the model it runs becomes the wanted one again. Effort and
-//! auto-allow are only recorded, and picking another backend closes the warm session and warms
-//! up a fresh one under a new id.
+//! session as soon as its agent answers, where the agent lists it, and picking a model sets it at
+//! once, so the Effort list the agent reports next is the wanted model's. When the agent rejects
+//! the change, the model it runs becomes the wanted one again. Effort and auto-allow are only
+//! recorded, and picking another backend closes the warm session and warms up a fresh one under a
+//! new id.
 //!
 //! The sheet offers the scopes the session can have: the whole project first, as the
 //! orchestrator when the project has at least two repositories below its root, then each of
@@ -780,12 +780,13 @@ impl App {
         }
         let id = self.save_session(session);
         self.current = Some(id.clone());
+        // Queued before the agent starts, so git reads the head before any turn can commit.
+        let queued = self.queue_start_commit(&id);
         let started = if fresh {
             self.start_fresh(draft, id.clone())
         } else {
             self.adopt(draft)
         };
-        let queued = self.queue_start_commit(&id);
         (id, started.and(queued))
     }
 

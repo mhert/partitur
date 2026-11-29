@@ -225,3 +225,59 @@ fn an_answer_that_names_no_answer_is_an_error() {
 
     assert!(matches!(failed, Err(AppError::Git(_))));
 }
+
+#[test]
+fn a_refused_reading_does_not_stop_the_split() {
+    let mut family = family();
+    let parent = family.parent.clone();
+    family.fixture.git.set_head(&api_folder(&family), "abc");
+    family.fixture.git.set_head(
+        &crate::canonical(family.dir.path().join("web")).unwrap(),
+        "def",
+    );
+    call_propose(
+        &mut family.fixture,
+        &parent,
+        vec![
+            proposed("api", "Add the endpoint", "Endpoint"),
+            proposed("web", "Add the page", "Page"),
+        ],
+    )
+    .unwrap();
+    let proposal = proposal_id(&family.fixture.app, &parent);
+    let mut api = choice("api", "Add the endpoint", "Endpoint", false);
+    let mut web = choice("web", "Add the page", "Page", false);
+    api.review = ReviewMode::EachUnit;
+    web.review = ReviewMode::EachUnit;
+    family.fixture.git.refuse_next_request();
+
+    let crate::app::Approval::Started(started) = family
+        .fixture
+        .app
+        .approve_proposal(parent, proposal, vec![api, web])
+        .unwrap()
+    else {
+        panic!("the split waits for git");
+    };
+    answer_files(&mut family.fixture);
+    assert!(settle(&mut family.fixture.app, &family.fixture.git).is_empty());
+
+    assert_eq!(started.len(), 2);
+    let app = &family.fixture.app;
+    // The first child's reading was refused: it says so and has no review state.
+    assert_eq!(app.session(&started[0]).unwrap().review_state, None);
+    let notice = TranscriptRecord::Notice(
+        "could not read the start commit: git is unavailable: memory git refused the request"
+            .into(),
+    );
+    let records = family
+        .fixture
+        .store
+        .load_records(family.project.clone(), started[0].clone())
+        .unwrap();
+    assert!(records.contains(&notice), "{records:?}");
+    // The second child started all the same, with its start commit.
+    let second = app.session(&started[1]).unwrap();
+    assert_eq!(second.review_state.as_ref().unwrap().round_start, "def");
+    assert!(!app.session(&started[0]).unwrap().first_prompt.is_empty());
+}
