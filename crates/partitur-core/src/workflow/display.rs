@@ -192,7 +192,7 @@ pub struct TaskRowView {
 /// The tree's step column for one session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepCell {
-    /// The step in words, such as `execute · 4/11`.
+    /// The step in words, such as `execute · task 4/11`.
     pub label: String,
     /// Whether a gate waits for the user.
     pub gate_waiting: bool,

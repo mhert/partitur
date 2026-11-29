@@ -325,11 +325,15 @@ fn step_labels_follow_the_tree_wording() {
 
     let mut state = state_with(Some(Step::Execute));
     state.tasks = Some(progress(11, Some(4)));
-    assert_eq!(label(&state), "execute · 4/11");
+    assert_eq!(label(&state), "execute · task 4/11");
     state.tasks = Some(progress(0, Some(4)));
-    assert_eq!(label(&state), "execute · 4");
+    assert_eq!(label(&state), "execute · task 4");
     state.tasks = Some(progress(11, None));
     assert_eq!(label(&state), "execute");
+    let mut finished = progress(18, None);
+    finished.done = vec![1, 2, 5];
+    state.tasks = Some(finished);
+    assert_eq!(label(&state), "execute · 3/18 done");
 
     let gated = |state: &State, kind: &str| {
         let gate = OpenGate {

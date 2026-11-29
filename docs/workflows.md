@@ -237,7 +237,7 @@ rail of its workflow's steps; a BMAD session's rail is described [above](#bmad-6
 superpowers 7 session's rail has a `superpowers 7` chip and the five steps `brainstorm`,
 `design`, `plan`, `execute` and `finish`. Steps before the current one are dimmed and steps
 after it are hollow. The current step may carry a detail: the plan's size, the task being
-worked on (`execute · 4/11`) or the outcome. Clicking the `design` or `plan` step shows its
+worked on (`execute · task 4/11`) or the outcome. Clicking the `design` or `plan` step shows its
 document on the Spec tab; the other steps have no document of their own and are not
 clickable. In every workflow, steps that do not fit in a narrow window are cut off before the
 right of the rail, never drawn over it.
@@ -295,8 +295,9 @@ its orchestrator decided says so: `Checkpoint passed by orchestrator at 14:02`,
 
 A session that reports has a step column in its row: a dot and the step in words. In
 superpowers 7 it reads `superpowers 7` before the first step, then `brainstorm`,
-`design · gate`, `plan · gate`, `execute · 4/11`, `execute · checkpoint` and
-`finish · merged`; BMAD's cells are described [above](#bmad-612). The dot is amber while a
+`design · gate`, `plan · gate`, `execute · task 4/11`, `execute · checkpoint` and
+`finish · merged`. An orchestrator whose children execute its plan reads `execute · 3/18 done`,
+the tasks they finished of the plan's 18; BMAD's cells are described [above](#bmad-612). The dot is amber while a
 gate waits for you, bright while the session runs and dim otherwise, as for a child whose
 gate waits for its orchestrator. The status line on the Projects tab counts the sessions at a
 gate you decide on their own, as `N gates waiting`, apart from the other sessions that ask

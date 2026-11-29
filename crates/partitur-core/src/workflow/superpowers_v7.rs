@@ -575,7 +575,7 @@ impl WorkflowModule for SuperpowersV7 {
 }
 
 /// The state as the tree's step column words it, with `gate` waiting, such as
-/// `execute · 4/11`.
+/// `execute · task 4/11`, or `execute · 3/18 done` once tasks are finished and none runs.
 fn step_label(state: &State, gate: Option<&OpenGate>) -> String {
     if let Some(outcome) = state.outcome {
         return format!("finish · {}", outcome.label());
@@ -599,10 +599,21 @@ fn step_label(state: &State, gate: Option<&OpenGate>) -> String {
             }),
         ) => {
             if *total == 0 {
-                format!("execute · {n}")
+                format!("execute · task {n}")
             } else {
-                format!("execute · {n}/{total}")
+                format!("execute · task {n}/{total}")
             }
+        }
+        (
+            Some(Step::Execute),
+            Some(TaskProgress {
+                total,
+                current: None,
+                done,
+                ..
+            }),
+        ) if *total > 0 && !done.is_empty() => {
+            format!("execute · {}/{total} done", done.len())
         }
         (Some(step), _) => step.label().to_owned(),
         (None, _) => SuperpowersV7::ID.chip().to_owned(),

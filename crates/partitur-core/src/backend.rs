@@ -294,7 +294,7 @@ pub enum ChildOutcome {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChildState {
-    /// The step of the child's workflow in words, such as `execute · 4/11`; `None` for a
+    /// The step of the child's workflow in words, such as `execute · task 4/11`; `None` for a
     /// child without a workflow.
     pub step: Option<String>,
     /// What the child waits for its orchestrator to decide; `None` when it waits for nothing.

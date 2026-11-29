@@ -828,7 +828,7 @@ mod tests {
         assert_eq!(
             step_cell(&executing(), None),
             StepCell {
-                label: "execute · 4/11".into(),
+                label: "execute · task 4/11".into(),
                 gate_waiting: false,
             }
         );

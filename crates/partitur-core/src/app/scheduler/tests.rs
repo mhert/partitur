@@ -1593,7 +1593,7 @@ fn a_waiting_proposal_whose_child_is_gone_goes_out_as_made() {
 }
 
 /// The step the tree shows for a superpowers child that works on task 4 inline.
-const TASK_FOUR: &str = "execute · 4";
+const TASK_FOUR: &str = "execute · task 4";
 
 const QUESTION_FOOTER: &str = "Answer with send_to_child(session_id, prompt); the prompt is the child's answer. Ask the user with ask_user first when the user should answer.";
 

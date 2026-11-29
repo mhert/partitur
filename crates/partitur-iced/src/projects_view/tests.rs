@@ -1423,7 +1423,7 @@ fn the_step_column_shows_each_sessions_step() {
     let plain_row = bounds_of(&mut ui, format!("session-{plain}"));
 
     assert!(shows_within(&mut ui, "design · gate", gate_row));
-    assert!(shows_within(&mut ui, "execute · 4/11", execute_row));
+    assert!(shows_within(&mut ui, "execute · task 4/11", execute_row));
     assert!(!shows_within(&mut ui, "no workflow", plain_row));
     assert_eq!(shown(&mut ui, "no workflow"), 0);
 }
