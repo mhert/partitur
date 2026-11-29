@@ -7,33 +7,61 @@
 //! On Linux the notifier talks to the desktop's notification service over D-Bus
 //! ([`linux::DbusNotifier`]): a worker thread, `notify-dbus`, makes the calls, and a second
 //! thread, `notify-dbus-signals`, reads the service's signals. Both end once the notifier is
-//! dropped. A platform without a backend gets [`NoNotifier`](partitur_core::NoNotifier), which
-//! shows nothing, and a receiver that never yields anything.
+//! dropped.
+//!
+//! On Windows the notifier shows toasts under the application id `mhert.partitur`
+//! (`windows::ToastNotifier`): a worker thread, `notify-toast`, makes the calls and ends once the
+//! notifier is dropped. On macOS it posts notifications as the bundle `mhert.partitur`
+//! (`macos::MacNotifier`), each from a thread of its own, `notify-mac`, that waits for its click
+//! and ends when the notification is clicked or gone. Neither of these two runs on Linux; their
+//! modules say what was checked by hand on their platform.
+//!
+//! A platform without a backend gets [`NoNotifier`](partitur_core::NoNotifier), which shows
+//! nothing, and a receiver that never yields anything.
 
 #[cfg(target_os = "linux")]
 pub mod linux;
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 mod registry;
+#[cfg(any(target_os = "macos", windows, test))]
+mod shown;
+#[cfg(any(windows, test))]
+mod toast;
+#[cfg(windows)]
+pub mod windows;
 
 use futures::channel::mpsc::UnboundedReceiver;
 use partitur_core::{Notifier, NotifierEvent};
 
 /// Starts the platform's notifier, on Linux on the session bus, and returns it with the
-/// receiver of what it reports.
+/// receiver of what it reports. On Windows this also sets the process's application id, so it
+/// belongs before the window opens.
 pub fn start() -> (Box<dyn Notifier>, UnboundedReceiver<NotifierEvent>) {
     #[cfg(target_os = "linux")]
     {
         let (notifier, events) = linux::DbusNotifier::start_on(None);
         (Box::new(notifier), events)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let (notifier, events) = windows::ToastNotifier::start();
+        (Box::new(notifier), events)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let (notifier, events) = macos::MacNotifier::start();
+        (Box::new(notifier), events)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let (_, events) = futures::channel::mpsc::unbounded();
         (Box::new(partitur_core::NoNotifier), events)
     }
 }
 
-#[cfg(all(test, not(target_os = "linux")))]
+#[cfg(all(test, not(any(target_os = "linux", target_os = "macos", windows))))]
 mod tests {
     #![allow(clippy::unwrap_used)]
 

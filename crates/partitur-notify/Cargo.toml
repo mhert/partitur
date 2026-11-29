@@ -19,6 +19,19 @@ futures = { workspace = true, features = ["std"] }
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 thiserror.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# The toasts, through WinRT's safe bindings.
+windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom", "Foundation"] }
+# The registry and the process's AppUserModelID through safe wrappers: the windows crate's Win32
+# functions are unsafe, and the workspace forbids unsafe code.
+windows-registry = "0.6"
+winsafe = { version = "0.0.29", features = ["shell"] }
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-notification-sys = "0.6"
+thiserror.workspace = true
+
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 serde.workspace = true

@@ -50,6 +50,10 @@ exclude_globs = [
 #   already the empty vector.
 # - `>` replaced with `>=` in `frame_regions`: equivalent. A region's cost is a multiple of four
 #   and the room in a message is not, so a region never fills the room exactly.
+# - every function of partitur-notify's `windows.rs` and `macos.rs`, one entry each: compiled
+#   only on Windows/macOS; checked by hand on that platform. The Linux run cannot build them, so
+#   any mutant of theirs would survive; their rules live in `shown.rs` and `toast.rs`, which are
+#   built and mutated everywhere.
 exclude_re = [
   'agent\.rs:.*replace AgentProfile::process_env -> Vec<\(String, String\)> with vec!\[\]$',
   'folders\.rs:.*replace < with <= in App::folder_answered',
@@ -62,4 +66,18 @@ exclude_re = [
   'testing\.rs:.*replace MemoryStore::immediate -> Self with Default::default\(\)',
   'widgets/src/protocol\.rs:.*replace > with >= in frame_regions',
   'main\.rs:.*replace match guard needs_widgets\(.*\) with (true|false) in widget_host',
+  'notify/src/windows\.rs:.*replace ToastNotifier::start -> ',
+  'notify/src/windows\.rs:.*replace <impl Notifier for ToastNotifier>::show with \(\)',
+  'notify/src/windows\.rs:.*replace <impl Notifier for ToastNotifier>::withdraw with \(\)',
+  'notify/src/windows\.rs:.*replace report with \(\)',
+  'notify/src/windows\.rs:.*replace Worker::run with \(\)',
+  'notify/src/windows\.rs:.*replace Worker::show -> ',
+  'notify/src/windows\.rs:.*(replace Worker::withdraw -> |delete ! in Worker::withdraw)',
+  'notify/src/windows\.rs:.*replace register -> ',
+  'notify/src/macos\.rs:.*replace MacNotifier::start -> ',
+  'notify/src/macos\.rs:.*replace <impl Notifier for MacNotifier>::show with \(\)',
+  'notify/src/macos\.rs:.*replace <impl Notifier for MacNotifier>::withdraw with \(\)',
+  'notify/src/macos\.rs:.*replace report with \(\)',
+  'notify/src/macos\.rs:.*replace deliver with \(\)',
+  'notify/src/macos\.rs:.*replace send -> ',
 ]

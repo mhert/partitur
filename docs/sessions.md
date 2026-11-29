@@ -459,9 +459,12 @@ The desktop shows the notifications, so what you see depends on it:
 - On Linux a notification server must run; most desktops bring one.
 - On Windows a notification clicked after Partitur quit does nothing. The zip build
   registers `HKCU\Software\Classes\AppUserModelId\mhert.partitur` when the MSI's
-  registration is missing, so its notifications show Partitur's name and icon.
+  registration is missing, so its notifications show Partitur's name; they may show a generic
+  icon, since the zip has no icon file to name.
 - On macOS the ad hoc signed app may need notifications allowed for it in System Settings,
-  and a notification cannot be withdrawn: it stays until you dismiss it.
+  and a notification cannot be withdrawn: it stays until you dismiss it. A change does not
+  replace it either but adds a new one; clicking any of them opens the session until its
+  notification is withdrawn.
 
 ## GitHub Copilot
 

@@ -46,6 +46,10 @@ impl Registry {
     }
 
     /// The key the notification numbered `id` shows for.
+    #[cfg_attr(
+        not(target_os = "linux"),
+        allow(dead_code, reason = "only D-Bus reports clicks by number")
+    )]
     pub(crate) fn key(&self, id: u32) -> Option<NoticeKey> {
         self.keys.get(&id).cloned()
     }
