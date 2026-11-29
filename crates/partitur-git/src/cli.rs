@@ -137,7 +137,19 @@ impl Runner {
             }
             GitQuery::Diff { folder, from, to } => {
                 let from = from.as_deref().unwrap_or(EMPTY_TREE);
-                let args = ["-M", "--no-color", "--no-ext-diff", from, to].map(OsStr::new);
+                // The prefixes and textconv are pinned so the user's diff configuration cannot
+                // change what the parser reads.
+                let args = [
+                    "-M",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--src-prefix=a/",
+                    "--dst-prefix=b/",
+                    from,
+                    to,
+                ]
+                .map(OsStr::new);
                 let diff = self.read_text(folder, "diff", &args)?;
                 Ok(GitAnswer::Diff(parse_diff(&diff)))
             }

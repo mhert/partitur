@@ -1158,3 +1158,27 @@ fn head_of_a_folder_that_is_no_repository_fails() {
 
     assert_failed(&fixture.ask_one(GitQuery::Head(nowhere)), "rev-parse");
 }
+
+#[test]
+fn diff_ignores_the_users_prefix_and_quoting_settings() {
+    let mut fixture = fixture();
+    git(&fixture.api, &["config", "diff.noprefix", "true"]);
+    git(&fixture.api, &["config", "core.quotepath", "true"]);
+    let first = git(&fixture.api, &["rev-parse", "HEAD"]);
+    commit(&fixture.api, "sp\u{e4}ce name.txt", "second");
+    let second = git(&fixture.api, &["rev-parse", "HEAD"]);
+
+    let answer = fixture.ask_one(GitQuery::Diff {
+        folder: fixture.api.clone(),
+        from: Some(first),
+        to: second,
+    });
+
+    let Ok(GitAnswer::Diff(diff)) = answer else {
+        panic!("expected a diff, got {answer:?}");
+    };
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].path, "sp\u{e4}ce name.txt");
+    assert_eq!(diff.files[0].status, FileStatus::Added);
+    assert_eq!(diff.files[0].hunks.len(), 1);
+}

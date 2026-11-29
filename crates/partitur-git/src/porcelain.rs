@@ -114,9 +114,8 @@ pub(crate) fn parse_diff(text: &str) -> Diff {
     let mut new = 0;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("diff --git ") {
-            let path = rest.split_once(" b/").map_or(rest, |(_, path)| path);
             files.push(FileDiff {
-                path: path.to_owned(),
+                path: header_path(rest),
                 old_path: None,
                 status: FileStatus::Modified,
                 binary: false,
@@ -173,20 +172,112 @@ pub(crate) fn parse_diff(text: &str) -> Diff {
             file.status = FileStatus::Deleted;
         } else if let Some(from) = line.strip_prefix("rename from ") {
             file.status = FileStatus::Renamed;
-            file.old_path = Some(from.to_owned());
+            file.old_path = Some(unquote(from));
         } else if let Some(to) = line.strip_prefix("rename to ") {
-            to.clone_into(&mut file.path);
+            file.path = unquote(to);
         } else if line.starts_with("Binary files ") {
             file.binary = true;
-        } else if let Some(path) = line.strip_prefix("--- a/") {
-            if file.status == FileStatus::Deleted {
-                path.clone_into(&mut file.path);
-            }
-        } else if let Some(path) = line.strip_prefix("+++ b/") {
-            path.clone_into(&mut file.path);
+        } else if let Some(path) = line
+            .strip_prefix("--- ")
+            .and_then(|name| prefixed_name(name, "a/"))
+        {
+            file.path = path;
+        } else if let Some(path) = line
+            .strip_prefix("+++ ")
+            .and_then(|name| prefixed_name(name, "b/"))
+        {
+            file.path = path;
         }
     }
     Diff { files }
+}
+
+/// The path a `diff --git` line (without its keyword) names, a guess that the `---`, `+++` and
+/// `rename` lines after it replace when they come.
+///
+/// For a file that did not move both names are the same behind their `a/` and `b/`, which
+/// splits even a name with spaces at its middle; a quoted name is read by its quotes.
+fn header_path(rest: &str) -> String {
+    if rest.starts_with('"') {
+        let second = quoted_end(rest)
+            .and_then(|end| rest.get(end..))
+            .unwrap_or("");
+        return prefixed_name(second.trim_start(), "b/").unwrap_or_default();
+    }
+    let middle = rest.len().saturating_sub(1) / 2;
+    match (rest.get(..middle), rest.get(middle + 1..)) {
+        (Some(old), Some(new)) if old.starts_with("a/") && new.starts_with("b/") => {
+            new.get(2..).unwrap_or_default().to_owned()
+        }
+        _ => rest
+            .split_once(" b/")
+            .map_or(rest, |(_, path)| path)
+            .to_owned(),
+    }
+}
+
+/// The byte index just after the closing quote of the quoted name `text` starts with.
+fn quoted_end(text: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (index, character) in text.char_indices().skip(1) {
+        match (escaped, character) {
+            (true, _) => escaped = false,
+            (false, '\\') => escaped = true,
+            (false, '"') => return Some(index + 1),
+            (false, _) => {}
+        }
+    }
+    None
+}
+
+/// The name in a `---` or `+++` line without its `prefix`; `None` for `/dev/null` and names
+/// without the prefix. Git ends a name that has whitespace with a tab and quotes one with
+/// unusual characters.
+fn prefixed_name(name: &str, prefix: &str) -> Option<String> {
+    unquote(name.trim_end_matches('\t'))
+        .strip_prefix(prefix)
+        .map(str::to_owned)
+}
+
+/// `name` with git's C-style quoting undone: a name in double quotes whose escapes are
+/// `\a \b \f \n \r \t \v \\ \"` and three-digit octal bytes; any other name is returned as it is.
+fn unquote(name: &str) -> String {
+    let Some(inner) = name
+        .strip_prefix('"')
+        .and_then(|name| name.strip_suffix('"'))
+    else {
+        return name.to_owned();
+    };
+    let mut bytes = Vec::new();
+    let mut rest = inner.bytes().peekable();
+    while let Some(byte) = rest.next() {
+        if byte != b'\\' {
+            bytes.push(byte);
+            continue;
+        }
+        match rest.next() {
+            Some(digit @ b'0'..=b'3') => {
+                let mut value = u32::from(digit - b'0');
+                for _ in 0..2 {
+                    match rest.next_if(u8::is_ascii_digit) {
+                        Some(next) => value = value * 8 + u32::from(next - b'0'),
+                        None => break,
+                    }
+                }
+                bytes.push(u8::try_from(value).unwrap_or(b'?'));
+            }
+            Some(b'a') => bytes.push(7),
+            Some(b'b') => bytes.push(8),
+            Some(b'f') => bytes.push(12),
+            Some(b'n') => bytes.push(b'\n'),
+            Some(b'r') => bytes.push(b'\r'),
+            Some(b't') => bytes.push(b'\t'),
+            Some(b'v') => bytes.push(11),
+            Some(other) => bytes.push(other),
+            None => {}
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// The first old and new line numbers of a hunk header without its leading `@@ `, as in
@@ -496,5 +587,101 @@ index 111..000
             parse_log("junk\x1e\nccc\x1fs\x1fA\x1fnot a time\x1fb\x1e"),
             []
         );
+    }
+
+    #[test]
+    fn parse_diff_reads_quoted_non_ascii_paths() {
+        let text = "diff --git \"a/\\303\\244.txt\" \"b/\\303\\244.txt\"
+index 111..222 100644
+Binary files \"a/\\303\\244.txt\" and \"b/\\303\\244.txt\" differ
+diff --git \"a/q\\\"t\\t.rs\" \"b/q\\\"t\\t.rs\"
+--- \"a/q\\\"t\\t.rs\"
++++ \"b/q\\\"t\\t.rs\"
+@@ -1 +1 @@
+-a
++b
+diff --git \"a/\\303\\244\" \"b/\\303\\244 new\"
+similarity index 100%
+rename from \"\\303\\244\"
+rename to \"\\303\\244 new\"
+";
+
+        let diff = parse_diff(text);
+
+        let paths: Vec<_> = diff.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["\u{e4}.txt", "q\"t\t.rs", "\u{e4} new"]);
+        assert!(diff.files[0].binary);
+        assert_eq!(diff.files[2].old_path.as_deref(), Some("\u{e4}"));
+    }
+
+    #[test]
+    fn parse_diff_names_files_with_spaces_and_b_slash_in_their_path() {
+        let text = "diff --git a/a b/c b/a b/c
+--- a/a b/c\t
++++ b/a b/c\t
+@@ -1 +1 @@
+-x
++y
+diff --git a/d b/e b/d b/e
+new file mode 100644
+--- /dev/null
++++ b/d b/e\t
+@@ -0,0 +1 @@
++z
+diff --git a/f b/g b/f b/g
+deleted file mode 100644
+--- a/f b/g\t
++++ /dev/null
+@@ -1 +0,0 @@
+-w
+diff --git a/h b/i b/h b/i
+Binary files a/h b/i and b/h b/i differ
+";
+
+        let diff = parse_diff(text);
+
+        let paths: Vec<_> = diff.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["a b/c", "d b/e", "f b/g", "h b/i"]);
+        assert_eq!(diff.files[1].status, FileStatus::Added);
+        assert_eq!(diff.files[2].status, FileStatus::Deleted);
+    }
+
+    #[test]
+    fn parse_diff_trusts_the_file_header_lines_over_the_diff_line() {
+        let text = "diff --git a/guess b/guess
+--- a/real b/path
++++ b/real b/path
+@@ -1 +1 @@
+-x
++y
+diff --git a/guess2 b/guess2
+deleted file mode 100644
+--- a/gone b/path
++++ /dev/null
+@@ -1 +0,0 @@
+-w
+diff --git a/guess3 b/guess3
+new file mode 100644
+--- /dev/null
++++ b/new b/path
+@@ -0,0 +1 @@
++v
+";
+
+        let diff = parse_diff(text);
+
+        let paths: Vec<_> = diff.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["real b/path", "gone b/path", "new b/path"]);
+    }
+
+    #[test]
+    fn unquote_reads_every_escape() {
+        assert_eq!(unquote("plain"), "plain");
+        assert_eq!(
+            unquote("\"\\a\\b\\f\\n\\r\\t\\v\\\\\\\"\\101\""),
+            "\u{7}\u{8}\u{c}\n\r\t\u{b}\\\"A"
+        );
+        assert_eq!(unquote("\"\\101\\102\\303\\244\""), "AB\u{e4}");
+        assert_eq!(unquote("\"tail\\\""), "tail");
     }
 }
