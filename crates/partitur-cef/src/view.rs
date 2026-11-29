@@ -1052,6 +1052,13 @@ wrap_request_handler! {
     }
 }
 
+/// The native cursor CEF hands `on_cursor_change`, which cef-rs names `CursorHandle` everywhere
+/// but on macOS, where it is a bare pointer.
+#[cfg(not(target_os = "macos"))]
+type NativeCursor = cef::CursorHandle;
+#[cfg(target_os = "macos")]
+type NativeCursor = *mut u8;
+
 wrap_display_handler! {
     struct ViewDisplay {
         view: ViewId,
@@ -1062,7 +1069,7 @@ wrap_display_handler! {
         fn on_cursor_change(
             &self,
             _browser: Option<&mut Browser>,
-            _cursor: cef::CursorHandle,
+            _cursor: NativeCursor,
             type_: CursorType,
             _custom_cursor_info: Option<&CursorInfo>,
         ) -> c_int {

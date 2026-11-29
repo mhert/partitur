@@ -21,33 +21,28 @@
 //! left for later. The widget isolation inside Chromium (origins, the frame sandbox, the request
 //! and navigation rules) holds there all the same.
 //!
-//! The protocol keeps CEF's child processes out: on Linux it moves off file descriptor 1 before
-//! CEF starts (see the `serve` module).
+//! The protocol keeps CEF's child processes out: on Linux and macOS it moves off file descriptor 1
+//! before CEF starts (see the `serve` module).
 //!
-//! On Linux and Windows the work is done by the `engine`, `serve`, `view` and `scheme` modules.
-//! macOS is not supported yet: CEF there needs an `NSApplication` that speaks CEF's protocol and
-//! separate helper app bundles. So on macOS the `engine` module is a stub
-//! (`engine_unsupported.rs`): [`serve`] logs why and fails at once without touching CEF, and
-//! [`subprocess`] never claims the process.
+//! The work is done by the `engine`, `serve`, `view` and `scheme` modules on every platform. On
+//! macOS CEF is not linked but loaded at run time, from the `Chromium Embedded Framework.framework`
+//! in the widget engine app's bundle, before the first CEF call, both by the engine and by each of
+//! CEF's helper processes, which run as helper apps of their own inside that bundle (see the `mac`
+//! module). Without the framework there the engine, or the helper, logs why and ends with exit
+//! code 1. CEF's OS process sandbox there is macOS's seatbelt sandbox, which each helper process
+//! enters itself, and CEF's browser process needs an `NSApplication` that speaks CEF's application
+//! protocol. Neither is in place yet, so CEF does not run on macOS so far, not even in a bundle.
 
-#![cfg_attr(
-    not(target_os = "macos"),
-    expect(
-        clippy::transmute_ptr_to_ptr,
-        reason = "the expansion of the cef crate's wrap_* macros"
-    )
+#![expect(
+    clippy::transmute_ptr_to_ptr,
+    reason = "the expansion of the cef crate's wrap_* macros"
 )]
 
-#[cfg(not(target_os = "macos"))]
 mod engine;
 #[cfg(target_os = "macos")]
-#[path = "engine_unsupported.rs"]
-mod engine;
-#[cfg(not(target_os = "macos"))]
+mod mac;
 mod scheme;
-#[cfg(not(target_os = "macos"))]
 mod serve;
-#[cfg(not(target_os = "macos"))]
 mod view;
 
 use thiserror::Error;
@@ -86,11 +81,5 @@ mod tests {
     #[test]
     fn a_normal_process_is_no_subprocess() {
         assert_eq!(subprocess(), None);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_refuses_to_serve() {
-        assert_eq!(serve(true, true), 1);
     }
 }
