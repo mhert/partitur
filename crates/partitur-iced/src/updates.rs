@@ -5,11 +5,14 @@
 //! missing network is nothing the user can act on. The pill names the release in the
 //! toolbar, and its label opens the release's page through the configured link opener
 //! without dismissing it; its cross dismisses that version for good. A click on the desktop
-//! notification does the same as the label and also raises the window.
+//! notification does the same as the label and also raises the window. The pill reads
+//! `{version} is available` where its slot in the toolbar has room for that, and shows the
+//! version alone in a narrow window, so the cross that dismisses it never goes first; where
+//! even that does not fit it is cut at the slot.
 
-use iced::widget::{Id, button, container, opaque, row, text};
+use iced::widget::{Id, button, container, opaque, responsive, row, text};
 use iced::window;
-use iced::{Alignment, Element, Task};
+use iced::{Alignment, Element, Length, Padding, Task};
 use partitur_core::UpdatesEvent;
 
 use crate::app::{Message, State};
@@ -52,9 +55,61 @@ pub(crate) fn clicked(state: &State) -> Task<Message> {
     Task::batch([open(state), window::latest().and_then(window::gain_focus)])
 }
 
+/// The room the slot leaves the pill's right edge, so it does not touch the jump button.
+const SLOT_GAP: f32 = 8.0;
+
+/// An estimate of the width of one letter of the pill's label at `theme::SMALL`, rounded up so
+/// the estimate errs on the side of the compact form.
+const LETTER: f32 = 6.0;
+
+/// An estimate of the width of everything in the slot but the label: the label button's
+/// padding, the cross with its padding, the gap and a margin.
+const FIXED: f32 = 12.0 + 20.0 + SLOT_GAP + 8.0;
+
+/// What the pill says for `version` where there is room for it.
+fn full_label(version: &str) -> String {
+    format!("{version} is available")
+}
+
+/// Whether a slot `width` wide has room for the full label of `version`, by an estimate that
+/// switches to the compact form a little early, so the full form is never cut.
+fn fits_in_full(version: &str, width: f32) -> bool {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "a label is a few dozen letters, far inside what an f32 counts exactly"
+    )]
+    let letters = full_label(version).chars().count() as f32;
+    letters * LETTER + FIXED <= width
+}
+
+/// The toolbar's slot for the pill that announces the release `version`, filling the room it
+/// is given: the pill sits at its right end and is cut at the slot's edges. Where the slot has
+/// room for `{version} is available` that is the label, else the version alone; the cross that
+/// dismisses it is always there.
+pub(crate) fn pill_slot<'a>(version: String) -> Element<'a, Message> {
+    responsive(move |size| {
+        let label = if fits_in_full(&version, size.width) {
+            full_label(&version)
+        } else {
+            version.clone()
+        };
+        container(pill(label))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(Padding::ZERO.right(SLOT_GAP))
+            .align_x(Alignment::End)
+            .align_y(Alignment::Center)
+            .clip(true)
+            .into()
+    })
+    .width(Length::FillPortion(1))
+    .height(Length::Fill)
+    .into()
+}
+
 /// The pill that announces a newer release as `label`: the label, which opens the release's
 /// page, and a cross that dismisses it.
-pub(crate) fn pill<'a>(label: String) -> Element<'a, Message> {
+fn pill<'a>(label: String) -> Element<'a, Message> {
     let open = button(
         text(label)
             .size(theme::SMALL)

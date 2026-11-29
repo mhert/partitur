@@ -483,7 +483,7 @@ sent. Set [`update_check = false`](configuration.md#settings) and Partitur never
 GitHub; a `--smoke` run does not either.
 
 - A release counts when its version is higher than the running one and is no pre-release.
-  The toolbar then shows a pill, `0.7.0 is available`, left of the Jump button. Its
+  The toolbar then shows a pill, `0.7.0 is available`, left of the Jump button; in a narrow window it shows the version alone, so its `×` is always within reach. Its
   label opens the release's page with the [`link_opener`](configuration.md#settings); the
   `×` dismisses that version for good, also across restarts. A still newer release shows the
   pill again. The tabs do not move for it. Where the window is too narrow the pill is clipped, and the Jump button and the

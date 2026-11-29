@@ -735,7 +735,7 @@ fn overlaid(state: &State) -> Element<'_, Message> {
         state
             .app
             .update_notice()
-            .map(|notice| format!("{} is available", notice.version)),
+            .map(|notice| notice.version.to_string()),
     );
     // As the title bar the toolbar stays out from under the sheets, so the window can still
     // be moved and closed.
@@ -1067,9 +1067,14 @@ mod tests {
         apply(state, [Message::Updates(UpdatesEvent::Latest(release))]);
     }
 
-    /// A simulator of `state`'s window 1100 logical pixels wide, which leaves the pill its room.
+    /// A simulator of `state`'s window `width` logical pixels wide.
+    fn at(state: &State, width: f32) -> iced_test::Simulator<'_, Message> {
+        iced_test::Simulator::with_size(crate::settings(), Size::new(width, 800.0), view(state))
+    }
+
+    /// A simulator of `state`'s window at its default width, which leaves the pill its room.
     fn wide(state: &State) -> iced_test::Simulator<'_, Message> {
-        iced_test::Simulator::with_size(crate::settings(), Size::new(1100.0, 720.0), view(state))
+        at(state, 1200.0)
     }
 
     /// Whether the pill that names `version` shows in the toolbar of `state`.
@@ -1255,11 +1260,7 @@ mod tests {
     /// The bounds of the elements `ids` name, and of the one that reads `label`, in the toolbar
     /// of `state` laid out in a window `width` wide.
     fn bounds_at(state: &State, width: f32, ids: &[&'static str], label: &str) -> Vec<Rectangle> {
-        let mut ui = iced_test::Simulator::with_size(
-            crate::settings(),
-            Size::new(width, 720.0),
-            view(state),
-        );
+        let mut ui = at(state, width);
         let mut found: Vec<Rectangle> = ids
             .iter()
             .map(|id| ui.find(Id::new(id)).unwrap().bounds())
@@ -1270,33 +1271,67 @@ mod tests {
 
     #[test]
     fn the_tabs_stay_where_they_are_when_the_pill_shows() {
+        for width in [1200.0, 960.0] {
+            let mut state = framed(WindowFrame::Partitur);
+            let _updates = updating(&mut state, "0.6.0");
+            let without = bounds_at(&state, width, &[], "Session");
+
+            found(&mut state, "0.7.0");
+            let with = bounds_at(&state, width, &[], "Session");
+
+            assert_eq!(with, without, "{width}");
+        }
+    }
+
+    #[test]
+    fn the_pill_names_the_release_in_full_where_there_is_room() {
         let mut state = framed(WindowFrame::Partitur);
         let _updates = updating(&mut state, "0.6.0");
-        let without = bounds_at(&state, 1100.0, &[], "Session");
-
         found(&mut state, "0.7.0");
-        let with = bounds_at(&state, 1100.0, &[], "Session");
 
-        assert_eq!(with, without);
+        let mut ui = at(&state, 1200.0);
+
+        assert_eq!(crate::test_support::shown(&mut ui, "0.7.0 is available"), 1);
+    }
+
+    #[test]
+    fn a_narrow_window_shows_the_version_alone_and_can_still_dismiss() {
+        let mut state = framed(WindowFrame::Partitur);
+        let _updates = updating(&mut state, "0.6.0");
+        found(&mut state, "0.7.0");
+
+        let mut ui = at(&state, 960.0);
+        assert_eq!(crate::test_support::shown(&mut ui, "0.7.0"), 1);
+        assert_eq!(crate::test_support::shown(&mut ui, "0.7.0 is available"), 0);
+        let jump = ui.find("Jump to session").unwrap().bounds();
+        let dismiss = ui.find(Id::new("update-dismiss")).unwrap().bounds();
+        assert!(dismiss.width > 0.0, "{dismiss:?}");
+        assert!(dismiss.x + dismiss.width <= jump.x, "{dismiss:?} {jump:?}");
+        ui.click(Id::new("update-open")).unwrap();
+        ui.click(Id::new("update-dismiss")).unwrap();
+
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            [Message::OpenUpdate, Message::DismissUpdate]
+        );
     }
 
     #[test]
     fn a_pill_wider_than_its_room_is_cut_before_the_jump_button() {
         let ids = ["window-close", "window-minimize"];
-        for width in [640.0, 1100.0] {
+        for width in [640.0, 1200.0] {
             let mut state = framed(WindowFrame::Partitur);
             let _updates = updating(&mut state, "0.6.0");
             let without = bounds_at(&state, width, &ids, "Jump to session");
 
-            found(&mut state, "100.200.300");
+            found(
+                &mut state,
+                "18446744073709551615.18446744073709551615.18446744073709551615",
+            );
             let with = bounds_at(&state, width, &ids, "Jump to session");
             assert_eq!(with, without, "{width}");
 
-            let mut ui = iced_test::Simulator::with_size(
-                crate::settings(),
-                Size::new(width, 720.0),
-                view(&state),
-            );
+            let mut ui = at(&state, width);
             let jump = ui.find("Jump to session").unwrap().bounds();
             let seen = ui
                 .find(Id::new("update-open"))

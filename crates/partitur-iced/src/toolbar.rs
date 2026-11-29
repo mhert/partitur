@@ -5,8 +5,9 @@
 //! While a newer release is known, its pill (see [`crate::updates`]) shows right of the tabs,
 //! at the right end of the room between them and the jump button. The tabs sit between two
 //! slots of equal width, so they stay exactly where they are with and without the pill. The
-//! pill lives only in its slot and is cut at the slot's edges where that is too narrow; the jump
-//! button and the window's buttons keep their place.
+//! pill lives only in its slot: it reads `<version> is available` where the slot has room for
+//! that, shows the version alone in a narrower one, and is cut at the slot's edges where even
+//! that does not fit. The jump button and the window's buttons keep their place.
 //!
 //! When Partitur draws the window's frame itself, the window's minimize, maximize and close
 //! buttons follow the jump button in the right corner, and dragging the bar anywhere outside
@@ -61,7 +62,7 @@ pub(crate) const TABS: [Tab; 4] = [Tab::Projects, Tab::Session, Tab::Spec, Tab::
 /// window and how much room it keeps free at its left; `maximized` turns the maximize button
 /// into the one that restores the window. While the bar is `pressed` it reports the mouse's
 /// moves over it, the first of which starts moving the window, and the button's release.
-/// With an `update` label the bar also shows the pill that announces a newer release.
+/// With the `update` version the bar also shows the pill that announces that release.
 pub(crate) fn toolbar<'a>(
     active: Tab,
     enabled: impl Fn(Tab) -> bool,
@@ -83,15 +84,9 @@ pub(crate) fn toolbar<'a>(
     // The tabs sit between two slots of equal width, so they stay where they are whether or not
     // the pill shows; the pill lives in the right slot only, right-aligned, and is cut at that
     // slot's edges where it is too wide.
-    let pill_slot = match update {
-        Some(label) => container(updates::pill(label))
-            .width(Length::FillPortion(1))
-            .height(Length::Fill)
-            .padding(Padding::ZERO.right(8))
-            .align_x(Alignment::End)
-            .align_y(Alignment::Center)
-            .clip(true),
-        None => container(Space::new()).width(Length::FillPortion(1)),
+    let pill_slot: Element<'a, Message> = match update {
+        Some(version) => updates::pill_slot(version),
+        None => Space::new().width(Length::FillPortion(1)).into(),
     };
     let middle = row![Space::new().width(Length::FillPortion(1)), tabs, pill_slot]
         .height(Length::Fill)
