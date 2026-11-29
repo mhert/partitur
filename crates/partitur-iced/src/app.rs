@@ -12,7 +12,10 @@
 //! the viewer closes the page view it shows an HTML drawing in, and the window's resizes,
 //! scale factor and the desktop's theme reach that view as they reach the widgets. A
 //! session that leaves the tree, deleted or closed with its project, is forgotten by every
-//! part of the state that keeps something per session ([`forget_sessions`]).
+//! part of the state that keeps something per session ([`forget_sessions`]). The window's
+//! focus and what the desktop notifier reports go to [`notices`], which also brings the
+//! sessions' notices up to date after every message but the streamed ones and asks the desktop
+//! for the user's attention when one was shown.
 
 use std::cell::OnceCell;
 use std::path::PathBuf;
@@ -24,8 +27,8 @@ use iced::widget::{column, image};
 use iced::{Element, Event, Subscription, Task, event, keyboard, system, time, window};
 use partitur_core::widget_host::{NoWidgetHost, ViewId, WidgetHost, WidgetHostEvent};
 use partitur_core::{
-    App, AppError, BackendEvent, FilesEvent, GitEvent, ProcessEnv, SessionId, StoreEvent, ToolCall,
-    TreeModel,
+    App, AppError, BackendEvent, FilesEvent, GitEvent, NotifierEvent, ProcessEnv, SessionId,
+    StoreEvent, ToolCall, TreeModel,
 };
 
 use crate::branch_controls::ExistingPick;
@@ -39,7 +42,7 @@ use crate::session_view::{self, SessionMessage, SessionState, question};
 use crate::spec_view::state::{self as flow, FlowMessage, FlowState};
 use crate::viewer::{self, Prepared, Shown, Viewer};
 use crate::widgets::{self, WidgetViewMessage, Widgets};
-use crate::{bridge, layout, previews, spec_view, theme, toolbar};
+use crate::{bridge, layout, notices, previews, spec_view, theme, toolbar};
 
 /// The views the toolbar switches between.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +175,10 @@ pub enum Message {
     WidgetView(ViewId, WidgetViewMessage),
     /// The window's scale factor, at the start and whenever it changes.
     Rescaled(f32),
+    /// The desktop notifier reported a click on a notice or a failure.
+    Notifier(NotifierEvent),
+    /// The window gained the focus (`true`) or lost it (`false`).
+    Focus(bool),
 }
 
 /// The state of the interface: the core [`App`] and what only the interface remembers.
@@ -230,7 +237,9 @@ pub struct State {
 /// First the app reports the children that wait for their orchestrator
 /// ([`App::report_waiting_at_start`]); a report waits for the transcripts it reads to load
 /// in the background, the error of a report that failed is shown in the error bar, when it
-/// arrives, and that child waits for the user.
+/// arrives, and that child waits for the user. Then the sessions' notices take what holds as
+/// their starting point ([`App::sync_notifications`]), so only the sessions found interrupted
+/// at start notify for it.
 pub fn boot(
     mut app: App,
     events: UnboundedReceiver<BackendEvent>,
@@ -238,6 +247,8 @@ pub fn boot(
 ) -> (State, Task<Message>) {
     let mut error = None;
     report(&mut error, app.report_waiting_at_start());
+    // What holds now is what the sessions' notices are compared with from here on.
+    app.sync_notifications();
     let state = State {
         projects: ProjectsState {
             cursor: app.current_session(),
@@ -292,7 +303,8 @@ pub fn boot(
 /// git state for the tab's Git card while the tab is open.
 ///
 /// After every message that is not streamed (those named below), the new-session sheet's
-/// existing-branch picker is kept in step with the branches the sheet offers.
+/// existing-branch picker is kept in step with the branches the sheet offers, and the
+/// sessions' desktop notices are brought up to date (see [`notices::sync`]).
 ///
 /// After every message the Session tab brings the window of rows its transcript lays out up
 /// to date, then the shown session's widgets follow (see [`widgets::sync`]), and the previews
@@ -300,7 +312,8 @@ pub fn boot(
 /// loop (see [`previews::sync`]); when the tab is shown again, its transcript stands at its
 /// end. A widget's frame, the pointer's look it asks for and pointer input over a widget are
 /// left out: they arrive many times a second, and none of them changes which entries there
-/// are, how they are laid out or which widgets are read. Widget messages also never
+/// are, how they are laid out or which widgets are read, nor any session's state, so no
+/// notice can follow from them. Widget messages also never
 /// change the sessions, so the split cards' re-check does not watch them. A change of tab closes the Projects
 /// tab's title field, keeping the old title. A disabled tab is never left showing: the
 /// Session tab takes the place of a disabled Spec tab while a session is selected, and the
@@ -344,14 +357,14 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     if tab != Tab::Session && state.tab == Tab::Session {
         session_view::shows_the_end(&mut state.session);
     }
-    let previews = if streaming {
-        Task::none()
+    let (previews, notices) = if streaming {
+        (Task::none(), Task::none())
     } else {
         new_session_sheet::sync(state);
-        follow_up(state)
+        (follow_up(state), notices::sync(state))
     };
     env_git(state, tab);
-    Task::batch([task, previews])
+    Task::batch([task, previews, notices])
 }
 
 /// What follows every message that is not streamed, as [`update`] describes: the Session
@@ -530,6 +543,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         message @ (Message::Widget(_) | Message::WidgetView(..) | Message::Rescaled(_)) => {
             widgets::update(state, message)
         }
+        message @ (Message::Notifier(_) | Message::Focus(_)) => notices::update(state, message),
     }
 }
 
@@ -769,13 +783,14 @@ fn covered<'a, 't>(
 /// The keyboard shortcuts (Ctrl+K opens the jump panel; Ctrl+1 to Ctrl+4 select a tab; the
 /// bare keys Tab, the arrows, Enter, Escape, N, A, D, G, F2 and 1 to 6 go to whoever answers
 /// to them),
-/// the desktop's changes between light and dark, the window's changes of its scale factor,
-/// and a tick every 30 seconds. When the toolbar draws the window's buttons, every resize of
-/// the window asks again whether it is maximized.
+/// the desktop's changes between light and dark, the window's changes of its scale factor and
+/// of its focus, and a tick every 30 seconds. When the toolbar draws the window's buttons,
+/// every resize of the window asks again whether it is maximized.
 pub fn subscription(state: &State) -> Subscription<Message> {
     let mut subscriptions = vec![
         event::listen_with(key_message),
         event::listen_with(rescaled),
+        event::listen_with(focus_message),
         system::theme_changes().map(Message::SystemTheme),
         time::every(TICK).map(|_| Message::Tick),
     ];
@@ -811,6 +826,19 @@ pub(crate) fn key_message(
 fn rescaled(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
     match event {
         Event::Window(window::Event::Rescaled(scale)) => Some(Message::Rescaled(scale)),
+        _ => None,
+    }
+}
+
+/// Whether the window gained or lost the focus, if `event` reports either.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "`event::listen_with` hands the event over by value"
+)]
+fn focus_message(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        Event::Window(window::Event::Focused) => Some(Message::Focus(true)),
+        Event::Window(window::Event::Unfocused) => Some(Message::Focus(false)),
         _ => None,
     }
 }
@@ -961,12 +989,13 @@ mod tests {
     use iced::widget::Id;
     use iced_test::simulator;
     use partitur_core::testing::{
-        MemoryGit, MemoryStore, RecordingBackend, RecordingReply, single_claude,
+        MemoryGit, MemoryStore, NotifierCall, RecordingBackend, RecordingNotifier, RecordingReply,
+        single_claude,
     };
     use partitur_core::{
         AgentUpdate, App, BackendEvent, Drawing, DrawingKind, GitRequestId, GlobalSettings,
-        OrchestratorTool, PROPOSAL_RECORDED, PartiturTool, ProposedChild, QuestionId, RepositoryId,
-        SessionId, TranscriptRecord,
+        NoticeKey, NotifierEvent, OrchestratorTool, PROPOSAL_RECORDED, PartiturTool, ProposedChild,
+        QuestionId, RepositoryId, SessionId, TranscriptRecord,
     };
 
     use partitur_core::Store as _;
@@ -2007,5 +2036,283 @@ mod tests {
         assert!(state.maximized);
         apply(&mut state, [Message::Maximized(false)]);
         assert!(!state.maximized);
+    }
+
+    /// Hands the app of `state` a notifier that records what it is asked to show.
+    fn notified(state: &mut State) -> RecordingNotifier {
+        let notifier = RecordingNotifier::new();
+        state.app.set_notifier(Box::new(notifier.clone()));
+        notifier
+    }
+
+    /// The bodies of the notices `notifier` was asked to show, oldest first.
+    fn shown_bodies(notifier: &RecordingNotifier) -> Vec<String> {
+        notifier
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                NotifierCall::Show(notice) => Some(notice.body),
+                NotifierCall::Withdraw(_) => None,
+            })
+            .collect()
+    }
+
+    /// The backend's report that the turn of `session` failed.
+    fn failure(session: &SessionId) -> Message {
+        Message::Backend(BackendEvent::Update {
+            session: session.clone(),
+            update: AgentUpdate::Failed("the agent crashed".into()),
+        })
+    }
+
+    /// What `task` asks of the window, in order, answering every question for the latest
+    /// window with `window`.
+    fn window_actions(task: Task<Message>, window: window::Id) -> Vec<String> {
+        use futures::StreamExt;
+        use iced_test::runtime::{self, Action};
+
+        let Some(mut actions) = runtime::task::into_stream(task) else {
+            return Vec::new();
+        };
+        let mut asked = Vec::new();
+        while let Some(action) = futures::executor::block_on(actions.next()) {
+            let Action::Window(action) = action else {
+                continue;
+            };
+            match action {
+                runtime::window::Action::GetLatest(reply) => {
+                    asked.push("latest".to_owned());
+                    let _ = reply.send(Some(window));
+                }
+                runtime::window::Action::RequestUserAttention(id, attention) => {
+                    assert_eq!(id, window);
+                    asked.push(format!("attention {attention:?}"));
+                }
+                runtime::window::Action::GainFocus(id) => {
+                    assert_eq!(id, window);
+                    asked.push("focus".to_owned());
+                }
+                _ => asked.push("another".to_owned()),
+            }
+        }
+        asked
+    }
+
+    #[test]
+    fn focus_events_reach_the_core() {
+        let mut fixture = plain();
+        let notifier = notified(&mut fixture.state);
+        let session = fixture.session.clone();
+
+        apply(
+            &mut fixture.state,
+            [Message::Focus(false), failure(&session)],
+        );
+
+        let bodies = shown_bodies(&notifier);
+        assert!(
+            bodies.iter().any(|body| body.ends_with("— failed")),
+            "{bodies:?}"
+        );
+    }
+
+    #[test]
+    fn boot_takes_what_holds_as_the_notices_starting_point() {
+        let dir = crate::test_support::temp_dir();
+        let (backends, default) = single_claude();
+        let store = MemoryStore::new();
+        let backend = RecordingBackend::default();
+        let files =
+            partitur_core::testing::MemoryFiles::on_disk().with_settings_from(store.clone());
+        let mut app = App::load(
+            Box::new(backend.clone()),
+            Box::new(store.clone()),
+            Box::new(store),
+            Box::new(MemoryGit::new()),
+            Box::new(files.clone()),
+            backends,
+            default,
+            GlobalSettings::default(),
+            Box::new(partitur_core::testing::FixedClock::default()),
+        )
+        .unwrap();
+        let project = partitur_core::testing::open_project(&mut app, &files, dir.path()).unwrap();
+        let session = app
+            .new_session(project, partitur_core::Scope::Project)
+            .unwrap();
+        let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+        let notifier = notified(&mut state);
+        // The focus is told to the core directly, so the failure's update is the first to
+        // sync after boot: only boot's own sync lets it count as a change.
+        state.app.set_window_focused(false);
+        let request = backend
+            .calls()
+            .iter()
+            .find_map(partitur_core::testing::Call::as_new_session)
+            .map(|(request, _, _)| request)
+            .unwrap();
+
+        apply(
+            &mut state,
+            [Message::Backend(BackendEvent::RequestFailed {
+                request,
+                session: session.clone(),
+                error: partitur_core::SessionFailure::AgentExited,
+            })],
+        );
+
+        let bodies = shown_bodies(&notifier);
+        assert!(
+            bodies.iter().any(|body| body.ends_with("— failed")),
+            "{bodies:?}"
+        );
+    }
+
+    #[test]
+    fn nothing_shows_while_the_window_is_focused() {
+        let mut fixture = plain();
+        let notifier = notified(&mut fixture.state);
+        let session = fixture.session.clone();
+
+        apply(
+            &mut fixture.state,
+            [Message::Focus(true), failure(&session)],
+        );
+        // Seen while focused, the failure does not show once the focus is gone either.
+        apply(&mut fixture.state, [Message::Focus(false)]);
+
+        assert_eq!(shown_bodies(&notifier), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_shown_notice_asks_the_desktop_for_the_users_attention() {
+        let mut fixture = plain();
+        let _notifier = notified(&mut fixture.state);
+        let session = fixture.session.clone();
+        apply(&mut fixture.state, [Message::Focus(false)]);
+        let window = window::Id::unique();
+
+        let task = update(&mut fixture.state, failure(&session));
+
+        assert_eq!(
+            window_actions(task, window),
+            ["latest", "attention Some(Informational)"]
+        );
+        // The request is handed out once.
+        assert!(!fixture.state.app.take_attention_request());
+        assert_eq!(
+            window_actions(update(&mut fixture.state, Message::Tick), window),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_click_opens_the_session() {
+        let mut fixture = orchestrated();
+        let child = fixture.child.clone();
+        fixture.state.tab = Tab::Projects;
+        let window = window::Id::unique();
+
+        let task = update(
+            &mut fixture.state,
+            Message::Notifier(NotifierEvent::Clicked(NoticeKey::Session(child.clone()))),
+        );
+
+        assert_eq!(fixture.state.app.current_session(), Some(child.clone()));
+        assert_eq!(fixture.state.tab, Tab::Session);
+        assert_eq!(fixture.state.projects.cursor, Some(child));
+        assert_eq!(fixture.state.error, None);
+        assert_eq!(window_actions(task, window), ["latest", "focus"]);
+    }
+
+    #[test]
+    fn a_click_on_a_childs_permission_opens_the_orchestrator() {
+        use partitur_core::{
+            PermissionId, PermissionKind, PermissionOption, PermissionOptionId, ToolCallId,
+            ToolKind,
+        };
+
+        let mut fixture = orchestrated();
+        let child = fixture.child.clone();
+        let orchestrator = fixture.orchestrator.clone();
+        let _notifier = notified(&mut fixture.state);
+        apply(
+            &mut fixture.state,
+            [Message::Backend(BackendEvent::Update {
+                session: child.clone(),
+                update: AgentUpdate::PermissionRequested {
+                    id: PermissionId(1),
+                    tool_call_id: ToolCallId::new("t-1"),
+                    title: "Run cargo test".into(),
+                    kind: ToolKind::Execute,
+                    options: vec![PermissionOption {
+                        id: PermissionOptionId::new("allow"),
+                        name: "Allow once".into(),
+                        kind: PermissionKind::AllowOnce,
+                    }],
+                    name: None,
+                    locations: Vec::new(),
+                    partitur_tool: false,
+                },
+            })],
+        );
+        // Somewhere else first, so the click has to bring the orchestrator back.
+        apply(&mut fixture.state, [Message::SelectSession(child.clone())]);
+        fixture.state.tab = Tab::Projects;
+
+        apply(
+            &mut fixture.state,
+            [Message::Notifier(NotifierEvent::Clicked(
+                NoticeKey::Session(child),
+            ))],
+        );
+
+        assert_eq!(fixture.state.app.current_session(), Some(orchestrator));
+        assert_eq!(fixture.state.tab, Tab::Session);
+        assert_eq!(fixture.state.error, None);
+    }
+
+    #[test]
+    fn a_click_for_a_session_that_is_gone_does_nothing() {
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Projects;
+        let current = fixture.state.app.current_session();
+
+        apply(
+            &mut fixture.state,
+            [Message::Notifier(NotifierEvent::Clicked(
+                NoticeKey::Session(SessionId::new()),
+            ))],
+        );
+
+        assert_eq!(fixture.state.app.current_session(), current);
+        assert_eq!(fixture.state.tab, Tab::Projects);
+        assert_eq!(fixture.state.error, None);
+    }
+
+    #[test]
+    fn a_notifier_failure_shows_once_in_the_error_bar() {
+        let mut state = state();
+        let failed = |text: &str| Message::Notifier(NotifierEvent::Failed(text.into()));
+
+        apply(&mut state, [failed("no notification server")]);
+        assert_eq!(state.error.as_deref(), Some("no notification server"));
+
+        apply(&mut state, [Message::DismissError, failed("still none")]);
+        assert_eq!(state.error, None);
+    }
+
+    #[test]
+    fn the_windows_focus_events_become_focus_messages() {
+        let status = event::Status::Ignored;
+        let id = window::Id::unique();
+        let message = |event| focus_message(Event::Window(event), status, id);
+
+        assert_eq!(message(window::Event::Focused), Some(Message::Focus(true)));
+        assert_eq!(
+            message(window::Event::Unfocused),
+            Some(Message::Focus(false))
+        );
+        assert_eq!(message(window::Event::Rescaled(2.0)), None);
     }
 }

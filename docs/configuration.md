@@ -86,8 +86,8 @@ thinking = "summarized"
   Windows the backends are resolved once the window opens, so opening a session on that
   backend fails with the message that the command is not on `PATH`, and every other backend
   works.
-- A top-level `worktree_path` sets where new worktrees go, and a top-level `link_opener` what
-  a clicked link opens with; see [Settings](#settings).
+- A top-level `worktree_path` sets where new worktrees go, a top-level `link_opener` what
+  a clicked link opens with and a top-level `notify` which events send a desktop notification; see [Settings](#settings).
 - A top-level `window_frame` is `"partitur"` (the default) or `"system"`; any other value is
   an error. With `"partitur"` the toolbar is the window's title bar: drag its empty area to
   move the window, double-click it to maximize or restore it and right-click it for the
@@ -269,6 +269,7 @@ error.
 | --------------- | --------------------------- | ----------------------------------- |
 | `worktree_path` | global, project, repository | `{repo_path}/../{repo}-wt/{branch}` |
 | `link_opener`   | global, project, repository | the system's default handler        |
+| `notify`        | global, project, repository | every event                         |
 
 `worktree_path` is the pattern of the folder a new Worktree session or child gets (also one
 that adds a worktree for an existing branch; a branch's existing worktree keeps its folder):
@@ -298,7 +299,27 @@ that adds a worktree for an existing branch; a branch's existing worktree keeps 
   started in the background; when it cannot be started, or the settings could not be read,
   the error bar says why and nothing opens.
 
-Both settings are given the same way:
+`notify` lists the events a desktop notification is sent for, by name. It is the one setting
+whose value is a list of strings:
+
+- Unset at every level, all of the events notify. `notify = []` turns notifications off.
+- A more specific level replaces the list; it does not merge with the less specific one.
+- A name that is not one of the events below is an error. These are the events:
+  - `permission`: a session gets a permission request that waits for the user.
+  - `question`: a session asks the user a question (`ask_user`).
+  - `gate`: a session reaches a workflow gate that waits for the user.
+  - `proposal`: a session has an undecided proposal (an orchestrator's split or a proposed
+    session).
+  - `running`: a turn starts.
+  - `done`: a turn finished and the user has not looked at it yet.
+  - `idle`: nothing happens (after a look at Done, a stop, and so on).
+  - `failed`: the session could not be created or broke down.
+  - `interrupted`: Partitur's close left the session in a turn.
+- Each event but `proposal` has a `child_` form (`child_permission`, `child_question`,
+  `child_gate`, `child_running`, `child_done`, `child_idle`, `child_failed`,
+  `child_interrupted`) for the children of an orchestrator.
+
+All of the settings are given the same way:
 
 - The global level is a top-level key of `config.toml`; an invalid value stops the start
   with an error naming the file:
@@ -306,20 +327,24 @@ Both settings are given the same way:
   ```toml
   worktree_path = "~/worktrees/{repo}/{branch}"
   link_opener = "firefox -P work"
+  notify = ["permission", "question", "gate", "proposal"]
   ```
 
 - The project and repository levels live in the project's `settings.toml`, in these sections:
   `[project]`, `[repository.<name>]` and `[repository.<name>.folder."<path>"]`. Every value
-  is a string. Neither setting can be set for a folder, so no setting is allowed there yet.
+  is a string, but `notify`'s, which is a list of strings. No setting can be set for a folder
+  yet.
 
   ```toml
   [project]
   worktree_path = "~/worktrees/{project}/{repo}/{branch}"
   link_opener = "firefox -P work"
+  notify = ["permission", "question", "gate", "proposal"]
 
   [repository.api]
   worktree_path = "{repo_path}/../api-trees/{branch}"
   link_opener = "chromium --new-window"
+  notify = ["done"]
   ```
 
 - Partitur reads this file when it starts (or, for a project opened later, when the project

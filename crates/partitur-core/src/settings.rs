@@ -13,6 +13,7 @@ use thiserror::Error;
 
 use crate::ids::RepositoryId;
 use crate::link_opener::{LinkOpener, LinkOpenerError};
+use crate::notify_event::{NotifyEventError, NotifyEvents};
 use crate::worktree_path::{PatternError, WorktreePattern};
 
 /// Where a settings layer sits in the hierarchy.
@@ -59,28 +60,56 @@ pub enum SettingError {
     /// The value of `link_opener` is not a usable command.
     #[error(transparent)]
     LinkOpener(#[from] LinkOpenerError),
+    /// The setting is a list of strings and was given a single string.
+    #[error("{0} must be a list of strings")]
+    NotAList(String),
+    /// The setting is a single string and was given a list.
+    #[error("{0} must be a string")]
+    NotAString(String),
+    /// The value of `notify` names an event that does not exist.
+    #[error(transparent)]
+    Notify(#[from] NotifyEventError),
 }
 
 /// Stores a setting's value in a layer.
 type Setter = fn(&mut SettingsLayer, &str) -> Result<(), SettingError>;
 
+/// Stores a setting's list of strings in a layer.
+type ListSetter = fn(&mut SettingsLayer, &[String]) -> Result<(), SettingError>;
+
+/// How a setting's value is given and stored.
+enum Kind {
+    /// One string.
+    Text(Setter),
+    /// A list of strings.
+    List(ListSetter),
+}
+
 /// Every setting key, the levels it may be set at, and how it is stored.
-const KEYS: &[(&str, &[Level], Setter)] = &[
+const KEYS: &[(&str, &[Level], Kind)] = &[
     (
         "worktree_path",
         &[Level::Global, Level::Project, Level::Repository],
-        |layer, value| {
+        Kind::Text(|layer, value| {
             layer.worktree_path = Some(WorktreePattern::parse(value)?);
             Ok(())
-        },
+        }),
     ),
     (
         "link_opener",
         &[Level::Global, Level::Project, Level::Repository],
-        |layer, value| {
+        Kind::Text(|layer, value| {
             layer.link_opener = Some(LinkOpener::parse(value)?);
             Ok(())
-        },
+        }),
+    ),
+    (
+        "notify",
+        &[Level::Global, Level::Project, Level::Repository],
+        Kind::List(|layer, values| {
+            layer.notify = Some(NotifyEvents::parse(values)?);
+            Ok(())
+        }),
     ),
 ];
 
@@ -89,6 +118,7 @@ const KEYS: &[(&str, &[Level], Setter)] = &[
 pub struct SettingsLayer {
     worktree_path: Option<WorktreePattern>,
     link_opener: Option<LinkOpener>,
+    notify: Option<NotifyEvents>,
 }
 
 impl SettingsLayer {
@@ -97,11 +127,40 @@ impl SettingsLayer {
     /// # Errors
     ///
     /// Returns [`SettingError::UnknownKey`] for a key no setting has,
-    /// [`SettingError::NotAtLevel`] when the setting is not allowed at `level`, and
+    /// [`SettingError::NotAtLevel`] when the setting is not allowed at `level`,
+    /// [`SettingError::NotAList`] for a setting that is a list, and
     /// [`SettingError::Pattern`] or [`SettingError::LinkOpener`] when `value` is not valid for
     /// the setting.
     pub fn set(&mut self, level: Level, key: &str, value: &str) -> Result<(), SettingError> {
-        let (_, levels, setter) = KEYS
+        match Self::kind(level, key)? {
+            Kind::Text(setter) => setter(self, value),
+            Kind::List(_) => Err(SettingError::NotAList(key.to_owned())),
+        }
+    }
+
+    /// Sets the list setting `key` to `values` for a layer at `level`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SettingError::UnknownKey`] for a key no setting has,
+    /// [`SettingError::NotAtLevel`] when the setting is not allowed at `level`,
+    /// [`SettingError::NotAString`] for a setting that is a single string, and
+    /// [`SettingError::Notify`] when `values` names an event that does not exist.
+    pub fn set_list(
+        &mut self,
+        level: Level,
+        key: &str,
+        values: &[String],
+    ) -> Result<(), SettingError> {
+        match Self::kind(level, key)? {
+            Kind::List(setter) => setter(self, values),
+            Kind::Text(_) => Err(SettingError::NotAString(key.to_owned())),
+        }
+    }
+
+    /// The way the setting `key` is stored, when it exists and is allowed at `level`.
+    fn kind(level: Level, key: &str) -> Result<&'static Kind, SettingError> {
+        let (_, levels, kind) = KEYS
             .iter()
             .find(|(name, _, _)| *name == key)
             .ok_or_else(|| SettingError::UnknownKey(key.to_owned()))?;
@@ -111,7 +170,7 @@ impl SettingsLayer {
                 level,
             });
         }
-        setter(self, value)
+        Ok(kind)
     }
 
     /// The worktree path pattern this layer sets, if any.
@@ -122,6 +181,11 @@ impl SettingsLayer {
     /// The command links are opened with that this layer sets, if any.
     pub fn link_opener(&self) -> Option<&LinkOpener> {
         self.link_opener.as_ref()
+    }
+
+    /// The notification events this layer switches on, if it sets any.
+    pub fn notify(&self) -> Option<&NotifyEvents> {
+        self.notify.as_ref()
     }
 }
 
@@ -207,6 +271,26 @@ impl ProjectSettings {
         .cloned()
         .unwrap_or_default()
     }
+
+    /// The notification events switched on for a session at `repository`'s level, or at the
+    /// project's when `repository` is `None`, falling back to `global` and then to every event.
+    pub fn notify(
+        &self,
+        global: &SettingsLayer,
+        repository: Option<&RepositoryId>,
+    ) -> NotifyEvents {
+        let repository = repository.and_then(|id| self.repositories.get(id));
+        [
+            repository.map(|settings| &settings.layer),
+            Some(&self.project),
+            Some(global),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(SettingsLayer::notify)
+        .cloned()
+        .unwrap_or_default()
+    }
 }
 
 /// The user's global settings from `config.toml`.
@@ -223,6 +307,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::notify_event::NotifyEvent;
 
     fn layer_with(pattern: &str) -> SettingsLayer {
         let mut layer = SettingsLayer::default();
@@ -320,6 +405,116 @@ mod tests {
         assert_eq!(
             opener(&unset, &SettingsLayer::default(), None),
             "the system's default handler"
+        );
+    }
+
+    fn notify_with(names: &[&str]) -> SettingsLayer {
+        let mut layer = SettingsLayer::default();
+        let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+        layer.set_list(Level::Project, "notify", &names).unwrap();
+        layer
+    }
+
+    #[test]
+    fn notify_is_a_list_setting() {
+        let mut layer = SettingsLayer::default();
+        layer
+            .set_list(Level::Project, "notify", &["done".into()])
+            .unwrap();
+        let events = layer.notify().unwrap();
+        assert!(events.contains(NotifyEvent::Done));
+        assert!(!events.contains(NotifyEvent::Running));
+        assert_eq!(
+            layer.set(Level::Project, "notify", "done"),
+            Err(SettingError::NotAList("notify".into()))
+        );
+        assert_eq!(
+            layer.set_list(Level::Global, "link_opener", &[]),
+            Err(SettingError::NotAString("link_opener".into()))
+        );
+        assert_eq!(
+            layer.set_list(Level::Project, "colour", &[]),
+            Err(SettingError::UnknownKey("colour".into()))
+        );
+        assert_eq!(
+            layer.set_list(Level::Project, "notify", &["nope".into()]),
+            Err(SettingError::Notify(NotifyEventError::Unknown(
+                "nope".into()
+            )))
+        );
+        assert!(SettingsLayer::default().notify().is_none());
+        assert_eq!(
+            SettingError::NotAList("notify".into()).to_string(),
+            "notify must be a list of strings"
+        );
+        assert_eq!(
+            SettingError::NotAString("link_opener".into()).to_string(),
+            "link_opener must be a string"
+        );
+    }
+
+    #[test]
+    fn notify_cannot_be_set_for_a_folder() {
+        let mut layer = SettingsLayer::default();
+        for level in [Level::Global, Level::Project, Level::Repository] {
+            assert!(layer.set_list(level, "notify", &[]).is_ok());
+        }
+        assert_eq!(
+            layer.set_list(Level::Folder, "notify", &[]),
+            Err(SettingError::NotAtLevel {
+                key: "notify".into(),
+                level: Level::Folder
+            })
+        );
+        assert_eq!(
+            layer.set(Level::Folder, "notify", "done"),
+            Err(SettingError::NotAtLevel {
+                key: "notify".into(),
+                level: Level::Folder
+            })
+        );
+    }
+
+    #[test]
+    fn notify_resolves_like_link_opener() {
+        let only = |events: &NotifyEvents, wanted: NotifyEvent| {
+            NotifyEvent::ALL
+                .into_iter()
+                .all(|event| events.contains(event) == (event == wanted))
+        };
+        let global = notify_with(&["done"]);
+        let mut settings = ProjectSettings {
+            project: notify_with(&["idle"]),
+            ..ProjectSettings::default()
+        };
+        settings.repositories.insert(
+            id("api"),
+            RepositorySettings {
+                layer: notify_with(&["failed"]),
+                folders: BTreeMap::new(),
+            },
+        );
+        settings
+            .repositories
+            .insert(id("web"), RepositorySettings::default());
+
+        assert!(only(
+            &settings.notify(&global, Some(&id("api"))),
+            NotifyEvent::Failed
+        ));
+        assert!(only(&settings.notify(&global, None), NotifyEvent::Idle));
+        assert!(only(
+            &settings.notify(&global, Some(&id("web"))),
+            NotifyEvent::Idle
+        ));
+        let unset = ProjectSettings::default();
+        assert!(only(
+            &unset.notify(&global, Some(&id("api"))),
+            NotifyEvent::Done
+        ));
+        assert_eq!(
+            unset.notify(&SettingsLayer::default(), None),
+            NotifyEvents::default()
         );
     }
 

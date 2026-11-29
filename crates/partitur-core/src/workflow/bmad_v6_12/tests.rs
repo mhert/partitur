@@ -1166,6 +1166,7 @@ fn story_order_documents_list_their_stories() {
         files: Vec::new(),
         done: false,
         current: false,
+        worker: None,
     };
     assert_eq!(
         view(&status).2,
@@ -1755,6 +1756,7 @@ fn a_run_shows_its_steps_by_name_on_its_rail() {
                     phases: vec!["build".into(), "review".into()],
                     active: None,
                     state: StepState::Upcoming,
+                    doc: None,
                 },
                 plain("retro", StepState::Upcoming),
             ],
@@ -1998,13 +2000,15 @@ fn project_in_review() -> Vec<(u64, WorkflowEvent)> {
     ]
 }
 
-/// The story loop on a run's rail.
+/// The story loop on the rail of a run whose stories are planned: a click on it opens their
+/// list.
 fn story_loop(label: &str, active: Option<usize>, state: StepState) -> RailStep {
     RailStep::Loop {
         label: label.into(),
         phases: vec!["build".into(), "review".into()],
         active,
         state,
+        doc: Some("stories".into()),
     }
 }
 
@@ -2044,10 +2048,17 @@ fn the_project_rail_shows_the_loop_with_epic_and_story_counts() {
         story_loop("epic 2 of 4 · story 3 of 8", None, StepState::Current)
     );
 
-    // Before any story the loop counts what is planned.
+    // Before any story the loop counts what is planned, and with no story planned it has
+    // no list to open.
     assert_eq!(
         the_loop(&fold(&events[..1])),
-        story_loop("stories", None, StepState::Upcoming)
+        RailStep::Loop {
+            label: "stories".into(),
+            phases: vec!["build".into(), "review".into()],
+            active: None,
+            state: StepState::Upcoming,
+            doc: None,
+        }
     );
     assert_eq!(
         the_loop(&fold(&events[..2])),
@@ -2192,6 +2203,7 @@ fn the_story_list_document_marks_done_and_current() {
             files: Vec::new(),
             done: true,
             current: false,
+            worker: None,
         }
     );
     assert_eq!(
@@ -2202,6 +2214,7 @@ fn the_story_list_document_marks_done_and_current() {
             files: Vec::new(),
             done: false,
             current: true,
+            worker: None,
         }
     );
     assert_eq!(tasks.rows.iter().filter(|row| row.done).count(), 1);

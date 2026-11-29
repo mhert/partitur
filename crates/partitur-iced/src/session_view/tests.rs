@@ -1334,7 +1334,7 @@ fn while_the_user_selects_streamed_rows_keep_the_first_row_laid_out() {
 fn assumed_extent(fixture: &Fixture, key: RowKey) -> f32 {
     let model = fixture.state.app.session_view().unwrap();
     let all = entries::rows(&model);
-    let width = text_width(&model, fixture.state.session.visible);
+    let width = text_width(fixture.state.session.visible);
     let extents = entries::extents(&model, &fixture.state.session.heights, &all, width);
     let index = all.iter().position(|row| row.key == key).unwrap();
     extents[index]
@@ -1406,9 +1406,7 @@ fn a_row_above_the_viewport_that_turns_out_taller_scrolls_nothing() {
 }
 
 #[test]
-fn rows_are_estimated_at_the_width_of_the_column() {
-    let fixture = long_transcript();
-    let model = fixture.state.app.session_view().unwrap();
+fn rows_are_estimated_at_the_width_of_the_frame() {
     let wide = Visible {
         width: 1600.0,
         ..AT_THE_TOP
@@ -1418,14 +1416,9 @@ fn rows_are_estimated_at_the_width_of_the_column() {
         ..AT_THE_TOP
     };
 
-    assert!((text_width(&model, None) - COLUMN_WIDTH).abs() < 1e-3);
-    assert!((text_width(&model, Some(wide)) - COLUMN_WIDTH).abs() < 1e-3);
-    assert!((text_width(&model, Some(narrow)) - (600.0 - 2.0 * MARGIN_X)).abs() < 1e-3);
-    let orchestrator = SessionViewModel {
-        orchestrator: true,
-        ..model
-    };
-    assert!((text_width(&orchestrator, Some(wide)) - ORCHESTRATOR_COLUMN_WIDTH).abs() < 1e-3);
+    assert!((text_width(None) - FRAME_WIDTH).abs() < 1e-3);
+    assert!((text_width(Some(wide)) - FRAME_WIDTH).abs() < 1e-3);
+    assert!((text_width(Some(narrow)) - (600.0 - 2.0 * MARGIN_X)).abs() < 1e-3);
 }
 
 #[test]
@@ -1715,6 +1708,69 @@ fn pasted_files_become_chips() {
         [PathBuf::from("/tmp/a.png")]
     );
     assert_eq!(fixture.state.session.prompt.text().trim_end(), "");
+}
+
+/// Whether the prompt box holds the focus in `ui`.
+fn prompt_focused(
+    ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+    renderer: &iced::Renderer,
+) -> bool {
+    use iced::advanced::widget::operation::{Outcome, black_box, focusable};
+    let mut operation = focusable::is_focused(Id::new("prompt"));
+    ui.operate(renderer, &mut black_box(&mut operation));
+    matches!(operation.finish(), Outcome::Some(true))
+}
+
+#[test]
+fn the_prompt_keeps_the_focus_when_a_paste_adds_chips() {
+    use iced::advanced::widget::operation::focusable;
+    let dir = tempfile::tempdir().unwrap();
+    let mut fixture = fixture(Vec::new());
+    fixture.state.session.paste_dir = dir.path().join("partitur-paste");
+    let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
+        iced::Font::DEFAULT,
+        iced::Pixels(16.0),
+        None,
+    ))
+    .unwrap();
+    let size = Size::new(1024.0, 768.0);
+    let mut ui = UserInterface::build(
+        view(&fixture.state),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    ui.operate(&renderer, &mut focusable::focus::<()>(Id::new("prompt")));
+    assert!(prompt_focused(&mut ui, &renderer));
+    let mut cache = ui.into_cache();
+
+    // An image paste first shows the `pasting…` chip, then the image's own chip.
+    let saved = update(
+        &mut fixture.state,
+        session(SessionMessage::Pasted(Pasted::Image(pixel()))),
+    );
+    let mut ui = UserInterface::build(view(&fixture.state), size, cache, &mut renderer);
+    assert!(prompt_focused(&mut ui, &renderer), "while the image saves");
+    cache = ui.into_cache();
+
+    apply(&mut fixture.state, [first_message(saved)]);
+    let mut ui = UserInterface::build(view(&fixture.state), size, cache, &mut renderer);
+    assert!(
+        prompt_focused(&mut ui, &renderer),
+        "once the image is a chip"
+    );
+    cache = ui.into_cache();
+
+    // Removing the last chip keeps it as well.
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::RemoveAttachment(0))],
+    );
+    let mut ui = UserInterface::build(view(&fixture.state), size, cache, &mut renderer);
+    assert!(
+        prompt_focused(&mut ui, &renderer),
+        "once the chips are gone"
+    );
 }
 
 #[test]

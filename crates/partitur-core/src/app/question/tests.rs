@@ -571,6 +571,36 @@ fn cancel_keeps_waiting_for_an_open_gate() {
 }
 
 #[test]
+fn approving_a_gate_answers_the_open_question_with_the_approval_text() {
+    let mut fixture = fixture();
+    let session = plain(&mut fixture);
+    select(&mut fixture.app, &fixture.store, session.clone());
+    fixture.app.submit_prompt("start").unwrap();
+    call(
+        &mut fixture,
+        &session,
+        PartiturTool::from(ModuleEvent::from(
+            SuperpowersV7Event::RequestDesignApproval {
+                path: "design.md".into(),
+            },
+        )),
+    );
+    ask(&mut fixture, &session, &["a", "b"]);
+    end_turn(&mut fixture, &session);
+
+    fixture.app.approve_gate(session.clone()).unwrap();
+
+    let text = "Design approved. Write the implementation plan.";
+    assert_eq!(
+        questions(&fixture, &session),
+        [Some(QuestionOutcome::Answered(text.into()))]
+    );
+    assert_eq!(fixture.app.session(&session).unwrap().question, None);
+    end_turn(&mut fixture, &session);
+    assert_eq!(status(&fixture, &session), Status::Done);
+}
+
+#[test]
 fn cancel_keeps_waiting_for_an_undecided_proposal() {
     let mut fixture = fixture();
     let session = plain(&mut fixture);

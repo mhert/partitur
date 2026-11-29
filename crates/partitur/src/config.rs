@@ -58,6 +58,14 @@
 //! link_opener = "firefox -P work"
 //! ```
 //!
+//! A top-level `notify` lists the events a desktop notification is sent for, by name; left
+//! out, every event notifies, `[]` turns notifications off, and a name no event has stops the
+//! start the same way:
+//!
+//! ```toml
+//! notify = ["permission", "question", "gate", "proposal"]
+//! ```
+//!
 //! A top-level `window_frame` says who draws the window's title bar: `"partitur"` (the
 //! default) makes Partitur's toolbar the title bar, `"system"` keeps the desktop's own above
 //! it; any other value stops the start:

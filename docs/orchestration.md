@@ -109,11 +109,11 @@ folder is the repository.
   orchestrator's.
 - When a child's turn ends, its final message reaches the orchestrator as a prompt marked
   `child result · <repository> · <title>`, followed by the child's session id and, for a child
-  that reports a workflow, its step as the tree shows it (`execute · 4/11`). Results that
+  that reports a workflow, its step as the tree shows it (`execute · task 4/11`). Results that
   arrive while the orchestrator is busy wait, and are delivered one per turn in the order they
   arrived. `list_children` adds the same step to each child's line, and with it what the child
   waits for, as in
-  `- Fix API · api · session <id> · waiting for you · execute · 4/11 · waits at its checkpoint`;
+  `- Fix API · api · session <id> · waiting for you · execute · task 4/11 · waits at its checkpoint`;
   `get_child_result` adds that line under its header. A child without a workflow adds no step.
 - From the decision on, the orchestrator's transcript is a timeline: your decision, each
   child's result (`<repository> reported back:` over the child's message, or
@@ -189,7 +189,7 @@ folder is the repository.
   ```
   child waits · api · Fix API
   session <id>
-  execute · 4/11 · waits at its checkpoint
+  execute · task 4/11 · waits at its checkpoint
 
   <the child's final message>
 

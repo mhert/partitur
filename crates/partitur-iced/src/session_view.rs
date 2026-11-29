@@ -73,8 +73,8 @@ use std::sync::Arc;
 
 use iced::keyboard::{self, key};
 use iced::widget::{
-    Column, Id, Row, Space, button, column, container, markdown, operation, pick_list, row,
-    scrollable, space, stack, text, text_editor, toggler,
+    Column, Id, Row, Space, button, column, container, keyed_column, markdown, operation,
+    pick_list, row, scrollable, space, stack, text, text_editor, toggler,
 };
 use iced::{Alignment, Border, Element, Length, Padding, Pixels, Task, Theme};
 use partitur_core::{
@@ -87,6 +87,7 @@ use crate::controls::{BackendChoice, Choice, usage_fill, with_chevron};
 use crate::ellipsis::keep_start;
 use crate::icon::{Icon, icon};
 use crate::jump::JumpMessage;
+use crate::layout::{FRAME_WIDTH, MARGIN_X};
 use crate::markdown_cache::MarkdownCache;
 use crate::previews::Previews;
 use crate::status_pills::{in_turn, trailing};
@@ -108,16 +109,6 @@ const AUTO_ALLOW: &str = "auto-allow";
 
 /// The tallest the prompt box grows before it scrolls, in logical pixels.
 const PROMPT_MAX_HEIGHT: f32 = 200.0;
-
-/// The widest the transcript and the composer grow, in logical pixels.
-const COLUMN_WIDTH: f32 = 780.0;
-
-/// The widest they grow for an orchestrator, whose cards list several children, each with
-/// its prompt.
-const ORCHESTRATOR_COLUMN_WIDTH: f32 = 860.0;
-
-/// The space between the window's edge and the column, left and right.
-const MARGIN_X: f32 = 40.0;
 
 /// The space above the transcript, and the smaller one that parts it from the children's
 /// strip when there is one.
@@ -335,10 +326,9 @@ pub fn view<'a>(
     approvable: bool,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
-    let width = column_width(model);
     let mut page = column![breadcrumb::breadcrumb(&model.breadcrumb, trailing(model))];
     if let Some(workflow) = &model.workflow {
-        page = page.push(flow_rail::rail(workflow, approvable, tokens));
+        page = page.push(flow_rail::rail(workflow, None, approvable, tokens));
     }
     if let Some(archived) = model.archived {
         page = page.push(layout::archived_banner(&model.id, archived));
@@ -349,7 +339,6 @@ pub fn view<'a>(
     } else {
         page = page.push(centered(
             children_strip(model),
-            width,
             Padding::ZERO.top(under_strip),
         ));
         under_strip
@@ -364,7 +353,6 @@ pub fn view<'a>(
         // of the column.
         let transcript = scrollable(centered(
             entries::transcript(model, state, widgets, tokens),
-            width,
             Padding::ZERO.top(top),
         ))
         .anchor_bottom()
@@ -378,7 +366,6 @@ pub fn view<'a>(
     if model.archived.is_none() {
         page = page.push(centered(
             composer(model, state),
-            width,
             Padding::ZERO.top(12).bottom(16),
         ));
     }
@@ -388,32 +375,18 @@ pub fn view<'a>(
     container(page).into()
 }
 
-/// The widest the column of the session `model` grows.
-fn column_width(model: &SessionViewModel<'_>) -> f32 {
-    if model.orchestrator {
-        ORCHESTRATOR_COLUMN_WIDTH
-    } else {
-        COLUMN_WIDTH
-    }
-}
-
-/// How wide the transcript's rows of the session `model` are in the viewport `visible`:
-/// the column's width, or less when the window's margins leave less. Without a viewport
-/// the column is assumed to have room to grow to its widest.
-fn text_width(model: &SessionViewModel<'_>, visible: Option<Visible>) -> f32 {
-    let widest = column_width(model);
-    visible.map_or(widest, |visible| {
-        (visible.width - 2.0 * MARGIN_X).clamp(0.0, widest)
+/// How wide the transcript's rows are in the viewport `visible`: the frame's width, or less
+/// when the window's margins leave less. Without a viewport the frame is assumed to have
+/// room to grow to its widest.
+fn text_width(visible: Option<Visible>) -> f32 {
+    visible.map_or(FRAME_WIDTH, |visible| {
+        (visible.width - 2.0 * MARGIN_X).clamp(0.0, FRAME_WIDTH)
     })
 }
 
-/// `content` in a centered column at most `width` wide, with the window's margin left and
-/// right of it and `padding` above and below.
-fn centered(content: Element<'_, Message>, width: f32, padding: Padding) -> Element<'_, Message> {
-    container(container(content).width(Length::Fill).max_width(width))
-        .center_x(Length::Fill)
-        .padding(padding.left(MARGIN_X).right(MARGIN_X))
-        .into()
+/// `content` in the frame every tab shares, with `padding` above and below.
+fn centered(content: Element<'_, Message>, padding: Padding) -> Element<'_, Message> {
+    layout::framed(content, padding).into()
 }
 
 /// The strip of the session's children: one card each, in the order they were started, at
@@ -635,7 +608,7 @@ fn measured(state: &mut State, owner: &SessionId, key: RowKey, extent: f32) -> T
         .zip(session.visible)
         .and_then(|(model, visible)| {
             let all = session.rows.rows(&model);
-            let width = text_width(&model, Some(visible));
+            let width = text_width(Some(visible));
             let extents = entries::extents(&model, &session.heights, &all, width);
             let index = all.iter().position(|row| row.key == key)?;
             let assumed = *extents.get(index)?;
@@ -682,7 +655,7 @@ pub(crate) fn keep_window(
         session.selecting = false;
     }
     let all = session.rows.refresh(model);
-    let width = text_width(model, session.visible);
+    let width = text_width(session.visible);
     entries::keep_estimates(model, &mut session.heights, all, width);
     let extents = entries::extents(model, &session.heights, all, width);
     let kept = session
@@ -949,14 +922,17 @@ async fn pick_files() -> Vec<PathBuf> {
 }
 
 /// Everything under the transcript: the attachments, the framed prompt and the options row.
+///
+/// The parts are keyed, so the chips coming and going above the prompt box do not move the
+/// box to another place in the widget tree, where it would lose its state and the focus.
 fn composer<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> Element<'a, Message> {
-    let mut composer = Column::new().spacing(8);
+    let mut composer = keyed_column([]).spacing(8);
     if !state.attachments.is_empty() || state.pasting > 0 {
-        composer = composer.push(attachment_chips(&state.attachments, state.pasting));
+        composer = composer.push("chips", attachment_chips(&state.attachments, state.pasting));
     }
     composer
-        .push(prompt_frame(model, state))
-        .push(options(model))
+        .push("prompt", prompt_frame(model, state))
+        .push("options", options(model))
         .into()
 }
 

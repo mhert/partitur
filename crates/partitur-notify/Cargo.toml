@@ -1,0 +1,38 @@
+[package]
+name = "partitur-notify"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+partitur-core.workspace = true
+futures = { workspace = true, features = ["std"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# zbus itself rather than notify-rust: its handle is consumed both by waiting for an action and
+# by closing, so one notification could not be both waited on and withdrawn.
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# The toasts, through WinRT's safe bindings.
+windows = { version = "0.62", features = ["UI_Notifications", "Data_Xml_Dom", "Foundation"] }
+# The registry and the process's AppUserModelID through safe wrappers: the windows crate's Win32
+# functions are unsafe, and the workspace forbids unsafe code.
+windows-registry = "0.6"
+winsafe = { version = "0.0.29", features = ["shell"] }
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-notification-sys = "0.6"
+thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+serde.workspace = true
+tempfile.workspace = true

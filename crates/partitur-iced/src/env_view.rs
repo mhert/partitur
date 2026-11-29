@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use iced::widget::{Column, Row, Space, Text, button, column, container, row, scrollable, stack};
-use iced::{Alignment, Border, Element, Length, Pixels, Task, Theme};
+use iced::{Alignment, Border, Element, Length, Padding, Pixels, Task, Theme};
 use partitur_core::{
     EnvViewModel, GitCardView, InstructionFileView, InstructionScope, LinkOpener, LiveGit,
     ProcessEnv, SessionId, Workspace, head_label,
@@ -28,9 +28,6 @@ use crate::controls::usage_fill;
 use crate::ellipsis::{keep_end, keep_start};
 use crate::theme::Tokens;
 use crate::{breadcrumb, flow_rail, home_path, layout, link, style, theme, tokens_label};
-
-/// The space between the window's edge and the cards, left and right.
-const MARGIN_X: f32 = 40.0;
 
 /// The space above the first card and below the last.
 const MARGIN_Y: f32 = 24.0;
@@ -108,8 +105,7 @@ pub fn view<'a>(
         instructions(model),
         backend(model, home.as_deref())
     ),]
-    .spacing(CARD_GAP)
-    .padding([MARGIN_Y, MARGIN_X]);
+    .spacing(CARD_GAP);
     let cards = match &model.git {
         Some(card) => cards.push(git_card(card, &model.cwd, home.as_deref())),
         None => cards,
@@ -117,11 +113,12 @@ pub fn view<'a>(
     .push(context(model.usage));
     let mut page = column![breadcrumb::breadcrumb(&model.breadcrumb, remark)];
     if let Some(workflow) = &model.workflow {
-        page = page.push(flow_rail::rail(workflow, approvable, tokens));
+        page = page.push(flow_rail::rail(workflow, None, approvable, tokens));
     }
     if let Some(archived) = model.archived {
         page = page.push(layout::archived_banner(session, archived));
     }
+    let cards = layout::framed(cards, Padding::ZERO.top(MARGIN_Y).bottom(MARGIN_Y));
     page.push(scrollable(cards).width(Length::Fill).height(Length::Fill))
         .into()
 }

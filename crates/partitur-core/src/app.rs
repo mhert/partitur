@@ -41,6 +41,8 @@ use crate::ids::{
 };
 use crate::instructions::{SkippedInstruction, inject};
 use crate::link_opener::LinkOpener;
+use crate::notifications::Notifications;
+use crate::notifier::NoNotifier;
 use crate::orchestrator::{
     PathCheck, PathDecision, denial_notice, is_orchestrator, preamble, restrained,
 };
@@ -65,6 +67,7 @@ mod env_git;
 mod folders;
 mod git_work;
 mod live;
+mod notices;
 mod opening;
 mod peers;
 mod question;
@@ -83,6 +86,8 @@ pub use draft::Created;
 use draft::Draft;
 use git_work::{GitWork, Work};
 use live::{LiveSession, Permissions, Requests, TranscriptState, owned};
+pub use notices::NotifierOutcome;
+use notices::SessionNotices;
 use peers::PeerRead;
 use split::SplitState;
 pub use split::{Approval, ChildChoice};
@@ -321,6 +326,10 @@ pub struct App {
     current: Option<SessionId>,
     /// The drawing the last tool call asked to show, until the UI takes it.
     drawing: Option<Drawing>,
+    /// The hub every desktop notification goes through.
+    notifications: Notifications,
+    /// What the sessions' notifications last saw of them.
+    notices: SessionNotices,
 }
 
 impl App {
@@ -380,6 +389,7 @@ impl App {
         }
         let projects = store.load_projects()?;
         let mut sessions = Vec::new();
+        let mut interrupted = HashSet::new();
         for project in &projects {
             let mut loaded = store.load_sessions(project.id.clone())?;
             let mut changed = false;
@@ -397,6 +407,7 @@ impl App {
                         marks.apply(&notice);
                     }
                     changed = true;
+                    interrupted.insert(session.id.clone());
                     Status::Interrupted
                 } else if session
                     .workflow
@@ -448,6 +459,8 @@ impl App {
             next_request: 0,
             current: None,
             drawing: None,
+            notifications: Notifications::new(Box::new(NoNotifier)),
+            notices: SessionNotices::new(interrupted),
         })
     }
 
@@ -1043,7 +1056,9 @@ impl App {
     /// [`apply_store_event`](Self::apply_store_event). Selecting it again meanwhile queues no
     /// second load. A load that fails is reported then, and the view says
     /// [the history could not be read](SessionViewModel::load_failed) until the session is
-    /// selected again, which loads it again.
+    /// selected again, which loads it again. Selecting it withdraws its desktop notification
+    /// and those of its children's permission requests, and counts what it notified for as
+    /// seen.
     ///
     /// # Errors
     ///
@@ -1051,6 +1066,7 @@ impl App {
     /// unchanged then.
     pub fn select_session(&mut self, session: SessionId) -> Result<(), AppError> {
         self.start_load(&session)?;
+        self.notices_opened(&session);
         self.current = Some(session);
         Ok(())
     }
@@ -1099,6 +1115,7 @@ impl App {
             live.proposals.insert(proposal.clone(), children.to_vec());
         }
         live.transcript = TranscriptState::Loaded(transcript);
+        self.notices_loaded(id);
         Ok(())
     }
 

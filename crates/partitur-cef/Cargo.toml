@@ -7,8 +7,9 @@ license.workspace = true
 repository.workspace = true
 
 # The workspace lints, repeated because a crate cannot inherit them and change one. The only
-# difference: `unsafe_code` is `deny` instead of `forbid`, so that the single raw-pointer read of
-# CEF's paint buffer in `view.rs` can carry an `#[expect(unsafe_code)]`. Everything else must stay
+# difference: `unsafe_code` is `deny` instead of `forbid`, so that the raw-pointer read of CEF's
+# paint buffer in `view.rs` and the `NSApplication` subclass in `mac.rs` can each carry an
+# `#[expect(unsafe_code)]`. Everything else must stay
 # in step with the workspace `[workspace.lints]` table.
 [lints.rust]
 unsafe_code = "deny"
@@ -26,6 +27,8 @@ module_name_repetitions = "allow"
 must_use_candidate = "allow"
 
 [dependencies]
+# CEF itself. On macOS its framework is loaded at run time rather than linked (see `src/mac.rs`).
+cef = { version = "156", default-features = false }
 partitur-core.workspace = true
 # The wire protocol the widget engine speaks with Partitur.
 partitur-widgets.workspace = true
@@ -34,15 +37,16 @@ tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
-# CEF widgets are not supported on macOS yet (see the crate documentation), so CEF is neither
-# fetched nor built there.
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-cef = { version = "156", default-features = false }
-
 # Moves the protocol off standard output before CEF starts, so that CEF's child processes, which
 # inherit standard output, cannot write into it.
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+
+# Make the shared `NSApplication` one that speaks CEF's application protocol, as CEF's browser
+# process on macOS needs; at the versions `cef` itself builds on.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit.workspace = true
 
 # Reads the user's wheel settings, by which CEF on Windows scales every wheel amount it is handed,
 # so that a widget scrolls by the pixels the UI asked for.

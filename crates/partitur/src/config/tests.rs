@@ -14,7 +14,8 @@ use std::sync::Arc;
 use directories::BaseDirs;
 use partitur_backend_acp::{ADAPTER_COMMAND, AcpConfig, ThinkingDisplay};
 use partitur_core::{
-    BackendId, BackendInfo, LinkOpenerError, PatternError, ProcessEnv, SessionFailure, SettingError,
+    BackendId, BackendInfo, LinkOpenerError, NotifyEvent, NotifyEventError, PatternError,
+    ProcessEnv, SessionFailure, SettingError,
 };
 use partitur_iced::WindowFrame;
 use partitur_store::StatePaths;
@@ -92,6 +93,7 @@ fn config_of(entries: &[(&str, BackendConfig)]) -> Config {
         default: None,
         worktree_path: None,
         link_opener: None,
+        notify: None,
         window_frame: None,
         backends: entries
             .iter()
@@ -355,6 +357,48 @@ fn a_top_level_link_opener_becomes_the_global_layer() {
 
     assert_eq!(layer.link_opener().unwrap().to_string(), "firefox -P work");
     assert_eq!(layer.worktree_path(), None);
+}
+
+#[test]
+fn a_global_notify_is_read() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(&path, "notify = [\"gate\"]\n[backends.a]\ncommand=\"x\"").unwrap();
+    let config = Config::load(&path).unwrap();
+
+    let layer = global_settings(&config, &path).unwrap();
+
+    let events = layer.notify().unwrap();
+    for event in NotifyEvent::ALL {
+        assert_eq!(events.contains(event), event == NotifyEvent::Gate);
+    }
+    let layer = global_settings(&Config::builtin(), Path::new("config.toml")).unwrap();
+    assert_eq!(layer.notify(), None);
+}
+
+#[test]
+fn an_unknown_global_event_stops_the_start() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        "notify = [\"child_proposal\"]\n[backends.a]\ncommand=\"x\"",
+    )
+    .unwrap();
+    let config = Config::load(&path).unwrap();
+
+    let error = global_settings(&config, &path).unwrap_err();
+
+    assert!(matches!(
+        &error,
+        ConfigError::Setting { path: p, key: "notify", source: SettingError::Notify(NotifyEventError::Unknown(name)) }
+            if *p == path && name == "child_proposal"
+    ));
+    assert!(
+        error
+            .to_string()
+            .starts_with("invalid notify in the config file")
+    );
 }
 
 #[test]

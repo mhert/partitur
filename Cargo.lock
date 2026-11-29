@@ -3041,6 +3041,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
 
 [[package]]
+name = "mac-notification-sys"
+version = "0.6.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd604973958ddcc11b561193c0fb96ba146506ef2f231ef2e7c35fd2cbc9beca"
+dependencies = [
+ "cc",
+ "log",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "time",
+ "uuid",
+]
+
+[[package]]
 name = "malloc_buf"
 version = "0.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3875,6 +3889,7 @@ dependencies = [
  "partitur-git",
  "partitur-iced",
  "partitur-mcp",
+ "partitur-notify",
  "partitur-store",
  "partitur-widgets",
  "rfd",
@@ -3912,6 +3927,8 @@ version = "0.6.0"
 dependencies = [
  "cef",
  "futures",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "partitur-core",
  "partitur-widgets",
  "rustix 1.1.6",
@@ -3979,6 +3996,22 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+]
+
+[[package]]
+name = "partitur-notify"
+version = "0.6.0"
+dependencies = [
+ "futures",
+ "mac-notification-sys",
+ "partitur-core",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "windows 0.62.2",
+ "windows-registry",
+ "winsafe",
+ "zbus",
 ]
 
 [[package]]
@@ -6808,6 +6841,12 @@ dependencies = [
  "toml 1.2.1+spec-1.1.0",
  "version_check",
 ]
+
+[[package]]
+name = "winsafe"
+version = "0.0.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ef0ffc427f045c0cc9ebffd6f4f91153dcd2a1547b5c3c29ee3f541e16e95c6"
 
 [[package]]
 name = "wit-bindgen"

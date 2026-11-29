@@ -36,6 +36,10 @@ pub struct Config {
     /// [`global_settings`](super::global_settings).
     #[serde(default)]
     pub link_opener: Option<String>,
+    /// The events a desktop notification is sent for, by name; see
+    /// [`global_settings`](super::global_settings).
+    #[serde(default)]
+    pub notify: Option<Vec<String>>,
     /// Who draws the window's title bar; Partitur's own by default.
     #[serde(default)]
     pub window_frame: Option<FrameConfig>,
@@ -132,7 +136,7 @@ pub enum ConfigError {
         /// The named default.
         default: BackendId,
     },
-    /// A setting of the file, `worktree_path` or `link_opener`, has an invalid value.
+    /// A setting of the file, `worktree_path`, `link_opener` or `notify`, has an invalid value.
     #[error("invalid {key} in the config file {}", path.display())]
     Setting {
         /// The file.
@@ -235,6 +239,7 @@ impl Config {
             default: claude,
             worktree_path: None,
             link_opener: None,
+            notify: None,
             window_frame: None,
         }
     }

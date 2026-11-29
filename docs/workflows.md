@@ -134,7 +134,7 @@ code review's or retrospective's verdict (`build · plan gate`, `code review · 
 Without a gate it names the current step (`build · build`), or `done` once the workflow
 finished. Before any workflow it reads `bmad 6.12`.
 
-Its Spec tab's outline has one block per step, marked `· gate` while that step's gate waits and
+On its Spec tab the line under a document's title names its step, marked `· gate` while that step's gate waits and
 `· approved` once you approved its file, with the file's path and, at a verdict gate, the
 verdict: `pass`, `concerns`, `fail`, `approved`, `changes requested`, `accepted`,
 `accepted with open items` or `rejected`. Its documents are the files its gates asked about, in
@@ -211,9 +211,9 @@ the Spec tab.
 
 The tree cell names the current step (`prd`, `epics`, `sprint`, `retro`), the loop as
 `story 3/8 · review` (`story 3/8` once the story is done), `run · completed` or
-`run · abandoned` once the run ended, and `bmad 6.12` before any step. The outline has one
-block per step; the `STORIES` block notes how many stories of each epic are done
-(`epic 2 · 3 of 8 done`) and shows the story list once stories are planned. The Spec tab lists
+`run · abandoned` once the run ended, and `bmad 6.12` before any step. Once stories are
+planned, a click on the rail's loop shows the story list, and the line under its title notes
+how many stories of each epic are done (`epic 2 · 3 of 8 done`). The Spec tab lists
 the story list, each story marked done or current, and the current story's file. The file is
 at revision 1 when its story starts and one revision further each time a story starts again
 on the same file, so the Spec tab reads it again.
@@ -237,10 +237,12 @@ rail of its workflow's steps; a BMAD session's rail is described [above](#bmad-6
 superpowers 7 session's rail has a `superpowers 7` chip and the five steps `brainstorm`,
 `design`, `plan`, `execute` and `finish`. Steps before the current one are dimmed and steps
 after it are hollow. The current step may carry a detail: the plan's size, the task being
-worked on (`execute · 4/11`) or the outcome. Clicking the `design` or `plan` step shows its
+worked on (`task 4 of 11`) or the outcome. Clicking the `design` or `plan` step shows its
 document on the Spec tab; the other steps have no document of their own and are not
-clickable. In every workflow, steps that do not fit in a narrow window are cut off before the
-right of the rail, never drawn over it.
+clickable. On the Spec tab the step whose document is shown stands on the selection colour:
+the dots tell where the workflow stands, the colour what you are reading. In every workflow,
+steps that do not fit in a narrow window are cut off before the right of the rail, never
+drawn over it.
 
 - While a gate waits, the current step turns amber and reads `· waiting for your approval`,
   and the right of the rail holds the approve button with its `Enter` key cap. The button is
@@ -251,19 +253,18 @@ right of the rail, never drawn over it.
 ## The Spec tab
 
 The Spec tab sits between Session and Env and is disabled for a session that never reported.
-It has an outline on the left and a document on the right.
+It shows one document at a time, in the same centred frame as the other tabs.
 
-- The outline has one block per step. The current step's block is highlighted; a block reads
-  `· gate` while the session waits at that step's gate and `· approved` once you approved its
-  document. In superpowers 7 it shows when brainstorming started (`in transcript · 14:02`),
-  the path of the design or the plan, the plan's size, and which task runs or that execution
-  waits for the plan's approval. A click on a block that has a document of its own (in
-  superpowers 7 the design's and the plan's) shows it; the other blocks only tell where their
-  step stands. Until you pick one, the tab shows the current step's document, or that of the
-  nearest step before it that has one.
+- The flow rail leads from one document to the next: a click on a step that has a document of
+  its own (in superpowers 7 the design's and the plan's) shows it. Until you pick one, the
+  tab shows the current step's document, or that of the nearest step before it that has one.
+- Under the document's title a line tells where it stands: its step, which reads `· gate`
+  while the session waits at that step's gate and `· approved` once you approved the
+  document, then the document's path and what the workflow notes, such as the plan's size.
 - The document shows its title, its revision and the time it was submitted (`rev 2 · 14:02`)
   and a `refresh` link that reads the file again. A plan lists all its tasks with their files,
-  marks finished tasks `done`, and names the checkpoints after them. Then comes the
+  marks finished tasks `done`, on an orchestrator names the child working on a task and its
+  tdd phase (`api · tdd green`), and names the checkpoints after them. Then comes the
   file's text as Markdown; its links open with the session's link opener.
 - The file is read in the background, so the document says `reading…` meanwhile. It is read
   again whenever the agent reports a new revision. When the file is missing the document says
@@ -295,12 +296,14 @@ its orchestrator decided says so: `Checkpoint passed by orchestrator at 14:02`,
 
 A session that reports has a step column in its row: a dot and the step in words. In
 superpowers 7 it reads `superpowers 7` before the first step, then `brainstorm`,
-`design · gate`, `plan · gate`, `execute · 4/11`, `execute · checkpoint` and
-`finish · merged`; BMAD's cells are described [above](#bmad-612). The dot is amber while a
-gate waits for you, bright while the session runs and dim otherwise, as for a child whose
-gate waits for its orchestrator. The status line on the Projects tab counts the sessions at a
-gate you decide on their own, as `N gates waiting`, apart from the other sessions that ask
-you; a child that waits for its orchestrator counts in neither.
+`design · gate`, `plan · gate`, `execute · task 4/11`, `execute · checkpoint` and
+`finish · merged`. An orchestrator whose children execute its plan reads `execute · 3/18 done`,
+the tasks they finished of the plan's 18; BMAD's cells are described
+[above](#bmad-612). The dot is amber while a gate waits for you, bright while the session
+runs and dim otherwise, as for a child whose gate waits for its orchestrator. The status line
+on the Projects tab counts the sessions at a gate you decide on their own, as `N gates
+waiting`, apart from the other sessions that ask you; a child that waits for its orchestrator
+counts in neither.
 
 ## Gates
 
@@ -313,7 +316,8 @@ workflows; the buttons and texts named here are superpowers 7's, and BMAD's are 
 
 - `Approve design`, `Approve plan` or `Continue` closes the gate and sends the agent a fixed
   prompt as your message: `Design approved. Write the implementation plan.`, `Plan approved.
-  Execute it.` or `Continue.`.
+  Execute it.` or `Continue.`. A [question](sessions.md#questions) the session still has open
+  closes with it, as answered with that prompt.
 - `Request changes` shows the Session tab with the start of your answer in the prompt box:
   `Changes to the design: `, `Changes to the plan: ` or `Before continuing: `, put before
   anything you had typed there already. Write what should change and send it. It is
@@ -350,7 +354,10 @@ and decide there, but you never have to.
 
 - An orchestrator that works with the superpowers skills writes the design and the plan
   itself and opens their gates in its own session; its children execute the approved plan.
-  It may edit files in its workflow folders only (see
+  A task a child finishes is recorded in the orchestrator's session too (`task 3 done`), so
+  the orchestrator's plan marks it `done`. The plan also names which child works on which
+  task, and the orchestrator's tree row counts the finished ones (`execute · 5/18 done`). It
+  may edit files in its workflow folders only (see
   [Orchestration](orchestration.md)).
 - A child's first prompt tells it that it works for an orchestrator: when its workflow opens a
   gate or it asks a question, it ends its turn, and the orchestrator decides and answers in its
@@ -397,8 +404,8 @@ and decide there, but you never have to.
   the oldest gate you decide whichever workflow opened it. A BMAD run lives on the
   orchestrator; each workflow of the run, such as a story's build or code review, runs in a
   child of it.
-- An orchestrator's Spec tab lists, after its own documents and outline, every document its
+- An orchestrator's Spec tab has, in a row above the document, a button for every document its
   children reported, oldest child first and archived children included. Each is named
-  `<child title> · <document>`, its outline block is headed by the child's title and names
-  the document, and its path is read from the child's folder, so a document a child wrote in
+  `<child title> · <document>`, the one shown stands on the selection colour, and its path is
+  read from the child's folder, so a document a child wrote in
   its worktree opens from there.

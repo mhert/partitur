@@ -1,11 +1,12 @@
-//! Carries what the backend, the git port, the store's queue, the files port and the widget
-//! engine report and the tool calls of orchestrator sessions into the iced runtime.
+//! Carries what the backend, the git port, the store's queue, the files port, the widget
+//! engine and the desktop notifier report and the tool calls of orchestrator sessions into the
+//! iced runtime. Each source's task ends once every sender of its channel is gone.
 
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use iced::Task;
 use partitur_core::widget_host::WidgetHostEvent;
-use partitur_core::{BackendEvent, FilesEvent, GitEvent, StoreEvent, ToolCall};
+use partitur_core::{BackendEvent, FilesEvent, GitEvent, NotifierEvent, StoreEvent, ToolCall};
 
 use crate::app::Message;
 
@@ -37,6 +38,12 @@ pub fn files_events(receiver: UnboundedReceiver<FilesEvent>) -> Task<Message> {
 /// every sender is gone.
 pub fn widget_events(receiver: UnboundedReceiver<WidgetHostEvent>) -> Task<Message> {
     Task::stream(receiver.map(Message::Widget))
+}
+
+/// A task that turns every event `receiver` yields into a [`Message::Notifier`], in order,
+/// until every sender is gone; a receiver whose senders are already gone ends it at once.
+pub fn notifier_events(receiver: UnboundedReceiver<NotifierEvent>) -> Task<Message> {
+    Task::stream(receiver.map(Message::Notifier))
 }
 
 /// A task that turns every call `receiver` yields into a [`Message::Tool`], in order, until
@@ -184,6 +191,30 @@ mod tests {
         let messages = outputs(widget_events(receiver));
 
         assert_eq!(messages, [Message::Widget(first), Message::Widget(second)]);
+    }
+
+    #[test]
+    fn every_notifier_event_becomes_a_message_in_order() {
+        let (sender, receiver) = mpsc::unbounded();
+        let first = NotifierEvent::Failed("no server".into());
+        let second = NotifierEvent::Clicked(partitur_core::NoticeKey::Session(SessionId::new()));
+        sender.unbounded_send(first.clone()).unwrap();
+        sender.unbounded_send(second.clone()).unwrap();
+        drop(sender);
+
+        let messages = outputs(notifier_events(receiver));
+
+        assert_eq!(
+            messages,
+            [Message::Notifier(first), Message::Notifier(second)]
+        );
+    }
+
+    #[test]
+    fn a_closed_notifier_ends_its_task_at_once() {
+        let (_, receiver) = mpsc::unbounded::<NotifierEvent>();
+
+        assert_eq!(outputs(notifier_events(receiver)), []);
     }
 
     fn sending(prompt: &str) -> ToolCall {

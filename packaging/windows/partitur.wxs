@@ -11,8 +11,9 @@
   directory.
 
   It installs everything in Stage into Program Files\Partitur, subfolders included, adds one
-  Start menu shortcut for every user and an entry in Settings > Apps, and Windows Installer
-  itself takes all of that back on uninstall, so there is no uninstaller program of its own.
+  Start menu shortcut for every user, the registration of the application id its notifications
+  are shown under and an entry in Settings > Apps, and Windows Installer itself takes all of that
+  back on uninstall, so there is no uninstaller program of its own.
   Nothing else is installed: the C runtime is linked into partitur.exe (.cargo/config.toml), and
   the program is started from its shortcut, so it stays off PATH. Neither the install nor the
   uninstall touches the user's configuration and data under %APPDATA%\mhert\partitur: an
@@ -115,17 +116,21 @@
          its component is keyed by a value under HKLM, the hive of a per-machine install. -->
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuShortcut">
+        <!-- The shortcut carries the application id Partitur sets for its process and shows its
+             toasts under, so the window, its taskbar button and its notifications belong to it. -->
         <Shortcut Id="StartMenuShortcut"
                   Name="Partitur"
                   Target="[INSTALLFOLDER]partitur.exe"
-                  WorkingDirectory="INSTALLFOLDER" />
+                  WorkingDirectory="INSTALLFOLDER">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="mhert.partitur" />
+        </Shortcut>
         <RegistryValue Root="HKLM"
                        Key="Software\Partitur"
                        Name="StartMenuShortcut"
                        Type="integer"
                        Value="1"
                        KeyPath="yes" />
-        <!-- The key exists only for this value (Partitur keeps nothing in the registry), so an
+        <!-- The key exists only for this value (Partitur keeps nothing else in it), so an
              uninstall takes the key away with it rather than leave it empty. It is a single-level
              key under Software, so no parent such as Software\mhert, which other software may
              share, is ever left behind or removed. -->
@@ -133,9 +138,28 @@
       </Component>
     </StandardDirectory>
 
+    <!-- The registration of the application id mhert.partitur, which names the toasts Partitur
+         shows. The zip build, which has no installer, writes the same key under HKCU itself, but
+         only when this one is missing. The value is the component's key path, and the key holds
+         nothing else, so an uninstall takes the key away with it. -->
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="AppUserModelId">
+        <RegistryValue Root="HKLM"
+                       Key="Software\Classes\AppUserModelId\mhert.partitur"
+                       Name="DisplayName"
+                       Type="string"
+                       Value="Partitur"
+                       KeyPath="yes" />
+        <RemoveRegistryKey Action="removeOnUninstall"
+                           Root="HKLM"
+                           Key="Software\Classes\AppUserModelId\mhert.partitur" />
+      </Component>
+    </DirectoryRef>
+
     <Feature Id="Main">
       <ComponentGroupRef Id="ProgramFiles" />
       <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="AppUserModelId" />
     </Feature>
 
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />

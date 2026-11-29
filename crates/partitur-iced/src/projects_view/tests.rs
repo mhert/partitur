@@ -448,7 +448,7 @@ fn the_content_is_centred_at_1080() {
     let wide = text_edge(1600.0);
     assert!((wide - (1600.0 - CONTENT_WIDTH) / 2.0).abs() <= BLEED);
     assert!((wide - ((1600.0 - CONTENT_WIDTH) / 2.0 + BLEED)).abs() < 0.5);
-    assert!((text_edge(900.0) - TREE_MARGIN_X).abs() < 0.5);
+    assert!((text_edge(900.0) - (TREE_MARGIN_X + BLEED)).abs() < 0.5);
 }
 
 #[test]
@@ -1423,7 +1423,7 @@ fn the_step_column_shows_each_sessions_step() {
     let plain_row = bounds_of(&mut ui, format!("session-{plain}"));
 
     assert!(shows_within(&mut ui, "design · gate", gate_row));
-    assert!(shows_within(&mut ui, "execute · 4/11", execute_row));
+    assert!(shows_within(&mut ui, "execute · task 4/11", execute_row));
     assert!(!shows_within(&mut ui, "no workflow", plain_row));
     assert_eq!(shown(&mut ui, "no workflow"), 0);
 }
@@ -2078,7 +2078,7 @@ fn the_selected_row_shows_the_archive_button() {
     assert!(row.contains(strip.center()));
     // The strip ends the title cell, so it sits clear of the title's start, left of the
     // status, step, context and activity columns.
-    assert!(strip.x > row.x + row.width / 3.0);
+    assert!(strip.x > row.x + row.width / 4.0);
     assert!(shows_within(&mut ui, "Archive", strip));
     assert!(shows_within(&mut ui, "A", strip));
     assert!(ui.find(Id::from(format!("archive-{second}"))).is_err());

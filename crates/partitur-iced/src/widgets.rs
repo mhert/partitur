@@ -16,12 +16,14 @@
 //! way only `http`, `https` and `mailto` links open, and only on the user's click: each press
 //! on the view lets one link through for a moment after it or its release ([`LinkGate`]), and
 //! a link without one is dropped. A height the page reports
-//! becomes the view's, kept within 80 to 640 logical pixels. Until it reports one the view is
-//! 160 pixels tall, and a reported height of 0 (the bridge drops it) keeps the height the view
-//! has. The bridge also learns the width each view is laid out at and the greatest height,
-//! which the page sees as its container's dimensions. A tool result that arrives after the
-//! view opened is handed to the bridge, and so is every change of the desktop's theme, which
-//! also goes to the engine for the page's `prefers-color-scheme`. The
+//! becomes the view's, kept within 80 to 640 logical pixels. Until it reports one the engine
+//! lays the page out 160 pixels tall but the transcript gives the view no room
+//! ([`View::sized`]), so a page that finds nothing to draw, and never says how tall it is,
+//! leaves no empty frame behind; a reported height of 0 (the bridge drops it) keeps the height
+//! the view has. The bridge also learns the width each view is laid out at and the greatest
+//! height, which the page sees as its container's dimensions. A tool result that arrives after
+//! the view opened is handed to the bridge, and so is every change of the desktop's theme,
+//! which also goes to the engine for the page's `prefers-color-scheme`. The
 //! engine's newest picture of a view is kept as its frame for the transcript to draw, and the
 //! pointer's look its page last asked for as the look over that image.
 //!
@@ -33,7 +35,7 @@
 //! do not fill its size never reaches the slot, and the view keeps the frame before.
 //!
 //! A view's page can scroll unless it reported a height the view holds: one taller than the
-//! greatest height overflows it, and one that never reported may overflow the default height.
+//! greatest height overflows it. The viewer's page view, which never reports one, always can.
 //! Only over a view that can scroll does the wheel go to the widget ([`View::scrolls`]).
 //!
 //! The engine scrolls a page by whole pixels, so the parts of a pixel the wheel turns a view
@@ -242,6 +244,12 @@ impl View {
             size: None,
             visible: true,
         }
+    }
+
+    /// Whether the page reported a height yet; until it does the transcript gives the view no
+    /// room.
+    pub(crate) fn sized(&self) -> bool {
+        self.reported.is_some()
     }
 
     /// Whether the page may scroll inside the view: unless it reported a height the view

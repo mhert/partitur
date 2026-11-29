@@ -117,6 +117,7 @@ fn run_steps(run: &Run) -> Vec<RailStep> {
                         .phase
                         .and_then(|phase| LOOP_PHASES.iter().position(|each| *each == phase)),
                     state,
+                    doc: planned(run).then(|| STORIES.to_owned()),
                 };
             }
             RailStep::Plain {
@@ -436,6 +437,7 @@ pub(super) fn documents(state: &State) -> Vec<DocRef> {
                         files: Vec::new(),
                         done: false,
                         current: false,
+                        worker: None,
                     })
                     .collect(),
                 footnote: None,
@@ -463,6 +465,7 @@ fn run_documents(run: &Run) -> Vec<DocRef> {
                     files: Vec::new(),
                     done: run.done_stories.contains(&story.id),
                     current: run.story.as_ref() == Some(&story.id),
+                    worker: None,
                 })
                 .collect(),
             footnote: None,

@@ -14,8 +14,8 @@
 //! creation, load and close of a browser come back to [`Views`] as commands, through the queue
 //! that every command takes to the UI thread.
 //!
-//! While the sandbox probe runs, the one view open is the probe's, and none of its events goes
-//! out: a message from its page or its failure goes back to the loop as [`Command::Probed`], and
+//! While the probe runs, the one view open is the probe's, and none of its events goes out: a
+//! message from its page or its failure goes back to the loop as [`Command::Probed`], and
 //! everything else it reports is dropped.
 //!
 //! A view's size is logical pixels at a device scale factor; CEF learns the scale through the
@@ -103,7 +103,7 @@ pub(crate) enum Command {
     Loaded(ViewId, u64),
     /// CEF is about to destroy the browser with this identifier.
     Closed(c_int),
-    /// The sandbox probe's page posted its message (`Ok`) or failed with the reason given.
+    /// The probe's page posted its message (`Ok`) or failed with the reason given.
     Probed(Result<(), String>),
     /// Closes everything and shuts CEF down.
     Shutdown,
@@ -119,7 +119,7 @@ pub(crate) struct Shared {
     pub(crate) pages: Pages,
     /// The view of each live browser, which the scheme handlers check requests against.
     pub(crate) owners: Owners,
-    /// Whether the sandbox probe runs, whose view's events do not go out.
+    /// Whether the probe runs, whose view's events do not go out.
     pub(crate) probing: AtomicBool,
 }
 
@@ -1052,6 +1052,13 @@ wrap_request_handler! {
     }
 }
 
+/// The native cursor CEF hands `on_cursor_change`, which cef-rs names `CursorHandle` everywhere
+/// but on macOS, where it is a bare pointer.
+#[cfg(not(target_os = "macos"))]
+type NativeCursor = cef::CursorHandle;
+#[cfg(target_os = "macos")]
+type NativeCursor = *mut u8;
+
 wrap_display_handler! {
     struct ViewDisplay {
         view: ViewId,
@@ -1062,7 +1069,7 @@ wrap_display_handler! {
         fn on_cursor_change(
             &self,
             _browser: Option<&mut Browser>,
-            _cursor: cef::CursorHandle,
+            _cursor: NativeCursor,
             type_: CursorType,
             _custom_cursor_info: Option<&CursorInfo>,
         ) -> c_int {

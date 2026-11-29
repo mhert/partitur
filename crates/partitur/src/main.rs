@@ -37,7 +37,13 @@
 //!   opens. It is the helper process `partitur-widget-engine`, found beside the executable or
 //!   in `../lib/partitur`, which runs CEF; Partitur itself links no CEF. When it does not start,
 //!   the reason is logged and every widget falls back to its tool call's text; under `--smoke`
-//!   that stops the start instead, except on macOS, where widgets are not supported yet.
+//!   that stops the start instead. On macOS the helper is an app bundle in
+//!   `Partitur.app/Contents/Helpers`, and on a macOS older than the minimum its plist names
+//!   (CEF's) it is not started at all: widgets fall back to text, and the log says which macOS
+//!   they need.
+//! - Desktop notifications of sessions go to the platform's notifier (`partitur_notify`),
+//!   started before the window opens, in both ways the backends start; on Windows that also
+//!   sets the process's application id. `--smoke` starts none: its sessions notify nobody.
 //! - `RUST_LOG` filters the log written to stderr; the default is `partitur=info`.
 //! - `PARTITUR_OPEN=<folder>` opens that folder as a project at startup, as if it had been
 //!   picked in the folder dialog: it is scanned in the background, and a folder that cannot be
@@ -73,7 +79,7 @@ use anyhow::Context;
 use directories::BaseDirs;
 use partitur_backend_acp::AcpBackend;
 use partitur_core::widget_host::{NoWidgetHost, WidgetHost};
-use partitur_core::{App, GlobalSettings};
+use partitur_core::{App, GlobalSettings, NoNotifier, Notifier, NotifierEvent};
 use partitur_git::GitCli;
 use partitur_mcp::{HtmlOffer, ToolServer};
 use partitur_store::{DiskFiles, FileStore, FileWriter, StatePaths};
@@ -148,7 +154,7 @@ fn show_error(_description: &str) {}
 ///
 /// When the engine did not start, or its thread failed, the reason is logged and no engine runs:
 /// every tool call's widget falls back to its text. Under `--smoke` that is an error where
-/// widgets are supported, so the release smoke proves the helper starts. Only a running engine
+/// the engine is needed, so the release smoke proves the helper starts. Only a running engine
 /// switches the `show_html` tool on in `html_offer`.
 fn widget_host(
     engine: Starting<(EngineHost, WidgetEvents)>,
@@ -161,7 +167,7 @@ fn widget_host(
             html_offer.enable();
             Ok((Box::new(host), events))
         }
-        Err(error) if needs_widgets(command, cfg!(not(target_os = "macos"))) => {
+        Err(error) if needs_widgets(command) => {
             Err(error).context("the widget engine did not start")
         }
         Err(error) => {
@@ -170,6 +176,21 @@ fn widget_host(
             Ok((Box::new(NoWidgetHost), events))
         }
     }
+}
+
+/// The desktop notifier and the receiver of what it reports: the platform's, or under
+/// `--smoke` one that shows nothing, whose receiver has no sender left.
+fn notifier(
+    command: &Command,
+) -> (
+    Box<dyn Notifier>,
+    futures::channel::mpsc::UnboundedReceiver<NotifierEvent>,
+) {
+    if matches!(command, Command::Smoke) {
+        let (_, events) = futures::channel::mpsc::unbounded();
+        return (Box::new(NoNotifier), events);
+    }
+    partitur_notify::start()
 }
 
 /// Starts the application for `command` and returns when its window has closed.
@@ -270,6 +291,8 @@ fn start(command: &Command) -> anyhow::Result<()> {
     }
 
     let (widget_host, widget_events) = widget_host(widget_engine, command, &html_offer)?;
+    let (notifier, notifier_events) = notifier(command);
+    app.set_notifier(notifier);
     tracing::info!(
         startup_ms = started.elapsed().as_millis(),
         "opening the window"
@@ -288,6 +311,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
         tool_calls,
         widget_host,
         widget_events,
+        notifier_events,
         run_mode(command),
         process_env.clone(),
         frame,

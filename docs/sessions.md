@@ -260,10 +260,12 @@ such as a Jira issue card. Partitur shows it in the transcript, right under the 
 - The widget sits in a frame like the tool call's row: the same border, corners and padding,
   in the light and the dark theme. Inside the frame it takes the transcript's width. Its
   height, the frame's border and padding not counted, is the one the widget asks for, kept
-  between 80 and 640 pixels; until it asks, it is 160 pixels tall. The widget is told its
-  width, again whenever it changes, and that 640 pixels is the most it gets.
-- While the widget's page is being read, and until its first picture is ready, the place
-  says `Loading widget…`, in the same frame.
+  between 80 and 640 pixels. Until it asks, it shows nothing and takes no room under the
+  tool call, so a widget that finds nothing to draw in the tool's result leaves no empty
+  frame. The widget is told its width, again whenever it changes, and that 640 pixels is the
+  most it gets.
+- While the widget's page is being read, the place says `Loading widget…`, in the same
+  frame, and so does a widget that asked for its height until its first picture is ready.
 - Widgets are read-only. They see the tool's input and result, and the pointer works in
   them, but they take no keys and cannot call tools or send messages into the session.
 - Links open in the system's browser, never inside the widget. A link you click in a widget,
@@ -277,7 +279,7 @@ such as a Jira issue card. Partitur shows it in the transcript, right under the 
 - While the pointer is over a widget that can scroll, the wheel and the touchpad scroll the
   widget, not the transcript, also right after the transcript scrolled the widget under the
   pointer, with the pointer at rest, from the very next turn. A widget can scroll when its
-  content is taller than its frame, or when it never said how tall it is. Over a widget
+  content is taller than its frame. Over a widget
   whose content fits, and everywhere else, they scroll the transcript. While a mouse button
   is held, as when you select text, a wheel that is scrolling the transcript goes on
   scrolling it. Over a widget
@@ -302,8 +304,9 @@ such as a Jira issue card. Partitur shows it in the transcript, right under the 
   loading when the session closed`).
 - Widgets are drawn by an embedded Chromium (CEF), which starts in the background with
   Partitur. When it cannot start, every widget falls back this way with `widget host
-  unavailable: widgets are not available`. On macOS it is not supported yet, so there every
-  widget falls back.
+  unavailable: widgets are not available`. Widgets need macOS 13 or newer; on an older macOS
+  Partitur runs without starting Chromium, every widget falls back this way, and Partitur's log
+  says why (`widgets need macOS 13.0 or newer; this is macOS 12.7`, say).
 - When the widget engine stops unexpectedly, each widget says `Restarting the widget engine…`
   in its frame, and so does an open HTML drawing, then reloads from the start once the engine
   runs again. If it stops again, every widget shows its tool call's text with the reason
@@ -311,7 +314,9 @@ such as a Jira issue card. Partitur shows it in the transcript, right under the 
   <reason>`, until Partitur restarts.
 - Chromium runs its widget processes in the operating system's sandbox where it can. On Linux
   Partitur first checks that the sandbox starts, and without it Chromium runs unsandboxed and
-  Partitur's log says why (`CEF runs without the process sandbox: …`). On Windows Chromium
+  Partitur's log says why (`CEF runs without the process sandbox: …`). On macOS each of
+  Chromium's helper processes enters the system's sandbox itself, and Partitur runs the same
+  check first, falling back without the sandbox with the same line in the log. On Windows Chromium
   always runs without it for now, with the same line in the log: its sandbox needs a start-up
   executable Partitur does not ship yet. Each widget is still kept to its own origin, its
   frame and the requests and navigations allowed above.
@@ -345,7 +350,7 @@ which a session has where widgets run, and goes on without waiting. Nothing come
   scripts and styles and `data:` pictures and fonts, it cannot navigate away or open windows,
   and a link opens in the system's browser, per the `link_opener` setting, only on a click.
 - Pages are drawn by the same embedded Chromium as [widgets](#widgets), so where widgets are
-  not available (macOS for now) the agent is not offered `show_html`; SVG works everywhere.
+  not available (an older macOS) the agent is not offered `show_html`; SVG works everywhere.
 - A drawing may hold up to 2 MB of markup. An empty or a larger one is refused and the agent
   is told why.
 
@@ -420,6 +425,57 @@ GitHub Copilot reports no single tasks, so on Copilot the background work counts
 (`1 background task`) from the moment its reply ends until Copilot says the whole session is
 quiet. A prompt sent meanwhile waits for that, as described below.
 
+## Notifications
+
+Partitur sends a desktop notification when a session needs you or changes in a way you asked
+to hear about. Which events notify is the [`notify` setting](configuration.md#settings); unset,
+every event does. Its heading is the session's title, and its text names the project, the
+repository (left out for a project session) and what happened: `asks permission: Read
+main.rs`, `has a question`, `waits at a gate`, `proposes a split` (an orchestrator) or
+`proposes a session`, `is running`, `finished its turn`, `is idle`, `failed` or `was
+interrupted`.
+
+- Each session has at most one notification. It names the first of these that holds and is
+  switched on: a permission request that waits for you, an open question, an open gate, an
+  undecided proposal, then the session's status. A question or a gate counts once the session
+  waits for you, so one asked or reached during a turn notifies when that turn ends, not
+  while the session is still running. A change replaces the notification, and so does a new
+  text for the same thing, such as a second permission request or a new title, while the
+  notification is still shown. Once nothing switched on holds any more, it is withdrawn. A
+  status notifies when the session moves into it, not again while it stays.
+- A child of an orchestrator uses the `child_` events. A child's question or gate that waits
+  for its orchestrator never notifies, neither during the turn nor after it; the orchestrator
+  decides it. A child's permission request stays yours and notifies as the child's.
+- Only what holds after Partitur has taken up a change counts: a request asked and answered
+  at once does not notify.
+- Nothing is shown while Partitur's window has the focus, and nothing seen that way shows up
+  later when the focus goes. Until the window first reports whether it has the focus,
+  notifications are held: a Partitur started in the background shows them once the window
+  reports that it lacks the focus, and drops them if it has it.
+- What already held when Partitur started does not notify, and neither does what a session's
+  history brings back when it is loaded, such as an undecided proposal; what changes right
+  after the load, such as a waiting prompt going out, does. A session found
+  [interrupted](#interrupted-sessions) at start does notify.
+- A project whose `settings.toml` cannot be read notifies for every event.
+- Clicking a notification opens its session; a child's permission request opens its
+  orchestrator, where the request waits too. Opening a session withdraws its notification
+  and those of its children's permission requests. Archiving or deleting a session, or
+  closing its project, withdraws its notification.
+- Each notification also asks the taskbar or dock to draw your attention to the window.
+
+The desktop shows the notifications, so what you see depends on it:
+
+- On Linux a notification server must run; most desktops bring one.
+- On Windows a notification clicked after Partitur quit does nothing. The zip build
+  registers `HKCU\Software\Classes\AppUserModelId\mhert.partitur` when the MSI's
+  registration is missing, so its notifications show Partitur's name; they may show a generic
+  icon, since the zip has no icon file to name.
+- On macOS the ad hoc signed app may need notifications allowed for it in System Settings,
+  and a notification cannot be withdrawn: it stays until you dismiss it. A change does not
+  replace it either but adds a new one; clicking any of them opens the session until its
+  notification is withdrawn. Run outside `Partitur.app`, as with `cargo run`, Partitur shows
+  no notifications and reports that once in the error bar.
+
 ## GitHub Copilot
 
 A session on a [Copilot backend](configuration.md#github-copilot) works like one on Claude
@@ -489,7 +545,8 @@ the options sit the `Other` field with `Send`, and `Cancel`.
 - `Cancel`, or `Escape` on the Session tab, closes the card and puts the cursor into the
   prompt box. Nothing is sent to the agent.
 - A prompt you send through the prompt box while the card is open also closes it, as the
-  answer.
+  answer. So does approving a [workflow gate](workflows.md#gates) the session waits at, with
+  the gate's approval prompt as the answer.
 - While the session is in its turn the options and `Send` take no click, and the digits do
   nothing; `Cancel` still works.
 

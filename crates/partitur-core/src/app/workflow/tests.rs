@@ -1467,3 +1467,81 @@ fn a_meta_file_whose_status_does_not_parse_loads_and_is_rebuilt_on_open() {
     assert_eq!(rebuilt.applied, 5);
     assert_eq!(rebuilt.gate.as_ref().unwrap().kind, GateKind::new(PLAN));
 }
+
+fn finish_task(n: u32) -> SuperpowersV7Event {
+    SuperpowersV7Event::FinishTask { n, note: None }
+}
+
+#[test]
+fn a_task_a_child_finishes_is_done_in_its_orchestrators_plan() {
+    let mut fixture = fixture(&["api", "web"]);
+    let (orchestrator, child) = family(&mut fixture);
+    call(&mut fixture, &orchestrator, report(plan_gate()));
+
+    let reply = call(&mut fixture, &child, report(finish_task(2)));
+
+    assert_eq!(reply.answers(), [Ok(RECORDED.to_owned())]);
+    assert_eq!(
+        workflow_history(&fixture, &orchestrator).last(),
+        Some(&superpowers(finish_task(2)))
+    );
+    let view = saved_view(&fixture, &orchestrator).unwrap();
+    assert_eq!(superpowers_state(&view).tasks.as_ref().unwrap().done, [2]);
+    let child_view = saved_view(&fixture, &child).unwrap();
+    assert_eq!(
+        superpowers_state(&child_view).tasks.as_ref().unwrap().done,
+        [2]
+    );
+}
+
+#[test]
+fn a_childs_other_reports_stay_with_the_child() {
+    let mut fixture = fixture(&["api", "web"]);
+    let (orchestrator, child) = family(&mut fixture);
+    call(&mut fixture, &orchestrator, report(plan_gate()));
+
+    call(
+        &mut fixture,
+        &child,
+        report(SuperpowersV7Event::StartTask { n: 2, note: None }),
+    );
+
+    assert_eq!(
+        workflow_history(&fixture, &orchestrator),
+        [superpowers(plan_gate())]
+    );
+}
+
+#[test]
+fn a_finished_task_reaches_no_orchestrator_that_follows_another_workflow() {
+    let mut fixture = fixture(&["api", "web"]);
+    let (orchestrator, child) = family(&mut fixture);
+
+    call(&mut fixture, &child, report(finish_task(2)));
+    assert!(workflow_history(&fixture, &orchestrator).is_empty());
+    assert_eq!(saved_view(&fixture, &orchestrator), None);
+
+    let bmad =
+        WorkflowEvent::from(crate::workflow::bmad_v6_12::Event::FinishWorkflow { outcome: None });
+    fixture
+        .app
+        .record_workflow(&orchestrator, bmad.clone())
+        .unwrap();
+    call(&mut fixture, &child, report(finish_task(3)));
+    assert_eq!(workflow_history(&fixture, &orchestrator), [bmad]);
+}
+
+#[test]
+fn a_plain_sessions_finished_task_stays_its_own() {
+    let mut fixture = fixture(&["api", "web"]);
+    let orchestrator = attached(&mut fixture, Scope::Project);
+    call(&mut fixture, &orchestrator, report(plan_gate()));
+    let plain = repository_session(&mut fixture);
+
+    call(&mut fixture, &plain, report(finish_task(2)));
+
+    assert_eq!(
+        workflow_history(&fixture, &orchestrator),
+        [superpowers(plan_gate())]
+    );
+}

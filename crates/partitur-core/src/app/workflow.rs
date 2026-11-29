@@ -5,14 +5,18 @@
 //! The next gate the user is taken to is one the user must decide: a child's gate that its
 //! orchestrator decides is skipped.
 //! Closing a child's gate drops the `child waits` prompt still queued for its orchestrator.
+//! A superpowers task a child finishes is recorded in its orchestrator's history as well, when
+//! the orchestrator follows superpowers too, so the plan it wrote marks the task done.
 
 use super::{App, AppError};
 use crate::backend::TurnOrigin;
 use crate::ids::SessionId;
+use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
 use crate::session::Status;
 use crate::tool_call::ToolAnswer;
 use crate::transcript::Transcript;
+use crate::workflow::superpowers_v7::Event as SuperpowersV7Event;
 use crate::workflow::{
     self, Closing, Decider, GateCloser, GateKind, ModuleEvent, ModuleId, WorkflowEvent,
     WorkflowStatus,
@@ -21,7 +25,8 @@ use crate::workflow::{
 impl App {
     /// Approves the design, plan or checkpoint the session waits at: the gate closes as
     /// approved by the user, and the session is prompted with the gate's fixed
-    /// [approval text](workflow::GateTexts::approval_text) as the user's message. Any
+    /// [approval text](workflow::GateTexts::approval_text) as the user's message, which also
+    /// answers a question the session still has open. Any
     /// session can be approved, selected or not; one whose backend session is not attached
     /// queues the prompt and is created or loaded, as [`submit_prompt`](Self::submit_prompt)
     /// describes. The gate closes only once the backend has taken the command.
@@ -49,6 +54,11 @@ impl App {
                 by: GateCloser::Approve,
                 decider: Decider::User,
             }),
+        )?;
+        self.close_question(
+            &session,
+            QuestionOutcome::Answered(text.to_owned()),
+            Decider::User,
         )
     }
 
@@ -140,8 +150,35 @@ impl App {
         event: ModuleEvent,
     ) -> Result<ToolAnswer, AppError> {
         let answer = workflow::tool_answer(&event);
-        self.record_workflow(session, WorkflowEvent::Reported(event))?;
+        self.record_workflow(session, WorkflowEvent::Reported(event.clone()))?;
+        self.tell_orchestrator(session, event)?;
         Ok(Ok(answer.into()))
+    }
+
+    /// Records a superpowers task that `child` finished in its orchestrator's history too,
+    /// so the plan the orchestrator wrote marks the task done. Only an orchestrator that
+    /// follows the superpowers workflow hears of it, and no other report of a child.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `child` does not exist.
+    fn tell_orchestrator(&mut self, child: &SessionId, event: ModuleEvent) -> Result<(), AppError> {
+        let ModuleEvent::SuperpowersV7(finished @ SuperpowersV7Event::FinishTask { .. }) = event
+        else {
+            return Ok(());
+        };
+        let Some(orchestrator) = self.session(child)?.role.parent().cloned() else {
+            return Ok(());
+        };
+        let follows = self
+            .session(&orchestrator)
+            .ok()
+            .and_then(|session| session.workflow.as_ref())
+            .is_some_and(|status| status.module() == ModuleId::SuperpowersV7);
+        if !follows {
+            return Ok(());
+        }
+        self.record_workflow(&orchestrator, finished.into())
     }
 
     /// Appends `event` to the session's history, stamped with the current time, then folds it

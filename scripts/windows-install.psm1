@@ -10,7 +10,8 @@
 # (0 and 3010, success with a restart pending, are success; the callers decide), and
 # Assert-PartiturInstalled and Assert-PartiturRemoved check the entry, the three named files,
 # partitur-widget-engine.exe, libcef.dll and adapter\node\node.exe under Program Files\Partitur, the all-users Start menu shortcut and the HKLM\Software\Partitur
-# value that the shortcut's component is keyed by. The registry is opened in its
+# value that the shortcut's component is keyed by, and the registration of the application id
+# mhert.partitur under HKLM\Software\Classes\AppUserModelId. The registry is opened in its
 # 64-bit view explicitly, so the answers are the same from a 32-bit PowerShell. The functions
 # throw with a message saying what is wrong; none of them changes anything but through msiexec.
 # They need an elevated session, as GitHub's Windows runners are.
@@ -21,10 +22,23 @@ $uninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall'
 # The key path of the shortcut's component (packaging\windows\partitur.wxs).
 $shortcutKey = 'Software\Partitur'
 $shortcutValue = 'StartMenuShortcut'
+# The registration of the application id the toasts are shown under (packaging\windows\partitur.wxs).
+$aumidKey = 'Software\Classes\AppUserModelId\mhert.partitur'
 
 function Open-Hklm64 {
     [Microsoft.Win32.RegistryKey]::OpenBaseKey(
         [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
+}
+
+# The DisplayName of the application id's registration under HKLM, $null when the key is missing,
+# or '' when the key has no such value.
+function Get-AumidDisplayName {
+    $base = Open-Hklm64
+    try {
+        $key = $base.OpenSubKey($aumidKey)
+        if ($null -eq $key) { return $null }
+        try { [string]$key.GetValue('DisplayName') } finally { $key.Dispose() }
+    } finally { $base.Dispose() }
 }
 
 # The three named files, the widget engine helper, two that stand for CEF's runtime and the
@@ -150,7 +164,8 @@ Throws unless Partitur <Version> is installed as the MSI installs it.
 Checks the uninstall entry (that version, publisher Mathias Hertlein, InstallLocation
 $env:ProgramFiles\Partitur with or without a trailing backslash, NoModify and NoRepair 1),
 partitur.exe, LICENSE, README.md, partitur-widget-engine.exe, libcef.dll and adapter\node\node.exe under
-$env:ProgramFiles\Partitur, and the all-users Start menu shortcut Partitur.lnk.
+$env:ProgramFiles\Partitur, the all-users Start menu shortcut Partitur.lnk, and the
+HKLM\Software\Classes\AppUserModelId\mhert.partitur key with the DisplayName Partitur.
 #>
 function Assert-PartiturInstalled {
     param([Parameter(Mandatory = $true)][string]$Version)
@@ -180,6 +195,13 @@ function Assert-PartiturInstalled {
             throw "$path is missing"
         }
     }
+    $name = Get-AumidDisplayName
+    if ($null -eq $name) {
+        throw "the key HKLM\$aumidKey is missing"
+    }
+    if ($name -cne 'Partitur') {
+        throw "HKLM\$aumidKey has DisplayName '$name', expected 'Partitur'"
+    }
 }
 
 <#
@@ -190,7 +212,8 @@ Checks that there is no uninstall entry, no all-users Start menu shortcut Partit
 of partitur.exe, LICENSE, README.md, partitur-widget-engine.exe, libcef.dll and adapter\node\node.exe under
 $env:ProgramFiles\Partitur, and neither the 64-bit
 HKLM\Software\Partitur key nor its StartMenuShortcut value, the shortcut component's key
-path. Other files in that folder are not Partitur's and are not checked.
+path, and no HKLM\Software\Classes\AppUserModelId\mhert.partitur key. Other files in that
+folder are not Partitur's and are not checked.
 #>
 function Assert-PartiturRemoved {
     $entry = Get-PartiturEntry
@@ -209,6 +232,9 @@ function Assert-PartiturRemoved {
             throw "the key HKLM\$shortcutKey is still there"
         }
     } finally { $base.Dispose() }
+    if ($null -ne (Get-AumidDisplayName)) {
+        throw "the key HKLM\$aumidKey is still there"
+    }
     foreach ($path in Get-PartiturPaths) {
         if (Test-Path -LiteralPath $path) {
             throw "$path is still there"
@@ -217,4 +243,4 @@ function Assert-PartiturRemoved {
 }
 
 Export-ModuleMember -Function Get-PartiturEntry, Install-PartiturMsi, Uninstall-PartiturMsi,
-    Assert-PartiturInstalled, Assert-PartiturRemoved
+    Assert-PartiturInstalled, Assert-PartiturRemoved, Get-AumidDisplayName

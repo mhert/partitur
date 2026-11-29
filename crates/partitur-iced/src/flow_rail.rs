@@ -8,13 +8,17 @@
 //! label, joined by short lines. A step before the current one has a dim dot and a muted
 //! label; the current step has a dot in the text colour, a label at medium weight and, where
 //! the workflow gives one, a muted detail after `·`. A step after it has a hollow dot.
-//! Clicking a step shows the document the workflow names for it on the Spec tab. Steps wider
-//! than the room left of the rail's right side are cut there, never drawn over it.
+//! Clicking a step shows the document the workflow names for it on the Spec tab, where the
+//! rail is the way from one document to the next: the step whose document the tab shows
+//! stands on the selection colour, which says what is read, as the dots say where the
+//! workflow stands. Steps wider than the room left of the rail's right side are cut there,
+//! never drawn over it.
 //!
 //! A loop sits in the chain like a step: a rounded box with a one-pixel border, dim before and
 //! after the current step and in the text colour while it is the current one. Inside it come
 //! its muted label, such as `story 3 of 8`, and its phases joined by arrows, the phase going on
-//! at medium weight in the text colour and the others muted.
+//! at medium weight in the text colour and the others muted. A loop with a document is clicked
+//! and marked as a step is.
 //!
 //! While a gate waits for the user, the current step's dot and detail turn to the colour of
 //! a session that asks the user, the detail reading `· waiting for your approval`, and the
@@ -46,8 +50,12 @@ const CHIP_GAP: f32 = 18.0;
 /// The least space between the last step and the right of the rail.
 const RIGHT_GAP: f32 = 16.0;
 
-/// The space between a step and the lines that join it to its neighbours.
+/// The space between a step and the lines that join it to its neighbours, which the mark of
+/// the shown step fills.
 const STEP_GAP: f32 = 8.0;
+
+/// The corner radius of the shown step's mark.
+const MARK_RADIUS: f32 = 6.0;
 
 /// The space between a step's dot, its label and its detail.
 const PART_GAP: f32 = 6.0;
@@ -71,12 +79,19 @@ const TITLE_BUDGET: usize = 48;
 const WAITING: &str = "· waiting for your approval";
 
 /// The flow rail of the workflow `view`, in the colours of `tokens`, the token set of the
-/// active theme. Its approve button can be pressed only when `approvable`.
-pub fn rail<'a>(view: &WorkflowView, approvable: bool, tokens: &Tokens) -> Element<'a, Message> {
+/// active theme. The step that opens the document keyed `shown` is marked as the one the
+/// Spec tab shows; the other tabs name none. Its approve button can be pressed only when
+/// `approvable`.
+pub fn rail<'a>(
+    view: &WorkflowView,
+    shown: Option<&str>,
+    approvable: bool,
+    tokens: &Tokens,
+) -> Element<'a, Message> {
     let rail = &view.rail;
     let waiting = matches!(rail.right, RailRight::Gate { .. });
     // Steps wider than their room are cut at its end, never drawn over the right side.
-    let steps = container(steps(&rail.steps, waiting, tokens))
+    let steps = container(steps(&rail.steps, shown, waiting, tokens))
         .width(Length::Fill)
         .padding(iced::Padding::ZERO.right(RIGHT_GAP))
         .clip(true);
@@ -122,50 +137,67 @@ fn chip<'a>(name: &str, tokens: &Tokens) -> Element<'a, Message> {
 }
 
 /// The workflow's `steps`, joined by lines, the current one drawn as waiting for the user
-/// while a gate is `waiting`.
-fn steps<'a>(steps: &[RailStep], waiting: bool, tokens: &Tokens) -> Row<'a, Message> {
-    let mut line = Row::new().spacing(STEP_GAP).align_y(Alignment::Center);
+/// while a gate is `waiting` and the one that opens the document keyed `shown` marked.
+fn steps<'a>(
+    steps: &[RailStep],
+    shown: Option<&str>,
+    waiting: bool,
+    tokens: &Tokens,
+) -> Row<'a, Message> {
+    let mut line = Row::new().align_y(Alignment::Center);
     for (index, step) in steps.iter().enumerate() {
         if index > 0 {
             line = line.push(join(tokens));
         }
-        line = line.push(step_view(step, waiting, tokens));
+        line = line.push(step_view(step, shown, waiting, tokens));
     }
     line
 }
 
-/// One step as `step` describes it: a plain step or a loop.
-fn step_view<'a>(step: &RailStep, waiting: bool, tokens: &Tokens) -> Element<'a, Message> {
-    match step {
+/// One step as `step` describes it, a plain step or a loop: a button that shows the step's
+/// document on the Spec tab, on the selection colour while that document is the one `shown`.
+fn step_view<'a>(
+    step: &RailStep,
+    shown: Option<&str>,
+    waiting: bool,
+    tokens: &Tokens,
+) -> Element<'a, Message> {
+    let (content, doc) = match step {
         RailStep::Plain {
             label,
             state,
             detail,
             doc,
-        } => plain_step(
-            label,
-            *state,
-            detail.as_deref(),
-            doc.as_deref(),
-            waiting,
-            tokens,
+        } => (
+            plain_step(label, *state, detail.as_deref(), waiting, tokens),
+            doc,
         ),
         RailStep::Loop {
             label,
             phases,
             active,
             state,
-        } => loop_box(label, phases, *active, *state, tokens),
-    }
+            doc,
+        } => (loop_box(label, phases, *active, *state, tokens), doc),
+    };
+    let doc = doc.as_deref();
+    let mark = (doc.is_some() && doc == shown).then_some(tokens.selection);
+    button(content)
+        .padding([2.0, STEP_GAP])
+        .style(move |theme: &Theme, status| button::Style {
+            background: mark.map(Into::into),
+            border: Border::default().rounded(MARK_RADIUS),
+            ..style::link_button(theme, status)
+        })
+        .on_press_maybe(doc.map(|doc| Message::Flow(FlowMessage::Open(doc.to_owned()))))
+        .into()
 }
 
-/// A plain step: its dot, its `label` and, for the current step, its `detail`, as a button
-/// that shows the step's `doc` on the Spec tab.
+/// A plain step: its dot, its `label` and, for the current step, its `detail`.
 fn plain_step<'a>(
     label: &str,
     state: StepState,
     detail: Option<&str>,
-    doc: Option<&str>,
     waiting: bool,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
@@ -196,11 +228,7 @@ fn plain_step<'a>(
             }
         }
     };
-    button(parts)
-        .padding(0)
-        .style(style::link_button)
-        .on_press_maybe(doc.map(|doc| Message::Flow(FlowMessage::Open(doc.to_owned()))))
-        .into()
+    parts.into()
 }
 
 /// A loop: a box around its muted `label` and its `phases` joined by arrows, the `active`

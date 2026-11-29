@@ -16,10 +16,14 @@
 //! gets the fallback words. The documents are always the design and the plan, the plan with
 //! the latest plan's tasks once it lists some. Starting a task and the phases of its
 //! test-driven cycle have transcript rows of their own; every other event has none.
+//!
+//! While the plan is executed and the session is not finished, the session works on its
+//! current task until it reports the task finished: that task's row of the plan, with its
+//! test-driven phase (`tdd red`) once it reported one.
 
 use crate::workflow::GateKind;
 use crate::workflow::display::{
-    BlockMark, DocRef, GateView, OutlineBlock, OutlineLine, PhasePill, RailRight, RailStep,
+    AtWork, BlockMark, DocRef, GateView, OutlineBlock, OutlineLine, PhasePill, RailRight, RailStep,
     RailView, ReportedDoc, StepCell, StepState, TaskList, TaskRowView, Tone, WorkflowRow,
 };
 use crate::workflow::superpowers_v7::{
@@ -217,6 +221,21 @@ fn gate_step(kind: &GateKind) -> Option<Step> {
     })
 }
 
+/// The plan's task the workflow standing at `state` works on: the current task while it
+/// executes and is not finished, unless that task is done; `None` otherwise.
+pub(super) fn at_work(state: &State) -> Option<AtWork> {
+    if state.step != Some(Step::Execute) || state.outcome.is_some() {
+        return None;
+    }
+    let tasks = state.tasks.as_ref()?;
+    let n = tasks.current.filter(|n| !tasks.done.contains(n))?;
+    Some(AtWork {
+        doc: PLAN.to_owned(),
+        row: n.to_string(),
+        phase: tasks.phase.map(|phase| format!("tdd {}", phase.label())),
+    })
+}
+
 /// The documents of the workflow standing at `state`: the design and the plan, the plan with
 /// the tasks of the latest plan once it was reported and lists some.
 pub(super) fn documents(state: &State) -> Vec<DocRef> {
@@ -238,6 +257,7 @@ pub(super) fn documents(state: &State) -> Vec<DocRef> {
                 files: task.files.clone(),
                 done: progress.is_some_and(|progress| progress.done.contains(&task.n)),
                 current: progress.is_some_and(|progress| progress.current == Some(task.n)),
+                worker: None,
             })
             .collect(),
         footnote: progress.and_then(|progress| checkpoints_line(&progress.checkpoints)),
@@ -438,6 +458,7 @@ mod tests {
             phases: Vec::new(),
             active: None,
             state: StepState::Done,
+            doc: None,
         };
         assert!(plain(&[story_loop]).is_empty());
         assert_eq!(
@@ -643,6 +664,7 @@ mod tests {
             files: vec![format!("src/{n}.rs")],
             done,
             current,
+            worker: None,
         };
         let mut reported = executing();
         reported.design = Some(document("docs/design.md", 2, 12, Some(13)));
@@ -710,6 +732,46 @@ mod tests {
             (&None, &None)
         );
         assert_eq!(unreported[0].reported, None);
+    }
+
+    #[test]
+    fn at_work_names_the_current_unfinished_task() {
+        let working = executing();
+        assert_eq!(
+            at_work(&working),
+            Some(AtWork {
+                doc: "plan".into(),
+                row: "4".into(),
+                phase: Some("tdd red".into()),
+            })
+        );
+        let mut started = executing();
+        started.tasks.as_mut().unwrap().phase = None;
+        assert_eq!(at_work(&started).unwrap().phase, None);
+
+        let mut finished = executing();
+        finished.tasks.as_mut().unwrap().done = vec![4];
+        assert_eq!(at_work(&finished), None);
+        let mut idle = executing();
+        idle.tasks.as_mut().unwrap().current = None;
+        assert_eq!(at_work(&idle), None);
+        assert_eq!(
+            at_work(&State {
+                tasks: None,
+                ..executing()
+            }),
+            None
+        );
+        let planning = State {
+            step: Some(Step::Plan),
+            ..executing()
+        };
+        assert_eq!(at_work(&planning), None);
+        let merged = State {
+            outcome: Some(Outcome::Merged),
+            ..executing()
+        };
+        assert_eq!(at_work(&merged), None);
     }
 
     #[test]
@@ -828,7 +890,7 @@ mod tests {
         assert_eq!(
             step_cell(&executing(), None),
             StepCell {
-                label: "execute · 4/11".into(),
+                label: "execute · task 4/11".into(),
                 gate_waiting: false,
             }
         );

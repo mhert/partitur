@@ -3,9 +3,10 @@
 //!
 //! A workflow describes its rail (a chip naming it, its steps and what the rail's right side
 //! holds), the outline of its blocks, the documents it works on, the tree's step cell, the
-//! gate waiting for the user and the rows its events leave in the transcript. The data
-//! carries every word the UI shows, but never a formatted time: a time is carried in seconds
-//! since the Unix epoch, and the UI formats it in the user's local time.
+//! gate waiting for the user, the rows its events leave in the transcript and the task it
+//! works on, where its orchestrator's plan names it. The data carries every word the UI
+//! shows, but never a formatted time: a time is carried in seconds since the Unix epoch, and
+//! the UI formats it in the user's local time.
 
 use std::path::PathBuf;
 
@@ -55,6 +56,8 @@ pub enum RailStep {
         active: Option<usize>,
         /// Where the loop stands against the current step.
         state: StepState,
+        /// The key of the document a click on the loop opens.
+        doc: Option<String>,
     },
 }
 
@@ -187,12 +190,25 @@ pub struct TaskRowView {
     pub done: bool,
     /// Whether it is worked on.
     pub current: bool,
+    /// Who works on it, such as `iqip-api · tdd green`, `None` when nobody does.
+    pub worker: Option<String>,
+}
+
+/// The task a session works on, as a row of one of its workflow's documents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtWork {
+    /// The key of the document that lists the task.
+    pub doc: String,
+    /// The task's number as its row names it.
+    pub row: String,
+    /// Where the work on it stands, such as `tdd green`, `None` before it reported any.
+    pub phase: Option<String>,
 }
 
 /// The tree's step column for one session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepCell {
-    /// The step in words, such as `execute · 4/11`.
+    /// The step in words, such as `execute · task 4/11`.
     pub label: String,
     /// Whether a gate waits for the user.
     pub gate_waiting: bool,

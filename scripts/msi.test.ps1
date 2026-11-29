@@ -11,7 +11,8 @@
 # the pinned WiX with scripts\install-wix.ps1, and builds old.msi at 0.0.1 and both new.msi and
 # new2.msi at 0.0.2 with scripts\build-msi.ps1. Each case then starts from a machine with no
 # Partitur installed and uninstalls whatever it left behind, however it ended:
-#   - a fresh install puts everything in place and an uninstall takes all of it away again;
+#   - a fresh install puts everything in place, the application id's registration under
+#     HKLM\Software\Classes\AppUserModelId included, and an uninstall takes all of it away again;
 #   - 0.0.2 over 0.0.1 upgrades in place, leaving a single entry;
 #   - a second build of 0.0.2 (new2.msi, a new product code) replaces the first, a single entry;
 #   - 0.0.1 over 0.0.2 is refused and leaves 0.0.2 installed;
@@ -38,6 +39,7 @@ $script:logCount = 0
 $nsisKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\mhert.partitur'
 $migration = 'An earlier Partitur, installed with the previous setup, is still installed. Remove it in Settings › Apps first, then run this installer again.'
 $folder = Join-Path $env:ProgramFiles 'Partitur'
+$aumidKey = 'Software\Classes\AppUserModelId\mhert.partitur'
 
 function Fail([string]$Message) {
     [Console]::Error.WriteLine("msi.test: $Message")
@@ -149,9 +151,12 @@ function Test-FreshInstall {
     $code = Install-Logged $newMsi
     Expect ($code -eq 0) "install of new.msi exited with $code"
     Assert-PartiturInstalled -Version '0.0.2'
+    $name = Get-AumidDisplayName
+    Expect ($name -ceq 'Partitur') "HKLM\$aumidKey has DisplayName '$name' after the install, expected 'Partitur'"
     $code = Uninstall-Logged
     Expect ($code -eq 0) "uninstall exited with $code"
     Assert-PartiturRemoved
+    Expect ($null -eq (Get-AumidDisplayName)) "HKLM\$aumidKey is still there after the uninstall"
     Expect (-not (Test-Path -LiteralPath $folder)) "$folder is still there"
 }
 

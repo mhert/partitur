@@ -15,6 +15,9 @@ mod ids;
 mod instructions;
 mod jump;
 mod link_opener;
+mod notifications;
+mod notifier;
+mod notify_event;
 mod orchestrator;
 mod peers;
 pub mod process;
@@ -37,7 +40,9 @@ pub mod workflow;
 mod worktree_path;
 
 pub use age::age_label;
-pub use app::{App, AppError, Approval, ChildChoice, Cleanup, Created, Prepared, image_mime};
+pub use app::{
+    App, AppError, Approval, ChildChoice, Cleanup, Created, NotifierOutcome, Prepared, image_mime,
+};
 pub use archive::{Archived, day_month};
 pub use backend::{
     AgentUpdate, ApprovedChild, Backend, BackendError, BackendEvent, ChildOutcome, ChildState,
@@ -68,6 +73,9 @@ pub use ids::{
 pub use instructions::{InstructionFile, InstructionScope, SkippedInstruction};
 pub use jump::{JumpEntry, JumpModel};
 pub use link_opener::{LinkOpener, LinkOpenerError};
+pub use notifications::{FocusRule, Notifications};
+pub use notifier::{NoNotifier, Notice, NoticeKey, Notifier, NotifierEvent};
+pub use notify_event::{NotifyEvent, NotifyEventError, NotifyEvents};
 pub use orchestrator::{PROPOSAL_RECORDED, TOOL_SERVER};
 pub use peers::SiblingDefaults;
 pub use process::{ProcessEnv, ProcessEnvSetter, canonical, no_window};
@@ -96,7 +104,7 @@ pub use view_model::{
     SessionViewModel, StepCell, TreeModel, Warmup, WorkflowView, WorktreeCleanup, background_shown,
 };
 pub use workflow::display::{
-    BlockMark, DocRef, GateView, OutlineBlock, OutlineLine, PhasePill, RailRight, RailStep,
+    AtWork, BlockMark, DocRef, GateView, OutlineBlock, OutlineLine, PhasePill, RailRight, RailStep,
     RailView, ReportedDoc, StepState, TaskList, TaskRowView, Tone, WorkflowRow,
 };
 pub use workflow::superpowers_v7::{
