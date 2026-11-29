@@ -43,8 +43,8 @@ Copilot and opencode are supported.
 - **Built on ACP.** Claude Code, GitHub Copilot CLI and opencode keep their own setup,
   instruction files and accounts; several accounts can run side by side as backends.
 - **Widgets inline.** A tool whose MCP server ships an MCP App shows its widget right under the
-  tool call, drawn by an embedded Chromium on the GPU. On macOS they need macOS 13 or newer; on an older
-  macOS Partitur runs and widgets fall back to the tool's text.
+  tool call, drawn by an embedded Chromium on the GPU. On macOS they need macOS 13 or newer;
+  on an older macOS Partitur runs and widgets fall back to the tool's text.
 - **Agents can draw.** An agent can show you a diagram or a sketch as an SVG, or a whole HTML
   page, in a viewer over the window that follows your light or dark theme. It stays in the
   transcript, so you can open it again. HTML pages need the embedded Chromium; SVG works
@@ -135,9 +135,9 @@ configuration and data live in `%APPDATA%\mhert\partitur\`; uninstalling leaves 
 
 Every package carries the Claude Code ACP adapter, patched to show widgets, and the embedded
 Chromium (CEF) that draws them. The adapter runs on the Node.js the `.deb`, the AppImage, the
-macOS bundle and the Windows packages carry; the Arch package depends on the distribution's `nodejs` instead. The packages depend on `git`, and the `.deb`
-packages recommend Node.js, npm and `xdg-desktop-portal`, which apt installs by default. You
-need:
+macOS bundle and the Windows packages carry; the Arch package depends on the distribution's
+`nodejs` instead. The packages depend on `git`, and the `.deb` packages recommend Node.js, npm
+and `xdg-desktop-portal`, which apt installs by default. You need:
 
 - Claude Code, installed and logged in, with `claude` on `PATH`: the bundled adapter runs it.
   Without one, Partitur runs the unpatched adapter through `npx`, which needs Node.js and
@@ -154,9 +154,10 @@ need:
 
 ### From source
 
-You need the Rust toolchain (pinned in `rust-toolchain.toml`) and the same things as above, and
-on Linux and Windows CMake and Ninja, which build CEF's C++ wrapper. Building the helper downloads CEF
-(about 330 MB) unless `CEF_PATH` names a distribution laid out by cef-rs's `export-cef-dir`.
+You need the Rust toolchain (pinned in `rust-toolchain.toml`), the same things as above, and
+CMake and Ninja, which build CEF's C++ wrapper on every platform (on macOS, `brew install cmake
+ninja`). Building the helper downloads CEF (about 330 MB) unless `CEF_PATH` names a
+distribution laid out by cef-rs's `export-cef-dir`.
 
 ```sh
 cargo build -p partitur-widget-engine   # the helper that draws widgets; without it they show text
