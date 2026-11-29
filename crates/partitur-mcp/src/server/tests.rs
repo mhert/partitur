@@ -571,6 +571,7 @@ async fn a_plain_session_lists_the_bmad_workflow_tools() {
     let mut expected = workflow_names(false);
     expected.extend(peer_names(true));
     expected.push("rename_session".to_owned());
+    expected.push("request_review".to_owned());
     expected.push("show_svg".to_owned());
     expected.push("ask_user".to_owned());
     assert_eq!(listed, expected);
@@ -913,6 +914,7 @@ async fn a_child_lists_propose_title_and_no_rename() {
     let mut expected = workflow_names(false);
     expected.extend(peer_names(false));
     expected.push("propose_title".to_owned());
+    expected.push("request_review".to_owned());
     expected.push("show_svg".to_owned());
     expected.push("ask_user".to_owned());
     assert_eq!(listed_names(&answer), expected);
@@ -976,6 +978,67 @@ async fn propose_title_parses_on_the_child_url() {
         response.await.unwrap().json(),
         tool_result("sent to the orchestrator", false)
     );
+}
+
+#[tokio::test]
+async fn request_review_is_listed_for_plain_and_child_not_orchestrator() {
+    let harness = harness();
+
+    let plain = post_plain(&harness, &list()).await;
+    let child = post_child(&harness, &list()).await;
+    let orchestrator = post(&harness, &list()).await;
+
+    let spec = catalog::find("request_review").unwrap();
+    for answer in [&plain, &child] {
+        let tool = listed(answer, "request_review");
+        assert_eq!(tool["description"], spec.description);
+        assert_eq!(
+            tool["inputSchema"]["required"],
+            json!(["summary"]),
+            "{tool}"
+        );
+        assert_eq!(
+            tool["inputSchema"]["properties"]["summary"]["type"],
+            "string"
+        );
+    }
+    assert!(listed(&orchestrator, "request_review").is_null());
+    assert_eq!(
+        parse_tool(
+            "request_review",
+            json!({"summary": "x"}),
+            ToolRole::Orchestrator,
+            false
+        )
+        .err(),
+        Some(unknown_tool("request_review"))
+    );
+}
+
+#[tokio::test]
+async fn request_review_parses_its_summary() {
+    let mut harness = harness();
+
+    let response = spawn_plain_post(
+        &harness,
+        call("request_review", &json!({"summary": "Adds the endpoint"})),
+    );
+
+    let requested = next_call(&mut harness).await.unwrap();
+    assert_eq!(requested.session, harness.session);
+    assert_eq!(
+        requested.tool,
+        PartiturTool::RequestReview {
+            summary: "Adds the endpoint".into()
+        }
+    );
+    requested.reply.send(Ok("review requested".into()));
+    assert_eq!(
+        response.await.unwrap().json(),
+        tool_result("review requested", false)
+    );
+    let missing = parse_tool("request_review", json!({}), ToolRole::Plain, false);
+    assert!(missing.is_err());
 }
 
 #[tokio::test]

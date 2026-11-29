@@ -96,6 +96,15 @@ pub(super) enum Work {
         /// The session that was launched.
         session: SessionId,
     },
+    /// Reading the head, the uncommitted changes and the merge base of `session`'s folder for
+    /// its `request_review` call, which `summary` describes. The answer opens the review only
+    /// while it is the latest request of the session.
+    ReviewRequest {
+        /// The session that called the tool.
+        session: SessionId,
+        /// The agent's summary of its commits.
+        summary: String,
+    },
     /// Reading what the delete sheet of `session` offers to remove. The answer goes to the
     /// sheet only while it still waits for this request.
     CleanupCheck {

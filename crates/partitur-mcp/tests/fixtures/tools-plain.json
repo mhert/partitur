@@ -581,6 +581,22 @@
     "name": "rename_session"
   },
   {
+    "description": "asks the user to review the commits you made since the last review; call it right after committing, with a one-paragraph summary of what they do. End your turn after calling it: the user's decision arrives as your next prompt.",
+    "inputSchema": {
+      "properties": {
+        "summary": {
+          "description": "One paragraph on what the commits do",
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary"
+      ],
+      "type": "object"
+    },
+    "name": "request_review"
+  },
+  {
     "description": "shows the user an SVG you drew, in a viewer over Partitur's window, on a white background in both themes; pass one complete SVG document of at most 2 MB. The call returns at once and nothing comes back from the drawing.",
     "inputSchema": {
       "properties": {

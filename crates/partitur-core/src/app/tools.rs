@@ -100,6 +100,12 @@ impl App {
             (None, PartiturTool::Session(SessionTool::ProposeTitle { title })) => {
                 self.propose_title(&session, &title)
             }
+            (None, PartiturTool::RequestReview { summary }) => {
+                match self.request_review(&session, summary, &reply).transpose() {
+                    Some(handled) => handled,
+                    None => return Ok(()),
+                }
+            }
             (None, PartiturTool::Peers(tool)) => {
                 match self.peer_tool(&session, tool, &reply).transpose() {
                     Some(handled) => handled,
@@ -164,6 +170,7 @@ impl App {
             PartiturTool::Workflow(event) => event.run_level(),
             PartiturTool::AskUser(_)
             | PartiturTool::Show(_)
+            | PartiturTool::RequestReview { .. }
             | PartiturTool::Peers(PeerTool::ListSessions | PeerTool::ReadSession { .. }) => false,
             PartiturTool::Session(SessionTool::Rename {
                 session: target, ..

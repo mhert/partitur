@@ -8,7 +8,7 @@
 //! the tools of core's tool catalog offered to its role (`tools::offered`): the peer tools,
 //! `list_sessions` and `read_session` on every URL and `propose_session` on the plain URL
 //! alone, then a title tool, `rename_session` on the plain and the orchestrator URL, with a
-//! `session_id` only an orchestrator may pass, and `propose_title` on the child URL, and the
+//! `session_id` only an orchestrator may pass, and `propose_title` on the child URL, then `request_review` on the plain and the child URL, and the
 //! `show_svg` and `show_html` drawing tools and the `ask_user` tool last. `show_html` is
 //! listed and served only once the server's [`HtmlOffer`] is enabled, that is, while a widget
 //! engine runs; before that a call of it is an error result, `HTML cannot be shown here`. Only the orchestrator URL also lists and serves
@@ -149,6 +149,12 @@ struct AskUserArguments {
 struct RenameArguments {
     title: String,
     session_id: Option<String>,
+}
+
+/// The arguments of `request_review`.
+#[derive(Debug, Deserialize)]
+struct RequestReviewArguments {
+    summary: String,
 }
 
 /// The arguments of `propose_title`.
@@ -409,6 +415,16 @@ fn input_schema(name: &str, role: ToolRole) -> Value {
             "properties": { "title": title },
             "required": ["title"],
         }),
+        "request_review" => json!({
+            "type": "object",
+            "properties": {
+                "summary": {
+                    "type": "string",
+                    "description": "One paragraph on what the commits do",
+                },
+            },
+            "required": ["summary"],
+        }),
         "show_svg" => drawing_schema(DrawingKind::Svg),
         "show_html" => drawing_schema(DrawingKind::Html),
         "ask_user" => ask_user_schema(),
@@ -525,6 +541,10 @@ fn parse_tool(
         "propose_title" => {
             let TitleArguments { title } = parse_arguments(arguments)?;
             return Ok(SessionTool::ProposeTitle { title }.into());
+        }
+        "request_review" => {
+            let RequestReviewArguments { summary } = parse_arguments(arguments)?;
+            return Ok(PartiturTool::RequestReview { summary });
         }
         "show_svg" => {
             let SvgArguments { svg } = parse_arguments(arguments)?;

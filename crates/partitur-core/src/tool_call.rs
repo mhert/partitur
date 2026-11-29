@@ -101,6 +101,12 @@ pub enum PartiturTool {
     Peers(PeerTool),
     /// A drawing to show the user, which any session may make.
     Show(Drawing),
+    /// A request for the user to review the commits the session made, answered once the
+    /// user decided.
+    RequestReview {
+        /// What the commits do, in the agent's words.
+        summary: String,
+    },
 }
 
 /// The block appended to every session's system prompt: the question instructions, then the

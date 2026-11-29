@@ -286,6 +286,8 @@ pub struct App {
     clock: Box<dyn Clock>,
     /// The `read_session` calls whose loads are queued, by load; their answers are not kept.
     reads: HashMap<LoadId, PeerRead>,
+    /// The `request_review` calls waiting for git, by session: the latest request of each.
+    review_requests: HashMap<SessionId, review::PendingReview>,
     /// The id of the latest load queued.
     next_load: u64,
     /// The global settings layer from `config.toml` and the home folder a worktree path's
@@ -448,6 +450,7 @@ impl App {
             folders: folders::Folders::default(),
             clock,
             reads: HashMap::new(),
+            review_requests: HashMap::new(),
             next_load: 0,
             global,
             git_work: GitWork::default(),
@@ -2031,6 +2034,10 @@ impl App {
                     .unwrap_or(Err(GitError::Unavailable("git gave no answer".into())));
                 self.start_commit_read(&session, answer)
             }
+            (
+                Some(Work::ReviewRequest { session, summary }),
+                GitEvent::Answered { request, answers },
+            ) => self.review_request_read(&session, request, summary, answers),
             (Some(Work::CleanupCheck { session }), GitEvent::Answered { request, answers }) => {
                 self.cleanup_read(&session, request, answers);
                 Ok(())
@@ -2692,17 +2699,23 @@ impl App {
         } else {
             let project = self.project(&session.project)?;
             let context = self.context_of(id).cloned().unwrap_or_default();
+            let body = match review::review_instructions(session.review) {
+                Some(instructions) if !session.role.is_orchestrator() => {
+                    format!("{instructions}\n\n{}", prompt.text)
+                }
+                _ => prompt.text,
+            };
             let text = if session.role.is_orchestrator() {
-                format!("{}\n\n{}", preamble(project, &context), prompt.text)
+                format!("{}\n\n{body}", preamble(project, &context))
             } else if session.role.parent().is_some() {
                 format!(
                     "{}\n\n{}\n\n{}",
                     titles::child_title_note(&session.title),
                     crate::orchestrator::CHILD_ROLE,
-                    prompt.text
+                    body
                 )
             } else {
-                prompt.text
+                body
             };
             (inject(&context.chain, &text), context.chain.skipped)
         };

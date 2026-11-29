@@ -133,6 +133,13 @@ pub const CATALOG: &[ToolSpec] = &[
         roles: &[ToolRole::Child],
     },
     ToolSpec {
+        name: "request_review",
+        signature: "request_review(summary)",
+        description: "asks the user to review the commits you made since the last review; call it right after committing, with a one-paragraph summary of what they do. End your turn after calling it: the user's decision arrives as your next prompt.",
+        orchestrator_description: None,
+        roles: &[ToolRole::Plain, ToolRole::Child],
+    },
+    ToolSpec {
         name: "show_svg",
         signature: "show_svg(svg)",
         description: "shows the user an SVG you drew, in a viewer over Partitur's window, on a white background in both themes; pass one complete SVG document of at most 2 MB. The call returns at once and nothing comes back from the drawing.",
@@ -205,6 +212,7 @@ mod tests {
                 "list_sessions",
                 "read_session",
                 "rename_session",
+                "request_review",
                 "show_svg",
                 "show_html",
                 "ask_user"
@@ -232,6 +240,7 @@ mod tests {
                 "list_sessions",
                 "read_session",
                 "propose_title",
+                "request_review",
                 "show_svg",
                 "show_html",
                 "ask_user"
