@@ -627,11 +627,11 @@ jobs:
 
   # macOS gets a tarball holding Partitur.app rather than a package: there is no system
   # package manager to install into, and an app bundle is what a user drags into
-  # Applications. The window links nothing beyond the system frameworks, so the bundle is
-  # the binary, its icon, the Info.plist naming both and the patched adapter with its Node.js in
-  # Contents/Resources/adapter. CEF is not built on macOS, where widgets are not supported yet,
-  # so the bundle has neither its framework nor its helper apps. One tarball per architecture,
-  # each built natively on its own runner.
+  # Applications. The window itself links nothing beyond the system frameworks, so the bundle is
+  # the binary, its icon, the Info.plist naming both, the patched adapter with its Node.js in
+  # Contents/Resources/adapter and the widget engine app in Contents/Helpers, which holds CEF's
+  # framework and the five helper apps. One tarball per architecture, each built natively on
+  # its own runner.
   macos:
     needs: prepare
     runs-on: ${{ matrix.os }}
