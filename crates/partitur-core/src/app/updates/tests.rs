@@ -15,7 +15,7 @@ use crate::settings::{GlobalSettings, Level, SettingsLayer};
 use crate::testing::{
     MemoryStore, NotifierCall, RecordingNotifier, RecordingUpdates, apply_store, single_claude,
 };
-use crate::updates::{Release, UpdateNotice, UpdatesEvent};
+use crate::updates::{NoUpdates, Release, UpdateNotice, UpdatesEvent};
 
 use super::{CHECK_EVERY, FIRST_CHECK_AFTER};
 
@@ -79,6 +79,24 @@ fn without_set_updates_nothing_is_checked_or_shown() {
     fixture.app.tick();
     fixture.app.apply_updates_event(latest("9.0.0"));
     assert_eq!(fixture.app.update_notice(), None);
+}
+
+#[test]
+fn a_port_that_never_answers_leaves_the_check_in_flight_and_still_takes_an_answer() {
+    let mut fixture = fixture();
+    fixture
+        .app
+        .set_updates(Box::new(NoUpdates), version("0.6.0"));
+    fixture.clock.advance(FIRST_CHECK_AFTER + 2 * CHECK_EVERY);
+    fixture.app.tick();
+    assert_eq!(fixture.app.update_notice(), None);
+
+    fixture.app.apply_updates_event(latest("0.7.0"));
+
+    assert_eq!(
+        fixture.app.update_notice().map(|notice| notice.version),
+        Some(version("0.7.0"))
+    );
 }
 
 #[test]

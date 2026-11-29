@@ -90,6 +90,16 @@ mod tests {
     }
 
     #[test]
+    fn the_update_toast_launches_with_its_tag() {
+        let notice = Notice {
+            key: NoticeKey::Update,
+            summary: "Partitur 0.7.0 is available".to_owned(),
+            body: "Click to open the release page.".to_owned(),
+        };
+        assert!(toast_xml(&notice).starts_with(r#"<toast launch="update">"#));
+    }
+
+    #[test]
     fn a_toast_escapes_its_texts() {
         let id = SessionId::new();
         let notice = Notice {
