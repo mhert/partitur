@@ -15,8 +15,8 @@
 //! name, nested as a release nests it in `Partitur.app`: in `partitur-render.app/Contents/Helpers`
 //! inside that folder, a bare folder named like an app, which is enough for CEF to take it as the
 //! outermost bundle. The tests start the engine inside it, with the patience Partitur gives it
-//! there, and so guard that the engine runs nested in another app. One helper serves every test, each on a view of its own, which keeps the run to
-//! one CEF start.
+//! there, and so guard that the engine runs nested in another app. One helper serves every test,
+//! each on a view of its own, which keeps the run to one CEF start.
 //!
 //! On Linux the tests need a display: without `DISPLAY` or `WAYLAND_DISPLAY` they are skipped with
 //! a printed reason, and CI runs them under `xvfb-run`. The binary has its own `main` (no test
