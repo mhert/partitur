@@ -8,6 +8,15 @@
 //! probe a sandbox, so its first start gets the ordinary hello patience only ([`patience`]); on
 //! macOS even a start without the sandbox probes, so every first start gets the long patience.
 //!
+//! On macOS the engine needs the system its app's `Contents/Info.plist` names under
+//! `LSMinimumSystemVersion`, which is CEF's. Before the helper is started, [`start`] reads that
+//! and the running system's `ProductVersion` from
+//! `/System/Library/CoreServices/SystemVersion.plist`, on the start's own thread. On an older
+//! system the launch fails before anything is spawned, with the reason `widgets need macOS
+//! <minimum> or newer; this is macOS <system>`, and that counts as a failed start like a missing
+//! helper: no second start is tried. When either version cannot be read or understood, the
+//! helper is started as on any system. Linux and Windows read neither.
+//!
 //! Starting the widget engine can take a while, so the binary starts it with [`Starting::spawn`]
 //! while the configuration is read and the backends start, and [`Starting::join`]s it just
 //! before the window opens. A failed start is an [`EngineError`]. A thread that could not be
@@ -15,6 +24,7 @@
 //! being joined, because the start failed before, it waits for the thread and drops what it
 //! started, so the process never exits with the engine half started.
 
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
@@ -101,10 +111,63 @@ pub fn patience(platform: Platform) -> Patience {
     }
 }
 
-/// How to start the helper found for `exe`.
+/// Where macOS names the running system's version, under `ProductVersion`.
+const SYSTEM_VERSION: &str = "/System/Library/CoreServices/SystemVersion.plist";
+
+/// The string an XML property list holds for `key`: the text of the `<string>` element that
+/// follows `<key>key</key>`, with only whitespace between them. `None` when the key is missing or
+/// its value is not a string.
+fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
+    let (_, after) = plist.split_once(&format!("<key>{key}</key>"))?;
+    let (value, _) = after
+        .trim_start()
+        .strip_prefix("<string>")?
+        .split_once("</string>")?;
+    Some(value)
+}
+
+/// The major and minor number of a macOS version such as `13.0`, `12.7.6` or `26`, compared as
+/// numbers; a missing minor number is 0 and a patch number is left out. `None` when either
+/// number is not one.
+fn version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = match parts.next() {
+        Some(minor) => minor.parse().ok()?,
+        None => 0,
+    };
+    Some((major, minor))
+}
+
+/// The text of the file at `path`, or `None` when it cannot be read as text.
+fn read(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok()
+}
+
+/// Why the helper at `program` cannot run on this system, if it cannot: on macOS, when the
+/// system's version that `read` finds is older than the minimum the engine app's plist names.
+/// Linux and Windows read nothing, and an unknown version refuses nothing.
+fn refusal(
+    program: &Path,
+    platform: Platform,
+    read: impl Fn(&Path) -> Option<String>,
+) -> Option<String> {
+    if platform != Platform::MacOs {
+        return None;
+    }
+    let info = read(&program.parent()?.parent()?.join("Info.plist"))?;
+    let minimum = plist_string(&info, "LSMinimumSystemVersion")?;
+    let system_plist = read(Path::new(SYSTEM_VERSION))?;
+    let system = plist_string(&system_plist, "ProductVersion")?;
+    (version(system)? < version(minimum)?)
+        .then(|| format!("widgets need macOS {minimum} or newer; this is macOS {system}"))
+}
+
+/// How to start the helper found for `exe`, or why it cannot start on this system.
 fn launch(
     exe: &Path,
     exists: impl Fn(&Path) -> bool,
+    read: impl Fn(&Path) -> Option<String>,
     platform: Platform,
 ) -> Result<Launch, EngineError> {
     let program = locate(exe, platform, exists).ok_or_else(|| {
@@ -122,6 +185,9 @@ fn launch(
             exe.display()
         ))
     })?;
+    if let Some(reason) = refusal(&program, platform, read) {
+        return Err(EngineError::Spawn(reason));
+    }
     Ok(Launch {
         program,
         args: Vec::new(),
@@ -136,9 +202,10 @@ pub type Events = UnboundedReceiver<WidgetHostEvent>;
 ///
 /// # Errors
 ///
-/// Fails when no helper is found or it does not start; see [`host::start`].
+/// Fails when no helper is found, when the system is older than the helper needs, or when it
+/// does not start; see [`host::start`].
 pub fn start(exe: &Path) -> Result<(EngineHost, Events), EngineError> {
-    host::start(launch(exe, Path::exists, Platform::current())?)
+    host::start(launch(exe, Path::exists, read, Platform::current())?)
 }
 
 /// A start of the widget engine that may still run.
@@ -369,23 +436,40 @@ mod tests {
 
     #[test]
     fn a_launch_names_the_found_engine_and_its_patience() {
-        let found = launch(Path::new("/opt/p/partitur"), |_| true, Platform::Windows).unwrap();
+        let found = launch(
+            Path::new("/opt/p/partitur"),
+            |_| true,
+            nothing,
+            Platform::Windows,
+        )
+        .unwrap();
         assert_eq!(
             found.program,
             Path::new("/opt/p").join("partitur-widget-engine.exe")
         );
         assert!(found.args.is_empty());
         assert_eq!(found.patience, patience(Platform::Windows));
-        let linux = launch(Path::new("/opt/p/partitur"), |_| true, Platform::Linux).unwrap();
+        let linux = launch(
+            Path::new("/opt/p/partitur"),
+            |_| true,
+            nothing,
+            Platform::Linux,
+        )
+        .unwrap();
         assert_eq!(linux.patience, patience(Platform::Linux));
     }
 
     #[test]
     fn a_missing_engine_fails_the_launch_and_says_where_it_looked() {
-        let reason = launch(Path::new("/opt/p/partitur"), |_| false, Platform::Linux)
-            .err()
-            .map(|error| error.to_string())
-            .unwrap_or_default();
+        let reason = launch(
+            Path::new("/opt/p/partitur"),
+            |_| false,
+            nothing,
+            Platform::Linux,
+        )
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
         assert!(reason.starts_with("the widget engine could not be started"));
         assert!(reason.contains("/opt/p/partitur"));
         assert!(reason.contains("../lib/partitur"));
@@ -394,11 +478,164 @@ mod tests {
 
     #[test]
     fn a_missing_engine_on_macos_names_both_places() {
-        let error = launch(Path::new("/a/partitur"), |_| false, Platform::MacOs).unwrap_err();
+        let error = launch(
+            Path::new("/a/partitur"),
+            |_| false,
+            nothing,
+            Platform::MacOs,
+        )
+        .unwrap_err();
         let text = error.to_string();
         assert!(text.contains("../Helpers"), "{text}");
         assert!(text.contains("partitur-widget-engine.app"), "{text}");
         assert!(!text.contains("lib/partitur"), "{text}");
+    }
+
+    /// A reader that must not be called.
+    fn nothing(path: &Path) -> Option<String> {
+        panic!("{} was read", path.display())
+    }
+
+    /// The engine app's plist as `packaging/macos/widget-engine/Info.plist` lays it out.
+    fn engine_plist(minimum: &str) -> String {
+        format!(
+            "<dict>\n    <key>NSHighResolutionCapable</key> <true/>\n    \
+             <key>LSMinimumSystemVersion</key>  <string>{minimum}</string>\n    \
+             <key>LSUIElement</key>             <true/>\n</dict>\n"
+        )
+    }
+
+    /// The system's plist as macOS writes `SystemVersion.plist`.
+    fn system_plist(version: &str) -> String {
+        format!(
+            "<dict>\n\t<key>ProductName</key>\n\t<string>macOS</string>\n\
+             \t<key>ProductUserVisibleVersion</key>\n\t<string>{version}</string>\n\
+             \t<key>ProductVersion</key>\n\t<string>{version}</string>\n\
+             \t<key>ProductVersionExtra</key>\n\t<string>(a)</string>\n</dict>\n"
+        )
+    }
+
+    const ENGINE: &str = "/A/Partitur.app/Contents/MacOS/../Helpers/partitur-widget-engine.app";
+
+    /// A reader that finds the engine app's plist and the system's plist with what is given.
+    fn plists(minimum: Option<String>, system: Option<String>) -> impl Fn(&Path) -> Option<String> {
+        move |path| {
+            if path == Path::new(ENGINE).join("Contents/Info.plist") {
+                minimum.clone()
+            } else if path == Path::new(SYSTEM_VERSION) {
+                system.clone()
+            } else {
+                panic!("{} was read", path.display())
+            }
+        }
+    }
+
+    /// How a launch of the engine app on macOS `system` ends where it needs `minimum`.
+    fn launch_on(minimum: Option<String>, system: Option<String>) -> Result<Launch, EngineError> {
+        launch(
+            Path::new("/A/Partitur.app/Contents/MacOS/partitur"),
+            |_| true,
+            plists(minimum, system),
+            Platform::MacOs,
+        )
+    }
+
+    fn versions(minimum: &str, system: &str) -> Result<Launch, EngineError> {
+        launch_on(Some(engine_plist(minimum)), Some(system_plist(system)))
+    }
+
+    #[test]
+    fn an_older_macos_fails_the_launch_before_the_engine_starts() {
+        assert_eq!(
+            versions("13.0", "12.7.6").err(),
+            Some(EngineError::Spawn(
+                "widgets need macOS 13.0 or newer; this is macOS 12.7.6".into()
+            ))
+        );
+        assert_eq!(
+            versions("13.0", "11.0").err(),
+            Some(EngineError::Spawn(
+                "widgets need macOS 13.0 or newer; this is macOS 11.0".into()
+            ))
+        );
+        assert!(versions("13.2", "13.1").is_err());
+    }
+
+    #[test]
+    fn the_minimum_macos_and_newer_launch_the_engine() {
+        let launched = versions("13.0", "13.0").unwrap();
+        assert_eq!(
+            launched.program,
+            Path::new(ENGINE).join("Contents/MacOS/partitur-widget-engine")
+        );
+        assert_eq!(launched.patience, patience(Platform::MacOs));
+        assert!(versions("13.0", "13.0.1").is_ok());
+        assert!(versions("13.0", "13.1").is_ok());
+        assert!(versions("13.0", "14.0").is_ok());
+        assert!(versions("13.0", "26.1").is_ok());
+        assert!(versions("13", "13.0").is_ok());
+    }
+
+    #[test]
+    fn an_unknown_version_launches_the_engine() {
+        assert!(launch_on(Some(engine_plist("13.0")), None).is_ok());
+        assert!(launch_on(None, Some(system_plist("12.0"))).is_ok());
+        assert!(launch_on(Some("<dict></dict>".into()), Some(system_plist("12.0"))).is_ok());
+        assert!(launch_on(Some(engine_plist("13.0")), Some("<dict></dict>".into())).is_ok());
+        assert!(versions("thirteen", "12.0").is_ok());
+        assert!(versions("13.0", "twelve").is_ok());
+    }
+
+    #[test]
+    fn linux_and_windows_read_no_version() {
+        for platform in [Platform::Linux, Platform::Windows] {
+            assert!(launch(Path::new("/opt/p/partitur"), |_| true, nothing, platform).is_ok());
+            assert_eq!(refusal(Path::new(ENGINE), platform, nothing), None);
+        }
+    }
+
+    #[test]
+    fn a_plist_string_follows_its_key() {
+        let engine = include_str!("../../../packaging/macos/widget-engine/Info.plist");
+        assert_eq!(plist_string(engine, "LSMinimumSystemVersion"), Some("13.0"));
+        assert_eq!(
+            plist_string(&engine_plist("13.0"), "LSMinimumSystemVersion"),
+            Some("13.0")
+        );
+        let system = system_plist("12.7.6");
+        assert_eq!(plist_string(&system, "ProductVersion"), Some("12.7.6"));
+        assert_eq!(plist_string(&system, "ProductVersionExtra"), Some("(a)"));
+        assert_eq!(plist_string(&system, "BuildID"), None);
+        assert_eq!(plist_string(engine, "LSUIElement"), None);
+        assert_eq!(plist_string("<key>A</key> x <string>1</string>", "A"), None);
+        assert_eq!(plist_string("<key>A</key><string>1", "A"), None);
+    }
+
+    #[test]
+    fn a_file_is_read_as_its_text() {
+        let plist = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packaging/macos/widget-engine/Info.plist");
+        assert_eq!(
+            read(&plist).as_deref(),
+            Some(include_str!(
+                "../../../packaging/macos/widget-engine/Info.plist"
+            ))
+        );
+        assert_eq!(read(&plist.with_file_name("missing.plist")), None);
+    }
+
+    #[test]
+    fn a_version_is_its_major_and_minor_number() {
+        assert_eq!(version("13.0"), Some((13, 0)));
+        assert_eq!(version("12.7.6"), Some((12, 7)));
+        assert_eq!(version("26.1"), Some((26, 1)));
+        assert_eq!(version(" 13 "), Some((13, 0)));
+        assert!(version("26.1") > version("13.0"));
+        assert!(version("12.7.6") < version("13.0"));
+        assert!(version("13.0.1") >= version("13.0"));
+        assert_eq!(version(""), None);
+        assert_eq!(version("13.x"), None);
+        assert_eq!(version("x.0"), None);
     }
 
     #[test]
