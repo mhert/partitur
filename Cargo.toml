@@ -65,6 +65,8 @@ tempfile = "3"
 # The update check: GitHub over HTTPS with rustls, and none of ureq's other features.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 rustix = { version = "1", default-features = false, features = ["std", "stdio"] }
+objc2 = "0.6.3"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

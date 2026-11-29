@@ -3928,6 +3928,8 @@ version = "0.6.0"
 dependencies = [
  "cef",
  "futures",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "partitur-core",
  "partitur-widgets",
  "rustix 1.1.6",

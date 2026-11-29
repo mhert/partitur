@@ -83,7 +83,9 @@ const LINGER: Duration = Duration::from_secs(1);
 pub struct Patience {
     /// For the hello of a helper that probes its sandbox first.
     pub sandboxed_hello: Duration,
-    /// For the hello of a helper that does not probe.
+    /// For the hello of a helper started with [`NO_SANDBOX`] or [`NO_PROBE`]. On macOS a helper
+    /// probes also without the sandbox, so there a start with [`NO_SANDBOX`] alone needs the
+    /// patience of [`Self::sandboxed_hello`], which Partitur gives it.
     pub hello: Duration,
     /// For the helper to exit after [`ToEngine::Shutdown`].
     pub close: Duration,

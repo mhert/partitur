@@ -7,12 +7,14 @@
 //! standard error, without colours or times (Partitur's log adds its own), at the info level, and
 //! runs the engine (`partitur_cef::serve`) on its main thread until Partitur shuts it down or
 //! its input ends. CEF runs in the OS process sandbox unless it was given
-//! [`NO_SANDBOX`], and probes the sandbox first unless it was given [`NO_PROBE`] too. The exit
-//! code is the engine's: `0`, `1` when CEF did not start, or
-//! `partitur_widgets::protocol::PROBE_FAILED` when the probe failed.
+//! [`NO_SANDBOX`], and probes first unless it was given [`NO_PROBE`]: on Linux only a sandboxed
+//! start probes, on macOS every one does. The exit code is the engine's: `0`, `1` when CEF did
+//! not start or a probe without the sandbox failed, or `partitur_widgets::protocol::PROBE_FAILED`
+//! when the sandbox probe failed.
 //!
 //! On Windows it is a GUI program, so it never opens a console window; its piped standard
-//! streams work all the same.
+//! streams work all the same. On macOS it runs only inside `partitur-widget-engine.app`, whose
+//! helper apps are copies of this same executable.
 
 #![windows_subsystem = "windows"]
 

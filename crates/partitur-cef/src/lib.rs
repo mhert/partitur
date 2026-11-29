@@ -30,8 +30,10 @@
 //! CEF's helper processes, which run as helper apps of their own inside that bundle (see the `mac`
 //! module). Without the framework there the engine, or the helper, logs why and ends with exit
 //! code 1. CEF's OS process sandbox there is macOS's seatbelt sandbox, which each helper process
-//! enters itself, and CEF's browser process needs an `NSApplication` that speaks CEF's application
-//! protocol. Neither is in place yet, so CEF does not run on macOS so far, not even in a bundle.
+//! enters itself before it loads the framework, and CEF's browser process gets an `NSApplication`
+//! that speaks CEF's application protocol before CEF starts. The engine probes every first start
+//! there, with or without the sandbox; see the `engine` module. Outside its bundle the engine
+//! does not run on macOS.
 
 #![expect(
     clippy::transmute_ptr_to_ptr,
@@ -68,8 +70,9 @@ pub fn subprocess() -> Option<i32> {
 /// Runs the widget engine on this thread, which must be the process's main thread, until
 /// Partitur shuts it down or its standard input ends, and returns the process's exit code: `0`,
 /// `1` when CEF did not start, or `partitur_widgets::protocol::PROBE_FAILED` when the sandbox
-/// probe failed. CEF runs in the OS process sandbox when `sandbox` holds, and on Linux the
-/// sandbox is probed first when `probe` holds too.
+/// probe failed. CEF runs in the OS process sandbox when `sandbox` holds. When `probe` holds too,
+/// the sandbox is probed first on Linux, and on macOS every start is probed, with the sandbox or
+/// without it; a probe without the sandbox that fails ends with `1`.
 pub fn serve(sandbox: bool, probe: bool) -> i32 {
     engine::serve(sandbox, probe)
 }
