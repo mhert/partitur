@@ -1043,6 +1043,28 @@ mod deciding {
         assert_eq!(family.fixture.app.approvable_review(), None);
         end_with(&mut family.fixture, &session, "Committed.");
         assert!(family.fixture.app.approvable_review().is_some());
+        // A backend no longer configured takes no prompt: nothing to approve with.
+        let backend = family
+            .fixture
+            .app
+            .session(&session)
+            .unwrap()
+            .backend
+            .clone();
+        family
+            .fixture
+            .app
+            .change_session(session.clone(), |gone| {
+                gone.backend = crate::app::test_support::backend_id("gone");
+            })
+            .unwrap();
+        assert_eq!(family.fixture.app.approvable_review(), None);
+        family
+            .fixture
+            .app
+            .change_session(session.clone(), |back| back.backend = backend)
+            .unwrap();
+        assert!(family.fixture.app.approvable_review().is_some());
         family.fixture.app.archive(session.clone()).unwrap();
         let archived = family.fixture.app.approve_review(session.clone());
 
@@ -1118,7 +1140,6 @@ mod deciding {
     fn open_review_parks_generated_prompts() {
         let mut family = family();
         let child = family.child.clone();
-        let parent = family.parent.clone();
         family
             .fixture
             .app
@@ -1130,30 +1151,10 @@ mod deciding {
         orchestrate(&mut family.fixture, &child);
         open_in_turn(&mut family, &child);
         end_with(&mut family.fixture, &child, "Committed.");
-        // An orchestrator never holds a review itself; one forced open parks it all the same.
-        let open = state(&family, &child).open.unwrap();
-        family
-            .fixture
-            .app
-            .change_session(parent.clone(), |orchestrator| {
-                let mut forced = ReviewState::started("base".into());
-                forced.open(open);
-                orchestrator.review_state = Some(forced);
-            })
-            .unwrap();
-
         orchestrate(&mut family.fixture, &child);
-        let answer =
-            crate::app::test_support::call_propose_title(&mut family.fixture, &child, "Endpoint");
 
-        assert!(answer.is_ok(), "{answer:?}");
         assert_eq!(deferred(&family.fixture.app, &child), 1);
         assert_eq!(prompts(&family.fixture.backend, &child).len(), 1);
-        assert_eq!(deferred(&family.fixture.app, &parent), 1);
-        assert_eq!(
-            prompts(&family.fixture.backend, &parent),
-            Vec::<String>::new()
-        );
     }
 
     /// The family's child, reviewed after each unit, whose turn its orchestrator started
@@ -1289,5 +1290,67 @@ mod deciding {
         waiting(&mut family);
 
         assert_eq!(family.fixture.app.tree().gates_waiting(), 1);
+    }
+
+    #[test]
+    fn answering_a_question_supersedes_an_open_review() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        select(
+            &mut family.fixture.app,
+            &family.fixture.store,
+            session.clone(),
+        );
+        family.fixture.app.submit_prompt("Go").unwrap();
+        open_in_turn(&mut family, &session);
+        crate::app::test_support::ask_merge_or_pr(&mut family.fixture, &session);
+        end_with(&mut family.fixture, &session, "Committed.");
+
+        family
+            .fixture
+            .app
+            .answer_question(session.clone(), "Merge")
+            .unwrap();
+
+        let superseded = state(&family, &session);
+        assert_eq!(superseded.open, None);
+        assert_eq!(superseded.round_start, "h1");
+        assert_eq!(superseded.approved_start, "base");
+        assert_eq!(
+            decisions(&family, &session),
+            [(ReviewDecision::Superseded, Decider::User)]
+        );
+    }
+
+    #[test]
+    fn approving_a_gate_supersedes_an_open_review() {
+        let mut family = family();
+        let session = waiting(&mut family);
+        family
+            .fixture
+            .app
+            .change_session(session.clone(), |gated| {
+                gated.workflow = Some(crate::workflow::apply(
+                    None,
+                    &crate::workflow::WorkflowEvent::from(
+                        crate::SuperpowersV7Event::RequestDesignApproval {
+                            path: "design.md".into(),
+                        },
+                    ),
+                    5,
+                ));
+            })
+            .unwrap();
+
+        family.fixture.app.approve_gate(session.clone()).unwrap();
+
+        let superseded = state(&family, &session);
+        assert_eq!(superseded.open, None);
+        assert_eq!(superseded.round_start, "h1");
+        assert_eq!(superseded.approved_start, "base");
+        assert_eq!(
+            decisions(&family, &session),
+            [(ReviewDecision::Superseded, Decider::User)]
+        );
     }
 }

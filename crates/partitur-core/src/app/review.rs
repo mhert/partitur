@@ -301,14 +301,13 @@ impl App {
         )
     }
 
-    /// The open review of the selected session, when it can be approved now: the session is
-    /// not archived and not in a turn. `None` otherwise, and when no session is selected.
+    /// The open review of the selected session, when it can be approved now: it takes a user
+    /// prompt, as [`approve_review`](Self::approve_review) requires. `None` otherwise, and when no session is selected.
     /// Cheap enough to ask on every frame.
     pub fn approvable_review(&self) -> Option<ReviewId> {
         let id = self.current.as_ref()?;
         let open = self.review_open(id)?;
-        let free = self.session(id).ok()?.archived.is_none() && !self.in_turn(id).ok()?;
-        free.then(|| open.id.clone())
+        self.check_promptable(id).is_ok().then(|| open.id.clone())
     }
 
     /// The review `session` waits for, `None` when none is open or the session does not

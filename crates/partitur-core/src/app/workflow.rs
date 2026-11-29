@@ -13,6 +13,7 @@ use crate::backend::TurnOrigin;
 use crate::ids::SessionId;
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
+use crate::review::ReviewDecision;
 use crate::session::Status;
 use crate::tool_call::ToolAnswer;
 use crate::transcript::Transcript;
@@ -26,7 +27,8 @@ impl App {
     /// Approves the design, plan or checkpoint the session waits at: the gate closes as
     /// approved by the user, and the session is prompted with the gate's fixed
     /// [approval text](workflow::GateTexts::approval_text) as the user's message, which also
-    /// answers a question the session still has open. Any
+    /// answers a question the session still has open and closes an open review as superseded.
+    /// Any
     /// session can be approved, selected or not; one whose backend session is not attached
     /// queues the prompt and is created or loaded, as [`submit_prompt`](Self::submit_prompt)
     /// describes. The gate closes only once the backend has taken the command.
@@ -53,7 +55,7 @@ impl App {
             Some(Closing {
                 by: GateCloser::Approve,
                 decider: Decider::User,
-                review: None,
+                review: Some(ReviewDecision::Superseded),
             }),
         )?;
         self.close_question(

@@ -14,13 +14,15 @@ use crate::backend::TurnOrigin;
 use crate::ids::{QuestionId, SessionId};
 use crate::question::{QUESTION_RECORDED, Question, QuestionOutcome, check};
 use crate::record::TranscriptRecord;
+use crate::review::ReviewDecision;
 use crate::session::Status;
 use crate::tool_call::ToolAnswer;
 use crate::workflow::{Closing, Decider, GateCloser};
 
 impl App {
     /// Answers the open question of `session` with `answer`: the answer is the user's next
-    /// prompt, and the question closes as answered with it. A blank answer does nothing.
+    /// prompt, and the question closes as answered with it; an open review closes as
+    /// superseded, as any user prompt closes it. A blank answer does nothing.
     ///
     /// # Errors
     ///
@@ -46,7 +48,7 @@ impl App {
             Some(Closing {
                 by: GateCloser::Prompt,
                 decider: Decider::User,
-                review: None,
+                review: Some(ReviewDecision::Superseded),
             }),
         )?;
         self.close_question(
