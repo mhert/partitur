@@ -163,10 +163,14 @@ jobs:
       - run: cargo test --workspace --all-features --no-fail-fast
       # partitur-cef's render tests need a display. On Linux the run above has none, so they skip
       # there with a printed reason and run here under xvfb instead; the Windows runner has a
-      # window station of its own, and runs them here directly.
+      # window station of its own and the macOS runner a window session, and each runs them here
+      # directly (on macOS inside the engine app the tests assemble from CEF_PATH). The run above
+      # already ran them on both; the steps here name a failure of theirs.
       - if: runner.os == 'Linux'
         run: xvfb-run --auto-servernum cargo test -p partitur-cef --test render
       - if: runner.os == 'Windows'
+        run: cargo test -p partitur-cef --test render
+      - if: runner.os == 'macOS'
         run: cargo test -p partitur-cef --test render
 
   packaging:

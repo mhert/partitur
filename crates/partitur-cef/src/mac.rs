@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use cef::library_loader::LibraryLoader;
+use objc2::runtime::NSObjectProtocol as _;
+use objc2::{ClassType as _, MainThreadMarker};
 
 use crate::CefError;
 
@@ -23,6 +25,9 @@ pub(crate) const FRAMEWORK: &str = "Chromium Embedded Framework.framework";
 
 /// The framework's binary, inside [`FRAMEWORK`].
 const BINARY: &str = "Chromium Embedded Framework";
+
+/// CEF's sandbox library, inside [`FRAMEWORK`].
+const SANDBOX_LIBRARY: &str = "Libraries/libcef_sandbox.dylib";
 
 /// The loader of the framework once it is loaded, kept for the rest of the process.
 static LOADED: OnceLock<LibraryLoader> = OnceLock::new();
@@ -73,6 +78,154 @@ pub(crate) fn ensure_framework(exe: &Path, helper: bool) -> Result<(), CefError>
         )))
     }
 }
+
+/// Where CEF's sandbox library is for the helper executable `exe`: in the framework three folders
+/// up, as cef-rs's [`Sandbox`](cef::sandbox::Sandbox) looks. `None` when `exe` has no folder.
+fn sandbox_library(exe: &Path) -> Option<PathBuf> {
+    Some(
+        exe.parent()?
+            .join("../../..")
+            .join(FRAMEWORK)
+            .join(SANDBOX_LIBRARY),
+    )
+}
+
+/// Enters CEF's sandbox in the helper process whose executable is `exe` and whose arguments are
+/// `args`, and returns its context, which the caller keeps until the helper ends.
+///
+/// # Errors
+///
+/// Fails, naming the path, when the sandbox library is not there, does not load or does not start
+/// the sandbox.
+pub(crate) fn enter_sandbox(
+    exe: &Path,
+    args: &cef::MainArgs,
+) -> Result<cef::sandbox::Sandbox, CefError> {
+    let library = sandbox_library(exe).ok_or_else(|| {
+        CefError::Initialize(format!(
+            "{} has no folder to find {FRAMEWORK} from",
+            exe.display()
+        ))
+    })?;
+    if !library.is_file() {
+        return Err(CefError::Initialize(format!(
+            "CEF's sandbox library is not at {}",
+            library.display()
+        )));
+    }
+    // cef-rs panics when the library does not load or the sandbox does not start; that panic is
+    // caught here and becomes the error.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut sandbox = cef::sandbox::Sandbox::new();
+        sandbox.initialize(args);
+        sandbox
+    }))
+    .map_err(|_| {
+        CefError::Initialize(format!(
+            "CEF's sandbox did not start from {}",
+            library.display()
+        ))
+    })
+}
+
+/// Makes the shared `NSApplication` a [`PartiturWidgetApplication`], which speaks CEF's
+/// application protocol, as CEF's browser process needs before `cef_initialize`.
+///
+/// # Errors
+///
+/// Fails when this is not the main thread, or when the shared application was made earlier, of
+/// another class.
+pub(crate) fn application() -> Result<(), CefError> {
+    let main = MainThreadMarker::new().ok_or_else(|| {
+        CefError::Initialize("the application must be set up on the main thread".into())
+    })?;
+    let app = application::shared(main);
+    if app.isKindOfClass(PartiturWidgetApplication::class()) {
+        Ok(())
+    } else {
+        Err(CefError::Initialize(format!(
+            "the shared application is a {}, not a {}, since it was made before",
+            app.class().name().to_string_lossy(),
+            PartiturWidgetApplication::NAME
+        )))
+    }
+}
+
+/// The application class CEF's browser process needs on macOS: an `NSApplication` that says
+/// whether it is in the middle of sending an event, as Chromium's `CrAppProtocol` and
+/// `CrAppControlProtocol` ask, and so conforms to `CefAppProtocol`.
+#[expect(
+    unsafe_code,
+    reason = "defining an Objective-C class and messaging it are unsafe in objc2"
+)]
+mod application {
+    use std::cell::Cell;
+
+    use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
+    use objc2::rc::Retained;
+    use objc2::runtime::Bool;
+    use objc2::{ClassType as _, DefinedClass as _, MainThreadMarker, define_class, msg_send};
+    use objc2_app_kit::{NSApplication, NSEvent};
+
+    /// The instance variables of [`PartiturWidgetApplication`].
+    #[derive(Debug, Default)]
+    pub(crate) struct Ivars {
+        /// Whether the application is inside `sendEvent:`. Zero, so `false`, also when the
+        /// Objective-C runtime made the instance, as `sharedApplication` does.
+        handling_send_event: Cell<bool>,
+    }
+
+    define_class!(
+        // SAFETY: `NSApplication` may be subclassed, and the subclass overrides only
+        // `-sendEvent:`, which it hands on to its superclass.
+        #[unsafe(super(NSApplication))]
+        #[name = "PartiturWidgetApplication"]
+        #[ivars = Ivars]
+        pub(crate) struct PartiturWidgetApplication;
+
+        impl PartiturWidgetApplication {
+            // SAFETY: The signature is `NSApplication`'s `-sendEvent:`.
+            #[unsafe(method(sendEvent:))]
+            fn send_event(&self, event: &NSEvent) {
+                let handling = self.ivars().handling_send_event.replace(true);
+                // SAFETY: The superclass's `-sendEvent:` takes the same event and returns nothing.
+                let () = unsafe { msg_send![super(self), sendEvent: event] };
+                self.ivars().handling_send_event.set(handling);
+            }
+        }
+
+        // SAFETY: The method has the protocol's signature.
+        unsafe impl CrAppProtocol for PartiturWidgetApplication {
+            // SAFETY: `-isHandlingSendEvent` takes nothing and returns a `BOOL`.
+            #[unsafe(method(isHandlingSendEvent))]
+            fn handling_send_event(&self) -> Bool {
+                Bool::new(self.ivars().handling_send_event.get())
+            }
+        }
+
+        // SAFETY: The method has the protocol's signature.
+        unsafe impl CrAppControlProtocol for PartiturWidgetApplication {
+            // SAFETY: `-setHandlingSendEvent:` takes a `BOOL` and returns nothing.
+            #[unsafe(method(setHandlingSendEvent:))]
+            fn set_handling_send_event(&self, handling: Bool) {
+                self.ivars().handling_send_event.set(handling.as_bool());
+            }
+        }
+
+        // SAFETY: The protocol adds nothing to the two above.
+        unsafe impl CefAppProtocol for PartiturWidgetApplication {}
+    );
+
+    /// The shared application, made a [`PartiturWidgetApplication`] when there is none yet.
+    pub(crate) fn shared(_main: MainThreadMarker) -> Retained<NSApplication> {
+        // SAFETY: `+sharedApplication` takes nothing and returns the shared application, an
+        // `NSApplication` or a subclass of it, made of the receiving class when there is none
+        // yet; the marker proves this is the main thread, where AppKit wants it called.
+        unsafe { msg_send![PartiturWidgetApplication::class(), sharedApplication] }
+    }
+}
+
+use application::PartiturWidgetApplication;
 
 /// Loads CEF's framework into a test process, once, from the distribution `CEF_PATH` names, so
 /// that tests can build CEF's values.

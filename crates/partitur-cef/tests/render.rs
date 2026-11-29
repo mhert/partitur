@@ -9,13 +9,16 @@
 //! building it each time rules that out, and costs nothing when it is up to date. Cargo releases
 //! its build lock before it runs the tests, so this build does not wait on the `cargo test` that
 //! started it. The helper is then found beside the folder of this test binary
-//! (`target/<profile>/`, where Cargo puts binaries and CEF's runtime). One helper serves every
-//! test, each on a view of its own, which keeps the run to one CEF start.
+//! (`target/<profile>/`, where Cargo puts binaries and CEF's runtime). On macOS, where the engine
+//! runs only inside its app bundle, `scripts/widget-engine-app.sh` then assembles
+//! `partitur-widget-engine.app` in that folder from the helper and CEF's distribution, which
+//! `CEF_PATH` must name, and the tests start the engine inside it, with the patience Partitur
+//! gives it there. One helper serves every test, each on a view of its own, which keeps the run to
+//! one CEF start.
 //!
 //! On Linux the tests need a display: without `DISPLAY` or `WAYLAND_DISPLAY` they are skipped with
-//! a printed reason, and CI runs them under `xvfb-run`. On macOS, where CEF widgets are not
-//! supported yet, they are skipped as well. The binary has its own `main` (no test harness), so
-//! that the tests run one after the other against the one helper.
+//! a printed reason, and CI runs them under `xvfb-run`. The binary has its own `main` (no test
+//! harness), so that the tests run one after the other against the one helper.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -35,10 +38,6 @@ const PATIENCE: Duration = Duration::from_secs(20);
 const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'";
 
 fn main() -> ExitCode {
-    if cfg!(target_os = "macos") {
-        println!("skipping the CEF render tests: CEF widgets are not supported on macOS yet");
-        return ExitCode::SUCCESS;
-    }
     if cfg!(target_os = "linux")
         && std::env::var_os("DISPLAY").is_none()
         && std::env::var_os("WAYLAND_DISPLAY").is_none()
@@ -58,10 +57,19 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let default = Patience::default();
     let launch = Launch {
         program,
         args: Vec::new(),
-        patience: Patience::default(),
+        // As Partitur does: on macOS a start without the sandbox probes too.
+        patience: if cfg!(target_os = "macos") {
+            Patience {
+                hello: default.sandboxed_hello,
+                ..default
+            }
+        } else {
+            default
+        },
     };
     let tests = tests();
     // The host lives in this block, so that the helper has shut down before the summary.
@@ -91,7 +99,7 @@ fn main() -> ExitCode {
 }
 
 /// The helper's executable, built afresh: in the folder above this test binary's `deps`, where
-/// Cargo builds the workspace's binaries.
+/// Cargo builds the workspace's binaries, and on macOS inside the engine app assembled from it.
 fn helper() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|error| format!("no path to the tests: {error}"))?;
     let profile_dir = exe
@@ -103,14 +111,42 @@ fn helper() -> Result<PathBuf, String> {
         "partitur-widget-engine{}",
         std::env::consts::EXE_SUFFIX
     ));
-    if program.is_file() {
-        Ok(program)
-    } else {
-        Err(format!(
+    if !program.is_file() {
+        return Err(format!(
             "no widget engine at {}: build it first with `cargo build -p partitur-widget-engine`",
             program.display()
-        ))
+        ));
     }
+    if cfg!(target_os = "macos") {
+        engine_app(profile_dir)
+    } else {
+        Ok(program)
+    }
+}
+
+/// Assembles the widget engine app in `profile_dir` from the engine built there and CEF's
+/// distribution in `CEF_PATH`, with Partitur's own script, and returns the engine's executable
+/// inside it.
+fn engine_app(profile_dir: &std::path::Path) -> Result<PathBuf, String> {
+    let cef = std::env::var_os("CEF_PATH").ok_or_else(|| {
+        "CEF_PATH must name CEF's distribution: the widget engine app is assembled from it"
+            .to_string()
+    })?;
+    let script =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/widget-engine-app.sh");
+    let status = std::process::Command::new("sh")
+        .arg(&script)
+        .arg(&cef)
+        .arg(profile_dir.join("partitur-widget-engine"))
+        .arg(profile_dir)
+        .status()
+        .map_err(|error| format!("{} could not be run: {error}", script.display()))?;
+    if !status.success() {
+        return Err(format!(
+            "the widget engine app was not assembled ({status})"
+        ));
+    }
+    Ok(profile_dir.join("partitur-widget-engine.app/Contents/MacOS/partitur-widget-engine"))
 }
 
 /// Builds the helper with the Cargo that built this binary, into `profile_dir`: the target
