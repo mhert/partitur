@@ -268,6 +268,7 @@ fn thread_failed(reason: &str) -> EngineError {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+    use std::cell::Cell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
@@ -436,10 +437,11 @@ mod tests {
 
     #[test]
     fn a_launch_names_the_found_engine_and_its_patience() {
+        let reads = Cell::new(0);
         let found = launch(
             Path::new("/opt/p/partitur"),
             |_| true,
-            nothing,
+            counting(&reads),
             Platform::Windows,
         )
         .unwrap();
@@ -452,19 +454,21 @@ mod tests {
         let linux = launch(
             Path::new("/opt/p/partitur"),
             |_| true,
-            nothing,
+            counting(&reads),
             Platform::Linux,
         )
         .unwrap();
         assert_eq!(linux.patience, patience(Platform::Linux));
+        assert_eq!(reads.get(), 0);
     }
 
     #[test]
     fn a_missing_engine_fails_the_launch_and_says_where_it_looked() {
+        let reads = Cell::new(0);
         let reason = launch(
             Path::new("/opt/p/partitur"),
             |_| false,
-            nothing,
+            counting(&reads),
             Platform::Linux,
         )
         .err()
@@ -473,15 +477,17 @@ mod tests {
         assert!(reason.starts_with("the widget engine could not be started"));
         assert!(reason.contains("/opt/p/partitur"));
         assert!(reason.contains("../lib/partitur"));
+        assert_eq!(reads.get(), 0);
         assert!(start(Path::new("/nonexistent/partitur")).is_err());
     }
 
     #[test]
     fn a_missing_engine_on_macos_names_both_places() {
+        let reads = Cell::new(0);
         let error = launch(
             Path::new("/a/partitur"),
             |_| false,
-            nothing,
+            counting(&reads),
             Platform::MacOs,
         )
         .unwrap_err();
@@ -489,11 +495,15 @@ mod tests {
         assert!(text.contains("../Helpers"), "{text}");
         assert!(text.contains("partitur-widget-engine.app"), "{text}");
         assert!(!text.contains("lib/partitur"), "{text}");
+        assert_eq!(reads.get(), 0);
     }
 
-    /// A reader that must not be called.
-    fn nothing(path: &Path) -> Option<String> {
-        panic!("{} was read", path.display())
+    /// A reader that finds no file and counts in `reads` how often it was asked.
+    fn counting(reads: &Cell<u32>) -> impl Fn(&Path) -> Option<String> + '_ {
+        |_| {
+            reads.set(reads.get() + 1);
+            None
+        }
     }
 
     /// The engine app's plist as `packaging/macos/widget-engine/Info.plist` lays it out.
@@ -520,13 +530,11 @@ mod tests {
     /// A reader that finds the engine app's plist and the system's plist with what is given.
     fn plists(minimum: Option<String>, system: Option<String>) -> impl Fn(&Path) -> Option<String> {
         move |path| {
-            if path == Path::new(ENGINE).join("Contents/Info.plist") {
-                minimum.clone()
-            } else if path == Path::new(SYSTEM_VERSION) {
-                system.clone()
-            } else {
-                panic!("{} was read", path.display())
-            }
+            let engine = path == Path::new(ENGINE).join("Contents/Info.plist");
+            let system_version = path == Path::new(SYSTEM_VERSION);
+            (engine.then(|| minimum.clone()))
+                .or_else(|| system_version.then(|| system.clone()))
+                .flatten()
         }
     }
 
@@ -588,10 +596,32 @@ mod tests {
 
     #[test]
     fn linux_and_windows_read_no_version() {
+        let reads = Cell::new(0);
         for platform in [Platform::Linux, Platform::Windows] {
-            assert!(launch(Path::new("/opt/p/partitur"), |_| true, nothing, platform).is_ok());
-            assert_eq!(refusal(Path::new(ENGINE), platform, nothing), None);
+            let launched = launch(
+                Path::new("/opt/p/partitur"),
+                |_| true,
+                counting(&reads),
+                platform,
+            );
+            assert!(launched.is_ok());
+            assert_eq!(refusal(Path::new(ENGINE), platform, counting(&reads)), None);
         }
+        assert_eq!(reads.get(), 0);
+    }
+
+    #[test]
+    fn an_unreadable_minimum_reads_no_system_version() {
+        let reads = Cell::new(0);
+        assert_eq!(
+            refusal(
+                Path::new(ENGINE).join("Contents/MacOS/e").as_path(),
+                Platform::MacOs,
+                counting(&reads)
+            ),
+            None
+        );
+        assert_eq!(reads.get(), 1);
     }
 
     #[test]
