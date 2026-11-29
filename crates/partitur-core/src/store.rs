@@ -140,6 +140,21 @@ pub trait Store: Send {
     ///
     /// Returns [`StoreError`] when the project's settings cannot be read or are invalid.
     fn load_settings(&self, project: ProjectId) -> Result<ProjectSettings, StoreError>;
+
+    /// Loads the version of the newer release the user dismissed, as it was saved; `None`
+    /// when none was.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the stored version cannot be read.
+    fn load_dismissed_update(&self) -> Result<Option<String>, StoreError>;
+
+    /// Replaces the stored dismissed release version with `version`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the version cannot be written.
+    fn save_dismissed_update(&self, version: &str) -> Result<(), StoreError>;
 }
 
 /// Correlates a [`StoreCommand::Load`] with the [`StoreEvent::Loaded`] that answers it.
@@ -181,6 +196,8 @@ pub enum StoreCommand {
         /// The session whose data goes.
         session: SessionId,
     },
+    /// Replaces the stored dismissed release version, as [`Store::save_dismissed_update`] does.
+    SaveDismissedUpdate(String),
     /// Loads every record of `session`, after every write queued before it; answered with
     /// [`StoreEvent::Loaded`].
     Load {
@@ -195,26 +212,29 @@ pub enum StoreCommand {
 
 impl StoreCommand {
     /// The command's name in a [`StoreEvent::Failed`]: `append`, `save projects`,
-    /// `save sessions`, `delete` or `load`.
+    /// `save sessions`, `save update`, `delete` or `load`.
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
             Self::Append { .. } => "append",
             Self::SaveProjects(_) => "save projects",
             Self::SaveSessions { .. } => "save sessions",
+            Self::SaveDismissedUpdate(_) => "save update",
             Self::Delete { .. } => "delete",
             Self::Load { .. } => "load",
         }
     }
 
-    /// The session the command is about, `None` for a list of projects or sessions.
+    /// The session the command is about, `None` for a list of projects or sessions and for the dismissed update.
     #[must_use]
     pub fn session(&self) -> Option<&SessionId> {
         match self {
             Self::Append { session, .. }
             | Self::Delete { session, .. }
             | Self::Load { session, .. } => Some(session),
-            Self::SaveProjects(_) | Self::SaveSessions { .. } => None,
+            Self::SaveProjects(_) | Self::SaveSessions { .. } | Self::SaveDismissedUpdate(_) => {
+                None
+            }
         }
     }
 }

@@ -7,12 +7,13 @@
 
 use semver::Version;
 
-use crate::app::test_support::{Fixture, fixture, fixture_global};
+use crate::app::AppError;
+use crate::app::test_support::{Fixture, fixture, fixture_global, fixture_on, fixture_with};
 use crate::link_opener::LinkOpener;
 use crate::notifier::{Notice, NoticeKey};
 use crate::settings::{GlobalSettings, Level, SettingsLayer};
 use crate::testing::{
-    MemoryStore, NotifierCall, RecordingNotifier, RecordingUpdates, single_claude,
+    MemoryStore, NotifierCall, RecordingNotifier, RecordingUpdates, apply_store, single_claude,
 };
 use crate::updates::{Release, UpdateNotice, UpdatesEvent};
 
@@ -317,5 +318,100 @@ fn the_link_goes_through_the_global_opener() {
     assert_eq!(
         fixture.app.update_link(),
         Some((LinkOpener::System, url.to_owned()))
+    );
+}
+
+/// A second app loaded over `store`, as after a restart.
+fn restarted(store: &MemoryStore) -> Fixture {
+    let (backends, default) = single_claude();
+    fixture_on(store.clone(), backends, default)
+}
+
+#[test]
+fn a_dismissal_survives_a_restart() {
+    let mut first = fixture();
+    started(&mut first, "0.6.0");
+    first.app.apply_updates_event(latest("0.7.0"));
+    first.app.dismiss_update();
+    assert!(apply_store(&mut first.app, &first.store).is_empty());
+
+    let mut second = restarted(&first.store);
+    started(&mut second, "0.6.0");
+    second.app.apply_updates_event(latest("0.7.0"));
+    assert_eq!(second.app.update_notice(), None);
+    second.app.apply_updates_event(latest("0.8.0"));
+    assert_eq!(
+        second.app.update_notice().map(|notice| notice.version),
+        Some(version("0.8.0"))
+    );
+}
+
+#[test]
+fn a_dismissal_is_saved_once_through_the_queue() {
+    let store = MemoryStore::held();
+    let mut fixture = fixture_with(store.clone());
+    started(&mut fixture, "0.6.0");
+    fixture.app.apply_updates_event(latest("0.7.0"));
+    assert_eq!(store.held_commands(), 0);
+    fixture.app.dismiss_update();
+    assert_eq!(store.held_commands(), 1);
+    fixture.app.dismiss_update();
+    assert_eq!(store.held_commands(), 1);
+    store.release();
+    assert_eq!(store.dismissed_update(), Some("0.7.0".to_owned()));
+}
+
+#[test]
+fn a_failed_dismissal_write_is_reported_and_still_holds() {
+    let mut fixture = fixture();
+    started(&mut fixture, "0.6.0");
+    fixture.app.apply_updates_event(latest("0.7.0"));
+    fixture.store.fail_next_update_save();
+
+    fixture.app.dismiss_update();
+
+    let events = fixture.store.take_events();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        fixture.app.apply_store_event(events[0].clone()),
+        Err(AppError::Store(_))
+    ));
+    assert_eq!(fixture.app.update_notice(), None);
+}
+
+#[test]
+fn a_saved_dismissal_hides_its_release_from_the_start() {
+    let store = MemoryStore::new();
+    store.set_dismissed_update("0.7.0");
+    let mut fixture = restarted(&store);
+    started(&mut fixture, "0.6.0");
+    fixture.app.apply_updates_event(latest("0.7.0"));
+    assert_eq!(fixture.app.update_notice(), None);
+}
+
+#[test]
+fn a_corrupt_dismissal_does_not_stop_the_start() {
+    let store = MemoryStore::new();
+    store.set_dismissed_update("0.7.0");
+    store.fail_next_update_load();
+    let mut fixture = restarted(&store);
+    started(&mut fixture, "0.6.0");
+    fixture.app.apply_updates_event(latest("0.7.0"));
+    assert_eq!(
+        fixture.app.update_notice().map(|notice| notice.version),
+        Some(version("0.7.0"))
+    );
+}
+
+#[test]
+fn a_dismissal_that_is_no_version_counts_as_none() {
+    let store = MemoryStore::new();
+    store.set_dismissed_update("nope");
+    let mut fixture = restarted(&store);
+    started(&mut fixture, "0.6.0");
+    fixture.app.apply_updates_event(latest("0.7.0"));
+    assert_eq!(
+        fixture.app.update_notice().map(|notice| notice.version),
+        Some(version("0.7.0"))
     );
 }

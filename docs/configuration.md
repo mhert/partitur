@@ -16,6 +16,8 @@
   format is 2: it records sessions that work on an existing branch or worktree, which an older
   Partitur cannot read and would fail on. Partitur raises a folder to format 2 before its first
   write of any kind, so an older Partitur refuses the folder cleanly instead.
+- The dismissed update: `update.json` in that data folder holds the release version whose
+  notice you dismissed, so the notice stays away across restarts until a newer release.
 - A session's files: `projects/<project-id>/<session-id>/` in that data folder, holding
   `<session-id>_meta.json` (the session's record) and `<session-id>_history.jsonl` (its
   transcript, including the workflow reports of its [workflow](workflows.md)).

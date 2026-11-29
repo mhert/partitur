@@ -14,6 +14,10 @@
 //! [`StoreError::NewerFormat`], on load and on every write, so an older Partitur never reads or
 //! overwrites data it does not understand.
 //!
+//! The release version whose notice the user dismissed is the small file `update.json`
+//! (`{"dismissed": "0.7.0"}`), replaced atomically like the projects. A folder without it has
+//! no dismissal, and one whose file is not that JSON is corrupt. It has no format of its own.
+//!
 //! A session's meta file read without its history marks, as v0.4.0 writes it, gets them from
 //! the session's history file when the sessions are loaded, and is written back with them at
 //! once, so the history is read for them only once.
@@ -42,6 +46,12 @@ const FORMAT: u32 = 2;
 #[derive(Serialize, Deserialize)]
 struct FormatFile {
     format: u32,
+}
+
+/// The content of `update.json`.
+#[derive(Serialize, Deserialize)]
+struct UpdateFile {
+    dismissed: String,
 }
 
 /// Brings data stored in format `found` up to [`FORMAT`]. Format 1 data is format 2 data as it
@@ -166,6 +176,28 @@ impl Store for FileStore {
     fn save_projects(&self, projects: &[Project]) -> Result<(), StoreError> {
         self.raise_format()?;
         write_list(&self.paths.projects_file(), projects)
+    }
+
+    fn load_dismissed_update(&self) -> Result<Option<String>, StoreError> {
+        let path = self.paths.update_file();
+        match fs::read(&path) {
+            Ok(bytes) => {
+                let file: UpdateFile = serde_json::from_slice(&bytes).map_err(corrupt(&path))?;
+                Ok(Some(file.dismissed))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(io_error(&path)(error)),
+        }
+    }
+
+    fn save_dismissed_update(&self, version: &str) -> Result<(), StoreError> {
+        self.raise_format()?;
+        let path = self.paths.update_file();
+        let file = UpdateFile {
+            dismissed: version.to_owned(),
+        };
+        let bytes = serde_json::to_vec_pretty(&file).map_err(corrupt(&path))?;
+        write_bytes(&path, &bytes)
     }
 
     fn load_sessions(&self, project: ProjectId) -> Result<Vec<Session>, StoreError> {
@@ -2138,5 +2170,62 @@ mod tests {
             .unwrap();
 
         assert!(!attachments.join("a.png").exists());
+    }
+
+    #[test]
+    fn the_dismissed_update_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+
+        store.save_dismissed_update("0.7.0").unwrap();
+
+        assert_eq!(
+            store.load_dismissed_update().unwrap(),
+            Some("0.7.0".to_owned())
+        );
+        let text = fs::read_to_string(StatePaths::under(dir.path()).update_file()).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json, serde_json::json!({"dismissed": "0.7.0"}));
+    }
+
+    #[test]
+    fn a_later_dismissal_replaces_the_earlier_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        store.save_dismissed_update("0.7.0").unwrap();
+        store.save_dismissed_update("0.8.0").unwrap();
+        assert_eq!(
+            store.load_dismissed_update().unwrap(),
+            Some("0.8.0".to_owned())
+        );
+    }
+
+    #[test]
+    fn no_update_file_is_no_dismissal() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(store(dir.path()).load_dismissed_update().unwrap(), None);
+    }
+
+    #[test]
+    fn a_corrupt_update_file_names_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = StatePaths::under(dir.path()).update_file();
+        fs::write(&path, "{").unwrap();
+
+        let error = store(dir.path()).load_dismissed_update().unwrap_err();
+
+        assert!(matches!(&error, StoreError::Corrupt { path: named, .. } if *named == path));
+        assert!(error.to_string().contains("update.json"), "{error}");
+    }
+
+    #[test]
+    fn an_unreadable_update_file_is_an_io_error_with_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = StatePaths::under(dir.path()).update_file();
+        fs::create_dir(&path).unwrap();
+
+        let result = store(dir.path()).load_dismissed_update();
+
+        assert!(matches!(result, Err(StoreError::Io { path: named, .. }) if named == path));
     }
 }

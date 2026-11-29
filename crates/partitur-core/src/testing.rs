@@ -375,6 +375,12 @@ struct Memory {
     settings_loads: usize,
     /// How many upcoming settings loads still fail.
     failing_settings_loads: usize,
+    /// The dismissed release version, as saved.
+    dismissed_update: Option<String>,
+    /// How many upcoming dismissed-update saves still fail.
+    failing_update_saves: usize,
+    /// How many upcoming dismissed-update loads still fail.
+    failing_update_loads: usize,
     /// The folder the sessions' attachment folders are made in, when it is a real one.
     attachment_root: Option<PathBuf>,
     /// The queued commands waiting for [`MemoryStore::release`], `None` when queued commands
@@ -471,6 +477,7 @@ impl MemoryStore {
             StoreCommand::SaveSessions { project, sessions } => {
                 self.save_sessions(project.clone(), sessions)
             }
+            StoreCommand::SaveDismissedUpdate(version) => self.save_dismissed_update(version),
             StoreCommand::Delete { project, session } => {
                 self.delete_records(project.clone(), session.clone())
             }
@@ -570,6 +577,28 @@ impl MemoryStore {
     /// later ones succeed again.
     pub fn fail_next_settings_load(&self) {
         locked(&self.state).failing_settings_loads = 1;
+    }
+
+    /// The dismissed release version saved so far.
+    pub fn dismissed_update(&self) -> Option<String> {
+        locked(&self.state).dismissed_update.clone()
+    }
+
+    /// Sets the saved dismissed release version, as an earlier run left it.
+    pub fn set_dismissed_update(&self, version: &str) {
+        locked(&self.state).dismissed_update = Some(version.to_owned());
+    }
+
+    /// Makes the next [`save_dismissed_update`](Store::save_dismissed_update) report
+    /// [`StoreError::Io`]; later ones succeed again.
+    pub fn fail_next_update_save(&self) {
+        locked(&self.state).failing_update_saves = 1;
+    }
+
+    /// Makes the next [`load_dismissed_update`](Store::load_dismissed_update) report
+    /// [`StoreError::Corrupt`]; later ones succeed again.
+    pub fn fail_next_update_load(&self) {
+        locked(&self.state).failing_update_loads = 1;
     }
 
     /// How many times [`save_sessions`](Store::save_sessions) was called for `project`.
@@ -707,6 +736,28 @@ impl Store for MemoryStore {
             .get(&project)
             .unwrap_or(&state.default_settings)
             .clone())
+    }
+
+    fn load_dismissed_update(&self) -> Result<Option<String>, StoreError> {
+        let mut state = locked(&self.state);
+        if let Some(left) = state.failing_update_loads.checked_sub(1) {
+            state.failing_update_loads = left;
+            return Err(StoreError::Corrupt {
+                path: PathBuf::from("memory/update.json"),
+                detail: "simulated failure".into(),
+            });
+        }
+        Ok(state.dismissed_update.clone())
+    }
+
+    fn save_dismissed_update(&self, version: &str) -> Result<(), StoreError> {
+        let mut state = locked(&self.state);
+        if let Some(left) = state.failing_update_saves.checked_sub(1) {
+            state.failing_update_saves = left;
+            return Err(simulated_failure("memory/update.json".into()));
+        }
+        state.dismissed_update = Some(version.to_owned());
+        Ok(())
     }
 }
 

@@ -433,6 +433,7 @@ impl App {
             .iter()
             .map(|project| (project.id.clone(), read_settings(&*store, &project.id)))
             .collect();
+        let updates = UpdateCheck::load(store.as_ref());
         Ok(Self {
             queue,
             backend,
@@ -465,7 +466,7 @@ impl App {
             drawing: None,
             notifications: Notifications::new(Box::new(NoNotifier)),
             notices: SessionNotices::new(interrupted),
-            updates: UpdateCheck::new(),
+            updates,
         })
     }
 

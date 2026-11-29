@@ -6,6 +6,7 @@ use partitur_core::{ProjectId, SessionId};
 
 const PROJECTS_FILE: &str = "projects.json";
 const FORMAT_FILE: &str = "format.json";
+const UPDATE_FILE: &str = "update.json";
 const PROJECTS_DIR: &str = "projects";
 const HISTORY_SUFFIX: &str = "_history.jsonl";
 const META_SUFFIX: &str = "_meta.json";
@@ -17,6 +18,7 @@ const INSTRUCTIONS_DIR: &str = "agent-instructions";
 /// ```text
 /// <dir>/projects.json
 /// <dir>/format.json
+/// <dir>/update.json
 /// <dir>/agent-instructions/
 /// <dir>/projects/<project-id>/settings.toml
 /// <dir>/projects/<project-id>/<session-id>/<session-id>_history.jsonl
@@ -43,6 +45,11 @@ impl StatePaths {
     /// The file recording the data format of the folder.
     pub fn format_file(&self) -> PathBuf {
         self.data_dir.join(FORMAT_FILE)
+    }
+
+    /// The file holding the release version the user dismissed.
+    pub fn update_file(&self) -> PathBuf {
+        self.data_dir.join(UPDATE_FILE)
     }
 
     /// The file holding the settings of `project`.
@@ -106,6 +113,7 @@ mod tests {
 
         assert_eq!(paths.projects_file(), Path::new("/data/projects.json"));
         assert_eq!(paths.format_file(), Path::new("/data/format.json"));
+        assert_eq!(paths.update_file(), Path::new("/data/update.json"));
         assert_eq!(
             paths.settings_file(&project),
             Path::new(&format!("/data/projects/{project}/settings.toml"))

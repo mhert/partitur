@@ -16,6 +16,10 @@
 //! once per version: the version counts as announced whether or not the notification was shown,
 //! so it does not pop up later for the same release. Dismissing the notice withdraws the
 //! notification.
+//!
+//! The dismissed version is kept through the store: [`App::load`] reads it, and dismissing
+//! queues a write of it. A version that cannot be read, or is no version, counts as none
+//! dismissed, and a failed write shows in the error bar while the dismissal still holds.
 
 use semver::Version;
 
@@ -23,6 +27,7 @@ use super::App;
 use crate::link_opener::LinkOpener;
 use crate::notifications::FocusRule;
 use crate::notifier::{Notice, NoticeKey};
+use crate::store::{Store, StoreCommand};
 use crate::updates::{NoUpdates, Release, UpdateNotice, Updates, UpdatesEvent};
 
 /// Seconds from switching the check on to its first check.
@@ -59,6 +64,20 @@ impl UpdateCheck {
             known: None,
             dismissed: None,
             announced: None,
+        }
+    }
+
+    /// A check that is off, with the dismissal the store holds. A dismissal that cannot be
+    /// read, or is no version, counts as none.
+    pub(super) fn load(store: &dyn Store) -> Self {
+        let dismissed = store
+            .load_dismissed_update()
+            .ok()
+            .flatten()
+            .and_then(|text| Version::parse(&text).ok());
+        Self {
+            dismissed,
+            ..Self::new()
         }
     }
 
@@ -149,6 +168,9 @@ impl App {
         let Some(notice) = self.updates.notice() else {
             return;
         };
+        self.queue.send(StoreCommand::SaveDismissedUpdate(
+            notice.version.to_string(),
+        ));
         self.updates.dismissed = Some(notice.version);
         self.notifications.withdraw(&NoticeKey::Update);
     }

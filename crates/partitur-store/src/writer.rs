@@ -220,6 +220,15 @@ impl Store for QueuedStore {
         self.store.attachment_dir(project, session)
     }
 
+    fn load_dismissed_update(&self) -> Result<Option<String>, StoreError> {
+        self.call(|writer| writer.store.load_dismissed_update())
+    }
+
+    fn save_dismissed_update(&self, version: &str) -> Result<(), StoreError> {
+        let version = version.to_owned();
+        self.call(move |writer| writer.store.save_dismissed_update(&version))
+    }
+
     fn load_settings(&self, project: ProjectId) -> Result<ProjectSettings, StoreError> {
         self.store.load_settings(project)
     }
@@ -257,6 +266,7 @@ impl Writer {
                 record,
             } => self.append(project, session, record),
             StoreCommand::SaveProjects(projects) => self.store.save_projects(projects),
+            StoreCommand::SaveDismissedUpdate(version) => self.store.save_dismissed_update(version),
             StoreCommand::SaveSessions { project, sessions } => {
                 self.store.save_sessions(project.clone(), sessions)
             }
@@ -809,6 +819,59 @@ mod tests {
         assert_eq!(
             writer.store.load_records(project, first).unwrap(),
             [record.clone(), record.clone(), record]
+        );
+    }
+
+    #[test]
+    fn the_writer_saves_the_dismissed_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, mut receiver) = start(dir.path());
+
+        writer.send(StoreCommand::SaveDismissedUpdate("0.7.0".into()));
+
+        assert_eq!(events(&writer, &mut receiver), []);
+        assert_eq!(
+            writer.store().load_dismissed_update().unwrap(),
+            Some("0.7.0".to_owned())
+        );
+        drop(writer);
+        let store = FileStore::new(StatePaths::under(dir.path()));
+        assert_eq!(
+            store.load_dismissed_update().unwrap(),
+            Some("0.7.0".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_queued_store_saves_the_dismissed_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, _receiver) = start(dir.path());
+
+        writer.store().save_dismissed_update("0.9.0").unwrap();
+
+        assert_eq!(
+            writer.store().load_dismissed_update().unwrap(),
+            Some("0.9.0".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_failed_update_write_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, mut receiver) = start(dir.path());
+        // A folder where the file belongs, so it cannot be replaced.
+        fs::create_dir(StatePaths::under(dir.path()).update_file()).unwrap();
+
+        writer.send(StoreCommand::SaveDismissedUpdate("0.7.0".into()));
+
+        let events = events(&writer, &mut receiver);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [StoreEvent::Failed { command: "save update", session: None, error }]
+                    if matches!(**error, StoreError::Io { .. })
+            ),
+            "{events:?}"
         );
     }
 }
