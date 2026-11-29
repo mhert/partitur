@@ -14,6 +14,7 @@
 
 pub mod answer;
 
+use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
@@ -56,6 +57,8 @@ enum CheckError {
 pub struct UreqUpdates {
     /// Dropping it closes the worker's queue and so ends the worker.
     requests: Sender<()>,
+    /// Answers a check that finds no worker to take it.
+    events: UnboundedSender<UpdatesEvent>,
 }
 
 impl UreqUpdates {
@@ -67,6 +70,22 @@ impl UreqUpdates {
         version: &str,
         timeout: Duration,
     ) -> (Self, UnboundedReceiver<UpdatesEvent>) {
+        Self::start_with(base, version, timeout, |name, work| {
+            thread::Builder::new()
+                .name(name.to_owned())
+                .spawn(work)
+                .map(drop)
+        })
+    }
+
+    /// [`start_on`](Self::start_on) with the way a worker thread is started in `spawn`, which
+    /// gets the thread's name and its work.
+    fn start_with(
+        base: &str,
+        version: &str,
+        timeout: Duration,
+        spawn: impl FnOnce(&str, Box<dyn FnOnce() + Send>) -> io::Result<()>,
+    ) -> (Self, UnboundedReceiver<UpdatesEvent>) {
         let (requests, queue) = mpsc::channel();
         let (events, receiver) = futures::channel::mpsc::unbounded();
         let worker = Worker {
@@ -75,22 +94,35 @@ impl UreqUpdates {
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(timeout))
                 .http_status_as_error(false)
+                .max_redirects(0)
                 .build()
                 .into(),
         };
-        // A thread the system cannot start leaves a checker that never answers, like core's
-        // `NoUpdates`; a failed lookup of the latest release costs the user nothing.
-        let _ = thread::Builder::new()
-            .name("update-check".to_owned())
-            .spawn(move || worker.run(&queue, &events));
-        (Self { requests }, receiver)
+        let answers = events.clone();
+        // A thread the system cannot start drops the queue with the work, and every check then
+        // finds no worker and answers for itself.
+        let _ = spawn(
+            "update-check",
+            Box::new(move || worker.run(&queue, &events)),
+        );
+        (
+            Self {
+                requests,
+                events: answers,
+            },
+            receiver,
+        )
     }
 }
 
 impl Updates for UreqUpdates {
     fn check(&mut self) {
-        // A worker that is gone has nobody left to ask.
-        let _ = self.requests.send(());
+        if self.requests.send(()).is_err() {
+            // No worker takes the request, but the check still gets its one answer.
+            let _ = self.events.unbounded_send(UpdatesEvent::Failed(
+                "the update check's thread is not running".to_owned(),
+            ));
+        }
     }
 }
 
@@ -135,4 +167,29 @@ impl Worker {
 
 fn failure(error: &CheckError) -> UpdatesEvent {
     UpdatesEvent::Failed(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    fn a_check_without_a_worker_is_answered_with_the_cause() {
+        let (mut updates, mut events) =
+            UreqUpdates::start_with("http://127.0.0.1:1", "0.6.0", TIMEOUT, |_, _| {
+                Err(io::Error::other("no threads left"))
+            });
+        updates.check();
+        updates.check();
+        for _ in 0..2 {
+            let event = events.try_recv().expect("an answer");
+            assert!(
+                matches!(&event, UpdatesEvent::Failed(text) if text.contains("thread is not running")),
+                "{event:?}"
+            );
+        }
+        assert!(events.try_recv().is_err());
+    }
 }

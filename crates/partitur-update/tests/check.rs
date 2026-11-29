@@ -76,10 +76,10 @@ fn check_once(response: Vec<u8>) -> UpdatesEvent {
     event
 }
 
-fn assert_failed(event: &UpdatesEvent) {
+fn assert_failed(event: &UpdatesEvent, cause: &str) {
     assert!(
-        matches!(event, UpdatesEvent::Failed(text) if !text.is_empty()),
-        "{event:?}"
+        matches!(event, UpdatesEvent::Failed(text) if text.contains(cause)),
+        "{cause}: {event:?}"
     );
 }
 
@@ -120,32 +120,41 @@ fn an_error_status_is_a_failure() {
         "404 Not Found",
         "500 Internal Server Error",
     ] {
-        assert_failed(&check_once(response(status, &body(URL))));
+        assert_failed(&check_once(response(status, &body(URL))), &status[..3]);
     }
 }
 
 #[test]
 fn a_non_200_success_status_is_a_failure() {
-    assert_failed(&check_once(response("204 No Content", &body(URL))));
+    assert_failed(
+        &check_once(response("204 No Content", &body(URL))),
+        "status 204",
+    );
+}
+
+#[test]
+fn a_redirect_is_a_failure() {
+    let redirect = b"HTTP/1.1 302 Found\r\nlocation: http://127.0.0.1:1/elsewhere\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_vec();
+    assert_failed(&check_once(redirect), "status 302");
 }
 
 #[test]
 fn a_malformed_body_is_a_failure() {
-    assert_failed(&check_once(response("200 OK", "not json")));
+    assert_failed(&check_once(response("200 OK", "not json")), "not a release");
 }
 
 #[test]
 fn a_url_outside_the_release_pages_is_a_failure() {
-    assert_failed(&check_once(response(
-        "200 OK",
-        &body("https://example.com/x"),
-    )));
+    assert_failed(
+        &check_once(response("200 OK", &body("https://example.com/x"))),
+        "https://example.com/x",
+    );
 }
 
 #[test]
 fn a_body_over_the_limit_is_a_failure() {
     let big = format!("{}{}", " ".repeat(2 * 1024 * 1024), body(URL));
-    assert_failed(&check_once(response("200 OK", &big)));
+    assert_failed(&check_once(response("200 OK", &big)), "could not be read");
 }
 
 #[test]
@@ -171,7 +180,7 @@ fn a_server_that_never_answers_is_a_failure_after_the_timeout() {
     let (mut updates, mut events) =
         UreqUpdates::start_on(&base, "0.6.0", Duration::from_millis(300));
     updates.check();
-    assert_failed(&next(&mut events));
+    assert_failed(&next(&mut events), "request failed");
     drop(done);
     server.join().expect("server");
 }
@@ -188,7 +197,7 @@ fn no_server_is_a_failure() {
         Duration::from_secs(2),
     );
     updates.check();
-    assert_failed(&next(&mut events));
+    assert_failed(&next(&mut events), "request failed");
 }
 
 #[test]
