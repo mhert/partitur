@@ -4026,6 +4026,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "partitur-update"
+version = "0.6.0"
+dependencies = [
+ "futures",
+ "partitur-core",
+ "semver",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "ureq",
+]
+
+[[package]]
 name = "partitur-widget-engine"
 version = "0.6.0"
 dependencies = [

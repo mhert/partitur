@@ -307,7 +307,7 @@ jobs:
           # lines it calls uncovered; what stands in for it is the headless iced_test simulator
           # suite named in .cargo/mutants.toml, which the test lane executes.
           cargo llvm-cov -p partitur-core -p partitur-store -p partitur-git -p partitur-backend-acp \
-            -p partitur-mcp -p partitur-notify -p partitur-widgets -p partitur --all-features \
+            -p partitur-mcp -p partitur-notify -p partitur-update -p partitur-widgets -p partitur --all-features \
             --lcov --output-path lcov.info
 
           # The lines this branch added, as "<path>:<line>", read off the plus side of every hunk

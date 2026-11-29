@@ -10,6 +10,7 @@ members = [
     "crates/partitur-mcp",
     "crates/partitur-notify",
     "crates/partitur-store",
+    "crates/partitur-update",
     "crates/partitur-widget-engine",
     "crates/partitur-widgets",
 ]
@@ -31,6 +32,7 @@ partitur-mcp = { path = "crates/partitur-mcp" }
 partitur-cef = { path = "crates/partitur-cef" }
 partitur-widgets = { path = "crates/partitur-widgets" }
 partitur-notify = { path = "crates/partitur-notify" }
+partitur-update = { path = "crates/partitur-update" }
 thiserror = "2"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
@@ -60,6 +62,8 @@ jiff = "0.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
+# The update check: GitHub over HTTPS with rustls, and none of ureq's other features.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 rustix = { version = "1", default-features = false, features = ["std", "stdio"] }
 
 [workspace.lints.rust]

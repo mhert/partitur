@@ -1,6 +1,6 @@
 # cargo-mutants scope: the full mutation gate applies to the crates whose behaviour is decidable
 # without a window — partitur-core, partitur-store, partitur-git, partitur-backend-acp,
-# partitur-mcp, partitur-notify, partitur-widgets and the partitur binary.
+# partitur-mcp, partitur-notify, partitur-update, partitur-widgets and the partitur binary.
 #
 # What the excluded crate is gated by instead:
 #
