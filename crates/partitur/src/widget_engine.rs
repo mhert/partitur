@@ -2,8 +2,11 @@
 //!
 //! The widget engine is the helper process `partitur-widget-engine`, which [`locate`] looks for
 //! beside the running executable and then in `../lib/partitur/`, where the packages install it.
-//! [`start`] launches it through `partitur-widgets`. Off Linux it does not probe a sandbox, so
-//! its first start gets the ordinary hello patience only ([`patience`]).
+//! On macOS the helper is the app bundle `partitur-widget-engine.app`, which [`locate`] looks
+//! for in `../Helpers/` of the executable's directory (inside `Partitur.app`) and then beside
+//! the executable. [`start`] launches it through `partitur-widgets`. On Windows it does not
+//! probe a sandbox, so its first start gets the ordinary hello patience only ([`patience`]); on
+//! macOS even a start without the sandbox probes, so every first start gets the long patience.
 //!
 //! Starting the widget engine can take a while, so the binary starts it with [`Starting::spawn`]
 //! while the configuration is read and the backends start, and [`Starting::join`]s it just
@@ -20,52 +23,106 @@ use futures::channel::mpsc::UnboundedReceiver;
 use partitur_core::widget_host::WidgetHostEvent;
 use partitur_widgets::host::{self, EngineError, EngineHost, Launch, Patience};
 
-/// The file name of the helper on this platform.
-const ENGINE: &str = if cfg!(windows) {
-    "partitur-widget-engine.exe"
-} else {
-    "partitur-widget-engine"
-};
-
-/// The helper beside `exe`, else in `lib/partitur` next to the directory of `exe`, where
-/// `exists` says it is.
-pub fn locate(exe: &Path, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    let dir = exe.parent()?;
-    let beside = dir.join(ENGINE);
-    if exists(&beside) {
-        return Some(beside);
-    }
-    let packaged = dir.join("..").join("lib").join("partitur").join(ENGINE);
-    exists(&packaged).then_some(packaged)
+/// The platforms whose rules for finding and waiting for the helper differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    /// Linux, and every platform that is neither macOS nor Windows.
+    Linux,
+    /// macOS, where the helper is an app bundle.
+    MacOs,
+    /// Windows, where the helper is an `.exe`.
+    Windows,
 }
 
-/// How long the host waits for the helper. On Linux the helper probes its sandbox first, so
-/// the first start may take the default patience. Elsewhere there is no probe, and the first
-/// start has the ten seconds of an ordinary hello.
-pub fn patience(linux: bool) -> Patience {
-    let default = Patience::default();
-    if linux {
-        default
-    } else {
-        Patience {
-            sandboxed_hello: default.hello,
-            ..default
+impl Platform {
+    /// The platform this build runs on.
+    pub const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(windows) {
+            Self::Windows
+        } else {
+            Self::Linux
         }
     }
 }
 
+/// The helper's executable inside its app bundle on macOS.
+const MACOS_APP: &str = "partitur-widget-engine.app/Contents/MacOS/partitur-widget-engine";
+
+/// The helper's file name on Linux and Windows.
+const fn engine(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Windows => "partitur-widget-engine.exe",
+        Platform::Linux | Platform::MacOs => "partitur-widget-engine",
+    }
+}
+
+/// The helper where `exists` says it is. On Linux and Windows that is beside `exe`, else in
+/// `lib/partitur` next to the directory of `exe`. On macOS the helper is an app bundle, found
+/// in `../Helpers` of the directory of `exe` (inside `Partitur.app`), else beside `exe`.
+pub fn locate(exe: &Path, platform: Platform, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    let places = match platform {
+        Platform::MacOs => [
+            dir.join("..").join("Helpers").join(MACOS_APP),
+            dir.join(MACOS_APP),
+        ],
+        Platform::Linux | Platform::Windows => [
+            dir.join(engine(platform)),
+            dir.join("..")
+                .join("lib")
+                .join("partitur")
+                .join(engine(platform)),
+        ],
+    };
+    places.into_iter().find(|place| exists(place))
+}
+
+/// How long the host waits for the helper. On Linux the helper probes its sandbox first, so
+/// the first start may take the default patience. On macOS the start without the sandbox
+/// probes too, so both first starts have that patience. On Windows there is no probe, and the
+/// first start has the ten seconds of an ordinary hello.
+pub fn patience(platform: Platform) -> Patience {
+    let default = Patience::default();
+    match platform {
+        Platform::Linux => default,
+        Platform::MacOs => Patience {
+            hello: default.sandboxed_hello,
+            ..default
+        },
+        Platform::Windows => Patience {
+            sandboxed_hello: default.hello,
+            ..default
+        },
+    }
+}
+
 /// How to start the helper found for `exe`.
-fn launch(exe: &Path, exists: impl Fn(&Path) -> bool, linux: bool) -> Result<Launch, EngineError> {
-    let program = locate(exe, exists).ok_or_else(|| {
+fn launch(
+    exe: &Path,
+    exists: impl Fn(&Path) -> bool,
+    platform: Platform,
+) -> Result<Launch, EngineError> {
+    let program = locate(exe, platform, exists).ok_or_else(|| {
+        let places = match platform {
+            Platform::MacOs => format!("in ../Helpers or beside it: {MACOS_APP}"),
+            Platform::Linux | Platform::Windows => {
+                format!(
+                    "{} is neither beside it nor in ../lib/partitur",
+                    engine(platform)
+                )
+            }
+        };
         EngineError::Spawn(format!(
-            "{ENGINE} is neither beside {} nor in ../lib/partitur",
+            "the helper for {} is not found, {places}",
             exe.display()
         ))
     })?;
     Ok(Launch {
         program,
         args: Vec::new(),
-        patience: patience(linux),
+        patience: patience(platform),
     })
 }
 
@@ -78,7 +135,7 @@ pub type Events = UnboundedReceiver<WidgetHostEvent>;
 ///
 /// Fails when no helper is found or it does not start; see [`host::start`].
 pub fn start(exe: &Path) -> Result<(EngineHost, Events), EngineError> {
-    host::start(launch(exe, Path::exists, cfg!(target_os = "linux"))?)
+    host::start(launch(exe, Path::exists, Platform::current())?)
 }
 
 /// A start of the widget engine that may still run.
@@ -175,55 +232,161 @@ mod tests {
         move |path| path == Path::new(found)
     }
 
+    const APP: &str = "partitur-widget-engine.app/Contents/MacOS/partitur-widget-engine";
+
     #[test]
     fn the_engine_beside_the_executable_is_found_first() {
-        let beside = Path::new("/opt/p").join(ENGINE);
-        assert_eq!(locate(Path::new("/opt/p/partitur"), |_| true), Some(beside));
+        let beside = Path::new("/opt/p").join("partitur-widget-engine");
+        assert_eq!(
+            locate(Path::new("/opt/p/partitur"), Platform::Linux, |_| true),
+            Some(beside)
+        );
     }
 
     #[test]
     fn the_engine_in_lib_partitur_is_found_next() {
-        let packaged = Path::new("/usr/bin/../lib/partitur").join(ENGINE);
+        let packaged = Path::new("/usr/bin/../lib/partitur").join("partitur-widget-engine");
         let found = packaged.clone();
         assert_eq!(
-            locate(Path::new("/usr/bin/partitur"), move |path| path == found),
+            locate(
+                Path::new("/usr/bin/partitur"),
+                Platform::Linux,
+                move |path| path == found
+            ),
             Some(packaged)
         );
     }
 
     #[test]
     fn no_engine_is_none() {
-        assert_eq!(locate(Path::new("/usr/bin/partitur"), |_| false), None);
-        assert_eq!(locate(Path::new("partitur"), only("/nowhere")), None);
-        assert_eq!(locate(Path::new("/"), |_| true), None);
+        for platform in [Platform::Linux, Platform::MacOs, Platform::Windows] {
+            assert_eq!(
+                locate(Path::new("/usr/bin/partitur"), platform, |_| false),
+                None
+            );
+            assert_eq!(
+                locate(Path::new("partitur"), platform, only("/nowhere")),
+                None
+            );
+            assert_eq!(locate(Path::new("/"), platform, |_| true), None);
+        }
+    }
+
+    #[test]
+    fn macos_finds_the_engine_app_in_helpers_first() {
+        let exe = Path::new("/Applications/My Apps/Partitur.app/Contents/MacOS/partitur");
+        assert_eq!(
+            locate(exe, Platform::MacOs, |_| true),
+            Some(exe.parent().unwrap().join("../Helpers").join(APP))
+        );
+    }
+
+    #[test]
+    fn macos_finds_the_engine_app_beside_the_executable_next() {
+        let beside = Path::new("/t/debug").join(APP);
+        let found = beside.clone();
+        assert_eq!(
+            locate(
+                Path::new("/t/debug/partitur"),
+                Platform::MacOs,
+                move |path| path == found
+            ),
+            Some(beside)
+        );
+    }
+
+    #[test]
+    fn macos_ignores_a_bare_engine() {
+        let bare = Path::new("/t/debug/partitur-widget-engine");
+        assert_eq!(
+            locate(Path::new("/t/debug/partitur"), Platform::MacOs, |path| path
+                == bare),
+            None
+        );
+        let lib = Path::new("/t/debug/../lib/partitur/partitur-widget-engine");
+        assert_eq!(
+            locate(Path::new("/t/debug/partitur"), Platform::MacOs, |path| path
+                == lib),
+            None
+        );
+    }
+
+    #[test]
+    fn windows_looks_for_the_exe() {
+        assert_eq!(
+            locate(Path::new("/p/partitur.exe"), Platform::Windows, |_| true),
+            Some(PathBuf::from("/p/partitur-widget-engine.exe"))
+        );
+        let packaged = PathBuf::from("/p/../lib/partitur/partitur-widget-engine.exe");
+        let found = packaged.clone();
+        assert_eq!(
+            locate(
+                Path::new("/p/partitur.exe"),
+                Platform::Windows,
+                move |path| path == found
+            ),
+            Some(packaged)
+        );
     }
 
     #[test]
     fn linux_probes_and_waits_longer_for_its_first_hello() {
-        assert_eq!(patience(true), Patience::default());
+        assert_eq!(patience(Platform::Linux), Patience::default());
     }
 
     #[test]
-    fn off_linux_the_first_hello_has_the_ordinary_patience() {
-        let patience = patience(false);
+    fn windows_has_the_ordinary_patience_for_its_first_hello() {
+        let patience = patience(Platform::Windows);
         assert_eq!(patience.sandboxed_hello, Patience::default().hello);
         assert_eq!(patience.hello, Patience::default().hello);
         assert_eq!(patience.close, Patience::default().close);
     }
 
     #[test]
+    fn macos_waits_for_a_probe_on_every_first_start() {
+        let patience = patience(Platform::MacOs);
+        assert_eq!(
+            patience.sandboxed_hello,
+            Patience::default().sandboxed_hello
+        );
+        assert_eq!(patience.hello, Patience::default().sandboxed_hello);
+        assert_eq!(patience.close, Patience::default().close);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_platform_is_linux() {
+        assert_eq!(Platform::current(), Platform::Linux);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn this_platform_is_macos() {
+        assert_eq!(Platform::current(), Platform::MacOs);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn this_platform_is_windows() {
+        assert_eq!(Platform::current(), Platform::Windows);
+    }
+
+    #[test]
     fn a_launch_names_the_found_engine_and_its_patience() {
-        let found = launch(Path::new("/opt/p/partitur"), |_| true, false).unwrap();
-        assert_eq!(found.program, Path::new("/opt/p").join(ENGINE));
+        let found = launch(Path::new("/opt/p/partitur"), |_| true, Platform::Windows).unwrap();
+        assert_eq!(
+            found.program,
+            Path::new("/opt/p").join("partitur-widget-engine.exe")
+        );
         assert!(found.args.is_empty());
-        assert_eq!(found.patience, patience(false));
-        let linux = launch(Path::new("/opt/p/partitur"), |_| true, true).unwrap();
-        assert_eq!(linux.patience, patience(true));
+        assert_eq!(found.patience, patience(Platform::Windows));
+        let linux = launch(Path::new("/opt/p/partitur"), |_| true, Platform::Linux).unwrap();
+        assert_eq!(linux.patience, patience(Platform::Linux));
     }
 
     #[test]
     fn a_missing_engine_fails_the_launch_and_says_where_it_looked() {
-        let reason = launch(Path::new("/opt/p/partitur"), |_| false, true)
+        let reason = launch(Path::new("/opt/p/partitur"), |_| false, Platform::Linux)
             .err()
             .map(|error| error.to_string())
             .unwrap_or_default();
@@ -231,6 +394,15 @@ mod tests {
         assert!(reason.contains("/opt/p/partitur"));
         assert!(reason.contains("../lib/partitur"));
         assert!(start(Path::new("/nonexistent/partitur")).is_err());
+    }
+
+    #[test]
+    fn a_missing_engine_on_macos_names_both_places() {
+        let error = launch(Path::new("/a/partitur"), |_| false, Platform::MacOs).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("../Helpers"), "{text}");
+        assert!(text.contains("partitur-widget-engine.app"), "{text}");
+        assert!(!text.contains("lib/partitur"), "{text}");
     }
 
     #[test]
