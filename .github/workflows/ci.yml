@@ -149,6 +149,30 @@ jobs:
       # partitur-cef's render tests drive the widget engine helper, which Cargo builds for its own
       # package's tests only, so it is built beside the test binaries first.
       - run: cargo build -p partitur-widget-engine
+      - name: TEMPORARY - the engine app alone, nested and not
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set +e
+          cargo build --release -p partitur-widget-engine
+          for kind in debug release; do
+            out="$RUNNER_TEMP/eng-$kind"
+            for d in plain Outer.app/Contents/Helpers Outer/Contents/Helpers; do
+              mkdir -p "$out/$d"
+              sh scripts/widget-engine-app.sh "$CEF_PATH" "target/$kind/partitur-widget-engine" "$out/$d" 0.0.1 > /dev/null 2>&1
+              "$out/$d/partitur-widget-engine.app/Contents/MacOS/partitur-widget-engine" < /dev/null > /dev/null
+              echo "RESULT $kind $d: status $?"
+            done
+          done
+          sleep 30
+          ls -la ~/Library/Logs/DiagnosticReports/
+          for f in ~/Library/Logs/DiagnosticReports/partitur-widget-engine*; do
+            echo "== $f"
+            grep -o '"symbol":"[^"]*"' "$f" | head -60
+            grep -o '"exception":{[^}]*}' "$f"
+            grep -o '"asi":{[^}]*}' "$f"
+          done
+          exit 0
       # so one run shows every crate's failures on each platform
       - run: cargo test --workspace --all-features --no-fail-fast
       # partitur-cef's render tests need a display. On Linux the run above has none, so they skip
