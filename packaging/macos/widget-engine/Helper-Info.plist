@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- The name, identifier and version tokens are replaced by scripts/widget-engine-app.sh, once
+         for each of CEF's five helper apps. -->
+    <key>CFBundleName</key>            <string>@NAME@</string>
+    <key>CFBundleIdentifier</key>      <string>@IDENTIFIER@</string>
+    <key>CFBundleExecutable</key>      <string>@NAME@</string>
+    <key>CFBundlePackageType</key>     <string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key> <string>6.0</string>
+    <key>CFBundleShortVersionString</key> <string>@VERSION@</string>
+    <key>CFBundleVersion</key>         <string>@VERSION@</string>
+    <key>NSHighResolutionCapable</key> <true/>
+    <key>LSMinimumSystemVersion</key>  <string>11.0</string>
+    <!-- The only thing that keeps a helper off the Dock and out of the app switcher. -->
+    <key>LSUIElement</key>             <true/>
+    <key>LSEnvironment</key>
+    <dict>
+        <key>MallocNanoZone</key>      <string>0</string>
+    </dict>
+</dict>
+</plist>
