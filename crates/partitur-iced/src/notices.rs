@@ -1,0 +1,64 @@
+//! The window's side of the desktop notifications. The window's focus is handed to the core,
+//! which shows a session's notice only while the window lacks it. After every update that can
+//! change a session the core compares the sessions with what it last saw and posts or
+//! withdraws their notices; when it showed one, the desktop is asked to draw the user's
+//! attention to the window, as the taskbar or the dock does it. A click on a notice opens the
+//! session the core names for it, as picking it in the tree would, and raises the window; a
+//! click for a session that is no longer in the tree only raises the window. The first failure
+//! to show notices in a run shows in the error bar, and later ones do not.
+
+use iced::Task;
+use iced::window::{self, UserAttention};
+use partitur_core::{NoticeKey, NotifierEvent, NotifierOutcome, SessionId};
+
+use crate::app::{Message, State};
+use crate::projects_view;
+
+/// Applies a [`Message::Focus`], which the core records, or a [`Message::Notifier`]; any other
+/// message does nothing here.
+pub(crate) fn update(state: &mut State, message: Message) -> Task<Message> {
+    match message {
+        Message::Focus(focused) => {
+            state.app.set_window_focused(focused);
+            Task::none()
+        }
+        Message::Notifier(event) => notifier_event(state, event),
+        _ => Task::none(),
+    }
+}
+
+/// Does what the notifier reported, as the module describes.
+fn notifier_event(state: &mut State, event: NotifierEvent) -> Task<Message> {
+    match state.app.apply_notifier_event(event) {
+        NotifierOutcome::Clicked(NoticeKey::Session(notified)) => open(state, &notified),
+        NotifierOutcome::Report(error) => {
+            state.error = Some(error);
+            Task::none()
+        }
+        NotifierOutcome::Nothing => Task::none(),
+    }
+}
+
+/// Opens the session a click on the notice of `notified` is for, if it is still in the tree,
+/// and raises the window.
+fn open(state: &mut State, notified: &SessionId) -> Task<Message> {
+    let session = state.app.session_to_open(notified);
+    let opened = if state.app.tree().ancestors(&session).is_some() {
+        projects_view::select(state, session)
+    } else {
+        Task::none()
+    };
+    Task::batch([opened, window::latest().and_then(window::gain_focus)])
+}
+
+/// Brings the sessions' notices up to date after an update, and asks for the user's attention
+/// when a notice was shown.
+pub(crate) fn sync(state: &mut State) -> Task<Message> {
+    state.app.sync_notifications();
+    if state.app.take_attention_request() {
+        window::latest()
+            .and_then(|id| window::request_user_attention(id, Some(UserAttention::Informational)))
+    } else {
+        Task::none()
+    }
+}

@@ -3889,6 +3889,7 @@ dependencies = [
  "partitur-git",
  "partitur-iced",
  "partitur-mcp",
+ "partitur-notify",
  "partitur-store",
  "partitur-widgets",
  "rfd",

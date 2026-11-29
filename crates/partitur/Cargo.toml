@@ -17,6 +17,7 @@ partitur-core.workspace = true
 partitur-git.workspace = true
 partitur-mcp.workspace = true
 partitur-widgets.workspace = true
+partitur-notify.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 thiserror.workspace = true

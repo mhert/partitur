@@ -69,6 +69,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (_caller, tool_calls) = futures::channel::mpsc::unbounded();
     // No engine renders widgets here: a tool call's widget falls back to its text.
     let (_engine, widget_events) = futures::channel::mpsc::unbounded();
+    // The app keeps its default notifier, which shows nothing and so reports nothing.
+    let (_notifier, notifier_events) = futures::channel::mpsc::unbounded();
     partitur_iced::run(
         app,
         events,
@@ -78,6 +80,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tool_calls,
         Box::new(NoWidgetHost),
         widget_events,
+        notifier_events,
         partitur_iced::Run::UntilClosed,
         ProcessEnv::ready(Vec::new()),
         partitur_iced::WindowFrame::default(),

@@ -5,7 +5,9 @@
 //! opens the jump panel at its right and the Projects, Session, Spec and Env tabs centered
 //! between them, and the active tab's content below. A link opener started from the window
 //! runs in the process environment [`run`] is given. The MCP App widgets of tool calls are
-//! drawn from the frames of the widget engine [`run`] is given.
+//! drawn from the frames of the widget engine [`run`] is given. The desktop notifications of
+//! sessions go to the notifier the given [`App`] holds, and what that notifier reports
+//! arrives on the receiver [`run`] is given: a click opens its session and raises the window.
 
 pub(crate) mod app;
 mod background;
@@ -28,6 +30,7 @@ pub(crate) mod layout;
 pub(crate) mod link;
 pub(crate) mod markdown_cache;
 pub(crate) mod new_session_sheet;
+mod notices;
 pub(crate) mod paste;
 mod prepare;
 mod previews;
@@ -57,7 +60,9 @@ use futures::channel::mpsc::UnboundedReceiver;
 use iced::widget::space;
 use iced::{Element, Pixels, Settings, Subscription, Task, Theme, window};
 use partitur_core::widget_host::{WidgetHost, WidgetHostEvent};
-use partitur_core::{App, BackendEvent, FilesEvent, GitEvent, ProcessEnv, StoreEvent, ToolCall};
+use partitur_core::{
+    App, BackendEvent, FilesEvent, GitEvent, NotifierEvent, ProcessEnv, StoreEvent, ToolCall,
+};
 
 use crate::app::Message;
 use crate::chrome::{Platform, chrome, window_settings};
@@ -102,8 +107,11 @@ pub enum Run {
 /// `app` as it arrives, and every call `tool_calls` yields is handled by it; the backend, the
 /// git port, the store's queue, the files port and the tool server keep the matching senders. A failed write to the store
 /// shows in the error bar. Widgets are shown through `widget_host`, which reports what
-/// its views do through `widget_events`. A configured link opener runs in `env`, added to the inherited
-/// environment; its thread waits while `env` is still pending, the window never does.
+/// its views do through `widget_events`. The sessions' desktop notices go to the notifier
+/// `app` holds ([`App::set_notifier`]), which reports clicks and failures through
+/// `notifier_events`; a receiver whose senders are gone reports nothing. A configured link
+/// opener runs in `env`, added to the inherited environment; its thread waits while `env` is
+/// still pending, the window never does.
 /// `frame` says who draws the window's title bar, and the window's colors follow the
 /// desktop's light or dark preference.
 ///
@@ -142,6 +150,7 @@ pub enum Run {
 /// let (_caller, tool_calls) = futures::channel::mpsc::unbounded();
 /// let widget_host = Box::new(partitur_core::widget_host::NoWidgetHost);
 /// let (_engine, widget_events) = futures::channel::mpsc::unbounded();
+/// let (_notifier, notifier_events) = futures::channel::mpsc::unbounded();
 /// let env = partitur_core::ProcessEnv::ready(Vec::new());
 /// partitur_iced::run(
 ///     app,
@@ -152,6 +161,7 @@ pub enum Run {
 ///     tool_calls,
 ///     widget_host,
 ///     widget_events,
+///     notifier_events,
 ///     partitur_iced::Run::UntilClosed,
 ///     env,
 ///     partitur_iced::WindowFrame::default(),
@@ -172,6 +182,7 @@ pub fn run(
     tool_calls: UnboundedReceiver<ToolCall>,
     widget_host: Box<dyn WidgetHost>,
     widget_events: UnboundedReceiver<WidgetHostEvent>,
+    notifier_events: UnboundedReceiver<NotifierEvent>,
     run: Run,
     env: ProcessEnv,
     frame: WindowFrame,
@@ -180,10 +191,11 @@ pub fn run(
     // iced takes the boot logic as an `Fn`, yet `app` and the receivers can be handed over
     // only once, so the closure moves them out of a cell.
     let widgets = (widget_host, widget_events);
-    let ports = (git_events, store_events, files_events);
+    let ports = (git_events, store_events, files_events, notifier_events);
     let seed = Cell::new(Some((app, events, ports, tool_calls, widgets, env)));
     let boot = move || match seed.take() {
-        Some((app, events, (git_events, store_events, files_events), tool_calls, widgets, env)) => {
+        Some((app, events, ports, tool_calls, widgets, env)) => {
+            let (git_events, store_events, files_events, notifier_events) = ports;
             let (widget_host, widget_events) = widgets;
             let (mut state, task) = app::boot(app, events, tool_calls);
             state.process_env = env;
@@ -193,9 +205,10 @@ pub fn run(
             let store = bridge::store_events(store_events);
             let files = bridge::files_events(files_events);
             let widgets = bridge::widget_events(widget_events);
+            let notifier = bridge::notifier_events(notifier_events);
             (
                 Shell(Some(state), run),
-                Task::batch([task, git, store, files, widgets]),
+                Task::batch([task, git, store, files, widgets, notifier]),
             )
         }
         None => (Shell(None, run), Task::none()),
