@@ -40,7 +40,9 @@ pub mod workflow;
 mod worktree_path;
 
 pub use age::age_label;
-pub use app::{App, AppError, Approval, ChildChoice, Cleanup, Created, Prepared, image_mime};
+pub use app::{
+    App, AppError, Approval, ChildChoice, Cleanup, Created, NotifierOutcome, Prepared, image_mime,
+};
 pub use archive::{Archived, day_month};
 pub use backend::{
     AgentUpdate, ApprovedChild, Backend, BackendError, BackendEvent, ChildOutcome, ChildState,

@@ -422,6 +422,47 @@ GitHub Copilot reports no single tasks, so on Copilot the background work counts
 (`1 background task`) from the moment its reply ends until Copilot says the whole session is
 quiet. A prompt sent meanwhile waits for that, as described below.
 
+## Notifications
+
+Partitur sends a desktop notification when a session needs you or changes in a way you asked
+to hear about. Which events notify is the [`notify` setting](configuration.md#settings); unset,
+every event does. Its heading is the session's title, and its text names the project, the
+repository (left out for a project session) and what happened: `asks permission: Read
+main.rs`, `has a question`, `waits at a gate`, `proposes a split` (an orchestrator) or
+`proposes a session`, `is running`, `finished its turn`, `is idle`, `failed` or `was
+interrupted`.
+
+- Each session has at most one notification. It names the first of these that holds and is
+  switched on: a permission request that waits for you, an open question, an open gate, an
+  undecided proposal, then the session's status. A change replaces the notification, and
+  once nothing switched on holds any more, it is withdrawn. A status notifies when the
+  session moves into it, not again while it stays.
+- A child of an orchestrator uses the `child_` events. A child's question or gate that waits
+  for its orchestrator never notifies; the orchestrator decides it. A child's permission
+  request stays yours and notifies as the child's.
+- Only what holds after Partitur has taken up a change counts: a request asked and answered
+  at once does not notify.
+- Nothing is shown while Partitur's window has the focus, and nothing seen that way shows up
+  later when the focus goes.
+- What already held when Partitur started does not notify, and neither does what a session's
+  history brings back when you open it, such as an undecided proposal. A session found
+  [interrupted](#interrupted-sessions) at start does notify.
+- A project whose `settings.toml` cannot be read notifies for every event.
+- Clicking a notification opens its session; a child's permission request opens its
+  orchestrator, where the request waits too. Opening a session withdraws its notification
+  and those of its children's permission requests. Archiving or deleting a session, or
+  closing its project, withdraws its notification.
+- Each notification also asks the taskbar or dock to draw your attention to the window.
+
+The desktop shows the notifications, so what you see depends on it:
+
+- On Linux a notification server must run; most desktops bring one.
+- On Windows a notification clicked after Partitur quit does nothing. The zip build
+  registers `HKCU\Software\Classes\AppUserModelId\mhert.partitur` when the MSI's
+  registration is missing, so its notifications show Partitur's name and icon.
+- On macOS the ad hoc signed app may need notifications allowed for it in System Settings,
+  and a notification cannot be withdrawn: it stays until you dismiss it.
+
 ## GitHub Copilot
 
 A session on a [Copilot backend](configuration.md#github-copilot) works like one on Claude
