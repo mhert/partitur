@@ -219,6 +219,7 @@ fn split(
             prompt: prompt.into(),
             title: (*title).into(),
             auto_allow: false,
+            review: partitur_core::ReviewMode::None,
             branch: BranchChoice::default(),
         })
         .collect();
@@ -489,6 +490,7 @@ fn child_session() -> (State, TempDir) {
         prompt: prompt.into(),
         title: "Gift card API".into(),
         auto_allow: false,
+        review: partitur_core::ReviewMode::None,
         branch: BranchChoice::default(),
     };
     let Approval::Started(started) = state
@@ -744,6 +746,7 @@ fn bmad_run() -> (State, SessionId, TempDir) {
         prompt: prompt.into(),
         title: "Story 2.3 · taxes".into(),
         auto_allow: false,
+        review: partitur_core::ReviewMode::None,
         branch: BranchChoice::default(),
     };
     let Approval::Started(started) = state

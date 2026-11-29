@@ -340,6 +340,7 @@ pub(crate) fn orchestrated_after(prompt: Option<&str>) -> Orchestrated {
         prompt: "Add the endpoint".into(),
         title: "API endpoint".into(),
         auto_allow: false,
+        review: partitur_core::ReviewMode::None,
         branch: BranchChoice::default(),
     };
     let Approval::Started(started) = state

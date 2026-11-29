@@ -90,6 +90,12 @@ pub(super) enum Work {
         /// The folder the session works in.
         folder: PathBuf,
     },
+    /// Reading the commit `session` starts from, where it works, once it has launched. The
+    /// answer is recorded in the session.
+    StartCommit {
+        /// The session that was launched.
+        session: SessionId,
+    },
     /// Reading what the delete sheet of `session` offers to remove. The answer goes to the
     /// sheet only while it still waits for this request.
     CleanupCheck {

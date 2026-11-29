@@ -3,9 +3,9 @@
 //! Opening the sheet starts a warm session: a backend session on the seeded backend, in the
 //! folder and with the orchestrator flag the real session will have, so the agent reports the
 //! models and efforts it offers before anything is created. The newest session of the project
-//! seeds the backend, model, effort and auto-allow; a seed whose backend is no longer
-//! configured gives only its auto-allow, and a project without sessions starts on the default
-//! backend with the agent's own choices and auto-allow off. While the sheet is open the warm
+//! seeds the backend, model, effort, auto-allow and review mode; a seed whose backend is no
+//! longer configured gives only its auto-allow and review mode, and a project without sessions
+//! starts on the default backend with the agent's own choices and auto-allow off. While the sheet is open the warm
 //! session lives outside the session list and the store. The wanted model is set on the warm
 //! session as soon as its agent answers, where the agent lists it, and picking a model sets it
 //! at once, so the Effort list the agent reports next is the wanted model's. When the agent
@@ -150,8 +150,40 @@ struct Settings {
     /// The effort wanted, kept where the agent lists it.
     effort: Option<ConfigValueId>,
     auto_allow: bool,
+    /// When the session's commits are shown for review.
+    review: ReviewMode,
     /// The branch box.
     branch: Branching,
+}
+
+impl Settings {
+    /// Whether the session can be reviewed: a folder that is no repository, or one git could
+    /// not read, offers only the main checkout as it is, which is where the branch box
+    /// disables itself.
+    fn review_offered(&self) -> bool {
+        self.branch.view().modes != [BranchMode::CheckedOut]
+    }
+
+    /// The folder the session would share with other sessions, when it works in a checkout
+    /// that other sessions may use too: the main checkout as it is now, or a worktree that
+    /// exists already. Not an orchestrator, whose children pick their own, and not outside a
+    /// repository.
+    fn review_shares(&self) -> Option<String> {
+        if self.orchestrator || !self.review_offered() {
+            return None;
+        }
+        let view = self.branch.view();
+        let folder = match view.mode {
+            BranchMode::CheckedOut => Some(self.cwd.clone()),
+            BranchMode::ExistingWorktree => view
+                .existing_options
+                .iter()
+                .find(|option| Some(&option.name) == view.existing.as_ref())
+                .and_then(|option| option.worktree.clone()),
+            BranchMode::Worktree | BranchMode::NewBranch | BranchMode::ExistingBranch => None,
+        };
+        folder.map(|folder| folder.display().to_string())
+    }
 }
 
 /// What depends on the scope of the session being prepared.
@@ -206,6 +238,7 @@ impl App {
             model: None,
             effort: None,
             auto_allow: false,
+            review: ReviewMode::None,
             branch: place.branch,
         };
         self.seed(&mut settings);
@@ -238,6 +271,9 @@ impl App {
             model: draft.choice(&ConfigCategory::Model, settings.model.as_ref()),
             effort: draft.choice(&ConfigCategory::Effort, settings.effort.as_ref()),
             auto_allow: settings.auto_allow,
+            review: settings.review,
+            review_offered: settings.review_offered(),
+            review_shares: settings.review_shares(),
             warmup: draft.warmup(),
             branch: settings.branch.view().clone(),
             creating: draft.creating.is_some(),
@@ -472,6 +508,18 @@ impl App {
     /// [`AppError::Workspace`] while it is being created.
     pub fn draft_auto_allow(&mut self, enabled: bool) -> Result<(), AppError> {
         self.editable_draft()?.settings.auto_allow = enabled;
+        Ok(())
+    }
+
+    /// Sets when the session being prepared has its commits shown for review. An
+    /// orchestrator's mode is the default of its children.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no session is being prepared and
+    /// [`AppError::Workspace`] while it is being created.
+    pub fn draft_review(&mut self, mode: ReviewMode) -> Result<(), AppError> {
+        self.editable_draft()?.settings.review = mode;
         Ok(())
     }
 
@@ -737,7 +785,8 @@ impl App {
         } else {
             self.adopt(draft)
         };
-        (id, started)
+        let queued = self.queue_start_commit(&id);
+        (id, started.and(queued))
     }
 
     /// Starts the created session `id` afresh in its folder and selects it, closing the warm
@@ -978,6 +1027,7 @@ impl App {
             return;
         };
         settings.auto_allow = newest.auto_allow;
+        settings.review = newest.review;
         if self.is_configured(&newest.backend) {
             settings.backend = newest.backend.clone();
             settings.model = newest.model.clone();
@@ -1203,7 +1253,11 @@ impl Draft {
             question: None,
             wait_reported: None,
             seen_branch: None,
-            review: ReviewMode::None,
+            review: if settings.review_offered() {
+                settings.review
+            } else {
+                ReviewMode::None
+            },
             review_state: None,
             resolved_cwd: None,
             history: Some(HistoryMarks::default()),

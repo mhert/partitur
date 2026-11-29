@@ -73,6 +73,7 @@ mod opening;
 mod peers;
 mod question;
 mod resolution;
+mod review;
 mod scheduler;
 mod split;
 #[cfg(test)]
@@ -107,6 +108,7 @@ struct SessionChoices {
     model: Option<ConfigValueId>,
     effort: Option<ConfigValueId>,
     auto_allow: bool,
+    review: ReviewMode,
     title_source: TitleSource,
 }
 
@@ -968,6 +970,7 @@ impl App {
             model: None,
             effort: None,
             auto_allow: false,
+            review: ReviewMode::None,
             title_source: TitleSource::Derived,
         };
         let id = self.create_session(
@@ -1035,7 +1038,7 @@ impl App {
             question: None,
             wait_reported: None,
             seen_branch: None,
-            review: ReviewMode::None,
+            review: choices.review,
             review_state: None,
             resolved_cwd: None,
             history: Some(HistoryMarks::default()),
@@ -2020,6 +2023,13 @@ impl App {
             (Some(Work::EnvCheck { session, folder }), GitEvent::Answered { request, answers }) => {
                 self.env_git_read(&session, &folder, request, answers);
                 Ok(())
+            }
+            (Some(Work::StartCommit { session }), GitEvent::Answered { answers, .. }) => {
+                let answer = answers
+                    .into_iter()
+                    .next()
+                    .unwrap_or(Err(GitError::Unavailable("git gave no answer".into())));
+                self.start_commit_read(&session, answer)
             }
             (Some(Work::CleanupCheck { session }), GitEvent::Answered { request, answers }) => {
                 self.cleanup_read(&session, request, answers);

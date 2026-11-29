@@ -40,6 +40,7 @@ use crate::orchestrator::{children_started_prompt, orchestrated_repositories, re
 use crate::peers::{session_started_prompt, sibling_note};
 use crate::project::{Project, Repository};
 use crate::record::TranscriptRecord;
+use crate::review::ReviewMode;
 use crate::session::{
     BranchChoice, BranchMode, Scope, Status, TitleSource, Workspace, split_skill, title_from_prompt,
 };
@@ -66,6 +67,8 @@ pub struct ChildChoice {
     pub title: String,
     /// Whether the child grants permission requests without asking.
     pub auto_allow: bool,
+    /// When the child's commits are shown for review; the card starts it at the proposer's.
+    pub review: ReviewMode,
     /// How the child uses its repository's git; the card starts it at the orchestrator's
     /// [`child_defaults`](crate::Session::child_defaults).
     pub branch: BranchChoice,
@@ -858,11 +861,13 @@ impl App {
                     model: model.clone(),
                     effort: effort.clone(),
                     auto_allow: child.auto_allow,
+                    review: child.review,
                     title_source: *title_source,
                 },
                 workspace.clone(),
             )?;
             *created += 1;
+            self.queue_start_commit(&id)?;
             let cwd = self.session(&id)?.cwd.clone();
             let first = match &sibling {
                 Some(note) => Generated::Wake(format!("{note}\n\n{}", child.prompt)),

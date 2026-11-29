@@ -11,11 +11,14 @@ use crate::app::test_support::{
 };
 use crate::backend::ProposedChild;
 use crate::ids::{ProposalId, SessionId};
+use crate::review::ReviewMode;
 use crate::session::{BranchChoice, BranchMode};
 use crate::testing::{GitOp, MemoryStore, repo_info, settle};
 
 fn draft_of(children: &[ProposedChild]) -> SplitDraft {
-    SplitDraft::from_entry(children, false, |_| BranchChoice::default())
+    SplitDraft::from_entry(children, false, ReviewMode::None, |_| {
+        BranchChoice::default()
+    })
 }
 
 fn checks(problems: &[Option<&str>]) -> Vec<ChildCheck> {
@@ -36,7 +39,7 @@ fn a_draft_starts_from_the_proposed_children_unchecked() {
         mode: BranchMode::Worktree,
         ..BranchChoice::default()
     };
-    let draft = SplitDraft::from_entry(&two_children(), true, |child| {
+    let draft = SplitDraft::from_entry(&two_children(), true, ReviewMode::AtEnd, |child| {
         if child.title == "API endpoint" {
             worktree.clone()
         } else {
@@ -52,6 +55,8 @@ fn a_draft_starts_from_the_proposed_children_unchecked() {
     assert_eq!(draft.children[0].title, "API endpoint");
     assert_eq!(draft.children[0].prompt, "Add the endpoint");
     assert!(draft.children[0].auto_allow);
+    assert_eq!(draft.children[0].review, ReviewMode::AtEnd);
+    assert_eq!(draft.children[1].review, ReviewMode::AtEnd);
     assert_eq!(draft.children[0].branch, worktree);
     assert_eq!(draft.children[1].title, "Web page");
     assert_eq!(draft.children[1].branch, BranchChoice::default());

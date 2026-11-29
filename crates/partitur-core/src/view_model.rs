@@ -27,6 +27,7 @@ use crate::instructions::{InstructionChain, InstructionScope};
 use crate::orchestrator::orchestrated_repositories;
 use crate::peers::SiblingDefaults;
 use crate::project::{Project, Repository};
+use crate::review::ReviewMode;
 use crate::session::{BranchChoice, BranchMode, Fold, Scope, Session, Status};
 use crate::tool_call::ToolRole;
 use crate::transcript::{Entry, Transcript};
@@ -374,6 +375,9 @@ pub struct SessionViewModel<'a> {
     pub effort: Option<ChoiceView>,
     /// Whether permission requests are granted without asking.
     pub auto_allow: bool,
+    /// When the session's commits are shown for review; an orchestrator's mode is the
+    /// default of its children.
+    pub review: ReviewMode,
     /// The configured backends the session can be switched to, sorted by id (the order the
     /// app was loaded with).
     pub backends: Vec<BackendInfo>,
@@ -443,6 +447,10 @@ pub struct ChoiceView {
 
 /// Everything the new-session sheet shows about the session being prepared.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is an independent fact the sheet shows, not a state"
+)]
 pub struct DraftView {
     /// The name of the project the session is prepared in.
     pub project: String,
@@ -470,6 +478,14 @@ pub struct DraftView {
     pub effort: DraftChoice,
     /// Whether the session will grant permission requests without asking.
     pub auto_allow: bool,
+    /// When the session's commits are shown for review.
+    pub review: ReviewMode,
+    /// Whether the session can be reviewed: false when its folder is no git repository,
+    /// where the session is created with no review.
+    pub review_offered: bool,
+    /// The folder the session shares with other sessions, when it works in the main checkout
+    /// as it is or in a worktree that exists already, so their commits and edits count too.
+    pub review_shares: Option<String>,
     /// How far the warm session has started.
     pub warmup: Warmup,
     /// The branch and worktree box.
@@ -1039,6 +1055,7 @@ impl<'a> SessionViewModel<'a> {
             model: choice_view(config, &ConfigCategory::Model),
             effort: choice_view(config, &ConfigCategory::Effort),
             auto_allow: session.auto_allow,
+            review: session.review,
             backends: backends.to_vec(),
             backend: session.backend.clone(),
             cwd: session.cwd.clone(),

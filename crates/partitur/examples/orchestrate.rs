@@ -550,6 +550,7 @@ impl Run {
                     prompt: child.prompt,
                     title: child.title,
                     auto_allow: true,
+                    review: partitur_core::ReviewMode::None,
                     branch: BranchChoice::default(),
                 })
                 .collect();

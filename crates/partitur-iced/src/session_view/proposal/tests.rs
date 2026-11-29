@@ -17,8 +17,8 @@ use partitur_core::testing::{
 };
 use partitur_core::{
     App, BackendEvent, BackendSessionId, BranchKind, BranchMode, Created, Decision, Folder,
-    GlobalSettings, Head, ProposalId, ProposedChild, RepositoryId, Scope, SessionId, SessionNode,
-    TranscriptRecord, WorktreeInfo,
+    GlobalSettings, Head, ProposalId, ProposedChild, RepositoryId, ReviewMode, Scope, SessionId,
+    SessionNode, TranscriptRecord, WorktreeInfo,
 };
 use tempfile::TempDir;
 
@@ -56,6 +56,12 @@ fn fixture() -> Fixture {
 /// The orchestrator; with `defaults`, created through the new-session sheet in that mode
 /// with that branch name, which its children start from.
 fn fixture_with(defaults: Option<(BranchMode, &str)>) -> Fixture {
+    fixture_reviewed(defaults, ReviewMode::None)
+}
+
+/// [`fixture_with`] where, when `defaults` are given, the orchestrator's sheet picked
+/// `review` for its children.
+fn fixture_reviewed(defaults: Option<(BranchMode, &str)>, review: ReviewMode) -> Fixture {
     let dir = TempDir::new().unwrap();
     let root = partitur_core::canonical(dir.path()).unwrap();
     let git = MemoryGit::new();
@@ -109,6 +115,7 @@ fn fixture_with(defaults: Option<(BranchMode, &str)>) -> Fixture {
             let _task = settle_git(&mut state, &git);
             state.app.draft_mode(mode).unwrap();
             state.app.draft_branch(branch.into()).unwrap();
+            state.app.draft_review(review).unwrap();
             let Created::Session(created) = state.app.create_from_draft().unwrap() else {
                 panic!("an orchestrator makes no branch of its own");
             };
@@ -2084,4 +2091,49 @@ fn the_proposed_session_card_offers_the_same_controls() {
         fixture.click_text("Approve"),
         [proposal(&id, ProposalMessage::Approve)]
     );
+}
+
+#[test]
+fn the_children_start_in_the_orchestrators_review_mode_and_say_so() {
+    let mut fixture = fixture_reviewed(Some((BranchMode::CheckedOut, "")), ReviewMode::AtEnd);
+    assert_eq!(
+        fixture.state.app.session_view().unwrap().review,
+        ReviewMode::AtEnd
+    );
+    let id = fixture.propose();
+
+    let draft = fixture.draft(&id).unwrap();
+    assert_eq!(
+        draft
+            .split
+            .children
+            .iter()
+            .map(|child| child.review)
+            .collect::<Vec<_>>(),
+        [ReviewMode::AtEnd, ReviewMode::AtEnd]
+    );
+    {
+        let mut ui = simulator(view(&fixture.state));
+        assert_eq!(shown(&mut ui, "review: at the end"), 2);
+    }
+
+    // A child added on the card starts in that mode too.
+    apply(
+        &mut fixture.state,
+        [proposal(&id, ProposalMessage::Add(repository("docs")))],
+    );
+    assert_eq!(
+        fixture.draft(&id).unwrap().split.children[2].review,
+        ReviewMode::AtEnd
+    );
+}
+
+#[test]
+fn a_child_without_review_says_nothing_about_it() {
+    let mut fixture = fixture();
+    fixture.propose();
+
+    let mut ui = simulator(view(&fixture.state));
+
+    assert_eq!(shown(&mut ui, "review: none"), 0);
 }

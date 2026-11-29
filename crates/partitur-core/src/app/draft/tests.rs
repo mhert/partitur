@@ -26,6 +26,7 @@ use crate::ids::{
 };
 use crate::project::{Project, Repository};
 use crate::record::TranscriptRecord;
+use crate::review::ReviewMode;
 use crate::session::{
     BranchChoice, BranchKind, BranchMode, Folder, Scope, Session, Status, Workspace,
 };
@@ -4173,4 +4174,165 @@ fn a_warm_up_that_failed_meanwhile_removes_only_the_worktree_on_an_existing_bran
     assert!(failure(&fixture).is_some());
     assert!(no_sessions(&fixture));
     assert!(!closed(&fixture, &warm));
+}
+
+#[test]
+fn review_setting_is_seeded_from_the_newest_session() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let older = stored_on(&project, "a", 1);
+    let mut newest = stored_on(&project, "a", 2);
+    newest.review = ReviewMode::EachUnit;
+    let mut fixture = stored_fixture(&project, &[older, newest], backends_a_and_b(), "a");
+    assert_eq!(fixture.app.draft(), None);
+
+    fixture
+        .app
+        .prepare_session(project.id.clone(), Scope::Project)
+        .unwrap();
+
+    assert_eq!(fixture.app.draft().unwrap().review, ReviewMode::EachUnit);
+}
+
+#[test]
+fn draft_review_sets_the_mode_and_the_session_keeps_it() {
+    let (_dir, mut fixture, _api) = settled_api_draft();
+    assert_eq!(fixture.app.draft().unwrap().review, ReviewMode::None);
+    assert!(fixture.app.draft().unwrap().review_offered);
+    answer(&mut fixture, vec![]);
+
+    fixture.app.draft_review(ReviewMode::AtEnd).unwrap();
+    assert_eq!(fixture.app.draft().unwrap().review, ReviewMode::AtEnd);
+    let created = create(&mut fixture);
+
+    assert_eq!(
+        fixture.app.session(&created).unwrap().review,
+        ReviewMode::AtEnd
+    );
+    assert!(matches!(
+        fixture.app.draft_review(ReviewMode::None),
+        Err(AppError::NoDraft)
+    ));
+}
+
+#[test]
+fn review_is_not_offered_outside_a_repository() {
+    let (_dir, mut fixture, project) = open_project(&[]);
+    fixture
+        .app
+        .prepare_session(project, Scope::Project)
+        .unwrap();
+    answer(&mut fixture, vec![]);
+    let draft = fixture.app.draft().unwrap();
+    assert!(!draft.review_offered);
+    assert_eq!(draft.review_shares, None);
+    fixture.app.draft_review(ReviewMode::EachUnit).unwrap();
+
+    let created = create(&mut fixture);
+
+    assert_eq!(
+        fixture.app.session(&created).unwrap().review,
+        ReviewMode::None
+    );
+    assert!(
+        !fixture
+            .git
+            .calls()
+            .iter()
+            .any(|call| matches!(call, GitCall::Head(_)))
+    );
+}
+
+#[test]
+fn shared_checkout_is_noted() {
+    let (_dir, mut fixture, api) = existing_draft(Head::Branch("main".into()));
+    let shared = Some(api.display().to_string());
+    assert_eq!(
+        fixture.app.draft().unwrap().branch.mode,
+        BranchMode::CheckedOut
+    );
+    assert_eq!(fixture.app.draft().unwrap().review_shares, shared);
+
+    fixture.app.draft_folder(Folder::Worktree).unwrap();
+    assert_eq!(branch(&fixture).mode, BranchMode::Worktree);
+    assert_eq!(fixture.app.draft().unwrap().review_shares, None);
+
+    fixture.app.draft_kind(BranchKind::Existing).unwrap();
+    fixture.app.draft_existing("feat-x".into()).unwrap();
+    assert_eq!(branch(&fixture).mode, BranchMode::ExistingWorktree);
+    assert_eq!(
+        fixture.app.draft().unwrap().review_shares,
+        Some(feat_x_worktree().display().to_string())
+    );
+
+    // An existing branch that has no worktree yet gets a new one, which nobody shares.
+    fixture.app.draft_existing("b".into()).unwrap();
+    assert_eq!(fixture.app.draft().unwrap().review_shares, None);
+
+    fixture.app.draft_folder(Folder::MainCheckout).unwrap();
+    assert_eq!(branch(&fixture).mode, BranchMode::ExistingBranch);
+    assert_eq!(fixture.app.draft().unwrap().review_shares, None);
+}
+
+#[test]
+fn an_orchestrator_draft_shares_nothing() {
+    let (_dir, fixture, _warm) = answered_orchestrator_draft();
+    let draft = fixture.app.draft().unwrap();
+    assert!(draft.orchestrator);
+    assert!(draft.review_offered);
+    assert_eq!(draft.branch.mode, BranchMode::CheckedOut);
+    assert_eq!(draft.review_shares, None);
+}
+
+#[test]
+fn start_commit_is_recorded_once_the_draft_session_launches() {
+    let (_dir, mut fixture, api) = settled_api_draft();
+    fixture.git.set_head(&api, "abc123");
+    answer(&mut fixture, vec![]);
+    fixture.app.draft_review(ReviewMode::EachUnit).unwrap();
+    let created = create(&mut fixture);
+    assert_eq!(fixture.app.session(&created).unwrap().review_state, None);
+
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+
+    let session = fixture.app.session(&created).unwrap();
+    assert_eq!(session.review_state.as_ref().unwrap().round_start, "abc123");
+    assert_eq!(
+        fixture.git.calls().last(),
+        Some(&GitCall::Head(api.clone()))
+    );
+    let records = fixture
+        .store
+        .load_records(session.project.clone(), created)
+        .unwrap();
+    assert!(records.contains(&TranscriptRecord::StartCommit {
+        sha: "abc123".into()
+    }));
+}
+
+#[test]
+fn a_worktree_session_reads_its_start_commit_in_the_worktree() {
+    let (_dir, mut fixture, api) = settled_api_draft();
+    answer(&mut fixture, vec![]);
+    fixture.app.draft_folder(Folder::Worktree).unwrap();
+    fixture.app.draft_branch("feat/review".into()).unwrap();
+    fixture.app.draft_review(ReviewMode::AtEnd).unwrap();
+    create_pending(&mut fixture);
+    // The memory git knows no head in the new worktree, so its reading fails.
+    let errors = settle(&mut fixture.app, &fixture.git);
+    assert!(
+        matches!(errors.as_slice(), [AppError::Git(_)]),
+        "{errors:?}"
+    );
+
+    let heads: Vec<GitCall> = fixture
+        .git
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, GitCall::Head(_)))
+        .collect();
+    let session = fixture.app.current_session().unwrap();
+    let cwd = fixture.app.session(&session).unwrap().cwd.clone();
+    assert_ne!(cwd, api);
+    assert_eq!(heads, [GitCall::Head(cwd)]);
 }

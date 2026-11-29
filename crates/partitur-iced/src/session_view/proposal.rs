@@ -66,8 +66,8 @@ use iced::widget::{
 use iced::{Alignment, Border, Element, Length, Task, Theme, border};
 use partitur_core::{
     AppError, Approval, Blocker, BranchChoice, BranchKind, BranchMode, ChildCheck, ChildChoice,
-    Decision, Entry, Folder, ProposalId, ProposedChild, RepositoryId, RepositoryNode, SessionId,
-    SessionViewModel, SplitDraft,
+    Decision, Entry, Folder, ProposalId, ProposedChild, RepositoryId, RepositoryNode, ReviewMode,
+    SessionId, SessionViewModel, SplitDraft,
 };
 
 use super::entries::LINE;
@@ -236,15 +236,17 @@ pub enum ProposalMessage {
 
 impl ProposalDraft {
     /// A draft of the proposed `children` as the orchestrator proposed them, each granting
-    /// permission requests without asking when `auto_allow` and starting from the branch
+    /// permission requests without asking when `auto_allow`, reviewed as `review` says and
+    /// starting from the branch
     /// settings `branch` gives it, without a note, with every child shown as a row and not
     /// checked yet.
     pub(crate) fn from_entry(
         children: &[ProposedChild],
         auto_allow: bool,
+        review: ReviewMode,
         branch: impl Fn(&ProposedChild) -> BranchChoice,
     ) -> Self {
-        let split = SplitDraft::from_entry(children, auto_allow, branch);
+        let split = SplitDraft::from_entry(children, auto_allow, review, branch);
         let prompts = split
             .children
             .iter()
@@ -306,7 +308,8 @@ pub(crate) fn sync_drafts(state: &mut State) {
         {
             let key = (model.id.clone(), id.clone());
             if !state.session.proposals.contains_key(&key) {
-                let draft = ProposalDraft::from_entry(children, model.auto_allow, branch);
+                let draft =
+                    ProposalDraft::from_entry(children, model.auto_allow, model.review, branch);
                 state.session.proposals.insert(key.clone(), draft);
                 made.push(key);
             }
@@ -468,7 +471,7 @@ fn draft_row<'a>(
 ) -> Element<'a, Message> {
     let (id, index) = (at.id, at.index);
     let open = (!locked).then(|| message(id, ProposalMessage::OpenRow(index)));
-    let branch = branch_summary(&child.branch, check, locked, Some(at));
+    let branch = branch_summary(&child.branch, child.review, check, locked, Some(at));
     let row = child_row(
         name,
         &child.title,
@@ -539,7 +542,7 @@ pub(super) fn decided<'a>(
             &repository_name(model, &session.repository),
             &session.title,
             &session.prompt,
-            Some(branch_summary(&branch, None, false, None)),
+            Some(branch_summary(&branch, ReviewMode::None, None, false, None)),
             STARTED,
             Some(open),
             index == last,
@@ -727,9 +730,11 @@ fn child_row<'a>(
 /// existing one picked, none as it is; under it `loading…` while its repository is not read
 /// yet, else the problem `check` found, unless the card is `locked` by its approval, whose
 /// own repositories the check finds busy, with the `use existing` link of `use_existing`
-/// beside it when the check offers one; else what the check notes about the branch.
+/// beside it when the check offers one; else what the check notes about the branch. A child
+/// that is reviewed says `review: ` and its mode after the branch.
 fn branch_summary<'a>(
     branch: &BranchChoice,
+    review: ReviewMode,
     check: Option<&ChildCheck>,
     locked: bool,
     use_existing: Option<&UseExisting<'_>>,
@@ -751,6 +756,13 @@ fn branch_summary<'a>(
                 .size(theme::SMALL)
                 .font(theme::MONO)
                 .style(style::soft),
+        );
+    }
+    if !review.is_none() {
+        summary = summary.push(
+            text(format!("review: {}", review.label().to_lowercase()))
+                .size(theme::SMALL)
+                .style(style::muted),
         );
     }
     let mut lines = column![summary].spacing(2);
@@ -1325,13 +1337,13 @@ fn outline(theme: &Theme, focused: bool) -> Border {
 /// transcript; the draft is dropped once it succeeded, and kept with the reason in the error
 /// bar when the app refuses. An approval that waits for git keeps the draft.
 pub(crate) fn update(state: &mut State, id: ProposalId, message: ProposalMessage) -> Task<Message> {
-    let Some((current, auto_allow, defaults)) = state
+    let Some((current, auto_allow, review, defaults)) = state
         .app
         .session_view()
         .filter(|model| !approving(model, &id))
         .map(|model| {
             let defaults = model.child_defaults.clone().unwrap_or_default();
-            (model.id, model.auto_allow, defaults)
+            (model.id, model.auto_allow, model.review, defaults)
         })
     else {
         return Task::none();
@@ -1356,7 +1368,7 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: ProposalMessage
             decided_by(state, &key, decided)
         }
         edit => {
-            if edit_draft(draft, edit, auto_allow, defaults) {
+            if edit_draft(draft, edit, auto_allow, review, defaults) {
                 // The draft was found undecided on the current session above.
                 let _wanted = draft.split.check(&mut state.app, &current, &id, true);
                 draft.sync_picks(state.home.as_deref());
@@ -1367,13 +1379,15 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: ProposalMessage
 }
 
 /// Applies the edit `message` to `draft`; a child it adds grants permission requests without
-/// asking when `auto_allow` and starts from the branch settings `branch`. Returns whether the
+/// asking when `auto_allow`, reviews as `review` says and starts from the branch settings
+/// `branch`. Returns whether the
 /// children's branch settings changed, or children were added or removed, so the core checks
 /// them again.
 fn edit_draft(
     draft: &mut ProposalDraft,
     message: ProposalMessage,
     auto_allow: bool,
+    review: ReviewMode,
     branch: BranchChoice,
 ) -> bool {
     match message {
@@ -1432,6 +1446,7 @@ fn edit_draft(
                 title: String::new(),
                 prompt: String::new(),
                 auto_allow,
+                review,
                 branch,
             });
             draft.prompts.push(text_editor::Content::new());

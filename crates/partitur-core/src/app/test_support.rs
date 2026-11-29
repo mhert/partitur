@@ -435,6 +435,7 @@ pub(crate) fn choice(name: &str, prompt: &str, title: &str, auto_allow: bool) ->
         prompt: prompt.into(),
         title: title.into(),
         auto_allow,
+        review: crate::ReviewMode::None,
         branch: BranchChoice::default(),
     }
 }
