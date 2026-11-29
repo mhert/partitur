@@ -36,13 +36,16 @@ pub enum Platform {
 
 impl Platform {
     /// The platform this build runs on.
-    pub const fn current() -> Self {
-        if cfg!(target_os = "macos") {
-            Self::MacOs
-        } else if cfg!(windows) {
-            Self::Windows
-        } else {
-            Self::Linux
+    pub fn current() -> Self {
+        Self::from_os(std::env::consts::OS)
+    }
+
+    /// The platform of the operating system named `os`, as `std::env::consts::OS` names it.
+    fn from_os(os: &str) -> Self {
+        match os {
+            "macos" => Self::MacOs,
+            "windows" => Self::Windows,
+            _ => Self::Linux,
         }
     }
 }
@@ -353,22 +356,15 @@ mod tests {
         assert_eq!(patience.close, Patience::default().close);
     }
 
-    #[cfg(target_os = "linux")]
+    // Every platform's answer is checked on every platform, and the running one is named the same
+    // way.
     #[test]
-    fn this_platform_is_linux() {
-        assert_eq!(Platform::current(), Platform::Linux);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn this_platform_is_macos() {
-        assert_eq!(Platform::current(), Platform::MacOs);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn this_platform_is_windows() {
-        assert_eq!(Platform::current(), Platform::Windows);
+    fn the_platform_follows_the_os_name() {
+        assert_eq!(Platform::from_os("macos"), Platform::MacOs);
+        assert_eq!(Platform::from_os("windows"), Platform::Windows);
+        assert_eq!(Platform::from_os("linux"), Platform::Linux);
+        assert_eq!(Platform::from_os("freebsd"), Platform::Linux);
+        assert_eq!(Platform::current(), Platform::from_os(std::env::consts::OS));
     }
 
     #[test]
