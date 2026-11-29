@@ -195,8 +195,8 @@ fn notifier(
     partitur_notify::start()
 }
 
-/// Switches the check for a newer release on, as `update_check` (`enabled`) and `command` allow, and returns the
-/// receiver of what the checker reports. Without the check, which `update_check = false` and
+/// Switches the check for a newer release on, as `update_check` (`enabled`) and `command`
+/// allow, and returns the receiver of what the checker reports. Without the check, which `update_check = false` and
 /// `--smoke` both mean, nothing is started and nothing ever contacts GitHub: the receiver has
 /// no sender left.
 fn updates(

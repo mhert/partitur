@@ -1,6 +1,6 @@
 //! Carries what the backend, the git port, the store's queue, the files port, the widget
-//! engine, the desktop notifier and the update checker report and the tool calls of orchestrator sessions into the
-//! iced runtime. Each source's task ends once every sender of its channel is gone.
+//! engine, the desktop notifier and the update checker report and the tool calls of
+//! orchestrator sessions into the iced runtime. Each source's task ends once every sender of its channel is gone.
 
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;

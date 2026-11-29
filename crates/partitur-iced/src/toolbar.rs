@@ -2,10 +2,11 @@
 //! button that opens the jump panel, with the keys that do the same, and the tabs centered
 //! between the two.
 //!
-//! While a newer release is known, its pill (see [`crate::updates`]) sits left of the jump
-//! button, at the right end of the room between the wordmark and the jump button, and the tabs
-//! center in the room that is left. Where the room is too narrow the pill is clipped, and the
-//! jump button and the window's buttons keep their place.
+//! While a newer release is known, its pill (see [`crate::updates`]) shows right of the tabs,
+//! at the right end of the room between them and the jump button. The tabs sit between two
+//! slots of equal width, so they stay exactly where they are with and without the pill. The
+//! pill lives only in its slot and is cut at the slot's edges where that is too narrow; the jump
+//! button and the window's buttons keep their place.
 //!
 //! When Partitur draws the window's frame itself, the window's minimize, maximize and close
 //! buttons follow the jump button in the right corner, and dragging the bar anywhere outside
@@ -79,19 +80,22 @@ pub(crate) fn toolbar<'a>(
         .map(|tab| tab_button(tab, tab == active, !modal && enabled(tab))))
     .spacing(4)
     .height(Length::Fill);
-    // The pill takes the room it needs at the right of the tabs' cell, and the tabs center in
-    // what is left; where the cell is too narrow the pill is clipped to it.
-    let mut middle = row![container(tabs).center_x(Length::Fill)]
+    // The tabs sit between two slots of equal width, so they stay where they are whether or not
+    // the pill shows; the pill lives in the right slot only, right-aligned, and is cut at that
+    // slot's edges where it is too wide.
+    let pill_slot = match update {
+        Some(label) => container(updates::pill(label))
+            .width(Length::FillPortion(1))
+            .height(Length::Fill)
+            .padding(Padding::ZERO.right(8))
+            .align_x(Alignment::End)
+            .align_y(Alignment::Center)
+            .clip(true),
+        None => container(Space::new()).width(Length::FillPortion(1)),
+    };
+    let middle = row![Space::new().width(Length::FillPortion(1)), tabs, pill_slot]
         .height(Length::Fill)
         .align_y(Alignment::Center);
-    if let Some(label) = update {
-        middle = middle.push(
-            container(updates::pill(label))
-                .height(Length::Fill)
-                .padding(Padding::ZERO.right(8))
-                .align_y(Alignment::Center),
-        );
-    }
     // Without the window's buttons the jump button's slot is as wide as the wordmark's,
     // which keeps the tabs centered in the window.
     let right: Element<'a, Message> = if chrome.controls {
