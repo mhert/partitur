@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::workflow::display::{DocRef, GateView, OutlineBlock, RailView, StepCell, WorkflowRow};
+use crate::workflow::display::{
+    AtWork, DocRef, GateView, OutlineBlock, RailView, StepCell, WorkflowRow,
+};
 use crate::workflow::{
     CHECKPOINT_REACHED, Decider, GATE_REQUESTED, GateChange, GateCloser, GateKind, GateTexts,
     ModuleId, OpenGate, RECORDED, WorkflowModule, WorkflowTool,
@@ -493,6 +495,10 @@ impl WorkflowModule for SuperpowersV7 {
 
     fn step_cell(state: &State, gate: Option<&OpenGate>) -> StepCell {
         display::step_cell(state, gate)
+    }
+
+    fn at_work(state: &State) -> Option<AtWork> {
+        display::at_work(state)
     }
 
     fn gate_view(state: &State, gate: &OpenGate) -> GateView {

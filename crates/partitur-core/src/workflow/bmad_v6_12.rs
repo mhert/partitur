@@ -28,7 +28,9 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::workflow::display::{DocRef, GateView, OutlineBlock, RailView, StepCell, WorkflowRow};
+use crate::workflow::display::{
+    AtWork, DocRef, GateView, OutlineBlock, RailView, StepCell, WorkflowRow,
+};
 use crate::workflow::{
     Decider, GATE_REQUESTED, GateChange, GateCloser, GateKind, GateTexts, ModuleId, OpenGate,
     RECORDED, WorkflowModule, WorkflowTool,
@@ -849,6 +851,10 @@ impl WorkflowModule for BmadV6_12 {
 
     fn step_cell(state: &State, gate: Option<&OpenGate>) -> StepCell {
         display::step_cell(state, gate)
+    }
+
+    fn at_work(_state: &State) -> Option<AtWork> {
+        None
     }
 
     fn gate_view(state: &State, gate: &OpenGate) -> GateView {

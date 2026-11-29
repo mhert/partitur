@@ -96,7 +96,7 @@ pub use view_model::{
     SessionViewModel, StepCell, TreeModel, Warmup, WorkflowView, WorktreeCleanup, background_shown,
 };
 pub use workflow::display::{
-    BlockMark, DocRef, GateView, OutlineBlock, OutlineLine, PhasePill, RailRight, RailStep,
+    AtWork, BlockMark, DocRef, GateView, OutlineBlock, OutlineLine, PhasePill, RailRight, RailStep,
     RailView, ReportedDoc, StepState, TaskList, TaskRowView, Tone, WorkflowRow,
 };
 pub use workflow::superpowers_v7::{

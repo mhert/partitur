@@ -199,8 +199,14 @@ impl WorkflowView {
     /// `sessions` reported, oldest child first and archived ones included: each keyed
     /// `{child id}/{key}`, labelled `{child title} · {label}`, its path joined to the
     /// child's folder, and each with an outline block headed by the child's title.
+    ///
+    /// The row of an orchestrator's own document that a child which is not archived works on
+    /// ([`workflow::at_work`]) is current and names the child as its worker: the child's
+    /// repository in `project` as the tree names it, or its title when it works in the whole
+    /// project, followed by ` · ` and its phase once it reported one. Several children on one
+    /// row are joined by `, `, oldest first. A row already done names no worker.
     #[must_use]
-    pub fn of(session: &Session, sessions: &[Session]) -> Option<Self> {
+    pub fn of(session: &Session, sessions: &[Session], project: &Project) -> Option<Self> {
         let (rail, mut outline, mut documents, gate) = workflow::view(session.workflow.as_ref()?);
         if session.role.is_orchestrator() {
             let mut children: Vec<&Session> = sessions
@@ -208,6 +214,9 @@ impl WorkflowView {
                 .filter(|child| child.role.parent() == Some(&session.id))
                 .collect();
             children.sort_by_key(|child| child.created_at);
+            for child in children.iter().filter(|child| child.archived.is_none()) {
+                mark_worker(&mut documents, child, project);
+            }
             for (block, document) in children.into_iter().flat_map(child_documents) {
                 outline.push(block);
                 documents.push(document);
@@ -244,6 +253,35 @@ impl WorkflowView {
             })
             .or_else(|| self.documents.first().map(|document| document.key.as_str()))
     }
+}
+
+/// Names `child`, of a session in `project`, as the worker of the row of `documents` it works
+/// on, unless that row is done, and marks the row current.
+fn mark_worker(documents: &mut [DocRef], child: &Session, project: &Project) {
+    let Some(at) = child.workflow.as_ref().and_then(workflow::at_work) else {
+        return;
+    };
+    let row = documents
+        .iter_mut()
+        .filter(|document| document.key == at.doc)
+        .filter_map(|document| document.tasks.as_mut())
+        .flat_map(|tasks| tasks.rows.iter_mut())
+        .find(|row| row.n == at.row && !row.done);
+    let Some(row) = row else {
+        return;
+    };
+    let mut who = scope_label(project, &child.scope);
+    if who.is_empty() {
+        who.clone_from(&child.title);
+    }
+    if let Some(phase) = at.phase {
+        who = format!("{who} · {phase}");
+    }
+    row.worker = Some(match row.worker.take() {
+        Some(before) => format!("{before}, {who}"),
+        None => who,
+    });
+    row.current = true;
 }
 
 /// The documents `child` reported, each with the outline block that opens it on its
@@ -1008,7 +1046,7 @@ impl<'a> SessionViewModel<'a> {
             child_defaults: session.child_defaults.clone(),
             siblings: sibling_defaults(project, session),
             approval: None,
-            workflow: WorkflowView::of(session, sessions),
+            workflow: WorkflowView::of(session, sessions, project),
             child_permissions: Vec::new(),
             resolving_permissions: Vec::new(),
             attachment_dir: None,
@@ -1063,7 +1101,7 @@ impl EnvViewModel {
                 _ => None,
             }),
             archived: session.archived,
-            workflow: WorkflowView::of(session, sessions),
+            workflow: WorkflowView::of(session, sessions, project),
             git: git_card(project, session),
         }
     }
@@ -1576,7 +1614,7 @@ mod tests {
     fn view_of(status: &WorkflowStatus) -> WorkflowView {
         let mut session = session(&project(), 1, Status::Idle, None);
         session.workflow = Some(status.clone());
-        WorkflowView::of(&session, &[]).unwrap()
+        WorkflowView::of(&session, &[], &project()).unwrap()
     }
 
     fn planned(n: u32, title: &str) -> PlannedTask {
@@ -1758,9 +1796,9 @@ mod tests {
             early.clone(),
         ];
 
-        let view = WorkflowView::of(&orchestrator, &sessions).unwrap();
+        let view = WorkflowView::of(&orchestrator, &sessions, &project()).unwrap();
 
-        let own = WorkflowView::of(&orchestrator, &[]).unwrap();
+        let own = WorkflowView::of(&orchestrator, &[], &project()).unwrap();
         let keys: Vec<&str> = view.documents.iter().map(|doc| doc.key.as_str()).collect();
         let api = format!("{}/document", early.id);
         let web = format!("{}/design", late.id);
@@ -1808,7 +1846,7 @@ mod tests {
         child.workflow = prd_reported();
         let sessions = [orchestrator.clone(), child.clone()];
 
-        let view = WorkflowView::of(&orchestrator, &sessions).unwrap();
+        let view = WorkflowView::of(&orchestrator, &sessions, &project()).unwrap();
 
         let prd = view.document(&format!("{}/document", child.id)).unwrap();
         let path = &prd.reported.as_ref().unwrap().path;
@@ -1825,9 +1863,9 @@ mod tests {
         child.workflow = prd_reported();
         let sessions = [parent.clone(), child];
 
-        let view = WorkflowView::of(&parent, &sessions).unwrap();
+        let view = WorkflowView::of(&parent, &sessions, &project()).unwrap();
 
-        assert_eq!(view, WorkflowView::of(&parent, &[]).unwrap());
+        assert_eq!(view, WorkflowView::of(&parent, &[], &project()).unwrap());
         let keys: Vec<&str> = view.documents.iter().map(|doc| doc.key.as_str()).collect();
         assert_eq!(keys, ["design", "plan"]);
     }
@@ -1865,7 +1903,7 @@ mod tests {
             &[],
         );
 
-        let expected = WorkflowView::of(&orchestrator, &sessions);
+        let expected = WorkflowView::of(&orchestrator, &sessions, &project);
         assert!(
             expected
                 .as_ref()
@@ -1925,6 +1963,226 @@ mod tests {
         assert_eq!(current(&idle), None);
         assert_eq!(current(&status(9)), None);
         assert_eq!(current(&status(1)), Some("A".to_owned()));
+    }
+
+    /// A project with the repositories `api` and `web`.
+    fn two_repositories() -> Project {
+        let mut project = project();
+        project.repositories = vec![repository("api", false), repository("web", false)];
+        project
+    }
+
+    /// An orchestrator executing a plan of tasks 1 to 3, with the tasks in `done` finished.
+    fn orchestrating(done: &[u32]) -> Session {
+        let mut orchestrator = session(&project(), 1, Status::Idle, None);
+        orchestrator.role = Role::Orchestrator;
+        let mut events = vec![
+            WorkflowEvent::from(SuperpowersV7Event::RequestPlanApproval {
+                path: "plan.md".into(),
+                tasks: vec![planned(1, "A"), planned(2, "B"), planned(3, "C")],
+                checkpoints: Vec::new(),
+            }),
+            WorkflowEvent::from(SuperpowersV7Event::StartExecution {
+                mode: crate::ExecutionMode::Subagent,
+            }),
+        ];
+        events.extend(
+            done.iter()
+                .map(|&n| WorkflowEvent::from(SuperpowersV7Event::FinishTask { n, note: None })),
+        );
+        orchestrator.workflow = workflow_of(&events);
+        orchestrator
+    }
+
+    /// A child of `parent` created at `created_at` in the repository `repository` (the
+    /// project when `None`), executing `current` in `phase` with the tasks in `done` finished.
+    fn worker(
+        parent: &Session,
+        created_at: u64,
+        repository: Option<&str>,
+        current: u32,
+        phase: Option<crate::TddPhase>,
+        done: &[u32],
+    ) -> Session {
+        let mut child = child_in(parent, created_at, &format!("child {created_at}"), "/work");
+        if let Some(name) = repository {
+            child.scope = Scope::Repository(RepositoryId::try_from(name).unwrap());
+        }
+        child.workflow = Some(WorkflowStatus {
+            applied: 1,
+            updated_at: 1,
+            gate: None,
+            state: crate::ModuleState::SuperpowersV7(crate::SuperpowersV7State {
+                step: Some(crate::Step::Execute),
+                tasks: Some(crate::TaskProgress {
+                    total: 0,
+                    done: done.to_vec(),
+                    current: Some(current),
+                    phase,
+                    checkpoints: Vec::new(),
+                }),
+                ..crate::SuperpowersV7State::default()
+            }),
+        });
+        child
+    }
+
+    /// The plan rows of `orchestrator`'s view among `sessions`, as number, worker and whether
+    /// each is current and done.
+    fn plan_rows(
+        orchestrator: &Session,
+        sessions: &[Session],
+        project: &Project,
+    ) -> Vec<(String, Option<String>, bool, bool)> {
+        let view = WorkflowView::of(orchestrator, sessions, project).unwrap();
+        view.document("plan")
+            .unwrap()
+            .tasks
+            .clone()
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|row| (row.n, row.worker, row.current, row.done))
+            .collect()
+    }
+
+    /// The rows of a plan of tasks 1 to 3, with `worked` naming the worker of task 2.
+    fn rows_with(worked: Option<&str>) -> Vec<(String, Option<String>, bool, bool)> {
+        vec![
+            ("1".into(), None, false, false),
+            (
+                "2".into(),
+                worked.map(str::to_owned),
+                worked.is_some(),
+                false,
+            ),
+            ("3".into(), None, false, false),
+        ]
+    }
+
+    #[test]
+    fn a_childs_current_task_marks_the_orchestrators_plan_row() {
+        let project = two_repositories();
+        let orchestrator = orchestrating(&[]);
+        let child = worker(
+            &orchestrator,
+            2,
+            Some("api"),
+            2,
+            Some(crate::TddPhase::Green),
+            &[],
+        );
+        let sessions = [orchestrator.clone(), child];
+
+        assert_eq!(
+            plan_rows(&orchestrator, &sessions, &project),
+            rows_with(Some("api · tdd green"))
+        );
+    }
+
+    #[test]
+    fn two_children_on_one_task_are_both_named() {
+        let project = two_repositories();
+        let orchestrator = orchestrating(&[]);
+        let web = worker(&orchestrator, 5, Some("web"), 2, None, &[]);
+        let api = worker(
+            &orchestrator,
+            3,
+            Some("api"),
+            2,
+            Some(crate::TddPhase::Green),
+            &[],
+        );
+        let sessions = [orchestrator.clone(), web, api];
+
+        assert_eq!(
+            plan_rows(&orchestrator, &sessions, &project),
+            rows_with(Some("api · tdd green, web"))
+        );
+    }
+
+    #[test]
+    fn a_childs_plan_row_on_a_plain_parent_is_left_alone() {
+        let project = two_repositories();
+        let mut parent = orchestrating(&[]);
+        parent.role = Role::Plain;
+        let child = worker(&parent, 2, Some("api"), 2, None, &[]);
+        let sessions = [parent.clone(), child];
+
+        assert_eq!(plan_rows(&parent, &sessions, &project), rows_with(None));
+    }
+
+    #[test]
+    fn a_child_whose_task_is_done_marks_no_row() {
+        let project = two_repositories();
+        let orchestrator = orchestrating(&[]);
+        let finished = worker(&orchestrator, 2, Some("api"), 2, None, &[2]);
+        let sessions = [orchestrator.clone(), finished];
+        assert_eq!(
+            plan_rows(&orchestrator, &sessions, &project),
+            rows_with(None)
+        );
+
+        let orchestrator = orchestrating(&[2]);
+        let child = worker(&orchestrator, 2, Some("api"), 2, None, &[]);
+        let sessions = [orchestrator.clone(), child];
+        assert_eq!(
+            plan_rows(&orchestrator, &sessions, &project)[1],
+            ("2".into(), None, false, true)
+        );
+    }
+
+    #[test]
+    fn an_archived_or_finished_child_marks_no_row() {
+        let project = two_repositories();
+        let orchestrator = orchestrating(&[]);
+        let archived = archived_at(worker(&orchestrator, 2, Some("api"), 2, None, &[]), 9);
+        let sessions = [orchestrator.clone(), archived];
+        assert_eq!(
+            plan_rows(&orchestrator, &sessions, &project),
+            rows_with(None)
+        );
+
+        let mut finished = worker(&orchestrator, 2, Some("api"), 2, None, &[]);
+        if let Some(WorkflowStatus {
+            state: crate::ModuleState::SuperpowersV7(state),
+            ..
+        }) = finished.workflow.as_mut()
+        {
+            state.outcome = Some(crate::Outcome::Merged);
+        }
+        let sessions = [orchestrator.clone(), finished];
+        assert_eq!(
+            plan_rows(&orchestrator, &sessions, &project),
+            rows_with(None)
+        );
+    }
+
+    #[test]
+    fn a_task_outside_the_plan_marks_no_row() {
+        let project = two_repositories();
+        let orchestrator = orchestrating(&[]);
+        let child = worker(&orchestrator, 2, Some("api"), 9, None, &[]);
+        let silent = child_in(&orchestrator, 3, "Silent", "/work");
+        let sessions = [orchestrator.clone(), child, silent];
+
+        assert_eq!(
+            plan_rows(&orchestrator, &sessions, &project),
+            rows_with(None)
+        );
+    }
+
+    #[test]
+    fn a_project_scope_child_names_itself_by_title() {
+        let project = two_repositories();
+        let orchestrator = orchestrating(&[]);
+        let child = worker(&orchestrator, 2, None, 2, Some(crate::TddPhase::Red), &[]);
+        let sessions = [orchestrator.clone(), child];
+
+        assert_eq!(
+            plan_rows(&orchestrator, &sessions, &project),
+            rows_with(Some("child 2 · tdd red"))
+        );
     }
 
     #[test]

@@ -394,6 +394,35 @@ fn dispatch_reaches_the_module_of_the_status_and_the_event() {
 }
 
 #[test]
+fn only_a_superpowers_session_tells_the_task_it_works_on() {
+    let events = [
+        WorkflowEvent::from(Event::StartExecution {
+            mode: superpowers_v7::ExecutionMode::Inline,
+        }),
+        WorkflowEvent::from(Event::StartTask { n: 2, note: None }),
+    ];
+    let working = rebuild(events.iter().map(|event| (1, event))).unwrap();
+    assert_eq!(
+        at_work(&working),
+        Some(AtWork {
+            doc: PLAN.into(),
+            row: "2".into(),
+            phase: None,
+        })
+    );
+
+    let bmad = apply(
+        None,
+        &WorkflowEvent::from(bmad_v6_12::Event::RequestBuildPlanApproval {
+            story: "1".into(),
+            path: "p.md".into(),
+        }),
+        1,
+    );
+    assert_eq!(at_work(&bmad), None);
+}
+
+#[test]
 fn every_module_has_a_prefix() {
     assert_eq!(
         ModuleId::ALL,

@@ -436,6 +436,7 @@ pub(super) fn documents(state: &State) -> Vec<DocRef> {
                         files: Vec::new(),
                         done: false,
                         current: false,
+                        worker: None,
                     })
                     .collect(),
                 footnote: None,
@@ -463,6 +464,7 @@ fn run_documents(run: &Run) -> Vec<DocRef> {
                     files: Vec::new(),
                     done: run.done_stories.contains(&story.id),
                     current: run.story.as_ref() == Some(&story.id),
+                    worker: None,
                 })
                 .collect(),
             footnote: None,

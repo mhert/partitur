@@ -1166,6 +1166,7 @@ fn story_order_documents_list_their_stories() {
         files: Vec::new(),
         done: false,
         current: false,
+        worker: None,
     };
     assert_eq!(
         view(&status).2,
@@ -2192,6 +2193,7 @@ fn the_story_list_document_marks_done_and_current() {
             files: Vec::new(),
             done: true,
             current: false,
+            worker: None,
         }
     );
     assert_eq!(
@@ -2202,6 +2204,7 @@ fn the_story_list_document_marks_done_and_current() {
             files: Vec::new(),
             done: false,
             current: true,
+            worker: None,
         }
     );
     assert_eq!(tasks.rows.iter().filter(|row| row.done).count(), 1);

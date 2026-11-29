@@ -36,7 +36,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::workflow::bmad_v6_12::BmadV6_12;
-use crate::workflow::display::{DocRef, GateView, OutlineBlock, RailView, StepCell, WorkflowRow};
+use crate::workflow::display::{
+    AtWork, DocRef, GateView, OutlineBlock, RailView, StepCell, WorkflowRow,
+};
 use crate::workflow::superpowers_v7::SuperpowersV7;
 
 pub mod bmad_v6_12;
@@ -500,6 +502,9 @@ pub trait WorkflowModule {
     /// The tree's step cell of the workflow standing at `state` with `gate` waiting.
     fn step_cell(state: &Self::State, gate: Option<&OpenGate>) -> StepCell;
 
+    /// The task the workflow standing at `state` works on, `None` when it works on none.
+    fn at_work(state: &Self::State) -> Option<AtWork>;
+
     /// What the UI shows of `gate`, waiting at `state`.
     fn gate_view(state: &Self::State, gate: &OpenGate) -> GateView;
 
@@ -753,6 +758,16 @@ pub fn step_cell(status: &WorkflowStatus) -> StepCell {
     match &status.state {
         ModuleState::SuperpowersV7(state) => SuperpowersV7::step_cell(state, status.gate.as_ref()),
         ModuleState::BmadV6_12(state) => BmadV6_12::step_cell(state, status.gate.as_ref()),
+    }
+}
+
+/// The task the workflow standing at `status` works on, as a row of one of its documents;
+/// `None` when it works on none, as every workflow but superpowers does.
+#[must_use]
+pub fn at_work(status: &WorkflowStatus) -> Option<AtWork> {
+    match &status.state {
+        ModuleState::SuperpowersV7(state) => SuperpowersV7::at_work(state),
+        ModuleState::BmadV6_12(state) => BmadV6_12::at_work(state),
     }
 }
 
