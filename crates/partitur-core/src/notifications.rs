@@ -177,7 +177,9 @@ mod tests {
         assert!(key.tag().starts_with("session:"));
         assert_eq!(NoticeKey::from_tag(&key.tag()), Some(key));
         assert_eq!(NoticeKey::from_tag("session:nope"), None);
-        assert_eq!(NoticeKey::from_tag("update"), None);
+        assert_eq!(NoticeKey::Update.tag(), "update");
+        assert_eq!(NoticeKey::from_tag("update"), Some(NoticeKey::Update));
+        assert_eq!(NoticeKey::from_tag("updates"), None);
     }
 
     #[test]

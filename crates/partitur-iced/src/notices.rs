@@ -39,7 +39,7 @@ fn notifier_event(state: &mut State, event: NotifierEvent) -> Task<Message> {
             state.error = Some(error);
             Task::none()
         }
-        NotifierOutcome::Nothing => Task::none(),
+        NotifierOutcome::Clicked(NoticeKey::Update) | NotifierOutcome::Nothing => Task::none(),
     }
 }
 

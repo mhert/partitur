@@ -14,20 +14,27 @@ use crate::ids::SessionId;
 pub enum NoticeKey {
     /// A session that waits for the user.
     Session(SessionId),
+    /// A newer release of Partitur.
+    Update,
 }
 
 impl NoticeKey {
-    /// The key's text form, `session:<uuid>`, which survives a round trip through a platform.
+    /// The key's text form, `session:<uuid>` or `update`, which survives a round trip through a
+    /// platform.
     #[must_use]
     pub fn tag(&self) -> String {
         match self {
             Self::Session(id) => format!("session:{id}"),
+            Self::Update => "update".to_owned(),
         }
     }
 
     /// The key a [`tag`](Self::tag) names, or `None` for any other text.
     #[must_use]
     pub fn from_tag(tag: &str) -> Option<Self> {
+        if tag == "update" {
+            return Some(Self::Update);
+        }
         let id = tag.strip_prefix("session:")?;
         SessionId::from_str(id).ok().map(Self::Session)
     }

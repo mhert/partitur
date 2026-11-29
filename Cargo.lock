@@ -3944,6 +3944,7 @@ dependencies = [
  "base64 0.22.1",
  "dunce",
  "partitur-core",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",

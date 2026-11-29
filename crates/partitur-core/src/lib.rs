@@ -33,6 +33,7 @@ pub mod testing;
 mod tool_call;
 pub mod tools;
 mod transcript;
+mod updates;
 mod view_model;
 pub mod widget_bridge;
 pub mod widget_host;
@@ -82,6 +83,7 @@ pub use process::{ProcessEnv, ProcessEnvSetter, canonical, no_window};
 pub use project::{Project, Repository};
 pub use question::{QUESTION_INSTRUCTIONS, Question, QuestionOption, QuestionOutcome};
 pub use record::TranscriptRecord;
+pub use semver::Version;
 pub use session::{
     BranchChoice, BranchKind, BranchMode, Fold, Folder, Role, Scope, Session, Status, TitleSource,
     WaitMark, Workspace,
@@ -97,6 +99,7 @@ pub use tool_call::{
 };
 pub use tools::ToolSpec;
 pub use transcript::{Entry, Transcript};
+pub use updates::{NoUpdates, Release, UpdateNotice, Updates, UpdatesEvent};
 pub use view_model::{
     Ancestry, ApprovalView, BranchCleanup, BranchView, ChildCheck, ChildPermission, ChoiceView,
     CleanupView, DraftChoice, DraftView, EnvViewModel, ExistingOption, InstructionFileView,

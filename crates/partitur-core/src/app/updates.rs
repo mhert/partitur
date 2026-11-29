@@ -1,0 +1,167 @@
+//! The check for a newer release of Partitur.
+//!
+//! Once [`App::set_updates`] switches the check on with the running version, the first check
+//! is due a minute after that and each later one a day after the previous one finished,
+//! whether it answered or failed. [`App::tick`] starts a due check, and never while another is
+//! in flight, so an overdue check starts once. While the check is off nothing starts and
+//! every answer is ignored.
+//!
+//! A release counts as newer only when its version is strictly greater than the running one
+//! and has no pre-release part. An answer that counts replaces the release the app knows; any
+//! other answer, and a failure, leaves it as it is. The notice shows while the known release
+//! is newer than the one the user dismissed, so a dismissal hides that version and any older
+//! one, and a newer release shows again.
+//!
+//! A counting answer whose notice shows posts a desktop notification when the window is away,
+//! once per version: the version counts as announced whether or not the notification was shown,
+//! so it does not pop up later for the same release. Dismissing the notice withdraws the
+//! notification.
+
+use semver::Version;
+
+use super::App;
+use crate::link_opener::LinkOpener;
+use crate::notifications::FocusRule;
+use crate::notifier::{Notice, NoticeKey};
+use crate::updates::{NoUpdates, Release, UpdateNotice, Updates, UpdatesEvent};
+
+/// Seconds from switching the check on to its first check.
+pub const FIRST_CHECK_AFTER: u64 = 60;
+/// Seconds from a finished check to the next one.
+pub const CHECK_EVERY: u64 = 86_400;
+
+/// What the app remembers of the check for a newer release.
+pub(super) struct UpdateCheck {
+    /// Where checks go.
+    port: Box<dyn Updates>,
+    /// The running version, or `None` while the check is off.
+    running: Option<Version>,
+    /// When the next check is due, in Unix seconds.
+    due: u64,
+    /// Whether a check was started and not answered yet.
+    in_flight: bool,
+    /// The newest release that counted.
+    known: Option<Release>,
+    /// The newest version the user dismissed.
+    dismissed: Option<Version>,
+    /// The newest version a notification was posted for.
+    announced: Option<Version>,
+}
+
+impl UpdateCheck {
+    /// A check that is off.
+    pub(super) fn new() -> Self {
+        Self {
+            port: Box::new(NoUpdates),
+            running: None,
+            due: 0,
+            in_flight: false,
+            known: None,
+            dismissed: None,
+            announced: None,
+        }
+    }
+
+    /// The known release, unless the user dismissed it.
+    fn notice(&self) -> Option<UpdateNotice> {
+        let release = self.known.as_ref()?;
+        if self
+            .dismissed
+            .as_ref()
+            .is_some_and(|dismissed| release.version <= *dismissed)
+        {
+            return None;
+        }
+        Some(UpdateNotice {
+            version: release.version.clone(),
+            url: release.url.clone(),
+        })
+    }
+}
+
+impl App {
+    /// Switches the check for a newer release on, for the running `running` version. The
+    /// first check is due [`FIRST_CHECK_AFTER`] seconds from now.
+    pub fn set_updates(&mut self, updates: Box<dyn Updates>, running: Version) {
+        self.updates.port = updates;
+        self.updates.running = Some(running);
+        self.updates.due = self.clock.now() + FIRST_CHECK_AFTER;
+        self.updates.in_flight = false;
+    }
+
+    /// Starts the check when one is due and none is in flight. The UI calls it on a timer.
+    pub fn tick(&mut self) {
+        if self.updates.running.is_none()
+            || self.updates.in_flight
+            || self.clock.now() < self.updates.due
+        {
+            return;
+        }
+        self.updates.in_flight = true;
+        self.updates.port.check();
+    }
+
+    /// Takes up the outcome of a check, as the module describes.
+    pub fn apply_updates_event(&mut self, event: UpdatesEvent) {
+        let Some(running) = self.updates.running.clone() else {
+            return;
+        };
+        self.updates.in_flight = false;
+        self.updates.due = self.clock.now() + CHECK_EVERY;
+        let UpdatesEvent::Latest(release) = event else {
+            return;
+        };
+        if release.version <= running || !release.version.pre.is_empty() {
+            return;
+        }
+        self.updates.known = Some(release);
+        let Some(notice) = self.updates.notice() else {
+            return;
+        };
+        if self
+            .updates
+            .announced
+            .as_ref()
+            .is_some_and(|announced| notice.version <= *announced)
+        {
+            return;
+        }
+        self.updates.announced = Some(notice.version.clone());
+        self.notifications.post(
+            Notice {
+                key: NoticeKey::Update,
+                summary: format!("Partitur {} is available", notice.version),
+                body: "Click to open the release page.".to_owned(),
+            },
+            FocusRule::WhenAway,
+        );
+    }
+
+    /// The newer release to tell the user about, unless they dismissed it.
+    #[must_use]
+    pub fn update_notice(&self) -> Option<UpdateNotice> {
+        self.updates.notice()
+    }
+
+    /// Hides the notice for the release it shows, and every older one, and withdraws its
+    /// notification. Does nothing while no notice shows.
+    pub fn dismiss_update(&mut self) {
+        let Some(notice) = self.updates.notice() else {
+            return;
+        };
+        self.updates.dismissed = Some(notice.version);
+        self.notifications.withdraw(&NoticeKey::Update);
+    }
+
+    /// What opens the release page of the notice: the global link opener, else the system's
+    /// handler, and the page's address. `None` while no notice shows.
+    #[must_use]
+    pub fn update_link(&self) -> Option<(LinkOpener, String)> {
+        let notice = self.updates.notice()?;
+        let opener = self.global.layer.link_opener().cloned().unwrap_or_default();
+        Some((opener, notice.url))
+    }
+}
+
+#[cfg(test)]
+mod tests;

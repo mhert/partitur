@@ -814,8 +814,9 @@ fn every_reason_reads_as_its_text() {
     let name = name_of(&fixture, &project);
     let mut bodies: Vec<(SessionId, String)> = shown(&notifier)
         .into_iter()
-        .map(|notice| match notice.key {
-            NoticeKey::Session(id) => (id, notice.body),
+        .filter_map(|notice| match notice.key {
+            NoticeKey::Session(id) => Some((id, notice.body)),
+            NoticeKey::Update => None,
         })
         .collect();
     bodies.sort_by_key(|(id, _)| id.to_string());

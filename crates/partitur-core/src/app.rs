@@ -78,6 +78,7 @@ mod split;
 pub(crate) mod test_support;
 mod titles;
 mod tools;
+mod updates;
 mod workflow;
 mod workspace;
 
@@ -91,6 +92,7 @@ use notices::SessionNotices;
 use peers::PeerRead;
 use split::SplitState;
 pub use split::{Approval, ChildChoice};
+use updates::UpdateCheck;
 use workspace::undo_steps;
 
 /// The title of a session until the agent titles it.
@@ -330,6 +332,8 @@ pub struct App {
     notifications: Notifications,
     /// What the sessions' notifications last saw of them.
     notices: SessionNotices,
+    /// The check for a newer release of Partitur, off until [`App::set_updates`].
+    updates: UpdateCheck,
 }
 
 impl App {
@@ -461,6 +465,7 @@ impl App {
             drawing: None,
             notifications: Notifications::new(Box::new(NoNotifier)),
             notices: SessionNotices::new(interrupted),
+            updates: UpdateCheck::new(),
         })
     }
 
