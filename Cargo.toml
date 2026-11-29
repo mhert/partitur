@@ -8,6 +8,7 @@ members = [
     "crates/partitur-git",
     "crates/partitur-iced",
     "crates/partitur-mcp",
+    "crates/partitur-notify",
     "crates/partitur-store",
     "crates/partitur-widget-engine",
     "crates/partitur-widgets",
@@ -29,6 +30,7 @@ partitur-iced = { path = "crates/partitur-iced" }
 partitur-mcp = { path = "crates/partitur-mcp" }
 partitur-cef = { path = "crates/partitur-cef" }
 partitur-widgets = { path = "crates/partitur-widgets" }
+partitur-notify = { path = "crates/partitur-notify" }
 thiserror = "2"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

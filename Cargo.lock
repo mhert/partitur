@@ -3982,6 +3982,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "partitur-notify"
+version = "0.6.0"
+dependencies = [
+ "futures",
+ "partitur-core",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zbus",
+]
+
+[[package]]
 name = "partitur-store"
 version = "0.6.0"
 dependencies = [

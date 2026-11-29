@@ -114,9 +114,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # apt packages: Linux-only. xvfb is the virtual X server of partitur-cef's render tests.
+      # apt packages: Linux-only. xvfb is the virtual X server of partitur-cef's render tests;
+      # dbus brings the dbus-daemon that partitur-notify's tests run their private bus on.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev xvfb
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev xvfb dbus
       # partitur-widget-engine, the helper that renders widgets, links CEF through partitur-cef,
       # whose binary distribution (about 1.5 GB unpacked) is fetched once per platform with the
       # cef-rs project's export-cef-dir and cached; CEF_PATH points the build of cef-dll-sys at
@@ -253,7 +254,8 @@ jobs:
         with: { fetch-depth: 0 }
       - run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
+      # dbus brings the dbus-daemon that partitur-notify's tests run their private bus on.
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev dbus
       - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
         with: { tool: cargo-llvm-cov@0.8.7 }
       # The measured crates link no CEF themselves (the widget engine helper does); the same CEF
@@ -305,7 +307,8 @@ jobs:
           # lines it calls uncovered; what stands in for it is the headless iced_test simulator
           # suite named in .cargo/mutants.toml, which the test lane executes.
           cargo llvm-cov -p partitur-core -p partitur-store -p partitur-git -p partitur-backend-acp \
-            -p partitur-mcp -p partitur-widgets -p partitur --all-features --lcov --output-path lcov.info
+            -p partitur-mcp -p partitur-notify -p partitur-widgets -p partitur --all-features \
+            --lcov --output-path lcov.info
 
           # The lines this branch added, as "<path>:<line>", read off the plus side of every hunk
           # header. `-U0` is what makes those the changed lines rather than three lines of
@@ -378,7 +381,8 @@ jobs:
         with: { fetch-depth: 0 }
       - run: rustup show
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev
+      # dbus brings the dbus-daemon that partitur-notify's tests run their private bus on.
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev dbus
       - uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2.90.1
         with: { tool: cargo-mutants@27.1.0 }
       # The mutation run builds the whole workspace, the widget engine helper and partitur-cef
