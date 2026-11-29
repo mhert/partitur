@@ -314,8 +314,9 @@ fn task_list<'a>(tasks: &TaskList, tokens: &Tokens) -> Element<'a, Message> {
     section.into()
 }
 
-/// One task's row: its number, its title with a `done` pill once it is done, and its files,
-/// on the selection colour while it is the current task.
+/// One task's row: its number, its title with a `done` pill once it is done and, on an
+/// orchestrator's plan, the child working on it with its tdd phase, and its files, on the
+/// selection colour while it is the current task.
 fn task_row<'a>(task: &TaskRowView, tokens: &Tokens) -> Element<'a, Message> {
     let (number_width, files_width) = TASK_COLUMNS;
     let mut title = row![
@@ -327,6 +328,9 @@ fn task_row<'a>(task: &TaskRowView, tokens: &Tokens) -> Element<'a, Message> {
     .align_y(Alignment::Center);
     if task.done {
         title = title.push(badge::pill("done", |tokens| tokens.done));
+    }
+    if let Some(worker) = &task.worker {
+        title = title.push(text(worker.clone()).size(theme::SMALL).color(tokens.muted));
     }
     let background = if task.current {
         tokens.selection
@@ -530,6 +534,29 @@ mod tests {
             ModuleState::SuperpowersV7(superpowers) => superpowers,
             other @ ModuleState::BmadV6_12(_) => panic!("not a superpowers state: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_plan_row_names_the_child_working_on_it() {
+        let mut fixture = crate::test_support::orchestrated();
+        let orchestrator = fixture.orchestrator.clone();
+        let child = fixture.child.clone();
+        let state = &mut fixture.state;
+        request_plan(state, &orchestrator);
+        for event in [
+            SuperpowersV7Event::StartExecution {
+                mode: partitur_core::ExecutionMode::Inline,
+            },
+            SuperpowersV7Event::StartTask { n: 2, note: None },
+            SuperpowersV7Event::WriteFailingTest { n: 2, note: None },
+        ] {
+            report(state, &child, event);
+        }
+        state.app.select_session(orchestrator).unwrap();
+        apply(state, [Message::SelectTab(Tab::Spec)]);
+
+        let mut ui = simulator(view(state));
+        ui.find("api · tdd red").unwrap();
     }
 
     #[test]

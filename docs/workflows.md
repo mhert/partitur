@@ -263,7 +263,8 @@ It has an outline on the left and a document on the right.
   nearest step before it that has one.
 - The document shows its title, its revision and the time it was submitted (`rev 2 · 14:02`)
   and a `refresh` link that reads the file again. A plan lists all its tasks with their files,
-  marks finished tasks `done`, and names the checkpoints after them. Then comes the
+  marks finished tasks `done`, on an orchestrator names the child working on a task and its
+  tdd phase (`api · tdd green`), and names the checkpoints after them. Then comes the
   file's text as Markdown; its links open with the session's link opener.
 - The file is read in the background, so the document says `reading…` meanwhile. It is read
   again whenever the agent reports a new revision. When the file is missing the document says
@@ -354,7 +355,9 @@ and decide there, but you never have to.
 - An orchestrator that works with the superpowers skills writes the design and the plan
   itself and opens their gates in its own session; its children execute the approved plan.
   A task a child finishes is recorded in the orchestrator's session too (`task 3 done`), so
-  the orchestrator's plan marks it `done`. It may edit files in its workflow folders only (see
+  the orchestrator's plan marks it `done`. The plan also names which child works on which
+  task, and the orchestrator's tree row counts the finished ones (`execute · 5/18 done`). It
+  may edit files in its workflow folders only (see
   [Orchestration](orchestration.md)).
 - A child's first prompt tells it that it works for an orchestrator: when its workflow opens a
   gate or it asks a question, it ends its turn, and the orchestrator decides and answers in its
