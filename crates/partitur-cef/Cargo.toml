@@ -7,8 +7,9 @@ license.workspace = true
 repository.workspace = true
 
 # The workspace lints, repeated because a crate cannot inherit them and change one. The only
-# difference: `unsafe_code` is `deny` instead of `forbid`, so that the single raw-pointer read of
-# CEF's paint buffer in `view.rs` can carry an `#[expect(unsafe_code)]`. Everything else must stay
+# difference: `unsafe_code` is `deny` instead of `forbid`, so that the raw-pointer read of CEF's
+# paint buffer in `view.rs` and the `NSApplication` subclass in `mac.rs` can each carry an
+# `#[expect(unsafe_code)]`. Everything else must stay
 # in step with the workspace `[workspace.lints]` table.
 [lints.rust]
 unsafe_code = "deny"

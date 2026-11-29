@@ -43,8 +43,8 @@ Copilot and opencode are supported.
 - **Built on ACP.** Claude Code, GitHub Copilot CLI and opencode keep their own setup,
   instruction files and accounts; several accounts can run side by side as backends.
 - **Widgets inline.** A tool whose MCP server ships an MCP App shows its widget right under the
-  tool call, drawn by an embedded Chromium on the GPU. On macOS they need macOS 13; on 11 and 12 they
-  fall back to the tool's text.
+  tool call, drawn by an embedded Chromium on the GPU. On macOS they need macOS 13 or newer; on an older
+  macOS Partitur runs and widgets fall back to the tool's text.
 - **Agents can draw.** An agent can show you a diagram or a sketch as an SVG, or a whole HTML
   page, in a viewer over the window that follows your light or dark theme. It stays in the
   transcript, so you can open it again. HTML pages need the embedded Chromium; SVG works
@@ -134,9 +134,8 @@ configuration and data live in `%APPDATA%\mhert\partitur\`; uninstalling leaves 
 ### What it needs
 
 Every package carries the Claude Code ACP adapter, patched to show widgets, and the embedded
-Chromium (CEF) that draws them. The adapter runs on the Node.js the
-`.deb`, the AppImage, the macOS bundle and the Windows packages carry; the Arch package
-depends on the distribution's `nodejs` instead. The packages depend on `git`, and the `.deb`
+Chromium (CEF) that draws them. The adapter runs on the Node.js the `.deb`, the AppImage, the
+macOS bundle and the Windows packages carry; the Arch package depends on the distribution's `nodejs` instead. The packages depend on `git`, and the `.deb`
 packages recommend Node.js, npm and `xdg-desktop-portal`, which apt installs by default. You
 need:
 
@@ -166,7 +165,8 @@ cargo run -p partitur
 
 The widgets are drawn by the helper `partitur-widget-engine`, which Partitur starts from beside
 its own executable, so build it first (and again after pulling changes to it). On macOS the
-helper is an app that `scripts/widget-engine-app.sh` assembles from CEF's distribution:
+helper is an app that `scripts/widget-engine-app.sh` assembles from CEF's distribution, which
+`CEF_PATH` must name:
 `sh scripts/widget-engine-app.sh "$CEF_PATH" target/debug/partitur-widget-engine target/debug`.
 
 `PARTITUR_OPEN=<folder>` opens a folder as a project at startup, as if it had been picked in
