@@ -3891,6 +3891,7 @@ dependencies = [
  "partitur-mcp",
  "partitur-notify",
  "partitur-store",
+ "partitur-update",
  "partitur-widgets",
  "rfd",
  "serde",

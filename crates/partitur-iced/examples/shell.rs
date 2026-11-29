@@ -71,6 +71,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (_engine, widget_events) = futures::channel::mpsc::unbounded();
     // The app keeps its default notifier, which shows nothing and so reports nothing.
     let (_notifier, notifier_events) = futures::channel::mpsc::unbounded();
+    // No release is looked for here.
+    let (_checker, updates_events) = futures::channel::mpsc::unbounded();
     partitur_iced::run(
         app,
         events,
@@ -81,6 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Box::new(NoWidgetHost),
         widget_events,
         notifier_events,
+        updates_events,
         partitur_iced::Run::UntilClosed,
         ProcessEnv::ready(Vec::new()),
         partitur_iced::WindowFrame::default(),

@@ -1960,6 +1960,23 @@ fn every_screen() {
     let (mut projects, backend, git, files, _folder) = two_projects();
     render(&mut projects, "projects");
 
+    // The toolbar's pill for a newer release, which the user then dismisses.
+    projects.app.set_updates(
+        Box::new(partitur_core::testing::RecordingUpdates::new()),
+        partitur_core::Version::new(0, 6, 0),
+    );
+    let _task = update(
+        &mut projects,
+        Message::Updates(partitur_core::UpdatesEvent::Latest(
+            partitur_core::Release {
+                version: partitur_core::Version::new(0, 7, 0),
+                url: "https://example.test/releases/0.7.0".into(),
+            },
+        )),
+    );
+    render(&mut projects, "toolbar-update");
+    let _task = update(&mut projects, Message::DismissUpdate);
+
     // The jump panel over the Projects tab, with a query a few sessions match.
     for message in [JumpMessage::Open, JumpMessage::Query("gift".into())] {
         let _task = update(&mut projects, Message::Jump(message));

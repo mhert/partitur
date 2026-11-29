@@ -41,6 +41,9 @@
 //! - Desktop notifications of sessions go to the platform's notifier (`partitur_notify`),
 //!   started before the window opens, in both ways the backends start; on Windows that also
 //!   sets the process's application id. `--smoke` starts none: its sessions notify nobody.
+//! - The check for a newer release (`partitur_update`) starts with the window, unless the
+//!   configuration sets `update_check = false` or the run is `--smoke`: then nothing is started
+//!   and GitHub is never contacted.
 //! - `RUST_LOG` filters the log written to stderr; the default is `partitur=info`.
 //! - `PARTITUR_OPEN=<folder>` opens that folder as a project at startup, as if it had been
 //!   picked in the folder dialog: it is scanned in the background, and a folder that cannot be
@@ -76,7 +79,9 @@ use anyhow::Context;
 use directories::BaseDirs;
 use partitur_backend_acp::AcpBackend;
 use partitur_core::widget_host::{NoWidgetHost, WidgetHost};
-use partitur_core::{App, GlobalSettings, NoNotifier, Notifier, NotifierEvent};
+use partitur_core::{
+    App, GlobalSettings, NoNotifier, Notifier, NotifierEvent, UpdatesEvent, Version,
+};
 use partitur_git::GitCli;
 use partitur_mcp::{HtmlOffer, ToolServer};
 use partitur_store::{DiskFiles, FileStore, FileWriter, StatePaths};
@@ -84,8 +89,8 @@ use partitur_widgets::host::{EngineError, EngineHost};
 use tracing_subscriber::EnvFilter;
 
 use crate::cli::{
-    Command, needs_widgets, project_to_open, run_mode, shows_a_failed_start, version_line,
-    waits_for_process_env,
+    Command, checks_for_updates, needs_widgets, project_to_open, run_mode, shows_a_failed_start,
+    version_line, waits_for_process_env,
 };
 use crate::config::{
     Config, Launch, bundled_adapter, defers_resolution, global_settings, launcher, listing,
@@ -190,7 +195,32 @@ fn notifier(
     partitur_notify::start()
 }
 
+/// Switches the check for a newer release on, as `update_check` (`enabled`) and `command` allow, and returns the
+/// receiver of what the checker reports. Without the check, which `update_check = false` and
+/// `--smoke` both mean, nothing is started and nothing ever contacts GitHub: the receiver has
+/// no sender left.
+fn updates(
+    app: &mut App,
+    enabled: bool,
+    command: &Command,
+) -> futures::channel::mpsc::UnboundedReceiver<UpdatesEvent> {
+    let version = env!("CARGO_PKG_VERSION");
+    if checks_for_updates(command, enabled)
+        && let Ok(running) = Version::parse(version)
+    {
+        let (updates, events) = partitur_update::start(version);
+        app.set_updates(updates, running);
+        return events;
+    }
+    let (_, events) = futures::channel::mpsc::unbounded();
+    events
+}
+
 /// Starts the application for `command` and returns when its window has closed.
+#[expect(
+    clippy::too_many_lines,
+    reason = "the start wires every port in order, and splitting it would hide that order"
+)]
 fn start(command: &Command) -> anyhow::Result<()> {
     let started = Instant::now();
     tracing_subscriber::fmt()
@@ -219,6 +249,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
     tracing::info!(config = %config_file.display(), data = %folders.data_dir().display(), "starting");
     let config = Config::load(&config_file)?;
     let frame = config::window_frame(&config);
+    let update_check = config::update_check(&config);
     let global = GlobalSettings {
         layer: global_settings(&config, &config_file)?,
         home: BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
@@ -290,6 +321,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
     let (widget_host, widget_events) = widget_host(widget_engine, command, &html_offer)?;
     let (notifier, notifier_events) = notifier(command);
     app.set_notifier(notifier);
+    let updates_events = updates(&mut app, update_check, command);
     tracing::info!(
         startup_ms = started.elapsed().as_millis(),
         "opening the window"
@@ -309,6 +341,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
         widget_host,
         widget_events,
         notifier_events,
+        updates_events,
         run_mode(command),
         process_env.clone(),
         frame,

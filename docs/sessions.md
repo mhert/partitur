@@ -473,6 +473,30 @@ The desktop shows the notifications, so what you see depends on it:
   notification is withdrawn. Run outside `Partitur.app`, as with `cargo run`, Partitur shows
   no notifications and reports that once in the error bar.
 
+## Updates
+
+Partitur looks for a newer release a minute after it starts and then once a day while it
+runs. It asks GitHub's API for the latest release of the Partitur repository
+(`GET /repos/mhert/partitur/releases/latest`). The request carries no more than a
+`User-Agent` naming Partitur's version: nothing about you, your projects or your sessions is
+sent. Set [`update_check = false`](configuration.md#settings) and Partitur never contacts
+GitHub; a `--smoke` run does not either.
+
+- A release counts when its version is higher than the running one and is no pre-release.
+  The toolbar then shows a pill, `Partitur 0.7.0 is available`, left of the Jump button. Its
+  label opens the release's page with the [`link_opener`](configuration.md#settings); the
+  `×` dismisses that version for good, also across restarts. A still newer release shows the
+  pill again. Where the window is too narrow the pill is clipped, and the Jump button and the
+  window's buttons keep their place.
+- Once per version, while the window does not have the focus, a desktop notification
+  announces it as well, as the [notifications](#notifications) do: clicking it opens the
+  release's page and raises the window, and dismissing the pill withdraws it. The pill stays
+  when you open the page.
+- A check that fails, for lack of a network or because GitHub does not answer, is silent: it
+  is only logged, and the next check follows a day later.
+- Nothing is downloaded or installed. Updating is up to you, through whatever installed
+  Partitur.
+
 ## GitHub Copilot
 
 A session on a [Copilot backend](configuration.md#github-copilot) works like one on Claude

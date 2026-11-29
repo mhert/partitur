@@ -15,7 +15,9 @@
 //! part of the state that keeps something per session ([`forget_sessions`]). The window's
 //! focus and what the desktop notifier reports go to [`notices`], which also brings the
 //! sessions' notices up to date after every message but the streamed ones and asks the desktop
-//! for the user's attention when one was shown.
+//! for the user's attention when one was shown. The tick also lets the core start a due check
+//! for a newer release, whose answers go to [`updates`], and the toolbar shows a pill while a
+//! newer release is known and not dismissed.
 
 use std::cell::OnceCell;
 use std::path::PathBuf;
@@ -28,7 +30,7 @@ use iced::{Element, Event, Subscription, Task, event, keyboard, system, time, wi
 use partitur_core::widget_host::{NoWidgetHost, ViewId, WidgetHost, WidgetHostEvent};
 use partitur_core::{
     App, AppError, BackendEvent, FilesEvent, GitEvent, NotifierEvent, ProcessEnv, SessionId,
-    StoreEvent, ToolCall, TreeModel,
+    StoreEvent, ToolCall, TreeModel, UpdatesEvent,
 };
 
 use crate::branch_controls::ExistingPick;
@@ -42,7 +44,7 @@ use crate::session_view::{self, SessionMessage, SessionState, question};
 use crate::spec_view::state::{self as flow, FlowMessage, FlowState};
 use crate::viewer::{self, Prepared, Shown, Viewer};
 use crate::widgets::{self, WidgetViewMessage, Widgets};
-use crate::{bridge, layout, notices, previews, spec_view, theme, toolbar};
+use crate::{bridge, layout, notices, previews, spec_view, theme, toolbar, updates};
 
 /// The views the toolbar switches between.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,6 +181,12 @@ pub enum Message {
     Notifier(NotifierEvent),
     /// The window gained the focus (`true`) or lost it (`false`).
     Focus(bool),
+    /// The update checker reported the latest release or a failure.
+    Updates(UpdatesEvent),
+    /// The user asked to open the page of the release the toolbar names.
+    OpenUpdate,
+    /// The user dismissed the release the toolbar names.
+    DismissUpdate,
 }
 
 /// The state of the interface: the core [`App`] and what only the interface remembers.
@@ -440,6 +448,13 @@ fn store_event(state: &mut State, event: StoreEvent) -> Task<Message> {
     flow::sync(state)
 }
 
+/// Reads the time again and lets the core start a check for a newer release that is due.
+fn tick(state: &mut State) -> Task<Message> {
+    state.now = unix_seconds();
+    state.app.tick();
+    Task::none()
+}
+
 /// Applies `message` to `state` as [`update`] describes, without the re-check that follows
 /// a change of the sessions.
 fn dispatch(state: &mut State, message: Message) -> Task<Message> {
@@ -512,10 +527,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
             state.error = None;
             Task::none()
         }
-        Message::Tick => {
-            state.now = unix_seconds();
-            Task::none()
-        }
+        Message::Tick => tick(state),
         Message::FrameDrawn => iced::exit(),
         Message::Window(action) => {
             state.bar_pressed = false;
@@ -544,6 +556,9 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
             widgets::update(state, message)
         }
         message @ (Message::Notifier(_) | Message::Focus(_)) => notices::update(state, message),
+        message @ (Message::Updates(_) | Message::OpenUpdate | Message::DismissUpdate) => {
+            updates::update(state, message)
+        }
     }
 }
 
@@ -717,6 +732,10 @@ fn overlaid(state: &State) -> Element<'_, Message> {
         state.chrome,
         state.maximized,
         state.bar_pressed,
+        state
+            .app
+            .update_notice()
+            .map(|notice| format!("Partitur {} is available", notice.version)),
     );
     // As the title bar the toolbar stays out from under the sheets, so the window can still
     // be moved and closed.
@@ -989,13 +1008,13 @@ mod tests {
     use iced::widget::Id;
     use iced_test::simulator;
     use partitur_core::testing::{
-        MemoryGit, MemoryStore, NotifierCall, RecordingBackend, RecordingNotifier, RecordingReply,
-        single_claude,
+        FixedClock, MemoryGit, MemoryStore, NotifierCall, RecordingBackend, RecordingNotifier,
+        RecordingReply, RecordingUpdates, single_claude,
     };
     use partitur_core::{
         AgentUpdate, App, BackendEvent, Drawing, DrawingKind, GitRequestId, GlobalSettings,
         NoticeKey, NotifierEvent, OrchestratorTool, PROPOSAL_RECORDED, PartiturTool, ProposedChild,
-        QuestionId, RepositoryId, SessionId, TranscriptRecord,
+        QuestionId, Release, RepositoryId, SessionId, TranscriptRecord, UpdatesEvent, Version,
     };
 
     use partitur_core::Store as _;
@@ -1004,6 +1023,12 @@ mod tests {
     use crate::test_support::{orchestrated, plain};
 
     fn state() -> State {
+        state_with_clock().0
+    }
+
+    /// [`state`] with a handle to the clock its app reads the time from.
+    fn state_with_clock() -> (State, FixedClock) {
+        let clock = FixedClock::default();
         let (backends, default) = single_claude();
         let memory = MemoryStore::new();
         let files =
@@ -1017,10 +1042,35 @@ mod tests {
             backends,
             default,
             GlobalSettings::default(),
-            Box::new(partitur_core::testing::FixedClock::default()),
+            Box::new(clock.clone()),
         )
         .unwrap();
-        boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0
+        (boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0, clock)
+    }
+
+    /// Switches the update check of `state` on for the running version `running`, and returns
+    /// the port that records the checks it is asked to start.
+    fn updating(state: &mut State, running: &str) -> RecordingUpdates {
+        let updates = RecordingUpdates::new();
+        state
+            .app
+            .set_updates(Box::new(updates.clone()), Version::parse(running).unwrap());
+        updates
+    }
+
+    /// Tells `state` that `version` is the latest release.
+    fn found(state: &mut State, version: &str) {
+        let release = Release {
+            version: Version::parse(version).unwrap(),
+            url: format!("https://example.test/releases/{version}"),
+        };
+        apply(state, [Message::Updates(UpdatesEvent::Latest(release))]);
+    }
+
+    /// Whether the pill that names `version` shows in the toolbar of `state`.
+    fn pill_shows(state: &State, version: &str) -> bool {
+        let mut ui = simulator(view(state));
+        crate::test_support::shown(&mut ui, &format!("Partitur {version} is available")) > 0
     }
 
     /// Feeds every message through `update`, dropping the tasks: the simulator cannot run them.
@@ -1105,6 +1155,118 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|update| matches!(update, TranscriptRecord::ChildResult { .. }))
+        );
+    }
+
+    #[test]
+    fn a_tick_starts_a_due_check() {
+        let (mut state, clock) = state_with_clock();
+        let updates = updating(&mut state, "0.6.0");
+        apply(&mut state, [Message::Tick]);
+        assert_eq!(updates.checks(), 0);
+
+        clock.advance(60);
+        apply(&mut state, [Message::Tick]);
+
+        assert_eq!(updates.checks(), 1);
+    }
+
+    #[test]
+    fn the_pill_appears_after_an_answer() {
+        let mut state = state();
+        let _updates = updating(&mut state, "0.6.0");
+        assert!(!pill_shows(&state, "0.7.0"));
+
+        found(&mut state, "0.7.0");
+
+        assert!(pill_shows(&state, "0.7.0"));
+    }
+
+    #[test]
+    fn clicking_the_pill_asks_to_open_the_release() {
+        let mut state = state();
+        let _updates = updating(&mut state, "0.6.0");
+        found(&mut state, "0.7.0");
+        let mut ui = simulator(view(&state));
+        ui.click(Id::new("update-open")).unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(messages, [Message::OpenUpdate]);
+
+        apply(&mut state, messages);
+
+        assert!(pill_shows(&state, "0.7.0"));
+    }
+
+    #[test]
+    fn the_cross_dismisses_the_version() {
+        let mut state = state();
+        let _updates = updating(&mut state, "0.6.0");
+        found(&mut state, "0.7.0");
+        let mut ui = simulator(view(&state));
+        ui.click(Id::new("update-dismiss")).unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(messages, [Message::DismissUpdate]);
+
+        apply(&mut state, messages);
+        assert!(!pill_shows(&state, "0.7.0"));
+        found(&mut state, "0.7.0");
+
+        assert!(!pill_shows(&state, "0.7.0"));
+    }
+
+    #[test]
+    fn a_failed_check_shows_nothing() {
+        let mut state = state();
+        let _updates = updating(&mut state, "0.6.0");
+
+        apply(
+            &mut state,
+            [Message::Updates(UpdatesEvent::Failed("offline".into()))],
+        );
+
+        assert_eq!(state.error, None);
+        assert!(state.app.update_notice().is_none());
+        let mut ui = simulator(view(&state));
+        assert!(ui.find(Id::new("update-open")).is_err());
+    }
+
+    #[test]
+    fn a_click_on_the_update_notification_keeps_the_pill() {
+        let mut fixture = plain();
+        let _updates = updating(&mut fixture.state, "0.6.0");
+        found(&mut fixture.state, "0.7.0");
+        let current = fixture.state.app.current_session();
+
+        apply(
+            &mut fixture.state,
+            [Message::Notifier(NotifierEvent::Clicked(NoticeKey::Update))],
+        );
+
+        assert_eq!(fixture.state.app.current_session(), current);
+        assert!(pill_shows(&fixture.state, "0.7.0"));
+        assert_eq!(fixture.state.error, None);
+    }
+
+    #[test]
+    fn the_pill_leaves_the_window_buttons_in_a_narrow_window() {
+        let mut state = framed(WindowFrame::Partitur);
+        let _updates = updating(&mut state, "0.6.0");
+        found(&mut state, "0.7.0");
+        let mut ui = iced_test::Simulator::with_size(
+            crate::settings(),
+            iced::Size::new(640.0, 720.0),
+            view(&state),
+        );
+
+        ui.click(Id::new("window-close")).unwrap();
+        ui.click("Jump to session").unwrap();
+
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            [
+                Message::Window(WindowAction::Close),
+                Message::Jump(JumpMessage::Open)
+            ]
         );
     }
 

@@ -6,14 +6,15 @@
 //! session the core names for it, as picking it in the tree would, and raises the window; a
 //! click for a session that is no longer in the tree only raises the window. Every failure to
 //! show notices is logged; the first in a run also shows in the error bar, and later ones do
-//! not.
+//! not. A click on the notice of a newer release does what the pill's label does and raises the
+//! window.
 
 use iced::Task;
 use iced::window::{self, UserAttention};
 use partitur_core::{NoticeKey, NotifierEvent, NotifierOutcome, SessionId};
 
 use crate::app::{Message, State};
-use crate::projects_view;
+use crate::{projects_view, updates};
 
 /// Applies a [`Message::Focus`], which the core records, or a [`Message::Notifier`]; any other
 /// message does nothing here.
@@ -39,7 +40,8 @@ fn notifier_event(state: &mut State, event: NotifierEvent) -> Task<Message> {
             state.error = Some(error);
             Task::none()
         }
-        NotifierOutcome::Clicked(NoticeKey::Update) | NotifierOutcome::Nothing => Task::none(),
+        NotifierOutcome::Clicked(NoticeKey::Update) => updates::clicked(state),
+        NotifierOutcome::Nothing => Task::none(),
     }
 }
 

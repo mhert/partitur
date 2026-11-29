@@ -35,6 +35,7 @@ Copilot and opencode are supported.
   jump anywhere. The Env tab shows what shaped a session: instruction files, model, effort,
   backend.
 - **Desktop notifications** when a session needs you, with a click that opens it.
+- **Update notice** when a newer release is out, with a link to its page.
 - **Safe by default.** Partitur denies the orchestrator's edit, delete, move and execute
   requests, so it plans and inspects while the children change code. Only you close a gate.
   Branches and worktrees are removed only when you tick their box.

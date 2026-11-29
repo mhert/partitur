@@ -45,6 +45,7 @@ pub(crate) mod style;
 pub(crate) mod theme;
 pub(crate) mod tokens_label;
 pub(crate) mod toolbar;
+mod updates;
 pub(crate) mod viewer;
 pub(crate) mod widgets;
 
@@ -62,6 +63,7 @@ use iced::{Element, Pixels, Settings, Subscription, Task, Theme, window};
 use partitur_core::widget_host::{WidgetHost, WidgetHostEvent};
 use partitur_core::{
     App, BackendEvent, FilesEvent, GitEvent, NotifierEvent, ProcessEnv, StoreEvent, ToolCall,
+    UpdatesEvent,
 };
 
 use crate::app::Message;
@@ -109,7 +111,8 @@ pub enum Run {
 /// shows in the error bar. Widgets are shown through `widget_host`, which reports what
 /// its views do through `widget_events`. The sessions' desktop notices go to the notifier
 /// `app` holds ([`App::set_notifier`]), which reports clicks and failures through
-/// `notifier_events`; a receiver whose senders are gone reports nothing. A configured link
+/// `notifier_events`, and the update checker's answers arrive through `updates_events`; a
+/// receiver whose senders are gone reports nothing. A configured link
 /// opener runs in `env`, added to the inherited environment; its thread waits while `env` is
 /// still pending, the window never does.
 /// `frame` says who draws the window's title bar, and the window's colors follow the
@@ -151,6 +154,7 @@ pub enum Run {
 /// let widget_host = Box::new(partitur_core::widget_host::NoWidgetHost);
 /// let (_engine, widget_events) = futures::channel::mpsc::unbounded();
 /// let (_notifier, notifier_events) = futures::channel::mpsc::unbounded();
+/// let (_checker, updates_events) = futures::channel::mpsc::unbounded();
 /// let env = partitur_core::ProcessEnv::ready(Vec::new());
 /// partitur_iced::run(
 ///     app,
@@ -162,6 +166,7 @@ pub enum Run {
 ///     widget_host,
 ///     widget_events,
 ///     notifier_events,
+///     updates_events,
 ///     partitur_iced::Run::UntilClosed,
 ///     env,
 ///     partitur_iced::WindowFrame::default(),
@@ -183,6 +188,7 @@ pub fn run(
     widget_host: Box<dyn WidgetHost>,
     widget_events: UnboundedReceiver<WidgetHostEvent>,
     notifier_events: UnboundedReceiver<NotifierEvent>,
+    updates_events: UnboundedReceiver<UpdatesEvent>,
     run: Run,
     env: ProcessEnv,
     frame: WindowFrame,
@@ -191,11 +197,17 @@ pub fn run(
     // iced takes the boot logic as an `Fn`, yet `app` and the receivers can be handed over
     // only once, so the closure moves them out of a cell.
     let widgets = (widget_host, widget_events);
-    let ports = (git_events, store_events, files_events, notifier_events);
+    let ports = (
+        git_events,
+        store_events,
+        files_events,
+        notifier_events,
+        updates_events,
+    );
     let seed = Cell::new(Some((app, events, ports, tool_calls, widgets, env)));
     let boot = move || match seed.take() {
         Some((app, events, ports, tool_calls, widgets, env)) => {
-            let (git_events, store_events, files_events, notifier_events) = ports;
+            let (git_events, store_events, files_events, notifier_events, updates_events) = ports;
             let (widget_host, widget_events) = widgets;
             let (mut state, task) = app::boot(app, events, tool_calls);
             state.process_env = env;
@@ -206,9 +218,10 @@ pub fn run(
             let files = bridge::files_events(files_events);
             let widgets = bridge::widget_events(widget_events);
             let notifier = bridge::notifier_events(notifier_events);
+            let updates = bridge::updates_events(updates_events);
             (
                 Shell(Some(state), run),
-                Task::batch([task, git, store, files, widgets, notifier]),
+                Task::batch([task, git, store, files, widgets, notifier, updates]),
             )
         }
         None => (Shell(None, run), Task::none()),

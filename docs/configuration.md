@@ -101,6 +101,13 @@ thinking = "summarized"
   ```toml
   window_frame = "system"
   ```
+- A top-level `update_check` is `true` (the default) or `false`; any other value is an error.
+  With `false` Partitur never contacts GitHub to look for a newer release; see
+  [Updates](sessions.md#updates):
+
+  ```toml
+  update_check = false
+  ```
 - The old single `[backend]` block is no longer accepted; unknown keys are errors.
 
 ## GitHub Copilot

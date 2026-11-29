@@ -1,12 +1,14 @@
 //! Carries what the backend, the git port, the store's queue, the files port, the widget
-//! engine and the desktop notifier report and the tool calls of orchestrator sessions into the
+//! engine, the desktop notifier and the update checker report and the tool calls of orchestrator sessions into the
 //! iced runtime. Each source's task ends once every sender of its channel is gone.
 
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use iced::Task;
 use partitur_core::widget_host::WidgetHostEvent;
-use partitur_core::{BackendEvent, FilesEvent, GitEvent, NotifierEvent, StoreEvent, ToolCall};
+use partitur_core::{
+    BackendEvent, FilesEvent, GitEvent, NotifierEvent, StoreEvent, ToolCall, UpdatesEvent,
+};
 
 use crate::app::Message;
 
@@ -44,6 +46,12 @@ pub fn widget_events(receiver: UnboundedReceiver<WidgetHostEvent>) -> Task<Messa
 /// until every sender is gone; a receiver whose senders are already gone ends it at once.
 pub fn notifier_events(receiver: UnboundedReceiver<NotifierEvent>) -> Task<Message> {
     Task::stream(receiver.map(Message::Notifier))
+}
+
+/// A task that turns every event `receiver` yields into a [`Message::Updates`], in order,
+/// until every sender is gone; a receiver whose senders are already gone ends it at once.
+pub fn updates_events(receiver: UnboundedReceiver<UpdatesEvent>) -> Task<Message> {
+    Task::stream(receiver.map(Message::Updates))
 }
 
 /// A task that turns every call `receiver` yields into a [`Message::Tool`], in order, until
@@ -208,6 +216,30 @@ mod tests {
             messages,
             [Message::Notifier(first), Message::Notifier(second)]
         );
+    }
+
+    #[test]
+    fn every_updates_event_becomes_a_message_in_order() {
+        let (sender, receiver) = mpsc::unbounded();
+        let first = UpdatesEvent::Failed("offline".into());
+        let second = UpdatesEvent::Failed("rate limited".into());
+        sender.unbounded_send(first.clone()).unwrap();
+        sender.unbounded_send(second.clone()).unwrap();
+        drop(sender);
+
+        let messages = outputs(updates_events(receiver));
+
+        assert_eq!(
+            messages,
+            [Message::Updates(first), Message::Updates(second)]
+        );
+    }
+
+    #[test]
+    fn a_closed_updates_channel_ends_its_task_at_once() {
+        let (_, receiver) = mpsc::unbounded::<UpdatesEvent>();
+
+        assert_eq!(outputs(updates_events(receiver)), []);
     }
 
     #[test]

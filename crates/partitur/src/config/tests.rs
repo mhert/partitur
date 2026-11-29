@@ -67,6 +67,17 @@ fn an_unknown_window_frame_is_an_error() {
     assert!(toml::from_str::<Config>(r#"window_frame = "fancy""#).is_err());
 }
 
+#[test]
+fn the_update_check_is_on_by_default() {
+    assert!(update_check(&parse("")));
+}
+
+#[test]
+fn the_update_check_can_be_switched_off() {
+    assert!(!update_check(&parse("update_check = false")));
+    assert!(update_check(&parse("update_check = true")));
+}
+
 fn config_file(content: &str) -> (TempDir, PathBuf) {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("config.toml");
@@ -95,6 +106,7 @@ fn config_of(entries: &[(&str, BackendConfig)]) -> Config {
         link_opener: None,
         notify: None,
         window_frame: None,
+        update_check: None,
         backends: entries
             .iter()
             .map(|(name, entry)| (id(name), entry.clone()))
@@ -634,6 +646,7 @@ fn an_invalid_name_a_missing_command_or_an_unknown_key_is_a_parse_error() {
         "[backends.a]\ncommand = \"/opt/agent\"\ncomand = \"x\"\n",
         "[backends.a]\ncommand = \"/opt/agent\"\nthinking = \"verbose\"\n",
         "[backends.a]\ncommand = \"/opt/agent\"\nenv = { A = 1 }\n",
+        "update_check = \"no\"\n[backends.a]\ncommand = \"/opt/agent\"\n",
         "colour = \"blue\"\n[backends.a]\ncommand = \"/opt/agent\"\n",
     ] {
         let (_dir, path) = config_file(content);

@@ -2,6 +2,11 @@
 //! button that opens the jump panel, with the keys that do the same, and the tabs centered
 //! between the two.
 //!
+//! While a newer release is known, its pill (see [`crate::updates`]) sits left of the jump
+//! button, at the right end of the room between the wordmark and the jump button, and the tabs
+//! center in the room that is left. Where the room is too narrow the pill is clipped, and the
+//! jump button and the window's buttons keep their place.
+//!
 //! When Partitur draws the window's frame itself, the window's minimize, maximize and close
 //! buttons follow the jump button in the right corner, and dragging the bar anywhere outside
 //! its buttons moves the window, a double click maximizes or restores it and a right click
@@ -18,7 +23,7 @@ use crate::app::{Message, Tab};
 use crate::chrome::{Chrome, WindowAction};
 use crate::icon::{self, Icon};
 use crate::jump::JumpMessage;
-use crate::{badge, style, theme};
+use crate::{badge, style, theme, updates};
 
 /// The toolbar's height in logical pixels.
 const HEIGHT: f32 = 44.0;
@@ -55,6 +60,7 @@ pub(crate) const TABS: [Tab; 4] = [Tab::Projects, Tab::Session, Tab::Spec, Tab::
 /// window and how much room it keeps free at its left; `maximized` turns the maximize button
 /// into the one that restores the window. While the bar is `pressed` it reports the mouse's
 /// moves over it, the first of which starts moving the window, and the button's release.
+/// With an `update` label the bar also shows the pill that announces a newer release.
 pub(crate) fn toolbar<'a>(
     active: Tab,
     enabled: impl Fn(Tab) -> bool,
@@ -62,6 +68,7 @@ pub(crate) fn toolbar<'a>(
     chrome: Chrome,
     maximized: bool,
     pressed: bool,
+    update: Option<String>,
 ) -> Element<'a, Message> {
     let wordmark = text(WORDMARK)
         .size(theme::HEADING)
@@ -72,6 +79,19 @@ pub(crate) fn toolbar<'a>(
         .map(|tab| tab_button(tab, tab == active, !modal && enabled(tab))))
     .spacing(4)
     .height(Length::Fill);
+    // The pill takes the room it needs at the right of the tabs' cell, and the tabs center in
+    // what is left; where the cell is too narrow the pill is clipped to it.
+    let mut middle = row![container(tabs).center_x(Length::Fill)]
+        .height(Length::Fill)
+        .align_y(Alignment::Center);
+    if let Some(label) = update {
+        middle = middle.push(
+            container(updates::pill(label))
+                .height(Length::Fill)
+                .padding(Padding::ZERO.right(8))
+                .align_y(Alignment::Center),
+        );
+    }
     // Without the window's buttons the jump button's slot is as wide as the wordmark's,
     // which keeps the tabs centered in the window.
     let right: Element<'a, Message> = if chrome.controls {
@@ -87,7 +107,7 @@ pub(crate) fn toolbar<'a>(
             container(wordmark)
                 .width(SIDE + chrome.leading_inset)
                 .padding(Padding::ZERO.left(chrome.leading_inset)),
-            container(tabs).center_x(Length::Fill),
+            container(middle).width(Length::Fill),
             right,
         ]
         .height(Length::Fill)

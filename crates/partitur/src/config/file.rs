@@ -4,8 +4,8 @@
 //!
 //! [`Config::load`] reads and validates the file, so a loaded configuration always names a
 //! default backend it configures; without a file it is [`Config::builtin`]. [`listing`] turns a
-//! configuration into the backend list the core and the UI show, and [`window_frame`] into the
-//! frame the window is drawn with.
+//! configuration into the backend list the core and the UI show, [`window_frame`] into the
+//! frame the window is drawn with and [`update_check`] into whether a newer release is looked for.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -43,6 +43,9 @@ pub struct Config {
     /// Who draws the window's title bar; Partitur's own by default.
     #[serde(default)]
     pub window_frame: Option<FrameConfig>,
+    /// Whether Partitur asks GitHub for a newer release; on by default.
+    #[serde(default)]
+    pub update_check: Option<bool>,
 }
 
 /// The file's spelling of [`WindowFrame`]: `"partitur"` or `"system"`.
@@ -63,6 +66,13 @@ pub fn window_frame(config: &Config) -> WindowFrame {
         Some(FrameConfig::System) => WindowFrame::System,
         Some(FrameConfig::Partitur) | None => WindowFrame::Partitur,
     }
+}
+
+/// Whether `config` lets Partitur check for a newer release: on unless `update_check` is
+/// `false`.
+#[must_use]
+pub fn update_check(config: &Config) -> bool {
+    config.update_check.unwrap_or(true)
 }
 
 /// How one backend's agent adapter is started.
@@ -241,6 +251,7 @@ impl Config {
             link_opener: None,
             notify: None,
             window_frame: None,
+            update_check: None,
         }
     }
 

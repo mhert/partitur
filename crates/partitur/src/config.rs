@@ -74,6 +74,13 @@
 //! window_frame = "system"
 //! ```
 //!
+//! A top-level `update_check` switches the check for a newer release on (the default) or off;
+//! `false` means Partitur never contacts GitHub, and any other value stops the start:
+//!
+//! ```toml
+//! update_check = false
+//! ```
+//!
 //! A name must be non-empty and contain no `/` or `\`. `command` is required; `default` may
 //! be left out when only one backend is configured.
 //!
@@ -92,7 +99,7 @@ mod resolve;
 mod settings;
 
 pub use bundle::{BundledAdapter, bundled_adapter};
-pub use file::{BackendConfig, Config, ConfigError, listing, window_frame};
+pub use file::{BackendConfig, Config, ConfigError, listing, update_check, window_frame};
 pub use lookup::Lookup;
 pub use resolve::{Launch, defers_resolution, launcher, resolution, resolve_at_start};
 pub use settings::global_settings;
