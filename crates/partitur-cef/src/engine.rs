@@ -21,8 +21,12 @@
 //! without it logs why (a helper, whose log is not set up, on standard error, which Partitur's log
 //! takes over) and ends with exit code 1. There the engine also makes the shared `NSApplication`
 //! one that speaks CEF's application protocol before CEF starts, and fails in the same way when it
-//! cannot. CEF finds its helper apps in the bundle by itself, so it is not told a helper
-//! executable, and the browser process keeps its secrets in a mock keychain. The helper says hello
+//! cannot. CEF is told the engine app as its main bundle and the framework inside it, both found
+//! from the executable's path, since by default it takes the outermost app bundle, which is
+//! Partitur's own when the engine app sits inside `Partitur.app`, and crashes there. It hands both
+//! on to every helper process and finds its helper apps in that main bundle's `Frameworks`, so it
+//! is not told a helper executable. The browser process keeps its secrets in a mock keychain. The
+//! helper says hello
 //! ([`FromEngine::Hello`], with the protocol version and whether CEF runs sandboxed) once CEF's
 //! browser context exists and the widget schemes are installed. A context that does not come
 //! within ten seconds ends the helper with exit code 1 at once: CEF must not be shut down before
@@ -298,9 +302,19 @@ pub(crate) fn serve(sandbox: bool, probe: bool) -> i32 {
         }
     };
     let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
-    // On macOS CEF finds its helper apps in the bundle by itself.
+    // On macOS CEF finds its helper apps in the main bundle it is told.
     let subprocess = (!cfg!(target_os = "macos")).then_some(exe.as_path());
-    let settings = match settings(cache.path(), sandbox, subprocess) {
+    #[cfg(target_os = "macos")]
+    let bundle = match crate::mac::bundle(&exe) {
+        Ok(bundle) => Some(bundle),
+        Err(error) => {
+            tracing::error!("{error}");
+            return 1;
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let bundle = None;
+    let settings = match settings(cache.path(), sandbox, subprocess, bundle.as_ref()) {
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!("{error}");
@@ -694,13 +708,36 @@ fn cef_string(path: &Path) -> CefString {
     CefString::from(path.to_string_lossy().as_ref())
 }
 
-/// CEF's settings for this run, cached under `root`, sandboxed when `sandbox` holds and with
-/// `subprocess` as the executable of CEF's helper processes, or CEF's own choice without one.
-fn settings(root: &Path, sandbox: bool, subprocess: Option<&Path>) -> Result<Settings, CefError> {
+/// Where CEF's main bundle and its framework are on macOS, when CEF must be told rather than take
+/// its defaults: both absolute paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) struct Bundle {
+    /// The app bundle CEF treats as the application's: the engine app.
+    pub(crate) main: PathBuf,
+    /// The `Chromium Embedded Framework.framework` folder.
+    pub(crate) framework: PathBuf,
+}
+
+/// CEF's settings for this run, cached under `root`, sandboxed when `sandbox` holds, with
+/// `subprocess` as the executable of CEF's helper processes, or CEF's own choice without one,
+/// and with `bundle` as CEF's main bundle and framework, or CEF's defaults without one.
+fn settings(
+    root: &Path,
+    sandbox: bool,
+    subprocess: Option<&Path>,
+    bundle: Option<&Bundle>,
+) -> Result<Settings, CefError> {
     let resources = own_resources()?;
     Ok(Settings {
         no_sandbox: c_int::from(!sandbox),
         browser_subprocess_path: subprocess.map(cef_string).unwrap_or_default(),
+        main_bundle_path: bundle
+            .map(|bundle| cef_string(&bundle.main))
+            .unwrap_or_default(),
+        framework_dir_path: bundle
+            .map(|bundle| cef_string(&bundle.framework))
+            .unwrap_or_default(),
         multi_threaded_message_loop: 0,
         windowless_rendering_enabled: 1,
         root_cache_path: cef_string(root),
@@ -937,7 +974,7 @@ mod tests {
         #[cfg(target_os = "macos")]
         crate::mac::test_framework();
         let root = Path::new("/tmp/partitur-cef-settings");
-        let made = settings(root, true, None).unwrap();
+        let made = settings(root, true, None, None).unwrap();
         assert_eq!(made.windowless_rendering_enabled, 1);
         assert_eq!(made.multi_threaded_message_loop, 0);
         assert_eq!(made.no_sandbox, 0);
@@ -950,7 +987,27 @@ mod tests {
             made.cache_path.to_string(),
             "/tmp/partitur-cef-settings/cache"
         );
-        assert_eq!(settings(root, false, None).unwrap().no_sandbox, 1);
+        assert_eq!(settings(root, false, None, None).unwrap().no_sandbox, 1);
+    }
+
+    #[test]
+    fn settings_name_the_bundle_only_when_given_one() {
+        #[cfg(target_os = "macos")]
+        crate::mac::test_framework();
+        let root = Path::new("/tmp/partitur-cef-settings");
+        let bundle = Bundle {
+            main: PathBuf::from("/a/E.app"),
+            framework: PathBuf::from("/a/E.app/Contents/Frameworks/F.framework"),
+        };
+        let named = settings(root, true, None, Some(&bundle)).unwrap();
+        assert_eq!(named.main_bundle_path.to_string(), "/a/E.app");
+        assert_eq!(
+            named.framework_dir_path.to_string(),
+            "/a/E.app/Contents/Frameworks/F.framework"
+        );
+        let derived = settings(root, true, None, None).unwrap();
+        assert_eq!(derived.main_bundle_path.to_string(), "");
+        assert_eq!(derived.framework_dir_path.to_string(), "");
     }
 
     #[test]
@@ -958,9 +1015,9 @@ mod tests {
         #[cfg(target_os = "macos")]
         crate::mac::test_framework();
         let root = Path::new("/tmp/partitur-cef-settings");
-        let named = settings(root, true, Some(Path::new("/x/engine"))).unwrap();
+        let named = settings(root, true, Some(Path::new("/x/engine")), None).unwrap();
         assert_eq!(named.browser_subprocess_path.to_string(), "/x/engine");
-        let derived = settings(root, true, None).unwrap();
+        let derived = settings(root, true, None, None).unwrap();
         assert_eq!(derived.browser_subprocess_path.to_string(), "");
     }
 }
