@@ -38,7 +38,9 @@
 //!   in `../lib/partitur`, which runs CEF; Partitur itself links no CEF. When it does not start,
 //!   the reason is logged and every widget falls back to its tool call's text; under `--smoke`
 //!   that stops the start instead. On macOS the helper is an app bundle in
-//!   `Partitur.app/Contents/Helpers`.
+//!   `Partitur.app/Contents/Helpers`, and on a macOS older than the minimum its plist names
+//!   (CEF's) it is not started at all: widgets fall back to text, and the log says which macOS
+//!   they need.
 //! - Desktop notifications of sessions go to the platform's notifier (`partitur_notify`),
 //!   started before the window opens, in both ways the backends start; on Windows that also
 //!   sets the process's application id. `--smoke` starts none: its sessions notify nobody.
