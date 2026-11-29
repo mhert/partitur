@@ -1294,6 +1294,61 @@ mod tests {
         assert_eq!(crate::test_support::shown(&mut ui, "0.7.0 is available"), 1);
     }
 
+    /// The pixels of `state`'s window `width` wide with the pointer on the pill's label when
+    /// `hover`, and the label's bounds. The simulator cannot find a tooltip's text, since an
+    /// overlay is not searchable, so the test compares pictures.
+    fn pill_picture(
+        state: &State,
+        width: f32,
+        hover: bool,
+    ) -> (::image::RgbaImage, iced::Rectangle) {
+        let mut ui = at(state, width);
+        let label = ui.find(Id::new("update-open")).unwrap().bounds();
+        if hover {
+            ui.point_at(label.center());
+            ui.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+                position: label.center(),
+            })]);
+        }
+        let snapshot = ui
+            .snapshot(&crate::theme::theme(iced::theme::Mode::Light))
+            .unwrap();
+        let dir = crate::test_support::temp_dir();
+        assert!(snapshot.matches_image(dir.path().join("pill")).unwrap());
+        let written = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .next()
+            .unwrap();
+        (::image::open(written.path()).unwrap().to_rgba8(), label)
+    }
+
+    #[test]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "pixel positions of a window a few hundred pixels across"
+    )]
+    fn hovering_the_label_shows_the_tooltip_in_both_forms() {
+        for width in [1200.0, 960.0] {
+            let mut state = framed(WindowFrame::Partitur);
+            let _updates = updating(&mut state, "0.6.0");
+            found(&mut state, "0.7.0");
+
+            let (rest, label) = pill_picture(&state, width, false);
+            let (hovered, _) = pill_picture(&state, width, true);
+
+            // The tooltip opens below the label, over the content under the toolbar's pill.
+            let below = |picture: &::image::RgbaImage| {
+                let (x, y) = (label.x * 2.0, (label.y + label.height + 2.0) * 2.0);
+                ::image::imageops::crop_imm(picture, x as u32, y as u32, 120, 40)
+                    .to_image()
+                    .into_raw()
+            };
+            assert_ne!(below(&rest), below(&hovered), "{width}");
+        }
+    }
+
     #[test]
     fn a_narrow_window_shows_the_version_alone_and_can_still_dismiss() {
         let mut state = framed(WindowFrame::Partitur);

@@ -17,7 +17,7 @@
   Partitur cannot read and would fail on. Partitur raises a folder to format 2 before its first
   write of any kind, so an older Partitur refuses the folder cleanly instead.
 - The dismissed update: `update.json` in that data folder holds the release version whose
-  notice you dismissed, so the notice stays away across restarts until a newer release.
+  notice you dismissed, so the notice stays away across restarts until a newer release. A file that cannot be read counts as nothing dismissed.
 - A session's files: `projects/<project-id>/<session-id>/` in that data folder, holding
   `<session-id>_meta.json` (the session's record) and `<session-id>_history.jsonl` (its
   transcript, including the workflow reports of its [workflow](workflows.md)).
@@ -312,6 +312,8 @@ that adds a worktree for an existing branch; a branch's existing worktree keeps 
 whose value is a list of strings:
 
 - Unset at every level, all of the events notify. `notify = []` turns notifications off.
+  The notification about a newer release does not follow `notify`; only
+  [`update_check`](#settings) governs it.
 - A more specific level replaces the list; it does not merge with the less specific one.
 - A name that is not one of the events below is an error. These are the events:
   - `permission`: a session gets a permission request that waits for the user.

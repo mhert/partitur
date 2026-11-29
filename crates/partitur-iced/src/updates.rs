@@ -4,13 +4,14 @@
 //! counts as newer. A failed check is only logged: it never shows in the error bar, since a
 //! missing network is nothing the user can act on. The pill names the release in the
 //! toolbar, and its label opens the release's page through the configured link opener
-//! without dismissing it; its cross dismisses that version for good. A click on the desktop
+//! without dismissing it, and whose tooltip reads `Partitur {version} is available` in either
+//! form of the label; its cross dismisses that version for good. A click on the desktop
 //! notification does the same as the label and also raises the window. The pill reads
 //! `{version} is available` where its slot in the toolbar has room for that, and shows the
 //! version alone in a narrow window, so the cross that dismisses it never goes first; where
 //! even that does not fit it is cut at the slot.
 
-use iced::widget::{Id, button, container, opaque, responsive, row, text};
+use iced::widget::{Id, button, container, opaque, responsive, row, text, tooltip};
 use iced::window;
 use iced::{Alignment, Element, Length, Padding, Task};
 use partitur_core::UpdatesEvent;
@@ -71,6 +72,11 @@ fn full_label(version: &str) -> String {
     format!("{version} is available")
 }
 
+/// What the pill's tooltip says of `version`, so the compact label's bare number is explained.
+fn tip(version: &str) -> String {
+    format!("Partitur {version} is available")
+}
+
 /// Whether a slot `width` wide has room for the full label of `version`, by an estimate that
 /// switches to the compact form a little early, so the full form is never cut.
 fn fits_in_full(version: &str, width: f32) -> bool {
@@ -93,7 +99,7 @@ pub(crate) fn pill_slot<'a>(version: String) -> Element<'a, Message> {
         } else {
             version.clone()
         };
-        container(pill(label))
+        container(pill(label, &version))
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(Padding::ZERO.right(SLOT_GAP))
@@ -107,9 +113,9 @@ pub(crate) fn pill_slot<'a>(version: String) -> Element<'a, Message> {
     .into()
 }
 
-/// The pill that announces a newer release as `label`: the label, which opens the release's
-/// page, and a cross that dismisses it.
-fn pill<'a>(label: String) -> Element<'a, Message> {
+/// The pill that announces the release `version` as `label`: the label, which opens the
+/// release's page and has the tooltip [`tip`], and a cross that dismisses it.
+fn pill<'a>(label: String, version: &str) -> Element<'a, Message> {
     let open = button(
         text(label)
             .size(theme::SMALL)
@@ -118,6 +124,13 @@ fn pill<'a>(label: String) -> Element<'a, Message> {
     .padding([2, 6])
     .style(style::link_button)
     .on_press(Message::OpenUpdate);
+    let open = tooltip(
+        open,
+        container(text(tip(version)).size(theme::SMALL))
+            .padding([4, 8])
+            .style(style::card),
+        tooltip::Position::Bottom,
+    );
     let dismiss = button(icon(Icon::Close, |tokens| tokens.muted))
         .padding([2, 4])
         .style(style::link_button)
@@ -132,4 +145,14 @@ fn pill<'a>(label: String) -> Element<'a, Message> {
     .style(badge::surface)
     .clip(true)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tip;
+
+    #[test]
+    fn the_tooltip_names_the_release() {
+        assert_eq!(tip("0.7.0"), "Partitur 0.7.0 is available");
+    }
 }

@@ -483,15 +483,18 @@ sent. Set [`update_check = false`](configuration.md#settings) and Partitur never
 GitHub; a `--smoke` run does not either.
 
 - A release counts when its version is higher than the running one and is no pre-release.
-  The toolbar then shows a pill, `0.7.0 is available`, left of the Jump button; in a narrow window it shows the version alone, so its `×` is always within reach. Its
-  label opens the release's page with the [`link_opener`](configuration.md#settings); the
-  `×` dismisses that version for good, also across restarts. A still newer release shows the
-  pill again. The tabs do not move for it. Where the window is too narrow the pill is clipped, and the Jump button and the
-  window's buttons keep their place.
+  The toolbar then shows a pill, `0.7.0 is available`, left of the Jump button; in a narrow
+  window it shows the version alone, so the close button is always within reach. Hovering the
+  label in either form shows the tooltip `Partitur 0.7.0 is available`. Its label opens the
+  release's page with the [`link_opener`](configuration.md#settings); the close button
+  dismisses that version for good, also across restarts. A still newer release shows the
+  pill again. The tabs do not move for it. Where the window is too narrow the pill is
+  clipped, and the Jump button and the window's buttons keep their place.
 - Once per version, while the window does not have the focus, a desktop notification
   announces it as well, as the [notifications](#notifications) do: clicking it opens the
   release's page and raises the window, and dismissing the pill withdraws it. The pill stays
-  when you open the page.
+  when you open the page. This notification does not follow
+  [`notify`](configuration.md#settings); only `update_check` governs it.
 - A check that fails, for lack of a network or because GitHub does not answer, is silent: it
   is only logged, and the next check follows a day later.
 - Nothing is downloaded or installed. Updating is up to you, through whatever installed

@@ -205,12 +205,17 @@ fn updates(
     command: &Command,
 ) -> futures::channel::mpsc::UnboundedReceiver<UpdatesEvent> {
     let version = env!("CARGO_PKG_VERSION");
-    if checks_for_updates(command, enabled)
-        && let Ok(running) = Version::parse(version)
-    {
-        let (updates, events) = partitur_update::start(version);
-        app.set_updates(updates, running);
-        return events;
+    if checks_for_updates(command, enabled) {
+        match Version::parse(version) {
+            Ok(running) => {
+                let (updates, events) = partitur_update::start(version);
+                app.set_updates(updates, running);
+                return events;
+            }
+            Err(error) => {
+                tracing::warn!(%error, version, "the running version is no version, so no update check runs");
+            }
+        }
     }
     let (_, events) = futures::channel::mpsc::unbounded();
     events
