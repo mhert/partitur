@@ -40,7 +40,7 @@ exclude_globs = [
 #   and the stub elsewhere does nothing already; proven by a failed start on Windows by hand.
 # - the match guard of `widget_host` in `main.rs`: the binary edge where CEF failed to start;
 #   the rule itself is `needs_widgets`, tested in `cli.rs`, and the release smoke proves the
-#   start where CEF is supported.
+#   start on every platform that ships the engine.
 # - `MemoryStore::immediate -> Default::default()`: equivalent. An immediate store is the
 #   default one; the constructor exists so a test names the mode it relies on.
 # - `<` replaced with `<=` in `folder_answered`: equivalent. Each question is answered at most

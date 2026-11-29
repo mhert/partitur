@@ -153,12 +153,11 @@ pub fn shows_a_failed_start(command: &Command) -> bool {
 }
 
 /// Whether a widget engine that does not start stops the start of `command`: only in the smoke
-/// check, which proves that the engine's runtime loads, and only where the platform supports
-/// widgets at all (`supported`).
+/// check, which proves that the engine's runtime loads.
 #[must_use]
-pub fn needs_widgets(command: &Command, supported: bool) -> bool {
+pub fn needs_widgets(command: &Command) -> bool {
     match command {
-        Command::Smoke => supported,
+        Command::Smoke => true,
         Command::Run | Command::Version | Command::PrintEnv | Command::JobRun { .. } => false,
     }
 }
@@ -306,10 +305,10 @@ mod tests {
     }
 
     #[test]
-    fn only_the_smoke_check_needs_widgets_where_they_are_supported() {
-        assert!(needs_widgets(&Command::Smoke, true));
-        assert!(!needs_widgets(&Command::Smoke, false));
-        assert!(!needs_widgets(&Command::Run, true));
+    fn only_the_smoke_check_needs_widgets() {
+        assert!(needs_widgets(&Command::Smoke));
+        assert!(!needs_widgets(&Command::Run));
+        assert!(!needs_widgets(&Command::Version));
     }
 
     #[test]

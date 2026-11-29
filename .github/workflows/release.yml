@@ -635,7 +635,8 @@ jobs:
   macos:
     needs: prepare
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # The CEF download on a cache miss comes on top of the build.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -655,13 +656,31 @@ jobs:
         with:
           ref: ${{ needs.prepare.outputs.ref || github.sha }}
       - run: rustup show
+      # The widget engine links CEF through partitur-cef, whose binary distribution is fetched
+      # once per platform with the cef-rs project's export-cef-dir and cached; CEF_PATH points
+      # the build of cef-dll-sys at it instead of a fresh download into the build folder.
+      - name: Cache the CEF distribution
+        id: cef-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cef
+          key: cef-156.0.31-${{ runner.os }}-${{ runner.arch }}
+      - name: Fetch the CEF distribution
+        if: steps.cef-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cargo install export-cef-dir --version 156.7.0 --locked
+          export-cef-dir --force "$RUNNER_TEMP/cef"
+      - name: Point the build at the CEF distribution
+        shell: bash
+        run: echo "CEF_PATH=$RUNNER_TEMP/cef" >> "$GITHUB_ENV"
       - name: Build
         # The deployment target is the LSMinimumSystemVersion the Info.plist declares:
         # without it the binary is built for the runner's own macOS 15, and an older Mac
         # would refuse a bundle that claims to run there.
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: cargo build --release --locked -p partitur
+        run: cargo build --release --locked -p partitur -p partitur-widget-engine
       - name: Assemble Partitur.app
         # An app bundle is what macOS takes a window to be: a directory holding the binary,
         # the icon, and the Info.plist naming both, which Finder shows as the one Partitur a
@@ -670,7 +689,11 @@ jobs:
         # already in the file rather than tokens to substitute: -replace has nothing to
         # replace otherwise. plutil -lint then refuses a plist the edit left malformed. The
         # adapter goes into Contents/Resources/adapter, where the binary looks for it, with the
-        # Node.js it runs on: a Mac has none of its own.
+        # Node.js it runs on: a Mac has none of its own. The widget engine goes into
+        # Contents/Helpers as an app bundle of its own, since CEF on macOS loads its framework
+        # and starts its helper processes from the bundle that holds the executable, and needs
+        # that bundle's Info.plist. The script has signed the engine app inside out already:
+        # the framework, then each helper app, then the engine app.
         env:
           NODE_DIST: ${{ matrix.node }}
           NODE_SHA256: ${{ matrix.node_sha256 }}
@@ -686,6 +709,9 @@ jobs:
           plutil -replace CFBundleShortVersionString -string "$VERSION" "$app/Contents/Info.plist"
           plutil -replace CFBundleVersion -string "$VERSION" "$app/Contents/Info.plist"
           plutil -lint "$app/Contents/Info.plist"
+          mkdir -p "$app/Contents/Helpers"
+          sh scripts/widget-engine-app.sh "$CEF_PATH" target/release/partitur-widget-engine \
+            "$app/Contents/Helpers" "$VERSION"
       - name: Sign the bundle ad hoc
         # An ad-hoc signature needs no Apple account and no secrets. It seals the bundle,
         # Info.plist and icon included, so it has to come after the last change to it, and
@@ -693,7 +719,8 @@ jobs:
         # Anyway" prompt the README walks through. The node executable in
         # Contents/Resources/adapter keeps the signature nodejs.org ships it with and is sealed
         # into the bundle's as one of its resources; `codesign --verify` in the smoke checks
-        # both.
+        # both. The engine app in Contents/Helpers was signed before, from the inside out, so
+        # this signature seals it as nested code and needs no --deep, which would sign it over.
         run: |
           codesign --verify --strict --verbose=2 stage/Partitur.app/Contents/Resources/adapter/node/bin/node
           codesign --force --sign - stage/Partitur.app
@@ -709,12 +736,15 @@ jobs:
           # macOS's bsdtar would otherwise add a ._* AppleDouble entry beside files with
           # extended attributes, which unpack as stray files everywhere but on a Mac.
           COPYFILE_DISABLE=1 tar -czf "partitur-$VERSION-${{ matrix.arch }}-macos.tar.gz" -C stage .
-      - name: The tarball carries the adapter
+      - name: The tarball carries the adapter and the widget engine
         run: |
           sh scripts/package-contents.sh "partitur-$VERSION-${{ matrix.arch }}-macos.tar.gz" <<'EOF'
           Partitur.app/Contents/MacOS/partitur
           Partitur.app/Contents/Resources/adapter/node/bin/node
           Partitur.app/Contents/Resources/adapter/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js
+          Partitur.app/Contents/Helpers/partitur-widget-engine.app/Contents/MacOS/partitur-widget-engine
+          Partitur.app/Contents/Helpers/partitur-widget-engine.app/Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework
+          Partitur.app/Contents/Helpers/partitur-widget-engine.app/Contents/Frameworks/partitur-widget-engine Helper (Renderer).app/Contents/MacOS/partitur-widget-engine Helper (Renderer)
           EOF
       - name: Upload
         if: needs.prepare.outputs.is_release == 'true'
