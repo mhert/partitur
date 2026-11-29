@@ -30,6 +30,18 @@ echo engine > "$work/engine"
 # Files and symlinks under $1, one per line, joined by '|'.
 listing() { (cd "$1" && find . \( -type f -o -type l \) | LC_ALL=C sort | tr '\n' '|'); }
 
+# A stand-in codesign first on the PATH for every run: the real one would reject the stand-in
+# content on macOS. It logs its last argument only when CODESIGN_LOG is set. plutil stays real
+# where there is one, since the plists are real.
+mkdir -p "$work/bin"
+cat > "$work/bin/codesign" <<'SH'
+#!/bin/sh
+for last; do :; done
+if [ -n "${CODESIGN_LOG:-}" ]; then printf '%s\n' "$last" >> "$CODESIGN_LOG"; fi
+SH
+chmod +x "$work/bin/codesign"
+PATH="$work/bin:$PATH"
+
 app="$work/out/partitur-widget-engine.app"
 helpers="partitur-widget-engine Helper|partitur-widget-engine Helper (GPU)|partitur-widget-engine Helper (Renderer)|partitur-widget-engine Helper (Plugin)|partitur-widget-engine Helper (Alerts)"
 
@@ -63,6 +75,7 @@ check "the engine's plist names its identifier" "$(grep -c '<string>mhert.partit
 check "without a version the plists carry 0.0.0" "$(grep -c '0\.0\.0' "$plist")" "2"
 check "the helper's plist carries 0.0.0 too" "$(grep -c '0\.0\.0' "$gpu")" "2"
 check "the GPU helper's executable" "$(grep -c '<string>partitur-widget-engine Helper (GPU)</string>' "$gpu")" "2"
+check "the GPU helper's CFBundleExecutable" "$(grep -c '<key>CFBundleExecutable</key> *<string>partitur-widget-engine Helper (GPU)</string>' "$gpu")" "1"
 check "the GPU helper's identifier" "$(grep -c '<string>mhert.partitur.widget-engine.helper.gpu</string>' "$gpu")" "1"
 check "the plain helper's identifier" "$(grep -c '<string>mhert.partitur.widget-engine.helper</string>' "$plain")" "1"
 check "a helper's plist keeps it off the Dock" "$(grep -c '<key>LSUIElement</key>' "$gpu")" "1"
@@ -73,16 +86,10 @@ check "a second run gives the same listing" "$(listing "$app")" "$first"
 sh "$script" "$work/cef" "$work/engine" "$work/versioned" 1.2.3
 vplist="$work/versioned/partitur-widget-engine.app/Contents/Info.plist"
 check "the version is written twice" "$(grep -c '1\.2\.3' "$vplist")" "2"
+check "a helper's plist carries the version" "$(grep -c '1\.2\.3' "$work/versioned/partitur-widget-engine.app/Contents/Frameworks/partitur-widget-engine Helper (GPU).app/Contents/Info.plist")" "2"
 check "no token is left" "$(grep -rl '@' "$work/versioned/partitur-widget-engine.app" --include=Info.plist | wc -l | tr -d ' ')" "0"
 
-mkdir -p "$work/bin"
-cat > "$work/bin/codesign" <<'SH'
-#!/bin/sh
-for last; do :; done
-printf '%s\n' "$last" >> "$CODESIGN_LOG"
-SH
-chmod +x "$work/bin/codesign"
-CODESIGN_LOG="$work/codesign.log" PATH="$work/bin:$PATH" sh "$script" "$work/cef" "$work/engine" "$work/signed"
+CODESIGN_LOG="$work/codesign.log" sh "$script" "$work/cef" "$work/engine" "$work/signed"
 s="$work/signed/partitur-widget-engine.app"
 wantlog="$s/Contents/Frameworks/$fw
 $s/Contents/Frameworks/partitur-widget-engine Helper.app
