@@ -351,7 +351,8 @@ and decide there, but you never have to.
 
 - An orchestrator that works with the superpowers skills writes the design and the plan
   itself and opens their gates in its own session; its children execute the approved plan.
-  It may edit files in its workflow folders only (see
+  A task a child finishes is recorded in the orchestrator's session too (`task 3 done`), so
+  the orchestrator's plan marks it `done`. It may edit files in its workflow folders only (see
   [Orchestration](orchestration.md)).
 - A child's first prompt tells it that it works for an orchestrator: when its workflow opens a
   gate or it asks a question, it ends its turn, and the orchestrator decides and answers in its
