@@ -2117,6 +2117,58 @@ mod tests {
     }
 
     #[test]
+    fn boot_takes_what_holds_as_the_notices_starting_point() {
+        let dir = crate::test_support::temp_dir();
+        let (backends, default) = single_claude();
+        let store = MemoryStore::new();
+        let backend = RecordingBackend::default();
+        let files =
+            partitur_core::testing::MemoryFiles::on_disk().with_settings_from(store.clone());
+        let mut app = App::load(
+            Box::new(backend.clone()),
+            Box::new(store.clone()),
+            Box::new(store),
+            Box::new(MemoryGit::new()),
+            Box::new(files.clone()),
+            backends,
+            default,
+            GlobalSettings::default(),
+            Box::new(partitur_core::testing::FixedClock::default()),
+        )
+        .unwrap();
+        let project = partitur_core::testing::open_project(&mut app, &files, dir.path()).unwrap();
+        let session = app
+            .new_session(project, partitur_core::Scope::Project)
+            .unwrap();
+        let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+        let notifier = notified(&mut state);
+        // The focus is told to the core directly, so the failure's update is the first to
+        // sync after boot: only boot's own sync lets it count as a change.
+        state.app.set_window_focused(false);
+        let request = backend
+            .calls()
+            .iter()
+            .find_map(partitur_core::testing::Call::as_new_session)
+            .map(|(request, _, _)| request)
+            .unwrap();
+
+        apply(
+            &mut state,
+            [Message::Backend(BackendEvent::RequestFailed {
+                request,
+                session: session.clone(),
+                error: partitur_core::SessionFailure::AgentExited,
+            })],
+        );
+
+        let bodies = shown_bodies(&notifier);
+        assert!(
+            bodies.iter().any(|body| body.ends_with("— failed")),
+            "{bodies:?}"
+        );
+    }
+
+    #[test]
     fn nothing_shows_while_the_window_is_focused() {
         let mut fixture = plain();
         let notifier = notified(&mut fixture.state);

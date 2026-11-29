@@ -4,8 +4,9 @@
 //! withdraws their notices; when it showed one, the desktop is asked to draw the user's
 //! attention to the window, as the taskbar or the dock does it. A click on a notice opens the
 //! session the core names for it, as picking it in the tree would, and raises the window; a
-//! click for a session that is no longer in the tree only raises the window. The first failure
-//! to show notices in a run shows in the error bar, and later ones do not.
+//! click for a session that is no longer in the tree only raises the window. Every failure to
+//! show notices is logged; the first in a run also shows in the error bar, and later ones do
+//! not.
 
 use iced::Task;
 use iced::window::{self, UserAttention};
@@ -29,6 +30,9 @@ pub(crate) fn update(state: &mut State, message: Message) -> Task<Message> {
 
 /// Does what the notifier reported, as the module describes.
 fn notifier_event(state: &mut State, event: NotifierEvent) -> Task<Message> {
+    if let NotifierEvent::Failed(error) = &event {
+        tracing::warn!(%error, "a desktop notification failed");
+    }
     match state.app.apply_notifier_event(event) {
         NotifierOutcome::Clicked(NoticeKey::Session(notified)) => open(state, &notified),
         NotifierOutcome::Report(error) => {
