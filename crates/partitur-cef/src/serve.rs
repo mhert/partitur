@@ -13,10 +13,10 @@
 //! write there from Chromium or a library it loads would land between two messages and read as a
 //! crash. So on Linux and macOS, before CEF starts, [`protocol_output`] moves the protocol onto a
 //! duplicate of standard output that is closed on exec, which no child inherits, and points
-//! descriptor 1 at standard error, whose lines Partitur hands on to its log. On Windows the writer keeps the
-//! standard output handle: redirecting it there takes `SetStdHandle`, a foreign call the crate's
-//! lints keep out, and Chromium starts its children with an explicit list of the handles they
-//! inherit rather than with all inheritable ones. Redirecting it there is left for when the
+//! descriptor 1 at standard error, whose lines Partitur hands on to its log. On Windows the writer
+//! keeps the standard output handle: redirecting it there takes `SetStdHandle`, a foreign call the
+//! crate's lints keep out, and Chromium starts its children with an explicit list of the handles
+//! they inherit rather than with all inheritable ones. Redirecting it there is left for when the
 //! Windows engine moves behind CEF's bootstrap executable.
 //!
 //! The writer, `widget-engine-out`, owns the protocol output and writes what it is handed ([`Out`]),
@@ -54,9 +54,9 @@ pub(crate) enum Out {
     End,
 }
 
-/// Where the protocol goes: on Linux and macOS a duplicate of standard output that is closed on exec, with
-/// descriptor 1 then pointed at standard error, so that no process CEF starts can write into the
-/// protocol. It must run once, before CEF starts.
+/// Where the protocol goes: on Linux and macOS a duplicate of standard output that is closed on
+/// exec, with descriptor 1 then pointed at standard error, so that no process CEF starts can write
+/// into the protocol. It must run once, before CEF starts.
 ///
 /// # Errors
 ///

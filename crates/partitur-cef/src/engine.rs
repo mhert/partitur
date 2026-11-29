@@ -16,10 +16,11 @@
 //! looked for first, beside the executable, one folder up and in `../lib/partitur`, and a start
 //! without one logs why and ends with exit code 1, as does a CEF that does not initialize. On
 //! macOS CEF finds its resources in its framework, which the engine and each helper process load
-//! from the bundle before their first CEF call; a process without it logs why and ends with exit
-//! code 1. There CEF also finds its helper apps in the bundle by itself, so it is not told a
-//! helper executable, and the browser process keeps its secrets in a mock keychain. The helper
-//! says hello ([`FromEngine::Hello`], with the protocol version and whether CEF runs sandboxed)
+//! from the bundle before their first CEF call and keep loaded until the process ends; a process
+//! without it logs why (a helper, whose log is not set up, on standard error, which Partitur's log
+//! takes over) and ends with exit code 1. There CEF also finds its helper apps in the bundle by
+//! itself, so it is not told a helper executable, and the browser process keeps its secrets in a
+//! mock keychain. The helper says hello ([`FromEngine::Hello`], with the protocol version and whether CEF runs sandboxed)
 //! once CEF's browser context exists and the widget schemes are installed. A context that does not
 //! come within ten seconds ends the helper with exit code 1 at once: CEF must not be shut down
 //! before its context exists, which would crash it.
@@ -133,17 +134,16 @@ pub(crate) fn subprocess() -> Option<i32> {
 /// Hands a helper process over to CEF; on macOS it first loads CEF's framework, and ends with exit
 /// code 1 without it.
 fn run_helper() -> i32 {
+    // A helper runs before the widget engine's log is set up, so the reason goes to standard
+    // error, which Partitur hands on to its log.
     #[cfg(target_os = "macos")]
-    let _framework = match std::env::current_exe()
+    if let Err(error) = std::env::current_exe()
         .map_err(|error| CefError::Initialize(format!("no path to this executable: {error}")))
-        .and_then(|exe| crate::mac::load_framework(&exe, true))
+        .and_then(|exe| crate::mac::ensure_framework(&exe, true))
     {
-        Ok(framework) => framework,
-        Err(error) => {
-            tracing::error!("{error}");
-            return 1;
-        }
-    };
+        eprintln!("{error}");
+        return 1;
+    }
     let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
     let args = cef::args::Args::new();
     let main_args = args.as_main_args();
@@ -191,15 +191,12 @@ pub(crate) fn serve(sandbox: bool, probe: bool) -> i32 {
         );
         return 1;
     }
-    // Loaded before the first CEF call, and kept until the process ends: dropped, it unloads CEF.
+    // Loaded before the first CEF call, and loaded until the process ends.
     #[cfg(target_os = "macos")]
-    let _framework = match crate::mac::load_framework(&exe, false) {
-        Ok(framework) => framework,
-        Err(error) => {
-            tracing::error!("{error}");
-            return 1;
-        }
-    };
+    if let Err(error) = crate::mac::ensure_framework(&exe, false) {
+        tracing::error!("{error}");
+        return 1;
+    }
     let sandbox = sandboxed(sandbox);
     let probe = cfg!(target_os = "linux") && sandbox && probe;
     let cache = match CacheDir::create() {
