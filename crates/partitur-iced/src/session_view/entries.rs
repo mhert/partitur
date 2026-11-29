@@ -50,7 +50,7 @@ use crate::selectable::{self, Text};
 use crate::theme::Tokens;
 use crate::viewer::{self, Shown};
 use crate::widgets::Widgets;
-use crate::{badge, layout, style, theme};
+use crate::{badge, style, theme};
 
 /// The space between two entries of the transcript, in logical pixels.
 pub(super) const ENTRY_GAP: f32 = 14.0;
@@ -568,10 +568,7 @@ pub(super) fn answer<'a>(
 ) -> Element<'a, Message> {
     match items {
         Some(items) => markdown::view_with(items, *answers, &Prose::<InAnswer>::new()),
-        // As wide as its paragraphs will be once it is parsed.
-        None => container(selectable::text(answer).line_height(LINE))
-            .max_width(layout::PROSE_WIDTH)
-            .into(),
+        None => selectable::text(answer).line_height(LINE).into(),
     }
 }
 

@@ -29,7 +29,6 @@ use iced::widget::scrollable;
 use partitur_core::{Entry, SentAttachment, SessionId};
 
 use super::entries::PREVIEW_HEIGHT;
-use crate::layout;
 use crate::theme::LINE_HEIGHT;
 
 /// The viewport height assumed before the scrollable has reported itself.
@@ -338,11 +337,9 @@ fn text(entry: &Entry) -> Option<&str> {
 }
 
 fn text_estimate(text: &str, width: f32) -> f32 {
-    // Prose stops at its measure, however wide the frame is.
-    let measure = width.min(layout::PROSE_WIDTH);
     // Truncation is intended: whole characters per line, whole lines.
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let per_line = ((measure / CHAR_WIDTH).floor().max(0.0) as usize).max(1);
+    let per_line = ((width / CHAR_WIDTH).floor().max(0.0) as usize).max(1);
     let lines: usize = text
         .lines()
         .map(|line| line.chars().count().div_ceil(per_line).max(1))

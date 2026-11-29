@@ -17,10 +17,6 @@ pub(crate) const FRAME_WIDTH: f32 = 1040.0;
 /// too narrow to centre the frame.
 pub(crate) const MARGIN_X: f32 = 40.0;
 
-/// The widest a paragraph of prose grows inside the frame, in logical pixels, so its lines
-/// stay readable; whatever has a box of its own fills the frame.
-pub(crate) const PROSE_WIDTH: f32 = 720.0;
-
 /// Places `content` in the frame every tab uses: at most [`FRAME_WIDTH`] wide, centered
 /// horizontally, with [`MARGIN_X`] left and right of it and `padding` above and below.
 pub(crate) fn framed<'a>(
