@@ -134,6 +134,14 @@ jobs:
       - name: Point the build at the CEF distribution
         shell: bash
         run: echo "CEF_PATH=$RUNNER_TEMP/cef" >> "$GITHUB_ENV"
+      - name: TEMPORARY - what CEF's framework declares
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ls "$RUNNER_TEMP/cef" || true
+          plutil -extract LSMinimumSystemVersion raw "$RUNNER_TEMP/cef/Chromium Embedded Framework.framework/Resources/Info.plist" || true
+          ls -la "$RUNNER_TEMP/cef/Chromium Embedded Framework.framework" "$RUNNER_TEMP/cef/Chromium Embedded Framework.framework/Libraries" || true
+          codesign -dv "$RUNNER_TEMP/cef/Chromium Embedded Framework.framework" || true
       # cef-dll-sys copies CEF's runtime beside the binaries only when its build script runs,
       # and a full rust-cache hit restores that script's output without running it, so the
       # binaries would find no libcef. The runtime is put there as the build script would. On
