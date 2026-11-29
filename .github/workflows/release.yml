@@ -153,9 +153,9 @@ jobs:
           fi
 
   # Every package carries what MCP App widgets need beside the binary: the pinned adapter with
-  # Partitur's widget patch (scripts/adapter-bundle.sh) and CEF's runtime
-  # (scripts/cef-runtime.sh on Linux and Windows, scripts/widget-engine-app.sh on macOS, out of the distribution export-cef-dir fetches and the cache keeps,
-  # as in ci.yml; the Arch package takes it from its PKGBUILD's sources). Each job asserts that its
+  # Partitur's widget patch (scripts/adapter-bundle.sh) and CEF's runtime (scripts/cef-runtime.sh
+  # on Linux and Windows, scripts/widget-engine-app.sh on macOS, out of the distribution
+  # export-cef-dir fetches and the cache keeps, as in ci.yml; the Arch package takes it from its PKGBUILD's sources). Each job asserts that its
   # package holds them and no `claude-agent-sdk-<platform>` package, whose Claude Code binary the
   # bundle leaves out on purpose.
   #
@@ -175,10 +175,13 @@ jobs:
   # why the declared lists are asserted rather than trusted to the smoke.
   #
   # The macOS job puts its bundle through scripts/smoke-macos.sh instead. It verifies the
-  # ad-hoc signature, checks `--version` and the adapter's `initialize`, and starts the bundle's binary with `--smoke` and
-  # no terminal on stdin, the way a Finder start has none. That proves the bundle is sealed,
-  # the window opens on the runner's real window session, and the login shell's environment
-  # is read and used, since the smoke fails unless the log says it came from the shell.
+  # ad-hoc signature and the widget engine app's, checks that the engine and its five helper
+  # apps carry LSUIElement and that the engine declares the minimum macOS CEF's framework was
+  # built for, checks `--version` and the adapter's `initialize`, and starts the bundle's binary
+  # with `--smoke` and no terminal on stdin, the way a Finder start has none. That proves the
+  # bundle is sealed, the window opens on the runner's real window session, the widget engine
+  # starts sandboxed, and the login shell's environment is read and used, since the smoke fails
+  # unless the log says it came from the shell.
   # The window draws through the software renderer (ICED_BACKEND=tiny-skia), as on Linux.
   # It does not prove the GPU path a user's Mac takes, wgpu over Metal; nor what Gatekeeper
   # shows for a bundle downloaded by a browser and quarantined, which CI cannot reproduce;
