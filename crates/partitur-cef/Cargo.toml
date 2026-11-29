@@ -26,6 +26,8 @@ module_name_repetitions = "allow"
 must_use_candidate = "allow"
 
 [dependencies]
+# CEF itself. On macOS its framework is loaded at run time rather than linked (see `src/mac.rs`).
+cef = { version = "156", default-features = false }
 partitur-core.workspace = true
 # The wire protocol the widget engine speaks with Partitur.
 partitur-widgets.workspace = true
@@ -34,14 +36,9 @@ tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
-# CEF widgets are not supported on macOS yet (see the crate documentation), so CEF is neither
-# fetched nor built there.
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-cef = { version = "156", default-features = false }
-
 # Moves the protocol off standard output before CEF starts, so that CEF's child processes, which
 # inherit standard output, cannot write into it.
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
 # Reads the user's wheel settings, by which CEF on Windows scales every wheel amount it is handed,

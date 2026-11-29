@@ -1,4 +1,4 @@
-//! The CEF runtime of the widget engine helper, on Linux and Windows.
+//! The CEF runtime of the widget engine helper, on Linux, Windows and macOS.
 //!
 //! [`serve`] runs CEF on the helper's main thread: `cef_initialize` there with CEF's
 //! multi-threaded message loop off, then CEF's own message loop until shutdown. That thread is
@@ -12,13 +12,17 @@
 //! [`subprocess`] must run before anything else in it. It reads only the arguments before a
 //! `--`.
 //!
-//! Without CEF's resources CEF aborts the whole process, so their folder is looked for first,
-//! beside the executable, one folder up and in `../lib/partitur`, and a start without one logs
-//! why and ends with exit code 1, as does a CEF that does not initialize. The helper says hello
-//! ([`FromEngine::Hello`], with the protocol version and whether CEF runs sandboxed) once CEF's
-//! browser context exists and the widget schemes are installed. A context that does not come
-//! within ten seconds ends the helper with exit code 1 at once: CEF must not be shut down before
-//! its context exists, which would crash it.
+//! Without CEF's resources CEF aborts the whole process, so on Linux and Windows their folder is
+//! looked for first, beside the executable, one folder up and in `../lib/partitur`, and a start
+//! without one logs why and ends with exit code 1, as does a CEF that does not initialize. On
+//! macOS CEF finds its resources in its framework, which the engine and each helper process load
+//! from the bundle before their first CEF call; a process without it logs why and ends with exit
+//! code 1. There CEF also finds its helper apps in the bundle by itself, so it is not told a
+//! helper executable, and the browser process keeps its secrets in a mock keychain. The helper
+//! says hello ([`FromEngine::Hello`], with the protocol version and whether CEF runs sandboxed)
+//! once CEF's browser context exists and the widget schemes are installed. A context that does not
+//! come within ten seconds ends the helper with exit code 1 at once: CEF must not be shut down
+//! before its context exists, which would crash it.
 //!
 //! On Linux CEF runs in the OS process sandbox unless the helper was told otherwise. A sandbox
 //! that cannot start aborts the helper; one that starts but does not work is found by the probe,
@@ -26,8 +30,10 @@
 //! page in a sandboxed renderer and waits up to thirty seconds for the page's message. When it
 //! comes, the probe's view closes and the hello goes out. When the page fails, or the time runs
 //! out, the helper shuts down and ends with [`PROBE_FAILED`], and Partitur starts it again
-//! without the sandbox. On Windows CEF needs its sandbox bootstrap, which Partitur does not ship
-//! yet, so it always runs without the sandbox, says so in its log and in its hello.
+//! without the sandbox. On macOS CEF is asked for its sandbox in the same way, with no probe; each
+//! helper process has to enter that sandbox itself, which is not in place yet. On Windows CEF
+//! needs its sandbox bootstrap, which Partitur does not ship yet, so it always runs without the
+//! sandbox, says so in its log and in its hello.
 //!
 //! [`Command::Shutdown`], from Partitur or at the end of the input, closes every view, waits for
 //! CEF to destroy the browsers, but at most five seconds, quits CEF's message loop and shuts CEF
@@ -76,11 +82,15 @@ const PROBE_VIEW: ViewId = ViewId(u64::MAX);
 /// stay off, so that none installed on the system (some desktops put theirs into Chromium's
 /// system folder) runs next to a widget. On Linux CEF renders through the headless Ozone
 /// platform: views are offscreen anyway, and under Wayland CEF would ignore the scale factor of
-/// a resize and paint at logical size.
+/// a resize and paint at logical size. On macOS CEF keeps its secrets in a mock keychain instead
+/// of the user's: the real one would ask the user for access, and the cache those secrets protect
+/// is thrown away at every start anyway.
 const BROWSER_SWITCHES: &[(&str, Option<&str>)] = &[
     ("disable-extensions", None),
     #[cfg(target_os = "linux")]
     ("ozone-platform", Some("headless")),
+    #[cfg(target_os = "macos")]
+    ("use-mock-keychain", None),
 ];
 
 /// What a process was started as, read from its arguments.
@@ -120,8 +130,20 @@ pub(crate) fn subprocess() -> Option<i32> {
     }
 }
 
-/// Hands a helper process over to CEF.
+/// Hands a helper process over to CEF; on macOS it first loads CEF's framework, and ends with exit
+/// code 1 without it.
 fn run_helper() -> i32 {
+    #[cfg(target_os = "macos")]
+    let _framework = match std::env::current_exe()
+        .map_err(|error| CefError::Initialize(format!("no path to this executable: {error}")))
+        .and_then(|exe| crate::mac::load_framework(&exe, true))
+    {
+        Ok(framework) => framework,
+        Err(error) => {
+            tracing::error!("{error}");
+            return 1;
+        }
+    };
     let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
     let args = cef::args::Args::new();
     let main_args = args.as_main_args();
@@ -130,8 +152,8 @@ fn run_helper() -> i32 {
     execute_process(Some(main_args), Some(&mut app), info)
 }
 
-/// Whether CEF runs in the OS process sandbox when `asked` is whether it should: on Linux as
-/// asked.
+/// Whether CEF runs in the OS process sandbox when `asked` is whether it should: on Linux and
+/// macOS as asked.
 #[cfg(not(windows))]
 fn sandboxed(asked: bool) -> bool {
     asked
@@ -161,6 +183,7 @@ pub(crate) fn serve(sandbox: bool, probe: bool) -> i32 {
             return 1;
         }
     };
+    #[cfg(not(target_os = "macos"))]
     if resources_dir(&exe).is_none() {
         tracing::error!(
             "CEF's resources are neither beside {} nor one folder up nor in ../lib/partitur",
@@ -168,6 +191,15 @@ pub(crate) fn serve(sandbox: bool, probe: bool) -> i32 {
         );
         return 1;
     }
+    // Loaded before the first CEF call, and kept until the process ends: dropped, it unloads CEF.
+    #[cfg(target_os = "macos")]
+    let _framework = match crate::mac::load_framework(&exe, false) {
+        Ok(framework) => framework,
+        Err(error) => {
+            tracing::error!("{error}");
+            return 1;
+        }
+    };
     let sandbox = sandboxed(sandbox);
     let probe = cfg!(target_os = "linux") && sandbox && probe;
     let cache = match CacheDir::create() {
@@ -178,7 +210,9 @@ pub(crate) fn serve(sandbox: bool, probe: bool) -> i32 {
         }
     };
     let _ = cef::api_hash(cef::sys::CEF_API_VERSION_LAST, 0);
-    let settings = match settings(cache.path(), sandbox) {
+    // On macOS CEF finds its helper apps in the bundle by itself.
+    let subprocess = (!cfg!(target_os = "macos")).then_some(exe.as_path());
+    let settings = match settings(cache.path(), sandbox, subprocess) {
         Ok(settings) => settings,
         Err(error) => {
             tracing::error!("{error}");
@@ -567,14 +601,13 @@ fn cef_string(path: &Path) -> CefString {
     CefString::from(path.to_string_lossy().as_ref())
 }
 
-/// CEF's settings for this run, cached under `root` and sandboxed when `sandbox` holds.
-fn settings(root: &Path, sandbox: bool) -> Result<Settings, CefError> {
-    let exe = std::env::current_exe()
-        .map_err(|error| CefError::Initialize(format!("no path to this executable: {error}")))?;
-    let resources = resources_dir(&exe);
+/// CEF's settings for this run, cached under `root`, sandboxed when `sandbox` holds and with
+/// `subprocess` as the executable of CEF's helper processes, or CEF's own choice without one.
+fn settings(root: &Path, sandbox: bool, subprocess: Option<&Path>) -> Result<Settings, CefError> {
+    let resources = own_resources()?;
     Ok(Settings {
         no_sandbox: c_int::from(!sandbox),
-        browser_subprocess_path: cef_string(&exe),
+        browser_subprocess_path: subprocess.map(cef_string).unwrap_or_default(),
         multi_threaded_message_loop: 0,
         windowless_rendering_enabled: 1,
         root_cache_path: cef_string(root),
@@ -591,9 +624,36 @@ fn settings(root: &Path, sandbox: bool) -> Result<Settings, CefError> {
     })
 }
 
+/// The folder of CEF's resources for this executable (see [`resources_dir`]).
+///
+/// # Errors
+///
+/// Fails when this executable has no path.
+#[cfg(not(target_os = "macos"))]
+fn own_resources() -> Result<Option<PathBuf>, CefError> {
+    let exe = std::env::current_exe()
+        .map_err(|error| CefError::Initialize(format!("no path to this executable: {error}")))?;
+    Ok(resources_dir(&exe))
+}
+
+/// No folder of CEF's resources: on macOS CEF finds them in its framework.
+///
+/// # Errors
+///
+/// Never fails here.
+#[cfg(target_os = "macos")]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the caller handles every platform's version alike, and the others can fail"
+)]
+fn own_resources() -> Result<Option<PathBuf>, CefError> {
+    Ok(None)
+}
+
 /// The folder holding CEF's resources (`icudtl.dat`, the `.pak` files and `locales`): next to
 /// the executable, one folder up (where Cargo puts them for test binaries in `deps`), or in
 /// `../lib/partitur` as packaged on Linux. `None` leaves the choice to CEF.
+#[cfg(not(target_os = "macos"))]
 fn resources_dir(exe: &Path) -> Option<PathBuf> {
     let dir = exe.parent()?;
     [
@@ -687,6 +747,7 @@ mod tests {
         assert_eq!(started_as(["--", "--type=renderer"]), Started::Other);
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn resources_are_found_next_to_one_folder_up_or_in_lib() {
         let root = std::env::temp_dir().join(format!("partitur-cef-test-{}", std::process::id()));
@@ -753,11 +814,13 @@ mod tests {
     }
 
     // The paths compare with Unix separators.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
     fn settings_are_offscreen_cached_in_root_and_private() {
+        #[cfg(target_os = "macos")]
+        crate::mac::test_framework();
         let root = Path::new("/tmp/partitur-cef-settings");
-        let made = settings(root, true).unwrap();
+        let made = settings(root, true, None).unwrap();
         assert_eq!(made.windowless_rendering_enabled, 1);
         assert_eq!(made.multi_threaded_message_loop, 0);
         assert_eq!(made.no_sandbox, 0);
@@ -770,10 +833,17 @@ mod tests {
             made.cache_path.to_string(),
             "/tmp/partitur-cef-settings/cache"
         );
-        assert_eq!(
-            made.browser_subprocess_path.to_string(),
-            std::env::current_exe().unwrap().to_string_lossy()
-        );
-        assert_eq!(settings(root, false).unwrap().no_sandbox, 1);
+        assert_eq!(settings(root, false, None).unwrap().no_sandbox, 1);
+    }
+
+    #[test]
+    fn settings_name_the_subprocess_only_when_given_one() {
+        #[cfg(target_os = "macos")]
+        crate::mac::test_framework();
+        let root = Path::new("/tmp/partitur-cef-settings");
+        let named = settings(root, true, Some(Path::new("/x/engine"))).unwrap();
+        assert_eq!(named.browser_subprocess_path.to_string(), "/x/engine");
+        let derived = settings(root, true, None).unwrap();
+        assert_eq!(derived.browser_subprocess_path.to_string(), "");
     }
 }

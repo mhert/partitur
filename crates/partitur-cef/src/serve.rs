@@ -11,9 +11,9 @@
 //! The protocol does not stay on file descriptor 1. Every process CEF starts (the zygote, the
 //! utility processes and the renderers forked from the zygote) inherits it, and a single stray
 //! write there from Chromium or a library it loads would land between two messages and read as a
-//! crash. So on Linux, before CEF starts, [`protocol_output`] moves the protocol onto a duplicate
-//! of standard output that is closed on exec, which no child inherits, and points descriptor 1 at
-//! standard error, whose lines Partitur hands on to its log. On Windows the writer keeps the
+//! crash. So on Linux and macOS, before CEF starts, [`protocol_output`] moves the protocol onto a
+//! duplicate of standard output that is closed on exec, which no child inherits, and points
+//! descriptor 1 at standard error, whose lines Partitur hands on to its log. On Windows the writer keeps the
 //! standard output handle: redirecting it there takes `SetStdHandle`, a foreign call the crate's
 //! lints keep out, and Chromium starts its children with an explicit list of the handles they
 //! inherit rather than with all inheritable ones. Redirecting it there is left for when the
@@ -28,9 +28,9 @@
 //! throttles the helper instead of queueing frames. The writer ends on [`Out::End`] or when
 //! Partitur's end of the pipe is gone.
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::fs::File;
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 use std::io::BufWriter;
 use std::io::{self, BufReader, Read, Write};
 use std::sync::mpsc::Receiver;
@@ -54,14 +54,14 @@ pub(crate) enum Out {
     End,
 }
 
-/// Where the protocol goes: on Linux a duplicate of standard output that is closed on exec, with
+/// Where the protocol goes: on Linux and macOS a duplicate of standard output that is closed on exec, with
 /// descriptor 1 then pointed at standard error, so that no process CEF starts can write into the
 /// protocol. It must run once, before CEF starts.
 ///
 /// # Errors
 ///
 /// Fails when standard output cannot be duplicated or descriptor 1 not redirected.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub(crate) fn protocol_output() -> io::Result<BufWriter<File>> {
     let protocol = rustix::io::fcntl_dupfd_cloexec(io::stdout(), 3)?;
     io::stdout().flush()?;
@@ -74,10 +74,10 @@ pub(crate) fn protocol_output() -> io::Result<BufWriter<File>> {
 /// # Errors
 ///
 /// Never fails here.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 #[expect(
     clippy::unnecessary_wraps,
-    reason = "the caller handles both platforms' versions alike, and Linux's can fail"
+    reason = "the caller handles every platform's version alike, and the Unix one can fail"
 )]
 pub(crate) fn protocol_output() -> io::Result<io::Stdout> {
     Ok(io::stdout())
@@ -256,14 +256,15 @@ mod tests {
     }
 
     /// Set in the copy of the test binary that [`the_protocol_leaves_fd_1_to_stray_writes`] runs.
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     const REDIRECT_CHILD: &str = "PARTITUR_CEF_TEST_REDIRECT_CHILD";
 
     // Once the protocol has moved, a stray write to fd 1, by the helper or by a process it starts
     // (which inherits fd 1 but not the protocol's descriptor), ends up on standard error, and the
     // protocol carries only its messages. The test runs itself again as a child process, so that
-    // the redirect does not touch the test harness.
-    #[cfg(target_os = "linux")]
+    // the redirect does not touch the test harness. Which descriptors the child holds is read from
+    // `/proc`, so on Linux only.
+    #[cfg(unix)]
     #[test]
     fn the_protocol_leaves_fd_1_to_stray_writes() {
         use std::process::{Command, Stdio};
@@ -273,15 +274,20 @@ mod tests {
             sandboxed: true,
         };
         if std::env::var_os(REDIRECT_CHILD).is_some() {
-            let protocol = std::fs::read_link("/proc/self/fd/1").unwrap();
-            eprintln!("protocol on {}", protocol.display());
+            #[cfg(target_os = "linux")]
+            {
+                let protocol = std::fs::read_link("/proc/self/fd/1").unwrap();
+                eprintln!("protocol on {}", protocol.display());
+            }
             let mut output = protocol_output().unwrap();
             io::stdout().write_all(b"stray from the helper\n").unwrap();
             io::stdout().flush().unwrap();
-            let child = Command::new("sh")
-                .args(["-c", "echo stray from a child; ls -l /proc/self/fd >&2"])
-                .status()
-                .unwrap();
+            let script = if cfg!(target_os = "linux") {
+                "echo stray from a child; ls -l /proc/self/fd >&2"
+            } else {
+                "echo stray from a child"
+            };
+            let child = Command::new("sh").args(["-c", script]).status().unwrap();
             assert!(child.success());
             write_from_engine(&mut output, &hello).unwrap();
             output.flush().unwrap();
@@ -313,28 +319,33 @@ mod tests {
         );
         assert!(stderr.contains("stray from the helper"), "{stderr}");
         assert!(stderr.contains("stray from a child"), "{stderr}");
-        // The child holds no descriptor of the protocol's pipe. Other pipes it may hold: whatever
-        // the test binary inherited without close-on-exec (a CI runner's, say) passes on to it.
-        let protocol = stderr
-            .lines()
-            .find_map(|line| line.strip_prefix("protocol on "))
-            .expect("the helper names its protocol's pipe");
-        assert!(protocol.starts_with("pipe:["), "{stderr}");
-        let held: Vec<&str> = stderr
-            .lines()
-            .filter(|line| line.contains(" -> ") && line.ends_with(protocol))
-            .collect();
-        assert!(held.is_empty(), "the child holds the protocol: {held:?}");
-        let stdout_and_stderr = |line: &&str| line.contains(" 1 -> ") || line.contains(" 2 -> ");
-        let stderr_pipe: Vec<&str> = stderr
-            .lines()
-            .filter(stdout_and_stderr)
-            .filter_map(|line| line.split(" -> ").nth(1))
-            .collect();
-        assert!(
-            matches!(stderr_pipe.as_slice(), [one, two] if one == two),
-            "fd 1 and 2 of the child are not the same standard error: {stderr}"
-        );
+        #[cfg(target_os = "linux")]
+        {
+            // The child holds no descriptor of the protocol's pipe. Other pipes it may hold:
+            // whatever the test binary inherited without close-on-exec (a CI runner's, say) passes
+            // on to it.
+            let protocol = stderr
+                .lines()
+                .find_map(|line| line.strip_prefix("protocol on "))
+                .expect("the helper names its protocol's pipe");
+            assert!(protocol.starts_with("pipe:["), "{stderr}");
+            let held: Vec<&str> = stderr
+                .lines()
+                .filter(|line| line.contains(" -> ") && line.ends_with(protocol))
+                .collect();
+            assert!(held.is_empty(), "the child holds the protocol: {held:?}");
+            let stdout_and_stderr =
+                |line: &&str| line.contains(" 1 -> ") || line.contains(" 2 -> ");
+            let stderr_pipe: Vec<&str> = stderr
+                .lines()
+                .filter(stdout_and_stderr)
+                .filter_map(|line| line.split(" -> ").nth(1))
+                .collect();
+            assert!(
+                matches!(stderr_pipe.as_slice(), [one, two] if one == two),
+                "fd 1 and 2 of the child are not the same standard error: {stderr}"
+            );
+        }
     }
 
     // The writer stops at the first write that fails, as when Partitur is gone: it returns
