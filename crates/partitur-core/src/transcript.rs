@@ -290,7 +290,10 @@ impl Transcript {
             TranscriptRecord::Usage { used, size } => self.usage = Some((*used, *size)),
             TranscriptRecord::ConfigOptions(_)
             | TranscriptRecord::Title(_)
-            | TranscriptRecord::RunningBackground(_) => {}
+            | TranscriptRecord::RunningBackground(_)
+            | TranscriptRecord::StartCommit { .. }
+            | TranscriptRecord::ReviewRequested { .. }
+            | TranscriptRecord::ReviewClosed { .. } => {}
             TranscriptRecord::ConfigRejected { option, error, .. } => self
                 .entries
                 .push(Entry::Notice(format!("could not change {option}: {error}"))),

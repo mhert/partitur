@@ -24,6 +24,7 @@ pub mod process;
 mod project;
 mod question;
 mod record;
+mod review;
 mod session;
 mod settings;
 mod split_draft;
@@ -69,7 +70,7 @@ pub use history_marks::HistoryMarks;
 pub use ids::{
     BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId,
     InvalidBackendId, InvalidRepositoryId, PermissionId, PermissionOptionId, ProjectId, ProposalId,
-    QuestionId, RepositoryId, RequestId, SessionId, ToolCallId,
+    QuestionId, RepositoryId, RequestId, ReviewId, SessionId, ToolCallId,
 };
 pub use instructions::{InstructionFile, InstructionScope, SkippedInstruction};
 pub use jump::{JumpEntry, JumpModel};
@@ -83,6 +84,7 @@ pub use process::{ProcessEnv, ProcessEnvSetter, canonical, no_window};
 pub use project::{Project, Repository};
 pub use question::{QUESTION_INSTRUCTIONS, Question, QuestionOption, QuestionOutcome};
 pub use record::TranscriptRecord;
+pub use review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
 pub use semver::Version;
 pub use session::{
     BranchChoice, BranchKind, BranchMode, Fold, Folder, Role, Scope, Session, Status, TitleSource,

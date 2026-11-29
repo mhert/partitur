@@ -65,6 +65,8 @@ fn plain_session() -> Session {
         seen_branch: None,
         resolved_cwd: None,
         history: None,
+        review: crate::ReviewMode::None,
+        review_state: None,
     }
 }
 

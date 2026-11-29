@@ -105,6 +105,10 @@ uuid_id!(
     /// Identifies one question a session asked the user.
     QuestionId
 );
+uuid_id!(
+    /// Identifies one review of a session's commits.
+    ReviewId
+);
 
 string_id!(
     /// The session identifier a backend assigned, opaque to Partitur.

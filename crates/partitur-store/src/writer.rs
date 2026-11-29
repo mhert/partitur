@@ -394,6 +394,8 @@ mod tests {
             seen_branch: None,
             resolved_cwd: None,
             history: Some(partitur_core::HistoryMarks::default()),
+            review: partitur_core::ReviewMode::None,
+            review_state: None,
         }
     }
 
@@ -445,7 +447,7 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_append_raises_a_format_1_folder_to_format_2() {
+    fn a_queued_append_raises_a_format_1_folder_to_format_3() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("format.json"), "{\"format\": 1}").unwrap();
         let (writer, mut receiver) = start(dir.path());
@@ -455,14 +457,14 @@ mod tests {
         assert_eq!(events(&writer, &mut receiver), []);
         assert_eq!(
             fs::read_to_string(dir.path().join("format.json")).unwrap(),
-            "{\n  \"format\": 2\n}"
+            "{\n  \"format\": 3\n}"
         );
     }
 
     #[test]
     fn a_queued_append_into_a_newer_format_fails() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("format.json"), "{\"format\": 3}").unwrap();
+        fs::write(dir.path().join("format.json"), "{\"format\": 4}").unwrap();
         let (writer, mut receiver) = start(dir.path());
         let (project, session) = (ProjectId::new(), SessionId::new());
 

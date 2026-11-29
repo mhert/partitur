@@ -49,6 +49,7 @@ use crate::orchestrator::{
 use crate::project::{Project, Repository};
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
+use crate::review::ReviewMode;
 use crate::session::{Role, Scope, Session, Status, TitleSource, Workspace, split_skill};
 use crate::settings::{GlobalSettings, ProjectSettings};
 use crate::store::{LoadId, Store, StoreCommand, StoreError, StoreEvent, StoreQueue};
@@ -1034,6 +1035,8 @@ impl App {
             question: None,
             wait_reported: None,
             seen_branch: None,
+            review: ReviewMode::None,
+            review_state: None,
             resolved_cwd: None,
             history: Some(HistoryMarks::default()),
         };

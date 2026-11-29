@@ -1,15 +1,16 @@
 //! The [`Store`] port on JSON and JSON-lines files.
 //!
-//! The data folder carries a format version, `format.json` (`{"format": 2}`), next to
+//! The data folder carries a format version, `format.json` (`{"format": 3}`), next to
 //! `projects.json`. v0.4.0 reads `projects.json` as a bare JSON list, so that file keeps
 //! exactly that shape and the version lives in a file of its own, which v0.4.0 never looks
 //! at. A folder without `format.json` is format 1, and format 0 does not exist. Format 2 adds
 //! sessions that work on existing branches and worktrees, which a format 1 Partitur cannot
-//! read; format 1 data reads unchanged as format 2.
+//! read; format 1 data reads unchanged as format 2. Format 3 adds the review records of a session's
+//! history, which a format 2 Partitur cannot read; format 2 data reads unchanged as format 3.
 //! The first write of a store, whether of the projects, the sessions or a history record,
 //! writes `format.json` first whenever it is missing or older than [`FORMAT`], since data is
-//! only in format 2 once the file says so: a crash after it leaves format 1 data marked as
-//! format 2, which reads the same. The store then remembers that the folder is in its format
+//! only in the current format once the file says so: a crash after it leaves older data marked
+//! as the current format, which reads the same. The store then remembers that the folder is in its format
 //! and does not check again. A folder whose format is newer than [`FORMAT`] is refused with
 //! [`StoreError::NewerFormat`], on load and on every write, so an older Partitur never reads or
 //! overwrites data it does not understand.
@@ -40,7 +41,7 @@ use crate::paths::StatePaths;
 use crate::settings_file::{TEMPLATE, parse};
 
 /// The data format this version of the store reads and writes.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 /// The content of `format.json`.
 #[derive(Serialize, Deserialize)]
@@ -54,8 +55,8 @@ struct UpdateFile {
     dismissed: String,
 }
 
-/// Brings data stored in format `found` up to [`FORMAT`]. Format 1 data is format 2 data as it
-/// is, so there is nothing to do; a newer format is refused.
+/// Brings data stored in format `found` up to [`FORMAT`]. Formats 1 and 2 are format 3 data as
+/// they are, so there is nothing to do; a newer format is refused.
 fn migrate(found: u32, path: &Path) -> Result<(), StoreError> {
     if found > FORMAT {
         return Err(StoreError::NewerFormat {
@@ -560,6 +561,8 @@ mod tests {
             seen_branch: None,
             resolved_cwd: None,
             history: Some(partitur_core::HistoryMarks::default()),
+            review: partitur_core::ReviewMode::None,
+            review_state: None,
         }
     }
 
@@ -898,7 +901,7 @@ mod tests {
         }
         assert_eq!(
             fs::read_to_string(dir.path().join("format.json")).unwrap(),
-            "{\n  \"format\": 2\n}"
+            "{\n  \"format\": 3\n}"
         );
         assert_eq!(store(dir.path()).load_projects().unwrap(), projects);
     }
@@ -909,17 +912,17 @@ mod tests {
         let projects = vec![project("one")];
         store(dir.path()).save_projects(&projects).unwrap();
         let projects_json = fs::read(dir.path().join("projects.json")).unwrap();
-        fs::write(dir.path().join("format.json"), "{\"format\": 3}").unwrap();
+        fs::write(dir.path().join("format.json"), "{\"format\": 4}").unwrap();
         let store = store(dir.path());
 
         assert!(matches!(
             store.load_projects(),
-            Err(StoreError::NewerFormat { found: 3, known: 2, ref path }) if *path == dir.path().join("format.json")
+            Err(StoreError::NewerFormat { found: 4, known: 3, ref path }) if *path == dir.path().join("format.json")
         ));
         // Saving must not overwrite what a newer Partitur wrote.
         assert!(matches!(
             store.save_projects(&[]),
-            Err(StoreError::NewerFormat { found: 3, known: 2, ref path }) if *path == dir.path().join("format.json")
+            Err(StoreError::NewerFormat { found: 4, known: 3, ref path }) if *path == dir.path().join("format.json")
         ));
         assert_eq!(
             fs::read(dir.path().join("projects.json")).unwrap(),
@@ -927,12 +930,12 @@ mod tests {
         );
         assert_eq!(
             fs::read_to_string(dir.path().join("format.json")).unwrap(),
-            "{\"format\": 3}"
+            "{\"format\": 4}"
         );
     }
 
     #[test]
-    fn a_format_1_folder_loads_and_is_written_as_format_2() {
+    fn a_format_1_folder_loads_and_is_written_as_format_3() {
         let dir = tempfile::tempdir().unwrap();
         let projects = vec![project("one")];
         store(dir.path()).save_projects(&projects).unwrap();
@@ -944,9 +947,34 @@ mod tests {
 
         assert_eq!(
             fs::read_to_string(dir.path().join("format.json")).unwrap(),
-            "{\n  \"format\": 2\n}"
+            "{\n  \"format\": 3\n}"
         );
         assert_eq!(store.load_projects().unwrap(), projects);
+    }
+
+    #[test]
+    fn format_2_data_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let projects = vec![project("one")];
+        store(dir.path()).save_projects(&projects).unwrap();
+        fs::write(dir.path().join("format.json"), "{\"format\": 2}").unwrap();
+
+        assert_eq!(store(dir.path()).load_projects().unwrap(), projects);
+    }
+
+    #[test]
+    fn format_4_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("format.json"), "{\"format\": 4}").unwrap();
+
+        assert!(matches!(
+            store(dir.path()).load_projects(),
+            Err(StoreError::NewerFormat {
+                found: 4,
+                known: 3,
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -962,12 +990,12 @@ mod tests {
         ));
         assert_eq!(
             fs::read_to_string(dir.path().join("format.json")).unwrap(),
-            "{\n  \"format\": 2\n}"
+            "{\n  \"format\": 3\n}"
         );
     }
 
     #[test]
-    fn a_format_1_folder_whose_first_write_is_a_session_save_ends_at_format_2() {
+    fn a_format_1_folder_whose_first_write_is_a_session_save_ends_at_format_3() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("format.json"), "{\"format\": 1}").unwrap();
         let project = ProjectId::new();
@@ -978,12 +1006,12 @@ mod tests {
 
         assert_eq!(
             fs::read_to_string(dir.path().join("format.json")).unwrap(),
-            "{\n  \"format\": 2\n}"
+            "{\n  \"format\": 3\n}"
         );
     }
 
     #[test]
-    fn a_format_1_folder_whose_first_write_is_a_record_ends_at_format_2() {
+    fn a_format_1_folder_whose_first_write_is_a_record_ends_at_format_3() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("format.json"), "{\"format\": 1}").unwrap();
 
@@ -997,20 +1025,20 @@ mod tests {
 
         assert_eq!(
             fs::read_to_string(dir.path().join("format.json")).unwrap(),
-            "{\n  \"format\": 2\n}"
+            "{\n  \"format\": 3\n}"
         );
     }
 
     #[test]
     fn sessions_and_records_are_not_written_into_a_newer_format() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("format.json"), "{\"format\": 3}").unwrap();
+        fs::write(dir.path().join("format.json"), "{\"format\": 4}").unwrap();
         let store = store(dir.path());
         let project = ProjectId::new();
 
         assert!(matches!(
             store.save_sessions(project.clone(), &[session(&project, "a")]),
-            Err(StoreError::NewerFormat { found: 3, .. })
+            Err(StoreError::NewerFormat { found: 4, .. })
         ));
         assert!(matches!(
             store.append_record(
@@ -1018,7 +1046,7 @@ mod tests {
                 SessionId::new(),
                 &TranscriptRecord::Notice("x".into()),
             ),
-            Err(StoreError::NewerFormat { found: 3, .. })
+            Err(StoreError::NewerFormat { found: 4, .. })
         ));
         assert_eq!(file_names(dir.path()), vec!["format.json".to_string()]);
     }
@@ -1049,13 +1077,13 @@ mod tests {
     #[test]
     fn a_current_format_file_is_left_as_it_is() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("format.json"), "{\"format\": 2}").unwrap();
+        fs::write(dir.path().join("format.json"), "{\"format\": 3}").unwrap();
 
         store(dir.path()).save_projects(&[project("one")]).unwrap();
 
         assert_eq!(
             fs::read_to_string(dir.path().join("format.json")).unwrap(),
-            "{\"format\": 2}"
+            "{\"format\": 3}"
         );
     }
 

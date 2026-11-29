@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::archive::Archived;
 use crate::history_marks::HistoryMarks;
+use crate::review::{ReviewMode, ReviewState};
 
 use crate::ids::{
     BackendId, BackendSessionId, ConfigValueId, ProjectId, QuestionId, RepositoryId, SessionId,
@@ -508,6 +509,12 @@ pub struct Session {
     /// git saw it on, which a later branch is compared with; `None` until a reading saw one,
     /// and for every other session.
     pub seen_branch: Option<String>,
+    /// When the user reviews the session's commits; fixed when the session is created, and
+    /// [`ReviewMode::None`] in sessions saved before reviews existed.
+    pub review: ReviewMode,
+    /// Where the session's reviews stand; `None` until its start commit is known, and for a
+    /// session that is not reviewed.
+    pub review_state: Option<ReviewState>,
     /// The session's folder as the latest reading of git resolved it, through a symlink say,
     /// when that differs from `cwd`; the Git card counts both as the session's folder, also
     /// while it is archived or before git is read after a restart. `None` while no reading
@@ -581,6 +588,10 @@ struct SessionWire {
     role: Option<Role>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     history: Option<HistoryMarks>,
+    #[serde(default, skip_serializing_if = "ReviewMode::is_none")]
+    review: ReviewMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_state: Option<ReviewState>,
 }
 
 impl From<SessionWire> for Session {
@@ -621,6 +632,8 @@ impl From<SessionWire> for Session {
             seen_branch: wire.seen_branch,
             resolved_cwd: wire.resolved_cwd,
             history: wire.history,
+            review: wire.review,
+            review_state: wire.review_state,
         }
     }
 }
@@ -658,6 +671,8 @@ impl From<Session> for SessionWire {
             resolved_cwd: session.resolved_cwd,
             role: Some(session.role),
             history: session.history,
+            review: session.review,
+            review_state: session.review_state,
         }
     }
 }
@@ -1092,6 +1107,27 @@ mod tests {
             let read: Session = serde_json::from_value(rewritten).unwrap();
             assert_eq!(read, session);
         }
+    }
+
+    #[test]
+    fn old_session_json_loads_with_review_none() {
+        let session: Session = serde_json::from_str(V0_4_0_SESSION).unwrap();
+        assert_eq!(session.review, ReviewMode::None);
+        assert_eq!(session.review_state, None);
+        let json = serde_json::to_value(&session).unwrap();
+        assert!(json.get("review").is_none());
+        assert!(json.get("review_state").is_none());
+    }
+
+    #[test]
+    fn review_fields_round_trip() {
+        let mut session: Session = serde_json::from_str(V0_4_0_SESSION).unwrap();
+        session.review = ReviewMode::EachUnit;
+        session.review_state = Some(ReviewState::started("abc".into()));
+        let json = serde_json::to_value(&session).unwrap();
+        assert_eq!(json["review"], "each_unit");
+        assert_eq!(json["review_state"]["round_start"], "abc");
+        assert_eq!(serde_json::from_value::<Session>(json).unwrap(), session);
     }
 
     #[test]

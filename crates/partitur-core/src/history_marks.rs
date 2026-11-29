@@ -86,7 +86,10 @@ fn shown(record: &TranscriptRecord) -> Shown {
         | TranscriptRecord::RunningBackground(_)
         | TranscriptRecord::ConfigOptions(_)
         | TranscriptRecord::ProposalDecided { .. }
-        | TranscriptRecord::QuestionClosed { .. } => Shown::Nothing,
+        | TranscriptRecord::QuestionClosed { .. }
+        | TranscriptRecord::StartCommit { .. }
+        | TranscriptRecord::ReviewRequested { .. }
+        | TranscriptRecord::ReviewClosed { .. } => Shown::Nothing,
         TranscriptRecord::Notice(_) | TranscriptRecord::ConfigRejected { .. } => Shown::Notice,
         TranscriptRecord::UserText(_)
         | TranscriptRecord::UserAttachments(_)

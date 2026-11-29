@@ -37,6 +37,9 @@ const EVERY_KIND: &[&str] = &[
     r#"{"ChildPrompted":{"child":"6f1c1d8e-2b4a-4c3e-9f5d-1a2b3c4d5e6f","prompt":"go"}}"#,
     r#"{"TitleProposed":{"child":"6f1c1d8e-2b4a-4c3e-9f5d-1a2b3c4d5e6f","repository":"api","title":"t","proposed":"u","by_user":false}}"#,
     r#"{"Workflow":{"at":1,"event":{"superpowers":{"start_session":{"topic":"login"}}}}}"#,
+    r#"{"StartCommit":{"sha":"abc"}}"#,
+    r#"{"ReviewRequested":{"review":{"id":"7d5b3a10-2c4e-4f6a-8b9c-0d1e2f3a4b5c","from":"a","to":"b","summary":"s","requested_at":1,"rewritten":false}}}"#,
+    r#"{"ReviewClosed":{"id":"7d5b3a10-2c4e-4f6a-8b9c-0d1e2f3a4b5c","decision":"changes"}}"#,
 ];
 
 fn every_kind() -> Vec<TranscriptRecord> {

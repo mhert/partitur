@@ -15,9 +15,10 @@ use crate::backend::{
 };
 use crate::ids::{
     ConfigId, ConfigValueId, PermissionId, PermissionOptionId, ProposalId, QuestionId,
-    RepositoryId, SessionId, ToolCallId,
+    RepositoryId, ReviewId, SessionId, ToolCallId,
 };
 use crate::question::{Question, QuestionOutcome};
+use crate::review::{OpenReview, ReviewDecision};
 use crate::workflow::{Decider, WorkflowEvent};
 
 /// One entry of a session's history: an [`AgentUpdate`] its backend reported, or something
@@ -176,6 +177,26 @@ pub enum TranscriptRecord {
         id: QuestionId,
         /// How it was closed.
         outcome: QuestionOutcome,
+        /// Who closed it; the user when the record does not say.
+        #[serde(default, skip_serializing_if = "Decider::is_user")]
+        decider: Decider,
+    },
+    /// The commit the session's work starts from, which its reviews count from.
+    StartCommit {
+        /// The commit's hash.
+        sha: String,
+    },
+    /// The agent asked the user to review its commits.
+    ReviewRequested {
+        /// The review that was opened.
+        review: OpenReview,
+    },
+    /// A review was decided or replaced.
+    ReviewClosed {
+        /// The review that was closed.
+        id: ReviewId,
+        /// How it was closed.
+        decision: ReviewDecision,
         /// Who closed it; the user when the record does not say.
         #[serde(default, skip_serializing_if = "Decider::is_user")]
         decider: Decider,
@@ -411,6 +432,9 @@ impl TryFrom<TranscriptRecord> for AgentUpdate {
             | TranscriptRecord::ProposalDecided { .. }
             | TranscriptRecord::QuestionAsked { .. }
             | TranscriptRecord::QuestionClosed { .. }
+            | TranscriptRecord::StartCommit { .. }
+            | TranscriptRecord::ReviewRequested { .. }
+            | TranscriptRecord::ReviewClosed { .. }
             | TranscriptRecord::OrchestratorPrompt(_)
             | TranscriptRecord::PartiturPrompt(_)
             | TranscriptRecord::ChildResult { .. }
@@ -477,6 +501,9 @@ mod tests {
             TranscriptRecord::ProposalDecided { .. } => "ProposalDecided",
             TranscriptRecord::QuestionAsked { .. } => "QuestionAsked",
             TranscriptRecord::QuestionClosed { .. } => "QuestionClosed",
+            TranscriptRecord::StartCommit { .. } => "StartCommit",
+            TranscriptRecord::ReviewRequested { .. } => "ReviewRequested",
+            TranscriptRecord::ReviewClosed { .. } => "ReviewClosed",
             TranscriptRecord::OrchestratorPrompt(_) => "OrchestratorPrompt",
             TranscriptRecord::PartiturPrompt(_) => "PartiturPrompt",
             TranscriptRecord::ChildResult { .. } => "ChildResult",
@@ -486,8 +513,16 @@ mod tests {
         }
     }
 
-    /// How many kinds [`kind`] names: every one of them is in the v0.4.0 fixture.
-    const KINDS: usize = 27;
+    /// One history line of each kind format 3 added, with the optional field both set and left
+    /// out.
+    const FORMAT_3_HISTORY: &str = include_str!("../tests/fixtures/format_3_history.jsonl");
+
+    /// How many kinds [`kind`] names: every one of them is in the v0.4.0 fixture or in the
+    /// format 3 one.
+    const KINDS: usize = 30;
+
+    /// How many of them the v0.4.0 fixture holds.
+    const V0_4_0_KINDS: usize = 27;
 
     #[test]
     fn v0_4_0_history_lines_load_as_records() {
@@ -500,7 +535,33 @@ mod tests {
             assert!(line.starts_with(&format!("{{\"{kind}\"")) || line == format!("\"{kind}\""));
             kinds.insert(kind);
         }
+        assert_eq!(kinds.len(), V0_4_0_KINDS, "{kinds:?}");
+    }
+
+    #[test]
+    fn format_3_history_parses() {
+        assert_eq!(FORMAT_3_HISTORY.lines().count(), 4);
+        let mut kinds = std::collections::BTreeSet::new();
+        for line in V0_4_0_HISTORY.lines().chain(FORMAT_3_HISTORY.lines()) {
+            let record: TranscriptRecord = serde_json::from_str(line).unwrap();
+            assert_eq!(serde_json::to_string(&record).unwrap(), line);
+            let kind = kind(&record);
+            assert!(line.starts_with(&format!("{{\"{kind}\"")) || line == format!("\"{kind}\""));
+            kinds.insert(kind);
+        }
         assert_eq!(kinds.len(), KINDS, "{kinds:?}");
+        for line in FORMAT_3_HISTORY.lines() {
+            let record: TranscriptRecord = serde_json::from_str(line).unwrap();
+            assert_eq!(AgentUpdate::try_from(record.clone()), Err(record), "{line}");
+        }
+        let closed: Vec<_> = FORMAT_3_HISTORY
+            .lines()
+            .filter_map(|line| match serde_json::from_str(line) {
+                Ok(TranscriptRecord::ReviewClosed { decider, .. }) => Some(decider),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(closed, [Decider::User, Decider::Orchestrator]);
     }
 
     #[test]

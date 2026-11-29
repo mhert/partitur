@@ -83,6 +83,7 @@ use crate::ids::{
 use crate::orchestrator::{is_orchestrator, orchestrated_repositories};
 use crate::project::{Project, Repository};
 use crate::record::TranscriptRecord;
+use crate::review::ReviewMode;
 use crate::session::{
     BranchChoice, BranchKind, BranchMode, Folder, Role, Scope, Session, Status, Workspace,
 };
@@ -1202,6 +1203,8 @@ impl Draft {
             question: None,
             wait_reported: None,
             seen_branch: None,
+            review: ReviewMode::None,
+            review_state: None,
             resolved_cwd: None,
             history: Some(HistoryMarks::default()),
         })
