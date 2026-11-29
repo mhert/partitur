@@ -10,6 +10,14 @@
 //! missing or does not load. Once loaded, the framework stays loaded until the process ends: its
 //! loader, which would unload CEF when dropped, is kept in a static that is never dropped, since
 //! threads such as the reader of standard input may still call into CEF after `serve` returns.
+//!
+//! CEF takes the outermost app bundle around the executable as the application's main bundle,
+//! looks for its framework and helper apps in that bundle's `Contents/Frameworks` and crashes in
+//! `cef_initialize` when they are not there, as when the engine app sits inside `Partitur.app`.
+//! So [`bundle`] names the engine app itself, the folder three up from the engine's executable,
+//! and the framework in its `Contents/Frameworks`, which the engine tells CEF; CEF hands both on
+//! to its helper processes. Where the engine app, the framework and the sandbox library are is
+//! worked out from the executable's path alone, without resolving links.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -19,6 +27,7 @@ use objc2::runtime::NSObjectProtocol as _;
 use objc2::{ClassType as _, MainThreadMarker};
 
 use crate::CefError;
+use crate::engine::Bundle;
 
 /// The folder of CEF's framework.
 pub(crate) const FRAMEWORK: &str = "Chromium Embedded Framework.framework";
@@ -38,6 +47,32 @@ static LOADED: OnceLock<LibraryLoader> = OnceLock::new();
 pub(crate) fn framework_binary(exe: &Path, helper: bool) -> Option<PathBuf> {
     let up = if helper { "../../.." } else { "../Frameworks" };
     Some(exe.parent()?.join(up).join(FRAMEWORK).join(BINARY))
+}
+
+/// The app bundle the engine's executable `exe` runs in: the folder that holds its
+/// `Contents/MacOS`, three folders up, named without `..` so that it stays an absolute path when
+/// `exe` is one. `None` when `exe` sits fewer than three folders deep.
+fn engine_app(exe: &Path) -> Option<&Path> {
+    exe.ancestors().nth(3)
+}
+
+/// The main bundle and framework CEF is told for the engine's executable `exe` (see the module
+/// documentation): the engine app, and [`FRAMEWORK`] in its `Contents/Frameworks`.
+///
+/// # Errors
+///
+/// Fails, naming `exe`, when it sits fewer than three folders deep, so in no app bundle.
+pub(crate) fn bundle(exe: &Path) -> Result<Bundle, CefError> {
+    let main = engine_app(exe).ok_or_else(|| {
+        CefError::Initialize(format!(
+            "{} is not inside an app bundle's Contents/MacOS",
+            exe.display()
+        ))
+    })?;
+    Ok(Bundle {
+        main: main.to_path_buf(),
+        framework: main.join("Contents/Frameworks").join(FRAMEWORK),
+    })
 }
 
 /// Loads CEF's framework for the executable `exe`, a `helper` or the main process, unless it is
@@ -281,6 +316,43 @@ mod tests {
             framework_binary(Path::new("/F/H.app/Contents/MacOS/H"), true),
             Some(PathBuf::from(
                 "/F/H.app/Contents/MacOS/../../../Chromium Embedded Framework.framework/Chromium Embedded Framework"
+            ))
+        );
+    }
+
+    // Inside Partitur.app, CEF's own default would be Partitur.app; the engine app is meant.
+    #[test]
+    fn the_bundle_is_the_engine_app_even_inside_another_app() {
+        let exe = Path::new(
+            "/A/Partitur.app/Contents/Helpers/partitur-widget-engine.app/Contents/MacOS/partitur-widget-engine",
+        );
+        assert_eq!(
+            bundle(exe).unwrap(),
+            Bundle {
+                main: PathBuf::from("/A/Partitur.app/Contents/Helpers/partitur-widget-engine.app"),
+                framework: PathBuf::from(
+                    "/A/Partitur.app/Contents/Helpers/partitur-widget-engine.app/Contents/Frameworks/Chromium Embedded Framework.framework"
+                ),
+            }
+        );
+    }
+
+    #[test]
+    fn an_executable_in_no_bundle_has_none() {
+        let error = bundle(Path::new("/MacOS/engine")).unwrap_err();
+        assert!(error.to_string().contains("/MacOS/engine"), "{error}");
+        assert_eq!(
+            engine_app(Path::new("/E.app/Contents/MacOS/engine")),
+            Some(Path::new("/E.app"))
+        );
+    }
+
+    #[test]
+    fn a_helper_finds_the_sandbox_library_in_the_framework() {
+        assert_eq!(
+            sandbox_library(Path::new("/F/H.app/Contents/MacOS/H")),
+            Some(PathBuf::from(
+                "/F/H.app/Contents/MacOS/../../../Chromium Embedded Framework.framework/Libraries/libcef_sandbox.dylib"
             ))
         );
     }

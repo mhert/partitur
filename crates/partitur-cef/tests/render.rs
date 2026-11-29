@@ -11,9 +11,11 @@
 //! started it. The helper is then found beside the folder of this test binary
 //! (`target/<profile>/`, where Cargo puts binaries and CEF's runtime). On macOS, where the engine
 //! runs only inside its app bundle, `scripts/widget-engine-app.sh` then assembles
-//! `partitur-widget-engine.app` in that folder from the helper and CEF's distribution, which
-//! `CEF_PATH` must name, and the tests start the engine inside it, with the patience Partitur
-//! gives it there. One helper serves every test, each on a view of its own, which keeps the run to
+//! `partitur-widget-engine.app` from the helper and CEF's distribution, which `CEF_PATH` must
+//! name, nested as a release nests it in `Partitur.app`: in `partitur-render.app/Contents/Helpers`
+//! inside that folder, a bare folder named like an app, which is enough for CEF to take it as the
+//! outermost bundle. The tests start the engine inside it, with the patience Partitur gives it
+//! there, and so guard that the engine runs nested in another app. One helper serves every test, each on a view of its own, which keeps the run to
 //! one CEF start.
 //!
 //! On Linux the tests need a display: without `DISPLAY` or `WAYLAND_DISPLAY` they are skipped with
@@ -124,9 +126,9 @@ fn helper() -> Result<PathBuf, String> {
     }
 }
 
-/// Assembles the widget engine app in `profile_dir` from the engine built there and CEF's
-/// distribution in `CEF_PATH`, with Partitur's own script, and returns the engine's executable
-/// inside it.
+/// Assembles the widget engine app from the engine built in `profile_dir` and CEF's distribution
+/// in `CEF_PATH`, with Partitur's own script, nested as in a release: in
+/// `<profile_dir>/partitur-render.app/Contents/Helpers`. Returns the engine's executable inside it.
 fn engine_app(profile_dir: &std::path::Path) -> Result<PathBuf, String> {
     let cef = std::env::var_os("CEF_PATH").ok_or_else(|| {
         "CEF_PATH must name CEF's distribution: the widget engine app is assembled from it"
@@ -134,11 +136,14 @@ fn engine_app(profile_dir: &std::path::Path) -> Result<PathBuf, String> {
     })?;
     let script =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/widget-engine-app.sh");
+    let helpers = profile_dir.join("partitur-render.app/Contents/Helpers");
+    std::fs::create_dir_all(&helpers)
+        .map_err(|error| format!("{} could not be made: {error}", helpers.display()))?;
     let status = std::process::Command::new("sh")
         .arg(&script)
         .arg(&cef)
         .arg(profile_dir.join("partitur-widget-engine"))
-        .arg(profile_dir)
+        .arg(&helpers)
         .status()
         .map_err(|error| format!("{} could not be run: {error}", script.display()))?;
     if !status.success() {
@@ -146,7 +151,7 @@ fn engine_app(profile_dir: &std::path::Path) -> Result<PathBuf, String> {
             "the widget engine app was not assembled ({status})"
         ));
     }
-    Ok(profile_dir.join("partitur-widget-engine.app/Contents/MacOS/partitur-widget-engine"))
+    Ok(helpers.join("partitur-widget-engine.app/Contents/MacOS/partitur-widget-engine"))
 }
 
 /// Builds the helper with the Cargo that built this binary, into `profile_dir`: the target
