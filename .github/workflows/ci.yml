@@ -139,7 +139,9 @@ jobs:
         shell: bash
         run: |
           ls "$RUNNER_TEMP/cef" || true
-          plutil -extract LSMinimumSystemVersion raw "$RUNNER_TEMP/cef/Chromium Embedded Framework.framework/Resources/Info.plist" || true
+          plutil -p "$RUNNER_TEMP/cef/Chromium Embedded Framework.framework/Resources/Info.plist" || true
+          vtool -show-build "$RUNNER_TEMP/cef/Chromium Embedded Framework.framework/Chromium Embedded Framework" || true
+          otool -l "$RUNNER_TEMP/cef/Chromium Embedded Framework.framework/Chromium Embedded Framework" | grep -A6 -E "LC_BUILD_VERSION|LC_VERSION_MIN" || true
           ls -la "$RUNNER_TEMP/cef/Chromium Embedded Framework.framework" "$RUNNER_TEMP/cef/Chromium Embedded Framework.framework/Libraries" || true
           codesign -dv "$RUNNER_TEMP/cef/Chromium Embedded Framework.framework" || true
       # cef-dll-sys copies CEF's runtime beside the binaries only when its build script runs,
