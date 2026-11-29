@@ -434,18 +434,24 @@ interrupted`.
 
 - Each session has at most one notification. It names the first of these that holds and is
   switched on: a permission request that waits for you, an open question, an open gate, an
-  undecided proposal, then the session's status. A change replaces the notification, and
-  once nothing switched on holds any more, it is withdrawn. A status notifies when the
-  session moves into it, not again while it stays.
+  undecided proposal, then the session's status. A question or a gate counts once the session
+  waits for you, so one asked or reached during a turn notifies when that turn ends, not
+  while the session is still running. A change replaces the notification, and so does a new
+  text for the same thing, such as a second permission request or a new title, while the
+  notification is still shown. Once nothing switched on holds any more, it is withdrawn. A
+  status notifies when the session moves into it, not again while it stays.
 - A child of an orchestrator uses the `child_` events. A child's question or gate that waits
-  for its orchestrator never notifies; the orchestrator decides it. A child's permission
-  request stays yours and notifies as the child's.
+  for its orchestrator never notifies, neither during the turn nor after it; the orchestrator
+  decides it. A child's permission request stays yours and notifies as the child's.
 - Only what holds after Partitur has taken up a change counts: a request asked and answered
   at once does not notify.
 - Nothing is shown while Partitur's window has the focus, and nothing seen that way shows up
-  later when the focus goes.
+  later when the focus goes. Until the window first reports whether it has the focus,
+  notifications are held: a Partitur started in the background shows them once the window
+  reports that it lacks the focus, and drops them if it has it.
 - What already held when Partitur started does not notify, and neither does what a session's
-  history brings back when you open it, such as an undecided proposal. A session found
+  history brings back when it is loaded, such as an undecided proposal; what changes right
+  after the load, such as a waiting prompt going out, does. A session found
   [interrupted](#interrupted-sessions) at start does notify.
 - A project whose `settings.toml` cannot be read notifies for every event.
 - Clicking a notification opens its session; a child's permission request opens its

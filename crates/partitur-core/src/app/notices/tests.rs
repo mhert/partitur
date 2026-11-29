@@ -6,9 +6,10 @@
 )]
 
 use crate::app::test_support::{
-    Family, Fixture, ask_merge_or_pr, attached_session, call_propose, call_report, family_on,
-    fixture, fixture_with, new_session_request, project_dir, proposed, read_request, repository,
-    select, send, store_with, stored_session, superpowers, turn_at_build_plan, two_children,
+    Family, Fixture, ask_merge_or_pr, attached_session, build_plan_gate, call_propose, call_report,
+    end_with, family_on, finish, fixture, fixture_with, new_session_request, orchestrate,
+    project_dir, proposed, read_request, repository, select, send, settle_store, store_with,
+    stored_session, superpowers, turn_at_build_plan, two_children,
 };
 use crate::backend::{AgentUpdate, BackendEvent, SessionFailure, StopReason};
 use crate::ids::{PermissionId, PermissionOptionId, ProjectId, ProposalId, RequestId, SessionId};
@@ -95,6 +96,26 @@ fn answer(fixture: &mut Fixture, session: &SessionId) {
             Some(PermissionOptionId::new("allow")),
         )
         .unwrap();
+}
+
+/// Lets `session` propose a session, which waits for the user's decision.
+fn propose(fixture: &mut Fixture, session: &SessionId) {
+    let reply = crate::testing::RecordingReply::new();
+    fixture
+        .app
+        .call_tool(ToolCall {
+            session: session.clone(),
+            tool: PeerTool::ProposeSession {
+                repository: None,
+                title: "Docs".into(),
+                prompt: "Write the docs".into(),
+                base: None,
+            }
+            .into(),
+            reply: reply.clone(),
+        })
+        .unwrap();
+    assert_eq!(reply.answers().len(), 1);
 }
 
 /// Creates a project session in `project`, whose creation is still pending.
@@ -239,14 +260,16 @@ fn only_the_state_after_an_update_counts() {
 #[test]
 fn a_disabled_event_does_not_notify_but_a_lower_enabled_one_does() {
     let mut fixture = fixture_with(notify_store(&["running"]));
-    let (_dir, project, session) = plain(&mut fixture);
+    let dir = project_dir(&["api"]);
+    let project = fixture.open(dir.path());
+    let session = attached_session(&mut fixture, &project, Scope::Repository(repository("api")));
     let notifier = watched(&mut fixture);
     fixture.app.sync_notifications();
 
-    // The question is asked in the turn, so the session has it open while it runs.
+    // The session proposes a session in its turn, so its proposal holds while it runs.
     run(&mut fixture, &session);
-    ask_merge_or_pr(&mut fixture, &session);
-    assert!(fixture.app.question_open(&session));
+    propose(&mut fixture, &session);
+    assert!(fixture.app.awaits_decision(&session));
     assert_eq!(
         fixture.app.session(&session).unwrap().status,
         Status::Running
@@ -254,10 +277,10 @@ fn a_disabled_event_does_not_notify_but_a_lower_enabled_one_does() {
     fixture.app.sync_notifications();
 
     let name = name_of(&fixture, &project);
-    let running = notice(&session, "untitled", format!("{name} — is running"));
+    let running = notice(&session, "untitled", format!("{name} · api — is running"));
     assert_eq!(notifier.calls(), [NotifierCall::Show(running.clone())]);
 
-    // The turn ends with the question open: no status event, and the question is off.
+    // The turn ends with the proposal undecided: no status event, and the proposal is off.
     send(
         &mut fixture,
         &session,
@@ -270,6 +293,79 @@ fn a_disabled_event_does_not_notify_but_a_lower_enabled_one_does() {
         [
             NotifierCall::Show(running),
             NotifierCall::Withdraw(key(&session))
+        ]
+    );
+}
+
+#[test]
+fn a_question_asked_during_a_turn_notifies_once_the_turn_ends() {
+    let mut fixture = fixture();
+    let (_dir, project, session) = plain(&mut fixture);
+    let notifier = watched(&mut fixture);
+    fixture.app.sync_notifications();
+    run(&mut fixture, &session);
+    fixture.app.sync_notifications();
+
+    ask_merge_or_pr(&mut fixture, &session);
+    fixture.app.sync_notifications();
+
+    let name = name_of(&fixture, &project);
+    let running = notice(&session, "untitled", format!("{name} — is running"));
+    assert_eq!(notifier.calls(), [NotifierCall::Show(running.clone())]);
+
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    fixture.app.sync_notifications();
+
+    assert_eq!(
+        notifier.calls(),
+        [
+            NotifierCall::Show(running),
+            NotifierCall::Show(notice(
+                &session,
+                "untitled",
+                format!("{name} — has a question")
+            ))
+        ]
+    );
+}
+
+#[test]
+fn a_gate_reached_during_a_turn_notifies_once_the_turn_ends() {
+    let mut fixture = fixture();
+    let (_dir, project, session) = plain(&mut fixture);
+    let notifier = watched(&mut fixture);
+    fixture.app.sync_notifications();
+    run(&mut fixture, &session);
+    fixture.app.sync_notifications();
+
+    call_report(&mut fixture, &session, build_plan_gate()).unwrap();
+    assert!(fixture.app.gate_open(&session).is_some());
+    fixture.app.sync_notifications();
+
+    let name = name_of(&fixture, &project);
+    let running = notice(&session, "untitled", format!("{name} — is running"));
+    assert_eq!(notifier.calls(), [NotifierCall::Show(running.clone())]);
+
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    fixture.app.sync_notifications();
+
+    assert_eq!(
+        notifier.calls(),
+        [
+            NotifierCall::Show(running),
+            NotifierCall::Show(notice(
+                &session,
+                "untitled",
+                format!("{name} — waits at a gate")
+            ))
         ]
     );
 }
@@ -334,6 +430,33 @@ fn a_delegated_child_does_not_notify_for_its_wait() {
         "{bodies:?}"
     );
     assert!(shown(&notifier).iter().all(|n| n.key != key(&child)));
+}
+
+#[test]
+fn a_delegated_child_does_not_notify_for_its_wait_while_its_turn_runs() {
+    let Family {
+        dir: _dir,
+        mut fixture,
+        child,
+        ..
+    } = family_on(MemoryStore::new());
+    let notifier = watched(&mut fixture);
+    fixture.app.sync_notifications();
+    orchestrate(&mut fixture, &child);
+    fixture.app.sync_notifications();
+
+    // The UI syncs after the tool call, while the turn still runs, and after the turn's end.
+    call_report(&mut fixture, &child, build_plan_gate()).unwrap();
+    fixture.app.sync_notifications();
+    end_with(&mut fixture, &child, "The plan is written");
+    assert!(fixture.app.waits_for_orchestrator(&child));
+    fixture.app.sync_notifications();
+
+    let bodies: Vec<String> = shown(&notifier).into_iter().map(|n| n.body).collect();
+    assert!(
+        bodies.iter().all(|body| !body.contains("waits at a gate")),
+        "{bodies:?}"
+    );
 }
 
 #[test]
@@ -458,6 +581,131 @@ fn a_proposal_reloaded_with_a_history_does_not_notify() {
 }
 
 #[test]
+fn a_prompt_that_waited_for_the_history_notifies() {
+    let Family {
+        dir: _dir,
+        mut fixture,
+        project,
+        parent,
+        child,
+    } = family_on(notify_store(&["running"]));
+    let notifier = watched(&mut fixture);
+    fixture.app.sync_notifications();
+    fixture.app.unload(&parent);
+    finish(&mut fixture, &child, "All done");
+    fixture.app.sync_notifications();
+    assert!(fixture.app.loading(&parent));
+    assert!(shown(&notifier).is_empty());
+
+    // The child's result goes out in the same update that brings the history back.
+    settle_store(&mut fixture);
+    assert_eq!(
+        fixture.app.session(&parent).unwrap().status,
+        Status::Running
+    );
+    fixture.app.sync_notifications();
+
+    let name = name_of(&fixture, &project);
+    let summary = fixture.app.session(&parent).unwrap().title.clone();
+    assert_eq!(
+        shown(&notifier),
+        [notice(&parent, &summary, format!("{name} — is running"))]
+    );
+}
+
+/// A permission request numbered `id` titled `title`.
+fn request(id: u64, title: &str) -> AgentUpdate {
+    match read_request() {
+        AgentUpdate::PermissionRequested {
+            tool_call_id,
+            kind,
+            options,
+            name,
+            locations,
+            partitur_tool,
+            ..
+        } => AgentUpdate::PermissionRequested {
+            id: PermissionId(id),
+            tool_call_id,
+            title: title.into(),
+            kind,
+            options,
+            name,
+            locations,
+            partitur_tool,
+        },
+        other => other,
+    }
+}
+
+#[test]
+fn a_second_permission_request_under_the_same_reason_replaces_the_title() {
+    let mut fixture = fixture();
+    let (_dir, project, session) = plain(&mut fixture);
+    let notifier = watched(&mut fixture);
+    fixture.app.sync_notifications();
+    run(&mut fixture, &session);
+    send(&mut fixture, &session, read_request());
+    fixture.app.sync_notifications();
+
+    answer(&mut fixture, &session);
+    send(&mut fixture, &session, request(2, "Edit lib.rs"));
+    fixture.app.sync_notifications();
+
+    let name = name_of(&fixture, &project);
+    assert_eq!(
+        shown(&notifier),
+        [
+            notice(
+                &session,
+                "untitled",
+                format!("{name} — asks permission: Read main.rs")
+            ),
+            notice(
+                &session,
+                "untitled",
+                format!("{name} — asks permission: Edit lib.rs")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_renamed_sessions_notice_is_replaced_but_a_seen_one_stays_away() {
+    let mut fixture = fixture();
+    let dir = project_dir(&[]);
+    let project = fixture.open(dir.path());
+    let notifier = watched(&mut fixture);
+    let (session, request) = created(&mut fixture, &project);
+    fixture.app.sync_notifications();
+    fail(&mut fixture, &session, request);
+    fixture.app.sync_notifications();
+
+    fixture
+        .app
+        .rename_session(session.clone(), "Renamed")
+        .unwrap();
+    fixture.app.sync_notifications();
+
+    let name = name_of(&fixture, &project);
+    let failed = |summary: &str| notice(&session, summary, format!("{name} — failed"));
+    assert_eq!(shown(&notifier), [failed("untitled"), failed("Renamed")]);
+
+    // Once opened, a rename shows nothing again.
+    fixture.app.select_session(session.clone()).unwrap();
+    fixture
+        .app
+        .rename_session(session.clone(), "Again")
+        .unwrap();
+    fixture.app.sync_notifications();
+    assert_eq!(shown(&notifier), [failed("untitled"), failed("Renamed")]);
+    assert_eq!(
+        notifier.calls().last(),
+        Some(&NotifierCall::Withdraw(key(&session)))
+    );
+}
+
+#[test]
 fn an_archived_session_withdraws_its_notice() {
     let mut fixture = fixture();
     let dir = project_dir(&[]);
@@ -539,6 +787,8 @@ fn every_reason_reads_as_its_text() {
     let notifier = watched(&mut fixture);
     fixture.app.sync_notifications();
 
+    // A question or a gate notifies once the turn it came in has ended.
+    run(&mut fixture, &gate);
     call_report(
         &mut fixture,
         &gate,
@@ -547,23 +797,11 @@ fn every_reason_reads_as_its_text() {
         }),
     )
     .unwrap();
+    end_with(&mut fixture, &gate, "Please approve");
+    run(&mut fixture, &question);
     ask_merge_or_pr(&mut fixture, &question);
-    let reply = crate::testing::RecordingReply::new();
-    fixture
-        .app
-        .call_tool(ToolCall {
-            session: proposer.clone(),
-            tool: PeerTool::ProposeSession {
-                repository: None,
-                title: "Docs".into(),
-                prompt: "Write the docs".into(),
-                base: None,
-            }
-            .into(),
-            reply: reply.clone(),
-        })
-        .unwrap();
-    assert_eq!(reply.answers().len(), 1);
+    end_with(&mut fixture, &question, "Merge or PR?");
+    propose(&mut fixture, &proposer);
     run(&mut fixture, &done);
     send(
         &mut fixture,

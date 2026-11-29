@@ -1,22 +1,27 @@
 //! The desktop notifications of sessions: after each update of the UI the app compares what
-//! every session would notify for now, its reason, with the reason it last saw, and posts or
-//! withdraws the session's notice through its [`Notifications`] hub.
+//! every session would notify for now, its reason and the notice it shows for it, with what it
+//! last saw, and posts or withdraws the session's notice through its [`Notifications`] hub.
 //!
 //! A session's reason is the first of these events that its project's `notify` list switches
-//! on: a permission request of it that waits for the user, a question it has open, a gate it
-//! waits at, an undecided proposal of it, and last the event of its status (running, done,
-//! idle, failed or interrupted; waiting for you has none). A child of an orchestrator names
-//! each by its `child_` form. A child whose question or gate waits for its orchestrator, not
-//! for the user, has no reason for that wait. While a project's settings cannot be read its
-//! sessions switch on every event.
+//! on: a permission request of it that waits for the user, a question it has open and a gate
+//! it waits at (both only while the session waits for the user, so not while the turn they
+//! came in still runs), an undecided proposal of it, and last the event of its status
+//! (running, done, idle, failed or interrupted; waiting for you has none). A child of an
+//! orchestrator names each by its `child_` form. A child whose question or gate waits for its
+//! orchestrator, not for the user, has no reason for that wait. While a project's settings
+//! cannot be read its sessions switch on every event.
 //!
 //! A changed reason posts the session's notice, shown only while the window lacks the focus,
-//! and a reason that is gone withdraws it; only the state when the app is asked counts, so
-//! several changes between two asks give at most one notice. What already held when Partitur
-//! started does not notify: the first ask records every reason without posting, except for
-//! the sessions found left in a turn at start and marked interrupted then. Nor does what a
-//! session's history brings back when it is loaded, such as an undecided proposal: the next
-//! ask records it. A session that is archived, deleted or in a closed project has its notice
+//! and a reason that is gone withdraws it. A reason that stays but whose notice reads
+//! differently, such as a second permission request or a new title, replaces the notice held
+//! or on screen, and posts nothing when none is, so a notice seen or withdrawn does not come
+//! back for it. Only the state when the app is asked counts, so several changes between two
+//! asks give at most one notice. What already held when Partitur started does not notify: the
+//! first ask records every reason without posting, except for the sessions found left in a
+//! turn at start and marked interrupted then. Nor does what a session's history brings back
+//! when it is loaded, such as an undecided proposal: the load records it as seen, and what
+//! changes after it in the same update, such as a prompt that waited for the history, still
+//! notifies. A session that is archived, deleted or in a closed project has its notice
 //! withdrawn and is forgotten.
 //!
 //! Opening a session withdraws its notice and those of its children's permission requests,
@@ -45,13 +50,14 @@ pub enum NotifierOutcome {
     Nothing,
 }
 
+/// What a session notifies for: its reason and the notice it shows for it, or `None`.
+type Seen = Option<(NotifyEvent, Notice)>;
+
 /// What the app remembers of the sessions' notices between two syncs.
 #[derive(Debug, Default)]
 pub(super) struct SessionNotices {
-    /// The reason last seen of every session that can notify.
-    known: HashMap<SessionId, Option<NotifyEvent>>,
-    /// The sessions whose history was loaded since the last sync.
-    fresh: HashSet<SessionId>,
+    /// What every session that can notify was last seen to notify for.
+    known: HashMap<SessionId, Seen>,
     /// The sessions found left in a turn at start, which the first sync notifies for.
     interrupted_at_start: HashSet<SessionId>,
     /// Whether the first sync ran.
@@ -102,10 +108,8 @@ impl App {
     /// The session a click on the notice of `notified` opens: the orchestrator of a child
     /// whose notice is for a permission request, and `notified` itself otherwise.
     pub fn session_to_open(&self, notified: &SessionId) -> SessionId {
-        self.notices
-            .known
-            .get(notified)
-            .filter(|reason| **reason == Some(NotifyEvent::ChildPermission))
+        Some(notified)
+            .filter(|notified| self.known_event(notified) == Some(NotifyEvent::ChildPermission))
             .and_then(|_| self.session(notified).ok())
             .and_then(|session| session.role.parent().cloned())
             .unwrap_or_else(|| notified.clone())
@@ -133,20 +137,20 @@ impl App {
             };
             let id = &session.id;
             self.notices.visited.insert(id.clone());
-            let reason = self.reason(session);
-            let fresh = self.notices.fresh.remove(id);
-            let quiet = fresh || (first && !self.notices.interrupted_at_start.contains(id));
-            let previous = self.notices.known.insert(id.clone(), reason);
-            if quiet || previous == Some(reason) {
+            let now = self.seen(session, project);
+            let quiet = first && !self.notices.interrupted_at_start.contains(id);
+            let previous = self.notices.known.insert(id.clone(), now.clone());
+            if quiet || previous.as_ref() == Some(&now) {
                 continue;
             }
-            let key = NoticeKey::Session(id.clone());
-            match reason {
-                None => self.notifications.withdraw(&key),
-                Some(event) => {
-                    let notice = self.notice(session, project, event, key);
-                    self.notifications.post(notice, FocusRule::WhenAway);
+            let kept =
+                previous.flatten().map(|(event, _)| event) == now.as_ref().map(|(event, _)| *event);
+            match now {
+                None => self.notifications.withdraw(&NoticeKey::Session(id.clone())),
+                Some((_, notice)) if kept => {
+                    self.notifications.replace(notice, FocusRule::WhenAway);
                 }
+                Some((_, notice)) => self.notifications.post(notice, FocusRule::WhenAway),
             }
         }
         self.notices.interrupted_at_start.clear();
@@ -169,45 +173,72 @@ impl App {
             .iter()
             .filter(|child| {
                 child.role.parent() == Some(session)
-                    && self.notices.known.get(&child.id)
-                        == Some(&Some(NotifyEvent::ChildPermission))
+                    && self.known_event(&child.id) == Some(NotifyEvent::ChildPermission)
             })
             .map(|child| child.id.clone())
             .collect();
         for id in std::iter::once(session).chain(&children) {
             self.notifications.withdraw(&NoticeKey::Session(id.clone()));
         }
-        let seen = self
-            .sessions
-            .iter()
-            .find(|opened| &opened.id == session)
-            .filter(|opened| notifying_project(&self.projects, opened).is_some())
-            .map(|opened| self.reason(opened));
-        if let Some(reason) = seen {
-            self.notices.known.insert(session.clone(), reason);
+        self.note_seen(session);
+    }
+
+    /// Notes that the history of `session` was just loaded: what it brought back counts as
+    /// seen, while what changes after it in the same update still notifies. Before the first
+    /// sync nothing is noted, since that sync records every session anyway.
+    pub(super) fn notices_loaded(&mut self, session: &SessionId) {
+        if self.notices.started {
+            self.note_seen(session);
         }
     }
 
-    /// Notes that the history of `session` was just loaded, so what it brought back does not
-    /// notify.
-    pub(super) fn notices_loaded(&mut self, session: &SessionId) {
-        self.notices.fresh.insert(session.clone());
+    /// Records what `session` notifies for now as seen, when it can notify.
+    fn note_seen(&mut self, session: &SessionId) {
+        let seen = self
+            .sessions
+            .iter()
+            .find(|seen| &seen.id == session)
+            .and_then(|seen| {
+                notifying_project(&self.projects, seen).map(|project| self.seen(seen, project))
+            });
+        if let Some(seen) = seen {
+            self.notices.known.insert(session.clone(), seen);
+        }
+    }
+
+    /// The reason `session` was last seen to notify for.
+    fn known_event(&self, session: &SessionId) -> Option<NotifyEvent> {
+        self.notices
+            .known
+            .get(session)
+            .and_then(|seen| seen.as_ref())
+            .map(|(event, _)| *event)
+    }
+
+    /// What `session` of `project` notifies for now: its reason with its notice.
+    fn seen(&self, session: &Session, project: &Project) -> Seen {
+        self.reason(session).map(|event| {
+            let key = NoticeKey::Session(session.id.clone());
+            (event, self.notice(session, project, event, key))
+        })
     }
 
     /// The first event of `session` that its `notify` list switches on, as the module
     /// describes.
     fn reason(&self, session: &Session) -> Option<NotifyEvent> {
         let id = &session.id;
-        let delegated = self.waits_for_orchestrator(id);
+        // A question or gate counts only once the session waits for the user, not while the
+        // turn it came in still runs, and not when its orchestrator decides it.
+        let waits = session.status == Status::WaitingForYou && !self.waits_for_orchestrator(id);
         let events = self.notify_events(session);
         let child = session.role.parent().is_some();
         // Each event as a session's and as a child's; a child proposes nothing.
         [
             self.asked_title(id)
                 .map(|_| (NotifyEvent::Permission, NotifyEvent::ChildPermission)),
-            (self.question_open(id) && !delegated)
+            (waits && self.question_open(id))
                 .then_some((NotifyEvent::Question, NotifyEvent::ChildQuestion)),
-            (self.gate_open(id).is_some() && !delegated)
+            (waits && self.gate_open(id).is_some())
                 .then_some((NotifyEvent::Gate, NotifyEvent::ChildGate)),
             self.awaits_decision(id)
                 .then_some((NotifyEvent::Proposal, NotifyEvent::Proposal)),

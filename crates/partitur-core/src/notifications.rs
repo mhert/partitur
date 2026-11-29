@@ -2,6 +2,8 @@
 //!
 //! One notice shows per key: a notice replaces the one on screen for its key, a notice equal to
 //! it is skipped, and a withdrawal reaches the notifier only when something shows for the key.
+//! [`replace`](Notifications::replace) updates the notice held or shown for a key and posts
+//! nothing when there is none.
 //!
 //! A [`FocusRule::WhenAway`] notice shows only while the window lacks the focus. While the
 //! window has it, the notice counts as seen: it is not shown, no attention is requested, and it
@@ -58,7 +60,9 @@ impl Notifications {
         }
     }
 
-    /// Swaps the notifier; later calls go to the new one.
+    /// Swaps the notifier; later calls go to the new one. The notices on screen stay with the
+    /// old notifier, which is no longer asked to withdraw them, so this is meant to be called
+    /// before anything shows.
     pub fn replace_notifier(&mut self, notifier: Box<dyn Notifier>) {
         self.notifier = notifier;
     }
@@ -78,6 +82,17 @@ impl Notifications {
                     self.withdraw(&notice.key);
                 }
             }
+        }
+    }
+
+    /// Posts `notice` under the focus rule in place of the notice held or shown for its key,
+    /// and does nothing when none is: an update of a notice's text never brings back one that
+    /// was withdrawn or seen while the window had the focus.
+    pub fn replace(&mut self, notice: Notice, rule: FocusRule) {
+        let pending = self.held.iter().any(|held| held.key == notice.key)
+            || self.shown.contains_key(&notice.key);
+        if pending {
+            self.post(notice, rule);
         }
     }
 
@@ -354,6 +369,41 @@ mod tests {
         hub.post(a.clone(), FocusRule::WhenAway);
         assert!(old.calls().is_empty());
         assert_eq!(new.calls(), vec![NotifierCall::Show(a)]);
+    }
+
+    #[test]
+    fn replace_posts_nothing_when_nothing_is_held_or_shown() {
+        let (mut hub, rec, ids) = hub();
+        hub.set_focused(false);
+        hub.replace(notice(&ids, 0), FocusRule::WhenAway);
+        assert!(rec.calls().is_empty());
+        assert!(!hub.is_shown(&notice(&ids, 0).key));
+    }
+
+    #[test]
+    fn replace_updates_a_held_notice() {
+        let (mut hub, rec, ids) = hub();
+        let mut a2 = notice(&ids, 0);
+        a2.body = "other".into();
+        hub.post(notice(&ids, 0), FocusRule::WhenAway);
+        hub.replace(a2.clone(), FocusRule::WhenAway);
+        hub.set_focused(false);
+        assert_eq!(rec.calls(), vec![NotifierCall::Show(a2)]);
+    }
+
+    #[test]
+    fn replace_updates_a_shown_notice() {
+        let (mut hub, rec, ids) = hub();
+        let a = notice(&ids, 0);
+        let mut a2 = a.clone();
+        a2.body = "other".into();
+        hub.set_focused(false);
+        hub.post(a.clone(), FocusRule::WhenAway);
+        hub.replace(a2.clone(), FocusRule::WhenAway);
+        assert_eq!(
+            rec.calls(),
+            vec![NotifierCall::Show(a), NotifierCall::Show(a2)]
+        );
     }
 
     #[test]
