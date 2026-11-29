@@ -311,7 +311,8 @@ such as a Jira issue card. Partitur shows it in the transcript, right under the 
 - Widgets are drawn by an embedded Chromium (CEF), which starts in the background with
   Partitur. When it cannot start, every widget falls back this way with `widget host
   unavailable: widgets are not available`. Widgets need macOS 13 or newer; on an older macOS
-  Partitur runs and every widget falls back this way.
+  Partitur runs without starting Chromium, every widget falls back this way, and Partitur's log
+  says why (`widgets need macOS 13.0 or newer; this is macOS 12.7`, say).
 - When the widget engine stops unexpectedly, each widget says `Restarting the widget engine…`
   in its frame, and so does an open HTML drawing, then reloads from the start once the engine
   runs again. If it stops again, every widget shows its tool call's text with the reason
