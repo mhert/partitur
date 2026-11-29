@@ -12,7 +12,7 @@
     <key>CFBundleShortVersionString</key> <string>@VERSION@</string>
     <key>CFBundleVersion</key>         <string>@VERSION@</string>
     <key>NSHighResolutionCapable</key> <true/>
-    <key>LSMinimumSystemVersion</key>  <string>11.0</string>
+    <key>LSMinimumSystemVersion</key>  <string>13.0</string>
     <!-- The only thing that keeps a helper off the Dock and out of the app switcher. -->
     <key>LSUIElement</key>             <true/>
     <key>LSEnvironment</key>
