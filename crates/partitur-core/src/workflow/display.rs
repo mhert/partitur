@@ -56,6 +56,8 @@ pub enum RailStep {
         active: Option<usize>,
         /// Where the loop stands against the current step.
         state: StepState,
+        /// The key of the document a click on the loop opens.
+        doc: Option<String>,
     },
 }
 

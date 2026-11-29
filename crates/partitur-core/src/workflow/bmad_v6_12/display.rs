@@ -117,6 +117,7 @@ fn run_steps(run: &Run) -> Vec<RailStep> {
                         .phase
                         .and_then(|phase| LOOP_PHASES.iter().position(|each| *each == phase)),
                     state,
+                    doc: planned(run).then(|| STORIES.to_owned()),
                 };
             }
             RailStep::Plain {

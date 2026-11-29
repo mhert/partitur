@@ -328,7 +328,7 @@ pub fn view<'a>(
 ) -> Element<'a, Message> {
     let mut page = column![breadcrumb::breadcrumb(&model.breadcrumb, trailing(model))];
     if let Some(workflow) = &model.workflow {
-        page = page.push(flow_rail::rail(workflow, approvable, tokens));
+        page = page.push(flow_rail::rail(workflow, None, approvable, tokens));
     }
     if let Some(archived) = model.archived {
         page = page.push(layout::archived_banner(&model.id, archived));

@@ -82,7 +82,7 @@ pub enum FlowMessage {
     RequestChanges,
     /// The user asked to see the document of this key on the Spec tab.
     Open(String),
-    /// The user picked the document of this key on the Spec tab's outline.
+    /// The user picked the document of this key in the row of a session's children's documents.
     Select(String),
     /// The user asked to read the shown document again.
     Refresh,

@@ -458,6 +458,7 @@ mod tests {
             phases: Vec::new(),
             active: None,
             state: StepState::Done,
+            doc: None,
         };
         assert!(plain(&[story_loop]).is_empty());
         assert_eq!(

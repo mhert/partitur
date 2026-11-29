@@ -2,17 +2,19 @@
 //! its plan, for a session that reports one. The toolbar's Spec tab is disabled for every
 //! other session. The tab draws the workflow's display data and knows no workflow of its own.
 //!
-//! Under the breadcrumb and the flow rail sit, side by side, the outline and the document.
-//! The outline, 240 pixels wide and parted from the document by a faint line, holds the
-//! workflow's blocks, the current block on the selection colour. Each block starts with its
-//! heading, which turns to the colour of a session that asks the user and reads `· gate`
-//! while a gate waits at the block, and reads `· approved` once the user approved the
-//! block's document. Under it the block tells, line by line, where it stands: a document's
-//! path cut to fit, a remark, or a remark with the local time it is about. Clicking a block
-//! that has a document shows it; a block without one cannot be clicked.
+//! Under the breadcrumb and the flow rail sits the document, in the frame every tab keeps
+//! its content in. The rail is the way from one document to the next: a click on a step
+//! shows its document, and the step of the document shown stands on the selection colour.
+//! A document no step opens, such as one a child of an orchestrator reported, has a button
+//! in a row above the document, the shown one on the selection colour; the row is there only
+//! for a workflow with such documents.
 //!
 //! The document shows its title, its revision with the local time it was submitted and a
-//! link that reads it again. A document that lists tasks shows all of them, each with its
+//! link that reads it again. Under the title a line tells where the document stands in the
+//! workflow: its step, which turns to the colour of a session that asks the user and reads
+//! `· gate` while a gate waits at it and reads `· approved` once the user approved the
+//! document, then its path and what the workflow remarks, a remark's time in local time. A
+//! document that lists tasks shows all of them, each with its
 //! number, its title and its files, a finished task with a `done` pill and the current task
 //! on the selection colour, then what the workflow adds, such as after which tasks it stops
 //! for the user. Then comes the document's text as Markdown; its
@@ -33,10 +35,12 @@
 
 pub(crate) mod state;
 
-use iced::widget::{Column, Space, button, column, container, markdown, row, scrollable, text};
+use iced::widget::{
+    Column, Row, Space, button, column, container, markdown, row, scrollable, text,
+};
 use iced::{Alignment, Border, Element, Length, Padding, Pixels, Theme};
 use partitur_core::{
-    BlockMark, GateView, OutlineBlock, OutlineLine, SessionViewModel, TaskList, TaskRowView,
+    BlockMark, GateView, OutlineLine, RailStep, SessionViewModel, TaskList, TaskRowView,
     WorkflowView,
 };
 
@@ -48,11 +52,8 @@ use crate::status_pills;
 use crate::theme::{self, Tokens};
 use crate::{badge, breadcrumb, clock, flow_rail, layout, style};
 
-/// The width of the outline, in logical pixels.
-const OUTLINE_WIDTH: f32 = 240.0;
-
-/// The most characters of a document's path a block of the outline shows.
-const PATH_BUDGET: usize = 26;
+/// The most characters of a document's path the line under its title shows.
+const PATH_BUDGET: usize = 72;
 
 /// The most characters of a task's files its row shows.
 const FILES_BUDGET: usize = 24;
@@ -66,13 +67,16 @@ const HEADING_SIZE: f32 = 15.0;
 /// The widths of a task row's number and files columns.
 const TASK_COLUMNS: (f32, f32) = (24.0, 180.0);
 
-/// The space around the document's content.
+/// The space above and below the document's content, which stands in the frame.
 const PANE_PADDING: Padding = Padding {
     top: 24.0,
-    right: 32.0,
+    right: 0.0,
     bottom: 24.0,
-    left: 32.0,
+    left: 0.0,
 };
+
+/// The space above the row of the documents no step opens.
+const OTHERS_TOP: f32 = 16.0;
 
 /// What the document says while its file is read.
 const READING: &str = "reading…";
@@ -90,42 +94,84 @@ pub fn view<'a>(
     let Some(workflow) = &model.workflow else {
         return Space::new().into();
     };
+    let shown = flow.selected(&model.id, workflow);
+    let shown = shown.as_deref();
     let mut page = column![
         breadcrumb::breadcrumb(&model.breadcrumb, status_pills::trailing(model)),
-        flow_rail::rail(workflow, approvable, tokens),
+        flow_rail::rail(workflow, shown, approvable, tokens),
     ];
     if let Some(archived) = model.archived {
         page = page.push(layout::archived_banner(&model.id, archived));
     }
-    let mut document = column![pane(model, workflow, flow, tokens)]
-        .width(Length::Fill)
-        .height(Length::Fill);
+    if let Some(others) = others(workflow, shown) {
+        page = page.push(others);
+    }
+    page = page.push(
+        container(pane(model, workflow, shown, flow, tokens))
+            .width(Length::Fill)
+            .height(Length::Fill),
+    );
     let live = model.archived.is_none();
     if let Some(bar) = gate_bar(workflow, approvable, live, tokens) {
-        document = document.push(bar);
+        page = page.push(bar);
     }
-    let divider = container(Space::new())
-        .width(1)
-        .height(Length::Fill)
-        .style(style::fill(|tokens| tokens.border_soft));
-    // The outline and the document share the frame every tab keeps its content in.
-    let panes = row![outline(&workflow.outline, tokens), divider, document].height(Length::Fill);
-    page.push(layout::framed(panes, Padding::ZERO).height(Length::Fill))
-        .into()
+    page.into()
 }
 
-/// The outline: one block for each of the workflow's `blocks`.
-fn outline<'a>(blocks: &[OutlineBlock], tokens: &Tokens) -> Element<'a, Message> {
-    let blocks = blocks.iter().map(|each| block(each, tokens));
-    container(Column::with_children(blocks).spacing(4))
-        .width(OUTLINE_WIDTH)
-        .height(Length::Fill)
-        .padding([16, 8])
-        .into()
+/// The row of the documents of `workflow` that no step of its rail opens, each a button
+/// that shows it, the one keyed `shown` on the selection colour; `None` for a workflow whose
+/// rail opens every document.
+fn others<'a>(workflow: &WorkflowView, shown: Option<&str>) -> Option<Element<'a, Message>> {
+    let on_rail = |key: &str| {
+        workflow.rail.steps.iter().any(|step| {
+            let (RailStep::Plain { doc, .. } | RailStep::Loop { doc, .. }) = step;
+            doc.as_deref() == Some(key)
+        })
+    };
+    let mut keys: Vec<&str> = Vec::new();
+    for key in workflow
+        .outline
+        .iter()
+        .filter_map(|block| block.doc.as_deref())
+    {
+        if !on_rail(key) && !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    if keys.is_empty() {
+        return None;
+    }
+    let buttons = keys.into_iter().map(|key| {
+        let label = workflow
+            .document(key)
+            .map_or(key, |document| document.label.as_str());
+        let style: fn(&Theme, button::Status) -> button::Style = if shown == Some(key) {
+            style::selected_row_button
+        } else {
+            style::outlined_button
+        };
+        button(text(label.to_owned()).size(theme::SMALL))
+            .padding([4, 10])
+            .style(style)
+            .on_press(Message::Flow(FlowMessage::Select(key.to_owned())))
+            .into()
+    });
+    let row = Row::with_children(buttons).spacing(8).wrap();
+    Some(layout::framed(row, Padding::ZERO.top(OTHERS_TOP)).into())
 }
 
-/// One block of the outline: its heading with its mark, and what it tells line by line.
-fn block<'a>(block: &OutlineBlock, tokens: &Tokens) -> Element<'a, Message> {
+/// The line under a document's title that tells where the document keyed `key` stands in
+/// `workflow`: its step with its mark, then what the step tells; `None` for a document no
+/// step names.
+fn standing<'a>(
+    workflow: &WorkflowView,
+    key: &str,
+    tokens: &Tokens,
+) -> Option<Element<'a, Message>> {
+    let block = workflow
+        .outline
+        .iter()
+        .find(|block| block.doc.as_deref() == Some(key))?;
     let mut label = block.label.clone();
     match block.mark {
         BlockMark::Gate => label.push_str(" · gate"),
@@ -137,14 +183,14 @@ fn block<'a>(block: &OutlineBlock, tokens: &Tokens) -> Element<'a, Message> {
     } else {
         tokens.muted
     };
-    let mut lines = Column::new().spacing(6).push(
+    let mut line = Row::new().spacing(14).align_y(Alignment::Center).push(
         text(label)
             .size(theme::TINY)
             .font(theme::UI_MEDIUM)
             .color(colour),
     );
-    for line in &block.lines {
-        lines = lines.push(match line {
+    for each in &block.lines {
+        line = line.push(match each {
             OutlineLine::Path(path) => text(keep_start(path, PATH_BUDGET))
                 .size(theme::SMALL)
                 .font(theme::MONO)
@@ -157,67 +203,51 @@ fn block<'a>(block: &OutlineBlock, tokens: &Tokens) -> Element<'a, Message> {
             }
         });
     }
-    let style: fn(&Theme, button::Status) -> button::Style = if block.current {
-        style::selected_row_button
-    } else {
-        style::row_button
-    };
-    button(lines)
-        .width(Length::Fill)
-        .padding([10, 12])
-        .style(style)
-        .on_press_maybe(
-            block
-                .doc
-                .clone()
-                .map(|doc| Message::Flow(FlowMessage::Select(doc))),
-        )
-        .into()
+    Some(line.into())
 }
 
-/// The document the Spec tab shows for the session `model`, scrolling under its header.
+/// The document keyed `shown` of the session `model`, scrolling under its header: the one
+/// the Spec tab shows. The scrollable spans the window, so its scrollbar sits at the
+/// window's edge, clear of the frame the content stands in.
 fn pane<'a>(
     model: &SessionViewModel<'_>,
     workflow: &WorkflowView,
+    shown: Option<&str>,
     flow: &'a FlowState,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
-    let Some(key) = flow.selected(&model.id, workflow) else {
+    let Some(key) = shown else {
         return Space::new().into();
     };
-    let document = workflow.document(&key);
-    let label = document.map_or(key.as_str(), |document| document.label.as_str());
+    let document = workflow.document(key);
+    let label = document.map_or(key, |document| document.label.as_str());
+    let standing = standing(workflow, key, tokens);
     let reported = document.and_then(|document| document.reported.as_ref());
     let tasks = document.and_then(|document| document.tasks.as_ref());
     let Some(reported) = reported else {
         // A document without a file is only the list of its tasks, under its name; without
         // tasks it is named as missing.
         let Some(tasks) = tasks else {
-            return container(
+            return layout::framed(
                 text(format!("no {label} reported yet"))
                     .size(theme::SMALL)
                     .color(tokens.muted),
+                PANE_PADDING,
             )
-            .padding(PANE_PADDING)
-            .width(Length::Fill)
             .height(Length::Fill)
             .into();
         };
         let content = column![
-            title_text(label.to_owned(), tokens),
+            headed(title_text(label.to_owned(), tokens), standing),
             task_list(tasks, tokens)
         ];
-        return scrollable(
-            container(content.spacing(20))
-                .padding(PANE_PADDING)
-                .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into();
+        return scrollable(layout::framed(content.spacing(20), PANE_PADDING))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
     };
     let path = flow::absolute(model, reported);
-    let state = flow.document(&model.id, &key);
+    let state = flow.document(&model.id, key);
     let title = match state {
         Some(DocumentState::Ready { title, .. }) => title.clone(),
         _ => flow::document_title("", &path),
@@ -241,7 +271,7 @@ fn pane<'a>(
     ]
     .spacing(12)
     .align_y(Alignment::Center);
-    let mut content = column![header].spacing(20);
+    let mut content = column![headed(header.into(), standing)].spacing(20);
     if let Some(tasks) = tasks {
         content = content.push(task_list(tasks, tokens));
     }
@@ -267,14 +297,21 @@ fn pane<'a>(
                 .into()
         }
     };
-    scrollable(
-        container(content.push(body))
-            .padding(PANE_PADDING)
-            .width(Length::Fill),
-    )
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
+    scrollable(layout::framed(content.push(body), PANE_PADDING))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+}
+
+/// A document's `header` over the line that tells where it `standing`s, when it has one.
+fn headed<'a>(
+    header: Element<'a, Message>,
+    standing: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    match standing {
+        Some(standing) => column![header, standing].spacing(8).into(),
+        None => header,
+    }
 }
 
 /// A document's `title` at the head of the pane.
@@ -412,9 +449,7 @@ fn gate_bar<'a>(
         .width(Length::Fill)
         .padding(Padding::ZERO.left(6)),
     );
-    let bar = container(bar)
-        .padding([12, 32])
-        .width(Length::Fill)
+    let bar = layout::framed(bar, Padding::ZERO.top(12).bottom(12))
         .style(style::fill(|tokens| tokens.panel));
     Some(column![style::hairline(|tokens| tokens.border), bar].into())
 }
@@ -726,11 +761,12 @@ mod tests {
         }
         apply(state, [Message::SelectTab(Tab::Spec)]);
         let mut ui = simulator(view(state));
-        ui.click("STORIES").unwrap();
+        // The rail's loop opens the list of its stories.
+        ui.click("build").unwrap();
         let messages: Vec<Message> = ui.into_messages().collect();
         assert_eq!(
             messages,
-            [Message::Flow(FlowMessage::Select("stories".into()))]
+            [Message::Flow(FlowMessage::Open("stories".into()))]
         );
         apply(state, messages);
 
@@ -833,7 +869,7 @@ mod tests {
     }
 
     #[test]
-    fn the_outline_marks_the_waiting_gate() {
+    fn a_document_tells_where_it_stands_under_its_title() {
         let mut fixture = plain();
         let session = fixture.session.clone();
         let state = &mut fixture.state;
@@ -848,15 +884,12 @@ mod tests {
         end_turn(state, &session);
         apply(state, [Message::SelectTab(Tab::Spec)]);
 
-        let brainstorm = superpowers(state).brainstorm_at.unwrap();
         let mut ui = simulator(view(state));
         ui.find("DESIGN · gate").unwrap();
-        ui.find("BRAINSTORM").unwrap();
-        ui.find(format!("in transcript · {}", clock::local_time(brainstorm)).as_str())
-            .unwrap();
         ui.find("docs/design.md").unwrap();
-        ui.find("after approval").unwrap();
-        ui.find("merge or PR").unwrap();
+        // The steps without a document tell nothing on this tab.
+        assert!(ui.find("BRAINSTORM").is_err());
+        assert!(ui.find("merge or PR").is_err());
         drop(ui);
 
         state.app.approve_gate(session.clone()).unwrap();
@@ -865,12 +898,13 @@ mod tests {
         let mut ui = simulator(view(state));
         ui.find("PLAN · gate").unwrap();
         ui.find("11 tasks · 3 checkpoints").unwrap();
-        ui.find("DESIGN · approved").unwrap();
-        ui.click("DESIGN · approved").unwrap();
+        // Only the document shown tells where it stands; the rail leads to the others.
+        assert!(ui.find("DESIGN · approved").is_err());
+        ui.click("design").unwrap();
         let messages: Vec<Message> = ui.into_messages().collect();
         assert_eq!(
             messages,
-            [Message::Flow(FlowMessage::Select("design".into()))]
+            [Message::Flow(FlowMessage::Open("design".into()))]
         );
         apply(state, messages);
         let workflow = state.app.session_view().unwrap().workflow.unwrap();
@@ -878,6 +912,9 @@ mod tests {
             state.flow.selected(&session, &workflow),
             Some("design".to_owned())
         );
+        let mut ui = simulator(view(state));
+        ui.find("DESIGN · approved").unwrap();
+        assert!(ui.find("PLAN · gate").is_err());
     }
 
     #[test]
@@ -897,21 +934,14 @@ mod tests {
         apply(state, [Message::SelectTab(Tab::Spec)]);
 
         let mut ui = simulator(view(state));
-        for step in [
-            "BRAINSTORM",
-            "EXECUTE",
-            "FINISH",
-            "brainstorm",
-            "execute",
-            "finish",
-        ] {
+        for step in ["brainstorm", "execute", "finish"] {
             ui.click(step).unwrap();
         }
         assert_eq!(ui.into_messages().count(), 0);
     }
 
     #[test]
-    fn the_outline_tells_the_outcome() {
+    fn the_rail_tells_the_outcome() {
         let mut fixture = plain();
         let session = fixture.session.clone();
         let state = &mut fixture.state;
@@ -927,8 +957,6 @@ mod tests {
         let mut ui = simulator(view(state));
 
         ui.find("merged").unwrap();
-        assert!(ui.find("merge or PR").is_err());
-        assert!(ui.find("after approval").is_err());
     }
 
     #[test]
@@ -988,7 +1016,7 @@ mod tests {
 
         let mut ui = simulator(view(state));
 
-        ui.find("EXECUTE · gate").unwrap();
+        ui.find("· waiting for your approval").unwrap();
         ui.find("Continue").unwrap();
         ui.find("approval is written to the transcript · execution continues")
             .unwrap();
@@ -1150,8 +1178,8 @@ mod tests {
 
         let key = format!("{child}/document");
         let mut ui = simulator(view(state));
-        ui.find("prd").unwrap();
-        ui.click("API endpoint").unwrap();
+        // No step of the orchestrator's rail opens a child's document, so it has a button.
+        ui.click("API endpoint · prd").unwrap();
         let messages: Vec<Message> = ui.into_messages().collect();
         assert_eq!(messages, [Message::Flow(FlowMessage::Select(key.clone()))]);
         apply(state, messages);
