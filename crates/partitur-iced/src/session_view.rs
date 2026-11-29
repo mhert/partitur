@@ -73,8 +73,8 @@ use std::sync::Arc;
 
 use iced::keyboard::{self, key};
 use iced::widget::{
-    Column, Id, Row, Space, button, column, container, markdown, operation, pick_list, row,
-    scrollable, space, stack, text, text_editor, toggler,
+    Column, Id, Row, Space, button, column, container, keyed_column, markdown, operation,
+    pick_list, row, scrollable, space, stack, text, text_editor, toggler,
 };
 use iced::{Alignment, Border, Element, Length, Padding, Pixels, Task, Theme};
 use partitur_core::{
@@ -922,14 +922,17 @@ async fn pick_files() -> Vec<PathBuf> {
 }
 
 /// Everything under the transcript: the attachments, the framed prompt and the options row.
+///
+/// The parts are keyed, so the chips coming and going above the prompt box do not move the
+/// box to another place in the widget tree, where it would lose its state and the focus.
 fn composer<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> Element<'a, Message> {
-    let mut composer = Column::new().spacing(8);
+    let mut composer = keyed_column([]).spacing(8);
     if !state.attachments.is_empty() || state.pasting > 0 {
-        composer = composer.push(attachment_chips(&state.attachments, state.pasting));
+        composer = composer.push("chips", attachment_chips(&state.attachments, state.pasting));
     }
     composer
-        .push(prompt_frame(model, state))
-        .push(options(model))
+        .push("prompt", prompt_frame(model, state))
+        .push("options", options(model))
         .into()
 }
 

@@ -1710,6 +1710,69 @@ fn pasted_files_become_chips() {
     assert_eq!(fixture.state.session.prompt.text().trim_end(), "");
 }
 
+/// Whether the prompt box holds the focus in `ui`.
+fn prompt_focused(
+    ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+    renderer: &iced::Renderer,
+) -> bool {
+    use iced::advanced::widget::operation::{Outcome, black_box, focusable};
+    let mut operation = focusable::is_focused(Id::new("prompt"));
+    ui.operate(renderer, &mut black_box(&mut operation));
+    matches!(operation.finish(), Outcome::Some(true))
+}
+
+#[test]
+fn the_prompt_keeps_the_focus_when_a_paste_adds_chips() {
+    use iced::advanced::widget::operation::focusable;
+    let dir = tempfile::tempdir().unwrap();
+    let mut fixture = fixture(Vec::new());
+    fixture.state.session.paste_dir = dir.path().join("partitur-paste");
+    let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
+        iced::Font::DEFAULT,
+        iced::Pixels(16.0),
+        None,
+    ))
+    .unwrap();
+    let size = Size::new(1024.0, 768.0);
+    let mut ui = UserInterface::build(
+        view(&fixture.state),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    ui.operate(&renderer, &mut focusable::focus::<()>(Id::new("prompt")));
+    assert!(prompt_focused(&mut ui, &renderer));
+    let mut cache = ui.into_cache();
+
+    // An image paste first shows the `pasting…` chip, then the image's own chip.
+    let saved = update(
+        &mut fixture.state,
+        session(SessionMessage::Pasted(Pasted::Image(pixel()))),
+    );
+    let mut ui = UserInterface::build(view(&fixture.state), size, cache, &mut renderer);
+    assert!(prompt_focused(&mut ui, &renderer), "while the image saves");
+    cache = ui.into_cache();
+
+    apply(&mut fixture.state, [first_message(saved)]);
+    let mut ui = UserInterface::build(view(&fixture.state), size, cache, &mut renderer);
+    assert!(
+        prompt_focused(&mut ui, &renderer),
+        "once the image is a chip"
+    );
+    cache = ui.into_cache();
+
+    // Removing the last chip keeps it as well.
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::RemoveAttachment(0))],
+    );
+    let mut ui = UserInterface::build(view(&fixture.state), size, cache, &mut renderer);
+    assert!(
+        prompt_focused(&mut ui, &renderer),
+        "once the chips are gone"
+    );
+}
+
 #[test]
 fn pasted_text_goes_into_the_prompt() {
     let mut fixture = fixture(Vec::new());
