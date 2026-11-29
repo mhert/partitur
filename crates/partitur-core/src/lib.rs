@@ -15,6 +15,7 @@ mod ids;
 mod instructions;
 mod jump;
 mod link_opener;
+mod notify_event;
 mod orchestrator;
 mod peers;
 pub mod process;
@@ -68,6 +69,7 @@ pub use ids::{
 pub use instructions::{InstructionFile, InstructionScope, SkippedInstruction};
 pub use jump::{JumpEntry, JumpModel};
 pub use link_opener::{LinkOpener, LinkOpenerError};
+pub use notify_event::{NotifyEvent, NotifyEventError, NotifyEvents};
 pub use orchestrator::{PROPOSAL_RECORDED, TOOL_SERVER};
 pub use peers::SiblingDefaults;
 pub use process::{ProcessEnv, ProcessEnvSetter, canonical, no_window};

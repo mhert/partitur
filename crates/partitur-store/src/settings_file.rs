@@ -1,7 +1,8 @@
 //! A project's `settings.toml`: its template and how it is read.
 //!
 //! The file has the sections `[project]`, `[repository.<name>]` and
-//! `[repository.<name>.folder."<path>"]`. Every setting value is a string. Reading reports the
+//! `[repository.<name>.folder."<path>"]`. Every setting value is a string, but `notify`'s, which is a
+//! list of strings. Reading reports the
 //! first mistake with the section it is in, so the user can find it in the file.
 
 use partitur_core::{Level, ProjectSettings, RepositoryId, RepositorySettings, SettingsLayer};
@@ -28,9 +29,17 @@ pub(crate) const TEMPLATE: &str = r#"# Settings for this project. They override 
 # with the system's default handler (open on macOS, xdg-open on Linux). link_opener
 # cannot be set for a folder.
 #
+# notify lists the events a desktop notification is sent for: permission, question,
+# gate, proposal, running, done, idle, failed and interrupted, and, for the children
+# of an orchestrator, child_permission, child_question, child_gate, child_running,
+# child_done, child_idle, child_failed and child_interrupted. When no section sets it,
+# every event notifies. A list replaces the one of a less specific section, and []
+# turns notifications off. notify cannot be set for a folder.
+#
 # [project]
 # worktree_path = "~/worktrees/{project}/{repo}/{branch}"
 # link_opener = "firefox -P work"
+# notify = ["permission", "question", "gate", "proposal"]
 #
 # [repository.api]
 # worktree_path = "{repo_path}/../api-trees/{branch}"
@@ -107,12 +116,21 @@ fn fill(
         if level == Level::Repository && key == "folder" {
             continue;
         }
-        let Value::String(value) = value else {
-            return Err(format!("{label} {key} must be a string"));
-        };
-        layer
-            .set(level, key, value)
-            .map_err(|error| format!("{label} {error}"))?;
+        match value {
+            Value::String(value) => layer.set(level, key, value),
+            Value::Array(items) => {
+                let strings: Option<Vec<String>> = items
+                    .iter()
+                    .map(|item| item.as_str().map(str::to_owned))
+                    .collect();
+                let Some(strings) = strings else {
+                    return Err(format!("{label} {key} must be a list of strings"));
+                };
+                layer.set_list(level, key, &strings)
+            }
+            _ => return Err(format!("{label} {key} must be a string")),
+        }
+        .map_err(|error| format!("{label} {error}"))?;
     }
     Ok(())
 }
@@ -127,7 +145,7 @@ fn section_table<'a>(label: &str, value: &'a Value) -> Result<&'a Table, String>
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-    use partitur_core::WorktreePattern;
+    use partitur_core::{NotifyEvent, WorktreePattern};
 
     use super::*;
 
@@ -186,6 +204,46 @@ mod tests {
         ] {
             assert_eq!(parse(text).unwrap_err(), detail);
         }
+    }
+
+    #[test]
+    fn notify_is_read_as_a_list() {
+        let s = parse("[project]\nnotify = [\"done\", \"idle\"]\n").unwrap();
+        let events = s.project.notify().unwrap();
+        assert!(events.contains(NotifyEvent::Done));
+        assert!(events.contains(NotifyEvent::Idle));
+        assert!(!events.contains(NotifyEvent::Running));
+        let s = parse("[repository.api]\nnotify = []\n").unwrap();
+        let api = &s.repositories[&RepositoryId::try_from("api").unwrap()];
+        assert!(!api.layer.notify().unwrap().contains(NotifyEvent::Done));
+    }
+
+    #[test]
+    fn a_notify_that_is_not_a_list_says_where() {
+        assert_eq!(
+            parse("[repository.api]\nnotify = \"done\"\n").unwrap_err(),
+            "[repository.api] notify must be a list of strings"
+        );
+    }
+
+    #[test]
+    fn a_list_of_non_strings_says_where() {
+        assert_eq!(
+            parse("[project]\nnotify = [1]\n").unwrap_err(),
+            "[project] notify must be a list of strings"
+        );
+    }
+
+    #[test]
+    fn a_list_for_a_string_setting_and_an_unknown_event_say_where() {
+        assert_eq!(
+            parse("[project]\nlink_opener = [\"x\"]\n").unwrap_err(),
+            "[project] link_opener must be a string"
+        );
+        assert_eq!(
+            parse("[project]\nnotify = [\"child_proposal\"]\n").unwrap_err(),
+            "[project] unknown notification event child_proposal"
+        );
     }
 
     #[test]
