@@ -45,7 +45,7 @@ echo "smoke ok: the widget engine's signature verifies"
 
 # Without LSUIElement an engine or helper process would show a Dock icon and take the focus.
 for plist in "$engine/Contents/Info.plist" "$engine/Contents/Frameworks/"*.app/Contents/Info.plist; do
-  if [ "$(plutil -extract LSUIElement raw "$plist" 2>/dev/null)" != true ]; then
+  if [ "$(plutil -extract LSUIElement raw "$plist")" != true ]; then
     echo "smoke: $plist does not set LSUIElement to true" >&2
     exit 1
   fi
@@ -59,7 +59,7 @@ echo "smoke ok: no part of the widget engine has a Dock icon"
 
 # CEF's framework plist names no minimum system version; its build version does.
 framework="$engine/Contents/Frameworks/Chromium Embedded Framework.framework"
-cef_min="$(vtool -show-build "$framework/Chromium Embedded Framework" 2>/dev/null | awk '$1 == "minos" { print $2; exit }')"
+cef_min="$(vtool -show-build "$framework/Chromium Embedded Framework" | awk '$1 == "minos" { print $2; exit }')"
 if [ -z "$cef_min" ]; then
   echo "smoke: no minos in the build version of $framework" >&2
   exit 1
