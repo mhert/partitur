@@ -5,12 +5,14 @@
 //! CEF call. The widget engine app holds it in its bundle's `Contents/Frameworks`, one folder up
 //! from the executable's and then into `Frameworks`; each of CEF's helper apps sits in that same
 //! `Frameworks` folder, so a helper finds the framework three folders up from its executable.
-//! [`load_framework`] first checks that the framework's binary is there, since cef-rs's own loader
-//! panics on a missing path, and fails with the path it looked at when the binary is missing or
-//! does not load. The loader it returns unloads CEF when dropped, so the caller keeps
-//! it until the process ends.
+//! [`ensure_framework`] first checks that the framework's binary is there, since cef-rs's own
+//! loader panics on a missing path, and fails with the path it looked at when the binary is
+//! missing or does not load. Once loaded, the framework stays loaded until the process ends: its
+//! loader, which would unload CEF when dropped, is kept in a static that is never dropped, since
+//! threads such as the reader of standard input may still call into CEF after `serve` returns.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use cef::library_loader::LibraryLoader;
 
@@ -22,6 +24,9 @@ pub(crate) const FRAMEWORK: &str = "Chromium Embedded Framework.framework";
 /// The framework's binary, inside [`FRAMEWORK`].
 const BINARY: &str = "Chromium Embedded Framework";
 
+/// The loader of the framework once it is loaded, kept for the rest of the process.
+static LOADED: OnceLock<LibraryLoader> = OnceLock::new();
+
 /// Where the framework's binary is for the executable `exe`: in the bundle's `Frameworks` folder
 /// for the main process, three folders up for a `helper`, as cef-rs's [`LibraryLoader`] looks.
 /// `None` when `exe` has no folder.
@@ -30,13 +35,16 @@ pub(crate) fn framework_binary(exe: &Path, helper: bool) -> Option<PathBuf> {
     Some(exe.parent()?.join(up).join(FRAMEWORK).join(BINARY))
 }
 
-/// Loads CEF's framework for the executable `exe`, a `helper` or the main process; see the module
-/// documentation.
+/// Loads CEF's framework for the executable `exe`, a `helper` or the main process, unless it is
+/// loaded already, and keeps it loaded until the process ends; see the module documentation.
 ///
 /// # Errors
 ///
 /// Fails, naming the path, when the framework's binary is not there or does not load.
-pub(crate) fn load_framework(exe: &Path, helper: bool) -> Result<LibraryLoader, CefError> {
+pub(crate) fn ensure_framework(exe: &Path, helper: bool) -> Result<(), CefError> {
+    if LOADED.get().is_some() {
+        return Ok(());
+    }
     let binary = framework_binary(exe, helper).ok_or_else(|| {
         CefError::Initialize(format!(
             "{} has no folder to find {FRAMEWORK} from",
@@ -52,7 +60,12 @@ pub(crate) fn load_framework(exe: &Path, helper: bool) -> Result<LibraryLoader, 
     // The path exists, so the loader's own lookup of it cannot fail.
     let loader = LibraryLoader::new(exe, helper);
     if loader.load() {
-        Ok(loader)
+        // Should another thread have stored a loader first, this one is forgotten rather than
+        // dropped, which would unload CEF.
+        if let Err(loader) = LOADED.set(loader) {
+            std::mem::forget(loader);
+        }
+        Ok(())
     } else {
         Err(CefError::Initialize(format!(
             "CEF's framework at {} did not load",
@@ -87,6 +100,7 @@ pub(crate) fn test_framework() {
             .iter()
             .map(|byte| c_char::from_ne_bytes([*byte]))
             .collect();
+        // `chars` ends in NUL and outlives the call, which only reads the name.
         cef::load_library(chars.first())
     });
     assert_eq!(loaded, 1, "CEF's framework did not load from CEF_PATH");
@@ -120,10 +134,8 @@ mod tests {
 
     #[test]
     fn a_missing_framework_is_an_error() {
-        // The loader has no `Debug`, so the error is taken out by hand.
-        let Err(error) = load_framework(Path::new("/nowhere/Contents/MacOS/engine"), false) else {
-            panic!("a framework loaded from /nowhere");
-        };
+        let error =
+            ensure_framework(Path::new("/nowhere/Contents/MacOS/engine"), false).unwrap_err();
         assert!(
             error.to_string().contains("Chromium Embedded Framework"),
             "{error}"
