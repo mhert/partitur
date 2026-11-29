@@ -59,7 +59,8 @@ echo "smoke ok: no part of the widget engine has a Dock icon"
 
 # CEF's framework plist names no minimum system version; its build version does.
 framework="$engine/Contents/Frameworks/Chromium Embedded Framework.framework"
-cef_min="$(vtool -show-build "$framework/Chromium Embedded Framework" | awk '$1 == "minos" { print $2; exit }')"
+cef_min="$(vtool -show-build "$framework/Chromium Embedded Framework" |
+  awk '$1 == "minos" { print $2; exit }')"
 if [ -z "$cef_min" ]; then
   echo "smoke: no minos in the build version of $framework" >&2
   exit 1
@@ -139,9 +140,22 @@ if [ "$status" -ne 0 ]; then
   echo "smoke: $bin --smoke exited with status $status" >&2
   # An engine that ends before its hello has told Partitur nothing, so it is started by itself
   # here: with its input at its end it starts CEF and stops again, and what it writes and how it
-  # ends show why it did not start.
+  # ends show why it did not start. A CEF that hangs while it starts is killed after 60 s.
+  "$engine/Contents/MacOS/partitur-widget-engine" </dev/null >/dev/null &
+  pid=$!
+  waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [ "$waited" -ge 600 ]; then
+      kill -9 "$pid" 2>/dev/null || true
+      echo "smoke: the widget engine by itself did not end within 60 s" >&2
+      break
+    fi
+    sleep 0.1
+    waited=$((waited + 1))
+  done
   engine_status=0
-  "$engine/Contents/MacOS/partitur-widget-engine" < /dev/null > /dev/null || engine_status=$?
+  wait "$pid" || engine_status=$?
+  pid=""
   echo "smoke: the widget engine by itself exited with status $engine_status" >&2
   exit 1
 fi
