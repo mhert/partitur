@@ -348,6 +348,7 @@ impl App {
                 Some(Closing {
                     by,
                     decider: Decider::Orchestrator,
+                    review: None,
                 }),
             )?;
             if question {
@@ -475,8 +476,8 @@ impl App {
 
     /// `list_children`: one line per direct child of the orchestrator `session`, in session-list
     /// order, with its title, repository, session id and status, then the [`state_line`] of a
-    /// child with a workflow or a wait, and `set by you` after a title the user typed; a note
-    /// when it has none.
+    /// child with a workflow or a wait, `set by you` after a title the user typed and
+    /// `waits for user review` for a child with a review open; a note when it has none.
     ///
     /// # Errors
     ///
@@ -510,7 +511,12 @@ impl App {
         for (child, line, by_user) in children {
             let state = state_line(&self.child_state(&child)?)
                 .map_or_else(String::new, |state| format!(" · {state}"));
-            lines.push(format!("{line}{state}{by_user}"));
+            let review = if self.review_open(&child).is_some() {
+                " · waits for user review"
+            } else {
+                ""
+            };
+            lines.push(format!("{line}{state}{by_user}{review}"));
         }
         Ok(format!("children:\n{}", lines.join("\n")))
     }

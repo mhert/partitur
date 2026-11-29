@@ -675,6 +675,7 @@ fn a_turn_started_by_the_orchestrator_closes_the_gate_as_the_orchestrator() {
             Some(Closing {
                 by: GateCloser::Approve,
                 decider: Decider::Orchestrator,
+                review: None,
             }),
         )
         .unwrap();

@@ -49,7 +49,7 @@ use crate::orchestrator::{
 use crate::project::{Project, Repository};
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
-use crate::review::ReviewMode;
+use crate::review::{ReviewDecision, ReviewMode};
 use crate::session::{Role, Scope, Session, Status, TitleSource, Workspace, split_skill};
 use crate::settings::{GlobalSettings, ProjectSettings};
 use crate::store::{LoadId, Store, StoreCommand, StoreError, StoreEvent, StoreQueue};
@@ -178,6 +178,9 @@ pub enum AppError {
     /// The session has no question waiting for the user's answer.
     #[error("session {0} has no question waiting for an answer")]
     NoQuestion(SessionId),
+    /// The session has no review waiting for the user's decision.
+    #[error("session {0} has no review waiting for a decision")]
+    NoReview(SessionId),
     /// The session is the child of an orchestrator, which archives and restores together
     /// with its children.
     #[error("archive the orchestrator: a child session archives with it")]
@@ -423,6 +426,10 @@ impl App {
                     .as_ref()
                     .is_some_and(|view| view.gate.is_some())
                     || session.question.is_some()
+                    || session
+                        .review_state
+                        .as_ref()
+                        .is_some_and(|state| state.open.is_some())
                 {
                     Status::WaitingForYou
                 } else {
@@ -1314,13 +1321,34 @@ impl App {
 
     /// Starts a turn the user began with `text` and `attachments`, records what was sent as
     /// attachments when `sent` is not empty and closes the session's open question with the
-    /// text.
+    /// text. An open review closes too: as [`Changes`](ReviewDecision::Changes) when the text
+    /// starts with [`REVIEW_CHANGES_PREFIX`](review::REVIEW_CHANGES_PREFIX), otherwise as
+    /// [`Superseded`](ReviewDecision::Superseded).
     fn start_user_turn(
         &mut self,
         id: &SessionId,
         text: &str,
         attachments: Vec<PromptContent>,
         sent: &[SentAttachment],
+    ) -> Result<(), AppError> {
+        let decision = if text.starts_with(review::REVIEW_CHANGES_PREFIX) {
+            ReviewDecision::Changes
+        } else {
+            ReviewDecision::Superseded
+        };
+        self.start_user_turn_closing(id, text, attachments, sent, decision)
+    }
+
+    /// [`start_user_turn`](Self::start_user_turn) with the session's open review closed as
+    /// `decision` by the user, once the backend has taken the command; the review's close is
+    /// recorded before the text.
+    fn start_user_turn_closing(
+        &mut self,
+        id: &SessionId,
+        text: &str,
+        attachments: Vec<PromptContent>,
+        sent: &[SentAttachment],
+        decision: ReviewDecision,
     ) -> Result<(), AppError> {
         let mut records = vec![TranscriptRecord::UserText(text.to_owned())];
         if !sent.is_empty() {
@@ -1335,6 +1363,7 @@ impl App {
             Some(Closing {
                 by: GateCloser::Prompt,
                 decider: Decider::User,
+                review: Some(decision),
             }),
         )?;
         self.close_question(
@@ -1380,9 +1409,9 @@ impl App {
     /// Starts a turn of the session with `text` and `attachments`, started by `origin`, and
     /// records `records` in its transcript, in order and before any notice the turn adds.
     ///
-    /// With `closing` set, the session's open gate is closed by the user that way, recorded
-    /// before `records` and only after the backend has taken the command, so a command that
-    /// cannot be queued leaves the gate open.
+    /// With `closing` set, the session's open gate is closed by the user that way, and its open
+    /// review as `closing` says, recorded before `records` and only after the backend has
+    /// taken the command, so a command that cannot be queued leaves both open.
     ///
     /// The prompt goes to the attached backend session (with the instructions and an
     /// orchestrator's preamble as [`submit_prompt`](Self::submit_prompt) describes), or waits
@@ -1426,8 +1455,16 @@ impl App {
             self.live_entry(id).queued.push(prompt);
             Vec::new()
         };
-        if let Some(Closing { by, decider }) = closing {
+        if let Some(Closing {
+            by,
+            decider,
+            review,
+        }) = closing
+        {
             self.close_gate(id, by, decider)?;
+            if let Some(decision) = review {
+                self.close_review(id, decision, decider)?;
+            }
         }
         let live = self.live_entry(id);
         live.turn_origin = Some(origin);
@@ -1610,12 +1647,13 @@ impl App {
     }
 
     /// Whether a finished turn of the session leaves it waiting for you: a proposal of it is
-    /// undecided, or a gate or a question of it is open.
+    /// undecided, or a gate, a question or a review of it is open.
     fn waits_for_you(&self, session: &SessionId) -> Result<bool, AppError> {
         self.session(session)?;
         Ok(self.awaits_decision(session)
             || self.gate_open(session).is_some()
-            || self.question_open(session))
+            || self.question_open(session)
+            || self.review_open(session).is_some())
     }
 
     /// The permission requests of `session` whose paths are still being resolved, oldest

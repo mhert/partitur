@@ -178,6 +178,9 @@ pub struct SessionNode {
     /// Where the session stands in its workflow, `None` for a session that reports none.
     /// The gate of a [`delegated`](Self::delegated) session does not count as waiting.
     pub step: Option<StepCell>,
+    /// Whether a review of the session's commits waits for your decision. It is always
+    /// yours to decide, so it waits for you even in a child with an orchestrator.
+    pub review_waiting: bool,
 }
 
 /// What the UI shows of a session's workflow.
@@ -909,7 +912,8 @@ impl TreeModel {
             .sum()
     }
 
-    /// How many live sessions of every project, at any depth, wait for the user at a gate.
+    /// How many live sessions of every project, at any depth, wait for the user at a gate or
+    /// with a review open; a session with both counts once.
     pub fn gates_waiting(&self) -> usize {
         self.projects
             .iter()
@@ -982,14 +986,16 @@ fn sessions_showing(sessions: &[SessionNode], status: Status) -> usize {
         .sum()
 }
 
-/// How many of `sessions` and the sessions below them wait for the user at a gate.
+/// How many of `sessions` and the sessions below them wait for the user at a gate or with a
+/// review open.
 fn gates_waiting(sessions: &[SessionNode]) -> usize {
     sessions
         .iter()
         .map(|session| {
             usize::from(
                 session.status == Status::WaitingForYou
-                    && session.step.as_ref().is_some_and(|step| step.gate_waiting),
+                    && (session.step.as_ref().is_some_and(|step| step.gate_waiting)
+                        || session.review_waiting),
             ) + gates_waiting(&session.children)
         })
         .sum()
@@ -1292,6 +1298,10 @@ fn session_nodes(
                         ..cell
                     }
                 }),
+                review_waiting: session
+                    .review_state
+                    .as_ref()
+                    .is_some_and(|state| state.open.is_some()),
             };
             (session.created_at, node)
         })
@@ -2702,6 +2712,7 @@ mod tests {
             children,
             archived: None,
             step: None,
+            review_waiting: false,
         }
     }
 
@@ -3001,5 +3012,32 @@ mod tests {
             .gates_waiting(),
             0
         );
+    }
+
+    #[test]
+    fn gates_waiting_counts_open_reviews_once() {
+        let review = |status, gate| SessionNode {
+            review_waiting: true,
+            ..stepped(status, gate, Vec::new())
+        };
+        let tree = TreeModel {
+            opening: Vec::new(),
+            projects: vec![project_node(
+                vec![
+                    review(Status::WaitingForYou, false),
+                    // A gate and a review: counted once.
+                    review(Status::WaitingForYou, true),
+                    // A review, but not waiting for you: not counted.
+                    review(Status::Running, false),
+                    SessionNode {
+                        review_waiting: true,
+                        ..node(Status::WaitingForYou, false, Vec::new())
+                    },
+                ],
+                Vec::new(),
+            )],
+        };
+
+        assert_eq!(tree.gates_waiting(), 3);
     }
 }

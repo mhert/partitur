@@ -16,6 +16,12 @@
 //! the older one that is still waiting for git with an error, and the older one's answer is
 //! then ignored. A session whose state is unknown, because the reading of its start commit
 //! failed, reviews its head commit alone.
+//!
+//! An open review waits for the user: the session's turn ends waiting for you, it takes no
+//! generated prompt, and a child waits for the user rather than its orchestrator. The user
+//! decides it: approving sends the fixed approval as the user's prompt and closes the review
+//! as approved, a prompt that starts with the change prefix closes it as changes, and any
+//! other user prompt as superseded. Each closes only once the backend has taken the prompt.
 
 use std::sync::Arc;
 
@@ -28,6 +34,13 @@ use crate::record::TranscriptRecord;
 use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
 use crate::tool_call::{ToolAnswer, ToolReply};
 use crate::workflow::Decider;
+
+/// What a user prompt that asks for changes to a reviewed range starts with; a prompt that
+/// starts with it closes the open review as [`ReviewDecision::Changes`].
+pub const REVIEW_CHANGES_PREFIX: &str = "Changes after review: ";
+
+/// The prompt that approving a review sends the agent as the user's message.
+pub const REVIEW_APPROVED: &str = "Review approved. Continue.";
 
 /// The answer to `request_review` in a session that is not reviewed.
 const REVIEWS_OFF: &str = "reviews are off for this session";
@@ -261,6 +274,54 @@ impl App {
         Ok(Ok(REQUESTED.to_owned()))
     }
 
+    /// Approves the review `session` waits for: the session is prompted with
+    /// [`REVIEW_APPROVED`] as the user's message, as [`submit_prompt`](Self::submit_prompt)
+    /// would send it, and the review closes as approved by the user once the backend has taken
+    /// the command, which moves both starts to the review's end. The prompt closes an open gate
+    /// and answers an open question as any user prompt does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no such session exists, [`AppError::Archived`]
+    /// when it is archived, [`AppError::UnknownBackend`] when its backend is no longer
+    /// configured, [`AppError::TurnInProgress`] when it is in a turn, [`AppError::NoReview`] when
+    /// no review is open and [`AppError::Backend`] when the backend cannot queue the command
+    /// (nothing changes in these cases, and the review stays open).
+    pub fn approve_review(&mut self, session: SessionId) -> Result<(), AppError> {
+        self.check_promptable(&session)?;
+        if self.review_open(&session).is_none() {
+            return Err(AppError::NoReview(session));
+        }
+        self.start_user_turn_closing(
+            &session,
+            REVIEW_APPROVED,
+            Vec::new(),
+            &[],
+            ReviewDecision::Approved,
+        )
+    }
+
+    /// The open review of the selected session, when it can be approved now: the session is
+    /// not archived and not in a turn. `None` otherwise, and when no session is selected.
+    /// Cheap enough to ask on every frame.
+    pub fn approvable_review(&self) -> Option<ReviewId> {
+        let id = self.current.as_ref()?;
+        let open = self.review_open(id)?;
+        let free = self.session(id).ok()?.archived.is_none() && !self.in_turn(id).ok()?;
+        free.then(|| open.id.clone())
+    }
+
+    /// The review `session` waits for, `None` when none is open or the session does not
+    /// exist.
+    pub(super) fn review_open(&self, session: &SessionId) -> Option<&OpenReview> {
+        self.session(session)
+            .ok()?
+            .review_state
+            .as_ref()?
+            .open
+            .as_ref()
+    }
+
     /// Closes the open review of `session`, if it has one, as `decision` by `decider`: records
     /// it and moves the starts of its state. A session with no open review keeps all as it is.
     ///
@@ -273,13 +334,8 @@ impl App {
         decision: ReviewDecision,
         decider: Decider,
     ) -> Result<(), AppError> {
-        let Some(id) = self
-            .session(session)?
-            .review_state
-            .as_ref()
-            .and_then(|state| state.open.as_ref())
-            .map(|open| open.id.clone())
-        else {
+        self.session(session)?;
+        let Some(id) = self.review_open(session).map(|open| open.id.clone()) else {
             return Ok(());
         };
         let record = TranscriptRecord::ReviewClosed {

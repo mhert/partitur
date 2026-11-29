@@ -6,13 +6,15 @@
 //! and a title proposal that goes out from the queue carries the child's title as it is then.
 //!
 //! A session is parked, and its generated prompts wait, while its project is closed, while it
-//! is archived, while it waits at a gate of its own and while it has a question open; they go
-//! out once it is reopened or restored, or its gate was decided or its question answered or
-//! dismissed.
+//! is archived, while it waits at a gate of its own and while it has a question or a review
+//! open; they go out once it is reopened or restored, or its gate was decided, its question
+//! answered or dismissed or its review decided.
 //!
 //! Every child result carries where the child stands in its workflow. A child whose turn ends
 //! at a gate or with a question open does not wait for the user while it has a live
-//! orchestrator: the orchestrator hears at once, with a `child waits` prompt.
+//! orchestrator: the orchestrator hears at once, with a `child waits` prompt. A child whose
+//! turn ends with a review open waits for the user whatever its orchestrator, which hears
+//! nothing of that turn: it hears of the child's next turn, once the user decided.
 //!
 //! Such a child [waits for its orchestrator](App::waits_for_orchestrator) rather than for the
 //! user, so the tree and `G` do not count it as asking the user, unless a permission request
@@ -179,11 +181,13 @@ impl App {
     /// Whether `session` waits for its orchestrator rather than for the user: it waits for
     /// you at a gate or with a question open, its orchestrator
     /// [decides for it](Self::delegates) and [hears of the wait](Self::wait_heard), and no
-    /// permission request of it waits, which stays the user's to answer.
+    /// permission request of it waits, which stays the user's to answer. A session with a
+    /// review open waits for the user, whose decision it is.
     pub fn waits_for_orchestrator(&self, session: &SessionId) -> bool {
         self.session(session)
             .is_ok_and(|waiting| waiting.status == Status::WaitingForYou)
             && (self.gate_open(session).is_some() || self.question_open(session))
+            && self.review_open(session).is_none()
             && self.delegates(session)
             && self.wait_heard(session)
             && !self.has_waiting_permission(session)
@@ -448,7 +452,10 @@ impl App {
     /// orchestrator is restored, or on the next start, a wait still open reaches it after all
     /// ([`report_waiting_children`](Self::report_waiting_children),
     /// [`report_waiting_at_start`](Self::report_waiting_at_start)). A failed turn is reported
-    /// as a child result whatever gate or question is open, with its step but no wait.
+    /// as a child result whatever gate or question is open, with its step but no wait. A turn
+    /// that ended with a review of the child open reports nothing to any parent, not even a
+    /// `child waits`: the user decides the review, and the child's next turn that ends with
+    /// none open reports its own final message.
     ///
     /// The result is made once the child's transcript is loaded, which holds its final
     /// message, and delivered once the parent's is, so the parent's undecided proposals from
@@ -503,8 +510,9 @@ impl App {
         };
         let ended = matches!(outcome, ChildOutcome::Ended(_));
         if ended
-            && (self.gate_open(child).is_some() || self.question_open(child))
-            && !self.delegates(child)
+            && (((self.gate_open(child).is_some() || self.question_open(child))
+                && !self.delegates(child))
+                || self.review_open(child).is_some())
         {
             return Ok(());
         }
@@ -542,18 +550,20 @@ impl App {
     }
 
     /// Whether the session takes no generated prompt for now: its project is closed, the
-    /// session is archived, it waits at a gate of its own, or it has a question open. Its
-    /// generated prompts wait until it is reopened or restored, or its gate was decided or
-    /// its question answered or dismissed: a child result would otherwise drive an
-    /// orchestrator past its gate, a follow-up would drive a child past the gate or question
-    /// its orchestrator is about to decide, and a turn either started could supersede the
-    /// question and lose the pending answer.
+    /// session is archived, it waits at a gate of its own, or it has a question or a review
+    /// open. Its generated prompts wait until it is reopened or restored, or its gate was
+    /// decided, its question answered or dismissed or its review decided: a child result would
+    /// otherwise drive an orchestrator past its gate, a follow-up would drive a child past the
+    /// gate or question its orchestrator is about to decide, or past the review the user is
+    /// about to decide, and a turn either started could supersede the question and lose the
+    /// pending answer.
     fn parked(&self, session: &SessionId) -> Result<bool, AppError> {
         let parked = self.session(session)?;
         Ok(self.project(&parked.project)?.closed
             || self.is_archived(session)?
             || self.gate_open(session).is_some()
-            || parked.question.is_some())
+            || parked.question.is_some()
+            || self.review_open(session).is_some())
     }
 
     /// Starts a turn of `session` with `generated`, as [`deliver`](Self::deliver) describes.

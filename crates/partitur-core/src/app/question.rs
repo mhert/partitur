@@ -46,6 +46,7 @@ impl App {
             Some(Closing {
                 by: GateCloser::Prompt,
                 decider: Decider::User,
+                review: None,
             }),
         )?;
         self.close_question(

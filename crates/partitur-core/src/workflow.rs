@@ -218,13 +218,15 @@ impl Decider {
     }
 }
 
-/// How and by whom a gate is closed by the prompt that starts a turn.
+/// How and by whom a gate, and an open review, are closed by the prompt that starts a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Closing {
     /// How the gate is answered.
     pub by: GateCloser,
     /// Who answers it.
     pub decider: Decider,
+    /// How the session's open review closes; `None` leaves it open.
+    pub review: Option<crate::review::ReviewDecision>,
 }
 
 /// Something that happened in a session's workflow.

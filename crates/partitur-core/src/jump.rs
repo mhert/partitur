@@ -218,6 +218,7 @@ mod tests {
             children,
             archived: None,
             step: None,
+            review_waiting: false,
         }
     }
 

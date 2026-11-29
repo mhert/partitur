@@ -296,7 +296,7 @@ mod request {
     use crate::workflow::Decider;
 
     /// A plain, attached session of `family` reviewed as `mode` whose round starts at `base`.
-    fn reviewed(family: &mut Family, mode: ReviewMode, base: Option<&str>) -> SessionId {
+    pub(super) fn reviewed(family: &mut Family, mode: ReviewMode, base: Option<&str>) -> SessionId {
         let session = attached_session(
             &mut family.fixture,
             &family.project,
@@ -313,11 +313,15 @@ mod request {
         session
     }
 
-    fn folder(fixture: &Fixture, session: &SessionId) -> PathBuf {
+    pub(super) fn folder(fixture: &Fixture, session: &SessionId) -> PathBuf {
         fixture.app.session(session).unwrap().cwd.clone()
     }
 
-    fn request(fixture: &mut Fixture, session: &SessionId, summary: &str) -> Arc<RecordingReply> {
+    pub(super) fn request(
+        fixture: &mut Fixture,
+        session: &SessionId,
+        summary: &str,
+    ) -> Arc<RecordingReply> {
         let reply = RecordingReply::new();
         fixture
             .app
@@ -332,7 +336,7 @@ mod request {
         reply
     }
 
-    fn state(family: &Family, session: &SessionId) -> ReviewState {
+    pub(super) fn state(family: &Family, session: &SessionId) -> ReviewState {
         family
             .fixture
             .app
@@ -343,7 +347,7 @@ mod request {
             .unwrap()
     }
 
-    fn records(family: &Family, session: &SessionId) -> Vec<TranscriptRecord> {
+    pub(super) fn records(family: &Family, session: &SessionId) -> Vec<TranscriptRecord> {
         family
             .fixture
             .store
@@ -352,7 +356,13 @@ mod request {
     }
 
     /// Lets git know `head`, no changes and `base` as the merge base with `start`.
-    fn git_knows(family: &Family, session: &SessionId, head: &str, start: &str, base: &str) {
+    pub(super) fn git_knows(
+        family: &Family,
+        session: &SessionId,
+        head: &str,
+        start: &str,
+        base: &str,
+    ) {
         let folder = folder(&family.fixture, session);
         family.fixture.git.set_head(&folder, head);
         family
@@ -834,5 +844,450 @@ mod request {
         let prompt = first_prompt(&mut family, &parent);
 
         assert!(!prompt.contains("<partitur-review>"), "{prompt}");
+    }
+}
+
+mod deciding {
+    use super::request::{git_knows, records, request, reviewed, state};
+    use super::*;
+    use crate::app::test_support::{
+        app_on, call_send_to_child, call_tool, deferred, end_with, last_prompt, orchestrate,
+        prompts, queued_waits, status, tree_node,
+    };
+    use crate::backend::OrchestratorTool;
+    use crate::review::ReviewDecision;
+    use crate::session::Status;
+    use crate::workflow::Decider;
+
+    /// Opens a review of `session` over `base..h1` while it is in a turn, as an agent does.
+    fn open_in_turn(family: &mut Family, session: &SessionId) {
+        git_knows(family, session, "h1", "base", "base");
+        request(&mut family.fixture, session, "Adds the endpoint");
+        assert!(settle(&mut family.fixture.app, &family.fixture.git).is_empty());
+        assert!(state(family, session).open.is_some());
+    }
+
+    /// A plain session reviewed after each unit whose turn ended with a review open.
+    fn waiting(family: &mut Family) -> SessionId {
+        let session = reviewed(family, ReviewMode::EachUnit, Some("base"));
+        select(
+            &mut family.fixture.app,
+            &family.fixture.store,
+            session.clone(),
+        );
+        family.fixture.app.submit_prompt("Go").unwrap();
+        open_in_turn(family, &session);
+        end_with(&mut family.fixture, &session, "Committed.");
+        session
+    }
+
+    /// The decisions recorded for the reviews of `session`, in order.
+    fn decisions(family: &Family, session: &SessionId) -> Vec<(ReviewDecision, Decider)> {
+        records(family, session)
+            .into_iter()
+            .filter_map(|record| match record {
+                TranscriptRecord::ReviewClosed {
+                    decision, decider, ..
+                } => Some((decision, decider)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn open_review_makes_the_session_wait_for_you() {
+        let mut family = family();
+        let quiet = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        select(
+            &mut family.fixture.app,
+            &family.fixture.store,
+            quiet.clone(),
+        );
+        family.fixture.app.submit_prompt("Go").unwrap();
+        end_with(&mut family.fixture, &quiet, "Nothing to review.");
+
+        let session = waiting(&mut family);
+
+        let app = &family.fixture.app;
+        assert_eq!(status(app, &quiet), Status::Done);
+        assert_eq!(status(app, &session), Status::WaitingForYou);
+        let node = tree_node(app, &session);
+        assert!(node.attention);
+        assert!(node.review_waiting);
+        assert!(!tree_node(app, &quiet).review_waiting);
+        assert_eq!(app.next_gate(), Some(session.clone()));
+        assert_eq!(
+            app.approvable_review(),
+            Some(state(&family, &session).open.unwrap().id)
+        );
+    }
+
+    #[test]
+    fn open_review_survives_a_restart() {
+        let mut family = family();
+        let session = waiting(&mut family);
+
+        let restarted = app_on(&family.fixture.store, &family.fixture.backend);
+
+        assert_eq!(status(&restarted, &session), Status::WaitingForYou);
+        assert_eq!(restarted.next_gate(), Some(session.clone()));
+        assert!(
+            restarted
+                .session(&session)
+                .unwrap()
+                .review_state
+                .as_ref()
+                .unwrap()
+                .open
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn next_gate_takes_the_review_requested_first() {
+        let mut family = family();
+        family.fixture.clock.set(100);
+        let early = waiting(&mut family);
+        family.fixture.clock.set(200);
+        let late = waiting(&mut family);
+
+        assert_eq!(family.fixture.app.next_gate(), Some(early.clone()));
+        family.fixture.app.archive(early).unwrap();
+        assert_eq!(family.fixture.app.next_gate(), Some(late.clone()));
+
+        // A gate that opened later than the review counts from the review, and one that
+        // opened earlier from itself.
+        family.fixture.clock.set(300);
+        let gated = waiting(&mut family);
+        let gate = |since| {
+            Some(crate::workflow::apply(
+                None,
+                &crate::workflow::WorkflowEvent::from(
+                    crate::SuperpowersV7Event::RequestDesignApproval {
+                        path: "design.md".into(),
+                    },
+                ),
+                since,
+            ))
+        };
+        family
+            .fixture
+            .app
+            .change_session(late.clone(), |both| both.workflow = gate(400))
+            .unwrap();
+        assert_eq!(family.fixture.app.next_gate(), Some(late));
+        family
+            .fixture
+            .app
+            .change_session(gated.clone(), |both| both.workflow = gate(150))
+            .unwrap();
+        assert_eq!(family.fixture.app.next_gate(), Some(gated));
+    }
+
+    #[test]
+    fn approve_review_sends_the_fixed_prompt_and_moves_both_starts() {
+        let mut family = family();
+        let session = waiting(&mut family);
+        let open = state(&family, &session).open.unwrap();
+
+        family.fixture.app.approve_review(session.clone()).unwrap();
+
+        assert_eq!(
+            last_prompt(&family.fixture.backend, &session),
+            "Review approved. Continue."
+        );
+        let approved = state(&family, &session);
+        assert_eq!(approved.open, None);
+        assert_eq!(approved.round_start, "h1");
+        assert_eq!(approved.approved_start, "h1");
+        assert_eq!(
+            decisions(&family, &session),
+            [(ReviewDecision::Approved, Decider::User)]
+        );
+        let all = records(&family, &session);
+        assert_eq!(
+            all[all.len() - 2..],
+            [
+                TranscriptRecord::ReviewClosed {
+                    id: open.id,
+                    decision: ReviewDecision::Approved,
+                    decider: Decider::User
+                },
+                TranscriptRecord::UserText("Review approved. Continue.".into()),
+            ]
+        );
+        assert_eq!(status(&family.fixture.app, &session), Status::Running);
+        assert_eq!(family.fixture.app.approvable_review(), None);
+        assert_eq!(family.fixture.app.next_gate(), None);
+    }
+
+    #[test]
+    fn approve_review_is_refused_while_busy_or_archived() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        let none = family.fixture.app.approve_review(session.clone());
+        assert_eq!(
+            none.unwrap_err().to_string(),
+            format!("session {session} has no review waiting for a decision")
+        );
+        select(
+            &mut family.fixture.app,
+            &family.fixture.store,
+            session.clone(),
+        );
+        family.fixture.app.submit_prompt("Go").unwrap();
+        open_in_turn(&mut family, &session);
+
+        let busy = family.fixture.app.approve_review(session.clone());
+        assert!(matches!(busy, Err(AppError::TurnInProgress)), "{busy:?}");
+        assert_eq!(family.fixture.app.approvable_review(), None);
+        end_with(&mut family.fixture, &session, "Committed.");
+        assert!(family.fixture.app.approvable_review().is_some());
+        family.fixture.app.archive(session.clone()).unwrap();
+        let archived = family.fixture.app.approve_review(session.clone());
+
+        assert!(
+            matches!(archived, Err(AppError::Archived(_))),
+            "{archived:?}"
+        );
+        assert_eq!(family.fixture.app.approvable_review(), None);
+        assert!(state(&family, &session).open.is_some());
+        assert_eq!(decisions(&family, &session), []);
+        assert_eq!(prompts(&family.fixture.backend, &session), ["Go"]);
+    }
+
+    #[test]
+    fn a_backend_that_cannot_take_the_approval_leaves_the_review_open() {
+        let mut family = family();
+        let session = waiting(&mut family);
+        family.fixture.backend.fail_next_call();
+
+        let refused = family.fixture.app.approve_review(session.clone());
+
+        assert!(matches!(refused, Err(AppError::Backend(_))), "{refused:?}");
+        assert!(state(&family, &session).open.is_some());
+        assert_eq!(decisions(&family, &session), []);
+    }
+
+    #[test]
+    fn a_prompt_with_the_prefix_closes_as_changes() {
+        let mut family = family();
+        let session = waiting(&mut family);
+
+        family
+            .fixture
+            .app
+            .submit_prompt("Changes after review: rename the handler")
+            .unwrap();
+
+        let changed = state(&family, &session);
+        assert_eq!(changed.open, None);
+        assert_eq!(changed.round_start, "h1");
+        assert_eq!(changed.approved_start, "base");
+        assert_eq!(
+            decisions(&family, &session),
+            [(ReviewDecision::Changes, Decider::User)]
+        );
+        assert_eq!(
+            last_prompt(&family.fixture.backend, &session),
+            "Changes after review: rename the handler"
+        );
+    }
+
+    #[test]
+    fn any_other_prompt_closes_as_superseded() {
+        let mut family = family();
+        let session = waiting(&mut family);
+
+        family
+            .fixture
+            .app
+            .submit_prompt("Also add a test, changes after review: none")
+            .unwrap();
+
+        let superseded = state(&family, &session);
+        assert_eq!(superseded.open, None);
+        assert_eq!(superseded.approved_start, "base");
+        assert_eq!(
+            decisions(&family, &session),
+            [(ReviewDecision::Superseded, Decider::User)]
+        );
+    }
+
+    #[test]
+    fn open_review_parks_generated_prompts() {
+        let mut family = family();
+        let child = family.child.clone();
+        let parent = family.parent.clone();
+        family
+            .fixture
+            .app
+            .change_session(child.clone(), |reviewed| {
+                reviewed.review = ReviewMode::EachUnit;
+                reviewed.review_state = Some(ReviewState::started("base".into()));
+            })
+            .unwrap();
+        orchestrate(&mut family.fixture, &child);
+        open_in_turn(&mut family, &child);
+        end_with(&mut family.fixture, &child, "Committed.");
+        // An orchestrator never holds a review itself; one forced open parks it all the same.
+        let open = state(&family, &child).open.unwrap();
+        family
+            .fixture
+            .app
+            .change_session(parent.clone(), |orchestrator| {
+                let mut forced = ReviewState::started("base".into());
+                forced.open(open);
+                orchestrator.review_state = Some(forced);
+            })
+            .unwrap();
+
+        orchestrate(&mut family.fixture, &child);
+        let answer =
+            crate::app::test_support::call_propose_title(&mut family.fixture, &child, "Endpoint");
+
+        assert!(answer.is_ok(), "{answer:?}");
+        assert_eq!(deferred(&family.fixture.app, &child), 1);
+        assert_eq!(prompts(&family.fixture.backend, &child).len(), 1);
+        assert_eq!(deferred(&family.fixture.app, &parent), 1);
+        assert_eq!(
+            prompts(&family.fixture.backend, &parent),
+            Vec::<String>::new()
+        );
+    }
+
+    /// The family's child, reviewed after each unit, whose turn its orchestrator started
+    /// ended with a review open.
+    fn child_waiting(family: &mut Family) -> SessionId {
+        let child = family.child.clone();
+        family
+            .fixture
+            .app
+            .change_session(child.clone(), |reviewed| {
+                reviewed.review = ReviewMode::EachUnit;
+                reviewed.review_state = Some(ReviewState::started("base".into()));
+            })
+            .unwrap();
+        orchestrate(&mut family.fixture, &child);
+        open_in_turn(family, &child);
+        end_with(&mut family.fixture, &child, "Committed the endpoint.");
+        settle(&mut family.fixture.app, &family.fixture.git);
+        crate::testing::apply_store(&mut family.fixture.app, &family.fixture.store);
+        child
+    }
+
+    #[test]
+    fn child_review_waits_for_the_user_not_the_orchestrator() {
+        let mut family = family();
+        let parent = family.parent.clone();
+        let child = child_waiting(&mut family);
+
+        let app = &family.fixture.app;
+        assert_eq!(status(app, &child), Status::WaitingForYou);
+        assert!(!app.waits_for_orchestrator(&child));
+        assert!(queued_waits(app, &parent).is_empty());
+        assert!(tree_node(app, &child).attention);
+        assert!(!tree_node(app, &child).delegated);
+        assert!(tree_node(app, &parent).attention);
+        assert_eq!(app.next_gate(), Some(child.clone()));
+
+        let queued = call_send_to_child(&mut family.fixture, &parent, &child, "Add docs too");
+        assert!(queued.unwrap().contains("queued"));
+        assert_eq!(prompts(&family.fixture.backend, &child).len(), 1);
+
+        family.fixture.app.approve_review(child.clone()).unwrap();
+        assert_eq!(
+            last_prompt(&family.fixture.backend, &child),
+            "Review approved. Continue."
+        );
+        end_with(&mut family.fixture, &child, "Continued.");
+        crate::testing::apply_store(&mut family.fixture.app, &family.fixture.store);
+
+        assert_eq!(last_prompt(&family.fixture.backend, &child), "Add docs too");
+    }
+
+    #[test]
+    fn a_childs_result_is_held_until_the_review_is_decided() {
+        let mut family = family();
+        let parent = family.parent.clone();
+        let child = child_waiting(&mut family);
+
+        assert_eq!(
+            prompts(&family.fixture.backend, &parent),
+            Vec::<String>::new()
+        );
+        assert_eq!(deferred(&family.fixture.app, &parent), 0);
+
+        family.fixture.app.approve_review(child.clone()).unwrap();
+        end_with(&mut family.fixture, &child, "All done.");
+        crate::testing::apply_store(&mut family.fixture.app, &family.fixture.store);
+
+        let heard = prompts(&family.fixture.backend, &parent);
+        assert_eq!(heard.len(), 1, "{heard:?}");
+        assert!(heard[0].contains("All done."), "{heard:?}");
+        assert!(!heard[0].contains("Committed the endpoint."), "{heard:?}");
+        assert!(!heard[0].contains("child waits"), "{heard:?}");
+    }
+
+    #[test]
+    fn a_child_at_a_gate_with_a_review_open_sends_no_child_waits() {
+        let mut family = family();
+        let parent = family.parent.clone();
+        let child = family.child.clone();
+        family
+            .fixture
+            .app
+            .change_session(child.clone(), |reviewed| {
+                reviewed.review = ReviewMode::EachUnit;
+                reviewed.review_state = Some(ReviewState::started("base".into()));
+            })
+            .unwrap();
+        orchestrate(&mut family.fixture, &child);
+        crate::app::test_support::at_task_four(&mut family.fixture, &child);
+        crate::app::test_support::reach_checkpoint(&mut family.fixture, &child);
+        open_in_turn(&mut family, &child);
+        end_with(&mut family.fixture, &child, "Task 4 is done.");
+        crate::testing::apply_store(&mut family.fixture.app, &family.fixture.store);
+
+        let app = &family.fixture.app;
+        assert_eq!(status(app, &child), Status::WaitingForYou);
+        assert!(!app.waits_for_orchestrator(&child));
+        assert!(queued_waits(app, &parent).is_empty());
+        assert_eq!(
+            prompts(&family.fixture.backend, &parent),
+            Vec::<String>::new()
+        );
+        assert_eq!(family.fixture.app.tree().gates_waiting(), 1);
+    }
+
+    #[test]
+    fn list_children_names_a_child_waiting_for_review() {
+        let mut family = family();
+        let parent = family.parent.clone();
+        let child = child_waiting(&mut family);
+
+        let listed =
+            call_tool(&mut family.fixture, &parent, OrchestratorTool::ListChildren).unwrap();
+
+        assert!(
+            listed.contains(&format!(
+                "session {child} · waiting for you · waits for user review"
+            )),
+            "{listed}"
+        );
+        family.fixture.app.approve_review(child).unwrap();
+        let listed =
+            call_tool(&mut family.fixture, &parent, OrchestratorTool::ListChildren).unwrap();
+        assert!(!listed.contains("waits for user review"), "{listed}");
+    }
+
+    #[test]
+    fn gates_waiting_counts_open_reviews() {
+        let mut family = family();
+        assert_eq!(family.fixture.app.tree().gates_waiting(), 0);
+
+        waiting(&mut family);
+
+        assert_eq!(family.fixture.app.tree().gates_waiting(), 1);
     }
 }

@@ -3,7 +3,7 @@
 //! the history whenever it has fallen behind. A gate the agent opens is closed only by the
 //! user, by approving it or by prompting the session, or by an orchestrator for its child.
 //! The next gate the user is taken to is one the user must decide: a child's gate that its
-//! orchestrator decides is skipped.
+//! orchestrator decides is skipped. An open review counts as a gate there.
 //! Closing a child's gate drops the `child waits` prompt still queued for its orchestrator.
 //! A superpowers task a child finishes is recorded in its orchestrator's history as well, when
 //! the orchestrator follows superpowers too, so the plan it wrote marks the task done.
@@ -53,6 +53,7 @@ impl App {
             Some(Closing {
                 by: GateCloser::Approve,
                 decider: Decider::User,
+                review: None,
             }),
         )?;
         self.close_question(
@@ -62,9 +63,10 @@ impl App {
         )
     }
 
-    /// The session that has waited longest at a gate: of the sessions in open projects that
-    /// are not archived and do not [wait for their orchestrator](Self::waits_for_orchestrator),
-    /// the one whose gate opened first, the older session on a tie. `None` when no such
+    /// The session that has waited longest at a gate or with a review open: of the sessions
+    /// in open projects that are not archived and do not
+    /// [wait for their orchestrator](Self::waits_for_orchestrator), the one whose gate opened,
+    /// or whose review was requested, first, the older session on a tie. `None` when no such
     /// session waits.
     pub fn next_gate(&self) -> Option<SessionId> {
         self.sessions
@@ -76,8 +78,20 @@ impl App {
                     .is_ok_and(|project| !project.closed)
             })
             .filter_map(|session| {
-                let gate = session.workflow.as_ref()?.gate.as_ref()?;
-                Some((gate.since, session.created_at, &session.id))
+                let gate = session
+                    .workflow
+                    .as_ref()
+                    .and_then(|view| view.gate.as_ref());
+                let review = session
+                    .review_state
+                    .as_ref()
+                    .and_then(|state| state.open.as_ref());
+                let since = gate
+                    .map(|gate| gate.since)
+                    .into_iter()
+                    .chain(review.map(|review| review.requested_at))
+                    .min()?;
+                Some((since, session.created_at, &session.id))
             })
             .min_by_key(|&(since, created_at, _)| (since, created_at))
             .map(|(_, _, id)| id.clone())
