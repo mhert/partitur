@@ -37,7 +37,8 @@
 //!   opens. It is the helper process `partitur-widget-engine`, found beside the executable or
 //!   in `../lib/partitur`, which runs CEF; Partitur itself links no CEF. When it does not start,
 //!   the reason is logged and every widget falls back to its tool call's text; under `--smoke`
-//!   that stops the start instead, except on macOS, where widgets are not supported yet.
+//!   that stops the start instead. On macOS the helper is an app bundle in
+//!   `Partitur.app/Contents/Helpers`.
 //! - Desktop notifications of sessions go to the platform's notifier (`partitur_notify`),
 //!   started before the window opens, in both ways the backends start; on Windows that also
 //!   sets the process's application id. `--smoke` starts none: its sessions notify nobody.
@@ -156,7 +157,7 @@ fn show_error(_description: &str) {}
 ///
 /// When the engine did not start, or its thread failed, the reason is logged and no engine runs:
 /// every tool call's widget falls back to its text. Under `--smoke` that is an error where
-/// widgets are supported, so the release smoke proves the helper starts. Only a running engine
+/// the engine is needed, so the release smoke proves the helper starts. Only a running engine
 /// switches the `show_html` tool on in `html_offer`.
 fn widget_host(
     engine: Starting<(EngineHost, WidgetEvents)>,
@@ -169,7 +170,7 @@ fn widget_host(
             html_offer.enable();
             Ok((Box::new(host), events))
         }
-        Err(error) if needs_widgets(command, cfg!(not(target_os = "macos"))) => {
+        Err(error) if needs_widgets(command) => {
             Err(error).context("the widget engine did not start")
         }
         Err(error) => {
