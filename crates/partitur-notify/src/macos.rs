@@ -7,7 +7,12 @@
 //! the title and the body as the message, without a main button, and waits for it: a click on
 //! the notice is reported as [`NotifierEvent::Clicked`] while its key is shown ([`Shown`]), and
 //! the thread ends once the notice is clicked, dismissed or gone from the Notification Center.
-//! A notice that cannot be delivered is reported as [`NotifierEvent::Failed`].
+//! So each notice keeps one thread waiting for as long as it is on screen. A notice that cannot
+//! be delivered is reported as [`NotifierEvent::Failed`].
+//!
+//! Setting the application fails for a run outside the bundle, such as `cargo run`, since no
+//! application with the bundle id `mhert.partitur` is found: such a run shows no notice at all,
+//! and each notice reports that one failure again, which the UI shows once and logs.
 //!
 //! The crate offers no way to take a delivered notification away, so withdrawing only forgets
 //! the key: the notice stays until the user dismisses it, and a click on it after that is

@@ -470,7 +470,8 @@ The desktop shows the notifications, so what you see depends on it:
 - On macOS the ad hoc signed app may need notifications allowed for it in System Settings,
   and a notification cannot be withdrawn: it stays until you dismiss it. A change does not
   replace it either but adds a new one; clicking any of them opens the session until its
-  notification is withdrawn.
+  notification is withdrawn. Run outside `Partitur.app`, as with `cargo run`, Partitur shows
+  no notifications and reports that once in the error bar.
 
 ## GitHub Copilot
 

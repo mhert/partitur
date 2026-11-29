@@ -6,8 +6,14 @@
 //! `mhert.partitur` and one default action, replacing the notification shown for the notice's
 //! key, and withdrawing calls `CloseNotification` for the key's notification, if it has one.
 //!
+//! The body is sent as plain text. When a connection opens the worker asks the service once
+//! for its capabilities (`GetCapabilities`); while the service lists `body-markup`, which makes
+//! it read the body as markup, the body's `&`, `<` and `>` are escaped, so text an agent chose
+//! cannot be taken for markup. A failed query does not fail the notice: the body is escaped
+//! then, which is the safe side.
+//!
 //! With each connection the worker starts a second thread, `notify-dbus-signals`, which reads
-//! the service's signals: `ActionInvoked` with the default action on a known notification is
+//! the signals the service sends (the match rule names it as their sender): `ActionInvoked` with the default action on a known notification is
 //! reported as [`NotifierEvent::Clicked`], and `NotificationClosed` forgets that notification.
 //! Both threads share the [`Registry`] of shown notifications.
 //!
@@ -142,7 +148,7 @@ impl Worker {
             None => Link::open(self.address.as_deref(), &self.registry, &self.events)?,
         };
         let outcome = match step {
-            Step::Notify(notice) => notify(&link.connection, &self.registry, notice),
+            Step::Notify(notice) => notify(&link.connection, link.markup, &self.registry, notice),
             Step::Close(id) => close(&link.connection, id),
         };
         match outcome {
@@ -159,13 +165,20 @@ enum Step {
     Close(u32),
 }
 
-/// Shows `notice` in place of the notification shown for its key and records the new one.
+/// Shows `notice` in place of the notification shown for its key and records the new one; its
+/// body is escaped when the service reads `markup`.
 fn notify(
     connection: &Connection,
+    markup: bool,
     registry: &Mutex<Registry>,
     notice: Notice,
 ) -> Result<(), DbusError> {
     let replaces = registry::lock(registry).id(&notice.key).unwrap_or(0);
+    let text = if markup {
+        escaped(&notice.body)
+    } else {
+        notice.body.clone()
+    };
     let actions: &[&str] = &[DEFAULT_ACTION, "Open"];
     let hints = HashMap::from([("desktop-entry", Value::from(APP_ID))]);
     let body = (
@@ -173,7 +186,7 @@ fn notify(
         replaces,
         APP_ID,
         notice.summary.as_str(),
-        notice.body.as_str(),
+        text.as_str(),
         actions,
         hints,
         -1_i32,
@@ -186,6 +199,33 @@ fn notify(
     Ok(())
 }
 
+/// Whether the service reads the body as markup: it lists `body-markup` among its
+/// capabilities, or the query failed.
+fn reads_markup(connection: &Connection) -> bool {
+    connection
+        .call_method(Some(SERVICE), PATH, Some(SERVICE), "GetCapabilities", &())
+        .and_then(|reply| reply.body().deserialize::<Vec<String>>())
+        .map_or(true, |capabilities| {
+            capabilities
+                .iter()
+                .any(|capability| capability == "body-markup")
+        })
+}
+
+/// `text` with `&`, `<` and `>` escaped for a service that reads markup.
+fn escaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Takes away the notification numbered `id`.
 fn close(connection: &Connection, id: u32) -> Result<(), DbusError> {
     connection
@@ -194,15 +234,17 @@ fn close(connection: &Connection, id: u32) -> Result<(), DbusError> {
         .map_err(DbusError::Withdraw)
 }
 
-/// An open connection and the thread that reads its signals.
+/// An open connection, whether its service reads markup, and the thread that reads its
+/// signals.
 struct Link {
     connection: Connection,
+    markup: bool,
     signals: JoinHandle<()>,
 }
 
 impl Link {
-    /// Connects to the bus at `address`, or to the session bus, subscribes to the service's
-    /// signals and starts the thread that reads them.
+    /// Connects to the bus at `address`, or to the session bus, asks whether the service reads
+    /// markup, subscribes to the service's signals and starts the thread that reads them.
     fn open(
         address: Option<&str>,
         registry: &Arc<Mutex<Registry>>,
@@ -215,9 +257,11 @@ impl Link {
         let connection = builder
             .and_then(|builder| builder.method_timeout(CALL_LIMIT).build())
             .map_err(DbusError::Connect)?;
+        let markup = reads_markup(&connection);
         let rule = MatchRule::builder()
             .msg_type(Type::Signal)
-            .interface(SERVICE)
+            .sender(SERVICE)
+            .and_then(|rule| rule.interface(SERVICE))
             .and_then(|rule| rule.path(PATH))
             .map(zbus::match_rule::Builder::build)
             .map_err(DbusError::Connect)?;
@@ -231,6 +275,7 @@ impl Link {
             .map_err(DbusError::Spawn)?;
         Ok(Self {
             connection,
+            markup,
             signals,
         })
     }
@@ -273,5 +318,26 @@ fn signal(message: &Message, registry: &Mutex<Registry>) -> Option<NotifierEvent
             None
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::escaped;
+
+    #[test]
+    fn escaped_replaces_the_markup_characters() {
+        assert_eq!(escaped("a & b"), "a &amp; b");
+        assert_eq!(escaped("<i>"), "&lt;i&gt;");
+        assert_eq!(escaped("x > y"), "x &gt; y");
+    }
+
+    #[test]
+    fn escaped_keeps_everything_else() {
+        assert_eq!(
+            escaped("Read main.rs — \"ok\" 'é'"),
+            "Read main.rs — \"ok\" 'é'"
+        );
+        assert_eq!(escaped(""), "");
     }
 }

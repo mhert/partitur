@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -66,6 +66,8 @@ enum Call {
 struct Fake {
     calls: Arc<Mutex<Vec<Call>>>,
     fail: Arc<AtomicBool>,
+    capabilities: Arc<Mutex<Option<Vec<String>>>>,
+    asked: Arc<AtomicUsize>,
     next: u32,
 }
 
@@ -103,6 +105,15 @@ impl Fake {
         });
         self.next += 1;
         Ok(self.next)
+    }
+
+    fn get_capabilities(&self) -> zbus::fdo::Result<Vec<String>> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        self.capabilities
+            .lock()
+            .expect("capabilities")
+            .clone()
+            .ok_or_else(|| zbus::fdo::Error::Failed("told to fail".into()))
     }
 
     fn close_notification(&mut self, id: u32) -> zbus::fdo::Result<()> {
@@ -154,6 +165,10 @@ struct Bus {
     address: String,
     calls: Arc<Mutex<Vec<Call>>>,
     fail: Arc<AtomicBool>,
+    /// What the fake lists as its capabilities, `None` to fail the query.
+    capabilities: Arc<Mutex<Option<Vec<String>>>>,
+    /// How often the fake was asked for its capabilities.
+    asked: Arc<AtomicUsize>,
     service: Connection,
     _daemon: Daemon,
     _folder: tempfile::TempDir,
@@ -170,9 +185,13 @@ impl Bus {
         let (daemon, address) = Daemon::start(folder.path(), address);
         let calls = Arc::new(Mutex::new(Vec::new()));
         let fail = Arc::new(AtomicBool::new(false));
+        let capabilities = Arc::new(Mutex::new(Some(vec!["body".into(), "actions".into()])));
+        let asked = Arc::new(AtomicUsize::new(0));
         let fake = Fake {
             calls: Arc::clone(&calls),
             fail: Arc::clone(&fail),
+            capabilities: Arc::clone(&capabilities),
+            asked: Arc::clone(&asked),
             next: 0,
         };
         let service = Builder::address(address.as_str())
@@ -187,6 +206,8 @@ impl Bus {
             address,
             calls,
             fail,
+            capabilities,
+            asked,
             service,
             _daemon: daemon,
             _folder: folder,
@@ -249,6 +270,24 @@ fn notice(key: &NoticeKey, summary: &str) -> Notice {
         key: key.clone(),
         summary: summary.to_owned(),
         body: format!("{summary} body"),
+    }
+}
+
+/// The body of the first notification the service received for a notice whose body is
+/// `body`, with the service listing `capabilities`, or failing to when it is `None`.
+fn body_sent(capabilities: Option<&[&str]>, body: &str) -> String {
+    let bus = Bus::start();
+    *bus.capabilities.lock().expect("capabilities") =
+        capabilities.map(|listed| listed.iter().map(|name| (*name).to_owned()).collect());
+    let (mut notifier, _events) = bus.notifier();
+    notifier.show(Notice {
+        key: key(),
+        summary: "summary".into(),
+        body: body.into(),
+    });
+    match &bus.wait_for_calls(1)[0] {
+        Call::Notify { body, .. } => body.clone(),
+        call @ Call::Close { .. } => panic!("not a Notify: {call:?}"),
     }
 }
 
@@ -322,6 +361,45 @@ fn show_sends_notify_with_the_app_identity() {
             expire_timeout: -1,
         }]
     );
+}
+
+#[test]
+fn a_server_that_reads_markup_gets_the_body_escaped() {
+    assert_eq!(
+        body_sent(Some(&["body", "body-markup"]), "<b>a</b> & b"),
+        "&lt;b&gt;a&lt;/b&gt; &amp; b"
+    );
+}
+
+#[test]
+fn a_server_without_markup_gets_the_body_as_is() {
+    assert_eq!(body_sent(Some(&["body"]), "<b>a</b> & b"), "<b>a</b> & b");
+}
+
+#[test]
+fn a_failed_capabilities_query_escapes_the_body() {
+    assert_eq!(
+        body_sent(None, "<b>a</b> & b"),
+        "&lt;b&gt;a&lt;/b&gt; &amp; b"
+    );
+}
+
+#[test]
+fn the_capabilities_are_asked_once_per_connection() {
+    let bus = Bus::start();
+    let (mut notifier, mut events) = bus.notifier();
+    let key = key();
+    notifier.show(notice(&key, "first"));
+    notifier.show(notice(&key, "second"));
+    bus.wait_for_calls(2);
+    assert_eq!(bus.asked.load(Ordering::SeqCst), 1);
+    bus.fail.store(true, Ordering::SeqCst);
+    notifier.show(notice(&key, "refused"));
+    failure(next_event(&mut events));
+    bus.fail.store(false, Ordering::SeqCst);
+    notifier.show(notice(&key, "again"));
+    bus.wait_for_calls(3);
+    assert_eq!(bus.asked.load(Ordering::SeqCst), 2);
 }
 
 #[test]
@@ -402,6 +480,31 @@ fn only_the_default_action_of_a_known_notice_is_a_click() {
     bus.emit("ActionInvoked", &(1_u32, "other"));
     bus.emit("ActionInvoked", &(99_u32, "default"));
     bus.emit("ActionInvoked", &("not an id",));
+    bus.emit("ActionInvoked", &(2_u32, "default"));
+    assert_eq!(next_event(&mut events), NotifierEvent::Clicked(second));
+}
+
+#[test]
+fn signals_from_another_sender_are_ignored() {
+    let bus = Bus::start();
+    let (mut notifier, mut events) = bus.notifier();
+    let (first, second) = (key(), key());
+    notifier.show(notice(&first, "first"));
+    notifier.show(notice(&second, "second"));
+    bus.settle(&mut notifier, 2);
+    let stranger = Builder::address(bus.address.as_str())
+        .expect("the bus address")
+        .build()
+        .expect("connect a stranger");
+    stranger
+        .emit_signal(
+            None::<&str>,
+            PATH,
+            INTERFACE,
+            "ActionInvoked",
+            &(1_u32, "default"),
+        )
+        .expect("emit the stranger's signal");
     bus.emit("ActionInvoked", &(2_u32, "default"));
     assert_eq!(next_event(&mut events), NotifierEvent::Clicked(second));
 }
@@ -523,10 +626,19 @@ fn start_uses_the_session_bus() {
         .spawn()
         .expect("run the child test");
     let shown = wait_until(|| bus.notifies().len() == 1);
-    if shown {
+    // The child may not have stored the notification's id yet when its Notify arrives, and
+    // drops a click on an id it does not know, so the click is repeated until the child ends.
+    let deadline = Instant::now() + PATIENCE * 2;
+    let mut status = None;
+    while shown && status.is_none() && Instant::now() < deadline {
         bus.emit("ActionInvoked", &(1_u32, "default"));
+        std::thread::sleep(Duration::from_millis(50));
+        status = child.try_wait().expect("the child test's status");
     }
-    let status = child.wait().expect("the child test's status");
+    let status = match status {
+        Some(status) => status,
+        None => child.wait().expect("the child test's status"),
+    };
     assert!(shown, "the child's notice did not arrive");
     assert!(status.success(), "the child test failed");
 }
