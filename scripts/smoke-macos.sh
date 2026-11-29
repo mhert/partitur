@@ -137,6 +137,12 @@ echo "--- end of log ---" >&2
 
 if [ "$status" -ne 0 ]; then
   echo "smoke: $bin --smoke exited with status $status" >&2
+  # An engine that ends before its hello has told Partitur nothing, so it is started by itself
+  # here: with its input at its end it starts CEF and stops again, and what it writes and how it
+  # ends show why it did not start.
+  engine_status=0
+  "$engine/Contents/MacOS/partitur-widget-engine" < /dev/null > /dev/null || engine_status=$?
+  echo "smoke: the widget engine by itself exited with status $engine_status" >&2
   exit 1
 fi
 echo "smoke ok: the window opened and closed"
