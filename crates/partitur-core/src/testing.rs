@@ -49,10 +49,12 @@ use crate::widget_bridge::WidgetTheme;
 use crate::widget_host::{Picture, ViewId, WidgetHost, WidgetHostError, WidgetInput, WidgetPage};
 
 mod files;
+mod notifier;
 
 #[cfg(test)]
 pub(crate) use files::discovered;
 pub use files::{MemoryFiles, apply_files, open_project};
+pub use notifier::{NotifierCall, RecordingNotifier};
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
