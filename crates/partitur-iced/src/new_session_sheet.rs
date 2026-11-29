@@ -23,6 +23,12 @@
 //! leaves the session created, and the error bar says so once the store reports it. `Cancel`, Escape or a click on the backdrop closes the sheet and
 //! leaves nothing behind. While the sheet is open no other key reaches the window.
 //!
+//! Below it the `Review` row picks when the session's commits are shown for review (`None`,
+//! `After each unit` or `At the end`); where the folder is no git repository every segment is
+//! disabled, and a session that works in a checkout other sessions use too (the main checkout as
+//! it is, or a worktree that exists already) says that their commits and edits count too. An
+//! orchestrator's mode is the default of its children.
+//!
 //! The `Branch & worktree` box picks how the session uses its repository with two switches:
 //! the `folder` (`Main checkout` or `Worktree`) and the `branch` (`As is`, `Existing` or
 //! `New`). Every segment is always shown; one the session is not offered is disabled, so `As
@@ -58,7 +64,7 @@ use iced::widget::{
 use iced::{Alignment, Element, Padding, Task};
 use partitur_core::{
     BackendId, BranchKind, ChoiceView, ConfigValueId, DraftChoice, DraftView, Folder, ProjectId,
-    Scope, ScopeChoice, Warmup,
+    ReviewMode, Scope, ScopeChoice, Warmup,
 };
 
 use crate::app::{BareKey, Message, State, report};
@@ -115,6 +121,8 @@ pub enum NewSessionMessage {
     Backend(BackendId),
     /// The user switched auto-allow on or off.
     AutoAllow(bool),
+    /// The user picked when the session's commits are shown for review.
+    Review(ReviewMode),
     /// The user picked the folder the session works in.
     Folder(Folder),
     /// The user picked the kind of branch the session works on.
@@ -160,6 +168,7 @@ pub fn update(state: &mut State, message: NewSessionMessage) -> Task<Message> {
         NewSessionMessage::Effort(value) => state.app.draft_effort(value),
         NewSessionMessage::Backend(backend) => state.app.draft_backend(backend),
         NewSessionMessage::AutoAllow(enabled) => state.app.draft_auto_allow(enabled),
+        NewSessionMessage::Review(mode) => state.app.draft_review(mode),
         NewSessionMessage::Folder(folder) => state.app.draft_folder(folder),
         NewSessionMessage::Kind(kind) => state.app.draft_kind(kind),
         NewSessionMessage::Existing(name) => state.app.draft_existing(name),
@@ -304,6 +313,7 @@ pub fn view<'a>(
         ]
         .spacing(SETTINGS_GAP),
         branch_and_worktree(draft, pick, home),
+        review_row(draft, editable, home),
     ]
     .spacing(GAP);
     if let Some(failure) = failure {
@@ -512,6 +522,43 @@ fn permissions<'a>(auto_allow: bool, editable: bool) -> Element<'a, Message> {
     ]
     .spacing(4)
     .into()
+}
+
+/// The id of the segment of the review switch that picks `mode`.
+fn review_id(mode: ReviewMode) -> Id {
+    Id::new(match mode {
+        ReviewMode::None => "new-session-review-none",
+        ReviewMode::EachUnit => "new-session-review-each",
+        ReviewMode::AtEnd => "new-session-review-end",
+    })
+}
+
+/// The `Review` row: the switch over when the session's commits are shown for review, with
+/// every segment disabled where the folder is no git repository and while the session is being
+/// created, and under it, when the session works in a folder other sessions use too, that its
+/// folder (written with `~` under `home`) is shared.
+fn review_row<'a>(draft: &DraftView, editable: bool, home: Option<&Path>) -> Element<'a, Message> {
+    let segments = [ReviewMode::None, ReviewMode::EachUnit, ReviewMode::AtEnd]
+        .map(|mode| (mode, mode.label(), !draft.review_offered));
+    let on_pick = (editable && draft.review_offered)
+        .then_some(|mode| Message::NewSession(NewSessionMessage::Review(mode)));
+    let mut control = Column::new().spacing(4).push(branch_controls::switch(
+        &segments,
+        draft.review,
+        review_id,
+        on_pick,
+    ));
+    if let Some(folder) = &draft.review_shares {
+        control = control.push(
+            text(format!(
+                "shares {} with other sessions: their commits and edits count too",
+                home_path::abbreviated(Path::new(folder), home)
+            ))
+            .size(theme::SMALL)
+            .style(style::muted),
+        );
+    }
+    setting("Review", control.into(), Alignment::Start)
 }
 
 /// The id of the segment of the folder switch that picks `folder`.

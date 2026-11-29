@@ -29,6 +29,7 @@ use super::*;
 use crate::app::{BareKey, Message, State, Tab, boot, update as app_update, view as app_view};
 use crate::projects_view::ProjectsMessage;
 use crate::test_support::{orchestrated, settle_files, settle_git, shown, two_backends};
+use partitur_core::ReviewMode;
 
 /// A state over a recording backend, an in-memory store and an in-memory git with one
 /// project open. Each of its repositories (only `api` by default) has `main` checked out,
@@ -897,6 +898,9 @@ fn the_sheet_stays_disabled_while_creating() {
         "new-session-kind-new",
         "new-session-fetch",
         "new-session-auto-allow",
+        "new-session-review-none",
+        "new-session-review-each",
+        "new-session-review-end",
         "new-session-base",
         "new-session-model",
         "new-session-backend",
@@ -1714,4 +1718,59 @@ fn an_orchestrator_sheet_offers_no_existing_branch() {
         click(&fixture.state, "new-session-kind-new"),
         [sheet(NewSessionMessage::Kind(BranchKind::New))]
     );
+}
+
+#[test]
+fn review_row_offers_three_modes() {
+    let mut fixture = fixture();
+    open_api_sheet(&mut fixture);
+    let _task = settle_git(&mut fixture.state, &fixture.git);
+    for label in ["None", "After each unit", "At the end"] {
+        assert_eq!(count(&fixture.state, label), 1, "{label}");
+    }
+
+    let mut ui = simulator(app_view(&fixture.state));
+    ui.click(Id::new("new-session-review-end")).unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(
+        messages,
+        [sheet(NewSessionMessage::Review(ReviewMode::AtEnd))]
+    );
+    for message in messages {
+        send(&mut fixture.state, message);
+    }
+
+    assert_eq!(fixture.state.app.draft().unwrap().review, ReviewMode::AtEnd);
+}
+
+#[test]
+fn review_row_is_disabled_outside_a_repository() {
+    let mut fixture = fixture_in(single_claude(), &[]);
+    open_project_sheet(&mut fixture);
+    assert!(!fixture.state.app.draft().unwrap().review_offered);
+
+    let mut ui = simulator(app_view(&fixture.state));
+    ui.click(Id::new("new-session-review-each")).unwrap();
+
+    assert_eq!(ui.into_messages().count(), 0);
+}
+
+#[test]
+fn review_row_shows_the_shared_checkout_note() {
+    let mut fixture = fixture();
+    open_api_sheet(&mut fixture);
+    let _task = settle_git(&mut fixture.state, &fixture.git);
+    let folder = api(&fixture);
+    let note = format!(
+        "shares {} with other sessions: their commits and edits count too",
+        crate::home_path::abbreviated(&folder, std::env::home_dir().as_deref())
+    );
+    assert_eq!(count(&fixture.state, &note), 1);
+
+    send(
+        &mut fixture.state,
+        sheet(NewSessionMessage::Folder(Folder::Worktree)),
+    );
+
+    assert_eq!(count(&fixture.state, &note), 0);
 }
