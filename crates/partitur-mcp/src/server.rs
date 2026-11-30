@@ -8,7 +8,7 @@
 //! the tools of core's tool catalog offered to its role (`tools::offered`): the peer tools,
 //! `list_sessions` and `read_session` on every URL and `propose_session` on the plain URL
 //! alone, then a title tool, `rename_session` on the plain and the orchestrator URL, with a
-//! `session_id` only an orchestrator may pass, and `propose_title` on the child URL, then `request_review` on the plain and the child URL, and the
+//! `session_id` only an orchestrator may pass, and `propose_title` on the child URL, then `request_review` and `report_workspace` on the plain and the child URL, and the
 //! `show_svg` and `show_html` drawing tools and the `ask_user` tool last. `show_html` is
 //! listed and served only once the server's [`HtmlOffer`] is enabled, that is, while a widget
 //! engine runs; before that a call of it is an error result, `HTML cannot be shown here`. Only the orchestrator URL also lists and serves
@@ -155,6 +155,14 @@ struct RenameArguments {
 #[derive(Debug, Deserialize)]
 struct RequestReviewArguments {
     summary: String,
+}
+
+/// The arguments of `report_workspace`, before the repository is checked.
+#[derive(Debug, Deserialize)]
+struct ReportWorkspaceArguments {
+    branch: String,
+    repository: Option<String>,
+    worktree: Option<String>,
 }
 
 /// The arguments of `propose_title`.
@@ -336,6 +344,28 @@ fn ask_user_schema() -> Value {
     })
 }
 
+/// The JSON schema of the arguments of `report_workspace`.
+fn report_workspace_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "branch": {
+                "type": "string",
+                "description": "The branch you created or switched to",
+            },
+            "repository": {
+                "type": "string",
+                "description": "The repository's directory name; defaults to yours",
+            },
+            "worktree": {
+                "type": "string",
+                "description": "The path of a worktree you added",
+            },
+        },
+        "required": ["branch"],
+    })
+}
+
 /// The JSON schema of the arguments of the catalogued tool `name` as a session in `role` is
 /// offered it: `rename_session` takes a `session_id` from an orchestrator alone.
 fn input_schema(name: &str, role: ToolRole) -> Value {
@@ -425,6 +455,7 @@ fn input_schema(name: &str, role: ToolRole) -> Value {
             },
             "required": ["summary"],
         }),
+        "report_workspace" => report_workspace_schema(),
         "show_svg" => drawing_schema(DrawingKind::Svg),
         "show_html" => drawing_schema(DrawingKind::Html),
         "ask_user" => ask_user_schema(),
@@ -546,6 +577,7 @@ fn parse_tool(
             let RequestReviewArguments { summary } = parse_arguments(arguments)?;
             return Ok(PartiturTool::RequestReview { summary });
         }
+        "report_workspace" => return parse_report_workspace(arguments),
         "show_svg" => {
             let SvgArguments { svg } = parse_arguments(arguments)?;
             return Ok(PartiturTool::Show(Drawing {
@@ -590,13 +622,8 @@ fn parse_peer_tool(name: &str, arguments: Value) -> Result<PeerTool, String> {
                 repository,
                 base,
             } = parse_arguments(arguments)?;
-            let repository = repository
-                .map(|value| {
-                    RepositoryId::try_from(value.as_str()).map_err(|_| invalid_repository(&value))
-                })
-                .transpose()?;
             Ok(PeerTool::ProposeSession {
-                repository,
+                repository: parse_repository(repository)?,
                 title,
                 prompt,
                 base,
@@ -624,6 +651,35 @@ fn parse_arguments<T: DeserializeOwned>(arguments: Value) -> Result<T, String> {
 }
 
 /// The error result for a proposed repository that is no directory name.
+/// Parses the arguments of a `report_workspace` call.
+///
+/// # Errors
+///
+/// Returns the error result text when `arguments` do not fit the tool or name no repository.
+fn parse_report_workspace(arguments: Value) -> Result<PartiturTool, String> {
+    let ReportWorkspaceArguments {
+        branch,
+        repository,
+        worktree,
+    } = parse_arguments(arguments)?;
+    Ok(PartiturTool::ReportWorkspace {
+        repository: parse_repository(repository)?,
+        branch,
+        worktree: worktree.map(Into::into),
+    })
+}
+
+/// Reads an optional repository directory name.
+///
+/// # Errors
+///
+/// Returns the error result text when `value` is no directory name.
+fn parse_repository(value: Option<String>) -> Result<Option<RepositoryId>, String> {
+    value
+        .map(|value| RepositoryId::try_from(value.as_str()).map_err(|_| invalid_repository(&value)))
+        .transpose()
+}
+
 fn invalid_repository(value: &str) -> String {
     format!("repository \"{value}\" must be a directory name")
 }

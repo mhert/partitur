@@ -489,6 +489,68 @@ async fn propose_session_parses_its_arguments() {
 }
 
 #[tokio::test]
+async fn report_workspace_parses_its_arguments() {
+    let mut harness = harness();
+    let response = spawn_child_post(
+        &harness,
+        call(
+            "report_workspace",
+            &json!({"branch": "feat/x", "repository": "api", "worktree": "/w"}),
+        ),
+    );
+    let reported = next_call(&mut harness).await.unwrap();
+    assert_eq!(
+        reported.tool,
+        PartiturTool::ReportWorkspace {
+            repository: Some(RepositoryId::try_from("api").unwrap()),
+            branch: "feat/x".into(),
+            worktree: Some("/w".into()),
+        }
+    );
+    reported.reply.send(Ok("recorded".into()));
+    assert_eq!(
+        response.await.unwrap().json(),
+        tool_result("recorded", false)
+    );
+
+    let response = spawn_plain_post(
+        &harness,
+        call("report_workspace", &json!({"branch": "feat/x"})),
+    );
+    let reported = next_call(&mut harness).await.unwrap();
+    assert_eq!(
+        reported.tool,
+        PartiturTool::ReportWorkspace {
+            repository: None,
+            branch: "feat/x".into(),
+            worktree: None,
+        }
+    );
+    reported.reply.send(Ok("recorded".into()));
+    response.await.unwrap();
+}
+
+#[tokio::test]
+async fn report_workspace_refuses_a_bad_repository() {
+    let mut harness = harness();
+
+    let answer = post_child(
+        &harness,
+        &call(
+            "report_workspace",
+            &json!({"branch": "feat/x", "repository": "a/b"}),
+        ),
+    )
+    .await;
+
+    assert_eq!(
+        answer.json(),
+        tool_result("repository \"a/b\" must be a directory name", true)
+    );
+    assert!(harness.calls.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn list_sessions_parses_on_every_url() {
     let mut harness = harness();
     for body in [
@@ -572,6 +634,7 @@ async fn a_plain_session_lists_the_bmad_workflow_tools() {
     expected.extend(peer_names(true));
     expected.push("rename_session".to_owned());
     expected.push("request_review".to_owned());
+    expected.push("report_workspace".to_owned());
     expected.push("show_svg".to_owned());
     expected.push("ask_user".to_owned());
     assert_eq!(listed, expected);
@@ -915,6 +978,7 @@ async fn a_child_lists_propose_title_and_no_rename() {
     expected.extend(peer_names(false));
     expected.push("propose_title".to_owned());
     expected.push("request_review".to_owned());
+    expected.push("report_workspace".to_owned());
     expected.push("show_svg".to_owned());
     expected.push("ask_user".to_owned());
     assert_eq!(listed_names(&answer), expected);
