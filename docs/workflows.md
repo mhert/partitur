@@ -331,6 +331,9 @@ workflows; the buttons and texts named here are superpowers 7's, and BMAD's are 
   its own gate, and neither can a child's result. The agent can only drop an open gate, by
   finishing its workflow (`superpowers_v7_finish_session` or `bmad_v6_12_finish_workflow`) or
   starting one over; that closes the gate without approving what it asked about.
+- A [review](sessions.md#reviews) is not a workflow gate and has no buttons here, but a
+  session with one open counts for `G` and in `N gates waiting` like a gate, and approving a
+  gate closes an open review as superseded.
 - An open gate survives a restart: the session starts as `asks you` again, with its gate
   open, and a child's as `waits for orchestrator`.
 

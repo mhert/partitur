@@ -36,6 +36,12 @@ sheet`. The sheet picks the session's settings before it exists.
 - Effort keeps the remembered or picked value wherever the model's Effort list offers it,
   and takes the agent's own effort otherwise.
 - `Auto-allow tool calls` grants every permission request of the session without asking.
+- `Review` picks when the session's commits are shown to you for review: `None`,
+  `After each unit` or `At the end` (see [Reviews](#reviews)). Every segment is disabled
+  where the folder is not a git repository. When the session works in a folder other sessions
+  use too, the row notes `shares <folder> with other sessions: their commits and edits count
+  too`, with the home folder written as `~`. The choice is fixed once the session exists. On an
+  orchestrator's sheet it is the setting its children inherit.
 - `Create session` (or `Enter`) adds the session to the tree, selects it and focuses its
   prompt. `Cancel`, `Escape` and a click on the backdrop close the sheet and leave nothing
   behind.
@@ -584,6 +590,66 @@ with its card open. An orchestrator's child asks its orchestrator instead: it re
 session that waited only for the question is `done`. While a question is open the session
 takes no prompt Partitur generated for it, such as an orchestrator's follow-up; answering
 sends it after the answer's turn, and `Cancel` sends it at once.
+
+## Reviews
+
+A session whose `Review` setting is `After each unit` or `At the end` asks you to review its
+commits through Partitur's `request_review(summary)` tool: the agent commits, calls the tool
+with a short account of what the commits do, and ends its turn. The setting's instructions go
+into the session's first prompt, so the agent knows when to ask. Every plain session and every
+child lists the tool; an orchestrator does not. With the setting `None` the tool is refused
+with `reviews are off for this session`.
+
+- A review covers the commits since the previous review. The first one starts at the commit
+  the session's branch was on when its agent started. If that commit could not be read, the
+  session's transcript says `could not read the start commit: <error>` and the first review
+  covers just the last commit (`HEAD^..HEAD`).
+- The request is refused with `commit or stash your changes first, then call request_review
+  again` while the repository has uncommitted changes, and with `no commits since the last
+  review` when there is nothing new. The agent is told so and may call the tool again.
+- When history was rewritten since the last review (the previous end is no ancestor of the
+  branch any more), the review covers what the branch has beyond the merge base and notes
+  `history was rewritten since the last review`.
+- An open review makes the session wait for you: it reads `asks you` in the tree, which also
+  shows `review` in its row, and it survives a restart. It counts for `G` and in `N gates
+  waiting` as a [workflow gate](workflows.md#gates) does, though it is not one. `G` jumps to
+  the session that has waited longest, whether at a gate or at a review.
+- `Approve` (or `Enter` on the Review tab) closes the review as approved and sends the agent
+  `Review approved. Continue.` as your message. Approval is refused, and the button disabled,
+  while the session is in a turn or archived; it closes the review only once the agent took
+  the prompt.
+- `Request changes` shows the Session tab with `Changes after review: ` in the prompt box,
+  before anything you had typed. Sending that prompt closes the review as changes requested.
+- Any other prompt you send closes an open review as superseded, an answer to a
+  [question](#questions) or the approval of a workflow gate included. So does a second
+  `request_review` while one is open. A decision shows who made it and no time, as `approved
+  by you`.
+- After a request for changes, the next review's range starts after the last commit reviewed,
+  and the Review tab offers `This round` and `Since last approval`, the range from the last
+  approved commit. Approving moves both starts to the end of the approved review.
+- A child's review waits for you, not for its orchestrator: it reads `asks you`, not `waits
+  for orchestrator`, and the orchestrator's `send_to_child` messages to it wait until you
+  decide. `list_children` shows `waits for user review`. A child whose gate is delegated to
+  its orchestrator and that has a review open is still yours to decide.
+
+The Review tab (`Ctrl 5`) shows the selected session's latest review. It is disabled for a
+session whose `Review` setting is `None` and that has no review from before. From the top: a
+header with the review's number, its commit range, the number of commits, when it was
+requested and where it stands (`waiting`, `approved by you`, `changes requested by you`,
+`superseded`), then the agent's summary, the note on rewritten history and the scope switch.
+On the left the commits are listed: a click shows that commit's diff alone, a second click
+the whole range again. Under them stand the changed files, with their status letter and
+counts (a click scrolls the diff to the file), and, when the session has more than one
+review, the reviews, any of which opens read-only. On the right is the unified diff with the
+old and new line numbers of each line on an added or removed background, in both themes; long
+lines scroll sideways. A file of more than 5 000 changed lines, and every file once the diff
+passes 20 000 lines, starts folded as `N lines, show`; a binary file reads `binary`. The
+pane says `loading…` while git reads, and shows the error with `retry` when it fails. With a
+review open a bar at the foot holds `Approve`, `Request changes` and what approving sends;
+without one the tab shows the latest review read-only.
+
+The data folder's format is 3 because of the review records; Partitur v0.6.0 and earlier
+refuse data written by this version (see [Configuration](configuration.md)).
 
 ## The Env tab
 

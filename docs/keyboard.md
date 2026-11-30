@@ -3,9 +3,10 @@
 On macOS, `Ctrl` in this document means `⌘` (Command): the shortcuts follow the platform's
 command key.
 
-- `Tab` switches to the next tab, skipping the disabled ones; `Ctrl 1` to `Ctrl 4` select
-  Projects, Session, Spec and Env. The Session and Env tabs are enabled while a session is
-  selected, and the Spec tab for a session that reports a [workflow](workflows.md). A tab
+- `Tab` switches to the next tab, skipping the disabled ones; `Ctrl 1` to `Ctrl 5` select
+  Projects, Session, Spec, Env and Review. The Session and Env tabs are enabled while a
+  session is selected, the Spec tab for a session that reports a [workflow](workflows.md), and
+  the Review tab for a session that is [reviewed](sessions.md#reviews) or has a review. A tab
   that becomes disabled while shown gives way to the Session tab, or to the Projects tab
   when no session is selected.
 - `G` opens the Spec tab of the session that has waited longest at a gate you decide, on
@@ -47,3 +48,5 @@ command key.
   at, and does nothing while the gate cannot be approved; without an open gate it approves an
   orchestrator's proposed split. On the Spec tab `Enter` approves only the gate, never a
   proposed split.
+- On the Review tab, with the cursor in no field, `Enter` approves the open review and
+  nothing else: never a gate or a proposed split.

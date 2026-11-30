@@ -65,6 +65,13 @@ folder is the repository.
   no note). An orchestrator whose turn ends with its split undecided waits for you (`asks
   you` in the tree) until you decide; it still takes your prompts and child results
   meanwhile, and each turn they start ends waiting for you again.
+- A child's [review](sessions.md#reviews) goes to you, not to the orchestrator: a child with
+  one open reads `asks you` in the tree, never `waits for orchestrator`, and an
+  orchestrator's `send_to_child` messages to it wait until you decide. `list_children` shows
+  such a child as `waits for user review`. `request_review` is in the child's tools, and
+  refused with `reviews are off for this session` when its `Review` setting is `None`; the
+  children take the setting from the orchestrator's sheet. A child whose gate is delegated to
+  the orchestrator and that has a review open waits for you.
 - Every child has branch settings of its own, with the same folder and branch choices (`Main
   checkout` or `Worktree`; `As is`, `Existing` or `New`), rules and messages as the
   new-session sheet, in its form on the card; the row shows its choice and the branch name or
