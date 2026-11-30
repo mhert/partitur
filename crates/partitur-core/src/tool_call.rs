@@ -7,8 +7,8 @@ use std::sync::Arc;
 use crate::backend::OrchestratorTool;
 use crate::drawing::{Drawing, DrawingKind};
 use crate::ids::{RepositoryId, SessionId};
-use crate::question::{QUESTION_INSTRUCTIONS, Question};
-use crate::tools::ToolName;
+use crate::question::Question;
+use crate::tools::{ToolName, tools_block};
 use crate::workflow::{self, ModuleEvent};
 
 /// The answer to a tool call: `Ok` text is the tool's result, `Err` text an error result.
@@ -151,11 +151,11 @@ impl PartiturTool {
     }
 }
 
-/// The block appended to every session's system prompt: the question instructions, then the
-/// workflow instructions, joined by a line break.
+/// The block appended to the system prompt of a session in `role`: the `<partitur-tools>`
+/// block for the role, then the workflow instructions, joined by a line break.
 #[must_use]
-pub fn tool_instructions() -> String {
-    format!("{QUESTION_INSTRUCTIONS}\n{}", workflow::instructions())
+pub fn tool_instructions(role: ToolRole) -> String {
+    format!("{}\n{}", tools_block(role), workflow::instructions())
 }
 
 impl From<OrchestratorTool> for PartiturTool {
@@ -217,10 +217,12 @@ mod tests {
     }
 
     #[test]
-    fn tool_instructions_start_with_the_question_block() {
-        let instructions = tool_instructions();
+    fn tool_instructions_start_with_the_tools_block() {
+        let instructions = tool_instructions(ToolRole::Child);
 
-        assert!(instructions.starts_with("<partitur-question>"));
+        assert!(instructions.starts_with("<partitur-tools>"));
+        assert!(instructions.contains("report_workspace"));
+        assert!(!tool_instructions(ToolRole::Orchestrator).contains("report_workspace"));
         assert!(instructions.contains(&workflow::instructions()));
     }
 

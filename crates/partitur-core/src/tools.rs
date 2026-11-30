@@ -9,9 +9,11 @@
 //! not their handling: what a call does once it reached the core is `app::tools`.
 
 mod args;
+mod instructions;
 mod parse;
 mod specs;
 
+pub use instructions::tools_block;
 pub use parse::parse;
 
 pub(crate) use specs::{NOT_AN_ORCHESTRATOR, REVIEWS_OFF};
@@ -63,6 +65,17 @@ pub enum Access {
     Refused(&'static str),
 }
 
+/// How a session learns when to use a tool. An agent sees a tool's description only once it
+/// looks the tool up, so each tool is named in its system prompt or somewhere else it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guidance {
+    /// One sentence, "When …, call <tool> …", in the `<partitur-tools>` block of the system
+    /// prompt of every session whose role is offered the tool.
+    When(&'static str),
+    /// The tool is promoted elsewhere; the text says where, for the reader of the code.
+    Elsewhere(&'static str),
+}
+
 /// What the tool server and the preamble say about one of Partitur's own tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ToolSpec {
@@ -74,6 +87,8 @@ pub struct ToolSpec {
     /// What the tool does as an orchestrator is told, when that differs from
     /// [`description`](Self::description).
     pub orchestrator_description: Option<&'static str>,
+    /// How a session learns when to use the tool.
+    pub guidance: Guidance,
 }
 
 impl ToolSpec {

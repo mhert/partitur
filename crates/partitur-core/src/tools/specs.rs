@@ -1,9 +1,10 @@
 //! The facts about each of Partitur's own tools, one exhaustive `match` on [`ToolName`] each:
-//! its name on the wire, its signature and descriptions, and, for every role, whether a session
+//! its name on the wire, its signature and descriptions, how a session learns when to use it,
+//! and, for every role, whether a session
 //! in it is offered the tool or refused it with which text. A refusal text is what a session
 //! hears when its call reaches the core although its role is not offered the tool.
 
-use super::{Access, ToolName, ToolSpec};
+use super::{Access, Guidance, ToolName, ToolSpec};
 use crate::tool_call::ToolRole;
 
 /// The refusal of an orchestration tool to a session that is not an orchestrator.
@@ -98,7 +99,58 @@ impl ToolName {
     /// What the tool server and the preamble say about the tool.
     #[must_use]
     pub fn spec(self) -> ToolSpec {
-        let (signature, description, orchestrator_description) = match self {
+        let (signature, description, orchestrator_description) = self.descriptions();
+        ToolSpec {
+            signature,
+            description,
+            orchestrator_description,
+            guidance: self.guidance(),
+        }
+    }
+
+    /// How a session learns when to use the tool.
+    fn guidance(self) -> Guidance {
+        use Guidance::{Elsewhere, When};
+        match self {
+            Self::ProposeChildren
+            | Self::SendToChild
+            | Self::ListChildren
+            | Self::CancelChild
+            | Self::GetChildResult => Elsewhere("the orchestrator's preamble"),
+            Self::RequestReview => {
+                Elsewhere("the <partitur-review> block, sent only when reviews are on")
+            }
+            Self::ProposeTitle => Elsewhere("the note before a child's first prompt"),
+            Self::ProposeSession => When(
+                "When work should run on its own, such as a hand-off or a side task, propose it with propose_session instead of doing it here or only describing it.",
+            ),
+            Self::ListSessions => When(
+                "When earlier work in this project may help, find the session with list_sessions.",
+            ),
+            Self::ReadSession => {
+                When("To pick up from or learn from another session, read it with read_session.")
+            }
+            Self::RenameSession => When(
+                "When this session's subject is clear, or has changed, give it a short title with rename_session.",
+            ),
+            Self::ReportWorkspace => When(
+                "Right after you create or switch to a branch, or add a worktree, call report_workspace with the branch, and with the worktree's path when you added one.",
+            ),
+            Self::ShowSvg => When(
+                "When you would show the user a mockup, diagram, layout or chart, draw it as an SVG with show_svg instead of ASCII art in your message.",
+            ),
+            Self::ShowHtml => When(
+                "When the user should click through something or see a styled page, write it with show_html if it is among your tools; otherwise draw it with show_svg.",
+            ),
+            Self::AskUser => When(
+                "When you ask the user to choose between named options, call ask_user with the question and the options instead of writing them out, then end your turn. The user's next prompt is the answer: one option's label, or text of their own.",
+            ),
+        }
+    }
+
+    /// The tool's signature, its description and what an orchestrator is told instead.
+    fn descriptions(self) -> (&'static str, &'static str, Option<&'static str>) {
+        match self {
             Self::ProposeChildren => (
                 "propose_children(children: [{repository, prompt, title}])",
                 "proposes one child session per entry. The proposal is shown to the user for approval; end your turn after calling it. You are woken with the started children and their session ids, or with the rejection and the user's note.",
@@ -176,11 +228,6 @@ impl ToolName {
                 "asks the user to choose between 2 to 6 named options; the user picks one or answers in their own words. End your turn after calling it: the answer arrives as your next prompt.",
                 None,
             ),
-        };
-        ToolSpec {
-            signature,
-            description,
-            orchestrator_description,
         }
     }
 }

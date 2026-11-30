@@ -45,7 +45,7 @@ fn claude_appends_the_tool_instructions() {
     let meta = Claude.session_meta().unwrap();
     assert_eq!(
         meta["systemPrompt"],
-        json!({"append": partitur_core::tool_instructions()})
+        json!({"append": partitur_core::tool_instructions(partitur_core::ToolRole::Plain)})
     );
     assert_eq!(meta.len(), 1);
 }

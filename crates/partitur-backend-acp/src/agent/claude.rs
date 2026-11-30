@@ -52,7 +52,7 @@ impl AgentProfile for Claude {
     fn session_meta(&self) -> Option<two::Meta> {
         Some(two::Meta::from_iter([(
             "systemPrompt".to_owned(),
-            serde_json::json!({ "append": partitur_core::tool_instructions() }),
+            serde_json::json!({ "append": partitur_core::tool_instructions(partitur_core::ToolRole::Plain) }),
         )]))
     }
 

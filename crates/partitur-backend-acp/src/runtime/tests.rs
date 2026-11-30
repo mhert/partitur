@@ -637,7 +637,7 @@ fn write_instructions_rewrites_only_on_change() {
     assert_eq!(file, dir.join("partitur.instructions.md"));
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
-        partitur_core::tool_instructions()
+        partitur_core::tool_instructions(partitur_core::ToolRole::Plain)
     );
     // Back-dated, so a rewrite would show in the modification time.
     let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
@@ -654,7 +654,7 @@ fn write_instructions_rewrites_only_on_change() {
     write_instructions(&dir).unwrap();
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
-        partitur_core::tool_instructions()
+        partitur_core::tool_instructions(partitur_core::ToolRole::Plain)
     );
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }

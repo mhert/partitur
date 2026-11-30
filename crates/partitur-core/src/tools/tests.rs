@@ -460,3 +460,101 @@ fn a_workflow_event_has_no_tool_name() {
         .unwrap();
     assert_eq!(PartiturTool::Workflow(event).name(), None);
 }
+
+/// The guidance sentence of `name`, which must be one for the tools block.
+fn guidance_text(name: ToolName) -> &'static str {
+    match name.spec().guidance {
+        Guidance::When(text) => text,
+        Guidance::Elsewhere(place) => panic!("{} is promoted in {place}", name.as_str()),
+    }
+}
+
+#[test]
+fn a_plain_session_is_told_its_tools() {
+    let text = tools_block(Plain);
+    for name in [
+        ToolName::ProposeSession,
+        ToolName::ListSessions,
+        ToolName::ReadSession,
+        ToolName::RenameSession,
+        ToolName::ReportWorkspace,
+        ToolName::ShowSvg,
+        ToolName::ShowHtml,
+        ToolName::AskUser,
+    ] {
+        assert!(text.contains(guidance_text(name)), "{}", name.as_str());
+    }
+    for name in [
+        ToolName::ProposeTitle,
+        ToolName::RequestReview,
+        ToolName::SendToChild,
+    ] {
+        assert!(!text.contains(name.as_str()), "{}", name.as_str());
+    }
+}
+
+#[test]
+fn an_orchestrator_is_not_told_of_workspaces_or_hand_offs() {
+    let text = tools_block(Orchestrator);
+    assert!(!text.contains("report_workspace"));
+    assert!(!text.contains("propose_session"));
+    assert!(!text.contains("request_review"));
+    assert!(text.contains(guidance_text(ToolName::RenameSession)));
+    assert!(text.contains(guidance_text(ToolName::ShowSvg)));
+}
+
+#[test]
+fn a_child_is_not_told_to_rename_or_hand_off() {
+    let text = tools_block(Child);
+    assert!(!text.contains("rename_session"));
+    assert!(!text.contains("propose_session"));
+    assert!(text.contains(guidance_text(ToolName::ReportWorkspace)));
+    assert!(text.contains(guidance_text(ToolName::AskUser)));
+}
+
+#[test]
+fn the_block_is_framed() {
+    let text = tools_block(Plain);
+    assert!(text.starts_with(
+        "<partitur-tools>\nThe MCP server \"partitur\" gives you these tools. Look a tool up before its first use:\n- "
+    ));
+    assert!(text.ends_with("\n</partitur-tools>"));
+    assert_eq!(
+        text.lines().filter(|line| line.starts_with("- ")).count(),
+        8
+    );
+}
+
+#[test]
+fn every_when_line_names_its_tool() {
+    for name in ToolName::ALL {
+        if let Guidance::When(text) = name.spec().guidance {
+            assert!(text.contains(name.as_str()), "{}", name.as_str());
+        }
+    }
+}
+
+#[test]
+fn show_html_is_offered_conditionally() {
+    assert!(guidance_text(ToolName::ShowHtml).contains("if it is among your tools"));
+    assert!(guidance_text(ToolName::ShowSvg).contains("instead of ASCII art"));
+}
+
+#[test]
+fn tools_promoted_elsewhere_stay_out_of_the_block() {
+    for name in [
+        ToolName::ProposeChildren,
+        ToolName::SendToChild,
+        ToolName::ListChildren,
+        ToolName::CancelChild,
+        ToolName::GetChildResult,
+        ToolName::RequestReview,
+        ToolName::ProposeTitle,
+    ] {
+        assert!(
+            matches!(name.spec().guidance, Guidance::Elsewhere(_)),
+            "{}",
+            name.as_str()
+        );
+    }
+}

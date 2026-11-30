@@ -85,7 +85,7 @@ pub use orchestrator::{PROPOSAL_RECORDED, TOOL_SERVER};
 pub use peers::SiblingDefaults;
 pub use process::{ProcessEnv, ProcessEnvSetter, canonical, no_window};
 pub use project::{Project, Repository, discover_project};
-pub use question::{QUESTION_INSTRUCTIONS, Question, QuestionOption, QuestionOutcome};
+pub use question::{Question, QuestionOption, QuestionOutcome};
 pub use record::TranscriptRecord;
 pub use review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope, ReviewState};
 pub use semver::Version;
@@ -102,7 +102,7 @@ pub use tool_call::{
     PartiturTool, PeerTool, SessionTool, ToolAnswer, ToolCall, ToolReply, ToolRole,
     tool_instructions,
 };
-pub use tools::{Access, ToolName, ToolSpec};
+pub use tools::{Access, Guidance, ToolName, ToolSpec};
 pub use transcript::{Entry, ReviewEvent, Transcript};
 pub use updates::{NoUpdates, Release, UpdateNotice, Updates, UpdatesEvent};
 pub use view_model::{

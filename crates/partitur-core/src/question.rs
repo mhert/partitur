@@ -7,13 +7,6 @@ use serde::{Deserialize, Serialize};
 pub(crate) const QUESTION_RECORDED: &str = "The question is shown to the user. End your turn now; \
 the user's answer arrives as your next prompt: one option's label, or text of their own.";
 
-/// The instructions that tell an agent when to call `ask_user`.
-pub const QUESTION_INSTRUCTIONS: &str = "<partitur-question>
-When you ask the user to choose between named options, call ask_user of the MCP server \
-\"partitur\" with the question and the options instead of writing them out, then end your \
-turn. The user's next prompt is the answer: one option's label, or text of their own.
-</partitur-question>";
-
 /// One choice offered with a question.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestionOption {

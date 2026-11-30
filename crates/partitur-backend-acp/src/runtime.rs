@@ -313,7 +313,7 @@ pub enum AcpError {
 /// written.
 pub fn write_instructions(dir: &Path) -> Result<PathBuf, AcpError> {
     let file = dir.join(INSTRUCTIONS_FILE);
-    let instructions = partitur_core::tool_instructions();
+    let instructions = partitur_core::tool_instructions(partitur_core::ToolRole::Plain);
     fs::create_dir_all(dir).map_err(AcpError::Instructions)?;
     if fs::read(&file).ok().as_deref() != Some(instructions.as_bytes()) {
         fs::write(&file, instructions).map_err(AcpError::Instructions)?;
