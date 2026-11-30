@@ -48,7 +48,7 @@ use partitur_core::{
     DiffLine, ExecutionMode, FileDiff, FileStatus, Folder, GlobalSettings, Hunk, LineKind,
     ModuleEvent, OrchestratorTool, PartiturTool, PermissionId, PermissionKind, PermissionOption,
     PermissionOptionId, PlannedTask, ProjectId, ProposalId, ProposedChild, Question,
-    QuestionOption, RepositoryId, Scope, SentAttachment, SessionId, StopReason, Store,
+    QuestionOption, RepositoryId, ReviewScope, Scope, SentAttachment, SessionId, StopReason, Store,
     SuperpowersV7Event, ToolCallId, ToolKind, ToolStatus, TranscriptRecord, Widget, WidgetSlot,
 };
 use tempfile::TempDir;
@@ -58,6 +58,7 @@ use crate::confirm_sheet::ConfirmMessage;
 use crate::jump::JumpMessage;
 use crate::new_session_sheet::NewSessionMessage;
 use crate::projects_view::ProjectsMessage;
+use crate::review_view::ReviewMessage;
 use crate::session_view::{ProposalMessage, SessionMessage};
 use crate::test_support::{
     HEAD, Orchestrated, START, attach, deliver, deliver_tool, deliver_widget, feed, first_output,
@@ -2047,7 +2048,11 @@ fn answer_review(fixture: &mut Orchestrated, from: &str, to: &str) {
         to,
         vec![
             commit("c3d4e5f6a7b8", "feat: add the retry loop"),
-            commit(to, "fix: count the attempts"),
+            CommitInfo {
+                body: "The loop gave up after one try.\n\nCount every attempt and stop at three."
+                    .to_owned(),
+                ..commit(to, "fix: count the attempts")
+            },
         ],
     );
     fixture.git.set_diff(&folder, Some(from), to, review_diff());
@@ -2064,8 +2069,8 @@ fn review_open() -> Orchestrated {
 }
 
 /// The Review tab after the user asked for changes and the child asked again: the second
-/// review is open, with the switch between its round and everything since the last approval,
-/// and the first review in the list.
+/// review is open, with the switch between its round and everything since the last approval
+/// and the picker of the session's reviews, and shows its last commit alone under its message.
 fn review_changes() -> Orchestrated {
     let mut fixture = review_open();
     let (child, folder) = (fixture.child.clone(), fixture.child_folder.clone());
@@ -2088,6 +2093,17 @@ fn review_changes() -> Orchestrated {
     end_turn(&mut fixture.state, &child);
     answer_review(&mut fixture, HEAD, next);
     assert_eq!(fixture.state.app.review_view().unwrap().number, 2);
+    // Its last commit is picked, so its whole message leads the diff.
+    let picked = ReviewScope::Commit(next.to_owned());
+    let _task = update(
+        &mut fixture.state,
+        Message::Review(ReviewMessage::Scope(picked)),
+    );
+    let from = format!("{next}^");
+    fixture
+        .git
+        .set_diff(&folder, Some(&from), next, review_diff());
+    let _task = settle_git(&mut fixture.state, &fixture.git);
     fixture
 }
 

@@ -18,7 +18,10 @@
 //! it. While the commits and the diff load, or failed to, the first two read `Commits` and
 //! `Files` and open nothing. The scope switch stands at the row's right end.
 //!
-//! Below that the unified diff takes the window's whole width, in the
+//! Below that the unified diff takes the window's whole width. While one commit is picked
+//! its whole message leads the diff and scrolls away with it: a row with its short hash and
+//! subject, its author and the time it was authored, then a row for each line of its body,
+//! unwrapped, and a hairline. The whole range shows no message. The diff itself is in the
 //! monospaced font: per file a header with its path and counts, then its hunks, each line with
 //! its old and new line numbers on the theme's added or removed background. A large file
 //! starts folded behind an `N lines, show` button, and a binary file reads `binary`. Every row
@@ -75,6 +78,9 @@ const FILE_HEADER: f32 = 30.0;
 
 /// The height of the row of a folded file's `N lines, show` button.
 const FOLD: f32 = 30.0;
+
+/// The space under a picked commit's message, with the hairline that ends it.
+const MESSAGE_GAP: f32 = 12.0;
 
 /// The space under each file of the diff.
 const FILE_GAP: f32 = 12.0;
@@ -230,9 +236,10 @@ pub(crate) fn follow(state: &mut State, before: &Followed) -> Task<Message> {
 /// Measures the widest row of the loaded diff once it is not the one measured before, and
 /// puts the view at its start; returns the task that scrolls the diff there.
 fn measure(state: &mut State) -> Task<Message> {
-    let Some(ReviewContent::Loaded { diff, .. }) =
-        state.app.review_view().map(|model| model.content)
-    else {
+    let Some(model) = state.app.review_view() else {
+        return Task::none();
+    };
+    let ReviewContent::Loaded { commits, diff, .. } = model.content else {
         return Task::none();
     };
     let review = &mut state.review;
@@ -243,15 +250,15 @@ fn measure(state: &mut State) -> Task<Message> {
     {
         return Task::none();
     }
-    review.widest = widest(&diff);
+    review.widest = widest(&diff, picked_commit(&commits, &model.scope));
     review.measured = Some(diff);
     review.top = 0.0;
     operation::snap_to(Id::new(DIFF), operation::RelativeOffset::START)
 }
 
-/// The width the widest row of `diff` needs: a file's header, a hunk's header or a line with
-/// its two line numbers.
-fn widest(diff: &Diff) -> f32 {
+/// The width the widest row of `diff` under `message` needs: a file's header, a hunk's header,
+/// a line with its two line numbers, or a row of the message.
+fn widest(diff: &Diff, message: Option<&CommitInfo>) -> f32 {
     let numbers = 2.0 * (NUMBER_WIDTH + ROW_SPACING);
     let widest = diff
         .files
@@ -268,7 +275,17 @@ fn widest(diff: &Diff) -> f32 {
             std::iter::once(header).chain(hunks)
         })
         .fold(0.0, f32::max);
-    widest + ROW_SLACK
+    let message = message
+        .into_iter()
+        .flat_map(|commit| {
+            let header = message_title(commit).chars().count()
+                + message_byline(commit).chars().count()
+                + HEADER_COUNTS;
+            std::iter::once(header).chain(commit.body.lines().map(|line| line.chars().count()))
+        })
+        .map(|characters| as_f32(characters) * CHAR_WIDTH)
+        .fold(0.0, f32::max);
+    widest.max(message) + ROW_SLACK
 }
 
 /// Applies `message` to `state`; what the core refuses shows in the error bar. Every message
@@ -356,7 +373,9 @@ fn scroll_to_file(state: &mut State, index: usize) -> Task<Message> {
         return Task::none();
     };
     let ReviewContent::Loaded {
-        diff, collapsed, ..
+        commits,
+        diff,
+        collapsed,
     } = &model.content
     else {
         return Task::none();
@@ -364,19 +383,78 @@ fn scroll_to_file(state: &mut State, index: usize) -> Task<Message> {
     if collapsed.get(index) == Some(&true) {
         state.app.expand_review_file(index);
     }
-    let y = file_offset(&diff.files, collapsed, index);
+    let lead = message_height(picked_commit(commits, &model.scope));
+    let y = file_offset(&diff.files, collapsed, index, lead);
     state.review.top = y;
     operation::scroll_to(Id::new(DIFF), operation::AbsoluteOffset { x: 0.0, y })
 }
 
-/// Where file `index` of `files`, folded as `collapsed` says, starts in the diff.
-fn file_offset(files: &[FileDiff], collapsed: &[bool], index: usize) -> f32 {
-    files
+/// Where file `index` of `files`, folded as `collapsed` says, starts in the diff, under a
+/// message `lead` high.
+fn file_offset(files: &[FileDiff], collapsed: &[bool], index: usize, lead: f32) -> f32 {
+    let above: f32 = files
         .iter()
         .zip(collapsed)
         .take(index)
         .map(|(file, folded)| file_height(file, *folded))
-        .sum()
+        .sum();
+    lead + above
+}
+
+/// How many rows the message of `commit` takes: one for its subject, one per line of its body.
+fn message_rows(commit: &CommitInfo) -> usize {
+    1 + commit.body.lines().count()
+}
+
+/// The height the diff gives the message of `commit`, the space under it included; nothing
+/// without a commit.
+fn message_height(commit: Option<&CommitInfo>) -> f32 {
+    commit.map_or(0.0, |commit| {
+        LINE * as_f32(message_rows(commit)) + MESSAGE_GAP
+    })
+}
+
+/// The first part of a message's first row: the commit's short hash and its subject.
+fn message_title(commit: &CommitInfo) -> String {
+    commit_label(commit)
+}
+
+/// The second part of a message's first row: the author and when the commit was authored.
+fn message_byline(commit: &CommitInfo) -> String {
+    format!("{} · {}", commit.author, clock::local_time(commit.time))
+}
+
+/// The message of `commit`, as tall as [`message_height`] says: its hash and subject with
+/// the author and time, a row per line of its body, and the hairline that ends it.
+fn message_block<'a>(commit: &CommitInfo) -> Element<'a, Message> {
+    let title = row![
+        text(message_title(commit))
+            .size(theme::SMALL)
+            .font(theme::UI_SEMIBOLD)
+            .wrapping(Wrapping::None),
+        text(message_byline(commit))
+            .size(theme::SMALL)
+            .style(style::muted)
+            .wrapping(Wrapping::None),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    let mut block = Column::new().push(fixed(title));
+    for line in commit.body.lines() {
+        block = block.push(fixed(
+            text(line.to_owned())
+                .size(theme::SMALL)
+                .style(style::soft)
+                .wrapping(Wrapping::None),
+        ));
+    }
+    block
+        .push(
+            container(style::hairline(|tokens| tokens.border_soft))
+                .height(MESSAGE_GAP)
+                .align_y(Alignment::Center),
+        )
+        .into()
 }
 
 /// The height the diff gives `file`, `folded` or not, the space under it included.
@@ -441,15 +519,16 @@ pub(crate) fn view<'a>(
     ));
     page = page.push(style::hairline(|tokens| tokens.border_soft));
     let body: Element<'a, Message> = match &model.content {
-        ReviewContent::Loaded { .. } => container(pane(&model.content, review))
+        ReviewContent::Loaded { .. } => container(pane(&model.content, &model.scope, review))
             .width(Length::Fill)
             .height(Length::Fill)
             .into(),
-        ReviewContent::Loading | ReviewContent::Failed(_) => {
-            layout::framed(pane(&model.content, review), Padding::ZERO.top(12))
-                .height(Length::Fill)
-                .into()
-        }
+        ReviewContent::Loading | ReviewContent::Failed(_) => layout::framed(
+            pane(&model.content, &model.scope, review),
+            Padding::ZERO.top(12),
+        )
+        .height(Length::Fill)
+        .into(),
     };
     page = page.push(match review.menu.and_then(|menu| menu_panel(model, menu)) {
         Some(menu) => stack![body, menu].into(),
@@ -766,7 +845,11 @@ fn file_path(file: &FileDiff) -> String {
 }
 
 /// The body: `loading…`, the error with a retry link, or the diff (see [`diff_rows`]).
-fn pane<'a>(content: &ReviewContent, review: &ReviewState) -> Element<'a, Message> {
+fn pane<'a>(
+    content: &ReviewContent,
+    scope: &ReviewScope,
+    review: &ReviewState,
+) -> Element<'a, Message> {
     match content {
         ReviewContent::Loading => text(LOADING).style(style::muted).into(),
         ReviewContent::Failed(error) => column![
@@ -779,21 +862,29 @@ fn pane<'a>(content: &ReviewContent, review: &ReviewState) -> Element<'a, Messag
         .spacing(8)
         .into(),
         ReviewContent::Loaded {
-            diff, collapsed, ..
+            commits,
+            diff,
+            collapsed,
         } => {
+            let message = picked_commit(commits, scope).cloned();
             let (diff, collapsed) = (Arc::clone(diff), collapsed.clone());
             let (top, widest) = (review.top, review.widest);
             // The pane's size is known only at layout: it decides which rows are in view and
             // how wide they are.
-            responsive(move |size| diff_rows(&diff, &collapsed, top, widest, size)).into()
+            responsive(move |size| {
+                diff_rows(message.as_ref(), &diff, &collapsed, top, widest, size)
+            })
+            .into()
         }
     }
 }
 
-/// The diff's scrollable in a pane of `size`, scrolled `top` down: the rows of `diff` (folded
-/// as `collapsed` says) in view with a margin above and below, the space of the rest left
-/// empty, as wide as the pane or the `widest` row, whichever is wider.
+/// The diff's scrollable in a pane of `size`, scrolled `top` down: the `message` of a picked
+/// commit, then the rows of `diff` (folded as `collapsed` says), of both what is in view with
+/// a margin above and below, the space of the rest left empty, as wide as the pane or the
+/// `widest` row, whichever is wider.
 fn diff_rows<'a>(
+    message: Option<&CommitInfo>,
     diff: &Diff,
     collapsed: &[bool],
     top: f32,
@@ -801,18 +892,24 @@ fn diff_rows<'a>(
     size: Size,
 ) -> Element<'a, Message> {
     let folded = |index: usize| collapsed.get(index).copied().unwrap_or(false);
-    let total: f32 = diff
+    let lead = message_height(message);
+    let files: f32 = diff
         .files
         .iter()
         .enumerate()
         .map(|(index, file)| file_height(file, folded(index)))
         .sum();
+    let total = lead + files;
     // A diff that got shorter may leave the last offset reported past its end.
     let top = top.min((total - size.height).max(0.0));
     let (from, to) = (top - MARGIN, top + size.height + MARGIN);
     let mut rows = Column::new();
     let mut skipped = 0.0;
-    let mut y = 0.0;
+    let mut y = lead;
+    match message {
+        Some(commit) if lead >= from => rows = rows.push(message_block(commit)),
+        Some(_) | None => skipped = lead,
+    }
     for (index, file) in diff.files.iter().enumerate() {
         let file_height = file_height(file, folded(index));
         if y + file_height < from || y > to {
@@ -1304,7 +1401,7 @@ mod tests {
         let model = fixture.state.app.review_view().unwrap();
         assert_eq!(model.scope, ReviewScope::Commit("c3d4e5f6".into()));
         let mut ui = simulator(window(&fixture.state));
-        assert_eq!(shown(&mut ui, "c3d4e5f feat: add the retry loop"), 1);
+        assert_eq!(shown(&mut ui, "c3d4e5f feat: add the retry loop"), 2);
         assert_eq!(shown(&mut ui, "All 2 commits"), 0);
         ui.click("c3d4e5f feat: add the retry loop").unwrap();
         let messages: Vec<Message> = ui.into_messages().collect();
@@ -1414,6 +1511,11 @@ mod tests {
         assert_eq!(shown(&mut ui, "Commits"), 1);
         assert_eq!(shown(&mut ui, "All 2 commits"), 0);
         assert_eq!(shown(&mut ui, "crates/git/src/cli.rs"), 1);
+        // No commit is picked, so no message leads the diff.
+        assert_eq!(
+            shown(&mut ui, &format!("Ada · {}", crate::clock::local_time(0))),
+            0
+        );
     }
 
     #[test]
@@ -1763,9 +1865,11 @@ mod tests {
         assert!((file_height(&two_hunks, false) - 168.0).abs() < f32::EPSILON);
         let files = [binary, folded, two_hunks];
         let collapsed = [false, true, false];
-        assert!(file_offset(&files, &collapsed, 0).abs() < f32::EPSILON);
-        assert!((file_offset(&files, &collapsed, 2) - 132.0).abs() < f32::EPSILON);
-        assert!((file_offset(&files, &collapsed, 3) - 300.0).abs() < f32::EPSILON);
+        assert!(file_offset(&files, &collapsed, 0, 0.0).abs() < f32::EPSILON);
+        assert!((file_offset(&files, &collapsed, 2, 0.0) - 132.0).abs() < f32::EPSILON);
+        assert!((file_offset(&files, &collapsed, 3, 0.0) - 300.0).abs() < f32::EPSILON);
+        // A message above the files moves each of them down by its height.
+        assert!((file_offset(&files, &collapsed, 2, 84.0) - 216.0).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -1909,6 +2013,130 @@ mod tests {
         apply(&mut fixture.state, messages);
         let model = fixture.state.app.review_view().unwrap();
         assert_eq!((model.number, model.open), (1, false));
+    }
+
+    /// The body of the second commit of [`with_a_picked_commit`].
+    const BODY: &str = "The loop gave up after one try.\n\nCount every attempt and stop at three.";
+
+    /// The reviewed child on the Review tab, showing the diff of its second commit alone,
+    /// whose message has [`BODY`].
+    fn with_a_picked_commit() -> Orchestrated {
+        let mut fixture = on_the_tab();
+        let folder = fixture.child_folder.clone();
+        let mut second = commit(HEAD, "fix: count the attempts");
+        second.body = BODY.to_owned();
+        fixture.git.set_log(
+            &folder,
+            START,
+            HEAD,
+            vec![commit("c3d4e5f6", "feat: add the retry loop"), second],
+        );
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Scope(ReviewScope::Commit(
+                HEAD.into(),
+            )))],
+        );
+        fixture
+            .git
+            .set_diff(&folder, Some(&format!("{HEAD}^")), HEAD, diff());
+        let _task = settle_git(&mut fixture.state, &fixture.git);
+        assert!(matches!(
+            fixture.state.app.review_view().unwrap().content,
+            ReviewContent::Loaded { .. }
+        ));
+        fixture
+    }
+
+    #[test]
+    fn a_message_has_a_row_per_line() {
+        let mut one = commit("e4f5a6b7c8d9", "fix: count the attempts");
+        assert_eq!(message_rows(&one), 1);
+        assert!((message_height(Some(&one)) - (LINE + MESSAGE_GAP)).abs() < f32::EPSILON);
+        one.body = "First paragraph.\n\nSecond paragraph.".into();
+        assert_eq!(message_rows(&one), 4);
+        assert!((message_height(Some(&one)) - (4.0 * LINE + MESSAGE_GAP)).abs() < f32::EPSILON);
+        assert!(message_height(None).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_long_message_line_widens_the_diff() {
+        let mut long = commit("e4f5a6b7c8d9", "fix");
+        assert!(widest(&diff(), Some(&long)) < 400.0 * CHAR_WIDTH);
+        long.body = "x".repeat(400);
+        assert!(widest(&diff(), Some(&long)) >= 400.0 * CHAR_WIDTH);
+        assert!(widest(&diff(), None) < 400.0 * CHAR_WIDTH);
+        let subject = commit("e4f5a6b7c8d9", &"y".repeat(400));
+        assert!(widest(&diff(), Some(&subject)) >= 400.0 * CHAR_WIDTH);
+    }
+
+    #[test]
+    fn a_picked_commit_shows_its_whole_message() {
+        let fixture = with_a_picked_commit();
+        let mut ui = simulator(window(&fixture.state));
+        assert_eq!(shown(&mut ui, "e4f5a6b fix: count the attempts"), 2);
+        assert_eq!(shown(&mut ui, "The loop gave up after one try."), 1);
+        assert_eq!(shown(&mut ui, "Count every attempt and stop at three."), 1);
+        let at = crate::clock::local_time(0);
+        assert_eq!(shown(&mut ui, &format!("Ada · {at}")), 1);
+        assert_eq!(shown(&mut ui, "crates/git/src/cli.rs"), 1);
+        // The message widens the diff where it is the widest row.
+        assert!(fixture.state.review.widest >= 38.0 * CHAR_WIDTH);
+    }
+
+    #[test]
+    fn all_commits_show_no_message() {
+        let mut fixture = with_a_picked_commit();
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Scope(ReviewScope::Round))],
+        );
+        let folder = fixture.child_folder.clone();
+        fixture.git.set_diff(&folder, Some(START), HEAD, diff());
+        let _task = settle_git(&mut fixture.state, &fixture.git);
+        let mut ui = simulator(window(&fixture.state));
+        assert_eq!(shown(&mut ui, "All 2 commits"), 1);
+        assert_eq!(shown(&mut ui, "The loop gave up after one try."), 0);
+        assert_eq!(shown(&mut ui, "crates/git/src/cli.rs"), 1);
+    }
+
+    #[test]
+    fn a_file_jump_accounts_for_the_message() {
+        let mut fixture = with_a_picked_commit();
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::ScrollToFile(1))],
+        );
+        // Four rows of message and its gap, then the first file.
+        let expected = 4.0 * LINE + MESSAGE_GAP + 114.0;
+        assert!((fixture.state.review.top - expected).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn the_message_scrolls_away_with_the_diff() {
+        let mut fixture = with_a_picked_commit();
+        let folder = fixture.child_folder.clone();
+        let lines: Vec<DiffLine> = (1..=4_000)
+            .map(|number| line(LineKind::Added, None, Some(number), "x"))
+            .collect();
+        let files = vec![file("long.txt", FileStatus::Added, lines)];
+        fixture
+            .git
+            .set_diff(&folder, Some(&format!("{HEAD}^")), HEAD, Diff { files });
+        apply(&mut fixture.state, [Message::Review(ReviewMessage::Retry)]);
+        let _task = settle_git(&mut fixture.state, &fixture.git);
+        let mut ui = simulator(window(&fixture.state));
+        assert_eq!(shown(&mut ui, "The loop gave up after one try."), 1);
+        drop(ui);
+
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Scrolled(50_000.0))],
+        );
+        let mut ui = simulator(window(&fixture.state));
+        assert_eq!(shown(&mut ui, "The loop gave up after one try."), 0);
+        // The rows in view are those the message's height leaves there.
+        assert_eq!(shown(&mut ui, "2771"), 1);
     }
 
     #[test]

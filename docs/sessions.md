@@ -660,7 +660,8 @@ header with the review's number, its commit range, the number of commits, when i
 requested and where it stands (`waiting`, `approved by you`, `changes requested by you`,
 `superseded`), then the agent's summary and the note on rewritten history.
 Under them is a row of dropdowns. The first reads `All N commits`: picking a commit from it
-shows that commit's diff alone, and `All N commits` the whole range again. The second reads
+shows that commit's diff alone under its whole message (its subject, author, time and every
+line of its body), and `All N commits` the whole range again, without a message. The second reads
 `N files` and lists the changed files with their status letter and counts; picking one
 scrolls the diff to the file. The third appears when the session has more than one review and
 opens any of them read-only. A click beside an open dropdown or `Escape` closes it. The scope
