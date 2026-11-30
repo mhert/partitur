@@ -76,11 +76,12 @@ thread_local! {
 
 /// Writes `state`'s window as `<name>-dark` and `<name>-light`, telling `state` the
 /// desktop's preference first: some views take colours from it rather than from the theme
-/// they are drawn with. With [`WRITE`] off it only lays the window out in both themes.
+/// they are drawn with, and the Review tab colours its diff for it. With [`WRITE`] off it only lays the window out in both themes.
 fn render(state: &mut State, name: &str) {
     if !WRITE.get() {
         for mode in [Mode::Dark, Mode::Light] {
             let _task = update(state, Message::SystemTheme(mode));
+            crate::review_view::settle_colours(state);
             let _ui = Simulator::with_size(settings(), WINDOW, view(state));
         }
         return;
@@ -100,6 +101,8 @@ fn render(state: &mut State, name: &str) {
             }
         }
         let _task = update(state, Message::SystemTheme(mode));
+        // The Review tab colours its diff on a thread of its own; here it is done at once.
+        crate::review_view::settle_colours(state);
         let mut ui = Simulator::with_size(settings(), WINDOW, view(state));
         let snapshot = ui.snapshot(&theme::theme(mode)).unwrap();
         assert!(snapshot.matches_image(&path).unwrap());

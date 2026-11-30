@@ -671,6 +671,10 @@ the unified diff with the
 old and new line numbers of each line on an added or removed background, in both themes; long
 lines scroll sideways. A file of more than 5 000 changed lines, and every file once the diff
 passes 20 000 lines, starts folded as `N lines, show`; a binary file reads `binary`. The
+code is coloured by language, which the file's name tells, shortly after the diff shows; a
+file of a type Partitur does not know and a folded file stay plain. Each region of a file is
+read on its own, so one that starts inside a comment or a string over several lines can be
+coloured wrongly until that ends. The
 tab says `loading…` while git reads, and shows the error with `retry` when it fails. With a
 review open a bar at the foot holds `Approve`, `Request changes` and what approving sends;
 without one the tab shows the latest review read-only.
