@@ -619,8 +619,8 @@ with `reviews are off for this session`.
   waiting` as a [workflow gate](workflows.md#gates) does, though it is not one. `G` jumps to
   the session that has waited longest, whether at a gate or at a review, and opens its Review
   tab for a review (its Spec tab when a gate is open too).
-- `Approve` (or `Enter` on the Review tab) closes the review as approved and sends the agent
-  `Review approved. Continue.` as your message. Approval is refused, and the button disabled,
+- `Approve` (or `Enter` on the Review tab, while it shows the open review) closes the review
+  as approved and sends the agent `Review approved. Continue.` as your message. Approval is refused, and the button disabled,
   while the session is in a turn or archived; it closes the review only once the agent took
   the prompt.
 - `Request changes` shows the Session tab with `Changes after review: ` in the prompt box,

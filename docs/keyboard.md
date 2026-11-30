@@ -50,4 +50,4 @@ command key.
   orchestrator's proposed split. On the Spec tab `Enter` approves only the gate, never a
   proposed split.
 - On the Review tab, with the cursor in no field, `Enter` approves the open review and
-  nothing else: never a gate or a proposed split.
+  nothing else: never a gate or a proposed split, and nothing while an older review is shown.

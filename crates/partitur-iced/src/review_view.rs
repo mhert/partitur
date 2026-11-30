@@ -24,7 +24,8 @@
 //! selected while it is open, and when a new review can be decided ([`follow`]).
 //!
 //! While the review is open a bar at the foot approves it (also with Enter, which on this tab
-//! approves nothing else), asks for changes and tells what approving sends. Both buttons are
+//! approves nothing else, and nothing while an older review is shown), asks for changes and
+//! tells what approving sends. Both buttons are
 //! enabled only while the review can be decided, which an archived session or one in a turn
 //! cannot. Asking for changes opens the Session tab with `Changes after review: ` before the
 //! draft in the prompt box.
@@ -248,13 +249,17 @@ pub(crate) fn update(state: &mut State, message: ReviewMessage) -> Task<Message>
 }
 
 /// What Enter does on the Review tab when no widget took the key: it approves the open review
-/// when it can be decided, then shows the transcript's end; otherwise nothing.
+/// when the tab shows it and it can be decided, then shows the transcript's end; otherwise
+/// nothing, as while an older review is shown read-only.
 pub(crate) fn press_enter(state: &mut State) -> Task<Message> {
-    let Some(session) = state
+    let Some(approvable) = state.app.approvable_review() else {
+        return Task::none();
+    };
+    let shown = state
         .app
-        .approvable_review()
-        .and(state.app.current_session())
-    else {
+        .review_view()
+        .is_some_and(|model| model.open && model.review.id == approvable);
+    let Some(session) = state.app.current_session().filter(|_| shown) else {
         return Task::none();
     };
     if app::report(&mut state.error, state.app.approve_review(session)).is_none() {
@@ -1115,6 +1120,61 @@ mod tests {
         ui.click("Approve").unwrap();
         ui.click("Request changes").unwrap();
         assert_eq!(ui.into_messages().count(), 0);
+    }
+
+    #[test]
+    fn enter_approves_only_the_review_on_screen() {
+        let mut fixture = on_the_tab();
+        let child = fixture.child.clone();
+        let folder = fixture.child_folder.clone();
+        fixture
+            .state
+            .app
+            .submit_prompt("Changes after review: rename it")
+            .unwrap();
+        let next = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c";
+        fixture.git.set_head(&folder, next);
+        fixture.git.set_merge_base(&folder, HEAD, "HEAD", HEAD);
+        crate::test_support::deliver_tool(
+            &mut fixture.state,
+            child.clone(),
+            PartiturTool::RequestReview {
+                summary: "Renamed it.".into(),
+            },
+        );
+        let _task = settle_git(&mut fixture.state, &fixture.git);
+        end_turn(&mut fixture.state, &child);
+        let open = fixture.state.app.approvable_review().unwrap();
+        let first = fixture
+            .state
+            .app
+            .review_view()
+            .unwrap()
+            .past
+            .last()
+            .unwrap()
+            .id
+            .clone();
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Past(first.clone()))],
+        );
+        let prompts = |fixture: &Orchestrated| {
+            fixture
+                .backend
+                .calls()
+                .into_iter()
+                .filter(|call| matches!(call, Call::Prompt { session, .. } if *session == child))
+                .count()
+        };
+        let sent = prompts(&fixture);
+
+        apply(&mut fixture.state, [Message::Key(BareKey::Enter)]);
+
+        assert_eq!(prompts(&fixture), sent);
+        assert_eq!(fixture.state.app.approvable_review(), Some(open));
+        let model = fixture.state.app.review_view().unwrap();
+        assert_eq!((model.review.id, model.open), (first, false));
     }
 
     #[test]
