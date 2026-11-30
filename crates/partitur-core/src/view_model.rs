@@ -381,6 +381,9 @@ pub struct SessionViewModel<'a> {
     pub effort: Option<ChoiceView>,
     /// Whether permission requests are granted without asking.
     pub auto_allow: bool,
+    /// Whether the session can be resumed without a typed prompt: Partitur's close
+    /// interrupted it and nothing of it waits for the user's answer.
+    pub resumable: bool,
     /// When the session's commits are shown for review; an orchestrator's mode is the
     /// default of its children.
     pub review: ReviewMode,
@@ -1065,6 +1068,7 @@ impl<'a> SessionViewModel<'a> {
             model: choice_view(config, &ConfigCategory::Model),
             effort: choice_view(config, &ConfigCategory::Effort),
             auto_allow: session.auto_allow,
+            resumable: false,
             review: session.review,
             backends: backends.to_vec(),
             backend: session.backend.clone(),

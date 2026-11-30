@@ -264,12 +264,14 @@ fn resume_sends_the_resume_prompt_to_an_interrupted_session() {
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
     let mut restarted = fixture_with(fixture.store.clone());
+    select(&mut restarted.app, &restarted.store, session.clone());
+    assert!(restarted.app.session_view().unwrap().resumable);
 
     restarted.app.resume(&session).unwrap();
 
     assert_eq!(session_status(&restarted.app, &session), Status::Running);
     load_request(&restarted.backend);
-    select(&mut restarted.app, &restarted.store, session.clone());
+    assert!(!restarted.app.session_view().unwrap().resumable);
     assert!(
         entries(&restarted.app)
             .iter()
@@ -293,6 +295,34 @@ fn resume_leaves_a_session_that_is_not_interrupted_alone() {
     assert_eq!(session_status(&fixture.app, &idle.id), Status::Idle);
     assert_eq!(session_status(&fixture.app, &done.id), before);
     assert_eq!(prompts_of(&fixture.backend), 0);
+}
+
+#[test]
+fn resume_leaves_an_interrupted_session_that_waits_for_an_answer_alone() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let mut asking = left_running(&project, "asking", 1);
+    asking.question = Some(crate::ids::QuestionId::new());
+    let plain = left_running(&project, "plain", 2);
+    let mut fixture = loaded(&[(project, vec![asking.clone(), plain.clone()])]);
+    assert_eq!(
+        session_status(&fixture.app, &asking.id),
+        Status::Interrupted
+    );
+    assert!(!fixture.app.resumable(&asking.id));
+    assert!(fixture.app.resumable(&plain.id));
+    assert!(!fixture.app.resumable(&SessionId::new()));
+
+    fixture.app.resume(&asking.id).unwrap();
+    fixture.app.resume_all().unwrap();
+
+    assert_eq!(
+        session_status(&fixture.app, &asking.id),
+        Status::Interrupted
+    );
+    assert!(fixture.app.session(&asking.id).unwrap().question.is_some());
+    assert_eq!(session_status(&fixture.app, &plain.id), Status::Running);
+    answer_files(&mut fixture);
 }
 
 #[test]

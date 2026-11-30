@@ -396,7 +396,10 @@ as your prompt, and the session goes on from where it was cut off. A prompt you 
 it as it would an idle one. Beside `N interrupted`, the Projects tab's status line has a
 `Resume all` button that resumes every interrupted session of the open projects that is not
 archived, the same way. A session that cannot be resumed, such as one whose backend is no
-longer configured, is reported in the error bar, and the others resume all the same. A session whose turn finished or failed
+longer configured, is reported in the error bar, and the others resume all the same. A
+session that waits for your answer, at a gate, with a question, a review or a proposal it
+opened before Partitur closed, offers neither: a prompt would close that as if you had answered
+it, so it stays interrupted until you answer it or type a prompt yourself. A session whose turn finished or failed
 is not interrupted, and neither is an orchestrator whose turn ended on a proposal you had not
 decided yet. A session whose turn finished while a [permission
 request](#permission-requests) stayed open, or that got one after its turn, does come back

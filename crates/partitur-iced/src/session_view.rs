@@ -23,7 +23,8 @@
 //! failure leaves the composer as it was and says why in the error bar; a chip that lands
 //! during the send stays for the next prompt. The composer then frames the attach button,
 //! the prompt box, the keys that send and break the line, and the send button (the stop button
-//! while a turn runs). For a session that Partitur's close interrupted, while neither a prompt
+//! while a turn runs). For a session that Partitur's close interrupted and that waits for no
+//! answer of the user (a gate, a question, a review or a proposal), while neither a prompt
 //! nor an attachment waits, the send button reads `Resume` and it and `Enter` resume the
 //! session. Its last row holds the model, effort and backend pickers, the
 //! auto-allow switch, for an orchestrator whose children work a button that stops them
@@ -82,7 +83,6 @@ use iced::{Alignment, Border, Element, Length, Padding, Pixels, Task, Theme};
 use partitur_core::{
     App, AppError, BackendId, ChoiceView, ConfigValueId, Entry, PermissionId, PermissionOptionId,
     Prepared, ProposalId, QuestionId, RepositoryId, SessionId, SessionNode, SessionViewModel,
-    Status,
 };
 
 use crate::app::{self, Message, State};
@@ -743,30 +743,24 @@ fn starts_input(message: &SessionMessage) -> bool {
     )
 }
 
-/// Resumes the current session when Partitur's close interrupted it, then empties the
-/// prompt box, which may hold blanks, and scrolls to the end; any other session is left
-/// alone.
+/// Resumes the current session when it can be resumed (Partitur's close interrupted it and
+/// nothing of it waits for the user's answer), then empties the prompt box, which may hold
+/// blanks, and scrolls to the end; any other session is left alone.
 fn resume(state: &mut State) -> Task<Message> {
     let Some(id) = state.app.current_session() else {
         return Task::none();
     };
-    let interrupted = state
-        .app
-        .session_view()
-        .is_some_and(|view| view.status == Status::Interrupted);
-    if !interrupted || app::report(&mut state.error, state.app.resume(&id)).is_none() {
+    if !state.app.resumable(&id) || app::report(&mut state.error, state.app.resume(&id)).is_none() {
         return Task::none();
     }
     state.session.prompt = text_editor::Content::new();
     to_the_end(&mut state.session)
 }
 
-/// Whether the composer offers to resume the session: Partitur's close interrupted it and
-/// neither a prompt nor an attachment waits to be sent.
+/// Whether the composer offers to resume the session: it can be resumed and neither a
+/// prompt nor an attachment waits to be sent.
 fn resumable(model: &SessionViewModel<'_>, state: &SessionState) -> bool {
-    model.status == Status::Interrupted
-        && state.prompt.text().trim().is_empty()
-        && state.attachments.is_empty()
+    model.resumable && state.prompt.text().trim().is_empty() && state.attachments.is_empty()
 }
 
 /// Sends the prompt and the attachments, then empties the prompt box and scrolls to the end.
@@ -1073,7 +1067,7 @@ fn placeholder(model: &SessionViewModel<'_>) -> String {
             return STEER.to_owned();
         }
     }
-    if model.status == Status::Interrupted {
+    if model.resumable {
         return RESUMES.to_owned();
     }
     let scope = model.breadcrumb.last().map_or("", String::as_str);

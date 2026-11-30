@@ -1934,6 +1934,7 @@ impl App {
         view.approval = self.approval_view(&session.id);
         view.child_permissions = self.child_permissions(&session.id);
         view.resolving_permissions = self.resolving_permissions(&session.id);
+        view.resumable = self.resumable(&session.id);
         view.attachment_dir = self
             .store
             .attachment_dir(session.project.clone(), session.id.clone())
