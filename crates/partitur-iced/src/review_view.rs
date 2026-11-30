@@ -30,6 +30,12 @@
 //! would take. The diff scrolls sideways too, as wide as its widest row, measured once per
 //! load, so no line is cut off.
 //!
+//! The diff's code is coloured by language ([`highlight`]). That takes time on a large diff,
+//! so it runs on a thread of its own once the diff has loaded, and again when the desktop
+//! changes between light and dark or a folded file is unfolded: the diff shows plain until
+//! the colours arrive, and an answer for a diff no longer shown is dropped. Markers, line
+//! numbers, hunk and file headers and the commit's message keep the plain colours.
+//!
 //! While git reads the commits and the diff the pane says `loading…`; when it fails, it shows
 //! the error and a `retry` link. Nothing here waits for git: the core asks it in the
 //! background, and the tab loads what it shows when it opens, when another session is
@@ -46,21 +52,25 @@
 
 mod highlight;
 
+use std::ops::Range;
 use std::sync::Arc;
 
+use iced::theme::Mode;
 use iced::widget::text::Wrapping;
 use iced::widget::{
     Column, Id, Space, button, column, container, mouse_area, opaque, operation, responsive, row,
-    scrollable, stack, text,
+    scrollable, span, stack, text,
 };
-use iced::{Alignment, Element, Length, Padding, Size, Task, alignment};
+use iced::{Alignment, Color, Element, Length, Padding, Size, Task, alignment};
 use partitur_core::{
     AppError, CommitInfo, Decider, Diff, DiffLine, FileDiff, FileStatus, LineKind, PastReview,
     REVIEW_APPROVED, REVIEW_CHANGES_PREFIX, ReviewContent, ReviewDecision, ReviewId, ReviewScope,
     ReviewView, SessionId, SessionViewModel,
 };
 
+use self::highlight::Highlights;
 use crate::app::{self, Message, State, Tab};
+use crate::background::off_loop;
 use crate::icon::{Icon, icon};
 use crate::{
     badge, branch_controls, breadcrumb, clock, layout, session_view, status_pills, style, theme,
@@ -148,7 +158,8 @@ pub enum Menu {
 
 /// What the Review tab remembers between frames: the menu that is open, how far the diff is
 /// scrolled down, as its scrollable last reported it, and the width of the widest row of the
-/// loaded diff, measured once per load.
+/// loaded diff, measured once per load. It also holds the colours of the diff's code: the run
+/// of the highlighter last started, and its answer once that arrived.
 #[derive(Debug, Default)]
 pub(crate) struct ReviewState {
     /// The picker's menu that is open.
@@ -159,6 +170,13 @@ pub(crate) struct ReviewState {
     measured: Option<Arc<Diff>>,
     /// The width the widest row of `measured` needs.
     widest: f32,
+    /// What the highlighter was last asked to colour: the diff, whether in the dark theme,
+    /// and which files were folded.
+    wanted: Option<(Arc<Diff>, bool, Vec<bool>)>,
+    /// The number of that run; an answer with another number is out of date.
+    run: u64,
+    /// The colours of the diff's code, once a run for the diff of `wanted` answered.
+    highlights: Option<Arc<Highlights>>,
 }
 
 /// An interaction on the Review tab.
@@ -182,6 +200,13 @@ pub enum ReviewMessage {
     RequestChanges,
     /// The diff was scrolled this far down.
     Scrolled(f32),
+    /// The highlighter's run of this number coloured the diff's code.
+    Highlighted {
+        /// The number of the run that answers.
+        run: u64,
+        /// The colours it found.
+        highlights: Arc<Highlights>,
+    },
 }
 
 /// What [`follow`] compares: the tab shown, the selected session and the review that can be
@@ -209,7 +234,8 @@ impl Followed {
 /// when the review the tab shows has no load yet, as when a first review opened, or the
 /// history holding it finished loading, while the tab showed. A session without a review yet
 /// loads nothing; any other failure shows in the error bar. Each such load closes the open menu. Then a diff that arrived since is
-/// measured, and the task that scrolls the diff back to its start is returned.
+/// measured and its code coloured ([`colour`]); the tasks that scroll the diff back to its
+/// start and that colour it are returned.
 pub(crate) fn follow(state: &mut State, before: &Followed) -> Task<Message> {
     if state.tab != Tab::Review {
         state.review.menu = None;
@@ -228,7 +254,71 @@ pub(crate) fn follow(state: &mut State, before: &Followed) -> Task<Message> {
             }
         }
     }
-    measure(state)
+    let measured = measure(state);
+    Task::batch([measured, colour(state)])
+}
+
+/// Has the code of the loaded diff coloured on a thread of its own (`review-highlight`) when
+/// the diff, the theme or the folded files are not those of the run last started, and
+/// returns the task that resolves with [`ReviewMessage::Highlighted`]. Until then the diff
+/// shows without colours; when only the folds changed, as after unfolding a file, it keeps
+/// the colours it has. A thread that could not start leaves the diff plain.
+fn colour(state: &mut State) -> Task<Message> {
+    let Some(model) = state.app.review_view() else {
+        return Task::none();
+    };
+    let ReviewContent::Loaded {
+        diff, collapsed, ..
+    } = model.content
+    else {
+        return Task::none();
+    };
+    let dark = state.mode != Mode::Light;
+    let review = &mut state.review;
+    let (same_diff, same_theme, same_folds) =
+        review
+            .wanted
+            .as_ref()
+            .map_or((false, false, false), |(wanted, was_dark, folds)| {
+                (
+                    Arc::ptr_eq(wanted, &diff),
+                    *was_dark == dark,
+                    *folds == collapsed,
+                )
+            });
+    if same_diff && same_theme && same_folds {
+        return Task::none();
+    }
+    if !(same_diff && same_theme) {
+        review.highlights = None;
+    }
+    review.run += 1;
+    review.wanted = Some((Arc::clone(&diff), dark, collapsed.clone()));
+    let run = review.run;
+    Task::future(off_loop("review-highlight", move || {
+        highlight::highlight(&diff, &collapsed, dark)
+    }))
+    .and_then(move |highlights| {
+        Task::done(Message::Review(ReviewMessage::Highlighted {
+            run,
+            highlights: Arc::new(highlights),
+        }))
+    })
+}
+
+/// Colours the diff as the run last started would, at once: what the task of [`colour`]
+/// does, for tests, whose tasks never run.
+#[cfg(test)]
+pub(crate) fn settle_colours(state: &mut State) {
+    let Some((diff, dark, collapsed)) = state.review.wanted.clone() else {
+        return;
+    };
+    let highlights = Arc::new(highlight::highlight(&diff, &collapsed, dark));
+    let run = state.review.run;
+    let _task = app::update(
+        state,
+        Message::Review(ReviewMessage::Highlighted { run, highlights }),
+    );
 }
 
 /// Measures the widest row of the loaded diff once it is not the one measured before, and
@@ -287,11 +377,12 @@ fn widest(diff: &Diff, message: Option<&CommitInfo>) -> f32 {
 }
 
 /// Applies `message` to `state`; what the core refuses shows in the error bar. Every message
-/// but a scroll of the diff closes the open menu, and [`ReviewMessage::Menu`] then opens its
-/// menu unless that was the open one.
+/// but a scroll of the diff and the highlighter's answer closes the open menu, and
+/// [`ReviewMessage::Menu`] then opens its menu unless that was the open one. The
+/// highlighter's answer is kept only when it is of the run last started.
 pub(crate) fn update(state: &mut State, message: ReviewMessage) -> Task<Message> {
     let open = match message {
-        ReviewMessage::Scrolled(_) => state.review.menu,
+        ReviewMessage::Scrolled(_) | ReviewMessage::Highlighted { .. } => state.review.menu,
         _ => state.review.menu.take(),
     };
     match message {
@@ -324,6 +415,12 @@ pub(crate) fn update(state: &mut State, message: ReviewMessage) -> Task<Message>
         }
         ReviewMessage::Scrolled(top) => {
             state.review.top = top;
+            Task::none()
+        }
+        ReviewMessage::Highlighted { run, highlights } => {
+            if run == state.review.run {
+                state.review.highlights = Some(highlights);
+            }
             Task::none()
         }
     }
@@ -865,10 +962,19 @@ fn pane<'a>(
             let message = picked_commit(commits, scope).cloned();
             let (diff, collapsed) = (Arc::clone(diff), collapsed.clone());
             let (top, widest) = (review.top, review.widest);
+            let highlights = review.highlights.clone();
             // The pane's size is known only at layout: it decides which rows are in view and
             // how wide they are.
             responsive(move |size| {
-                diff_rows(message.as_ref(), &diff, &collapsed, top, widest, size)
+                diff_rows(
+                    message.as_ref(),
+                    &diff,
+                    &collapsed,
+                    highlights.as_deref(),
+                    top,
+                    widest,
+                    size,
+                )
             })
             .into()
         }
@@ -876,13 +982,15 @@ fn pane<'a>(
 }
 
 /// The diff's scrollable in a pane of `size`, scrolled `top` down: the `message` of a picked
-/// commit, then the rows of `diff` (folded as `collapsed` says), of both what is in view with
+/// commit, then the rows of `diff` (folded as `collapsed` says, its code coloured as
+/// `highlights` say once they are known), of both what is in view with
 /// a margin above and below, the space of the rest left empty, as wide as the pane or the
 /// `widest` row, whichever is wider.
 fn diff_rows<'a>(
     message: Option<&CommitInfo>,
     diff: &Diff,
     collapsed: &[bool],
+    highlights: Option<&Highlights>,
     top: f32,
     widest: f32,
     size: Size,
@@ -913,7 +1021,14 @@ fn diff_rows<'a>(
         } else {
             rows = rows
                 .push(Space::new().height(std::mem::take(&mut skipped)))
-                .push(file_section(index, file, folded(index), from - y, to - y));
+                .push(file_section(
+                    index,
+                    file,
+                    folded(index),
+                    highlights,
+                    from - y,
+                    to - y,
+                ));
         }
         y += file_height;
     }
@@ -943,11 +1058,13 @@ fn content_width(widest: f32, available: f32) -> f32 {
 
 /// One file of the diff, as tall as [`file_height`] says: its header, then its hunks, the
 /// button that unfolds it while it is `folded`, or `binary`. Of its hunks only the rows
-/// between `from` and `to`, measured from the file's top, are built.
+/// between `from` and `to`, measured from the file's top, are built, their code coloured as
+/// `highlights` say.
 fn file_section<'a>(
     index: usize,
     file: &FileDiff,
     folded: bool,
+    highlights: Option<&Highlights>,
     from: f32,
     to: f32,
 ) -> Element<'a, Message> {
@@ -987,7 +1104,7 @@ fn file_section<'a>(
         let last = (row_at(to - FILE_HEADER) + 1).clamp(first, total);
         section = section.push(Space::new().height(LINE * as_f32(first)));
         let mut start = 0;
-        for hunk in &file.hunks {
+        for (hunk_index, hunk) in file.hunks.iter().enumerate() {
             let size = hunk.lines.len() + 1;
             if start >= last {
                 break;
@@ -1004,8 +1121,10 @@ fn file_section<'a>(
                 }
                 let skip = first.saturating_sub(start + 1);
                 let take = last.saturating_sub(start + 1).saturating_sub(skip);
-                for line in hunk.lines.iter().skip(skip).take(take) {
-                    section = section.push(diff_line(line));
+                for (line_index, line) in hunk.lines.iter().enumerate().skip(skip).take(take) {
+                    let spans =
+                        highlights.map_or(&[][..], |all| all.line(index, hunk_index, line_index));
+                    section = section.push(diff_line(line, spans));
                 }
             }
             start += size;
@@ -1025,8 +1144,9 @@ fn fixed<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
 }
 
 /// One line of a hunk: its old and new line numbers and its text after its marker, on the
-/// background of its kind.
-fn diff_line<'a>(line: &DiffLine) -> Element<'a, Message> {
+/// background of its kind. Its code is coloured as `spans` say; a line without spans is
+/// plain text.
+fn diff_line<'a>(line: &DiffLine, spans: &[(Range<usize>, Color)]) -> Element<'a, Message> {
     let number = |number: Option<u32>| {
         text(number.map(|number| number.to_string()).unwrap_or_default())
             .size(theme::SMALL)
@@ -1036,10 +1156,23 @@ fn diff_line<'a>(line: &DiffLine) -> Element<'a, Message> {
             .align_x(alignment::Horizontal::Right)
             .wrapping(Wrapping::None)
     };
-    let content = text(shown_text(line))
-        .size(theme::SMALL)
-        .font(theme::MONO)
-        .wrapping(Wrapping::None);
+    let content: Element<'a, Message> = if spans.is_empty() {
+        text(shown_text(line))
+            .size(theme::SMALL)
+            .font(theme::MONO)
+            .wrapping(Wrapping::None)
+            .into()
+    } else {
+        let parts = line_parts(line, spans)
+            .into_iter()
+            .map(|(part, color)| span(part).color_maybe(color))
+            .collect::<Vec<_>>();
+        text::Rich::<'a, (), Message>::with_spans(parts)
+            .size(theme::SMALL)
+            .font(theme::MONO)
+            .wrapping(Wrapping::None)
+            .into()
+    };
     container(
         row![number(line.old), number(line.new), content]
             .spacing(ROW_SPACING)
@@ -1060,12 +1193,40 @@ fn shown_len(line: &DiffLine) -> usize {
 
 /// The text a diff line shows: its marker, then its text with each tab as four spaces.
 fn shown_text(line: &DiffLine) -> String {
-    let marker = match line.kind {
+    format!("{} {}", marker(line.kind), highlight::code(line))
+}
+
+/// The marker a line of `kind` starts with.
+fn marker(kind: LineKind) -> char {
+    match kind {
         LineKind::Context => ' ',
         LineKind::Added => '+',
         LineKind::Removed => '-',
-    };
-    format!("{marker} {}", highlight::code(line))
+    }
+}
+
+/// What [`shown_text`] shows of `line`, cut into parts by `spans`: the marker, then the code,
+/// each stretch of a span with its colour and what lies between without one. A span that
+/// does not fit the code is left out.
+fn line_parts(line: &DiffLine, spans: &[(Range<usize>, Color)]) -> Vec<(String, Option<Color>)> {
+    let code = highlight::code(line);
+    let mut parts = vec![(format!("{} ", marker(line.kind)), None)];
+    let mut at = 0;
+    for (range, color) in spans {
+        let (Some(plain), Some(coloured)) = (code.get(at..range.start), code.get(range.clone()))
+        else {
+            continue;
+        };
+        if !plain.is_empty() {
+            parts.push((plain.to_owned(), None));
+        }
+        parts.push((coloured.to_owned(), Some(*color)));
+        at = range.end;
+    }
+    if let Some(rest) = code.get(at..).filter(|rest| !rest.is_empty()) {
+        parts.push((rest.to_owned(), None));
+    }
+    parts
 }
 
 /// The bar under the open review: approve (also with Enter) and ask for changes, both
@@ -2166,6 +2327,178 @@ mod tests {
         assert_eq!(shown(&mut ui, "The loop gave up after one try."), 0);
         // The rows in view are those the message's height leaves there.
         assert_eq!(shown(&mut ui, "2771"), 1);
+    }
+
+    #[test]
+    fn a_loaded_diff_asks_for_its_colours_once() {
+        let mut fixture = on_the_tab();
+        assert!(fixture.state.review.wanted.is_some());
+        assert_eq!(fixture.state.review.run, 1);
+        assert!(fixture.state.review.highlights.is_none());
+
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Menu(Menu::Files))],
+        );
+        assert_eq!(fixture.state.review.run, 1);
+
+        settle_colours(&mut fixture.state);
+        let highlights = fixture.state.review.highlights.clone().unwrap();
+        // `retry.rs` adds `pub fn retry() {}`, whose keywords are coloured.
+        assert!(!highlights.line(1, 0, 0).is_empty());
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Menu(Menu::Files))],
+        );
+        assert_eq!(fixture.state.review.run, 1);
+    }
+
+    #[test]
+    fn a_diff_without_known_files_asks_once_too() {
+        let mut fixture = reviewed();
+        apply(&mut fixture.state, [Message::SelectTab(Tab::Review)]);
+        answer(&mut fixture, START, HEAD, Diff { files: Vec::new() });
+        assert_eq!(fixture.state.review.run, 1);
+        settle_colours(&mut fixture.state);
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Menu(Menu::Files))],
+        );
+        assert_eq!(fixture.state.review.run, 1);
+        let _ui = simulator(window(&fixture.state));
+    }
+
+    #[test]
+    fn an_answer_for_an_earlier_run_is_dropped() {
+        let mut fixture = on_the_tab();
+        let stale = fixture.state.review.run;
+        let folder = fixture.child_folder.clone();
+        let from = format!("{HEAD}^");
+        fixture.git.set_diff(&folder, Some(&from), HEAD, diff());
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Scope(ReviewScope::Commit(
+                HEAD.to_owned(),
+            )))],
+        );
+        let _task = settle_git(&mut fixture.state, &fixture.git);
+        assert_eq!(fixture.state.review.run, stale + 1);
+
+        let colours = Arc::new(highlight::highlight(&diff(), &[false, false], true));
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Highlighted {
+                run: stale,
+                highlights: Arc::clone(&colours),
+            })],
+        );
+        assert!(fixture.state.review.highlights.is_none());
+
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Highlighted {
+                run: stale + 1,
+                highlights: colours,
+            })],
+        );
+        assert!(fixture.state.review.highlights.is_some());
+    }
+
+    #[test]
+    fn a_theme_change_asks_again() {
+        let mut fixture = on_the_tab();
+        settle_colours(&mut fixture.state);
+        assert_eq!(
+            fixture.state.review.wanted.as_ref().map(|wanted| wanted.1),
+            Some(true)
+        );
+
+        apply(&mut fixture.state, [Message::SystemTheme(Mode::Light)]);
+
+        assert!(fixture.state.review.highlights.is_none());
+        assert_eq!(fixture.state.review.run, 2);
+        assert_eq!(
+            fixture.state.review.wanted.as_ref().map(|wanted| wanted.1),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn unfolding_a_file_asks_again_and_keeps_the_colours() {
+        let mut fixture = reviewed();
+        apply(&mut fixture.state, [Message::SelectTab(Tab::Review)]);
+        let large: Vec<DiffLine> = (1..=5_001)
+            .map(|number| line(LineKind::Added, None, Some(number), "let x = 1;"))
+            .collect();
+        let large = Diff {
+            files: vec![file("big.rs", FileStatus::Added, large)],
+        };
+        answer(&mut fixture, START, HEAD, large);
+        settle_colours(&mut fixture.state);
+        let folded = fixture.state.review.highlights.clone().unwrap();
+        assert!(folded.line(0, 0, 0).is_empty());
+
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Expand(0))],
+        );
+
+        assert_eq!(fixture.state.review.run, 2);
+        assert!(fixture.state.review.highlights.is_some());
+        settle_colours(&mut fixture.state);
+        let unfolded = fixture.state.review.highlights.clone().unwrap();
+        assert!(!unfolded.line(0, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn colours_do_not_close_an_open_menu() {
+        let mut fixture = on_the_tab();
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Menu(Menu::Commits))],
+        );
+        settle_colours(&mut fixture.state);
+        assert!(fixture.state.review.highlights.is_some());
+        assert_eq!(fixture.state.review.menu, Some(Menu::Commits));
+    }
+
+    #[test]
+    fn a_coloured_diff_draws_without_changing_its_rows() {
+        let mut fixture = on_the_tab();
+        let mut ui = simulator(window(&fixture.state));
+        let plain = (shown(&mut ui, "120"), shown(&mut ui, "@@ -120,2 +120,2 @@"));
+        assert!(shown(&mut ui, "+ pub fn retry() {}") > 0);
+        drop(ui);
+
+        settle_colours(&mut fixture.state);
+
+        let mut ui = simulator(window(&fixture.state));
+        assert_eq!(
+            (shown(&mut ui, "120"), shown(&mut ui, "@@ -120,2 +120,2 @@")),
+            plain
+        );
+        // A coloured line is rich text, which the simulator's selectors do not read.
+        assert_eq!(shown(&mut ui, "+ pub fn retry() {}"), 0);
+    }
+
+    #[test]
+    fn a_coloured_line_is_cut_at_its_spans() {
+        let added = line(LineKind::Added, None, Some(1), "\tlet ä = 1;");
+        let red = iced::Color::from_rgb(1.0, 0.0, 0.0);
+        // `let` after the four spaces of the tab, and `1`.
+        let spans = [(4..7, red), (13..14, red), (90..99, red)];
+        let parts: Vec<(String, Option<iced::Color>)> = line_parts(&added, &spans);
+        assert_eq!(
+            parts,
+            [
+                ("+ ".to_owned(), None),
+                ("    ".to_owned(), None),
+                ("let".to_owned(), Some(red)),
+                (" ä = ".to_owned(), None),
+                ("1".to_owned(), Some(red)),
+                (";".to_owned(), None),
+            ]
+        );
     }
 
     #[test]

@@ -17,11 +17,6 @@
 //! surfaces a diff line can have, as the themes' comment greys are, is moved towards the
 //! plain text colour until it is readable ([`theme::code_color`]).
 
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the Review tab calls it from the next change on")
-)]
-
 use std::ops::Range;
 use std::path::Path;
 
@@ -39,7 +34,7 @@ pub(crate) type Spans = Vec<(Range<usize>, Color)>;
 
 /// The colours of a diff: the [`Spans`] of every line, by file, hunk and line.
 #[derive(Debug, Default, PartialEq)]
-pub(crate) struct Highlights(Vec<Vec<Vec<Spans>>>);
+pub struct Highlights(Vec<Vec<Vec<Spans>>>);
 
 impl Highlights {
     /// The coloured stretches of line `line` of hunk `hunk` of file `file`; none for a line
