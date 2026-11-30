@@ -33,7 +33,7 @@ use crate::theme::{self, Tokens};
 pub(crate) type Spans = Vec<(Range<usize>, Color)>;
 
 /// The colours of a diff: the [`Spans`] of every line, by file, hunk and line.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Highlights(Vec<Vec<Vec<Spans>>>);
 
 impl Highlights {
@@ -46,6 +46,19 @@ impl Highlights {
             .and_then(|lines| lines.get(line))
             .map_or(&[], Vec::as_slice)
     }
+
+    /// Takes over the colours of every file `other` has some for, and keeps its own for the
+    /// rest: how the answers for single files of one diff add up.
+    pub(crate) fn merge(&mut self, other: &Self) {
+        if self.0.len() < other.0.len() {
+            self.0.resize_with(other.0.len(), Vec::new);
+        }
+        for (own, new) in self.0.iter_mut().zip(&other.0) {
+            if !new.is_empty() {
+                own.clone_from(new);
+            }
+        }
+    }
 }
 
 /// The code of `line` as the diff shows it: its text with each tab as four spaces.
@@ -53,9 +66,9 @@ pub(crate) fn code(line: &DiffLine) -> String {
     line.text.replace('\t', "    ")
 }
 
-/// The colours of `diff` in the dark theme when `dark`, else in the light one. A file folded
-/// as `collapsed` says gets none.
-pub(crate) fn highlight(diff: &Diff, collapsed: &[bool], dark: bool) -> Highlights {
+/// The colours of `diff` in the dark theme when `dark`, else in the light one. A file that
+/// `skipped` marks, as one that is folded, gets none.
+pub(crate) fn highlight(diff: &Diff, skipped: &[bool], dark: bool) -> Highlights {
     let (mode, theme) = if dark {
         (Mode::Dark, Theme::Base16Eighties)
     } else {
@@ -63,8 +76,8 @@ pub(crate) fn highlight(diff: &Diff, collapsed: &[bool], dark: bool) -> Highligh
     };
     let tokens = theme::tokens_for(mode);
     let files = diff.files.iter().enumerate().map(|(index, file)| {
-        let folded = collapsed.get(index).copied().unwrap_or(false);
-        if folded || file.binary {
+        let skipped = skipped.get(index).copied().unwrap_or(false);
+        if skipped || file.binary {
             return Vec::new();
         }
         let settings = Settings {
@@ -272,6 +285,21 @@ mod tests {
     fn a_missing_fold_flag_reads_as_unfolded() {
         let diff = diff("a.rs", vec![added("let x = 1;")]);
         assert!(!highlight(&diff, &[], true).line(0, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn merging_adds_the_files_of_another_answer() {
+        let mut both = diff("a.rs", vec![added("let x = 1;")]);
+        both.files.push(both.files[0].clone());
+        let mut known = highlight(&both, &[false, true], true);
+        let other = highlight(&both, &[true, false], true);
+        known.merge(&other);
+        assert_eq!(known, highlight(&both, &[false, false], true));
+
+        let mut empty = Highlights::default();
+        empty.merge(&other);
+        assert!(empty.line(0, 0, 0).is_empty());
+        assert!(!empty.line(1, 0, 0).is_empty());
     }
 
     #[test]

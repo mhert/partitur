@@ -2020,7 +2020,7 @@ fn review_diff() -> Diff {
                         LineKind::Added,
                         None,
                         Some(1),
-                        "pub fn retry(outcome: &Outcome) {",
+                        "pub fn retry(outcome: &Outcome) -> bool {",
                     ),
                     diff_line(
                         LineKind::Added,

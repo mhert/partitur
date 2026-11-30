@@ -32,8 +32,9 @@
 //!
 //! The diff's code is coloured by language ([`highlight`]). That takes time on a large diff,
 //! so it runs on a thread of its own once the diff has loaded, and again when the desktop
-//! changes between light and dark or a folded file is unfolded: the diff shows plain until
-//! the colours arrive, and an answer for a diff no longer shown is dropped. Markers, line
+//! changes between light and dark: the diff shows plain until the colours arrive, and an
+//! answer for a diff no longer shown is dropped. A folded file is coloured, alone, when it
+//! is unfolded. Markers, line
 //! numbers, hunk and file headers and the commit's message keep the plain colours.
 //!
 //! While git reads the commits and the diff the pane says `loading…`; when it fails, it shows
@@ -56,7 +57,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use iced::theme::Mode;
-use iced::widget::text::Wrapping;
+use iced::widget::text::{Shaping, Wrapping};
 use iced::widget::{
     Column, Id, Space, button, column, container, mouse_area, opaque, operation, responsive, row,
     scrollable, span, stack, text,
@@ -170,12 +171,13 @@ pub(crate) struct ReviewState {
     measured: Option<Arc<Diff>>,
     /// The width the widest row of `measured` needs.
     widest: f32,
-    /// What the highlighter was last asked to colour: the diff, whether in the dark theme,
-    /// and which files were folded.
+    /// What the highlighter colours in the current run: the diff, whether in the dark theme,
+    /// and which of its files it was asked for so far.
     wanted: Option<(Arc<Diff>, bool, Vec<bool>)>,
-    /// The number of that run; an answer with another number is out of date.
+    /// The number of that run, one per diff and theme; an answer with another number is out
+    /// of date.
     run: u64,
-    /// The colours of the diff's code, once a run for the diff of `wanted` answered.
+    /// The colours of the diff's code that answers of this run brought so far.
     highlights: Option<Arc<Highlights>>,
 }
 
@@ -200,7 +202,7 @@ pub enum ReviewMessage {
     RequestChanges,
     /// The diff was scrolled this far down.
     Scrolled(f32),
-    /// The highlighter's run of this number coloured the diff's code.
+    /// The highlighter's run of this number coloured some files of the diff.
     Highlighted {
         /// The number of the run that answers.
         run: u64,
@@ -258,11 +260,12 @@ pub(crate) fn follow(state: &mut State, before: &Followed) -> Task<Message> {
     Task::batch([measured, colour(state)])
 }
 
-/// Has the code of the loaded diff coloured on a thread of its own (`review-highlight`) when
-/// the diff, the theme or the folded files are not those of the run last started, and
-/// returns the task that resolves with [`ReviewMessage::Highlighted`]. Until then the diff
-/// shows without colours; when only the folds changed, as after unfolding a file, it keeps
-/// the colours it has. A thread that could not start leaves the diff plain.
+/// Has the code of the loaded diff coloured on a thread of its own (`review-highlight`), and
+/// returns the task that resolves with [`ReviewMessage::Highlighted`]. A diff or a theme
+/// that is not the one coloured before starts a new run, without the colours of the last;
+/// until its answer the diff shows plain. Each call asks only for the files that are
+/// unfolded and were not asked for in this run, so unfolding a file colours that file and
+/// leaves the others' colours alone. A thread that could not start leaves its files plain.
 fn colour(state: &mut State) -> Task<Message> {
     let Some(model) = state.app.review_view() else {
         return Task::none();
@@ -275,28 +278,33 @@ fn colour(state: &mut State) -> Task<Message> {
     };
     let dark = state.mode != Mode::Light;
     let review = &mut state.review;
-    let (same_diff, same_theme, same_folds) =
-        review
-            .wanted
-            .as_ref()
-            .map_or((false, false, false), |(wanted, was_dark, folds)| {
-                (
-                    Arc::ptr_eq(wanted, &diff),
-                    *was_dark == dark,
-                    *folds == collapsed,
-                )
-            });
-    if same_diff && same_theme && same_folds {
+    let same = review
+        .wanted
+        .as_ref()
+        .is_some_and(|(wanted, was_dark, _)| Arc::ptr_eq(wanted, &diff) && *was_dark == dark);
+    if !same {
+        review.highlights = None;
+        review.run += 1;
+        review.wanted = Some((Arc::clone(&diff), dark, vec![false; diff.files.len()]));
+    }
+    let Some((_, _, asked)) = review.wanted.as_mut() else {
+        return Task::none();
+    };
+    // What this call leaves out: a file that is folded or was asked for before.
+    let skipped: Vec<bool> = asked
+        .iter()
+        .enumerate()
+        .map(|(index, asked)| *asked || collapsed.get(index).copied().unwrap_or(false))
+        .collect();
+    if skipped.iter().all(|skipped| *skipped) {
         return Task::none();
     }
-    if !(same_diff && same_theme) {
-        review.highlights = None;
+    for (asked, skipped) in asked.iter_mut().zip(&skipped) {
+        *asked |= !skipped;
     }
-    review.run += 1;
-    review.wanted = Some((Arc::clone(&diff), dark, collapsed.clone()));
     let run = review.run;
     Task::future(off_loop("review-highlight", move || {
-        highlight::highlight(&diff, &collapsed, dark)
+        highlight::highlight(&diff, &skipped, dark)
     }))
     .and_then(move |highlights| {
         Task::done(Message::Review(ReviewMessage::Highlighted {
@@ -306,14 +314,15 @@ fn colour(state: &mut State) -> Task<Message> {
     })
 }
 
-/// Colours the diff as the run last started would, at once: what the task of [`colour`]
-/// does, for tests, whose tasks never run.
+/// Colours the files asked for in the run last started, at once: what the tasks of
+/// [`colour`] do, for tests, whose tasks never run.
 #[cfg(test)]
 pub(crate) fn settle_colours(state: &mut State) {
-    let Some((diff, dark, collapsed)) = state.review.wanted.clone() else {
+    let Some((diff, dark, asked)) = state.review.wanted.clone() else {
         return;
     };
-    let highlights = Arc::new(highlight::highlight(&diff, &collapsed, dark));
+    let skipped: Vec<bool> = asked.iter().map(|asked| !asked).collect();
+    let highlights = Arc::new(highlight::highlight(&diff, &skipped, dark));
     let run = state.review.run;
     let _task = app::update(
         state,
@@ -379,7 +388,8 @@ fn widest(diff: &Diff, message: Option<&CommitInfo>) -> f32 {
 /// Applies `message` to `state`; what the core refuses shows in the error bar. Every message
 /// but a scroll of the diff and the highlighter's answer closes the open menu, and
 /// [`ReviewMessage::Menu`] then opens its menu unless that was the open one. The
-/// highlighter's answer is kept only when it is of the run last started.
+/// highlighter's answer is kept only when it is of the current run, and adds its files'
+/// colours to those already known.
 pub(crate) fn update(state: &mut State, message: ReviewMessage) -> Task<Message> {
     let open = match message {
         ReviewMessage::Scrolled(_) | ReviewMessage::Highlighted { .. } => state.review.menu,
@@ -419,7 +429,10 @@ pub(crate) fn update(state: &mut State, message: ReviewMessage) -> Task<Message>
         }
         ReviewMessage::Highlighted { run, highlights } => {
             if run == state.review.run {
-                state.review.highlights = Some(highlights);
+                match state.review.highlights.as_mut() {
+                    Some(known) => Arc::make_mut(known).merge(&highlights),
+                    None => state.review.highlights = Some(highlights),
+                }
             }
             Task::none()
         }
@@ -1157,9 +1170,11 @@ fn diff_line<'a>(line: &DiffLine, spans: &[(Range<usize>, Color)]) -> Element<'a
             .wrapping(Wrapping::None)
     };
     let content: Element<'a, Message> = if spans.is_empty() {
+        // Shaped as rich text is, so a line looks the same before and after its colours.
         text(shown_text(line))
             .size(theme::SMALL)
             .font(theme::MONO)
+            .shaping(Shaping::Advanced)
             .wrapping(Wrapping::None)
             .into()
     } else {
@@ -2424,7 +2439,7 @@ mod tests {
     }
 
     #[test]
-    fn unfolding_a_file_asks_again_and_keeps_the_colours() {
+    fn unfolding_a_file_asks_for_it_and_keeps_the_colours() {
         let mut fixture = reviewed();
         apply(&mut fixture.state, [Message::SelectTab(Tab::Review)]);
         let large: Vec<DiffLine> = (1..=5_001)
@@ -2443,11 +2458,73 @@ mod tests {
             [Message::Review(ReviewMessage::Expand(0))],
         );
 
-        assert_eq!(fixture.state.review.run, 2);
+        assert_eq!(fixture.state.review.run, 1);
         assert!(fixture.state.review.highlights.is_some());
         settle_colours(&mut fixture.state);
         let unfolded = fixture.state.review.highlights.clone().unwrap();
         assert!(!unfolded.line(0, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn files_unfolded_one_after_another_are_all_coloured() {
+        let mut fixture = reviewed();
+        apply(&mut fixture.state, [Message::SelectTab(Tab::Review)]);
+        let large = || -> Vec<DiffLine> {
+            (1..=5_001)
+                .map(|number| line(LineKind::Added, None, Some(number), "let x = 1;"))
+                .collect()
+        };
+        let both = Diff {
+            files: vec![
+                file("one.rs", FileStatus::Added, large()),
+                file("two.rs", FileStatus::Added, large()),
+            ],
+        };
+        answer(&mut fixture, START, HEAD, both.clone());
+        settle_colours(&mut fixture.state);
+        let run = fixture.state.review.run;
+
+        // The first file's colours are still on their way when the second is unfolded.
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Expand(0))],
+        );
+        let first = Arc::new(highlight::highlight(&both, &[false, true], true));
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Expand(1))],
+        );
+        let second = Arc::new(highlight::highlight(&both, &[true, false], true));
+        assert_eq!(fixture.state.review.run, run);
+
+        // They arrive out of order, and each colours its own file.
+        for highlights in [second, first] {
+            apply(
+                &mut fixture.state,
+                [Message::Review(ReviewMessage::Highlighted {
+                    run,
+                    highlights,
+                })],
+            );
+        }
+        let highlights = fixture.state.review.highlights.clone().unwrap();
+        assert!(!highlights.line(0, 0, 0).is_empty());
+        assert!(!highlights.line(1, 0, 0).is_empty());
+
+        // Nothing is asked for twice.
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Menu(Menu::Files))],
+        );
+        assert_eq!(
+            fixture
+                .state
+                .review
+                .wanted
+                .as_ref()
+                .map(|wanted| wanted.2.clone()),
+            Some(vec![true, true])
+        );
     }
 
     #[test]
