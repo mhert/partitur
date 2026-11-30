@@ -28,11 +28,13 @@ use std::sync::Arc;
 use super::git_work::Work;
 use super::tools::DELETED_SESSION;
 use super::{App, AppError};
-use crate::git::{GitAnswer, GitError, GitQuery};
+use crate::git::{Diff, GitAnswer, GitError, GitQuery};
 use crate::ids::{GitRequestId, ReviewId, SessionId};
 use crate::record::TranscriptRecord;
-use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
+use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope, ReviewState};
 use crate::tool_call::{ToolAnswer, ToolReply};
+use crate::transcript::{ReviewEvent, Transcript};
+use crate::view_model::{PastReview, ReviewContent, ReviewView};
 use crate::workflow::Decider;
 
 /// What a user prompt that asks for changes to a reviewed range starts with; a prompt that
@@ -60,6 +62,12 @@ const REQUESTED: &str = "review requested; end your turn now and wait for the us
 /// The answer to a `request_review` whose git answers do not fit its questions.
 const UNEXPECTED: &str = "git gave an unexpected answer";
 
+/// A file with more changed lines than this starts folded in the Review tab.
+const COLLAPSE_FILE_LINES: usize = 5_000;
+
+/// When the diff has more changed lines than this, every file starts folded.
+const COLLAPSE_DIFF_LINES: usize = 20_000;
+
 /// The instructions of a session that reviews after each unit.
 const EACH_UNIT_INSTRUCTIONS: &str = "<partitur-review>Commit each finished, coherent piece of work, then call request_review with a summary and end your turn. Never call it with uncommitted changes. After the user asks for changes, fix them, commit and call request_review again.</partitur-review>";
 
@@ -84,6 +92,31 @@ pub(super) struct PendingReview {
     request: GitRequestId,
     /// Where the answer to the call goes.
     reply: Arc<dyn ToolReply>,
+}
+
+/// The load of the Review tab: what it was asked for, the git request that serves it and what
+/// it shows meanwhile.
+pub(super) struct ReviewLoad {
+    /// The session whose tab asked.
+    session: SessionId,
+    /// The review shown.
+    review: ReviewId,
+    /// The scope shown.
+    scope: ReviewScope,
+    /// The request whose answer fills the tab; an answer of any other is stale.
+    request: GitRequestId,
+    /// Whether a one-commit scope already asked again as a root commit.
+    as_root: bool,
+    /// What the tab shows.
+    content: ReviewContent,
+}
+
+/// A review of a session with what the tab shows of it.
+struct Found {
+    review: OpenReview,
+    number: u32,
+    open: bool,
+    decision: Option<(ReviewDecision, Decider)>,
 }
 
 impl App {
@@ -349,6 +382,316 @@ impl App {
             }
         })
     }
+}
+
+impl App {
+    /// The Review tab of the selected session: the review its latest load is for, else the
+    /// open one, else the latest, in the scope loaded. `None` when no session is selected or
+    /// it has no review.
+    #[must_use]
+    pub fn review_view(&self) -> Option<ReviewView> {
+        let session = self.current.as_ref()?;
+        let load = self
+            .review_load
+            .as_ref()
+            .filter(|load| &load.session == session);
+        let found = load
+            .and_then(|load| self.find_review(session, Some(&load.review)))
+            .or_else(|| self.find_review(session, None))?;
+        let (scope, content) = load
+            .filter(|load| load.review == found.review.id)
+            .map_or((ReviewScope::Round, ReviewContent::Loading), |load| {
+                (load.scope.clone(), load.content.clone())
+            });
+        let state = self.session(session).ok()?.review_state.as_ref();
+        let offers_since_approval =
+            found.open && state.is_some_and(|state| state.approved_start != found.review.from);
+        Some(ReviewView {
+            number: found.number,
+            open: found.open,
+            decision: found.decision,
+            offers_since_approval,
+            past: self.past_reviews(session),
+            review: found.review,
+            scope,
+            content,
+        })
+    }
+
+    /// Shows `review` (the open one, else the latest, when `None`) of the selected session in
+    /// `scope`: its commits and diff are asked of git, and the tab shows `Loading` until the
+    /// answer arrives. A load still waiting for another scope or review is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoCurrentSession`] when no session is selected,
+    /// [`AppError::NoReview`] when the session has no such review and [`AppError::Git`] when
+    /// the git port cannot queue the request.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the UI hands over the id of the review it shows"
+    )]
+    pub fn show_review(
+        &mut self,
+        review: Option<ReviewId>,
+        scope: ReviewScope,
+    ) -> Result<(), AppError> {
+        let session = self.current.clone().ok_or(AppError::NoCurrentSession)?;
+        let found = self
+            .find_review(&session, review.as_ref())
+            .ok_or_else(|| AppError::NoReview(session.clone()))?;
+        self.load_review(session, found.review, scope, false)
+    }
+
+    /// Asks again for what the Review tab shows, after a failed load.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoReview`] when nothing is shown for the selected session and
+    /// [`AppError::Git`] when the git port cannot queue the request.
+    pub fn retry_review(&mut self) -> Result<(), AppError> {
+        let session = self.current.clone().ok_or(AppError::NoCurrentSession)?;
+        let load = self
+            .review_load
+            .as_ref()
+            .filter(|load| load.session == session)
+            .ok_or_else(|| AppError::NoReview(session.clone()))?;
+        let (id, scope) = (load.review.clone(), load.scope.clone());
+        let found = self
+            .find_review(&session, Some(&id))
+            .ok_or_else(|| AppError::NoReview(session.clone()))?;
+        self.load_review(session, found.review, scope, false)
+    }
+
+    /// Unfolds file `index` of the loaded diff the Review tab shows; anything else changes
+    /// nothing.
+    pub fn expand_review_file(&mut self, index: usize) {
+        let shown = self.current.as_ref();
+        if let Some(ReviewContent::Loaded { collapsed, .. }) = self
+            .review_load
+            .as_mut()
+            .filter(|load| Some(&load.session) == shown)
+            .map(|load| &mut load.content)
+            && let Some(folded) = collapsed.get_mut(index)
+        {
+            *folded = false;
+        }
+    }
+
+    /// Queues the reading of `review` in `scope` for `session` and makes it the tab's load.
+    /// `as_root` asks for a one-commit scope as a commit without a parent.
+    fn load_review(
+        &mut self,
+        session: SessionId,
+        review: OpenReview,
+        scope: ReviewScope,
+        as_root: bool,
+    ) -> Result<(), AppError> {
+        let found = self.session(&session)?;
+        let folder = found.cwd.clone();
+        let approved = found
+            .review_state
+            .as_ref()
+            .map_or_else(|| review.from.clone(), |state| state.approved_start.clone());
+        let queries = match &scope {
+            ReviewScope::Round => range_queries(folder, review.from.clone(), review.to.clone()),
+            ReviewScope::SinceApproval => range_queries(folder, approved, review.to.clone()),
+            ReviewScope::Commit(sha) => vec![GitQuery::Diff {
+                from: (!as_root).then(|| format!("{sha}^")),
+                to: sha.clone(),
+                folder,
+            }],
+        };
+        let work = Work::ReviewLoad {
+            session: session.clone(),
+            scope: scope.clone(),
+        };
+        let request = self.git_work.query(&*self.git, work, queries)?;
+        self.review_load = Some(ReviewLoad {
+            session,
+            review: review.id,
+            scope,
+            request,
+            as_root,
+            content: ReviewContent::Loading,
+        });
+        Ok(())
+    }
+
+    /// Takes the `answers` of git to the Review tab's load `request` of `session` in
+    /// `scope`; an answer of any other load is stale and ignored. A one-commit scope whose
+    /// diff failed is asked once more as a root commit, which has no parent to compare with.
+    pub(super) fn review_load_read(
+        &mut self,
+        session: &SessionId,
+        scope: &ReviewScope,
+        request: GitRequestId,
+        answers: Vec<Result<GitAnswer, GitError>>,
+    ) {
+        let Some(load) = self.review_load.as_mut().filter(|load| {
+            &load.session == session && &load.scope == scope && load.request == request
+        }) else {
+            return;
+        };
+        let mut answers = answers.into_iter();
+        let mut next = || {
+            answers
+                .next()
+                .unwrap_or_else(|| Err(GitError::Unavailable("git gave no answer".into())))
+        };
+        let commits = if matches!(scope, ReviewScope::Commit(_)) {
+            Ok(Vec::new())
+        } else {
+            next().map(|answer| match answer {
+                GitAnswer::Log(commits) => commits,
+                _ => Vec::new(),
+            })
+        };
+        let diff = next();
+        if matches!(scope, ReviewScope::Commit(_))
+            && !load.as_root
+            && matches!(diff, Err(GitError::Failed { .. }))
+        {
+            let (review, scope) = (load.review.clone(), load.scope.clone());
+            if let Some(found) = self.find_review(session, Some(&review)) {
+                match self.load_review(session.clone(), found.review, scope, true) {
+                    Ok(()) => return,
+                    Err(error) => self.fail_review_load(&error.to_string()),
+                }
+            }
+            return;
+        }
+        load.content = match (commits, diff) {
+            (Ok(commits), Ok(GitAnswer::Diff(diff))) => {
+                let collapsed = collapsed_files(&diff);
+                ReviewContent::Loaded {
+                    commits,
+                    diff,
+                    collapsed,
+                }
+            }
+            (Err(error), _) | (_, Err(error)) => ReviewContent::Failed(error.to_string()),
+            (Ok(_), Ok(_)) => ReviewContent::Failed(UNEXPECTED.to_owned()),
+        };
+    }
+
+    /// Makes the tab's load a failure with `text`.
+    fn fail_review_load(&mut self, text: &str) {
+        if let Some(load) = self.review_load.as_mut() {
+            load.content = ReviewContent::Failed(text.to_owned());
+        }
+    }
+
+    /// The review `wanted` of `session`, or its open one, else its latest.
+    fn find_review(&self, session: &SessionId, wanted: Option<&ReviewId>) -> Option<Found> {
+        let state = self.session(session).ok()?.review_state.as_ref();
+        let open = state.and_then(|state| state.open.as_ref());
+        let events = self.transcript(session).map(Transcript::reviews);
+        let from_history = events.and_then(|events| {
+            let requested: Vec<&OpenReview> = events
+                .iter()
+                .filter_map(|event| match event {
+                    ReviewEvent::Requested(review) => Some(review),
+                    ReviewEvent::Closed { .. } => None,
+                })
+                .collect();
+            let index = match wanted {
+                Some(id) => requested.iter().position(|review| review.id == *id)?,
+                None => open
+                    .and_then(|open| requested.iter().position(|review| review.id == open.id))
+                    .or_else(|| requested.len().checked_sub(1))?,
+            };
+            let review = (*requested.get(index)?).clone();
+            Some(Found {
+                number: number_of(index),
+                open: open.is_some_and(|open| open.id == review.id),
+                decision: decision_of(events, &review.id),
+                review,
+            })
+        });
+        // Without the history (still loading, or not holding the review) only the state's
+        // open review is known.
+        from_history.or_else(|| {
+            let review = open.filter(|open| wanted.is_none_or(|id| *id == open.id))?;
+            Some(Found {
+                review: review.clone(),
+                number: state.map_or(1, |state| state.rounds),
+                open: true,
+                decision: None,
+            })
+        })
+    }
+
+    /// Every review of `session`, newest first; none while its history loads.
+    fn past_reviews(&self, session: &SessionId) -> Vec<PastReview> {
+        let Some(events) = self.transcript(session).map(Transcript::reviews) else {
+            return Vec::new();
+        };
+        let mut past: Vec<PastReview> = events
+            .iter()
+            .filter_map(|event| match event {
+                ReviewEvent::Requested(review) => Some(review),
+                ReviewEvent::Closed { .. } => None,
+            })
+            .enumerate()
+            .map(|(index, review)| PastReview {
+                id: review.id.clone(),
+                number: number_of(index),
+                from: review.from.clone(),
+                to: review.to.clone(),
+                decision: decision_of(events, &review.id),
+            })
+            .collect();
+        past.reverse();
+        past
+    }
+}
+
+/// The queries for the commits and the diff of the range `from` to `to`.
+fn range_queries(folder: std::path::PathBuf, from: String, to: String) -> Vec<GitQuery> {
+    vec![
+        GitQuery::Log {
+            folder: folder.clone(),
+            from: from.clone(),
+            to: to.clone(),
+        },
+        GitQuery::Diff {
+            folder,
+            from: Some(from),
+            to,
+        },
+    ]
+}
+
+/// The number of the review at `index` among a session's reviews: from 1.
+fn number_of(index: usize) -> u32 {
+    u32::try_from(index).map_or(u32::MAX, |index| index.saturating_add(1))
+}
+
+/// How and by whom the review `id` closed, when it did.
+fn decision_of(events: &[ReviewEvent], id: &ReviewId) -> Option<(ReviewDecision, Decider)> {
+    events.iter().find_map(|event| match event {
+        ReviewEvent::Closed {
+            id: closed,
+            decision,
+            decider,
+        } if closed == id => Some((*decision, *decider)),
+        _ => None,
+    })
+}
+
+/// Which files of `diff` start folded: the large ones, or all of them when the diff is huge.
+fn collapsed_files(diff: &Diff) -> Vec<bool> {
+    let lines = |file: &crate::git::FileDiff| file.added.saturating_add(file.removed);
+    let total = diff
+        .files
+        .iter()
+        .fold(0_usize, |sum, file| sum.saturating_add(lines(file)));
+    let huge = total > COLLAPSE_DIFF_LINES;
+    diff.files
+        .iter()
+        .map(|file| huge || lines(file) > COLLAPSE_FILE_LINES)
+        .collect()
 }
 
 /// The head, the number of uncommitted changes and the merge base the answers of a

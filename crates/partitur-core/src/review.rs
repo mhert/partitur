@@ -59,6 +59,18 @@ pub struct OpenReview {
     pub rewritten: bool,
 }
 
+/// Which part of a session's work the Review tab shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ReviewScope {
+    /// The commits of the review itself.
+    #[default]
+    Round,
+    /// Everything since the last approval.
+    SinceApproval,
+    /// One commit, by its hash.
+    Commit(String),
+}
+
 /// How a review ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

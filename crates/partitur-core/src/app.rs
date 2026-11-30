@@ -291,6 +291,8 @@ pub struct App {
     reads: HashMap<LoadId, PeerRead>,
     /// The `request_review` calls waiting for git, by session: the latest request of each.
     review_requests: HashMap<SessionId, review::PendingReview>,
+    /// The load of the Review tab's commits and diff, the latest one only.
+    review_load: Option<review::ReviewLoad>,
     /// The id of the latest load queued.
     next_load: u64,
     /// The global settings layer from `config.toml` and the home folder a worktree path's
@@ -458,6 +460,7 @@ impl App {
             clock,
             reads: HashMap::new(),
             review_requests: HashMap::new(),
+            review_load: None,
             next_load: 0,
             global,
             git_work: GitWork::default(),
@@ -2076,6 +2079,13 @@ impl App {
                 Some(Work::ReviewRequest { session, summary }),
                 GitEvent::Answered { request, answers },
             ) => self.review_request_read(&session, request, summary, answers),
+            (
+                Some(Work::ReviewLoad { session, scope }),
+                GitEvent::Answered { request, answers },
+            ) => {
+                self.review_load_read(&session, &scope, request, answers);
+                Ok(())
+            }
             (Some(Work::CleanupCheck { session }), GitEvent::Answered { request, answers }) => {
                 self.cleanup_read(&session, request, answers);
                 Ok(())

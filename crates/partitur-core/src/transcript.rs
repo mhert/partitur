@@ -11,10 +11,12 @@ use crate::backend::{
 };
 use crate::drawing::Drawing;
 use crate::ids::{
-    PermissionId, PermissionOptionId, ProposalId, QuestionId, RepositoryId, SessionId, ToolCallId,
+    PermissionId, PermissionOptionId, ProposalId, QuestionId, RepositoryId, ReviewId, SessionId,
+    ToolCallId,
 };
 use crate::question::{Question, QuestionOutcome};
 use crate::record::TranscriptRecord;
+use crate::review::{OpenReview, ReviewDecision};
 use crate::workflow::display::WorkflowRow;
 use crate::workflow::{self, Decider, WorkflowEvent, WorkflowStatus};
 
@@ -154,6 +156,23 @@ pub struct Transcript {
     usage: Option<(u64, u64)>,
     revision: u64,
     workflow: Option<WorkflowStatus>,
+    reviews: Vec<ReviewEvent>,
+}
+
+/// A review request or decision of the session, in the order the records came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewEvent {
+    /// A review was requested.
+    Requested(OpenReview),
+    /// The review `id` closed as `decision`, decided by `decider`.
+    Closed {
+        /// The review that closed.
+        id: ReviewId,
+        /// How it ended.
+        decision: ReviewDecision,
+        /// Who decided.
+        decider: Decider,
+    },
 }
 
 impl Entry {
@@ -168,6 +187,12 @@ impl Entry {
 }
 
 impl Transcript {
+    /// The review requests and decisions of the session, oldest first.
+    #[must_use]
+    pub fn reviews(&self) -> &[ReviewEvent] {
+        &self.reviews
+    }
+
     /// Records the child result `update` as its entry; any other update is left alone.
     fn push_child_result(&mut self, update: &TranscriptRecord) {
         if let TranscriptRecord::ChildResult {
@@ -291,9 +316,19 @@ impl Transcript {
             TranscriptRecord::ConfigOptions(_)
             | TranscriptRecord::Title(_)
             | TranscriptRecord::RunningBackground(_)
-            | TranscriptRecord::StartCommit { .. }
-            | TranscriptRecord::ReviewRequested { .. }
-            | TranscriptRecord::ReviewClosed { .. } => {}
+            | TranscriptRecord::StartCommit { .. } => {}
+            TranscriptRecord::ReviewRequested { review } => {
+                self.reviews.push(ReviewEvent::Requested(review.clone()));
+            }
+            TranscriptRecord::ReviewClosed {
+                id,
+                decision,
+                decider,
+            } => self.reviews.push(ReviewEvent::Closed {
+                id: id.clone(),
+                decision: *decision,
+                decider: *decider,
+            }),
             TranscriptRecord::ConfigRejected { option, error, .. } => self
                 .entries
                 .push(Entry::Notice(format!("could not change {option}: {error}"))),

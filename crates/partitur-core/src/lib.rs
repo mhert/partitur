@@ -85,7 +85,7 @@ pub use process::{ProcessEnv, ProcessEnvSetter, canonical, no_window};
 pub use project::{Project, Repository};
 pub use question::{QUESTION_INSTRUCTIONS, Question, QuestionOption, QuestionOutcome};
 pub use record::TranscriptRecord;
-pub use review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
+pub use review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope, ReviewState};
 pub use semver::Version;
 pub use session::{
     BranchChoice, BranchKind, BranchMode, Fold, Folder, Role, Scope, Session, Status, TitleSource,
@@ -101,7 +101,7 @@ pub use tool_call::{
     tool_instructions,
 };
 pub use tools::ToolSpec;
-pub use transcript::{Entry, Transcript};
+pub use transcript::{Entry, ReviewEvent, Transcript};
 pub use updates::{NoUpdates, Release, UpdateNotice, Updates, UpdatesEvent};
 pub use view_model::{
     Ancestry, ApprovalView, BranchCleanup, BranchView, ChildCheck, ChildPermission, ChoiceView,

@@ -18,20 +18,22 @@ use std::path::PathBuf;
 
 use crate::archive::Archived;
 use crate::backend::{ConfigCategory, ConfigChoice, ConfigOption, PermissionOption};
+use crate::git::{CommitInfo, Diff};
 use crate::git_card::{GitCardView, LiveGit};
 use crate::ids::{
     BackendId, BackendInfo, ConfigValueId, PermissionId, ProjectId, ProposalId, RepositoryId,
-    SessionId,
+    ReviewId, SessionId,
 };
 use crate::instructions::{InstructionChain, InstructionScope};
 use crate::orchestrator::orchestrated_repositories;
 use crate::peers::SiblingDefaults;
 use crate::project::{Project, Repository};
-use crate::review::ReviewMode;
+use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope};
 use crate::session::{BranchChoice, BranchMode, Fold, Scope, Session, Status};
 use crate::tool_call::ToolRole;
 use crate::transcript::{Entry, Transcript};
 use crate::workflow;
+use crate::workflow::Decider;
 use crate::workflow::display::{
     BlockMark, DocRef, GateView, OutlineBlock, OutlineLine, RailView, ReportedDoc,
 };
@@ -1339,6 +1341,60 @@ pub(crate) fn scope_label(project: &Project, scope: &Scope) -> String {
             .find(|repository| &repository.id == id)
             .map_or_else(|| id.to_string(), |repository| repository.name.clone()),
     }
+}
+
+/// What the Review tab shows of the commits and the diff of a review's scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReviewContent {
+    /// Git has not answered yet.
+    Loading,
+    /// The scope's commits and diff.
+    Loaded {
+        /// The commits of the scope, oldest first; empty for one commit's scope.
+        commits: Vec<CommitInfo>,
+        /// What the scope changed.
+        diff: Diff,
+        /// Per file of the diff, whether it starts folded because it is large.
+        collapsed: Vec<bool>,
+    },
+    /// Git failed; the text says why.
+    Failed(String),
+}
+
+/// A review of the session listed beside the one shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastReview {
+    /// Identifies the review.
+    pub id: ReviewId,
+    /// Its position among the session's reviews, from 1.
+    pub number: u32,
+    /// The commit its range starts after.
+    pub from: String,
+    /// The commit its range ends at.
+    pub to: String,
+    /// How and by whom it ended; `None` while it is open.
+    pub decision: Option<(ReviewDecision, Decider)>,
+}
+
+/// The Review tab of the current session: one review, in one scope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewView {
+    /// The review shown.
+    pub review: OpenReview,
+    /// Its position among the session's reviews, from 1.
+    pub number: u32,
+    /// Whether it still waits for the user.
+    pub open: bool,
+    /// How and by whom it ended; `None` while it is open.
+    pub decision: Option<(ReviewDecision, Decider)>,
+    /// The part of the work shown.
+    pub scope: ReviewScope,
+    /// Whether "since the last approval" differs from this round.
+    pub offers_since_approval: bool,
+    /// The commits and the diff of the scope.
+    pub content: ReviewContent,
+    /// The session's reviews, newest first; empty while its history loads.
+    pub past: Vec<PastReview>,
 }
 
 #[cfg(test)]
