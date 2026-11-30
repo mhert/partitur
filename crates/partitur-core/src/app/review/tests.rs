@@ -1181,6 +1181,44 @@ mod deciding {
     }
 
     #[test]
+    fn a_session_waits_at_a_review_only_without_an_open_gate() {
+        let mut family = family();
+        let session = waiting(&mut family);
+        let plain = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+
+        assert!(family.fixture.app.waits_at_review(&session));
+        assert!(!family.fixture.app.waits_at_review(&plain));
+        assert!(!family.fixture.app.waits_at_review(&SessionId::new()));
+        family
+            .fixture
+            .app
+            .change_session(session.clone(), |both| {
+                both.workflow = Some(crate::workflow::apply(
+                    None,
+                    &crate::workflow::WorkflowEvent::from(
+                        crate::SuperpowersV7Event::RequestDesignApproval {
+                            path: "design.md".into(),
+                        },
+                    ),
+                    1,
+                ));
+            })
+            .unwrap();
+        assert!(!family.fixture.app.waits_at_review(&session));
+        // A workflow without an open gate leaves the review the wait.
+        family
+            .fixture
+            .app
+            .change_session(session.clone(), |both| {
+                if let Some(workflow) = both.workflow.as_mut() {
+                    workflow.gate = None;
+                }
+            })
+            .unwrap();
+        assert!(family.fixture.app.waits_at_review(&session));
+    }
+
+    #[test]
     fn approve_review_sends_the_fixed_prompt_and_moves_both_starts() {
         let mut family = family();
         let session = waiting(&mut family);

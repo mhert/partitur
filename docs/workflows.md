@@ -339,9 +339,11 @@ workflows; the buttons and texts named here are superpowers 7's, and BMAD's are 
 
 ## Keyboard
 
-- `G` opens the Spec tab of the session that has waited longest at a gate you decide, in any
-  open project, on every tab; a child whose gate waits for its orchestrator is skipped. It
-  does nothing when no session waits for you at a gate.
+- `G` selects the session that has waited longest at a gate you decide or at a
+  [review](sessions.md#reviews), in any open project, on every tab, and opens its Spec tab for
+  a gate or its Review tab for a review (a session waiting at both shows its gate); a child
+  whose gate waits for its orchestrator is skipped. It does nothing when no session waits for
+  you.
 - On the Session and Spec tabs, with the cursor in no field, `Enter` approves the waiting
   gate. While a gate is open but cannot be approved, it does nothing. On the Session tab,
   with no gate open, it approves an orchestrator's proposed split as before. On the Spec tab

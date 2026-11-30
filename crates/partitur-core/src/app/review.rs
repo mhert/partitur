@@ -420,6 +420,22 @@ impl App {
             })
     }
 
+    /// Whether `session` waits for the user at a review rather than at a workflow gate: it
+    /// has an open review and no open gate. `false` for a session that does not exist.
+    #[must_use]
+    pub fn waits_at_review(&self, session: &SessionId) -> bool {
+        self.session(session).is_ok_and(|found| {
+            found
+                .workflow
+                .as_ref()
+                .is_none_or(|view| view.gate.is_none())
+                && found
+                    .review_state
+                    .as_ref()
+                    .is_some_and(|state| state.open.is_some())
+        })
+    }
+
     /// The review `session` waits for, `None` when none is open or the session does not
     /// exist.
     pub(super) fn review_open(&self, session: &SessionId) -> Option<&OpenReview> {

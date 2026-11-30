@@ -423,18 +423,24 @@ fn open_in_editor(state: &mut State) -> Task<Message> {
     })
 }
 
-/// What G does on every tab when no widget took the key: it opens the Spec tab of the
-/// session that has waited longest at a gate, wherever it is, and does nothing when no
-/// session waits at one.
+/// What G does on every tab when no widget took the key: it selects the session that has
+/// waited longest at a gate or a review, wherever it is, and opens its Spec tab for a gate or
+/// its Review tab for a review (a session at both shows its gate); it does nothing when no
+/// session waits for the user.
 pub(crate) fn next_gate(state: &mut State) -> Task<Message> {
     let Some(session) = state.app.next_gate() else {
         return Task::none();
+    };
+    let tab = if state.app.waits_at_review(&session) {
+        Tab::Review
+    } else {
+        Tab::Spec
     };
     if app::report(&mut state.error, state.app.select_session(session)).is_none() {
         return Task::none();
     }
     projects_view::show_current_session(state);
-    state.tab = Tab::Spec;
+    state.tab = tab;
     sync(state)
 }
 

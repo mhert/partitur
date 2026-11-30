@@ -9,9 +9,10 @@ command key.
   the Review tab for a session that is [reviewed](sessions.md#reviews) or has a review. A tab
   that becomes disabled while shown gives way to the Session tab, or to the Projects tab
   when no session is selected.
-- `G` opens the Spec tab of the session that has waited longest at a gate you decide, on
-  every tab; a child whose gate waits for its orchestrator is skipped. It does nothing when
-  no session waits for you at a gate.
+- `G` selects the session that has waited longest at a gate you decide or at a
+  [review](sessions.md#reviews), on every tab, and opens its Spec tab for a gate or its Review
+  tab for a review (a session waiting at both shows its gate); a child whose gate waits for
+  its orchestrator is skipped. It does nothing when no session waits for you.
 - `Ctrl K` opens the jump panel: type to filter the sessions of all open projects, move with
   the arrow keys, `Enter` opens the highlighted session, `Escape` closes the panel. Sessions
   waiting for you come first, then running ones, then the rest, and done ones last, whatever

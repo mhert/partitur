@@ -617,7 +617,8 @@ with `reviews are off for this session`.
 - An open review makes the session wait for you: it reads `asks you` in the tree, which also
   shows `review` in its row, and it survives a restart. It counts for `G` and in `N gates
   waiting` as a [workflow gate](workflows.md#gates) does, though it is not one. `G` jumps to
-  the session that has waited longest, whether at a gate or at a review.
+  the session that has waited longest, whether at a gate or at a review, and opens its Review
+  tab for a review (its Spec tab when a gate is open too).
 - `Approve` (or `Enter` on the Review tab) closes the review as approved and sends the agent
   `Review approved. Continue.` as your message. Approval is refused, and the button disabled,
   while the session is in a turn or archived; it closes the review only once the agent took

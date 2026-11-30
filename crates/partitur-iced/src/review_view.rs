@@ -1118,6 +1118,28 @@ mod tests {
     }
 
     #[test]
+    fn g_opens_the_review_tab_of_a_session_waiting_at_a_review() {
+        let mut fixture = reviewed();
+        let child = fixture.child.clone();
+        apply(
+            &mut fixture.state,
+            [Message::SelectSession(fixture.orchestrator.clone())],
+        );
+        assert_eq!(fixture.state.tab, Tab::Session);
+
+        apply(&mut fixture.state, [Message::Key(BareKey::G)]);
+
+        assert_eq!(fixture.state.tab, Tab::Review);
+        assert_eq!(fixture.state.app.current_session(), Some(child));
+        // The tab loads the review it opened on.
+        answer(&mut fixture, START, HEAD, diff());
+        assert!(matches!(
+            fixture.state.app.review_view().unwrap().content,
+            ReviewContent::Loaded { .. }
+        ));
+    }
+
+    #[test]
     fn request_changes_prefills_the_prompt() {
         let mut fixture = on_the_tab();
         fixture.state.session.prompt = text_editor::Content::with_text("rename it");
