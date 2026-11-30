@@ -49,6 +49,7 @@ use crate::ids::{GitRequestId, ReviewId, SessionId};
 use crate::record::TranscriptRecord;
 use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope, ReviewState};
 use crate::tool_call::{ToolAnswer, ToolReply};
+use crate::tools::REVIEWS_OFF;
 use crate::transcript::{ReviewEvent, Transcript};
 use crate::view_model::{PastReview, ReviewContent, ReviewView};
 use crate::workflow::Decider;
@@ -59,9 +60,6 @@ pub const REVIEW_CHANGES_PREFIX: &str = "Changes after review: ";
 
 /// The prompt that approving a review sends the agent as the user's message.
 pub const REVIEW_APPROVED: &str = "Review approved. Continue.";
-
-/// The answer to `request_review` in a session that is not reviewed.
-const REVIEWS_OFF: &str = "reviews are off for this session";
 
 /// The answer to `request_review` while tracked files of the session have uncommitted changes.
 const UNCOMMITTED: &str = "commit or stash your changes first, then call request_review again";

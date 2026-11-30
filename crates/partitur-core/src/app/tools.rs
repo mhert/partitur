@@ -11,7 +11,6 @@
 //! either is recorded as the orchestrator's.
 
 use super::live::AfterLoad;
-use super::reported::NOT_FOR_ORCHESTRATORS;
 use super::scheduler::{Generated, NO_FINAL_MESSAGE};
 use super::split::checked_children;
 use super::{App, AppError};
@@ -24,6 +23,10 @@ use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
 use crate::session::{Scope, Session, Status, TitleSource};
 use crate::tool_call::{PartiturTool, PeerTool, SessionTool, ToolCall, ToolRole};
+use crate::tools::{
+    CHILD_CANNOT_START, CHILD_PROPOSES_TITLES, NOT_A_CHILD, NOT_AN_ORCHESTRATOR,
+    NOT_FOR_ORCHESTRATORS, ORCHESTRATOR_PROPOSES_CHILDREN,
+};
 use crate::workflow::{self, Closing, Decider, GateCloser};
 
 /// The answer to a tool call from a session that does not exist or is not attached.
@@ -31,23 +34,6 @@ const UNKNOWN_SESSION: &str = "unknown session";
 
 /// The answer to a tool call from a session that was deleted.
 pub(super) const DELETED_SESSION: &str = "the session was deleted";
-
-/// The answer to a tool call from a session that is not an orchestrator.
-const NOT_AN_ORCHESTRATOR: &str = "this session is not an orchestrator";
-
-/// The answer to a `propose_title` call from a session that is not a child.
-const NOT_A_CHILD: &str = "this session is not a child";
-
-/// The answer to a `rename_session` call from a child.
-const CHILD_PROPOSES_TITLES: &str =
-    "a child cannot rename itself; propose a title with propose_title";
-
-/// The answer to a `propose_session` call from an orchestrator.
-const ORCHESTRATOR_PROPOSES_CHILDREN: &str =
-    "an orchestrator proposes children with propose_children";
-
-/// The answer to a `propose_session` call from a child.
-const CHILD_CANNOT_START: &str = "a child cannot start sessions; ask your orchestrator";
 
 /// The answer to a `send_to_child` call with a blank prompt.
 const NO_PROMPT: &str = "send_to_child needs a prompt";

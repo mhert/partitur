@@ -41,9 +41,6 @@ const ALREADY_RECORDED: &str = "already recorded";
 /// The answer to a report with a blank branch.
 const NO_BRANCH_GIVEN: &str = "report_workspace needs a branch";
 
-/// The answer to a report from an orchestrator.
-pub(super) const NOT_FOR_ORCHESTRATORS: &str = "an orchestrator makes no branches or worktrees";
-
 /// The answer to a report without a repository from a session of a project that has none.
 const NO_REPOSITORY: &str = "this project has no repository";
 

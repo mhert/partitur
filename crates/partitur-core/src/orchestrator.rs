@@ -15,7 +15,7 @@ use crate::files::{FilesAnswer, FilesError, FilesQuery, ResolvedPath};
 use crate::ids::{RepositoryId, SessionId};
 use crate::project::{Project, Repository};
 use crate::session::{BranchMode, Scope};
-use crate::tools;
+use crate::tools::{self, ToolName};
 use crate::workflow::{ModuleId, document_folders, orchestrator_note};
 
 /// The result an orchestrator's `propose_children` call returns at once, before the user
@@ -72,7 +72,9 @@ pub(crate) fn preamble(project: &Project, context: &SessionContext) -> String {
         format!("Tools (MCP server \"{TOOL_SERVER}\"):"),
     ];
     lines.extend(
-        tools::orchestration().map(|spec| format!("- {}: {}", spec.signature, spec.description)),
+        tools::orchestration()
+            .map(ToolName::spec)
+            .map(|spec| format!("- {}: {}", spec.signature, spec.description)),
     );
     lines.extend([
         String::new(),
@@ -743,7 +745,7 @@ Repositories:
     fn every_tool_is_listed_in_the_preamble() {
         let text = preamble(&project(vec![]), &SessionContext::default());
 
-        for spec in tools::orchestration() {
+        for spec in tools::orchestration().map(ToolName::spec) {
             let line = format!("- {}: {}", spec.signature, spec.description);
             assert!(text.contains(&line), "missing {line:?}");
         }

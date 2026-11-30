@@ -32,7 +32,7 @@ use partitur_core::workflow;
 use partitur_core::{
     Drawing, DrawingKind, GateDecision, MAX_DRAWING_BYTES, OrchestratorTool, PartiturTool,
     PeerTool, ProposedChild, Question, QuestionOption, RepositoryId, SessionId, SessionTool,
-    TOOL_SERVER, TitleSource, ToolCall, ToolRole, ToolSpec,
+    TOOL_SERVER, TitleSource, ToolCall, ToolName, ToolRole,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -279,16 +279,16 @@ fn initialize(params: &Value) -> Value {
 /// `show_html` unless `html` is set.
 fn tools(role: ToolRole, html: bool) -> Value {
     let orchestrator = role == ToolRole::Orchestrator;
-    let listed = |spec: &ToolSpec| {
+    let listed = |tool: ToolName| {
         json!({
-            "name": spec.name,
-            "description": spec.description_for(role),
-            "inputSchema": input_schema(spec.name, role),
+            "name": tool.as_str(),
+            "description": tool.spec().description_for(role),
+            "inputSchema": input_schema(tool.as_str(), role),
         })
     };
     let (orchestration, others): (Vec<_>, Vec<_>) = catalog::offered(role)
-        .filter(|spec| html || spec.name != DrawingKind::Html.tool())
-        .partition(|spec| spec.is_orchestration());
+        .filter(|tool| html || *tool != ToolName::ShowHtml)
+        .partition(|tool| tool.is_orchestration());
     let reporting = workflow::tools(orchestrator).into_iter().map(|tool| {
         json!({
             "name": tool.name,
@@ -498,7 +498,7 @@ async fn call_tool(
 ///
 /// # Errors
 ///
-/// Returns the error result text when `name` is a tool of [`catalog::CATALOG`] not offered to
+/// Returns the error result text when `name` is a [`ToolName`] not offered to
 /// a session in `role`, or no such tool and no workflow tool offered to it, or `arguments` do
 /// not fit it, or `name` is `show_html` while `html` is not set.
 fn parse_tool(
@@ -508,7 +508,7 @@ fn parse_tool(
     html: bool,
 ) -> Result<PartiturTool, String> {
     let orchestrator = role == ToolRole::Orchestrator;
-    if catalog::find(name).is_some_and(|spec| !spec.is_offered_to(role)) {
+    if ToolName::from_name(name).is_some_and(|tool| !tool.is_offered_to(role)) {
         return Err(unknown_tool(name));
     }
     if name == DrawingKind::Html.tool() && !html {

@@ -303,7 +303,7 @@ async fn tools_list_describes_every_catalogued_tool() {
 /// The names and descriptions of both catalogues, orchestration tools first.
 fn catalogue() -> Vec<(&'static str, &'static str)> {
     catalog::orchestration()
-        .map(|spec| (spec.name, spec.description))
+        .map(|tool| (tool.as_str(), tool.spec().description))
         .chain(
             workflow::tools(true)
                 .into_iter()
@@ -311,8 +311,13 @@ fn catalogue() -> Vec<(&'static str, &'static str)> {
         )
         .chain(
             catalog::offered(ToolRole::Orchestrator)
-                .filter(|spec| !spec.is_orchestration() && spec.name != DrawingKind::Html.tool())
-                .map(|spec| (spec.name, spec.description_for(ToolRole::Orchestrator))),
+                .filter(|tool| !tool.is_orchestration() && *tool != ToolName::ShowHtml)
+                .map(|tool| {
+                    (
+                        tool.as_str(),
+                        tool.spec().description_for(ToolRole::Orchestrator),
+                    )
+                }),
         )
         .collect()
 }
@@ -357,12 +362,19 @@ async fn a_plain_session_lists_the_peer_tools() {
 
     let answer = post_plain(&harness, &list()).await;
 
-    for spec in ["propose_session", "list_sessions", "read_session"]
-        .map(|name| catalog::find(name).unwrap())
-    {
-        let tool = listed(&answer, spec.name);
-        assert_eq!(tool["description"], spec.description, "{}", spec.name);
-        assert!(!tool["inputSchema"].is_null(), "{}", spec.name);
+    for name in [
+        ToolName::ProposeSession,
+        ToolName::ListSessions,
+        ToolName::ReadSession,
+    ] {
+        let tool = listed(&answer, name.as_str());
+        assert_eq!(
+            tool["description"],
+            name.spec().description,
+            "{}",
+            name.as_str()
+        );
+        assert!(!tool["inputSchema"].is_null(), "{}", name.as_str());
     }
     let propose = listed(&answer, "propose_session");
     assert_eq!(
@@ -658,7 +670,8 @@ async fn an_orchestrator_lists_both_catalogues() {
     )
     .await;
 
-    let mut expected = names(catalog::orchestration().map(|spec| (spec.name, spec.description)));
+    let mut expected =
+        names(catalog::orchestration().map(|tool| (tool.as_str(), tool.spec().description)));
     expected.extend(workflow_names(true));
     expected.extend(peer_names(false));
     expected.push("rename_session".to_owned());
@@ -1052,7 +1065,7 @@ async fn request_review_is_listed_for_plain_and_child_not_orchestrator() {
     let child = post_child(&harness, &list()).await;
     let orchestrator = post(&harness, &list()).await;
 
-    let spec = catalog::find("request_review").unwrap();
+    let spec = ToolName::RequestReview.spec();
     for answer in [&plain, &child] {
         let tool = listed(answer, "request_review");
         assert_eq!(tool["description"], spec.description);
@@ -1574,27 +1587,27 @@ async fn every_catalog_tool_is_served_for_its_roles() {
     for (role, answer) in roles {
         let orchestrator = role == ToolRole::Orchestrator;
         let mut expected: Vec<String> = partitur_core::tools::offered(role)
-            .map(|spec| spec.name.to_owned())
+            .map(|tool| tool.as_str().to_owned())
             .collect();
         expected.extend(workflow_names(orchestrator));
         let mut served = listed_names(&answer);
         expected.sort();
         served.sort();
         assert_eq!(served, expected, "{role:?}");
-        for spec in partitur_core::tools::offered(role) {
-            let tool = listed(&answer, spec.name);
+        for name in partitur_core::tools::offered(role) {
+            let tool = listed(&answer, name.as_str());
             assert_eq!(
                 tool["description"],
-                spec.description_for(role),
+                name.spec().description_for(role),
                 "{role:?} {}",
-                spec.name
+                name.as_str()
             );
-            assert!(!tool["inputSchema"].is_null(), "{role:?} {}", spec.name);
+            assert!(!tool["inputSchema"].is_null(), "{role:?} {}", name.as_str());
             assert_ne!(
-                parse_tool(spec.name, json!({}), role, true).err(),
-                Some(unknown_tool(spec.name)),
+                parse_tool(name.as_str(), json!({}), role, true).err(),
+                Some(unknown_tool(name.as_str())),
                 "{role:?} {}",
-                spec.name
+                name.as_str()
             );
         }
     }

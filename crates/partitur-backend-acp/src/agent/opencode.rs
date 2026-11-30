@@ -54,7 +54,7 @@
 use std::path::Path;
 
 use agent_client_protocol::v2::schema as two;
-use partitur_core::tools::CATALOG;
+use partitur_core::ToolName;
 use partitur_core::{TOOL_SERVER, ToolRole, workflow};
 use serde_json::{Map, Value};
 
@@ -272,14 +272,14 @@ fn unasked_permissions(role: ToolRole) -> Map<String, Value> {
     permissions
 }
 
-/// The names of Partitur's own tools a session in `role` is offered: every `CATALOG` tool
+/// The names of Partitur's own tools a session in `role` is offered: every [`ToolName`]
 /// offered to `role`, then the workflow tools. `None` stands for every role, the union of all
 /// of them.
 fn partiturs_tool_names(role: Option<ToolRole>) -> Vec<&'static str> {
-    let catalog = CATALOG
-        .iter()
+    let catalog = ToolName::ALL
+        .into_iter()
         .filter(|tool| role.is_none_or(|role| tool.is_offered_to(role)))
-        .map(|tool| tool.name);
+        .map(ToolName::as_str);
     let workflow = workflow::tools(role.is_none_or(|role| role == ToolRole::Orchestrator))
         .into_iter()
         .map(|tool| tool.name);

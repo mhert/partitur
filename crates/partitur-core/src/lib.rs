@@ -102,7 +102,7 @@ pub use tool_call::{
     PartiturTool, PeerTool, SessionTool, ToolAnswer, ToolCall, ToolReply, ToolRole,
     tool_instructions,
 };
-pub use tools::ToolSpec;
+pub use tools::{Access, ToolName, ToolSpec};
 pub use transcript::{Entry, ReviewEvent, Transcript};
 pub use updates::{NoUpdates, Release, UpdateNotice, Updates, UpdatesEvent};
 pub use view_model::{
