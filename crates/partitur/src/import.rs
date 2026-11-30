@@ -1,7 +1,8 @@
 //! `partitur import --claude`: brings the sessions of the Claude Code accounts the configuration
 //! names into Partitur's data folder.
 //!
-//! Every backend whose command is `claude-agent-acp` is an account ([`claude_accounts`]); its
+//! Every backend whose command is `claude-agent-acp` (with any extension, such as `.cmd` or
+//! `.exe`) is an account ([`claude_accounts`]); its
 //! folder is its `CLAUDE_CONFIG_DIR`, else this process's, else `~/.claude`. Backends sharing a
 //! folder make one account, owned by the default backend when it is among them and else by the
 //! first by name. Each account's session files, `projects/*/*.jsonl` (so a session's
@@ -10,14 +11,17 @@
 //! exists is resolved to its canonical path and asked about with git ([`git::folder_facts`]).
 //!
 //! [`run`] then loads the data folder's projects and sessions with the app's own store, scans
-//! the folders of the projects the import would create, plans the import with
+//! the folders of the projects the sessions to import would create, plans the import with
 //! [`partitur_core::import::build_plan`] and reports it. A dry run stops there and writes
 //! nothing. A real run first takes the data folder's lock, which a running Partitur holds, then
 //! saves the projects with the new ones and writes each session: its images into its
 //! attachment folder, its transcript, and only then the session itself, so an interrupted run
-//! leaves no session without its transcript. A session that fails to be written is reported
-//! with its file and counted, and the run goes on with the next. The Claude folders are only
-//! ever read.
+//! leaves no session without its transcript. A session that fails to be written is removed
+//! again, reported with its file and counted, and the run goes on with the next. The Claude
+//! folders are only ever read.
+//!
+//! [`Ending::of`] turns a run's result into what the command prints and its exit status, and
+//! [`lock_for_start`] is the lock a normal start of the app holds on the data folder.
 
 pub mod git;
 
@@ -31,7 +35,7 @@ use base64::Engine;
 use partitur_backend_acp::ADAPTER_COMMAND;
 use partitur_core::import::{
     Account, Candidate, ImportPlan, ParseError, Planned, SkipReason, Skipped, build_plan,
-    new_project_roots, parse_session, render,
+    new_project_roots, parse_session, render, skip_reason,
 };
 use partitur_core::{
     BackendId, BackendSessionId, Project, ProjectId, Session, Store, discover_project,
@@ -45,7 +49,8 @@ use crate::config::{Config, expand_home};
 const RUNNING: &str = "Partitur is running; close it and run the import again";
 
 /// The Claude Code accounts `config` names: one per configuration folder, each owned by one of
-/// the backends that run the Claude Code adapter in it, sorted by that backend's name.
+/// the backends that run the Claude Code adapter in it (a command named `claude-agent-acp`,
+/// with or without an extension), sorted by that backend's name.
 ///
 /// A backend's folder is its `CLAUDE_CONFIG_DIR` with a leading `~` expanded against `home`,
 /// else `inherited` (this process's `CLAUDE_CONFIG_DIR`), else `home/.claude`. Of the backends
@@ -54,7 +59,7 @@ const RUNNING: &str = "Partitur is running; close it and run the import again";
 pub fn claude_accounts(config: &Config, inherited: Option<&Path>, home: &Path) -> Vec<Account> {
     let mut owners: BTreeMap<PathBuf, BackendId> = BTreeMap::new();
     for (backend, entry) in &config.backends {
-        if entry.command.file_name().and_then(|name| name.to_str()) != Some(ADAPTER_COMMAND) {
+        if entry.command.file_stem().and_then(|name| name.to_str()) != Some(ADAPTER_COMMAND) {
             continue;
         }
         let folder = entry.env.get("CLAUDE_CONFIG_DIR").map_or_else(
@@ -139,7 +144,11 @@ fn import_into(
         .iter()
         .map(|c| (c.session.cwd.clone(), git::folder_facts(&c.session.cwd)))
         .collect();
-    let refs: Vec<&Candidate> = cands.iter().collect();
+    // Only the sessions that are imported may need a new project.
+    let refs: Vec<&Candidate> = cands
+        .iter()
+        .filter(|c| skip_reason(c, &cands, &existing, temp_dir).is_none())
+        .collect();
     let new_projects: Vec<Project> = new_project_roots(&refs, &projects, &facts)
         .iter()
         .filter_map(|root| scan_folder(root).ok())
@@ -174,6 +183,68 @@ fn import_into(
         report: report + &render(&plan, &projects, false),
         failed,
     })
+}
+
+/// How a run of the command ends: what it prints and its exit status.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ending {
+    /// The run went through: the report for stdout, and whether a session failed.
+    Printed {
+        /// The report, ending in the totals and, when sessions failed, their number.
+        report: String,
+        /// Whether a session failed to be written.
+        failed: bool,
+    },
+    /// The run could not start or stopped: the error for stderr.
+    Stopped(String),
+}
+
+impl Ending {
+    /// The ending of a run that produced `result`.
+    #[must_use]
+    pub fn of(result: anyhow::Result<Outcome>) -> Self {
+        match result {
+            Ok(outcome) if outcome.failed > 0 => Self::Printed {
+                report: format!("{} Failed {}.", outcome.report, outcome.failed),
+                failed: true,
+            },
+            Ok(outcome) => Self::Printed {
+                report: outcome.report,
+                failed: false,
+            },
+            Err(error) => Self::Stopped(format!("{error:#}")),
+        }
+    }
+
+    /// The exit status: 0 when every session was written, else 1.
+    #[must_use]
+    pub fn code(&self) -> u8 {
+        match self {
+            Self::Printed { failed: false, .. } => 0,
+            Self::Printed { failed: true, .. } | Self::Stopped(_) => 1,
+        }
+    }
+}
+
+/// The lock a normal start of the app holds on the data folder `data_dir`; none for a
+/// `throwaway` folder (the smoke check's, fresh and nobody else's). A lock that cannot be taken
+/// for another reason than that it is held is logged, and the start goes on without it.
+///
+/// # Errors
+///
+/// [`LockError::Held`] when another Partitur or an import holds the folder.
+pub fn lock_for_start(throwaway: bool, data_dir: &Path) -> Result<Option<DataLock>, LockError> {
+    if throwaway {
+        return Ok(None);
+    }
+    match DataLock::acquire(&StatePaths::under(data_dir)) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(LockError::Held) => Err(LockError::Held),
+        Err(error) => {
+            tracing::warn!(%error, "the data folder is not locked");
+            Ok(None)
+        }
+    }
 }
 
 /// The data folder's lock, or the error that it is in use.
@@ -276,12 +347,30 @@ fn write_sessions(
 }
 
 /// Writes `planned`'s images and transcript, then adds its session to `list`, the sessions of
-/// its project, and saves that list.
+/// its project, and saves that list. When a step fails, what was written of the session is
+/// removed again and it is left out of `list`.
 fn write_session(
     store: &FileStore,
     planned: &Planned,
     list: &mut Vec<Session>,
 ) -> anyhow::Result<()> {
+    let (project, session) = (&planned.project, &planned.session);
+    let written = write_history(store, planned).and_then(|()| {
+        list.push(session.clone());
+        store.save_sessions(project.clone(), list).map_err(|error| {
+            list.pop();
+            error.into()
+        })
+    });
+    if written.is_err() {
+        // Best effort: the error that matters is the one that stopped the write.
+        let _ = store.delete_records(project.clone(), session.id.clone());
+    }
+    written
+}
+
+/// Writes `planned`'s images into its attachment folder and its transcript.
+fn write_history(store: &FileStore, planned: &Planned) -> anyhow::Result<()> {
     let (project, session) = (&planned.project, &planned.session);
     let images = planned
         .images
@@ -303,11 +392,6 @@ fn write_session(
     }
     for record in &planned.records {
         store.append_record(project.clone(), session.id.clone(), record)?;
-    }
-    list.push(session.clone());
-    if let Err(error) = store.save_sessions(project.clone(), list) {
-        list.pop();
-        return Err(error.into());
     }
     Ok(())
 }
@@ -400,6 +484,28 @@ mod tests {
         assert_eq!(claude_accounts(&shared("b"), None, home), only("b"));
         assert_eq!(claude_accounts(&shared("c"), None, home), only("c"));
         assert_eq!(claude_accounts(&shared("d"), None, home), only("a"));
+    }
+
+    #[test]
+    fn an_adapter_with_an_extension_counts() {
+        let home = Path::new("/home/u");
+        let config = config(
+            r#"
+            [backends.cmd]
+            command = "C:/npm/claude-agent-acp.cmd"
+            env = { CLAUDE_CONFIG_DIR = "/one" }
+            [backends.exe]
+            command = "claude-agent-acp.exe"
+            env = { CLAUDE_CONFIG_DIR = "/two" }
+            [backends.other]
+            command = "claude-agent-acp-old"
+            "#,
+        );
+        let backends: Vec<BackendId> = claude_accounts(&config, None, home)
+            .into_iter()
+            .map(|account| account.backend)
+            .collect();
+        assert_eq!(backends, vec![id("cmd"), id("exe")]);
     }
 
     /// The temporary folder the tests' imports skip as scratch: none of their folders. The
@@ -544,6 +650,146 @@ mod tests {
                 .unwrap(),
             parse_session("s-1", &text).unwrap().records
         );
+        // The stored meta carries the history's marks, so loading never rewrites it.
+        let meta = StatePaths::under(&setup.data).meta_file(&projects[0].id, &session.id);
+        let stored: serde_json::Value = serde_json::from_slice(&fs::read(meta).unwrap()).unwrap();
+        assert_eq!(stored["history"]["has_history"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn no_project_is_made_for_a_skipped_session() {
+        let _processes = processes();
+        let (_dir, root) = workspace();
+        let repo = root.join("p");
+        init_repo(&repo);
+        let setup = Setup::new();
+        setup.session("s-1", &session_text(&repo, &"Fix it".into()));
+
+        // The workspace is the temporary folder here, so the session is scratch.
+        let outcome =
+            import_into(&setup.data, &setup.config, &setup.home, None, false, &root).unwrap();
+        assert!(
+            outcome.report.ends_with("Imported 0, skipped 1."),
+            "{}",
+            outcome.report
+        );
+        assert!(setup.store().load_projects().unwrap().is_empty());
+    }
+
+    /// A session planned into a fresh project of `setup`'s data folder, not yet written.
+    fn planned(setup: &Setup) -> Planned {
+        let text = session_text(Path::new("/w/p"), &"Fix it".into());
+        let candidate = Candidate {
+            backend: id("claude-main"),
+            account: setup.home.join(".claude-main"),
+            file: PathBuf::from("/s-1.jsonl"),
+            session: parse_session("s-1", &text).unwrap(),
+        };
+        let placement = partitur_core::import::Placement {
+            project: ProjectId::new(),
+            scope: Scope::Project,
+            workspace: partitur_core::Workspace::CheckedOut,
+        };
+        Planned {
+            project: placement.project.clone(),
+            session: partitur_core::import::imported_session(&candidate, &placement),
+            records: candidate.session.records.clone(),
+            images: vec![],
+        }
+    }
+
+    #[test]
+    fn a_transcript_that_fails_leaves_nothing_behind() {
+        let setup = Setup::new();
+        let planned = planned(&setup);
+        let paths = StatePaths::under(&setup.data);
+        // A folder where the transcript belongs: the session's folder exists, its file cannot.
+        fs::create_dir_all(paths.history_file(&planned.project, &planned.session.id)).unwrap();
+        let mut list = vec![];
+
+        assert!(write_session(&setup.store(), &planned, &mut list).is_err());
+        assert!(list.is_empty());
+        assert!(
+            !paths
+                .session_dir(&planned.project, &planned.session.id)
+                .exists()
+        );
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_saved_drops_the_session() {
+        let setup = Setup::new();
+        let planned = planned(&setup);
+        let paths = StatePaths::under(&setup.data);
+        // A folder where the session's meta belongs.
+        fs::create_dir_all(paths.meta_file(&planned.project, &planned.session.id)).unwrap();
+        let mut list = vec![];
+
+        assert!(write_session(&setup.store(), &planned, &mut list).is_err());
+        assert!(list.is_empty());
+    }
+
+    #[test]
+    fn a_session_written_whole_joins_the_list() {
+        let setup = Setup::new();
+        let planned = planned(&setup);
+        let mut list = vec![];
+
+        write_session(&setup.store(), &planned, &mut list).unwrap();
+        assert_eq!(list, vec![planned.session.clone()]);
+        assert_eq!(
+            setup
+                .store()
+                .load_records(planned.project, planned.session.id)
+                .unwrap(),
+            planned.records
+        );
+    }
+
+    #[test]
+    fn the_ending_prints_the_report_or_the_error() {
+        let outcome = |failed| Outcome {
+            report: "Imported 1, skipped 0.".into(),
+            failed,
+        };
+        let done = Ending::of(Ok(outcome(0)));
+        assert_eq!(
+            done,
+            Ending::Printed {
+                report: "Imported 1, skipped 0.".into(),
+                failed: false
+            }
+        );
+        assert_eq!(done.code(), 0);
+        let failed = Ending::of(Ok(outcome(2)));
+        assert_eq!(
+            failed,
+            Ending::Printed {
+                report: "Imported 1, skipped 0. Failed 2.".into(),
+                failed: true
+            }
+        );
+        assert_eq!(failed.code(), 1);
+        let stopped = Ending::of(Err(anyhow::anyhow!("inner").context("outer")));
+        assert_eq!(stopped, Ending::Stopped("outer: inner".into()));
+        assert_eq!(stopped.code(), 1);
+    }
+
+    #[test]
+    fn a_start_locks_the_data_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+
+        assert!(lock_for_start(true, &data).unwrap().is_none());
+        assert!(!data.exists());
+        let lock = lock_for_start(false, &data).unwrap();
+        assert!(lock.is_some());
+        assert!(matches!(lock_for_start(false, &data), Err(LockError::Held)));
+        drop(lock);
+        // A file where the data folder belongs cannot be locked: the start goes on without.
+        let blocked = dir.path().join("file");
+        fs::write(&blocked, "").unwrap();
+        assert!(lock_for_start(false, &blocked).unwrap().is_none());
     }
 
     #[test]
