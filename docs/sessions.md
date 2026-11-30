@@ -815,3 +815,56 @@ sheet asks for confirmation first, and only on confirmation does anything change
 
 Partitur does not delete anything on its own, and it removes a worktree or branch only for a
 box you checked.
+
+## Importing from Claude Code
+
+Sessions you ran in Claude Code itself can be brought into Partitur, so they show in the tree
+and can be resumed like the ones Partitur started:
+
+```sh
+partitur import --claude --dry-run   # print what would be imported; writes nothing
+partitur import --claude             # import
+```
+
+`--claude` names the source and is required. The import works on your real configuration and
+data folders, the ones a normal start uses. Run the dry run first and read its plan.
+
+- **Which accounts.** Every backend in `config.toml` whose command is `claude-agent-acp` is a
+  Claude Code account. Its folder is the backend's `CLAUDE_CONFIG_DIR` (a leading `~` is your
+  home folder), else the `CLAUDE_CONFIG_DIR` the import runs with, else `~/.claude`. Without a
+  configuration file that is the one `claude` backend on `~/.claude`. Backends that share a
+  folder share its sessions: they go to the default backend when it is among them, else to the
+  first by name. Each account's `projects/*/*.jsonl` files are read; a session's `subagents`
+  folder is not. Claude folders that no backend names are not read, and no Claude folder is
+  ever written to.
+- **What a session holds.** The imported session keeps Claude Code's session id and backend,
+  so it resumes where it was left, and its title: the one you gave with `/rename`, else the one
+  Claude Code generated, else the first prompt. Its history is the conversation as it last
+  stood (a rewound branch is left out): your prompts, the agent's replies and thoughts, its
+  tool calls with their results, and the images you sent, which are copied into the session's
+  attachments. It starts idle, as a plain session.
+- **What is skipped.** The plan lists the skipped sessions grouped by reason, with up to five
+  of their folders each:
+  - `scratch`: it ran in the system's temporary folder or a `scratch-workspaces` folder;
+  - `folder gone`: its folder no longer exists and lies in no project;
+  - `imported already`: an earlier import brought it in, so running the import again only adds
+    what is new;
+  - `ran in Partitur`: Partitur drove it, so it is already in the tree;
+  - `copies`: another file of the same account holds the same conversation and more;
+  - `empty`: it holds no prompt and no reply;
+  - `unreadable`: its file cannot be read as a session.
+- **Where a session goes.** A session that ran in a project's folder goes into that project;
+  in one of its repositories it is scoped to that repository. A session that ran in a linked
+  git worktree goes where the worktree's main checkout belongs, and keeps the worktree as its
+  folder. A session in no project makes a new one: the main checkout of its repository, else
+  its folder, is opened as a project, as if it had been picked in the folder dialog. The plan
+  marks each project `new` or `existing` and counts its sessions per scope.
+- **Partitur must be closed.** Partitur locks its data folder while it runs, and the import
+  takes the same lock; when Partitur is running it stops with `Partitur is running; close it
+  and run the import again`. The dry run needs no lock. A data folder written by a newer
+  Partitur is refused.
+
+The last line gives the totals, `Imported N, skipped M.` (`Would import N, skip M.` for the
+dry run). A session that could not be written is listed with its file and counted as
+`Failed F.`; the import goes on with the others and exits with status 1. Running it again
+retries what failed.

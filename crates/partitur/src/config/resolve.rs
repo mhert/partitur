@@ -351,7 +351,7 @@ fn home_folder() -> PathBuf {
 /// `value` with a leading `~` (alone or followed by `/` or `\`) replaced by `home`; any other
 /// value unchanged. Extra separators after the `~` are dropped, so the result stays under `home`
 /// (joining an absolute rest would replace `home` altogether).
-fn expand_home(value: &str, home: &Path) -> String {
+pub(crate) fn expand_home(value: &str, home: &Path) -> String {
     if value == "~" {
         home.display().to_string()
     } else if let Some(rest) = value

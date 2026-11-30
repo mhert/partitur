@@ -1,6 +1,9 @@
 //! The command line of the `partitur` binary: no argument starts the application, `--version`
 //! prints the version and `--smoke` opens the window on throwaway state and exits after the
-//! first frame. Besides the two internal modes below, anything else is a usage error.
+//! first frame. `import --claude` imports the sessions of the configured Claude Code accounts
+//! (see [`crate::import`]) and `import --claude --dry-run` only prints what it would do; the two
+//! flags after `import` may come in either order, and `--claude`, the source, is required.
+//! Besides the two internal modes below, anything else is a usage error.
 //!
 //! Only the smoke check waits for the process environment after its window has closed, so the
 //! outcome of the login shell lookup is logged before it exits; a normal start exits at once.
@@ -27,6 +30,12 @@ pub enum Command {
     Version,
     /// Open the window on throwaway state and exit after its first frame.
     Smoke,
+    /// Import the sessions of the configured Claude Code accounts and exit, or with `dry_run`
+    /// only print what the import would do.
+    Import {
+        /// Whether the import only prints its plan and writes nothing.
+        dry_run: bool,
+    },
     /// Print the environment as NUL-terminated `NAME=value` pairs and exit; internal.
     PrintEnv,
     /// Run `program` with `args` in the launcher of [`crate::job_run`] and exit with its exit
@@ -41,7 +50,7 @@ pub enum Command {
 
 /// The command line holds an argument that fits no command.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("unknown argument `{}`; usage: partitur [--version | --smoke]", .argument.to_string_lossy())]
+#[error("unknown argument `{}`; usage: partitur [--version | --smoke | import --claude [--dry-run]]", .argument.to_string_lossy())]
 pub struct UsageError {
     argument: OsString,
 }
@@ -61,7 +70,9 @@ impl UsageError {
 /// Returns a [`UsageError`] naming the first argument that is not the only one of `--version`,
 /// `--smoke` or `--print-env`, which includes a second argument after any of them. After
 /// `--job-run` it names the argument in place of `--`, or `--job-run` itself when the `--` or
-/// the program after it is missing.
+/// the program after it is missing. After `import` it names the first argument that is not
+/// `--claude` or `--dry-run` or repeats one of them, or `import` itself when `--claude` is
+/// missing.
 pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageError> {
     let mut args = args.into_iter();
     let Some(first) = args.next() else {
@@ -75,6 +86,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, UsageE
         Command::PrintEnv
     } else if first == "--job-run" {
         return job_run(args, first);
+    } else if first == "import" {
+        return import(args, first);
     } else {
         return Err(UsageError::new(first));
     };
@@ -101,6 +114,29 @@ fn job_run(
     })
 }
 
+/// The `import` command of the arguments after the word itself, `word`.
+fn import(args: impl Iterator<Item = OsString>, word: OsString) -> Result<Command, UsageError> {
+    let (mut claude, mut dry_run) = (false, false);
+    for arg in args {
+        let flag = if arg == "--claude" {
+            &mut claude
+        } else if arg == "--dry-run" {
+            &mut dry_run
+        } else {
+            return Err(UsageError::new(arg));
+        };
+        if *flag {
+            return Err(UsageError::new(arg));
+        }
+        *flag = true;
+    }
+    if claude {
+        Ok(Command::Import { dry_run })
+    } else {
+        Err(UsageError::new(word))
+    }
+}
+
 /// The line `--version` prints: the program's name and its version.
 #[must_use]
 pub fn version_line() -> String {
@@ -113,9 +149,11 @@ pub fn version_line() -> String {
 pub fn project_to_open(command: &Command, partitur_open: Option<OsString>) -> Option<PathBuf> {
     match command {
         Command::Smoke => None,
-        Command::Run | Command::Version | Command::PrintEnv | Command::JobRun { .. } => {
-            partitur_open.map(PathBuf::from)
-        }
+        Command::Run
+        | Command::Version
+        | Command::Import { .. }
+        | Command::PrintEnv
+        | Command::JobRun { .. } => partitur_open.map(PathBuf::from),
     }
 }
 
@@ -124,9 +162,11 @@ pub fn project_to_open(command: &Command, partitur_open: Option<OsString>) -> Op
 pub fn run_mode(command: &Command) -> Run {
     match command {
         Command::Smoke => Run::FirstFrame,
-        Command::Run | Command::Version | Command::PrintEnv | Command::JobRun { .. } => {
-            Run::UntilClosed
-        }
+        Command::Run
+        | Command::Version
+        | Command::Import { .. }
+        | Command::PrintEnv
+        | Command::JobRun { .. } => Run::UntilClosed,
     }
 }
 
@@ -137,7 +177,11 @@ pub fn run_mode(command: &Command) -> Run {
 pub fn waits_for_process_env(command: &Command) -> bool {
     match command {
         Command::Smoke => true,
-        Command::Run | Command::Version | Command::PrintEnv | Command::JobRun { .. } => false,
+        Command::Run
+        | Command::Version
+        | Command::Import { .. }
+        | Command::PrintEnv
+        | Command::JobRun { .. } => false,
     }
 }
 
@@ -155,7 +199,11 @@ pub fn checks_for_updates(command: &Command, enabled: bool) -> bool {
 pub fn shows_a_failed_start(command: &Command) -> bool {
     match command {
         Command::Smoke => false,
-        Command::Run | Command::Version | Command::PrintEnv | Command::JobRun { .. } => true,
+        Command::Run
+        | Command::Version
+        | Command::Import { .. }
+        | Command::PrintEnv
+        | Command::JobRun { .. } => true,
     }
 }
 
@@ -165,7 +213,11 @@ pub fn shows_a_failed_start(command: &Command) -> bool {
 pub fn needs_widgets(command: &Command) -> bool {
     match command {
         Command::Smoke => true,
-        Command::Run | Command::Version | Command::PrintEnv | Command::JobRun { .. } => false,
+        Command::Run
+        | Command::Version
+        | Command::Import { .. }
+        | Command::PrintEnv
+        | Command::JobRun { .. } => false,
     }
 }
 
@@ -267,18 +319,83 @@ mod tests {
     fn the_error_names_the_first_argument_that_does_not_fit() {
         assert_eq!(
             UsageError::new(OsString::from("--help")).to_string(),
-            "unknown argument `--help`; usage: partitur [--version | --smoke]"
+            "unknown argument `--help`; usage: partitur [--version | --smoke | import --claude [--dry-run]]"
         );
         assert_eq!(
             parse(args(&["--smoke", "--version"]))
                 .unwrap_err()
                 .to_string(),
-            "unknown argument `--version`; usage: partitur [--version | --smoke]"
+            "unknown argument `--version`; usage: partitur [--version | --smoke | import --claude [--dry-run]]"
         );
         assert_eq!(
             parse(args(&["--help"])).unwrap_err().to_string(),
-            "unknown argument `--help`; usage: partitur [--version | --smoke]"
+            "unknown argument `--help`; usage: partitur [--version | --smoke | import --claude [--dry-run]]"
         );
+    }
+
+    #[test]
+    fn parses_import() {
+        assert_eq!(
+            parse(args(&["import", "--claude"])),
+            Ok(Command::Import { dry_run: false })
+        );
+    }
+
+    #[test]
+    fn parses_import_dry_run_either_order() {
+        assert_eq!(
+            parse(args(&["import", "--claude", "--dry-run"])),
+            Ok(Command::Import { dry_run: true })
+        );
+        assert_eq!(
+            parse(args(&["import", "--dry-run", "--claude"])),
+            Ok(Command::Import { dry_run: true })
+        );
+    }
+
+    #[test]
+    fn import_without_source_is_a_usage_error() {
+        assert_eq!(
+            parse(args(&["import"])),
+            Err(UsageError::new(OsString::from("import")))
+        );
+        assert_eq!(
+            parse(args(&["import", "--dry-run"])),
+            Err(UsageError::new(OsString::from("import")))
+        );
+    }
+
+    #[test]
+    fn import_with_unknown_flag_is_a_usage_error() {
+        assert_eq!(
+            parse(args(&["import", "--claude", "--copilot"])),
+            Err(UsageError::new(OsString::from("--copilot")))
+        );
+        assert_eq!(
+            parse(args(&["import", "--claude", "--claude"])),
+            Err(UsageError::new(OsString::from("--claude")))
+        );
+        assert_eq!(
+            parse(args(&["import", "--dry-run", "--dry-run", "--claude"])),
+            Err(UsageError::new(OsString::from("--dry-run")))
+        );
+        assert_eq!(
+            parse(args(&["--version", "import"])),
+            Err(UsageError::new(OsString::from("import")))
+        );
+    }
+
+    #[test]
+    fn an_import_is_no_smoke_check() {
+        let import = Command::Import { dry_run: false };
+        assert_eq!(
+            project_to_open(&import, Some("/p".into())),
+            Some("/p".into())
+        );
+        assert_eq!(run_mode(&import), Run::UntilClosed);
+        assert!(!waits_for_process_env(&import));
+        assert!(!needs_widgets(&import));
+        assert!(shows_a_failed_start(&import));
     }
 
     #[test]

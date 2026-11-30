@@ -32,6 +32,13 @@
 //!   came from the login shell. On Windows the release workflow installs the setup program,
 //!   smokes the installed `partitur.exe` with `scripts/smoke-windows.ps1` and uninstalls it
 //!   again. Any other argument is a usage error with exit status 2.
+//! - `import --claude` imports the sessions of the Claude Code accounts the configuration names
+//!   into the data folder ([`import`]) and prints what it did; `import --claude --dry-run` only
+//!   prints the plan and writes nothing. It runs before any window, log or widget engine starts,
+//!   and exits with status 1 when a session failed to be written or the import could not run.
+//! - A normal start locks the data folder for as long as it runs, so no import writes into it
+//!   meanwhile; a folder another Partitur or an import holds stops the start. The smoke check's
+//!   throwaway folders are fresh and need no lock.
 //! - MCP App widgets are rendered by a widget engine, which starts on a thread of its own while
 //!   the configuration is read and the backends start, and is waited for just before the window
 //!   opens. It is the helper process `partitur-widget-engine`, found beside the executable or
@@ -67,6 +74,7 @@
 mod cli;
 mod config;
 mod folders;
+mod import;
 mod job_run;
 mod shell_env;
 #[cfg(test)]
@@ -75,6 +83,7 @@ mod widget_engine;
 
 use std::env;
 use std::io::{self, IsTerminal};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -87,7 +96,7 @@ use partitur_core::{
 };
 use partitur_git::GitCli;
 use partitur_mcp::{HtmlOffer, ToolServer};
-use partitur_store::{DiskFiles, FileStore, FileWriter, StatePaths};
+use partitur_store::{DataLock, DiskFiles, FileStore, FileWriter, LockError, StatePaths};
 use partitur_widgets::host::{EngineError, EngineHost};
 use tracing_subscriber::EnvFilter;
 
@@ -127,6 +136,9 @@ fn main() -> ExitCode {
     if let Command::JobRun { program, args } = &command {
         return ExitCode::from(u8::try_from(job_run::run(program, args)).unwrap_or(1));
     }
+    if let Command::Import { dry_run } = &command {
+        return run_import(*dry_run);
+    }
     match start(&command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -134,6 +146,40 @@ fn main() -> ExitCode {
             if shows_a_failed_start(&command) {
                 show_error(&format!("{error:#}"));
             }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs `partitur import --claude` on the user's folders, `dry_run` or not, and prints its
+/// report, or the error that stopped it.
+fn run_import(dry_run: bool) -> ExitCode {
+    let outcome = Folders::open(false).and_then(|folders| {
+        let config = Config::load(&folders.config_file())?;
+        let home = BaseDirs::new()
+            .map(|dirs| dirs.home_dir().to_path_buf())
+            .context("there is no home folder to find the Claude Code accounts in")?;
+        let inherited = env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+        import::run(
+            folders.data_dir(),
+            &config,
+            &home,
+            inherited.as_deref(),
+            dry_run,
+        )
+    });
+    match outcome {
+        Ok(outcome) if outcome.failed > 0 => {
+            println!("{} Failed {}.", outcome.report, outcome.failed);
+            ExitCode::FAILURE
+        }
+        Ok(outcome) => {
+            println!("{}", outcome.report);
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("partitur: {error:#}");
+            show_error(&format!("{error:#}"));
             ExitCode::FAILURE
         }
     }
@@ -224,6 +270,24 @@ fn updates(
     events
 }
 
+/// The lock on the data folder of `folders` for `command`; none for the smoke check, whose
+/// throwaway folders are fresh and nobody else's. A folder another process holds stops the
+/// start; a lock that cannot be taken for another reason is logged and the start goes on
+/// without it.
+fn lock_data(command: &Command, folders: &Folders) -> anyhow::Result<Option<DataLock>> {
+    if matches!(command, Command::Smoke) {
+        return Ok(None);
+    }
+    match DataLock::acquire(&StatePaths::under(folders.data_dir())) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(error @ LockError::Held) => Err(error.into()),
+        Err(error) => {
+            tracing::warn!(%error, "the data folder is not locked");
+            Ok(None)
+        }
+    }
+}
+
 /// Starts the application for `command` and returns when its window has closed.
 #[expect(
     clippy::too_many_lines,
@@ -253,6 +317,8 @@ fn start(command: &Command) -> anyhow::Result<()> {
 
     // Held until `start` returns, so a throwaway directory outlives the backend.
     let folders = Folders::open(matches!(command, Command::Smoke))?;
+    // Held until `start` returns, so no import writes into the data folder while Partitur runs.
+    let _lock = lock_data(command, &folders)?;
     let config_file = folders.config_file();
     tracing::info!(config = %config_file.display(), data = %folders.data_dir().display(), "starting");
     let config = Config::load(&config_file)?;
