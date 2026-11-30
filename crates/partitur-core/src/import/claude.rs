@@ -4,10 +4,14 @@
 //! through `parentUuid` (and `logicalParentUuid` across a compaction), so abandoned branches of
 //! a rewound conversation are left out. Sidechain, meta and compaction summary lines are never
 //! kept, and the text Claude Code injects into user turns is dropped or, for a slash command,
-//! turned back into what the user typed. Tool calls and their results are not mapped here.
+//! turned back into what the user typed. A tool call shows as the Claude adapter shows it (see
+//! `tools`) and a result completes the call it answers; a result with no call before it on the
+//! branch is dropped, and a call that never got a result ends failed after the last line.
+
+mod tools;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -135,16 +139,25 @@ pub fn parse_session(id: &str, text: &str) -> Result<ClaudeSession, ParseError> 
     let mut records = Vec::new();
     let mut images = Vec::new();
     let mut first_prompt = None;
+    let mut open_calls = Vec::new();
+    let working_dir = cwd.unwrap_or_default();
     for line in messages.iter().filter(|line| {
         str_field(line, "uuid").is_some_and(|uuid| chain.contains(uuid)) && !is_dropped(line)
     }) {
         let content = line.pointer("/message/content");
         if str_field(line, "type") == Some("user") {
-            user_records(content, &mut records, &mut images, &mut first_prompt);
+            user_records(
+                content,
+                &mut records,
+                &mut images,
+                &mut first_prompt,
+                &mut open_calls,
+            );
         } else {
-            assistant_records(content, &mut records);
+            assistant_records(content, &mut records, &mut open_calls, &working_dir);
         }
     }
+    records.extend(open_calls.iter().map(|id| tools::unanswered(id)));
     let conversation = records.iter().any(|record| {
         matches!(
             record,
@@ -160,7 +173,7 @@ pub fn parse_session(id: &str, text: &str) -> Result<ClaudeSession, ParseError> 
 
     Ok(ClaudeSession {
         id: BackendSessionId::new(id),
-        cwd: cwd.unwrap_or_default(),
+        cwd: working_dir,
         created_at: times.first().copied().unwrap_or_default(),
         last_activity: times.last().copied().unwrap_or_default(),
         ai_title,
@@ -235,6 +248,7 @@ fn user_records(
     records: &mut Vec<TranscriptRecord>,
     images: &mut Vec<ImportedImage>,
     first_prompt: &mut Option<String>,
+    open_calls: &mut Vec<String>,
 ) {
     let mut texts = Vec::new();
     let mut sent = Vec::new();
@@ -243,6 +257,17 @@ fn user_records(
     }
     for block in blocks(content) {
         match str_field(block, "type") {
+            Some("tool_result") => {
+                let id = str_field(block, "tool_use_id").unwrap_or_default();
+                if let Some(position) = open_calls.iter().position(|open| open == id) {
+                    open_calls.remove(position);
+                    records.push(tools::tool_result(
+                        id,
+                        block.get("content").unwrap_or(&Value::Null),
+                        flag(block, "is_error"),
+                    ));
+                }
+            }
             Some("text") => texts.extend(str_field(block, "text").and_then(user_text)),
             Some("image") => {
                 if let Some(image) = image(block, images.len() + 1) {
@@ -317,9 +342,21 @@ fn image(block: &Value, number: usize) -> Option<ImportedImage> {
     })
 }
 
-fn assistant_records(content: Option<&Value>, records: &mut Vec<TranscriptRecord>) {
+fn assistant_records(
+    content: Option<&Value>,
+    records: &mut Vec<TranscriptRecord>,
+    open_calls: &mut Vec<String>,
+    cwd: &Path,
+) {
     for block in blocks(content) {
         match str_field(block, "type") {
+            Some("tool_use") => {
+                if let (Some(id), Some(name)) = (str_field(block, "id"), str_field(block, "name")) {
+                    let input = block.get("input").unwrap_or(&Value::Null);
+                    records.push(tools::tool_call(id, name, input, cwd));
+                    open_calls.push(id.to_owned());
+                }
+            }
             Some("text") => {
                 if let Some(text) = str_field(block, "text") {
                     records.push(TranscriptRecord::AgentText(text.to_owned()));
@@ -340,6 +377,8 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
+    use crate::backend::ToolStatus;
+    use crate::ids::ToolCallId;
 
     fn user(uuid: &str, parent: &str, content: &str) -> String {
         let parent = if parent.is_empty() {
@@ -414,9 +453,130 @@ mod tests {
                 TranscriptRecord::UserText("Fix the login".into()),
                 TranscriptRecord::AgentThought("Hmm".into()),
                 TranscriptRecord::AgentText("Done".into()),
+                tools::tool_call("t", "Bash", &serde_json::json!({}), Path::new("/w/p")),
+                failed("t"),
                 TranscriptRecord::Title("Login fix".into()),
             ]
         );
+    }
+
+    fn failed(id: &str) -> TranscriptRecord {
+        TranscriptRecord::ToolCallUpdate {
+            id: ToolCallId::new(id),
+            title: None,
+            kind: None,
+            status: Some(ToolStatus::Failed),
+            content: None,
+            raw_output: None,
+            raw_input: None,
+            call_result: None,
+            widget: None,
+        }
+    }
+
+    fn call_block(id: &str, command: &str) -> String {
+        format!(
+            "[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"Bash\",\"input\":{{\"command\":\"{command}\"}}}}]"
+        )
+    }
+
+    fn result_block(id: &str, content: &str, error: bool) -> String {
+        format!(
+            "[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\",\"content\":\"{content}\",\"is_error\":{error}}}]"
+        )
+    }
+
+    #[test]
+    fn tool_calls_join_the_transcript() {
+        let file = [
+            user("u1", "", "\"run it\""),
+            assistant("a1", "u1", &call_block("t1", "ls")),
+            user("u2", "a1", &result_block("t1", "files", false)),
+            assistant("a2", "u2", &text("done")),
+        ]
+        .concat();
+        let session = parse_session("s", &file).unwrap();
+        assert_eq!(
+            session.records,
+            vec![
+                TranscriptRecord::TurnStarted,
+                TranscriptRecord::UserText("run it".into()),
+                tools::tool_call(
+                    "t1",
+                    "Bash",
+                    &serde_json::json!({"command": "ls"}),
+                    Path::new("/w/p")
+                ),
+                tools::tool_result("t1", &serde_json::json!("files"), false),
+                TranscriptRecord::AgentText("done".into()),
+            ]
+        );
+        assert_eq!(session.first_prompt, "run it");
+    }
+
+    #[test]
+    fn a_failed_result_fails_the_call() {
+        let file = [
+            user("u1", "", "\"run it\""),
+            assistant("a1", "u1", &call_block("t1", "ls")),
+            user("u2", "a1", &result_block("t1", "boom", true)),
+        ]
+        .concat();
+        let session = parse_session("s", &file).unwrap();
+        assert_eq!(
+            session.records.last(),
+            Some(&tools::tool_result("t1", &serde_json::json!("boom"), true))
+        );
+    }
+
+    #[test]
+    fn drops_orphan_results() {
+        let file = [
+            user("u1", "", &result_block("gone", "stray", false)),
+            assistant("a1", "u1", &call_block("t1", "ls")),
+            user("u2", "a1", &result_block("t1", "ok", false)),
+            user("u3", "u2", &result_block("t1", "again", false)),
+            assistant("a2", "u3", &text("done")),
+        ]
+        .concat();
+        let session = parse_session("s", &file).unwrap();
+        let updates: Vec<_> = session
+            .records
+            .iter()
+            .filter(|record| matches!(record, TranscriptRecord::ToolCallUpdate { .. }))
+            .collect();
+        assert_eq!(
+            updates,
+            vec![&tools::tool_result("t1", &serde_json::json!("ok"), false)]
+        );
+        assert!(!session.records.contains(&TranscriptRecord::TurnStarted));
+        assert_eq!(session.first_prompt, "");
+    }
+
+    #[test]
+    fn unanswered_call_ends_failed() {
+        let file = [
+            user("u1", "", "\"go\""),
+            assistant("a1", "u1", &call_block("t1", "ls")),
+            assistant("a2", "a1", &text("later")),
+        ]
+        .concat();
+        let session = parse_session("s", &file).unwrap();
+        assert_eq!(session.records.last(), Some(&failed("t1")));
+        let ends = session.records.len();
+        assert_eq!(
+            session.records.get(ends - 2),
+            Some(&TranscriptRecord::AgentText("later".into()))
+        );
+    }
+
+    #[test]
+    fn tool_blocks_without_an_id_or_name_are_skipped() {
+        let blocks = "[{\"type\":\"tool_use\",\"name\":\"Bash\"},{\"type\":\"tool_use\",\"id\":\"x\"},{\"type\":\"text\",\"text\":\"hi\"}]";
+        let file = [user("u1", "", "\"go\""), assistant("a1", "u1", blocks)].concat();
+        let session = parse_session("s", &file).unwrap();
+        assert_eq!(texts(&session), vec!["go", "hi"]);
+        assert_eq!(session.records.len(), 3);
     }
 
     #[test]
