@@ -664,6 +664,32 @@ without one the tab shows the latest review read-only.
 The data folder's format is 3 because of the review records; Partitur v0.6.0 and earlier
 refuse data written by this version (see [Configuration](configuration.md)).
 
+## Branches and worktrees an agent makes
+
+The `Branch & worktree` box records what Partitur made for a session. When the agent itself
+creates or switches to a branch, or adds a worktree, it tells Partitur through the
+`report_workspace(branch, repository?, worktree?)` tool. Every plain session and every child
+lists it; an orchestrator, which makes no branches, does not, and is refused with `an
+orchestrator makes no branches or worktrees`.
+
+- `repository` is the repository's directory name. Left out, it is the session's own
+  repository, or for a session of the whole project the one `propose_session` would pick.
+- `worktree` is the folder of a worktree the agent added; a relative path counts from the
+  session's folder. Partitur records the folder as git resolves it, so a path through a
+  symbolic link records the real one. Naming the main checkout records no worktree.
+- Partitur checks the report against git in the background and answers once git has. The
+  branch must be a local branch of the repository, and a worktree must be one git lists, with
+  that branch checked out. The refusals are `report_workspace needs a branch`, `<name> is not a
+  repository of this project`, `this project has no repository`, `branch <branch> does not
+  exist in <repo>`, `<path> is not a worktree of <repo>`, `the worktree at <path> is gone` and
+  `<path> has <branch or detached commit> checked out, not <branch>`; a git failure answers
+  with git's error.
+- A confirmed report is kept with the session (`recorded`); one that repeats a kept report
+  is answered `already recorded` and kept once.
+
+Partitur does not act on these reports yet: deleting the session, the Review tab and the Env
+tab still follow the branch and folder the session was created with.
+
 ## The Env tab
 
 The Env tab shows what shaped the selected session: the `Instructions` that apply to it, its
