@@ -17,6 +17,15 @@
 //! then ignored. A session whose state is unknown, because the reading of its start commit
 //! failed, reviews its head commit alone.
 //!
+//! The Review tab's content is loaded off the update loop. `show_review` queues the commits and
+//! the diff of a scope: the review's own range, everything since the last approval (the open
+//! review only; any other review shows its own range), or one commit's diff against its
+//! parent (against the empty tree when that fails, as for a root commit) with the commits of
+//! the review's range kept beside it. Only the latest load counts: an answer of a load that
+//! another scope, review, session or retry replaced is dropped. A file of over 5 000 changed
+//! lines starts folded, and every file does when the diff has over 20 000. The reviews of a
+//! session are listed from its loaded history, newest first.
+//!
 //! An open review waits for the user: the session's turn ends waiting for you, it takes no
 //! generated prompt, and a child waits for the user rather than its orchestrator. The user
 //! decides it: approving sends the fixed approval as the user's prompt and closes the review
@@ -489,18 +498,29 @@ impl App {
     ) -> Result<(), AppError> {
         let found = self.session(&session)?;
         let folder = found.cwd.clone();
+        // Only the open review has an approval range of its own to widen to.
         let approved = found
             .review_state
             .as_ref()
+            .filter(|state| state.open.as_ref().is_some_and(|open| open.id == review.id))
             .map_or_else(|| review.from.clone(), |state| state.approved_start.clone());
+        let (from, to) = (review.from.clone(), review.to.clone());
         let queries = match &scope {
-            ReviewScope::Round => range_queries(folder, review.from.clone(), review.to.clone()),
-            ReviewScope::SinceApproval => range_queries(folder, approved, review.to.clone()),
-            ReviewScope::Commit(sha) => vec![GitQuery::Diff {
-                from: (!as_root).then(|| format!("{sha}^")),
-                to: sha.clone(),
-                folder,
-            }],
+            ReviewScope::Round => range_queries(folder, from, to),
+            ReviewScope::SinceApproval => range_queries(folder, approved, to),
+            // The commits stay those of the review's range, so the list outlives a click.
+            ReviewScope::Commit(sha) => vec![
+                GitQuery::Log {
+                    folder: folder.clone(),
+                    from,
+                    to,
+                },
+                GitQuery::Diff {
+                    from: (!as_root).then(|| format!("{sha}^")),
+                    to: sha.clone(),
+                    folder,
+                },
+            ],
         };
         let work = Work::ReviewLoad {
             session: session.clone(),
@@ -539,29 +559,28 @@ impl App {
                 .next()
                 .unwrap_or_else(|| Err(GitError::Unavailable("git gave no answer".into())))
         };
-        let commits = if matches!(scope, ReviewScope::Commit(_)) {
-            Ok(Vec::new())
-        } else {
-            next().map(|answer| match answer {
-                GitAnswer::Log(commits) => commits,
-                _ => Vec::new(),
-            })
-        };
+        let commits = next()
+            .map_err(|error| error.to_string())
+            .and_then(|answer| match answer {
+                GitAnswer::Log(commits) => Ok(commits),
+                _ => Err(UNEXPECTED.to_owned()),
+            });
         let diff = next();
         if matches!(scope, ReviewScope::Commit(_))
             && !load.as_root
             && matches!(diff, Err(GitError::Failed { .. }))
         {
             let (review, scope) = (load.review.clone(), load.scope.clone());
-            if let Some(found) = self.find_review(session, Some(&review)) {
-                match self.load_review(session.clone(), found.review, scope, true) {
-                    Ok(()) => return,
-                    Err(error) => self.fail_review_load(&error.to_string()),
-                }
+            let Some(found) = self.find_review(session, Some(&review)) else {
+                self.fail_review_load("the review is gone");
+                return;
+            };
+            if let Err(error) = self.load_review(session.clone(), found.review, scope, true) {
+                self.fail_review_load(&error.to_string());
             }
             return;
         }
-        load.content = match (commits, diff) {
+        load.content = match (commits, diff.map_err(|error| error.to_string())) {
             (Ok(commits), Ok(GitAnswer::Diff(diff))) => {
                 let collapsed = collapsed_files(&diff);
                 ReviewContent::Loaded {
@@ -570,7 +589,7 @@ impl App {
                     collapsed,
                 }
             }
-            (Err(error), _) | (_, Err(error)) => ReviewContent::Failed(error.to_string()),
+            (Err(error), _) | (_, Err(error)) => ReviewContent::Failed(error),
             (Ok(_), Ok(_)) => ReviewContent::Failed(UNEXPECTED.to_owned()),
         };
     }

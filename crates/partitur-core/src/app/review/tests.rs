@@ -1530,6 +1530,10 @@ mod load {
         family
             .fixture
             .git
+            .set_log(&dir, "base", "h1", vec![commit("c1"), commit("h1")]);
+        family
+            .fixture
+            .git
             .set_diff(&dir, Some("c1^"), "c1", diff(vec![file("a.rs", 1, 1)]));
 
         family
@@ -1542,7 +1546,7 @@ mod load {
         assert_eq!(
             content(&family),
             ReviewContent::Loaded {
-                commits: Vec::new(),
+                commits: vec![commit("c1"), commit("h1")],
                 diff: diff(vec![file("a.rs", 1, 1)]),
                 collapsed: vec![false],
             }
@@ -1556,11 +1560,18 @@ mod load {
             .collect();
         assert_eq!(
             calls,
-            [GitCall::Diff {
-                folder: dir,
-                from: Some("c1^".into()),
-                to: "c1".into()
-            }]
+            [
+                GitCall::Log {
+                    folder: dir.clone(),
+                    from: "base".into(),
+                    to: "h1".into()
+                },
+                GitCall::Diff {
+                    folder: dir,
+                    from: Some("c1^".into()),
+                    to: "c1".into()
+                }
+            ]
         );
     }
 
@@ -1611,6 +1622,26 @@ mod load {
             panic!("not failed");
         };
         assert!(text.contains("simulated failure"), "{text}");
+    }
+
+    #[test]
+    fn a_root_commit_retry_for_a_vanished_review_shows_an_error() {
+        let mut family = family();
+        let session = open(&mut family);
+        let dir = folder(&family.fixture, &session);
+        family.fixture.git.fail_next(GitOp::Diff, &dir);
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Commit("c1".into()))
+            .unwrap();
+        family.fixture.app.review_load.as_mut().unwrap().review = ReviewId::new();
+        settle_all(&mut family);
+
+        assert_eq!(
+            family.fixture.app.review_load.as_ref().unwrap().content,
+            ReviewContent::Failed("the review is gone".into())
+        );
     }
 
     #[test]
@@ -1670,6 +1701,119 @@ mod load {
             panic!("not loaded");
         };
         assert_eq!(diff.files[0].path, "commit.rs");
+    }
+
+    #[test]
+    fn an_answer_of_a_replaced_retry_is_dropped() {
+        let mut family = family();
+        let session = open(&mut family);
+        let dir = folder(&family.fixture, &session);
+        family
+            .fixture
+            .git
+            .set_diff(&dir, Some("base"), "h1", diff(vec![file("a.rs", 1, 0)]));
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+        let older = family.fixture.git.answer();
+        family.fixture.app.retry_review().unwrap();
+
+        for event in older {
+            family.fixture.app.apply_git_event(event).unwrap();
+        }
+        assert_eq!(content(&family), ReviewContent::Loading);
+        settle_all(&mut family);
+        assert!(matches!(content(&family), ReviewContent::Loaded { .. }));
+    }
+
+    #[test]
+    fn expanding_ignores_a_load_of_another_session() {
+        let mut family = family();
+        let session = open(&mut family);
+        let dir = folder(&family.fixture, &session);
+        family.fixture.git.set_diff(
+            &dir,
+            Some("base"),
+            "h1",
+            diff(vec![file("big.rs", 5_001, 0)]),
+        );
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+        settle_all(&mut family);
+        let other = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        select(&mut family.fixture.app, &family.fixture.store, other);
+
+        family.fixture.app.expand_review_file(0);
+
+        select(&mut family.fixture.app, &family.fixture.store, session);
+        let ReviewContent::Loaded { collapsed, .. } = content(&family) else {
+            panic!("not loaded");
+        };
+        assert_eq!(collapsed, [true]);
+    }
+
+    #[test]
+    fn a_log_answer_of_another_kind_is_a_failure() {
+        let mut family = family();
+        open(&mut family);
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+        let load = family.fixture.app.review_load.as_ref().unwrap();
+        let (session, request) = (load.session.clone(), load.request);
+
+        family.fixture.app.review_load_read(
+            &session,
+            &ReviewScope::Round,
+            request,
+            vec![Ok(GitAnswer::Changes(1)), Ok(GitAnswer::Diff(diff(vec![])))],
+        );
+
+        assert_eq!(
+            content(&family),
+            ReviewContent::Failed("git gave an unexpected answer".into())
+        );
+    }
+
+    #[test]
+    fn since_approval_of_a_decided_review_shows_its_own_range() {
+        let mut family = family();
+        let session = open(&mut family);
+        let first = family.fixture.app.review_view().unwrap().review;
+        git_knows(&family, &session, "h2", "base", "base");
+        request(&mut family.fixture, &session, "Two");
+        settle_all(&mut family);
+        family
+            .fixture
+            .app
+            .change_session(session.clone(), |reviewed| {
+                reviewed.review_state.as_mut().unwrap().approved_start = "a0".into();
+            })
+            .unwrap();
+        let before = family.fixture.git.calls().len();
+
+        family
+            .fixture
+            .app
+            .show_review(Some(first.id), ReviewScope::SinceApproval)
+            .unwrap();
+
+        let dir = folder(&family.fixture, &session);
+        assert_eq!(
+            family.fixture.git.calls()[before],
+            GitCall::Log {
+                folder: dir,
+                from: "base".into(),
+                to: "h1".into()
+            }
+        );
     }
 
     #[test]
