@@ -36,6 +36,7 @@ mod prepare;
 mod previews;
 pub(crate) mod projects_view;
 mod prose;
+pub(crate) mod review_view;
 pub(crate) mod selectable;
 pub(crate) mod session_view;
 mod sheet;

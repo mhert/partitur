@@ -624,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_digits_select_the_four_tabs() {
+    fn ctrl_digits_select_the_first_four_tabs() {
         let press = |character: &str, code| {
             tab_shortcut(
                 &Key::Character(character.into()),
@@ -639,7 +639,7 @@ mod tests {
         assert_eq!(press("4", key::Code::Digit4), Some(Tab::Env));
         assert_eq!(press("&", key::Code::Digit3), Some(Tab::Spec));
         assert_eq!(press("'", key::Code::Digit4), Some(Tab::Env));
-        assert_eq!(press("5", key::Code::Digit5), None);
+        assert_eq!(press("6", key::Code::Digit6), None);
     }
 
     #[test]

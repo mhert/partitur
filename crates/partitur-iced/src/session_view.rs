@@ -813,6 +813,23 @@ fn prepared(
     to_the_end(&mut state.session)
 }
 
+/// Shows the Session tab with `prefix` before the draft in the prompt box, its cursor at the
+/// end and the focus in the box: how a request for changes starts, to a gate or to a review.
+/// A draft that begins with `prefix` already is kept as it is.
+pub(crate) fn prefill_prompt(state: &mut State, prefix: &str) -> Task<Message> {
+    state.tab = app::Tab::Session;
+    let draft = state.session.prompt.text();
+    let text = if draft.starts_with(prefix) {
+        draft
+    } else {
+        format!("{prefix}{draft}")
+    };
+    let mut prompt = text_editor::Content::with_text(&text);
+    prompt.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+    state.session.prompt = prompt;
+    operation::focus(PROMPT)
+}
+
 /// Scrolls the transcript to its end, where the prompt just sent stands.
 pub(crate) fn to_the_end(session: &mut SessionState) -> Task<Message> {
     // The rows at the end are laid out in the frame the transcript scrolls there.

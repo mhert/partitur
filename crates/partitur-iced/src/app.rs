@@ -40,6 +40,7 @@ use crate::env_view::{self, EnvMessage};
 use crate::jump::{self, JumpMessage, JumpState};
 use crate::new_session_sheet::{self, NewSessionMessage};
 use crate::projects_view::{self, ProjectsMessage, ProjectsState};
+use crate::review_view::{self, ReviewMessage};
 use crate::session_view::{self, SessionMessage, SessionState, question};
 use crate::spec_view::state::{self as flow, FlowMessage, FlowState};
 use crate::viewer::{self, Prepared, Shown, Viewer};
@@ -58,6 +59,9 @@ pub enum Tab {
     Spec,
     /// What the selected session runs with; disabled while no session is selected.
     Env,
+    /// The selected session's code review; disabled for a session that is not reviewed and
+    /// has no review.
+    Review,
 }
 
 impl Tab {
@@ -86,7 +90,8 @@ pub enum BareKey {
     ArrowDown,
     /// The up arrow: the row above the highlighted one.
     ArrowUp,
-    /// Enter: the highlighted row is opened, or a waiting gate or a proposed split is approved.
+    /// Enter: the highlighted row is opened, or a waiting gate, a review or a proposed split is
+    /// approved.
     Enter,
     /// Escape: the viewer or the jump panel closes, or the open question on the Session tab is cancelled.
     Escape,
@@ -136,6 +141,8 @@ pub enum Message {
     Env(EnvMessage),
     /// An interaction with the current session's workflow.
     Flow(FlowMessage),
+    /// An interaction on the Review tab.
+    Review(ReviewMessage),
     /// An interaction with the jump panel, or the request to open it.
     Jump(JumpMessage),
     /// An interaction with the confirmation sheet.
@@ -324,8 +331,11 @@ pub fn boot(
 /// notice can follow from them. Widget messages also never
 /// change the sessions, so the split cards' re-check does not watch them. A change of tab closes the Projects
 /// tab's title field, keeping the old title. A disabled tab is never left showing: the
-/// Session tab takes the place of a disabled Spec tab while a session is selected, and the
-/// Projects tab takes the place of any other.
+/// Session tab takes the place of a disabled Spec or Review tab while a session is selected,
+/// and the Projects tab takes the place of any other.
+///
+/// While the Review tab shows, the review it shows is loaded when the tab opens, when another
+/// session is selected and when a new review can be decided (see [`review_view::follow`]).
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
     let watched = !matches!(
         message,
@@ -346,13 +356,15 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     }
     let before = watched.then(|| sessions_seen(&state.app));
     let tab = state.tab;
+    let reviewed = review_view::Followed::of(state);
     let task = dispatch(state, message);
     if !tab_enabled(state, state.tab) {
-        state.tab = if state.tab == Tab::Spec && tab_enabled(state, Tab::Session) {
-            Tab::Session
-        } else {
-            Tab::Projects
-        };
+        state.tab =
+            if matches!(state.tab, Tab::Spec | Tab::Review) && tab_enabled(state, Tab::Session) {
+                Tab::Session
+            } else {
+                Tab::Projects
+            };
     }
     if before.is_some_and(|before| before != sessions_seen(&state.app)) {
         session_view::refresh_checks(state);
@@ -372,6 +384,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         (follow_up(state), notices::sync(state))
     };
     env_git(state, tab);
+    review_view::follow(state, &reviewed);
     Task::batch([task, previews, notices])
 }
 
@@ -427,12 +440,13 @@ fn git_event(state: &mut State, event: GitEvent) -> Task<Message> {
 /// error bar says why it could not be opened; a session's files are kept for its Env tab and
 /// its first prompt, which goes out then, or the error bar says why it could not. The split
 /// cards take in whether the folders their worktrees would go to exist.
-fn files_event(state: &mut State, event: FilesEvent) {
+fn files_event(state: &mut State, event: FilesEvent) -> Task<Message> {
     if let Err(error) = state.app.apply_files_event(event) {
         tracing::warn!(%error, "an answer of the files port could not be applied");
         state.error = Some(error.to_string());
     }
     session_view::refresh_checks(state);
+    Task::none()
 }
 
 /// Applies what the store's queue reported: a failed write or load shows in the error bar,
@@ -469,10 +483,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::Git(event) => git_event(state, event),
         Message::Store(event) => store_event(state, event),
-        Message::Files(event) => {
-            files_event(state, event);
-            Task::none()
-        }
+        Message::Files(event) => files_event(state, event),
         Message::Tool(call) => {
             if let Err(error) = state.app.call_tool(call) {
                 tracing::warn!(%error, "a tool call could not be handled");
@@ -506,6 +517,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         Message::Session(message) => session_view::update(state, message),
         Message::Env(message) => env_view::update(&state.process_env, message),
         Message::Flow(message) => flow::update(state, message),
+        Message::Review(message) => review_view::update(state, message),
         Message::Jump(message) => jump::update(state, message),
         Message::Confirm(message) => confirm_sheet::update(state, message),
         Message::Show(shown) => viewer::show(state, shown),
@@ -595,13 +607,15 @@ pub(crate) fn forget_sessions(state: &mut State, sessions: &[SessionId]) {
 }
 
 /// Whether `tab` is enabled: the Projects tab always, the Session and Env tabs while a
-/// session is selected, and the Spec tab while the current session reports a workflow.
+/// session is selected, the Spec tab while the current session reports a workflow, and the
+/// Review tab while it is reviewed or has reviews.
 /// Asked on every frame, so it builds no view of the transcript.
 pub(crate) fn tab_enabled(state: &State, tab: Tab) -> bool {
     match tab {
         Tab::Projects => true,
         Tab::Session | Tab::Env => state.app.current_session().is_some(),
         Tab::Spec => state.app.current_workflow().is_some(),
+        Tab::Review => state.app.has_reviews(),
     }
 }
 
@@ -618,8 +632,8 @@ fn unix_seconds() -> u64 {
 /// ignored), else the tabs (Tab cycles them, skipping the disabled ones), the Session tab
 /// (Enter approves the gate the session waits at, or else a proposed split; Escape cancels
 /// the open question and the digits 1 to 6 pick its options), the Spec tab
-/// (Enter approves only the gate), G (on every tab: the Spec tab of the oldest waiting gate)
-/// and the Projects tab's tree (the arrow keys, Enter, N, A, D and F2).
+/// (Enter approves only the gate), the Review tab (Enter approves only the review), G (on
+/// every tab: the Spec tab of the oldest waiting gate) and the Projects tab's tree (the arrow keys, Enter, N, A, D and F2).
 fn press(state: &mut State, key: BareKey) -> Task<Message> {
     if state.viewer.is_some() {
         return viewer::press(state, key);
@@ -655,6 +669,7 @@ fn press(state: &mut State, key: BareKey) -> Task<Message> {
         BareKey::Escape | BareKey::Digit(_) => return Task::none(),
         BareKey::Enter if state.tab == Tab::Session => return flow::press_enter(state),
         BareKey::Enter if state.tab == Tab::Spec => return flow::press_enter_on_spec(state),
+        BareKey::Enter if state.tab == Tab::Review => return review_view::press_enter(state),
         BareKey::A => ProjectsMessage::ArchiveAtCursor,
         BareKey::D => ProjectsMessage::DeleteAtCursor,
         BareKey::G => return flow::next_gate(state),
@@ -723,6 +738,14 @@ fn overlaid(state: &State) -> Element<'_, Message> {
             .map_or_else(no_session, |(session, model)| {
                 env_view::view(&session, &model, approvable, theme::tokens_for(state.mode))
             }),
+        Tab::Review => state.app.session_view().map_or_else(no_session, |session| {
+            state.app.review_view().map_or_else(
+                || layout::empty("No review yet"),
+                |model| {
+                    review_view::view(&session, &model, state.app.approvable_review().is_some())
+                },
+            )
+        }),
     };
 
     let bar = toolbar::toolbar(
@@ -799,7 +822,7 @@ fn covered<'a, 't>(
     }
 }
 
-/// The keyboard shortcuts (Ctrl+K opens the jump panel; Ctrl+1 to Ctrl+4 select a tab; the
+/// The keyboard shortcuts (Ctrl+K opens the jump panel; Ctrl+1 to Ctrl+5 select a tab; the
 /// bare keys Tab, the arrows, Enter, Escape, N, A, D, G, F2 and 1 to 6 go to whoever answers
 /// to them),
 /// the desktop's changes between light and dark, the window's changes of its scale factor and
@@ -960,7 +983,7 @@ pub(crate) fn jump_shortcut(
             .is_some_and(|letter| letter.eq_ignore_ascii_case(&'k'))
 }
 
-/// The tab that Ctrl and a digit select: 1 to 4 in the toolbar's order.
+/// The tab that Ctrl and a digit select: 1 to 5 in the toolbar's order.
 ///
 /// The digit is read from the key's character. Only when the key types no digit (the digit
 /// row of AZERTY types symbols) does the physical key in the digit's position count.
@@ -979,6 +1002,7 @@ pub(crate) fn tab_shortcut(
                 "2" => Some(Tab::Session),
                 "3" => Some(Tab::Spec),
                 "4" => Some(Tab::Env),
+                "5" => Some(Tab::Review),
                 _ => None,
             }
         }
@@ -987,6 +1011,7 @@ pub(crate) fn tab_shortcut(
             keyboard::key::Physical::Code(keyboard::key::Code::Digit2) => Some(Tab::Session),
             keyboard::key::Physical::Code(keyboard::key::Code::Digit3) => Some(Tab::Spec),
             keyboard::key::Physical::Code(keyboard::key::Code::Digit4) => Some(Tab::Env),
+            keyboard::key::Physical::Code(keyboard::key::Code::Digit5) => Some(Tab::Review),
             _ => None,
         },
     }
@@ -1072,9 +1097,9 @@ mod tests {
         iced_test::Simulator::with_size(crate::settings(), Size::new(width, 800.0), view(state))
     }
 
-    /// A simulator of `state`'s window at its default width, which leaves the pill its room.
+    /// A simulator of `state`'s window wide enough to leave the pill its room.
     fn wide(state: &State) -> iced_test::Simulator<'_, Message> {
-        at(state, 1200.0)
+        at(state, 1300.0)
     }
 
     /// Whether the pill that names `version` shows in the toolbar of `state`.
@@ -1271,7 +1296,7 @@ mod tests {
 
     #[test]
     fn the_tabs_stay_where_they_are_when_the_pill_shows() {
-        for width in [1200.0, 960.0] {
+        for width in [1300.0, 1060.0] {
             let mut state = framed(WindowFrame::Partitur);
             let _updates = updating(&mut state, "0.6.0");
             let without = bounds_at(&state, width, &[], "Session");
@@ -1289,7 +1314,7 @@ mod tests {
         let _updates = updating(&mut state, "0.6.0");
         found(&mut state, "0.7.0");
 
-        let mut ui = at(&state, 1200.0);
+        let mut ui = at(&state, 1300.0);
 
         assert_eq!(crate::test_support::shown(&mut ui, "0.7.0 is available"), 1);
     }
@@ -1330,7 +1355,7 @@ mod tests {
         reason = "pixel positions of a window a few hundred pixels across"
     )]
     fn hovering_the_label_shows_the_tooltip_in_both_forms() {
-        for width in [1200.0, 960.0] {
+        for width in [1300.0, 1060.0] {
             let mut state = framed(WindowFrame::Partitur);
             let _updates = updating(&mut state, "0.6.0");
             found(&mut state, "0.7.0");
@@ -1355,7 +1380,7 @@ mod tests {
         let _updates = updating(&mut state, "0.6.0");
         found(&mut state, "0.7.0");
 
-        let mut ui = at(&state, 960.0);
+        let mut ui = at(&state, 1060.0);
         assert_eq!(crate::test_support::shown(&mut ui, "0.7.0"), 1);
         assert_eq!(crate::test_support::shown(&mut ui, "0.7.0 is available"), 0);
         let jump = ui.find("Jump to session").unwrap().bounds();
@@ -1374,7 +1399,7 @@ mod tests {
     #[test]
     fn a_pill_wider_than_its_room_is_cut_before_the_jump_button() {
         let ids = ["window-close", "window-minimize"];
-        for width in [640.0, 1200.0] {
+        for width in [640.0, 1300.0] {
             let mut state = framed(WindowFrame::Partitur);
             let _updates = updating(&mut state, "0.6.0");
             let without = bounds_at(&state, width, &ids, "Jump to session");
@@ -1846,7 +1871,7 @@ mod tests {
         let state = framed(WindowFrame::System);
         let mut ui = simulator(view(&state));
         let first = ui.find("Projects").unwrap().bounds();
-        let last = ui.find("Env").unwrap().bounds();
+        let last = ui.find("Review").unwrap().bounds();
         let middle = f32::midpoint(first.x, last.x + last.width);
         // The simulated window is 1024 wide.
         assert!((middle - 512.0).abs() < 1.0, "{middle}");
@@ -2239,7 +2264,11 @@ mod tests {
             shortcut(press("2", Modifiers::empty())),
             Some(Message::Key(BareKey::Digit(2)))
         );
-        assert_eq!(shortcut(press("5", Modifiers::COMMAND)), None);
+        assert_eq!(
+            shortcut(press("5", Modifiers::COMMAND)),
+            Some(Message::SelectTab(Tab::Review))
+        );
+        assert_eq!(shortcut(press("6", Modifiers::COMMAND)), None);
     }
 
     #[test]
@@ -2270,7 +2299,11 @@ mod tests {
             shortcut(press(key::Code::Digit4, Modifiers::COMMAND)),
             Some(Message::SelectTab(Tab::Env))
         );
-        assert_eq!(shortcut(press(key::Code::Digit5, Modifiers::COMMAND)), None);
+        assert_eq!(
+            shortcut(press(key::Code::Digit5, Modifiers::COMMAND)),
+            Some(Message::SelectTab(Tab::Review))
+        );
+        assert_eq!(shortcut(press(key::Code::Digit6, Modifiers::COMMAND)), None);
         assert_eq!(shortcut(press(key::Code::Digit1, Modifiers::empty())), None);
     }
 

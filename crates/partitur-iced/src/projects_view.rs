@@ -52,6 +52,9 @@
 //! by dots, and, dim, the archived
 //! ones, leaving out every count of none. On the right it names the keys `Enter`, `G`, `N` and `A`.
 //!
+//! A session whose review waits for the user reads `review` in its step column, beside the
+//! colour of a session that asks the user.
+//!
 //! A child at a gate or with a question whose orchestrator decides for it does not wait for
 //! the user: its pill reads `waits for orchestrator` in muted letters, its step dot is dim,
 //! it marks none of the sessions above it, and neither `N gates waiting`, `asks you` nor `G`
@@ -126,6 +129,9 @@ const SLOT_WIDTH: f32 = CHEVRON_COLUMN + 2.0 * SLOT_REACH;
 /// The width of a session row's status column, which holds its pill on the left. It fits
 /// `12 background tasks` on one line.
 const STATUS_COLUMN: f32 = 128.0;
+
+/// What a session row's step column reads while a review waits for the user.
+const REVIEW_LABEL: &str = "review";
 
 /// The width of a session row's step column, which holds the step its workflow stands at.
 const STEP_COLUMN: f32 = 150.0;
@@ -746,16 +752,14 @@ fn cursor_project(projects: &ProjectsState, tree: &TreeModel) -> Option<ProjectI
 }
 
 /// The step column of a session row: a small dot in the [`step_dot`] colour and the step in
-/// words, empty for a session that follows no workflow.
-fn step_cell<'a>(
-    step: Option<&StepCell>,
-    status: Status,
-    highlighted: bool,
-) -> Element<'a, Message> {
-    let Some(step) = step else {
-        return Space::new().into();
+/// words, empty for a session that follows no workflow. While a review of the session's
+/// commits waits for the user, it reads `review` beside the waiting colour instead.
+fn step_cell<'a>(session: &SessionNode, highlighted: bool) -> Element<'a, Message> {
+    let (dot, label): (Ink, String) = match &session.step {
+        _ if session.review_waiting => (|tokens| tokens.asks_you.fg, REVIEW_LABEL.to_owned()),
+        Some(step) => (step_dot(step, session.status), step.label.clone()),
+        None => return Space::new().into(),
     };
-    let dot = step_dot(step, status);
     // The weaker muted colour is too faint on the selection colour.
     let label_ink: Ink = if highlighted {
         |tokens| tokens.muted_strong
@@ -771,7 +775,7 @@ fn step_cell<'a>(
                 border: iced::Border::default().rounded(STEP_DOT / 2.0),
                 ..container::Style::default()
             }),
-        text(step.label.clone())
+        text(label)
             .size(theme::SMALL)
             .style(style::ink(label_ink))
             .wrapping(Wrapping::None),
@@ -1023,12 +1027,7 @@ fn session_row<'a>(
             session.delegated
         ))
         .width(STATUS_COLUMN),
-        container(step_cell(
-            session.step.as_ref(),
-            session.status,
-            highlighted
-        ))
-        .width(STEP_COLUMN),
+        container(step_cell(session, highlighted)).width(STEP_COLUMN),
         container(context).align_right(CONTEXT_COLUMN),
         container(activity).align_right(ACTIVITY_COLUMN),
     ]

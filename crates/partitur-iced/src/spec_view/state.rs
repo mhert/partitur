@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use iced::Task;
-use iced::widget::{markdown, operation, text_editor};
+use iced::widget::markdown;
 use partitur_core::{AppError, LinkOpener, ReportedDoc, SessionId, SessionViewModel, WorkflowView};
 
 use crate::app::{self, Message, State, Tab};
@@ -489,17 +489,7 @@ fn request_changes(state: &mut State) -> Task<Message> {
     let Some(prefix) = prefix else {
         return Task::none();
     };
-    state.tab = Tab::Session;
-    let draft = state.session.prompt.text();
-    let text = if draft.starts_with(&prefix) {
-        draft
-    } else {
-        format!("{prefix}{draft}")
-    };
-    let mut prompt = text_editor::Content::with_text(&text);
-    prompt.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
-    state.session.prompt = prompt;
-    operation::focus(session_view::PROMPT)
+    session_view::prefill_prompt(state, &prefix)
 }
 
 #[cfg(test)]
@@ -528,6 +518,7 @@ mod tests {
     use crate::test_support::{
         Orchestrated, Plain, deliver_tool, end_turn, feed, orchestrated, plain, read_message,
     };
+    use iced::widget::text_editor;
 
     /// Feeds the superpowers report `event` of `session` through the application.
     fn report(state: &mut State, session: &SessionId, event: SuperpowersV7Event) {

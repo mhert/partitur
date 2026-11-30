@@ -125,6 +125,10 @@ pub struct Tokens {
     pub diff_add: Color,
     /// Removed lines, and controls that stop work.
     pub diff_del: Color,
+    /// The background of an added line in a diff.
+    pub diff_add_bg: Color,
+    /// The background of a removed line in a diff.
+    pub diff_del_bg: Color,
 }
 
 /// The tokens of the dark theme.
@@ -177,6 +181,8 @@ pub const DARK: Tokens = Tokens {
     track: color!(0x24_26_2c),
     diff_add: color!(0x7f_e3_b1),
     diff_del: color!(0xf2_9a_8a),
+    diff_add_bg: color!(0x13_22_1b),
+    diff_del_bg: color!(0x2a_18_18),
 };
 
 /// The tokens of the light theme. Every text colour keeps a contrast of at least 4.5:1 on
@@ -230,6 +236,8 @@ pub const LIGHT: Tokens = Tokens {
     track: color!(0xe3_e5_e9),
     diff_add: color!(0x0e_74_46),
     diff_del: color!(0xb5_37_1f),
+    diff_add_bg: color!(0xe6_f6_ec),
+    diff_del_bg: color!(0xfc_ea_e6),
 };
 
 /// The tokens for the desktop's preference `mode`: the light set when the desktop asks for
@@ -340,6 +348,10 @@ mod tests {
             ("added on panel", tokens.diff_add, tokens.panel),
             ("removed on panel", tokens.diff_del, tokens.panel),
             ("removed on bg", tokens.diff_del, tokens.bg),
+            ("text on added line", tokens.text, tokens.diff_add_bg),
+            ("text on removed line", tokens.text, tokens.diff_del_bg),
+            ("soft on added line", tokens.text_soft, tokens.diff_add_bg),
+            ("soft on removed line", tokens.text_soft, tokens.diff_del_bg),
             ("primary button", tokens.bg, tokens.text),
             ("text on archive", tokens.text, tokens.archive),
             ("soft on archive", tokens.text_soft, tokens.archive),

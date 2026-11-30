@@ -5,6 +5,7 @@ use iced::overlay::menu;
 use iced::widget::markdown::{Highlight, Settings};
 use iced::widget::{Space, button, container, text, toggler};
 use iced::{Border, Color, Element, Length, Padding, Pixels, Theme};
+use partitur_core::LineKind;
 
 use crate::theme::{self, Tokens};
 
@@ -44,6 +45,23 @@ pub fn fill(pick: fn(&Tokens) -> Color) -> impl Fn(&Theme) -> container::Style {
     move |theme| container::Style {
         background: Some(pick(theme::tokens(theme)).into()),
         ..container::Style::default()
+    }
+}
+
+/// The surface of a diff line of `kind`: the added or removed background from the tokens,
+/// none for a line of context.
+pub fn diff_line(kind: LineKind) -> impl Fn(&Theme) -> container::Style {
+    move |theme| {
+        let tokens = theme::tokens(theme);
+        let background = match kind {
+            LineKind::Context => None,
+            LineKind::Added => Some(tokens.diff_add_bg.into()),
+            LineKind::Removed => Some(tokens.diff_del_bg.into()),
+        };
+        container::Style {
+            background,
+            ..container::Style::default()
+        }
     }
 }
 

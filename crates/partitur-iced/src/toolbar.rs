@@ -52,7 +52,13 @@ const CLOSE_HOVER: Color = Color::from_rgb8(0xc4, 0x2b, 0x1c);
 const WORDMARK: &str = "Partitur";
 
 /// The tabs in the order the toolbar shows them, which is the order `Tab` cycles through.
-pub(crate) const TABS: [Tab; 4] = [Tab::Projects, Tab::Session, Tab::Spec, Tab::Env];
+pub(crate) const TABS: [Tab; 5] = [
+    Tab::Projects,
+    Tab::Session,
+    Tab::Spec,
+    Tab::Env,
+    Tab::Review,
+];
 
 /// The toolbar with `active` marked as the selected tab, over the line that parts it from
 /// the tab's content. A tab can be picked only when `enabled` lets it through; otherwise it
@@ -238,6 +244,7 @@ fn label(tab: Tab) -> &'static str {
         Tab::Session => "Session",
         Tab::Spec => "Spec",
         Tab::Env => "Env",
+        Tab::Review => "Review",
     }
 }
 

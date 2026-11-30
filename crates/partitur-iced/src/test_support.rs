@@ -1,8 +1,8 @@
 //! What the view tests share: two configured backends, a session whose backend is no
-//! longer configured, an orchestrator with a child it started, a plain running session, a
-//! count of the texts on screen, and the answers of an in-memory git, the backend's events
-//! and the sessions' tool calls fed through the application, and the outcome of reading a
-//! session's document.
+//! longer configured, an orchestrator with a child it started (also one whose review waits
+//! for the user), a plain running session, a count of the texts on screen, and the answers
+//! of an in-memory git, the backend's events and the sessions' tool calls fed through the
+//! application, and the outcome of reading a session's document.
 
 #![allow(
     clippy::unwrap_used,
@@ -23,8 +23,8 @@ use partitur_core::widget_host::WidgetHostEvent;
 use partitur_core::{
     AgentUpdate, App, Approval, BackendEvent, BackendId, BackendInfo, BackendSessionId,
     BranchChoice, ChildChoice, GlobalSettings, ModuleEvent, PartiturTool, ProposalId,
-    ProposedChild, RepositoryId, Scope, SessionId, StopReason, SuperpowersV7Event, ToolCall,
-    TranscriptRecord,
+    ProposedChild, RepositoryId, ReviewMode, Scope, SessionId, StopReason, SuperpowersV7Event,
+    ToolCall, TranscriptRecord,
 };
 use tempfile::TempDir;
 
@@ -161,6 +161,10 @@ pub(crate) struct Orchestrated {
     pub(crate) store: MemoryStore,
     /// The files fake the application opens project folders through.
     pub(crate) files: MemoryFiles,
+    /// The git fake the application asks.
+    pub(crate) git: MemoryGit,
+    /// The child's folder, the repository `api`.
+    pub(crate) child_folder: std::path::PathBuf,
     /// The project folder, which must outlive the state.
     _dir: TempDir,
     _drained: Drained,
@@ -291,9 +295,46 @@ pub(crate) fn orchestrated() -> Orchestrated {
     orchestrated_after(None)
 }
 
+/// The commit the reviewed child of [`reviewed`] starts from.
+pub(crate) const START: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+
+/// The commit the review of [`reviewed`] ends at.
+pub(crate) const HEAD: &str = "e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3";
+
+/// As [`orchestrated`], with a child reviewed after each unit that started at [`START`],
+/// committed up to [`HEAD`], asked for a review with the summary `Added the retry loop.` and
+/// ended its turn; the child is the current session, on the Session tab.
+pub(crate) fn reviewed() -> Orchestrated {
+    let mut fixture = orchestrated_with(None, ReviewMode::EachUnit);
+    let child = fixture.child.clone();
+    let folder = fixture.child_folder.clone();
+    let _task = settle_git(&mut fixture.state, &fixture.git);
+    fixture.git.set_head(&folder, HEAD);
+    fixture.git.set_merge_base(&folder, START, "HEAD", START);
+    deliver_tool(
+        &mut fixture.state,
+        child.clone(),
+        PartiturTool::RequestReview {
+            summary: "Added the retry loop.".into(),
+        },
+    );
+    let _task = settle_git(&mut fixture.state, &fixture.git);
+    end_turn(&mut fixture.state, &child);
+    let _task = update(&mut fixture.state, Message::SelectSession(child));
+    settle_store(&mut fixture.state, &fixture.store);
+    assert_eq!(fixture.state.error, None);
+    fixture
+}
+
 /// As [`orchestrated`], with the orchestrator's first turn started by the user's `prompt`
 /// when there is one, so the proposal arrives during that turn.
 pub(crate) fn orchestrated_after(prompt: Option<&str>) -> Orchestrated {
+    orchestrated_with(prompt, ReviewMode::None)
+}
+
+/// As [`orchestrated_after`], with the child reviewed as `review`; a reviewed child's start
+/// commit is [`START`], which git answers once it is settled.
+fn orchestrated_with(prompt: Option<&str>, review: ReviewMode) -> Orchestrated {
     let dir = temp_dir();
     for name in ["api", "web"] {
         std::fs::create_dir_all(dir.path().join(name).join(".git")).unwrap();
@@ -302,11 +343,14 @@ pub(crate) fn orchestrated_after(prompt: Option<&str>) -> Orchestrated {
     let store = MemoryStore::new();
     let (backends, default) = single_claude();
     let files = MemoryFiles::on_disk().with_settings_from(store.clone());
+    let git = MemoryGit::new();
+    let child_folder = partitur_core::canonical(dir.path().join("api")).unwrap();
+    git.set_head(&child_folder, START);
     let app = App::load(
         Box::new(backend.clone()),
         Box::new(store.clone()),
         Box::new(store.clone()),
-        Box::new(MemoryGit::new()),
+        Box::new(git.clone()),
         Box::new(files.clone()),
         backends,
         default,
@@ -340,7 +384,7 @@ pub(crate) fn orchestrated_after(prompt: Option<&str>) -> Orchestrated {
         prompt: "Add the endpoint".into(),
         title: "API endpoint".into(),
         auto_allow: false,
-        review: partitur_core::ReviewMode::None,
+        review,
         branch: BranchChoice::default(),
     };
     let Approval::Started(started) = state
@@ -362,6 +406,8 @@ pub(crate) fn orchestrated_after(prompt: Option<&str>) -> Orchestrated {
         _drained: Drained(store.clone()),
         store,
         files,
+        git,
+        child_folder,
         _dir: dir,
     }
 }
