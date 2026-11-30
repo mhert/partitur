@@ -338,7 +338,8 @@ pub fn boot(
 /// and the Projects tab takes the place of any other.
 ///
 /// While the Review tab shows, the review it shows is loaded when the tab opens, when another
-/// session is selected and when a new review can be decided (see [`review_view::follow`]).
+/// session is selected, when a new review can be decided and when the review shown has no load
+/// yet (see [`review_view::follow`]).
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
     let watched = !matches!(
         message,

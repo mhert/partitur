@@ -21,7 +21,8 @@
 //! While git reads the commits and the diff the pane says `loading…`; when it fails, it shows
 //! the error and a `retry` link. Nothing here waits for git: the core asks it in the
 //! background, and the tab loads what it shows when it opens, when another session is
-//! selected while it is open, and when a new review can be decided ([`follow`]).
+//! selected while it is open, when a new review can be decided, and when the review it shows
+//! has no load yet ([`follow`]).
 //!
 //! While the review is open a bar at the foot approves it (also with Enter, which on this tab
 //! approves nothing else, and nothing while an older review is shown), asks for changes and
@@ -151,10 +152,11 @@ impl Followed {
 
 /// Loads the open review, else the latest, of the selected session while the Review tab
 /// shows, when that changed since `before`: the tab opened, another session was selected, or
-/// a review that was not can now be decided, as a new one once its turn ended. A session
-/// without a review yet loads nothing; any other failure shows in the error bar. Then a diff
-/// that arrived since is measured, and the task that scrolls the diff back to its start is
-/// returned.
+/// a review that was not can now be decided, as a new one once its turn ended. It also loads
+/// when the review the tab shows has no load yet, as when a first review opened, or the
+/// history holding it finished loading, while the tab showed. A session without a review yet
+/// loads nothing; any other failure shows in the error bar. Then a diff that arrived since is
+/// measured, and the task that scrolls the diff back to its start is returned.
 pub(crate) fn follow(state: &mut State, before: &Followed) -> Task<Message> {
     if state.tab != Tab::Review {
         return Task::none();
@@ -162,7 +164,7 @@ pub(crate) fn follow(state: &mut State, before: &Followed) -> Task<Message> {
     let now = Followed::of(state);
     let moved = now.tab != before.tab || now.session != before.session;
     let decidable = now.approvable.is_some() && now.approvable != before.approvable;
-    if moved || decidable {
+    if moved || decidable || state.app.review_needs_load() {
         match state.app.show_review(None, ReviewScope::Round) {
             Ok(()) | Err(AppError::NoReview(_)) => {}
             Err(error) => {
@@ -823,13 +825,16 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use std::path::Path;
+
     use iced::keyboard::{Key, Modifiers, key};
     use iced::widget::text_editor;
     use iced_test::simulator;
     use partitur_core::testing::Call;
     use partitur_core::{
-        CommitInfo, Decider, Diff, DiffLine, FileDiff, FileStatus, Hunk, LineKind, PartiturTool,
-        PromptContent, REVIEW_APPROVED, ReviewContent, ReviewDecision,
+        Approval, BranchChoice, ChildChoice, CommitInfo, Decider, Diff, DiffLine, FileDiff,
+        FileStatus, Hunk, LineKind, PartiturTool, PromptContent, ProposalId, ProposedChild,
+        REVIEW_APPROVED, RepositoryId, ReviewContent, ReviewDecision, ReviewMode, TranscriptRecord,
     };
 
     use super::*;
@@ -837,7 +842,8 @@ mod tests {
         BareKey, Tab, tab_enabled, tab_shortcut, update as apply_one, view as window,
     };
     use crate::test_support::{
-        HEAD, Orchestrated, START, end_turn, plain, reviewed, settle_git, shown,
+        HEAD, Orchestrated, START, attach, end_turn, feed, plain, reviewed, settle_files,
+        settle_git, shown,
     };
 
     fn apply(state: &mut State, messages: impl IntoIterator<Item = Message>) {
@@ -917,6 +923,62 @@ mod tests {
             ],
         );
         fixture.git.set_diff(&folder, Some(from), to, diff);
+        let _task = settle_git(&mut fixture.state, &fixture.git);
+    }
+
+    /// Starts a second child of the orchestrator, in `web`, reviewed after each unit from
+    /// [`START`] and running its first turn; returns it and its folder.
+    fn web_child(fixture: &mut Orchestrated) -> (SessionId, std::path::PathBuf) {
+        let folder = fixture.child_folder.parent().unwrap().join("web");
+        fixture.git.set_head(&folder, START);
+        let web = RepositoryId::try_from("web").unwrap();
+        let id = ProposalId::new();
+        let orchestrator = fixture.orchestrator.clone();
+        let proposed = TranscriptRecord::ChildrenProposed {
+            id: id.clone(),
+            children: vec![ProposedChild {
+                repository: web.clone(),
+                prompt: "Add the page".into(),
+                title: "Web page".into(),
+                title_source: partitur_core::TitleSource::Given,
+                base: None,
+            }],
+        };
+        feed(&mut fixture.state, &orchestrator, proposed);
+        let choice = ChildChoice {
+            repository: web,
+            prompt: "Add the page".into(),
+            title: "Web page".into(),
+            auto_allow: false,
+            review: ReviewMode::EachUnit,
+            branch: BranchChoice::default(),
+        };
+        let Approval::Started(started) = fixture
+            .state
+            .app
+            .approve_proposal(orchestrator, id, vec![choice])
+            .unwrap()
+        else {
+            panic!("a checked-out child starts at once");
+        };
+        let child = started.first().cloned().unwrap();
+        attach(&mut fixture.state, &fixture.backend, &child, "b-web");
+        settle_files(&mut fixture.state, &fixture.files);
+        let _task = settle_git(&mut fixture.state, &fixture.git);
+        (child, folder)
+    }
+
+    /// Lets `child`, working in `folder`, ask for a review of [`START`]`..head`.
+    fn request_review(fixture: &mut Orchestrated, child: &SessionId, folder: &Path, head: &str) {
+        fixture.git.set_head(folder, head);
+        fixture.git.set_merge_base(folder, START, "HEAD", START);
+        crate::test_support::deliver_tool(
+            &mut fixture.state,
+            child.clone(),
+            PartiturTool::RequestReview {
+                summary: "Added the page.".into(),
+            },
+        );
         let _task = settle_git(&mut fixture.state, &fixture.git);
     }
 
@@ -1200,6 +1262,102 @@ mod tests {
     }
 
     #[test]
+    fn the_tab_follows_a_session_selected_while_it_shows() {
+        let mut fixture = reviewed();
+        let child = fixture.child.clone();
+        let (web, folder) = web_child(&mut fixture);
+        request_review(&mut fixture, &web, &folder, HEAD);
+        end_turn(&mut fixture.state, &web);
+        apply(
+            &mut fixture.state,
+            [
+                Message::SelectSession(child),
+                Message::SelectTab(Tab::Review),
+            ],
+        );
+        answer(&mut fixture, START, HEAD, diff());
+        assert_eq!(fixture.state.tab, Tab::Review);
+        assert_eq!(
+            fixture.state.app.review_view().unwrap().review.summary,
+            "Added the retry loop."
+        );
+
+        // Once the child's review is approved, G goes from its Review tab to the web child's.
+        apply(
+            &mut fixture.state,
+            [Message::Key(BareKey::Enter), Message::Key(BareKey::G)],
+        );
+
+        assert_eq!(fixture.state.tab, Tab::Review);
+        assert_eq!(fixture.state.app.current_session(), Some(web));
+        let model = fixture.state.app.review_view().unwrap();
+        assert_eq!(model.review.summary, "Added the page.");
+        assert_eq!(model.content, ReviewContent::Loading);
+        fixture.git.set_diff(&folder, Some(START), HEAD, diff());
+        let _task = settle_git(&mut fixture.state, &fixture.git);
+        assert!(matches!(
+            fixture.state.app.review_view().unwrap().content,
+            ReviewContent::Loaded { .. }
+        ));
+    }
+
+    #[test]
+    fn a_first_review_loads_while_the_tab_shows() {
+        let mut fixture = reviewed();
+        let (web, folder) = web_child(&mut fixture);
+        apply(
+            &mut fixture.state,
+            [
+                Message::SelectSession(web.clone()),
+                Message::SelectTab(Tab::Review),
+            ],
+        );
+        assert_eq!(fixture.state.tab, Tab::Review);
+        assert_eq!(fixture.state.app.review_view(), None);
+        fixture.git.set_diff(&folder, Some(START), HEAD, diff());
+
+        // The review opens during the agent's turn, so it cannot be decided yet.
+        request_review(&mut fixture, &web, &folder, HEAD);
+
+        assert_eq!(fixture.state.app.approvable_review(), None);
+        assert!(matches!(
+            fixture.state.app.review_view().unwrap().content,
+            ReviewContent::Loaded { .. }
+        ));
+    }
+
+    #[test]
+    fn a_new_review_loads_once_it_can_be_decided() {
+        let mut fixture = on_the_tab();
+        let child = fixture.child.clone();
+        let folder = fixture.child_folder.clone();
+        fixture
+            .state
+            .app
+            .submit_prompt("Changes after review: rename it")
+            .unwrap();
+        let next = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c";
+        fixture.git.set_head(&folder, next);
+        fixture.git.set_merge_base(&folder, HEAD, "HEAD", HEAD);
+        crate::test_support::deliver_tool(
+            &mut fixture.state,
+            child.clone(),
+            PartiturTool::RequestReview {
+                summary: "Renamed it.".into(),
+            },
+        );
+        let _task = settle_git(&mut fixture.state, &fixture.git);
+        // While the turn runs the tab keeps the review it loaded.
+        assert_eq!(fixture.state.app.review_view().unwrap().number, 1);
+
+        end_turn(&mut fixture.state, &child);
+
+        let model = fixture.state.app.review_view().unwrap();
+        assert_eq!((model.number, model.open), (2, true));
+        assert_eq!(model.content, ReviewContent::Loading);
+    }
+
+    #[test]
     fn request_changes_prefills_the_prompt() {
         let mut fixture = on_the_tab();
         fixture.state.session.prompt = text_editor::Content::with_text("rename it");
@@ -1411,6 +1569,20 @@ mod tests {
         apply(&mut fixture.state, messages);
         let model = fixture.state.app.review_view().unwrap();
         assert_eq!((model.number, model.open), (1, false));
+    }
+
+    #[test]
+    fn shown_len_counts_what_shown_text_shows() {
+        for text in ["", "plain", "\tindented", "a\tb\t\tc", "ümlaut\t"] {
+            for kind in [LineKind::Context, LineKind::Added, LineKind::Removed] {
+                let diff_line = line(kind, None, None, text);
+                assert_eq!(
+                    shown_len(&diff_line),
+                    shown_text(&diff_line).chars().count(),
+                    "{text:?}"
+                );
+            }
+        }
     }
 
     #[test]
