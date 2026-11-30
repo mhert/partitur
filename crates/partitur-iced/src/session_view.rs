@@ -23,7 +23,9 @@
 //! failure leaves the composer as it was and says why in the error bar; a chip that lands
 //! during the send stays for the next prompt. The composer then frames the attach button,
 //! the prompt box, the keys that send and break the line, and the send button (the stop button
-//! while a turn runs). Its last row holds the model, effort and backend pickers, the
+//! while a turn runs). For a session that Partitur's close interrupted, while neither a prompt
+//! nor an attachment waits, the send button reads `Resume` and it and `Enter` resume the
+//! session. Its last row holds the model, effort and backend pickers, the
 //! auto-allow switch, for an orchestrator whose children work a button that stops them
 //! and, at the right, how much of its context the session has used. An archived session is
 //! read-only: a banner under the breadcrumb says when it was archived and restores it, and
@@ -80,6 +82,7 @@ use iced::{Alignment, Border, Element, Length, Padding, Pixels, Task, Theme};
 use partitur_core::{
     App, AppError, BackendId, ChoiceView, ConfigValueId, Entry, PermissionId, PermissionOptionId,
     Prepared, ProposalId, QuestionId, RepositoryId, SessionId, SessionNode, SessionViewModel,
+    Status,
 };
 
 use crate::app::{self, Message, State};
@@ -125,6 +128,9 @@ const CHANGE_THE_SPLIT: &str = "Change the split, or ask the orchestrator…";
 
 /// What the prompt box of an orchestrator says while its children work.
 const STEER: &str = "Steer the orchestrator… (it keeps going while you type)";
+
+/// The prompt box's placeholder for a session that Partitur's close interrupted.
+const RESUMES: &str = "Enter resumes, or type a prompt";
 
 /// The side of the attach button, in logical pixels.
 const ATTACH_SIZE: f32 = 24.0;
@@ -737,13 +743,43 @@ fn starts_input(message: &SessionMessage) -> bool {
     )
 }
 
+/// Resumes the current session when Partitur's close interrupted it, then empties the
+/// prompt box, which may hold blanks, and scrolls to the end; any other session is left
+/// alone.
+fn resume(state: &mut State) -> Task<Message> {
+    let Some(id) = state.app.current_session() else {
+        return Task::none();
+    };
+    let interrupted = state
+        .app
+        .session_view()
+        .is_some_and(|view| view.status == Status::Interrupted);
+    if !interrupted || app::report(&mut state.error, state.app.resume(&id)).is_none() {
+        return Task::none();
+    }
+    state.session.prompt = text_editor::Content::new();
+    to_the_end(&mut state.session)
+}
+
+/// Whether the composer offers to resume the session: Partitur's close interrupted it and
+/// neither a prompt nor an attachment waits to be sent.
+fn resumable(model: &SessionViewModel<'_>, state: &SessionState) -> bool {
+    model.status == Status::Interrupted
+        && state.prompt.text().trim().is_empty()
+        && state.attachments.is_empty()
+}
+
 /// Sends the prompt and the attachments, then empties the prompt box and scrolls to the end.
 ///
-/// The prompt goes out trimmed; a blank prompt without attachments is not sent.
+/// The prompt goes out trimmed. A blank prompt without attachments resumes an interrupted
+/// session and is not sent otherwise.
 fn submit(state: &mut State) -> Task<Message> {
     let session = &mut state.session;
     let text = session.prompt.text();
     let prompt = text.trim();
+    if prompt.is_empty() && session.attachments.is_empty() && !pasting(session) {
+        return resume(state);
+    }
     if !sendable(prompt, &session.attachments) || pasting(session) {
         return Task::none();
     }
@@ -998,9 +1034,11 @@ fn prompt_frame<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> El
     } else if state.sending {
         line.push(text("sending…").size(theme::SMALL).style(style::muted))
     } else {
-        let can_send = sendable(state.prompt.text().trim(), &state.attachments) && !pasting(state);
-        line.push(key_hints()).push(
-            button(label("Send"))
+        let resume = resumable(model, state) && !pasting(state);
+        let can_send =
+            resume || sendable(state.prompt.text().trim(), &state.attachments) && !pasting(state);
+        line.push(key_hints(resume)).push(
+            button(label(if resume { "Resume" } else { "Send" }))
                 .padding([3, 10])
                 .style(style::primary_button)
                 .on_press_maybe(can_send.then_some(Message::Session(SessionMessage::Submit))),
@@ -1035,13 +1073,18 @@ fn placeholder(model: &SessionViewModel<'_>) -> String {
             return STEER.to_owned();
         }
     }
+    if model.status == Status::Interrupted {
+        return RESUMES.to_owned();
+    }
     let scope = model.breadcrumb.last().map_or("", String::as_str);
     format!("Ask {scope}…")
 }
 
-/// The keys the prompt box answers to, each with what it does.
-fn key_hints<'a>() -> Element<'a, Message> {
-    let hints = [("Enter", "send"), ("Shift Enter", "newline")]
+/// The keys the prompt box answers to, each with what it does: `Enter` resumes the session
+/// when `resume` is set and sends the prompt otherwise.
+fn key_hints<'a>(resume: bool) -> Element<'a, Message> {
+    let enter = if resume { "resume" } else { "send" };
+    let hints = [("Enter", enter), ("Shift Enter", "newline")]
         .into_iter()
         .map(|(keys, action)| {
             row![

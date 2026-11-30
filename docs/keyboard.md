@@ -36,7 +36,8 @@ command key.
   deletes and `Escape` cancels; no other key reaches the window while either is open.
 - In the new-session sheet `Enter` creates the session and `Escape` cancels; no other key
   reaches the window while it is open.
-- In the prompt `Enter` sends and `Shift Enter` breaks the line. `Ctrl V` (`Cmd V` on macOS)
+- In the prompt `Enter` sends and `Shift Enter` breaks the line. In the empty prompt of an
+  [interrupted](sessions.md#interrupted-sessions) session `Enter` resumes it. `Ctrl V` (`Cmd V` on macOS)
   attaches copied files and a copied image and pastes other copied text; `Ctrl Shift V`
   always pastes the text (see [Attaching files](sessions.md#attaching-files)).
 - On the Session tab, while the session's [question](sessions.md#questions) card is open, `1`

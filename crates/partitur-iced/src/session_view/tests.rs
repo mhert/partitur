@@ -23,8 +23,8 @@ use partitur_core::{
     ChildState, ChildWait, ConfigCategory, ConfigChoice, ConfigId, ConfigOption, ConfigValueId,
     Decision, Entry, GateDecision, GlobalSettings, OrchestratorTool, PermissionId, PermissionKind,
     PermissionOption, PermissionOptionId, PlannedTask, Prepared, PromptContent, ProposalId,
-    ProposedChild, RepositoryId, Scope, SentAttachment, SessionId, Status, StopReason,
-    SuperpowersV7Event, TitleProposal, ToolCallId, ToolContent, ToolKind, ToolStatus,
+    ProposedChild, RESUME_PROMPT, RepositoryId, Scope, SentAttachment, SessionId, Status,
+    StopReason, SuperpowersV7Event, TitleProposal, ToolCallId, ToolContent, ToolKind, ToolStatus,
     TranscriptRecord, TurnOrigin,
 };
 use tempfile::TempDir;
@@ -36,7 +36,7 @@ use crate::paste::{Image, Pasted};
 use crate::status_pills::{CHILD_ASKS_YOU, shown_status};
 use crate::test_support::{
     backend_id, deliver, deliver_tool, feed, orchestrated, settle_files, shown,
-    state_on_removed_backend, temp_dir, two_backends,
+    state_after_interrupted_turn, state_on_removed_backend, temp_dir, two_backends,
 };
 
 /// A state whose current session was created by the backend with a model and an effort
@@ -1604,6 +1604,99 @@ fn an_empty_prompt_without_attachments_is_not_sent() {
             .any(|call| matches!(call, Call::Prompt { .. }))
     );
     assert!(!fixture.state.app.session_view().unwrap().running());
+}
+
+/// The current session of a state whose turn Partitur's close interrupted, on the Session tab.
+fn interrupted(dir: &TempDir) -> State {
+    let mut state = state_after_interrupted_turn(dir);
+    state.tab = Tab::Session;
+    state
+}
+
+fn type_into_prompt(state: &mut State, typed: char) {
+    apply(
+        state,
+        [session(SessionMessage::Prompt(text_editor::Action::Edit(
+            text_editor::Edit::Insert(typed),
+        )))],
+    );
+}
+
+#[test]
+fn an_interrupted_session_offers_resume_in_place_of_send() {
+    let dir = temp_dir();
+    let mut state = interrupted(&dir);
+
+    let mut ui = simulator(view(&state));
+    assert!(ui.find("Send").is_err());
+    assert_eq!(
+        placeholder(&state.app.session_view().unwrap()),
+        "Enter resumes, or type a prompt"
+    );
+    ui.find("resume").unwrap();
+    ui.click("Resume").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(messages, [session(SessionMessage::Submit)]);
+    apply(&mut state, messages);
+
+    let view = state.app.session_view().unwrap();
+    assert!(view.running());
+    assert!(matches!(
+        view.entries.last(),
+        Some(Entry::User { text, .. }) if text == RESUME_PROMPT
+    ));
+}
+
+#[test]
+fn enter_in_a_blank_prompt_of_an_interrupted_session_resumes_it() {
+    let dir = temp_dir();
+    let mut state = interrupted(&dir);
+    type_into_prompt(&mut state, ' ');
+
+    apply(&mut state, [session(SessionMessage::Submit)]);
+
+    assert!(state.app.session_view().unwrap().running());
+    assert_eq!(state.session.prompt.text().trim(), "");
+}
+
+#[test]
+fn typing_into_an_interrupted_session_turns_resume_back_into_send() {
+    let dir = temp_dir();
+    let mut state = interrupted(&dir);
+    type_into_prompt(&mut state, 'x');
+
+    let mut ui = simulator(view(&state));
+    ui.find("Send").unwrap();
+    assert!(ui.find("Resume").is_err());
+}
+
+#[test]
+fn an_interrupted_session_with_attachments_offers_send() {
+    let dir = temp_dir();
+    let mut state = interrupted(&dir);
+    apply(
+        &mut state,
+        [session(SessionMessage::Attached(vec![PathBuf::from(
+            "/tmp/a.png",
+        )]))],
+    );
+
+    let mut ui = simulator(view(&state));
+    ui.find("Send").unwrap();
+    assert!(ui.find("Resume").is_err());
+}
+
+#[test]
+fn an_idle_session_offers_send_not_resume() {
+    let fixture = fixture(Vec::new());
+
+    let mut ui = simulator(view(&fixture.state));
+    ui.find("Send").unwrap();
+    assert!(ui.find("Resume").is_err());
+    assert_ne!(
+        placeholder(&fixture.state.app.session_view().unwrap()),
+        "Enter resumes, or type a prompt"
+    );
 }
 
 #[test]

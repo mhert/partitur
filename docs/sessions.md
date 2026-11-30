@@ -390,7 +390,10 @@ that turn never ends. On the next start the session shows `interrupted`, and its
 says `Partitur closed before this turn ended`. Like a session that asks you, it sorts first
 among its siblings, marks every session above it with `child asks you`, so a folded parent
 still shows it, and the status line counts it as `N interrupted`. The mark stays until the
-session's next turn: a prompt resumes the session as it would an idle one. A session whose turn finished or failed
+session's next turn. While its prompt box is empty and no file is attached, the `Send`
+button reads `Resume`: it, and `Enter` in the prompt box, send `Continue where you left off.`
+as your prompt, and the session goes on from where it was cut off. A prompt you type resumes
+it as it would an idle one. A session whose turn finished or failed
 is not interrupted, and neither is an orchestrator whose turn ended on a proposal you had not
 decided yet. A session whose turn finished while a [permission
 request](#permission-requests) stayed open, or that got one after its turn, does come back
