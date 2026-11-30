@@ -4925,6 +4925,42 @@ fn changing_permission_requests_are_denied_in_orchestrator_sessions() {
 }
 
 #[test]
+fn plain_project_session_in_multi_repo_project_stays_plain() {
+    let dir = project_dir(&["api", "web"]);
+    let project = discovered(dir.path());
+    assert_eq!(project.repositories.len(), 2);
+    let stored = stored_session(&project, "imported", 1);
+    assert_eq!(stored.scope, Scope::Project);
+    assert_eq!(stored.role, Role::Plain);
+    let store = store_with(&project, std::slice::from_ref(&stored));
+    let mut fixture = fixture_with(store);
+    fixture.app.live_entry(&stored.id).attached = true;
+
+    let session = fixture.app.session(&stored.id).unwrap();
+    assert!(!session.role.is_orchestrator());
+    assert_eq!(session.tool_role(), ToolRole::Plain);
+
+    select(&mut fixture.app, &fixture.store, stored.id.clone());
+    let options = [
+        ("allow", PermissionKind::AllowOnce),
+        ("reject", PermissionKind::RejectOnce),
+    ];
+    send(
+        &mut fixture,
+        &stored.id,
+        permission_for(1, "Run cargo test", ToolKind::Execute, None, &options),
+    );
+    answer_files(&mut fixture);
+
+    assert_eq!(status(&fixture.app), Status::WaitingForYou);
+    assert!(
+        entries(&fixture.app)
+            .iter()
+            .all(|entry| !matches!(entry, Entry::Notice(_)))
+    );
+}
+
+#[test]
 fn a_restrained_request_is_denied_even_with_auto_allow_on() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
