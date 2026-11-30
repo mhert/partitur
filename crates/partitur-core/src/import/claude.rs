@@ -130,7 +130,7 @@ pub fn parse_session(id: &str, text: &str) -> Result<ClaudeSession, ParseError> 
         .filter_map(|line| str_field(line, "uuid"))
         .map(str::to_owned)
         .collect();
-    let chain = active_chain(&messages);
+    let chain = active_chain(&lines);
 
     let mut records = Vec::new();
     let mut images = Vec::new();
@@ -197,17 +197,19 @@ fn is_dropped(line: &Value) -> bool {
     flag(line, "isSidechain") || flag(line, "isMeta") || flag(line, "isCompactSummary")
 }
 
-/// The ids on the path from the last message back to the first.
-fn active_chain(messages: &[&Value]) -> HashSet<String> {
-    let by_id: HashMap<&str, &Value> = messages
+/// The ids on the path from the last message back to the first. The path runs through every
+/// line with a `uuid`, since attachment and system lines (a compaction's boundary among them)
+/// sit between messages.
+fn active_chain(lines: &[Value]) -> HashSet<String> {
+    let by_id: HashMap<&str, &Value> = lines
         .iter()
-        .filter_map(|line| Some((str_field(line, "uuid")?, *line)))
+        .filter_map(|line| Some((str_field(line, "uuid")?, line)))
         .collect();
     let mut chain = HashSet::new();
-    let mut next = messages
+    let mut next = lines
         .iter()
         .rev()
-        .filter(|line| !flag(line, "isSidechain"))
+        .filter(|line| is_message(line) && !flag(line, "isSidechain"))
         .find_map(|line| str_field(line, "uuid"));
     while let Some(uuid) = next {
         if !chain.insert(uuid.to_owned()) {
@@ -454,6 +456,7 @@ mod tests {
             vec!["first", "answer one", "rewound", "last answer"]
         );
         assert_eq!(session.message_ids.len(), 6);
+        assert_eq!(session.first_prompt, "first");
     }
 
     #[test]
@@ -461,13 +464,31 @@ mod tests {
         let file = [
             user("u1", "", "\"before\""),
             assistant("a1", "u1", &text("earlier")),
-            "{\"type\":\"user\",\"uuid\":\"c1\",\"parentUuid\":null,\"logicalParentUuid\":\"a1\",\"isCompactSummary\":true,\"message\":{\"role\":\"user\",\"content\":\"summary of it all\"}}\n".to_owned(),
+            "{\"type\":\"system\",\"subtype\":\"compact_boundary\",\"uuid\":\"b1\",\"parentUuid\":null,\"logicalParentUuid\":\"a1\"}\n".to_owned(),
+            "{\"type\":\"user\",\"uuid\":\"c1\",\"parentUuid\":\"b1\",\"isCompactSummary\":true,\"message\":{\"role\":\"user\",\"content\":\"summary of it all\"}}\n".to_owned(),
             user("u2", "c1", "\"after\""),
             assistant("a2", "u2", &text("later")),
         ]
         .concat();
         let session = parse_session("s", &file).unwrap();
         assert_eq!(texts(&session), vec!["before", "earlier", "after", "later"]);
+        assert_eq!(session.message_ids.len(), 5);
+    }
+
+    #[test]
+    fn walks_through_attachment_parents() {
+        let file = [
+            user("u1", "", "\"first\""),
+            "{\"type\":\"attachment\",\"uuid\":\"t1\",\"parentUuid\":\"u1\",\"attachment\":{\"type\":\"hook\"}}\n".to_owned(),
+            assistant("a1", "t1", &text("reply")),
+        ]
+        .concat();
+        let session = parse_session("s", &file).unwrap();
+        assert_eq!(texts(&session), vec!["first", "reply"]);
+        assert_eq!(
+            session.message_ids,
+            BTreeSet::from(["u1".to_owned(), "a1".to_owned()])
+        );
     }
 
     #[test]
@@ -581,6 +602,19 @@ mod tests {
                 ]),
             ]
         );
+    }
+
+    #[test]
+    fn an_image_only_prompt_is_not_the_first_prompt() {
+        let image =
+            "[{\"type\":\"image\",\"source\":{\"media_type\":\"image/png\",\"data\":\"iVBO\"}}]";
+        let file = [
+            user("u1", "", image),
+            assistant("a1", "u1", &text("seen")),
+            user("u2", "a1", "\"words\""),
+        ]
+        .concat();
+        assert_eq!(parse_session("s", &file).unwrap().first_prompt, "words");
     }
 
     #[test]
