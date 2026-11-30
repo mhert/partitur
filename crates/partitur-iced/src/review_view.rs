@@ -33,9 +33,9 @@ use std::sync::Arc;
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Column, Id, Space, button, column, container, operation, row, scrollable, text,
+    Column, Id, Space, button, column, container, operation, responsive, row, scrollable, text,
 };
-use iced::{Alignment, Element, Length, Padding, Task, alignment};
+use iced::{Alignment, Element, Length, Padding, Size, Task, alignment};
 use partitur_core::{
     AppError, CommitInfo, Decider, Diff, DiffLine, FileDiff, FileStatus, LineKind, PastReview,
     REVIEW_APPROVED, REVIEW_CHANGES_PREFIX, ReviewContent, ReviewDecision, ReviewId, ReviewScope,
@@ -49,6 +49,9 @@ use crate::{
 
 /// The id of the diff's scrollable, which a click on a file scrolls.
 const DIFF: &str = "review-diff";
+
+/// The id of the column of the diff's rows inside its scrollable.
+const DIFF_ROWS: &str = "review-diff-rows";
 
 /// The height of one row of the diff: a hunk header, a line or a binary file's note.
 const LINE: f32 = 18.0;
@@ -80,13 +83,6 @@ const HEADER_COUNTS: usize = 24;
 /// The room a row keeps right of its widest text.
 const ROW_SLACK: f32 = 24.0;
 
-/// The narrowest the diff's content is, before its viewport's width is known.
-const MIN_WIDTH: f32 = 600.0;
-
-/// The viewport height the diff assumes until its scrollable reports one: taller than any
-/// window, so nothing in view is left out.
-const FALLBACK_HEIGHT: f32 = 2_000.0;
-
 /// How far above and below the viewport the diff's rows are built too.
 const MARGIN: f32 = 20.0 * LINE;
 
@@ -99,17 +95,13 @@ const LOADING: &str = "loading…";
 /// The note of a review whose range starts at a merge base, since history was rewritten.
 const REWRITTEN: &str = "history was rewritten since the last review";
 
-/// What the Review tab remembers between frames: the part of the diff in view, as the diff's
+/// What the Review tab remembers between frames: how far the diff is scrolled down, as its
 /// scrollable last reported it, and the width of the widest row of the loaded diff, measured
 /// once per load.
 #[derive(Debug, Default)]
 pub(crate) struct ReviewState {
     /// How far the diff is scrolled down.
     top: f32,
-    /// The height of the diff's viewport; `None` until the scrollable reports it.
-    height: Option<f32>,
-    /// The width of the diff's viewport.
-    width: f32,
     /// The diff `widest` was measured for.
     measured: Option<Arc<Diff>>,
     /// The width the widest row of `measured` needs.
@@ -133,15 +125,8 @@ pub enum ReviewMessage {
     Approve,
     /// The user asks for changes to the open review.
     RequestChanges,
-    /// The diff was scrolled, or its viewport changed.
-    Scrolled {
-        /// How far it is scrolled down.
-        top: f32,
-        /// The viewport's height.
-        height: f32,
-        /// The viewport's width.
-        width: f32,
-    },
+    /// The diff was scrolled this far down.
+    Scrolled(f32),
 }
 
 /// What [`follow`] compares: the tab shown, the selected session and the review that can be
@@ -219,9 +204,10 @@ fn widest(diff: &Diff) -> f32 {
         .flat_map(|file| {
             let header = as_f32(file_path(file).chars().count() + HEADER_COUNTS) * CHAR_WIDTH;
             let hunks = file.hunks.iter().flat_map(move |hunk| {
-                let lines = hunk.lines.iter().map(move |line| {
-                    numbers + as_f32(shown_text(line).chars().count()) * CHAR_WIDTH
-                });
+                let lines = hunk
+                    .lines
+                    .iter()
+                    .map(move |line| numbers + as_f32(shown_len(line)) * CHAR_WIDTH);
                 std::iter::once(as_f32(hunk.header.chars().count()) * CHAR_WIDTH).chain(lines)
             });
             std::iter::once(header).chain(hunks)
@@ -254,10 +240,8 @@ pub(crate) fn update(state: &mut State, message: ReviewMessage) -> Task<Message>
             }
             session_view::prefill_prompt(state, REVIEW_CHANGES_PREFIX)
         }
-        ReviewMessage::Scrolled { top, height, width } => {
+        ReviewMessage::Scrolled(top) => {
             state.review.top = top;
-            state.review.height = Some(height);
-            state.review.width = width;
             Task::none()
         }
     }
@@ -582,9 +566,7 @@ fn file_path(file: &FileDiff) -> String {
     }
 }
 
-/// The right pane: `loading…`, the error with a retry link, or the diff. Only the diff's rows
-/// in view, with a margin above and below, are built; the space of the rest is left empty,
-/// as tall as [`file_height`] says. The diff scrolls both ways, as wide as its widest row.
+/// The right pane: `loading…`, the error with a retry link, or the diff (see [`diff_rows`]).
 fn pane<'a>(content: &ReviewContent, review: &ReviewState) -> Element<'a, Message> {
     match content {
         ReviewContent::Loading => text(LOADING).style(style::muted).into(),
@@ -600,52 +582,70 @@ fn pane<'a>(content: &ReviewContent, review: &ReviewState) -> Element<'a, Messag
         ReviewContent::Loaded {
             diff, collapsed, ..
         } => {
-            let folded = |index: usize| collapsed.get(index).copied().unwrap_or(false);
-            let total: f32 = diff
-                .files
-                .iter()
-                .enumerate()
-                .map(|(index, file)| file_height(file, folded(index)))
-                .sum();
-            let height = review.height.unwrap_or(FALLBACK_HEIGHT);
-            // A diff that got shorter may leave the last offset reported past its end.
-            let top = review.top.min((total - height).max(0.0));
-            let (from, to) = (top - MARGIN, top + height + MARGIN);
-            let mut rows = Column::new();
-            let mut skipped = 0.0;
-            let mut y = 0.0;
-            for (index, file) in diff.files.iter().enumerate() {
-                let file_height = file_height(file, folded(index));
-                if y + file_height < from || y > to {
-                    skipped += file_height;
-                } else {
-                    rows = rows
-                        .push(Space::new().height(std::mem::take(&mut skipped)))
-                        .push(file_section(index, file, folded(index), from - y, to - y));
-                }
-                y += file_height;
-            }
-            rows = rows.push(Space::new().height(skipped));
-            let width = review.widest.max(review.width).max(MIN_WIDTH);
-            scrollable(container(rows).width(width))
-                .direction(scrollable::Direction::Both {
-                    vertical: scrollable::Scrollbar::default(),
-                    horizontal: scrollable::Scrollbar::default(),
-                })
-                .id(Id::new(DIFF))
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .on_scroll(|viewport| {
-                    let bounds = viewport.bounds();
-                    Message::Review(ReviewMessage::Scrolled {
-                        top: viewport.absolute_offset().y,
-                        height: bounds.height,
-                        width: bounds.width,
-                    })
-                })
-                .into()
+            let (diff, collapsed) = (Arc::clone(diff), collapsed.clone());
+            let (top, widest) = (review.top, review.widest);
+            // The pane's size is known only at layout: it decides which rows are in view and
+            // how wide they are.
+            responsive(move |size| diff_rows(&diff, &collapsed, top, widest, size)).into()
         }
     }
+}
+
+/// The diff's scrollable in a pane of `size`, scrolled `top` down: the rows of `diff` (folded
+/// as `collapsed` says) in view with a margin above and below, the space of the rest left
+/// empty, as wide as the pane or the `widest` row, whichever is wider.
+fn diff_rows<'a>(
+    diff: &Diff,
+    collapsed: &[bool],
+    top: f32,
+    widest: f32,
+    size: Size,
+) -> Element<'a, Message> {
+    let folded = |index: usize| collapsed.get(index).copied().unwrap_or(false);
+    let total: f32 = diff
+        .files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| file_height(file, folded(index)))
+        .sum();
+    // A diff that got shorter may leave the last offset reported past its end.
+    let top = top.min((total - size.height).max(0.0));
+    let (from, to) = (top - MARGIN, top + size.height + MARGIN);
+    let mut rows = Column::new();
+    let mut skipped = 0.0;
+    let mut y = 0.0;
+    for (index, file) in diff.files.iter().enumerate() {
+        let file_height = file_height(file, folded(index));
+        if y + file_height < from || y > to {
+            skipped += file_height;
+        } else {
+            rows = rows
+                .push(Space::new().height(std::mem::take(&mut skipped)))
+                .push(file_section(index, file, folded(index), from - y, to - y));
+        }
+        y += file_height;
+    }
+    rows = rows.push(Space::new().height(skipped));
+    scrollable(
+        container(rows)
+            .id(Id::new(DIFF_ROWS))
+            .width(content_width(widest, size.width)),
+    )
+    .direction(scrollable::Direction::Both {
+        vertical: scrollable::Scrollbar::default(),
+        horizontal: scrollable::Scrollbar::default(),
+    })
+    .id(Id::new(DIFF))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .on_scroll(|viewport| Message::Review(ReviewMessage::Scrolled(viewport.absolute_offset().y)))
+    .into()
+}
+
+/// How wide the diff's rows are in a pane `available` wide: the whole pane, or the `widest`
+/// row where that is wider, so the diff scrolls sideways rather than cutting it off.
+fn content_width(widest: f32, available: f32) -> f32 {
+    widest.max(available)
 }
 
 /// One file of the diff, as tall as [`file_height`] says: its header, then its hunks, the
@@ -757,6 +757,12 @@ fn diff_line<'a>(line: &DiffLine) -> Element<'a, Message> {
     .align_y(Alignment::Center)
     .style(style::diff_line(line.kind))
     .into()
+}
+
+/// How many characters [`shown_text`] has for `line`, counted without building it.
+fn shown_len(line: &DiffLine) -> usize {
+    let tabs = line.text.chars().filter(|c| *c == '\t').count();
+    2 + line.text.chars().count() + 3 * tabs
 }
 
 /// The text a diff line shows: its marker, then its text with each tab as four spaces.
@@ -1244,7 +1250,7 @@ mod tests {
 
         let mut ui = simulator(window(&fixture.state));
         let built = shown(&mut ui, "+ x");
-        assert!(built > 50 && built < 200, "{built}");
+        assert!(built > 20 && built < 200, "{built}");
         assert_eq!(shown(&mut ui, "2776"), 0);
         drop(ui);
         // The long line widens the diff, which scrolls sideways rather than cutting it off.
@@ -1252,17 +1258,26 @@ mod tests {
 
         apply(
             &mut fixture.state,
-            [Message::Review(ReviewMessage::Scrolled {
-                top: 50_000.0,
-                height: 600.0,
-                width: 800.0,
-            })],
+            [Message::Review(ReviewMessage::Scrolled(50_000.0))],
         );
         let mut ui = simulator(window(&fixture.state));
         assert_eq!(shown(&mut ui, "2776"), 1);
         assert_eq!(shown(&mut ui, "2700"), 0);
         assert_eq!(shown(&mut ui, "1"), 0);
         assert!(shown(&mut ui, "+ x") < 120);
+    }
+
+    #[test]
+    fn a_short_diff_spans_the_pane() {
+        let fixture = on_the_tab();
+        let mut ui = simulator(window(&fixture.state));
+        let pane = ui.find(Id::new(DIFF)).unwrap().bounds();
+        let rows = ui.find(Id::new(DIFF_ROWS)).unwrap().bounds();
+
+        assert!(pane.width > 600.0, "{pane:?}");
+        assert!((rows.width - pane.width).abs() < 1.0, "{rows:?} {pane:?}");
+        assert!((content_width(100.0, 887.0) - 887.0).abs() < f32::EPSILON);
+        assert!((content_width(1_200.0, 887.0) - 1_200.0).abs() < f32::EPSILON);
     }
 
     #[test]

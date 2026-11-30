@@ -353,7 +353,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         message,
         Message::Widget(WidgetHostEvent::Frame { .. } | WidgetHostEvent::Cursor { .. })
             | Message::WidgetView(_, WidgetViewMessage::Input(_))
-            | Message::Review(ReviewMessage::Scrolled { .. })
+            | Message::Review(ReviewMessage::Scrolled(_))
     );
     if let Message::Backend(event) = &message {
         widgets::observe(&mut state.widgets, event);
