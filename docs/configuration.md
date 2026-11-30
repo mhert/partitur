@@ -160,7 +160,8 @@ env = { COPILOT_HOME = "~/.copilot-work", COPILOT_GITHUB_TOKEN = "<token>" }
   them to `agent-instructions/<role>/partitur.instructions.md` in its data folder, with one
   folder each for `plain`, `orchestrator` and `child`, and starts every adapter with
   `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` naming the folder of its session's role. A file left
-  directly in `agent-instructions` by an earlier version is removed. A value the backend's
+  directly in `agent-instructions` by an earlier version is removed (and left, with a warning
+  in the log, when it cannot be: no agent reads it any more). A value the backend's
   `env` or the inherited environment already sets is kept, with the folder appended after a
   comma. Copilot adds the file to the repository's own `AGENTS.md` or `CLAUDE.md`. When the
   files cannot be written, every session opened on a backend given that folder, Claude Code's

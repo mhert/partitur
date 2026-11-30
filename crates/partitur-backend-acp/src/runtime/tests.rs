@@ -697,13 +697,18 @@ fn instructions_that_cannot_be_written_are_an_error() {
     assert!(matches!(error, AcpError::Instructions(_)), "{error:?}");
     assert_eq!(error.to_string(), "failed to write Partitur's instructions");
     assert!(std::error::Error::source(&error).is_some());
-    // A folder whose file cannot be written fails too.
+    // A folder whose file cannot be replaced fails too, and leaves nothing beside it.
     let dir = fresh_dir();
     fs::create_dir_all(dir.join("plain").join(INSTRUCTIONS_FILE)).unwrap();
     assert!(matches!(
         write_instructions(&dir),
         Err(AcpError::Instructions(_))
     ));
+    let left: Vec<_> = fs::read_dir(dir.join("plain"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [INSTRUCTIONS_FILE]);
     // So does a role folder that cannot be created.
     let no_room = fresh_dir();
     fs::create_dir_all(&no_room).unwrap();
@@ -712,15 +717,31 @@ fn instructions_that_cannot_be_written_are_an_error() {
         write_instructions(&no_room),
         Err(AcpError::Instructions(_))
     ));
-    fs::remove_dir_all(&no_room).unwrap();
-    // And an old shared file that cannot be removed: here a folder in its place.
-    fs::create_dir_all(no_room.join(INSTRUCTIONS_FILE)).unwrap();
-    assert!(matches!(
-        write_instructions(&no_room),
-        Err(AcpError::Instructions(_))
-    ));
     fs::remove_dir_all(no_room).unwrap();
     fs::remove_file(blocker).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_old_shared_file_that_cannot_be_removed_is_no_error() {
+    // A folder in the old file's place cannot be removed as a file.
+    let dir = fresh_dir();
+    fs::create_dir_all(dir.join(INSTRUCTIONS_FILE)).unwrap();
+    write_instructions(&dir).unwrap();
+    assert!(dir.join(INSTRUCTIONS_FILE).is_dir());
+    assert!(dir.join("plain").join(INSTRUCTIONS_FILE).is_file());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn only_a_file_that_is_there_and_stays_is_worth_a_warning() {
+    let dir = fresh_dir();
+    fs::create_dir_all(dir.join("folder")).unwrap();
+    fs::write(dir.join("file"), "old").unwrap();
+    assert!(remove_if_there(&dir.join("file")).is_none());
+    assert!(!dir.join("file").exists());
+    assert!(remove_if_there(&dir.join("missing")).is_none());
+    assert!(remove_if_there(&dir.join("folder")).is_some());
     fs::remove_dir_all(dir).unwrap();
 }
 

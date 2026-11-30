@@ -9,10 +9,9 @@
 //!   report reasoning.
 //! - [`AgentProfile::session_meta`]: every `session/new` and `session/resume` carries the
 //!   `_meta` that appends Partitur's tool instructions for the session's role to the adapter's
-//!   own system prompt,
-//!   `systemPrompt.append`. It must be an object with `append`: a plain string would replace
-//!   the whole prompt. The adapter keeps nothing between processes, so every opening request
-//!   sends it.
+//!   own system prompt, `systemPrompt.append`. It must be an object with `append`: a plain
+//!   string would replace the whole prompt. The adapter keeps nothing between processes, so
+//!   every opening request sends it.
 //! - [`AgentProfile::adapt_update`]: the adapter names a tool call's tool in
 //!   `_meta.claudeCode.toolName` rather than in its `name`, so a tool call update without a
 //!   name takes that one. A name the update carries wins, and every other update passes

@@ -25,7 +25,8 @@
 //! Once the backends are known, and before any session's adapter starts, the runtime writes
 //! Partitur's tool instructions into each backend's instructions folder, once per folder, with
 //! [`write_instructions`]. A folder that cannot be written is logged, and every session opened
-//! on a backend using it is told so with a notice once it is reported.
+//! on a backend using it is told so with a notice once it is reported. The file earlier
+//! versions shared directly in the folder is removed, and only logged when it cannot be.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -305,7 +306,7 @@ pub enum AcpError {
 
 /// The folder under the instructions folder that holds the instructions of a session in `role`.
 #[must_use]
-pub fn role_folder(role: ToolRole) -> &'static str {
+pub(crate) fn role_folder(role: ToolRole) -> &'static str {
     match role {
         ToolRole::Plain => "plain",
         ToolRole::Orchestrator => "orchestrator",
@@ -316,12 +317,14 @@ pub fn role_folder(role: ToolRole) -> &'static str {
 /// Writes Partitur's tool instructions for each role to [`INSTRUCTIONS_FILE`] in that role's
 /// folder under `dir` ([`role_folder`]), creating the folders first, and then removes the file
 /// all roles once shared directly in `dir`. A file that already holds its instructions is left
-/// alone, so its modification time tells when they last changed.
+/// alone, so its modification time tells when they last changed; a changed one is written
+/// beside it and renamed over it, so an agent starting meanwhile never reads half of it. An old
+/// shared file that cannot be removed is only logged: no agent is pointed at it any more.
 ///
 /// # Errors
 ///
-/// Returns [`AcpError::Instructions`] when a folder cannot be created, a file cannot be
-/// written, or the old shared file is there but cannot be removed.
+/// Returns [`AcpError::Instructions`] when a folder cannot be created or a file cannot be
+/// written.
 pub fn write_instructions(dir: &Path) -> Result<(), AcpError> {
     for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
         let folder = dir.join(role_folder(role));
@@ -329,13 +332,39 @@ pub fn write_instructions(dir: &Path) -> Result<(), AcpError> {
         let instructions = partitur_core::tool_instructions(role);
         fs::create_dir_all(&folder).map_err(AcpError::Instructions)?;
         if fs::read(&file).ok().as_deref() != Some(instructions.as_bytes()) {
-            fs::write(&file, instructions).map_err(AcpError::Instructions)?;
+            replace(&file, instructions.as_bytes()).map_err(AcpError::Instructions)?;
         }
     }
-    match fs::remove_file(dir.join(INSTRUCTIONS_FILE)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(AcpError::Instructions(error)),
-        _ => Ok(()),
+    let old = dir.join(INSTRUCTIONS_FILE);
+    if let Some(error) = remove_if_there(&old) {
+        let shown = old.display();
+        tracing::warn!(file = %shown, error = %error, "failed to remove the old shared instructions");
     }
+    Ok(())
+}
+
+/// Removes `file`, and returns why it could not when it is there.
+fn remove_if_there(file: &Path) -> Option<io::Error> {
+    fs::remove_file(file)
+        .err()
+        .filter(|error| error.kind() != io::ErrorKind::NotFound)
+}
+
+/// Writes `contents` to a file of this process beside `file` and renames it over `file`,
+/// removing it again when that fails.
+///
+/// # Errors
+///
+/// Returns the error of the write or the rename.
+fn replace(file: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut name = file.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let temporary = file.with_file_name(name);
+    let written = fs::write(&temporary, contents).and_then(|()| fs::rename(&temporary, file));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
 }
 
 /// Writes the instructions into every folder the configs in `backends` name, once each, and

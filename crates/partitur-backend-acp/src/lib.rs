@@ -15,5 +15,5 @@ pub use map::{
 };
 pub use runtime::{
     ADAPTER_COMMAND, ADAPTER_PACKAGE, AcpBackend, AcpConfig, AcpError, INSTRUCTIONS_FILE,
-    Resolution, ThinkingDisplay, role_folder, write_instructions,
+    Resolution, ThinkingDisplay, write_instructions,
 };
