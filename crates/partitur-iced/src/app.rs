@@ -2443,16 +2443,28 @@ mod tests {
     /// What `task` asks of the window, in order, answering every question for the latest
     /// window with `window`.
     fn window_actions(task: Task<Message>, window: window::Id) -> Vec<String> {
+        task_outcome(task, window).0
+    }
+
+    /// What `task` asks of the window, as [`window_actions`] tells it, and the messages it
+    /// ends in.
+    fn task_outcome(task: Task<Message>, window: window::Id) -> (Vec<String>, Vec<Message>) {
         use futures::StreamExt;
         use iced_test::runtime::{self, Action};
 
         let Some(mut actions) = runtime::task::into_stream(task) else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let mut asked = Vec::new();
+        let mut messages = Vec::new();
         while let Some(action) = futures::executor::block_on(actions.next()) {
-            let Action::Window(action) = action else {
-                continue;
+            let action = match action {
+                Action::Window(action) => action,
+                Action::Output(message) => {
+                    messages.push(message);
+                    continue;
+                }
+                _ => continue,
             };
             match action {
                 runtime::window::Action::GetLatest(reply) => {
@@ -2470,7 +2482,7 @@ mod tests {
                 _ => asked.push("another".to_owned()),
             }
         }
-        asked
+        (asked, messages)
     }
 
     #[test]
@@ -2653,8 +2665,16 @@ mod tests {
             }),
         );
 
-        assert!(window_actions(task, window).contains(&"focus".to_owned()));
-        assert_eq!(fixture.state.error, None);
+        let (asked, messages) = task_outcome(task, window);
+        assert!(asked.contains(&"focus".to_owned()));
+        // The configured opener was the one tried, and it failed to start.
+        assert!(
+            messages.iter().any(|message| matches!(
+                message,
+                Message::Error(error) if error.contains("partitur-no-such-opener")
+            )),
+            "{messages:?}"
+        );
     }
 
     #[test]
