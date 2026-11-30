@@ -20,9 +20,26 @@ pub(crate) use specs::{NOT_AN_ORCHESTRATOR, REVIEWS_OFF};
 
 use crate::tool_call::ToolRole;
 
-/// One of Partitur's own tools.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ToolName {
+/// Declares [`ToolName`] and [`ToolName::ALL`] from one list, so that every variant is in
+/// `ALL`, once and in the order of the list.
+macro_rules! tool_names {
+    ($($(#[$doc:meta])* $variant:ident,)+) => {
+        /// One of Partitur's own tools.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum ToolName {
+            $($(#[$doc])* $variant,)+
+        }
+
+        impl ToolName {
+            /// Every tool, in the order the tool server lists them: the orchestration tools,
+            /// the peer tools, the title tools, the review and workspace tools, the drawing
+            /// tools and `ask_user` last.
+            pub const ALL: [ToolName; [$(stringify!($variant)),+].len()] = [$(Self::$variant),+];
+        }
+    };
+}
+
+tool_names! {
     /// `propose_children`.
     ProposeChildren,
     /// `send_to_child`.
@@ -103,27 +120,6 @@ impl ToolSpec {
 }
 
 impl ToolName {
-    /// Every tool, in the order the tool server lists them: the orchestration tools, the peer
-    /// tools, the title tools, the review and workspace tools, the drawing tools and `ask_user`
-    /// last.
-    pub const ALL: [ToolName; 15] = [
-        Self::ProposeChildren,
-        Self::SendToChild,
-        Self::ListChildren,
-        Self::CancelChild,
-        Self::GetChildResult,
-        Self::ProposeSession,
-        Self::ListSessions,
-        Self::ReadSession,
-        Self::RenameSession,
-        Self::ProposeTitle,
-        Self::RequestReview,
-        Self::ReportWorkspace,
-        Self::ShowSvg,
-        Self::ShowHtml,
-        Self::AskUser,
-    ];
-
     /// The tool named `name` on the wire, `None` when there is none.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {

@@ -17,36 +17,6 @@ fn names(tools: impl Iterator<Item = ToolName>) -> Vec<&'static str> {
     tools.map(ToolName::as_str).collect()
 }
 
-/// Numbers every variant in listing order; a new variant gets the next number and its place in
-/// [`ToolName::ALL`].
-fn ordinal(name: ToolName) -> usize {
-    match name {
-        ToolName::ProposeChildren => 0,
-        ToolName::SendToChild => 1,
-        ToolName::ListChildren => 2,
-        ToolName::CancelChild => 3,
-        ToolName::GetChildResult => 4,
-        ToolName::ProposeSession => 5,
-        ToolName::ListSessions => 6,
-        ToolName::ReadSession => 7,
-        ToolName::RenameSession => 8,
-        ToolName::ProposeTitle => 9,
-        ToolName::RequestReview => 10,
-        ToolName::ReportWorkspace => 11,
-        ToolName::ShowSvg => 12,
-        ToolName::ShowHtml => 13,
-        ToolName::AskUser => 14,
-    }
-}
-
-#[test]
-fn all_lists_every_variant_once_in_order() {
-    for (index, name) in ToolName::ALL.into_iter().enumerate() {
-        assert_eq!(ordinal(name), index, "{}", name.as_str());
-    }
-    assert_eq!(ordinal(ToolName::AskUser) + 1, ToolName::ALL.len());
-}
-
 #[test]
 fn names_round_trip() {
     for name in ToolName::ALL {
