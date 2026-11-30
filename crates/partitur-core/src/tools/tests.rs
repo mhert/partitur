@@ -5,8 +5,13 @@
     clippy::indexing_slicing
 )]
 
+use serde_json::{Value, json};
+
 use super::*;
+use crate::drawing::{Drawing, DrawingKind};
+use crate::ids::{RepositoryId, SessionId};
 use crate::tool_call::ToolRole::{Child, Orchestrator, Plain};
+use crate::tool_call::{PartiturTool, PeerTool, SessionTool};
 
 fn names(tools: impl Iterator<Item = ToolName>) -> Vec<&'static str> {
     tools.map(ToolName::as_str).collect()
@@ -227,4 +232,231 @@ fn signatures_start_with_the_name() {
             "{signature}"
         );
     }
+}
+
+/// The schemas `tools/list` showed before the tools moved into core, as the server wrote them.
+/// Only `rename_session` differs by role: an orchestrator may name a child.
+fn pinned_schema(name: ToolName, role: ToolRole) -> Value {
+    let text = match (name, role) {
+        (ToolName::RenameSession, Orchestrator) => {
+            r#"{"properties":{"session_id":{"type":"string"},"title":{"type":"string"}},"required":["title"],"type":"object"}"#
+        }
+        (ToolName::ProposeChildren, _) => {
+            r#"{"properties":{"children":{"items":{"properties":{"prompt":{"type":"string"},"repository":{"description":"The repository's directory name","type":"string"},"title":{"description":"A short title for the child session","type":"string"}},"required":["repository","prompt","title"],"type":"object"},"minItems":1,"type":"array"}},"required":["children"],"type":"object"}"#
+        }
+        (ToolName::SendToChild, _) => {
+            r#"{"properties":{"decision":{"enum":["approve","changes"],"type":"string"},"prompt":{"type":"string"},"session_id":{"type":"string"}},"required":["session_id"],"type":"object"}"#
+        }
+        (ToolName::ListChildren | ToolName::ListSessions, _) => {
+            r#"{"properties":{},"type":"object"}"#
+        }
+        (ToolName::CancelChild | ToolName::GetChildResult, _) => {
+            r#"{"properties":{"session_id":{"type":"string"}},"required":["session_id"],"type":"object"}"#
+        }
+        (ToolName::ProposeSession, _) => {
+            r#"{"properties":{"base":{"description":"A local branch a new branch starts from","type":"string"},"prompt":{"type":"string"},"repository":{"description":"The repository's directory name; defaults to yours","type":"string"},"title":{"description":"A short title for the new session","type":"string"}},"required":["prompt"],"type":"object"}"#
+        }
+        (ToolName::ReadSession, _) => {
+            r#"{"properties":{"page":{"minimum":1,"type":"integer"},"session_id":{"type":"string"}},"required":["session_id"],"type":"object"}"#
+        }
+        (ToolName::RenameSession | ToolName::ProposeTitle, _) => {
+            r#"{"properties":{"title":{"type":"string"}},"required":["title"],"type":"object"}"#
+        }
+        (ToolName::RequestReview, _) => {
+            r#"{"properties":{"summary":{"description":"One paragraph on what the commits do","type":"string"}},"required":["summary"],"type":"object"}"#
+        }
+        (ToolName::ReportWorkspace, _) => {
+            r#"{"properties":{"branch":{"description":"The branch you created or switched to","type":"string"},"repository":{"description":"The repository's directory name; defaults to yours","type":"string"},"worktree":{"description":"The path of a worktree you added","type":"string"}},"required":["branch"],"type":"object"}"#
+        }
+        (ToolName::ShowSvg, _) => {
+            r#"{"properties":{"svg":{"type":"string"}},"required":["svg"],"type":"object"}"#
+        }
+        (ToolName::ShowHtml, _) => {
+            r#"{"properties":{"html":{"type":"string"}},"required":["html"],"type":"object"}"#
+        }
+        (ToolName::AskUser, _) => {
+            r#"{"properties":{"options":{"items":{"properties":{"description":{"description":"A longer explanation of the choice","type":"string"},"label":{"description":"The choice, which is also the answer when picked","type":"string"}},"required":["label"],"type":"object"},"maxItems":6,"minItems":2,"type":"array"},"question":{"type":"string"}},"required":["question","options"],"type":"object"}"#
+        }
+    };
+    serde_json::from_str(text).unwrap()
+}
+
+#[test]
+fn schemas_are_pinned() {
+    for role in [Plain, Orchestrator, Child] {
+        for name in ToolName::ALL {
+            assert_eq!(
+                name.input_schema(role),
+                pinned_schema(name, role),
+                "{} {role:?}",
+                name.as_str()
+            );
+        }
+    }
+}
+
+/// One valid call of `name`, from a session in a role it is offered to.
+fn example(name: ToolName) -> (Value, ToolRole) {
+    let id = SessionId::new().to_string();
+    match name {
+        ToolName::ProposeChildren => (
+            json!({"children": [{"repository": "api", "prompt": "Go", "title": "API"}]}),
+            Orchestrator,
+        ),
+        ToolName::SendToChild => (
+            json!({"session_id": id, "prompt": "Go", "decision": "approve"}),
+            Orchestrator,
+        ),
+        ToolName::ListChildren => (json!({}), Orchestrator),
+        ToolName::CancelChild | ToolName::GetChildResult => {
+            (json!({"session_id": id}), Orchestrator)
+        }
+        ToolName::ProposeSession => (
+            json!({"title": "T", "prompt": "Go", "repository": "api", "base": "main"}),
+            Plain,
+        ),
+        ToolName::ListSessions => (json!({}), Plain),
+        ToolName::ReadSession => (json!({"session_id": id, "page": 2}), Plain),
+        ToolName::RenameSession => (json!({"title": "T", "session_id": id}), Orchestrator),
+        ToolName::ProposeTitle => (json!({"title": "T"}), Child),
+        ToolName::RequestReview => (json!({"summary": "S"}), Plain),
+        ToolName::ReportWorkspace => (
+            json!({"branch": "b", "repository": "api", "worktree": "/w"}),
+            Child,
+        ),
+        ToolName::ShowSvg => (json!({"svg": "<svg/>"}), Plain),
+        ToolName::ShowHtml => (json!({"html": "<p/>"}), Plain),
+        ToolName::AskUser => (
+            json!({"question": "Q", "options": [{"label": "a"}, {"label": "b"}]}),
+            Plain,
+        ),
+    }
+}
+
+#[test]
+fn every_tool_parses_to_itself() {
+    for name in ToolName::ALL {
+        let (arguments, role) = example(name);
+        let tool = parse(name, arguments, role).unwrap();
+        assert_eq!(tool.name(), Some(name), "{}", name.as_str());
+    }
+}
+
+#[test]
+fn parse_reads_every_argument() {
+    let id = SessionId::new();
+    assert_eq!(
+        parse(
+            ToolName::ProposeSession,
+            json!({"title": "T", "prompt": "Go", "repository": "api", "base": "main"}),
+            Plain
+        ),
+        Ok(PeerTool::ProposeSession {
+            repository: Some(RepositoryId::try_from("api").unwrap()),
+            title: "T".into(),
+            prompt: "Go".into(),
+            base: Some("main".into()),
+        }
+        .into())
+    );
+    assert_eq!(
+        parse(
+            ToolName::ReadSession,
+            json!({"session_id": id.to_string(), "page": 2}),
+            Child
+        ),
+        Ok(PeerTool::ReadSession {
+            session: id.clone(),
+            page: Some(2)
+        }
+        .into())
+    );
+    assert_eq!(
+        parse(
+            ToolName::RenameSession,
+            json!({"title": "T", "session_id": id.to_string()}),
+            Orchestrator
+        ),
+        Ok(SessionTool::Rename {
+            title: "T".into(),
+            session: Some(id.clone())
+        }
+        .into())
+    );
+    assert_eq!(
+        parse(ToolName::RenameSession, json!({"title": "T"}), Plain),
+        Ok(SessionTool::Rename {
+            title: "T".into(),
+            session: None
+        }
+        .into())
+    );
+    assert_eq!(
+        parse(
+            ToolName::ReportWorkspace,
+            json!({"branch": "b", "repository": "api", "worktree": "/w"}),
+            Plain
+        ),
+        Ok(PartiturTool::ReportWorkspace {
+            repository: Some(RepositoryId::try_from("api").unwrap()),
+            branch: "b".into(),
+            worktree: Some("/w".into()),
+        })
+    );
+    assert_eq!(
+        parse(ToolName::ShowHtml, json!({"html": "<p/>"}), Plain),
+        Ok(PartiturTool::Show(Drawing {
+            kind: DrawingKind::Html,
+            markup: "<p/>".into()
+        }))
+    );
+}
+
+#[test]
+fn parse_keeps_todays_error_texts() {
+    let id = SessionId::new().to_string();
+    assert_eq!(
+        parse(
+            ToolName::ReadSession,
+            json!({"session_id": id, "page": 0}),
+            Plain
+        ),
+        Err("page must be at least 1".to_owned())
+    );
+    assert_eq!(
+        parse(
+            ToolName::RenameSession,
+            json!({"title": "T", "session_id": id}),
+            Plain
+        ),
+        Err("session_id is only for an orchestrator".to_owned())
+    );
+    assert_eq!(
+        parse(
+            ToolName::CancelChild,
+            json!({"session_id": "x"}),
+            Orchestrator
+        ),
+        Err("session_id \"x\" is not a session id".to_owned())
+    );
+    assert_eq!(
+        parse(
+            ToolName::ReportWorkspace,
+            json!({"branch": "b", "repository": "a/b"}),
+            Plain
+        ),
+        Err("repository \"a/b\" must be a directory name".to_owned())
+    );
+    assert_eq!(
+        parse(ToolName::RequestReview, json!({}), Plain),
+        Err("missing field `summary`".to_owned())
+    );
+}
+
+#[test]
+fn a_workflow_event_has_no_tool_name() {
+    let event = crate::workflow::parse("superpowers_v7_start_brainstorming", json!({}), false)
+        .unwrap()
+        .unwrap();
+    assert_eq!(PartiturTool::Workflow(event).name(), None);
 }

@@ -13,7 +13,9 @@
 //! listed and served only once the server's [`HtmlOffer`] is enabled, that is, while a widget
 //! engine runs; before that a call of it is an error result, `HTML cannot be shown here`. Only the orchestrator URL also lists and serves
 //! the orchestration tools, before the workflow tools, and the run-level workflow tools. A call of a tool the
-//! URL does not list is an unknown tool. A call is parsed, sent on as a [`ToolCall`] and
+//! URL does not list is an unknown tool. The server holds no tool of its own: every listed
+//! schema is core's `ToolName::input_schema` and every call is read by core's `tools::parse` or
+//! `workflow::parse`. A call is parsed, sent on as a [`ToolCall`] and
 //! answered through its reply, or with an error result when no answer arrives in time. A
 //! body is read up to a limit that fits the largest drawing at its worst JSON escaping, so a
 //! drawing over its own limit still reaches the core and gets its answer, not a `413`.
@@ -30,12 +32,8 @@ use futures::channel::mpsc::UnboundedSender;
 use partitur_core::tools as catalog;
 use partitur_core::workflow;
 use partitur_core::{
-    Drawing, DrawingKind, GateDecision, MAX_DRAWING_BYTES, OrchestratorTool, PartiturTool,
-    PeerTool, ProposedChild, Question, QuestionOption, RepositoryId, SessionId, SessionTool,
-    TOOL_SERVER, TitleSource, ToolCall, ToolName, ToolRole,
+    MAX_DRAWING_BYTES, PartiturTool, SessionId, TOOL_SERVER, ToolCall, ToolName, ToolRole,
 };
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::HtmlOffer;
@@ -48,11 +46,6 @@ const METHOD_NOT_FOUND: i64 = -32601;
 /// The message of [`METHOD_NOT_FOUND`].
 const METHOD_NOT_FOUND_MESSAGE: &str = "method not found";
 
-/// The error result of a `read_session` call for page 0.
-const PAGE_AT_LEAST_ONE: &str = "page must be at least 1";
-/// The error result of a `rename_session` call with a `session_id` from a session that is no
-/// orchestrator.
-const SESSION_ID_FOR_ORCHESTRATORS: &str = "session_id is only for an orchestrator";
 /// The error result of a call that was not answered within the answer timeout.
 const ANSWER_TIMED_OUT: &str = "Partitur did not answer the tool call in time";
 
@@ -72,103 +65,6 @@ struct Server {
     calls: UnboundedSender<ToolCall>,
     answer_timeout: Duration,
     html: HtmlOffer,
-}
-
-/// The arguments of `propose_children`, before the repositories are checked.
-#[derive(Debug, Deserialize)]
-struct ProposeChildrenArguments {
-    children: Vec<ChildArguments>,
-}
-
-/// One proposed child, before its repository is checked.
-#[derive(Debug, Deserialize)]
-struct ChildArguments {
-    repository: String,
-    prompt: String,
-    title: String,
-}
-
-/// The arguments of `send_to_child`, before the session id is parsed.
-#[derive(Debug, Deserialize)]
-struct SendToChildArguments {
-    session_id: String,
-    /// The prompt; may be left out with an approval.
-    #[serde(default)]
-    prompt: String,
-    /// The decision on the child's open gate, `approve` or `changes`.
-    #[serde(default)]
-    decision: Option<GateDecision>,
-}
-
-/// The arguments of `cancel_child` and `get_child_result`, before the session id is
-/// parsed.
-#[derive(Debug, Deserialize)]
-struct SessionArguments {
-    session_id: String,
-}
-
-/// The arguments of `propose_session`, before the repository is checked.
-#[derive(Debug, Deserialize)]
-struct ProposeSessionArguments {
-    /// The title; left out, the core derives one from the prompt.
-    #[serde(default)]
-    title: String,
-    prompt: String,
-    repository: Option<String>,
-    base: Option<String>,
-}
-
-/// The arguments of `read_session`, before the session id is parsed.
-#[derive(Debug, Deserialize)]
-struct ReadSessionArguments {
-    session_id: String,
-    page: Option<usize>,
-}
-
-/// The arguments of `show_svg`; the core checks the markup.
-#[derive(Debug, Deserialize)]
-struct SvgArguments {
-    svg: String,
-}
-
-/// The arguments of `show_html`; the core checks the markup.
-#[derive(Debug, Deserialize)]
-struct HtmlArguments {
-    html: String,
-}
-
-/// The arguments of `ask_user`; the core checks the question and the options.
-#[derive(Debug, Deserialize)]
-struct AskUserArguments {
-    question: String,
-    options: Vec<QuestionOption>,
-}
-
-/// The arguments of `rename_session`, before the session id is parsed.
-#[derive(Debug, Deserialize)]
-struct RenameArguments {
-    title: String,
-    session_id: Option<String>,
-}
-
-/// The arguments of `request_review`.
-#[derive(Debug, Deserialize)]
-struct RequestReviewArguments {
-    summary: String,
-}
-
-/// The arguments of `report_workspace`, before the repository is checked.
-#[derive(Debug, Deserialize)]
-struct ReportWorkspaceArguments {
-    branch: String,
-    repository: Option<String>,
-    worktree: Option<String>,
-}
-
-/// The arguments of `propose_title`.
-#[derive(Debug, Deserialize)]
-struct TitleArguments {
-    title: String,
 }
 
 /// Builds the tool server: `POST /{session}` takes the JSON-RPC messages of one plain
@@ -283,7 +179,7 @@ fn tools(role: ToolRole, html: bool) -> Value {
         json!({
             "name": tool.as_str(),
             "description": tool.spec().description_for(role),
-            "inputSchema": input_schema(tool.as_str(), role),
+            "inputSchema": tool.input_schema(role),
         })
     };
     let (orchestration, others): (Vec<_>, Vec<_>) = catalog::offered(role)
@@ -302,165 +198,6 @@ fn tools(role: ToolRole, html: bool) -> Value {
         .chain(reporting)
         .chain(others.into_iter().map(listed))
         .collect()
-}
-
-/// The JSON schema of the arguments of the tool that shows a drawing of `kind`: its markup,
-/// under the tool's argument name.
-fn drawing_schema(kind: DrawingKind) -> Value {
-    json!({
-        "type": "object",
-        "properties": { kind.argument(): { "type": "string" } },
-        "required": [kind.argument()],
-    })
-}
-
-/// The JSON schema of the arguments of `ask_user`.
-fn ask_user_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "question": { "type": "string" },
-            "options": {
-                "type": "array",
-                "minItems": 2,
-                "maxItems": 6,
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "label": {
-                            "type": "string",
-                            "description": "The choice, which is also the answer when picked",
-                        },
-                        "description": {
-                            "type": "string",
-                            "description": "A longer explanation of the choice",
-                        },
-                    },
-                    "required": ["label"],
-                },
-            },
-        },
-        "required": ["question", "options"],
-    })
-}
-
-/// The JSON schema of the arguments of `report_workspace`.
-fn report_workspace_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "branch": {
-                "type": "string",
-                "description": "The branch you created or switched to",
-            },
-            "repository": {
-                "type": "string",
-                "description": "The repository's directory name; defaults to yours",
-            },
-            "worktree": {
-                "type": "string",
-                "description": "The path of a worktree you added",
-            },
-        },
-        "required": ["branch"],
-    })
-}
-
-/// The JSON schema of the arguments of the catalogued tool `name` as a session in `role` is
-/// offered it: `rename_session` takes a `session_id` from an orchestrator alone.
-fn input_schema(name: &str, role: ToolRole) -> Value {
-    let title = json!({ "type": "string" });
-    match name {
-        "propose_children" => json!({
-            "type": "object",
-            "properties": {
-                "children": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "repository": {
-                                "type": "string",
-                                "description": "The repository's directory name",
-                            },
-                            "prompt": { "type": "string" },
-                            "title": {
-                                "type": "string",
-                                "description": "A short title for the child session",
-                            },
-                        },
-                        "required": ["repository", "prompt", "title"],
-                    },
-                },
-            },
-            "required": ["children"],
-        }),
-        "send_to_child" => json!({
-            "type": "object",
-            "properties": {
-                "session_id": { "type": "string" },
-                "prompt": { "type": "string" },
-                "decision": { "type": "string", "enum": ["approve", "changes"] },
-            },
-            "required": ["session_id"],
-        }),
-        "list_children" | "list_sessions" => json!({ "type": "object", "properties": {} }),
-        "propose_session" => json!({
-            "type": "object",
-            "properties": {
-                "title": { "type": "string", "description": "A short title for the new session" },
-                "prompt": { "type": "string" },
-                "repository": {
-                    "type": "string",
-                    "description": "The repository's directory name; defaults to yours",
-                },
-                "base": {
-                    "type": "string",
-                    "description": "A local branch a new branch starts from",
-                },
-            },
-            "required": ["prompt"],
-        }),
-        "read_session" => json!({
-            "type": "object",
-            "properties": {
-                "session_id": { "type": "string" },
-                "page": { "type": "integer", "minimum": 1 },
-            },
-            "required": ["session_id"],
-        }),
-        "cancel_child" | "get_child_result" => json!({
-            "type": "object",
-            "properties": { "session_id": { "type": "string" } },
-            "required": ["session_id"],
-        }),
-        "rename_session" if role == ToolRole::Orchestrator => json!({
-            "type": "object",
-            "properties": { "title": title, "session_id": { "type": "string" } },
-            "required": ["title"],
-        }),
-        "rename_session" | "propose_title" => json!({
-            "type": "object",
-            "properties": { "title": title },
-            "required": ["title"],
-        }),
-        "request_review" => json!({
-            "type": "object",
-            "properties": {
-                "summary": {
-                    "type": "string",
-                    "description": "One paragraph on what the commits do",
-                },
-            },
-            "required": ["summary"],
-        }),
-        "report_workspace" => report_workspace_schema(),
-        "show_svg" => drawing_schema(DrawingKind::Svg),
-        "show_html" => drawing_schema(DrawingKind::Html),
-        "ask_user" => ask_user_schema(),
-        _ => Value::Null,
-    }
 }
 
 /// Runs the tool `name` for `session` and returns the result text and whether it is an
@@ -498,200 +235,23 @@ async fn call_tool(
 ///
 /// # Errors
 ///
-/// Returns the error result text when `name` is a [`ToolName`] not offered to
-/// a session in `role`, or no such tool and no workflow tool offered to it, or `arguments` do
-/// not fit it, or `name` is `show_html` while `html` is not set.
+/// Returns the error result text when `name` is a [`ToolName`] not offered to a session in
+/// `role`, or no such tool and no workflow tool offered to it, or `arguments` do not fit it, or
+/// `name` is `show_html` while `html` is not set.
 fn parse_tool(
     name: &str,
     arguments: Value,
     role: ToolRole,
     html: bool,
 ) -> Result<PartiturTool, String> {
-    let orchestrator = role == ToolRole::Orchestrator;
-    if ToolName::from_name(name).is_some_and(|tool| !tool.is_offered_to(role)) {
-        return Err(unknown_tool(name));
+    match ToolName::from_name(name) {
+        Some(tool) if !tool.is_offered_to(role) => Err(unknown_tool(name)),
+        Some(ToolName::ShowHtml) if !html => Err(HTML_UNAVAILABLE.to_owned()),
+        Some(tool) => catalog::parse(tool, arguments, role),
+        None => workflow::parse(name, arguments, role == ToolRole::Orchestrator)
+            .unwrap_or_else(|| Err(unknown_tool(name)))
+            .map(PartiturTool::Workflow),
     }
-    if name == DrawingKind::Html.tool() && !html {
-        return Err(HTML_UNAVAILABLE.to_owned());
-    }
-    let tool = match name {
-        "propose_children" => {
-            let ProposeChildrenArguments { children } = parse_arguments(arguments)?;
-            children
-                .into_iter()
-                .map(|child| {
-                    let repository = RepositoryId::try_from(child.repository.as_str())
-                        .map_err(|_| invalid_repository(&child.repository))?;
-                    Ok(ProposedChild {
-                        repository,
-                        prompt: child.prompt,
-                        title: child.title,
-                        title_source: TitleSource::Given,
-                        base: None,
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()
-                .map(OrchestratorTool::ProposeChildren)?
-        }
-        "send_to_child" => {
-            let SendToChildArguments {
-                session_id,
-                prompt,
-                decision,
-            } = parse_arguments(arguments)?;
-            let child = parse_session_id(&session_id)?;
-            OrchestratorTool::SendToChild {
-                child,
-                prompt,
-                decision,
-            }
-        }
-        "list_children" => OrchestratorTool::ListChildren,
-        "cancel_child" => {
-            let SessionArguments { session_id } = parse_arguments(arguments)?;
-            let child = parse_session_id(&session_id)?;
-            OrchestratorTool::CancelChild { child }
-        }
-        "get_child_result" => {
-            let SessionArguments { session_id } = parse_arguments(arguments)?;
-            let child = parse_session_id(&session_id)?;
-            OrchestratorTool::GetChildResult { child }
-        }
-        "propose_session" | "list_sessions" | "read_session" => {
-            return parse_peer_tool(name, arguments).map(Into::into);
-        }
-        "rename_session" => {
-            let RenameArguments { title, session_id } = parse_arguments(arguments)?;
-            let session = match session_id {
-                Some(_) if !orchestrator => return Err(SESSION_ID_FOR_ORCHESTRATORS.to_owned()),
-                Some(id) => Some(parse_session_id(&id)?),
-                None => None,
-            };
-            return Ok(SessionTool::Rename { title, session }.into());
-        }
-        "propose_title" => {
-            let TitleArguments { title } = parse_arguments(arguments)?;
-            return Ok(SessionTool::ProposeTitle { title }.into());
-        }
-        "request_review" => {
-            let RequestReviewArguments { summary } = parse_arguments(arguments)?;
-            return Ok(PartiturTool::RequestReview { summary });
-        }
-        "report_workspace" => return parse_report_workspace(arguments),
-        "show_svg" => {
-            let SvgArguments { svg } = parse_arguments(arguments)?;
-            return Ok(PartiturTool::Show(Drawing {
-                kind: DrawingKind::Svg,
-                markup: svg.into(),
-            }));
-        }
-        "show_html" => {
-            let HtmlArguments { html } = parse_arguments(arguments)?;
-            return Ok(PartiturTool::Show(Drawing {
-                kind: DrawingKind::Html,
-                markup: html.into(),
-            }));
-        }
-        "ask_user" => {
-            let AskUserArguments { question, options } = parse_arguments(arguments)?;
-            return Ok(PartiturTool::AskUser(Question {
-                text: question,
-                options,
-            }));
-        }
-        _ => {
-            return workflow::parse(name, arguments, orchestrator)
-                .unwrap_or_else(|| Err(unknown_tool(name)))
-                .map(PartiturTool::Workflow);
-        }
-    };
-    Ok(tool.into())
-}
-
-/// Parses a call of the peer tool `name`.
-///
-/// # Errors
-///
-/// Returns the error result text when `arguments` do not fit the tool.
-fn parse_peer_tool(name: &str, arguments: Value) -> Result<PeerTool, String> {
-    match name {
-        "propose_session" => {
-            let ProposeSessionArguments {
-                title,
-                prompt,
-                repository,
-                base,
-            } = parse_arguments(arguments)?;
-            Ok(PeerTool::ProposeSession {
-                repository: parse_repository(repository)?,
-                title,
-                prompt,
-                base,
-            })
-        }
-        "read_session" => {
-            let ReadSessionArguments { session_id, page } = parse_arguments(arguments)?;
-            let session = parse_session_id(&session_id)?;
-            if page == Some(0) {
-                return Err(PAGE_AT_LEAST_ONE.to_owned());
-            }
-            Ok(PeerTool::ReadSession { session, page })
-        }
-        _ => Ok(PeerTool::ListSessions),
-    }
-}
-
-/// Reads a tool's `arguments` into `T`.
-///
-/// # Errors
-///
-/// Returns serde's message when an argument is missing or of the wrong type.
-fn parse_arguments<T: DeserializeOwned>(arguments: Value) -> Result<T, String> {
-    serde_json::from_value(arguments).map_err(|error| error.to_string())
-}
-
-/// Parses the arguments of a `report_workspace` call.
-///
-/// # Errors
-///
-/// Returns the error result text when `arguments` do not fit the tool or name no repository.
-fn parse_report_workspace(arguments: Value) -> Result<PartiturTool, String> {
-    let ReportWorkspaceArguments {
-        branch,
-        repository,
-        worktree,
-    } = parse_arguments(arguments)?;
-    Ok(PartiturTool::ReportWorkspace {
-        repository: parse_repository(repository)?,
-        branch,
-        worktree: worktree.map(Into::into),
-    })
-}
-
-/// Reads an optional repository directory name.
-///
-/// # Errors
-///
-/// Returns the error result text when `value` is no directory name.
-fn parse_repository(value: Option<String>) -> Result<Option<RepositoryId>, String> {
-    value
-        .map(|value| RepositoryId::try_from(value.as_str()).map_err(|_| invalid_repository(&value)))
-        .transpose()
-}
-
-/// The error result for a proposed repository that is no directory name.
-fn invalid_repository(value: &str) -> String {
-    format!("repository \"{value}\" must be a directory name")
-}
-
-/// The session id `value` names, or the error result for a `session_id` that is no session id.
-fn parse_session_id(value: &str) -> Result<SessionId, String> {
-    value.parse().map_err(|_| invalid_session_id(value))
-}
-
-/// The error result for a `session_id` that is no session id.
-fn invalid_session_id(value: &str) -> String {
-    format!("session_id \"{value}\" is not a session id")
 }
 
 /// The error result for a tool this server does not offer.

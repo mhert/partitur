@@ -11,8 +11,9 @@ use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use http_body_util::BodyExt;
 use partitur_core::{
-    ModuleEvent, OrchestratorTool, ProposedChild, Question, QuestionOption, RepositoryId,
-    SessionId, SessionTool, SuperpowersV7Event, TOO_LARGE,
+    Drawing, DrawingKind, GateDecision, ModuleEvent, OrchestratorTool, PeerTool, ProposedChild,
+    Question, QuestionOption, RepositoryId, SessionId, SessionTool, SuperpowersV7Event, TOO_LARGE,
+    TitleSource,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -1212,11 +1213,6 @@ async fn orchestration_tools_are_unknown_on_the_child_url() {
         harness.calls.try_recv().is_err(),
         "the call reached the core"
     );
-}
-
-#[test]
-fn a_tool_outside_the_catalogue_has_no_schema() {
-    assert_eq!(input_schema("rename_child", ToolRole::Plain), Value::Null);
 }
 
 #[tokio::test]

@@ -8,7 +8,11 @@
 //! tool does not compile until each of them is written. This is the description of the tools,
 //! not their handling: what a call does once it reached the core is `app::tools`.
 
+mod args;
+mod parse;
 mod specs;
+
+pub use parse::parse;
 
 pub(crate) use specs::{
     CHILD_CANNOT_START, CHILD_PROPOSES_TITLES, NOT_A_CHILD, NOT_AN_ORCHESTRATOR,

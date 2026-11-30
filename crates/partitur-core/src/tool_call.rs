@@ -5,9 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::backend::OrchestratorTool;
-use crate::drawing::Drawing;
+use crate::drawing::{Drawing, DrawingKind};
 use crate::ids::{RepositoryId, SessionId};
 use crate::question::{QUESTION_INSTRUCTIONS, Question};
+use crate::tools::ToolName;
 use crate::workflow::{self, ModuleEvent};
 
 /// The answer to a tool call: `Ok` text is the tool's result, `Err` text an error result.
@@ -118,6 +119,36 @@ pub enum PartiturTool {
         /// A worktree the agent added, as the agent wrote it.
         worktree: Option<PathBuf>,
     },
+}
+
+impl PartiturTool {
+    /// The tool the call asks for; `None` for a workflow report, whose tools are the workflow
+    /// modules' own.
+    #[must_use]
+    pub fn name(&self) -> Option<ToolName> {
+        Some(match self {
+            Self::Orchestrator(tool) => match tool {
+                OrchestratorTool::ProposeChildren(_) => ToolName::ProposeChildren,
+                OrchestratorTool::SendToChild { .. } => ToolName::SendToChild,
+                OrchestratorTool::ListChildren => ToolName::ListChildren,
+                OrchestratorTool::CancelChild { .. } => ToolName::CancelChild,
+                OrchestratorTool::GetChildResult { .. } => ToolName::GetChildResult,
+            },
+            Self::Workflow(_) => return None,
+            Self::AskUser(_) => ToolName::AskUser,
+            Self::Session(SessionTool::Rename { .. }) => ToolName::RenameSession,
+            Self::Session(SessionTool::ProposeTitle { .. }) => ToolName::ProposeTitle,
+            Self::Peers(PeerTool::ProposeSession { .. }) => ToolName::ProposeSession,
+            Self::Peers(PeerTool::ListSessions) => ToolName::ListSessions,
+            Self::Peers(PeerTool::ReadSession { .. }) => ToolName::ReadSession,
+            Self::Show(drawing) => match drawing.kind {
+                DrawingKind::Svg => ToolName::ShowSvg,
+                DrawingKind::Html => ToolName::ShowHtml,
+            },
+            Self::RequestReview { .. } => ToolName::RequestReview,
+            Self::ReportWorkspace { .. } => ToolName::ReportWorkspace,
+        })
+    }
 }
 
 /// The block appended to every session's system prompt: the question instructions, then the
