@@ -328,19 +328,22 @@ fn every_tool_parses_to_itself() {
 #[test]
 fn parse_reads_every_argument() {
     let id = SessionId::new();
+    let parse = |name, arguments, role| parse(name, arguments, role).ok();
     assert_eq!(
         parse(
             ToolName::ProposeSession,
             json!({"title": "T", "prompt": "Go", "repository": "api", "base": "main"}),
             Plain
         ),
-        Ok(PeerTool::ProposeSession {
-            repository: Some(RepositoryId::try_from("api").unwrap()),
-            title: "T".into(),
-            prompt: "Go".into(),
-            base: Some("main".into()),
-        }
-        .into())
+        Some(
+            PeerTool::ProposeSession {
+                repository: Some(RepositoryId::try_from("api").unwrap()),
+                title: "T".into(),
+                prompt: "Go".into(),
+                base: Some("main".into()),
+            }
+            .into()
+        )
     );
     assert_eq!(
         parse(
@@ -348,11 +351,13 @@ fn parse_reads_every_argument() {
             json!({"session_id": id.to_string(), "page": 2}),
             Child
         ),
-        Ok(PeerTool::ReadSession {
-            session: id.clone(),
-            page: Some(2)
-        }
-        .into())
+        Some(
+            PeerTool::ReadSession {
+                session: id.clone(),
+                page: Some(2)
+            }
+            .into()
+        )
     );
     assert_eq!(
         parse(
@@ -360,19 +365,23 @@ fn parse_reads_every_argument() {
             json!({"title": "T", "session_id": id.to_string()}),
             Orchestrator
         ),
-        Ok(SessionTool::Rename {
-            title: "T".into(),
-            session: Some(id.clone())
-        }
-        .into())
+        Some(
+            SessionTool::Rename {
+                title: "T".into(),
+                session: Some(id.clone())
+            }
+            .into()
+        )
     );
     assert_eq!(
         parse(ToolName::RenameSession, json!({"title": "T"}), Plain),
-        Ok(SessionTool::Rename {
-            title: "T".into(),
-            session: None
-        }
-        .into())
+        Some(
+            SessionTool::Rename {
+                title: "T".into(),
+                session: None
+            }
+            .into()
+        )
     );
     assert_eq!(
         parse(
@@ -380,7 +389,7 @@ fn parse_reads_every_argument() {
             json!({"branch": "b", "repository": "api", "worktree": "/w"}),
             Plain
         ),
-        Ok(PartiturTool::ReportWorkspace {
+        Some(PartiturTool::ReportWorkspace {
             repository: Some(RepositoryId::try_from("api").unwrap()),
             branch: "b".into(),
             worktree: Some("/w".into()),
@@ -388,7 +397,7 @@ fn parse_reads_every_argument() {
     );
     assert_eq!(
         parse(ToolName::ShowHtml, json!({"html": "<p/>"}), Plain),
-        Ok(PartiturTool::Show(Drawing {
+        Some(PartiturTool::Show(Drawing {
             kind: DrawingKind::Html,
             markup: "<p/>".into()
         }))
@@ -398,41 +407,58 @@ fn parse_reads_every_argument() {
 #[test]
 fn parse_keeps_todays_error_texts() {
     let id = SessionId::new().to_string();
+    let error = |name, arguments, role| parse(name, arguments, role).unwrap_err().to_string();
     assert_eq!(
-        parse(
+        error(
             ToolName::ReadSession,
             json!({"session_id": id, "page": 0}),
             Plain
         ),
-        Err("page must be at least 1".to_owned())
+        "page must be at least 1"
     );
     assert_eq!(
-        parse(
+        error(
             ToolName::RenameSession,
             json!({"title": "T", "session_id": id}),
             Plain
         ),
-        Err("session_id is only for an orchestrator".to_owned())
+        "session_id is only for an orchestrator"
     );
     assert_eq!(
-        parse(
+        error(
             ToolName::CancelChild,
             json!({"session_id": "x"}),
             Orchestrator
         ),
-        Err("session_id \"x\" is not a session id".to_owned())
+        "session_id \"x\" is not a session id"
     );
     assert_eq!(
-        parse(
+        error(
             ToolName::ReportWorkspace,
             json!({"branch": "b", "repository": "a/b"}),
             Plain
         ),
-        Err("repository \"a/b\" must be a directory name".to_owned())
+        "repository \"a/b\" must be a directory name"
     );
     assert_eq!(
-        parse(ToolName::RequestReview, json!({}), Plain),
-        Err("missing field `summary`".to_owned())
+        error(
+            ToolName::ProposeChildren,
+            json!({"children": [{"repository": "a/b", "prompt": "p", "title": "t"}]}),
+            Orchestrator
+        ),
+        "repository \"a/b\" must be a directory name"
+    );
+    assert_eq!(
+        error(
+            ToolName::ProposeSession,
+            json!({"prompt": "p", "repository": "a\\b"}),
+            Plain
+        ),
+        "repository \"a\\b\" must be a directory name"
+    );
+    assert_eq!(
+        error(ToolName::RequestReview, json!({}), Plain),
+        "missing field `summary`"
     );
 }
 

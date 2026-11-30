@@ -14,7 +14,7 @@ mod parse;
 mod specs;
 
 pub use instructions::tools_block;
-pub use parse::parse;
+pub use parse::{ArgumentsError, parse};
 
 pub(crate) use specs::{NOT_AN_ORCHESTRATOR, REVIEWS_OFF};
 

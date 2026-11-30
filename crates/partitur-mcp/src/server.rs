@@ -247,7 +247,7 @@ fn parse_tool(
     match ToolName::from_name(name) {
         Some(tool) if !tool.is_offered_to(role) => Err(unknown_tool(name)),
         Some(ToolName::ShowHtml) if !html => Err(HTML_UNAVAILABLE.to_owned()),
-        Some(tool) => catalog::parse(tool, arguments, role),
+        Some(tool) => catalog::parse(tool, arguments, role).map_err(|error| error.to_string()),
         None => workflow::parse(name, arguments, role == ToolRole::Orchestrator)
             .unwrap_or_else(|| Err(unknown_tool(name)))
             .map(PartiturTool::Workflow),
