@@ -57,37 +57,43 @@ pub struct ImportPlan {
 
 /// Plans the import of `cands`. `unreadable` holds the files the caller could not parse and
 /// comes first among the skipped ones. A candidate that is not skipped is placed in `projects`
-/// and `new_projects` together; one that fits none is skipped as gone.
+/// and `new_projects` together; one that fits none is skipped as gone. A new project that no
+/// planned session goes into is left out of the plan, so no empty project is created.
 #[must_use]
-#[allow(clippy::needless_pass_by_value)] // the plan's signature takes the candidates it was built from
 pub fn build_plan(
     cands: Vec<Candidate>,
     unreadable: Vec<Skipped>,
     projects: &[Project],
-    new_projects: Vec<Project>,
+    mut new_projects: Vec<Project>,
     existing: &[Session],
     facts: &BTreeMap<PathBuf, FolderFacts>,
     temp_dir: &Path,
 ) -> ImportPlan {
     let everywhere: Vec<Project> = projects.iter().chain(&new_projects).cloned().collect();
+    let reasons: Vec<Option<SkipReason>> = cands
+        .iter()
+        .map(|c| skip_reason(c, &cands, existing, temp_dir))
+        .collect();
     let mut skipped = unreadable;
     let mut imports = Vec::new();
-    for c in &cands {
-        if let Some(reason) = skip_reason(c, &cands, existing, temp_dir) {
-            skipped.push(skipped_for(c, reason));
-        } else if let Some(placement) = place(c, &everywhere, facts) {
+    for (c, reason) in cands.into_iter().zip(reasons) {
+        if let Some(reason) = reason {
+            skipped.push(skipped_for(&c, reason));
+        } else if let Some(placement) = place(&c, &everywhere, facts) {
+            let session = imported_session(&c, &placement);
             imports.push(Planned {
-                project: placement.project.clone(),
-                session: imported_session(c, &placement),
-                records: c.session.records.clone(),
-                images: c.session.images.clone(),
+                project: placement.project,
+                session,
+                records: c.session.records,
+                images: c.session.images,
             });
         } else {
-            skipped.push(skipped_for(c, SkipReason::Gone));
+            skipped.push(skipped_for(&c, SkipReason::Gone));
         }
     }
     let rank = |id: &ProjectId| everywhere.iter().position(|p| p.id == *id);
     imports.sort_by_key(|p| (rank(&p.project), p.session.created_at));
+    new_projects.retain(|project| imports.iter().any(|p| p.project == project.id));
     ImportPlan {
         new_projects,
         imports,
@@ -169,7 +175,7 @@ pub fn render(plan: &ImportPlan, projects: &[Project], dry_run: bool) -> String 
 const LABELS: &[&str] = &[
     "scratch",
     "folder gone",
-    "imported already",
+    "already in Partitur",
     "ran in Partitur",
     "copies",
     "empty",
@@ -180,7 +186,7 @@ fn label_of(reason: &SkipReason) -> &'static str {
     match reason {
         SkipReason::Scratch => "scratch",
         SkipReason::Gone => "folder gone",
-        SkipReason::ImportedAlready => "imported already",
+        SkipReason::ImportedAlready => "already in Partitur",
         SkipReason::RanInPartitur => "ran in Partitur",
         SkipReason::Copy { .. } => "copies",
         SkipReason::Empty => "empty",
@@ -288,6 +294,23 @@ mod tests {
         );
         assert!(plan.skipped.is_empty());
         assert_eq!(plan.new_projects, vec![fresh]);
+    }
+
+    #[test]
+    fn new_projects_without_a_session_are_left_out() {
+        let used = project("/w/new", &["/w/new"]);
+        let unused = project("/w/scratchy", &["/w/scratchy"]);
+        let mut skipped = cand("b", "/w/scratchy", 2);
+        skipped.session.names_partitur = true;
+        let plan = plan_of(
+            vec![cand("a", "/w/new", 1), skipped],
+            &[],
+            vec![used.clone(), unused],
+            &["/w/new", "/w/scratchy"],
+        );
+        assert_eq!(plan.new_projects, vec![used]);
+        assert_eq!(plan.skipped[0].reason, SkipReason::RanInPartitur);
+        assert!(!render(&plan, &[], true).contains("scratchy (new"));
     }
 
     #[test]
@@ -411,7 +434,7 @@ mod tests {
         let reasons = [
             (SkipReason::Scratch, "scratch"),
             (SkipReason::Gone, "folder gone"),
-            (SkipReason::ImportedAlready, "imported already"),
+            (SkipReason::ImportedAlready, "already in Partitur"),
             (SkipReason::RanInPartitur, "ran in Partitur"),
             (
                 SkipReason::Copy {

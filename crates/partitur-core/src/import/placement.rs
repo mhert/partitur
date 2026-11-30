@@ -11,6 +11,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::ClaudeSession;
+use crate::history_marks::HistoryMarks;
 use crate::ids::{BackendId, BackendSessionId, ProjectId, SessionId};
 use crate::project::Project;
 use crate::session::{
@@ -236,7 +237,8 @@ fn is_worktrees(name: &OsStr) -> bool {
 }
 
 /// The session Partitur holds for `c`, placed at `placement`: plain, idle and with the
-/// instructions marked as sent, since the agent had its own.
+/// instructions marked as sent, since the agent had its own. Its meta carries the marks of its
+/// transcript, so loading it never has to read the history to fill them in.
 #[must_use]
 pub fn imported_session(c: &Candidate, placement: &Placement) -> Session {
     let s = &c.session;
@@ -273,7 +275,7 @@ pub fn imported_session(c: &Candidate, placement: &Placement) -> Session {
         wait_reported: None,
         seen_branch: None,
         resolved_cwd: None,
-        history: None,
+        history: Some(HistoryMarks::of(&s.records)),
     }
 }
 
@@ -829,7 +831,17 @@ mod tests {
         assert_eq!((s.created_at, s.last_activity), (5, 9));
         assert_eq!(s.children, Fold::Folded);
         assert_eq!(s.archived, None);
-        assert_eq!((s.model, s.effort, s.history), (None, None, None));
+        assert_eq!((s.model, s.effort), (None, None));
+        assert_eq!(s.history, Some(HistoryMarks::default()));
+        c.session.records = vec![crate::record::TranscriptRecord::UserText("hi".into())];
+        assert_eq!(
+            imported_session(&c, &p).history,
+            Some(HistoryMarks {
+                has_entries: true,
+                has_history: true,
+                open_permissions: vec![],
+            })
+        );
     }
 
     #[test]
