@@ -666,6 +666,25 @@ fn uncommitted_changes_carry_over_to_a_new_branch() {
 }
 
 #[test]
+fn tracked_changes_leave_untracked_files_out() {
+    let mut fixture = fixture();
+    let api = fixture.api.clone();
+    let tracked =
+        |fixture: &mut Fixture| match fixture.ask_one(GitQuery::TrackedChanges(api.clone())) {
+            Ok(GitAnswer::Changes(count)) => count,
+            other => panic!("expected a change count, got {other:?}"),
+        };
+
+    fs::write(api.join("notes"), "draft").expect("an untracked file");
+    assert_eq!(tracked(&mut fixture), 0);
+    assert_eq!(fixture.changes(&api), 1);
+
+    fs::write(api.join("README"), "changed").expect("modify a file");
+    assert_eq!(tracked(&mut fixture), 1);
+    assert_eq!(fixture.changes(&api), 2);
+}
+
+#[test]
 fn a_worktree_is_added_listed_counted_and_removed_by_force() {
     let mut fixture = fixture();
     let api = fixture.api.clone();

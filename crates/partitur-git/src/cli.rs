@@ -87,16 +87,8 @@ impl Runner {
     pub(crate) fn query(&self, query: &GitQuery) -> Result<GitAnswer, GitError> {
         match query {
             GitQuery::Inspect(repository) => self.inspect(repository).map(GitAnswer::Repo),
-            GitQuery::Changes(worktree) => {
-                let status = self.read_text(
-                    worktree,
-                    "status",
-                    &["--porcelain=v1", "--untracked-files=all"].map(OsStr::new),
-                )?;
-                Ok(GitAnswer::Changes(
-                    status.lines().filter(|line| !line.is_empty()).count(),
-                ))
-            }
+            GitQuery::Changes(worktree) => self.changes(worktree, "--untracked-files=all"),
+            GitQuery::TrackedChanges(worktree) => self.changes(worktree, "--untracked-files=no"),
             GitQuery::IsMerged {
                 repository,
                 branch,
@@ -220,6 +212,19 @@ impl Runner {
                 self.text(repository, "branch", &args).map(drop)
             }
         }
+    }
+
+    /// How many entries `git status` lists in `worktree`, `untracked` saying whether
+    /// untracked files count (`--untracked-files=all`) or not (`--untracked-files=no`).
+    fn changes(&self, worktree: &Path, untracked: &str) -> Result<GitAnswer, GitError> {
+        let status = self.read_text(
+            worktree,
+            "status",
+            &["--porcelain=v1", untracked].map(OsStr::new),
+        )?;
+        Ok(GitAnswer::Changes(
+            status.lines().filter(|line| !line.is_empty()).count(),
+        ))
     }
 
     fn inspect(&self, repository: &Path) -> Result<RepoInfo, GitError> {

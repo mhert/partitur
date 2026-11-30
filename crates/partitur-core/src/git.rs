@@ -43,6 +43,9 @@ pub enum GitQuery {
     Inspect(PathBuf),
     /// Uncommitted and untracked entries in a worktree, answered with [`GitAnswer::Changes`].
     Changes(PathBuf),
+    /// Uncommitted changes of tracked files in a worktree, untracked files not counted,
+    /// answered with [`GitAnswer::Changes`].
+    TrackedChanges(PathBuf),
     /// Whether the local branch `branch` is merged into the local branch `base`, answered
     /// with [`GitAnswer::Merged`].
     IsMerged {
@@ -95,7 +98,8 @@ pub enum GitQuery {
 pub enum GitAnswer {
     /// The answer to [`GitQuery::Inspect`].
     Repo(RepoInfo),
-    /// The answer to [`GitQuery::Changes`]: how many entries are uncommitted or untracked.
+    /// The answer to [`GitQuery::Changes`] (how many entries are uncommitted or untracked)
+    /// and to [`GitQuery::TrackedChanges`] (how many tracked files are uncommitted).
     Changes(usize),
     /// The answer to [`GitQuery::IsMerged`].
     Merged(bool),

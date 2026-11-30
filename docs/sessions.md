@@ -605,8 +605,9 @@ with `reviews are off for this session`.
   session's transcript says `could not read the start commit: <error>` and the first review
   covers just the last commit (`HEAD^..HEAD`).
 - The request is refused with `commit or stash your changes first, then call request_review
-  again` while the repository has uncommitted changes, and with `no commits since the last
-  review` when there is nothing new. The agent is told so and may call the tool again.
+  again` while tracked files have uncommitted changes (untracked files do not count), and
+  with `no commits since the last review` when there is nothing new. The agent is told so and
+  may call the tool again.
 - When history was rewritten since the last review (the previous end is no ancestor of the
   branch any more), the review covers what the branch has beyond the merge base and notes
   `history was rewritten since the last review`.

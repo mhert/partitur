@@ -918,6 +918,8 @@ pub enum GitCall {
     },
     /// [`GitQuery::Changes`].
     Changes(PathBuf),
+    /// [`GitQuery::TrackedChanges`].
+    TrackedChanges(PathBuf),
     /// [`GitQuery::IsMerged`].
     IsMerged {
         /// The repository both branches live in.
@@ -965,6 +967,7 @@ impl From<&GitQuery> for GitCall {
         match query.clone() {
             GitQuery::Inspect(path) => Self::Inspect(path),
             GitQuery::Changes(path) => Self::Changes(path),
+            GitQuery::TrackedChanges(path) => Self::TrackedChanges(path),
             GitQuery::IsMerged {
                 repository,
                 branch,
@@ -1034,6 +1037,8 @@ pub enum GitOp {
     Inspect,
     /// [`GitQuery::Changes`].
     Changes,
+    /// [`GitQuery::TrackedChanges`].
+    TrackedChanges,
     /// [`GitQuery::IsMerged`].
     IsMerged,
     /// [`GitQuery::Toplevel`].
@@ -1067,7 +1072,7 @@ impl GitOp {
     fn command(self) -> &'static str {
         match self {
             Self::Inspect => "worktree list",
-            Self::Changes => "status",
+            Self::Changes | Self::TrackedChanges => "status",
             Self::IsMerged | Self::MergeBase => "merge-base",
             Self::Toplevel | Self::Head => "rev-parse",
             Self::Log => "log",
@@ -1100,6 +1105,7 @@ fn not_known(op: GitOp) -> GitError {
 struct GitModel {
     repositories: HashMap<PathBuf, RepoInfo>,
     changes: HashMap<PathBuf, usize>,
+    tracked_changes: HashMap<PathBuf, usize>,
     toplevels: HashMap<PathBuf, PathBuf>,
     merged: HashMap<(PathBuf, String), bool>,
     heads: HashMap<PathBuf, String>,
@@ -1159,6 +1165,12 @@ impl GitModel {
                 self.take_failure(GitOp::Changes, path)?;
                 Ok(GitAnswer::Changes(
                     self.changes.get(path).copied().unwrap_or_default(),
+                ))
+            }
+            GitQuery::TrackedChanges(path) => {
+                self.take_failure(GitOp::TrackedChanges, path)?;
+                Ok(GitAnswer::Changes(
+                    self.tracked_changes.get(path).copied().unwrap_or_default(),
                 ))
             }
             GitQuery::IsMerged {
@@ -1425,6 +1437,13 @@ impl MemoryGit {
     pub fn set_changes(&self, worktree: &Path, count: usize) {
         locked(&self.state)
             .changes
+            .insert(worktree.to_path_buf(), count);
+    }
+
+    /// Makes [`GitQuery::TrackedChanges`] for `worktree` answer `count`; unset, it answers 0.
+    pub fn set_tracked_changes(&self, worktree: &Path, count: usize) {
+        locked(&self.state)
+            .tracked_changes
             .insert(worktree.to_path_buf(), count);
     }
 
@@ -2819,6 +2838,38 @@ mod tests {
     }
 
     #[test]
+    fn memory_git_counts_tracked_changes_apart_from_all_changes() {
+        let git = MemoryGit::new();
+        let worktree = PathBuf::from("/wt/b");
+        git.set_changes(&worktree, 3);
+        git.set_tracked_changes(&worktree, 1);
+
+        git.query(
+            GitRequestId(1),
+            vec![
+                GitQuery::TrackedChanges(worktree.clone()),
+                GitQuery::TrackedChanges("/wt/clean".into()),
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(
+            git.answer(),
+            [GitEvent::Answered {
+                request: GitRequestId(1),
+                answers: vec![Ok(GitAnswer::Changes(1)), Ok(GitAnswer::Changes(0))],
+            }]
+        );
+        assert_eq!(
+            git.calls(),
+            [
+                GitCall::TrackedChanges(worktree),
+                GitCall::TrackedChanges("/wt/clean".into())
+            ]
+        );
+    }
+
+    #[test]
     fn memory_git_answers_every_query_even_after_a_failure() {
         let git = MemoryGit::new();
         let worktree = PathBuf::from("/wt/b");
@@ -3117,6 +3168,11 @@ mod tests {
         let queries = [
             (GitOp::Inspect, "worktree list", GitQuery::Inspect(api())),
             (GitOp::Changes, "status", GitQuery::Changes(api())),
+            (
+                GitOp::TrackedChanges,
+                "status",
+                GitQuery::TrackedChanges(api()),
+            ),
             (
                 GitOp::IsMerged,
                 "merge-base",

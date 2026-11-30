@@ -425,7 +425,7 @@ mod request {
         family
             .fixture
             .git
-            .set_changes(&folder(&family.fixture, &session), 2);
+            .set_tracked_changes(&folder(&family.fixture, &session), 2);
 
         let reply = request(&mut family.fixture, &session, "Done");
         assert_eq!(reply.answers(), []);
@@ -438,6 +438,29 @@ mod request {
         assert_eq!(state(&family, &session).open, None);
         assert_eq!(state(&family, &session).rounds, 0);
         assert!(!family.fixture.store.has_records(&session));
+    }
+
+    #[test]
+    fn untracked_files_do_not_refuse_the_request() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        git_knows(&family, &session, "h1", "base", "base");
+        // Untracked files count among all changes, but not among the tracked ones.
+        family
+            .fixture
+            .git
+            .set_changes(&folder(&family.fixture, &session), 2);
+
+        let reply = request(&mut family.fixture, &session, "Done");
+        assert!(settle(&mut family.fixture.app, &family.fixture.git).is_empty());
+
+        assert_eq!(
+            reply.answers(),
+            [Ok(
+                "review requested; end your turn now and wait for the user's decision".to_owned()
+            )]
+        );
+        assert_eq!(state(&family, &session).open.unwrap().to, "h1");
     }
 
     #[test]
@@ -489,7 +512,7 @@ mod request {
             calls,
             [
                 GitCall::Head(folder.clone()),
-                GitCall::Changes(folder.clone()),
+                GitCall::TrackedChanges(folder.clone()),
                 GitCall::MergeBase {
                     folder,
                     a: "base".into(),
@@ -597,7 +620,7 @@ mod request {
         let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
         git_knows(&family, &session, "h1", "base", "base");
         let folder = folder(&family.fixture, &session);
-        family.fixture.git.fail_next(GitOp::Changes, &folder);
+        family.fixture.git.fail_next(GitOp::TrackedChanges, &folder);
 
         let reply = request(&mut family.fixture, &session, "Done");
         assert!(settle(&mut family.fixture.app, &family.fixture.git).is_empty());

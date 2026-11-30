@@ -7,10 +7,11 @@
 //! orchestrator never records one: its mode is only the default of its children. A failed
 //! reading is reported and leaves the session without a review state.
 //!
-//! `request_review` asks git, in the session's folder, for the head, the uncommitted changes and
-//! the merge base of the head with the start of the round, and answers the agent's call late,
-//! off the update loop. The call is refused when it comes too early (uncommitted changes, no
-//! new commit) or when git fails, and nothing opens then. Otherwise the review opens over the
+//! `request_review` asks git, in the session's folder, for the head, the uncommitted changes of
+//! tracked files (untracked files never count) and the merge base of the head with the start
+//! of the round, and answers the agent's call late, off the update loop. The call is refused
+//! when it comes too early (uncommitted changes, no new commit) or when git fails, and nothing
+//! opens then. Otherwise the review opens over the
 //! commits since the round's start, or since their merge base with it when history was
 //! rewritten, and one that was still open is superseded. A newer request of a session answers
 //! the older one that is still waiting for git with an error, and the older one's answer is
@@ -57,7 +58,7 @@ pub const REVIEW_APPROVED: &str = "Review approved. Continue.";
 /// The answer to `request_review` in a session that is not reviewed.
 const REVIEWS_OFF: &str = "reviews are off for this session";
 
-/// The answer to `request_review` while the session has uncommitted changes.
+/// The answer to `request_review` while tracked files of the session have uncommitted changes.
 const UNCOMMITTED: &str = "commit or stash your changes first, then call request_review again";
 
 /// The answer to `request_review` when nothing was committed since the last review.
@@ -185,7 +186,7 @@ impl App {
         })
     }
 
-    /// `request_review`: asks git for the head, the uncommitted changes and the merge base of
+    /// `request_review`: asks git for the head, the tracked changes and the merge base of
     /// `session`'s folder and answers through `reply` once the answers arrive; returns `None`
     /// then. A session that is not reviewed is refused at once, and nothing is asked. A request
     /// still waiting for git when a newer one comes is answered with an error.
@@ -212,7 +213,7 @@ impl App {
             .map_or_else(|| "HEAD^".to_owned(), |state| state.round_start.clone());
         let queries = vec![
             GitQuery::Head(folder.clone()),
-            GitQuery::Changes(folder.clone()),
+            GitQuery::TrackedChanges(folder.clone()),
             GitQuery::MergeBase {
                 folder,
                 a: start,
