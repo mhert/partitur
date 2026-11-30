@@ -673,17 +673,18 @@ lists it; an orchestrator, which makes no branches, does not, and is refused wit
 orchestrator makes no branches or worktrees`.
 
 - `repository` is the repository's directory name. Left out, it is the session's own
-  repository, or for a session of the whole project the one `propose_session` would pick.
+  repository, or for a session of the whole project the project's only repository; a
+  project with several must name one.
 - `worktree` is the folder of a worktree the agent added; a relative path counts from the
   session's folder. Partitur records the folder as git resolves it, so a path through a
   symbolic link records the real one. Naming the main checkout records no worktree.
 - Partitur checks the report against git in the background and answers once git has. The
   branch must be a local branch of the repository, and a worktree must be one git lists, with
   that branch checked out. The refusals are `report_workspace needs a branch`, `<name> is not a
-  repository of this project`, `this project has no repository`, `branch <branch> does not
-  exist in <repo>`, `<path> is not a worktree of <repo>`, `the worktree at <path> is gone` and
-  `<path> has <branch or detached commit> checked out, not <branch>`; a git failure answers
-  with git's error.
+  repository of this project`, `this project has no repository`, `name the repository with
+  repository`, `branch <branch> does not exist in <repo>`, `<path> is not a worktree of
+  <repo>`, `the worktree at <path> is gone` and `<path> has <branch or detached commit> checked
+  out, not <branch>`; a git failure answers with git's error.
 - A confirmed report is kept with the session (`recorded`); one that repeats a kept report
   is answered `already recorded` and kept once.
 

@@ -15,7 +15,7 @@ use crate::app::test_support::{
 };
 use crate::git::{Head, LocalBranch, RepoInfo, WorktreeInfo};
 use crate::ids::ProjectId;
-use crate::session::{ReportedWorkspace, Scope};
+use crate::session::{ReportedWorkspace, Role, Scope};
 use crate::testing::{GitCall, GitOp, RecordingReply};
 use crate::tool_call::{PartiturTool, ToolCall};
 
@@ -411,6 +411,27 @@ fn a_project_without_repositories_has_nothing_to_report_in() {
     let reply = call(&mut fixture, &session, None, "feat/x", None);
 
     assert_eq!(reply.answers(), refused("this project has no repository"));
+}
+
+#[test]
+fn a_plain_project_session_of_several_repositories_must_name_one() {
+    // A session made while the project had one repository stays plain when a second appears.
+    let dir = project_dir(&["api", "web"]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let session = attached_session(&mut fixture, &project, Scope::Project);
+    fixture
+        .app
+        .change_session(session.clone(), |plain| plain.role = Role::Plain)
+        .unwrap();
+
+    let reply = call(&mut fixture, &session, None, "feat/x", None);
+
+    assert_eq!(
+        reply.answers(),
+        refused("name the repository with repository")
+    );
+    assert!(reported(&fixture, &session).is_empty());
 }
 
 #[test]

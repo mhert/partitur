@@ -4,9 +4,9 @@
 //!
 //! A plain session and a child may report; an orchestrator, which makes no branches, is
 //! refused. A report names its repository by directory name, or none for the caller's own: a
-//! session of one repository reports in it, a session of the whole project in the repository
-//! `propose_session` would pick. A blank branch, a repository the project does not have and a
-//! project without a repository are refused at once, and nothing is asked.
+//! session of one repository reports in it, a session of the whole project in the project's
+//! only repository. A blank branch, a repository the project does not have, and no repository
+//! named in a project with none or several are refused at once, and nothing is asked.
 //!
 //! Otherwise one read-only git request reads the repository and, when a worktree is named, the
 //! folder git resolves that worktree's path to; a relative path counts from the session's
@@ -46,6 +46,9 @@ pub(super) const NOT_FOR_ORCHESTRATORS: &str = "an orchestrator makes no branche
 
 /// The answer to a report without a repository from a session of a project that has none.
 const NO_REPOSITORY: &str = "this project has no repository";
+
+/// The answer to a report without a repository from a session of a project that has several.
+const NAME_THE_REPOSITORY: &str = "name the repository with repository";
 
 /// The answer to a report whose git answers lack the reading of the repository.
 const NO_ANSWER: &str = "git gave no answer";
@@ -87,14 +90,13 @@ impl App {
         let caller = self.session(session)?;
         let project = self.project(&caller.project)?;
         let wanted = match (repository, &caller.scope) {
-            (Some(id), _) => Some(id),
-            (None, Scope::Repository(id)) => Some(id.clone()),
-            (None, Scope::Project) => orchestrated_repositories(project)
-                .first()
-                .map(|repository| repository.id.clone()),
-        };
-        let Some(wanted) = wanted else {
-            return Ok(Some(Err(NO_REPOSITORY.to_owned())));
+            (Some(id), _) => id,
+            (None, Scope::Repository(id)) => id.clone(),
+            (None, Scope::Project) => match orchestrated_repositories(project).as_slice() {
+                [] => return Ok(Some(Err(NO_REPOSITORY.to_owned()))),
+                [only] => only.id.clone(),
+                _ => return Ok(Some(Err(NAME_THE_REPOSITORY.to_owned()))),
+            },
         };
         let Some(repository) = project
             .repositories

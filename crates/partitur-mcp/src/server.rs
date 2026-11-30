@@ -650,7 +650,6 @@ fn parse_arguments<T: DeserializeOwned>(arguments: Value) -> Result<T, String> {
     serde_json::from_value(arguments).map_err(|error| error.to_string())
 }
 
-/// The error result for a proposed repository that is no directory name.
 /// Parses the arguments of a `report_workspace` call.
 ///
 /// # Errors
@@ -680,6 +679,7 @@ fn parse_repository(value: Option<String>) -> Result<Option<RepositoryId>, Strin
         .transpose()
 }
 
+/// The error result for a proposed repository that is no directory name.
 fn invalid_repository(value: &str) -> String {
     format!("repository \"{value}\" must be a directory name")
 }
