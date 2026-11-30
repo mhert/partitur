@@ -8,12 +8,14 @@ pub(crate) const QUESTION_RECORDED: &str = "The question is shown to the user. E
 the user's answer arrives as your next prompt: one option's label, or text of their own.";
 
 /// One choice offered with a question.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct QuestionOption {
     /// The text of the choice; it is also the answer when picked.
+    #[schemars(description = "The choice, which is also the answer when picked")]
     pub label: String,
     /// A longer explanation shown next to the label.
     #[serde(default)]
+    #[schemars(description = "A longer explanation of the choice")]
     pub description: Option<String>,
 }
 

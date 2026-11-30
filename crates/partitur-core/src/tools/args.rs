@@ -1,11 +1,15 @@
 //! The arguments of Partitur's own tools: one struct per tool as a call carries them, before
-//! the core checks them, and the JSON schema the tool server lists for them. Every tool's
-//! schema is an arm of one exhaustive `match`, so a new tool does not compile without one.
+//! the core checks them, and the JSON schema the tool server lists for them, derived from that
+//! struct, so that what a tool is offered and what it reads cannot drift apart. A field's doc
+//! comment is its description in the schema. Every tool's schema is an arm of one exhaustive
+//! `match`, so a new tool does not compile without one.
 //! `rename_session` has two shapes: an orchestrator may name a child with `session_id`, every
 //! other role only gives a title.
 
+use schemars::generate::SchemaSettings;
+use schemars::{JsonSchema, Schema, json_schema};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::ToolName;
 use crate::backend::GateDecision;
@@ -13,254 +17,191 @@ use crate::question::QuestionOption;
 use crate::tool_call::ToolRole;
 
 /// The arguments of `propose_children`, before the repositories are checked.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct ProposeChildrenArguments {
+    #[schemars(length(min = 1))]
     pub(super) children: Vec<ChildArguments>,
 }
 
 /// One proposed child, before its repository is checked.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct ChildArguments {
+    /// The repository's directory name
     pub(super) repository: String,
     pub(super) prompt: String,
+    /// A short title for the child session
     pub(super) title: String,
 }
 
 /// The arguments of `send_to_child`, before the session id is parsed.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct SendToChildArguments {
     pub(super) session_id: String,
-    /// The prompt; may be left out with an approval.
+    // The prompt; may be left out with an approval.
     #[serde(default)]
     pub(super) prompt: String,
-    /// The decision on the child's open gate, `approve` or `changes`.
+    // The decision on the child's open gate, `approve` or `changes`.
     #[serde(default)]
+    #[schemars(schema_with = "decision_schema")]
     pub(super) decision: Option<GateDecision>,
 }
 
+/// The arguments of `list_children` and `list_sessions`: none, listed with empty `properties`
+/// as clients expect of an object schema.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(extend("properties" = {}))]
+pub(super) struct NoArguments {}
+
 /// The arguments of `cancel_child` and `get_child_result`, before the session id is parsed.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct SessionArguments {
     pub(super) session_id: String,
 }
 
 /// The arguments of `propose_session`, before the repository is checked.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct ProposeSessionArguments {
-    /// The title; left out, the core derives one from the prompt.
+    // Left out, the core derives the title from the prompt.
+    /// A short title for the new session
     #[serde(default)]
     pub(super) title: String,
     pub(super) prompt: String,
+    /// The repository's directory name; defaults to yours
     pub(super) repository: Option<String>,
+    /// A local branch a new branch starts from
     pub(super) base: Option<String>,
 }
 
 /// The arguments of `read_session`, before the session id is parsed.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct ReadSessionArguments {
     pub(super) session_id: String,
+    #[schemars(range(min = 1))]
     pub(super) page: Option<usize>,
 }
 
 /// The arguments of `rename_session`, before the session id is parsed. Every role's call is
 /// read in this shape, so that a `session_id` from a session that is no orchestrator is refused
-/// rather than ignored.
-#[derive(Debug, Deserialize)]
+/// rather than ignored; only an orchestrator is offered this schema, every other role the one
+/// of [`TitleArguments`].
+#[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct RenameArguments {
     pub(super) title: String,
     pub(super) session_id: Option<String>,
 }
 
-/// The arguments of `propose_title`.
-#[derive(Debug, Deserialize)]
+/// The arguments of `propose_title`, and of `rename_session` as a session that is no
+/// orchestrator is offered it.
+#[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct TitleArguments {
     pub(super) title: String,
 }
 
 /// The arguments of `request_review`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct RequestReviewArguments {
+    /// One paragraph on what the commits do
     pub(super) summary: String,
 }
 
 /// The arguments of `report_workspace`, before the repository is checked.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct ReportWorkspaceArguments {
+    /// The branch you created or switched to
     pub(super) branch: String,
+    /// The repository's directory name; defaults to yours
     pub(super) repository: Option<String>,
+    /// The path of a worktree you added
     pub(super) worktree: Option<String>,
 }
 
 /// The arguments of `show_svg`; the core checks the markup.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct SvgArguments {
     pub(super) svg: String,
 }
 
 /// The arguments of `show_html`; the core checks the markup.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct HtmlArguments {
     pub(super) html: String,
 }
 
 /// The arguments of `ask_user`; the core checks the question and the options.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct AskUserArguments {
     pub(super) question: String,
+    #[schemars(length(min = 2, max = 6))]
     pub(super) options: Vec<QuestionOption>,
+}
+
+/// The schema of a gate decision: one of its names. Written out, as the derived schema of
+/// [`GateDecision`] would list its documented variants one by one.
+fn decision_schema(_: &mut schemars::SchemaGenerator) -> Schema {
+    json_schema!({ "type": "string", "enum": ["approve", "changes"] })
 }
 
 impl ToolName {
     /// The JSON schema of the tool's arguments as a session in `role` is offered them:
     /// `rename_session` takes a `session_id` from an orchestrator alone.
     #[must_use]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per tool, so that a new tool does not compile without its schema"
-    )]
     pub fn input_schema(self, role: ToolRole) -> Value {
-        let string = json!({ "type": "string" });
-        let session_only = json!({
-            "type": "object",
-            "properties": { "session_id": string },
-            "required": ["session_id"],
-        });
-        let markup = |argument: &str| {
-            json!({
-                "type": "object",
-                "properties": { argument: string },
-                "required": [argument],
-            })
-        };
         match self {
-            Self::ProposeChildren => json!({
-                "type": "object",
-                "properties": {
-                    "children": {
-                        "type": "array",
-                        "minItems": 1,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "repository": {
-                                    "type": "string",
-                                    "description": "The repository's directory name",
-                                },
-                                "prompt": string,
-                                "title": {
-                                    "type": "string",
-                                    "description": "A short title for the child session",
-                                },
-                            },
-                            "required": ["repository", "prompt", "title"],
-                        },
-                    },
-                },
-                "required": ["children"],
-            }),
-            Self::SendToChild => json!({
-                "type": "object",
-                "properties": {
-                    "session_id": string,
-                    "prompt": string,
-                    "decision": { "type": "string", "enum": ["approve", "changes"] },
-                },
-                "required": ["session_id"],
-            }),
-            Self::ListChildren | Self::ListSessions => {
-                json!({ "type": "object", "properties": {} })
-            }
-            Self::CancelChild | Self::GetChildResult => session_only,
-            Self::ProposeSession => json!({
-                "type": "object",
-                "properties": {
-                    "title": { "type": "string", "description": "A short title for the new session" },
-                    "prompt": string,
-                    "repository": {
-                        "type": "string",
-                        "description": "The repository's directory name; defaults to yours",
-                    },
-                    "base": {
-                        "type": "string",
-                        "description": "A local branch a new branch starts from",
-                    },
-                },
-                "required": ["prompt"],
-            }),
-            Self::ReadSession => json!({
-                "type": "object",
-                "properties": {
-                    "session_id": string,
-                    "page": { "type": "integer", "minimum": 1 },
-                },
-                "required": ["session_id"],
-            }),
-            Self::RenameSession if role == ToolRole::Orchestrator => json!({
-                "type": "object",
-                "properties": { "title": string, "session_id": string },
-                "required": ["title"],
-            }),
-            Self::RenameSession | Self::ProposeTitle => json!({
-                "type": "object",
-                "properties": { "title": string },
-                "required": ["title"],
-            }),
-            Self::RequestReview => json!({
-                "type": "object",
-                "properties": {
-                    "summary": {
-                        "type": "string",
-                        "description": "One paragraph on what the commits do",
-                    },
-                },
-                "required": ["summary"],
-            }),
-            Self::ReportWorkspace => json!({
-                "type": "object",
-                "properties": {
-                    "branch": {
-                        "type": "string",
-                        "description": "The branch you created or switched to",
-                    },
-                    "repository": {
-                        "type": "string",
-                        "description": "The repository's directory name; defaults to yours",
-                    },
-                    "worktree": {
-                        "type": "string",
-                        "description": "The path of a worktree you added",
-                    },
-                },
-                "required": ["branch"],
-            }),
-            Self::ShowSvg => markup("svg"),
-            Self::ShowHtml => markup("html"),
-            Self::AskUser => json!({
-                "type": "object",
-                "properties": {
-                    "question": string,
-                    "options": {
-                        "type": "array",
-                        "minItems": 2,
-                        "maxItems": 6,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "label": {
-                                    "type": "string",
-                                    "description": "The choice, which is also the answer when picked",
-                                },
-                                "description": {
-                                    "type": "string",
-                                    "description": "A longer explanation of the choice",
-                                },
-                            },
-                            "required": ["label"],
-                        },
-                    },
-                },
-                "required": ["question", "options"],
-            }),
+            Self::ProposeChildren => schema::<ProposeChildrenArguments>(),
+            Self::SendToChild => schema::<SendToChildArguments>(),
+            Self::ListChildren | Self::ListSessions => schema::<NoArguments>(),
+            Self::CancelChild | Self::GetChildResult => schema::<SessionArguments>(),
+            Self::ProposeSession => schema::<ProposeSessionArguments>(),
+            Self::ReadSession => schema::<ReadSessionArguments>(),
+            Self::RenameSession if role == ToolRole::Orchestrator => schema::<RenameArguments>(),
+            Self::RenameSession | Self::ProposeTitle => schema::<TitleArguments>(),
+            Self::RequestReview => schema::<RequestReviewArguments>(),
+            Self::ReportWorkspace => schema::<ReportWorkspaceArguments>(),
+            Self::ShowSvg => schema::<SvgArguments>(),
+            Self::ShowHtml => schema::<HtmlArguments>(),
+            Self::AskUser => schema::<AskUserArguments>(),
         }
+    }
+}
+
+/// The JSON schema of `T` as the tool server lists it: draft-07 with every subschema inlined,
+/// and nothing but types, constraints and the field descriptions ([`tidy`]).
+fn schema<T: JsonSchema>() -> Value {
+    let mut settings = SchemaSettings::draft07();
+    settings.inline_subschemas = true;
+    let mut value = settings
+        .into_generator()
+        .into_root_schema_for::<T>()
+        .to_value();
+    tidy(&mut value);
+    value
+}
+
+/// Removes from `schema` and its properties' and items' schemas what the tool server does not
+/// list: the `$schema`, the struct names (`title`), serde's defaults, the integer formats, the
+/// `null` an optional field's type allows (leaving it out is how a call omits it) and the
+/// struct documentation, which describes the Rust type and not the argument.
+fn tidy(schema: &mut Value) {
+    let Some(object) = schema.as_object_mut() else {
+        return;
+    };
+    for key in ["$schema", "title", "default", "format"] {
+        object.remove(key);
+    }
+    if let Some(Value::Array(types)) = object.get_mut("type") {
+        types.retain(|kind| kind != "null");
+        if let [kind] = types.as_slice() {
+            let kind = kind.clone();
+            object.insert("type".to_owned(), kind);
+        }
+    }
+    if object.get("type").and_then(Value::as_str) == Some("object") {
+        object.remove("description");
+    }
+    if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
+        properties.values_mut().for_each(tidy);
+    }
+    if let Some(items) = object.get_mut("items") {
+        tidy(items);
     }
 }
