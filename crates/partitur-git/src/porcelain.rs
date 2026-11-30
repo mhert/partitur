@@ -647,6 +647,23 @@ Binary files a/h b/i and b/h b/i differ
     }
 
     #[test]
+    fn a_header_whose_halves_do_not_both_carry_their_prefix_is_not_split() {
+        // A mode-only change has no `---` and `+++` lines, so the header's guess stays.
+        let text = "diff --git a/ab c/ab
+old mode 100644
+new mode 100755
+diff --git c/ab b/ab
+old mode 100644
+new mode 100755
+";
+
+        let diff = parse_diff(text);
+
+        let paths: Vec<_> = diff.files.iter().map(|file| file.path.as_str()).collect();
+        assert_eq!(paths, ["a/ab c/ab", "ab"]);
+    }
+
+    #[test]
     fn parse_diff_trusts_the_file_header_lines_over_the_diff_line() {
         let text = "diff --git a/guess b/guess
 --- a/real b/path
