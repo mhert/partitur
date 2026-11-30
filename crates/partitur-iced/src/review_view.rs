@@ -5,8 +5,7 @@
 //! Under the breadcrumb a header reads `Review N · <from>..<to> · K commits · requested HH:MM`
 //! and where the review stands: `waiting` while it is open, else its decision and who made it
 //! (`approved by you`). Under it stand the agent's summary, a note when history was rewritten
-//! since the last review, and, once a review follows a request for changes, the switch between
-//! `This round` and `Since last approval`.
+//! since the last review.
 //!
 //! Under the summary stands a row of pickers. The first reads `All N commits`, or the commit
 //! whose diff alone is shown; its menu lists the commits, oldest first, and `All N commits`,
@@ -14,9 +13,10 @@
 //! files, and a pick scrolls the diff to that file, unfolding it first, and never stays picked.
 //! The third, shown once the session has more than one review, reads the review on screen;
 //! its menu opens any of them. A click on a picker opens its menu over the diff; a pick, a
-//! second click, a click beside the menu, Escape, another picker or leaving the tab closes
-//! it. While the commits and the diff load, or failed to, the first two read `Commits` and
-//! `Files` and open nothing. The scope switch stands at the row's right end.
+//! second click, a click on the diff beside the menu, Escape, Enter, another picker, a new
+//! load or leaving the tab closes it. While the commits and the diff load, or failed to, the first two read `Commits` and
+//! `Files` and open nothing. Once a review follows a request for changes, the switch between
+//! `This round` and `Since last approval` stands at the row's right end.
 //!
 //! Below that the unified diff takes the window's whole width. While one commit is picked
 //! its whole message leads the diff and scrolls away with it: a row with its short hash and
@@ -209,7 +209,7 @@ impl Followed {
 /// a review that was not can now be decided, as a new one once its turn ended. It also loads
 /// when the review the tab shows has no load yet, as when a first review opened, or the
 /// history holding it finished loading, while the tab showed. A session without a review yet
-/// loads nothing; any other failure shows in the error bar. Then a diff that arrived since is
+/// loads nothing; any other failure shows in the error bar. Each such load closes the open menu. Then a diff that arrived since is
 /// measured, and the task that scrolls the diff back to its start is returned.
 pub(crate) fn follow(state: &mut State, before: &Followed) -> Task<Message> {
     if state.tab != Tab::Review {
@@ -218,11 +218,10 @@ pub(crate) fn follow(state: &mut State, before: &Followed) -> Task<Message> {
     }
     let now = Followed::of(state);
     let moved = now.tab != before.tab || now.session != before.session;
-    if moved {
-        state.review.menu = None;
-    }
     let decidable = now.approvable.is_some() && now.approvable != before.approvable;
     if moved || decidable || state.app.review_needs_load() {
+        // What the open menu listed is no longer what the tab shows.
+        state.review.menu = None;
         match state.app.show_review(None, ReviewScope::Round) {
             Ok(()) | Err(AppError::NoReview(_)) => {}
             Err(error) => {
@@ -1785,6 +1784,43 @@ mod tests {
         let model = fixture.state.app.review_view().unwrap();
         assert_eq!((model.number, model.open), (2, true));
         assert_eq!(model.content, ReviewContent::Loading);
+    }
+
+    #[test]
+    fn a_new_load_closes_the_open_menu() {
+        let mut fixture = on_the_tab();
+        let child = fixture.child.clone();
+        let folder = fixture.child_folder.clone();
+        fixture
+            .state
+            .app
+            .submit_prompt("Changes after review: rename it")
+            .unwrap();
+        let next = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c";
+        fixture.git.set_head(&folder, next);
+        fixture.git.set_merge_base(&folder, HEAD, "HEAD", HEAD);
+        crate::test_support::deliver_tool(
+            &mut fixture.state,
+            child.clone(),
+            PartiturTool::RequestReview {
+                summary: "Renamed it.".into(),
+            },
+        );
+        let _task = settle_git(&mut fixture.state, &fixture.git);
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Menu(Menu::Commits))],
+        );
+        assert_eq!(fixture.state.review.menu, Some(Menu::Commits));
+
+        // The new review loads once it can be decided: the menu of the old one is gone.
+        end_turn(&mut fixture.state, &child);
+
+        assert_eq!(fixture.state.app.review_view().unwrap().number, 2);
+        assert_eq!(fixture.state.review.menu, None);
+        // So Enter approves rather than closing a menu nobody sees.
+        apply(&mut fixture.state, [Message::Key(BareKey::Enter)]);
+        assert_eq!(fixture.state.app.approvable_review(), None);
     }
 
     #[test]

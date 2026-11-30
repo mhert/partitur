@@ -93,7 +93,8 @@ pub enum BareKey {
     /// Enter: the highlighted row is opened, or a waiting gate, a review or a proposed split is
     /// approved.
     Enter,
-    /// Escape: the viewer or the jump panel closes, or the open question on the Session tab is cancelled.
+    /// Escape: the viewer or the jump panel closes, the open question on the Session tab is
+    /// cancelled, or the open menu on the Review tab closes.
     Escape,
     /// N: the new-session sheet opens.
     N,
@@ -646,7 +647,8 @@ fn unix_seconds() -> u64 {
 /// ignored), else the tabs (Tab cycles them, skipping the disabled ones), the Session tab
 /// (Enter approves the gate the session waits at, or else a proposed split; Escape cancels
 /// the open question and the digits 1 to 6 pick its options), the Spec tab
-/// (Enter approves only the gate), the Review tab (Enter approves only the review), G (on
+/// (Enter approves only the gate), the Review tab (Enter approves only the review; Enter and
+/// Escape close its open menu), G (on
 /// every tab: the Spec tab of the oldest waiting gate) and the Projects tab's tree (the arrow keys, Enter, N, A, D and F2).
 fn press(state: &mut State, key: BareKey) -> Task<Message> {
     if state.viewer.is_some() {

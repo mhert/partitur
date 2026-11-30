@@ -659,12 +659,13 @@ session whose `Review` setting is `None` and that has no review from before. Fro
 header with the review's number, its commit range, the number of commits, when it was
 requested and where it stands (`waiting`, `approved by you`, `changes requested by you`,
 `superseded`), then the agent's summary and the note on rewritten history.
-Under them is a row of dropdowns. The first reads `All N commits`: picking a commit from it
+Under them is a row of dropdowns. The first reads `All N commits`, or the commit that is
+picked: picking a commit from it
 shows that commit's diff alone under its whole message (its subject, author, time and every
 line of its body), and `All N commits` the whole range again, without a message. The second reads
 `N files` and lists the changed files with their status letter and counts; picking one
 scrolls the diff to the file. The third appears when the session has more than one review and
-opens any of them read-only. A click beside an open dropdown or `Escape` closes it. The scope
+opens any of them read-only. A click on the diff beside an open dropdown, `Escape` or `Enter` closes it. The scope
 switch stands at the right end of the row. Below, across the whole width of the window, is
 the unified diff with the
 old and new line numbers of each line on an added or removed background, in both themes; long
