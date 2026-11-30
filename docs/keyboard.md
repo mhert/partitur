@@ -52,3 +52,4 @@ command key.
   proposed split.
 - On the Review tab, with the cursor in no field, `Enter` approves the open review and
   nothing else: never a gate or a proposed split, and nothing while an older review is shown.
+  While one of its dropdowns is open, `Enter` and `Escape` only close it.

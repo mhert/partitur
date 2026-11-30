@@ -658,15 +658,18 @@ The Review tab (`Ctrl 5`) shows the selected session's latest review. It is disa
 session whose `Review` setting is `None` and that has no review from before. From the top: a
 header with the review's number, its commit range, the number of commits, when it was
 requested and where it stands (`waiting`, `approved by you`, `changes requested by you`,
-`superseded`), then the agent's summary, the note on rewritten history and the scope switch.
-On the left the commits are listed: a click shows that commit's diff alone, a second click
-the whole range again. Under them stand the changed files, with their status letter and
-counts (a click scrolls the diff to the file), and, when the session has more than one
-review, the reviews, any of which opens read-only. On the right is the unified diff with the
+`superseded`), then the agent's summary and the note on rewritten history.
+Under them is a row of dropdowns. The first reads `All N commits`: picking a commit from it
+shows that commit's diff alone, and `All N commits` the whole range again. The second reads
+`N files` and lists the changed files with their status letter and counts; picking one
+scrolls the diff to the file. The third appears when the session has more than one review and
+opens any of them read-only. A click beside an open dropdown or `Escape` closes it. The scope
+switch stands at the right end of the row. Below, across the whole width of the window, is
+the unified diff with the
 old and new line numbers of each line on an added or removed background, in both themes; long
 lines scroll sideways. A file of more than 5 000 changed lines, and every file once the diff
 passes 20 000 lines, starts folded as `N lines, show`; a binary file reads `binary`. The
-pane says `loading…` while git reads, and shows the error with `retry` when it fails. With a
+tab says `loading…` while git reads, and shows the error with `retry` when it fails. With a
 review open a bar at the foot holds `Approve`, `Request changes` and what approving sends;
 without one the tab shows the latest review read-only.
 

@@ -6,10 +6,19 @@
 //! and where the review stands: `waiting` while it is open, else its decision and who made it
 //! (`approved by you`). Under it stand the agent's summary, a note when history was rewritten
 //! since the last review, and, once a review follows a request for changes, the switch between
-//! `This round` and `Since last approval`. On the left the commits are listed (a click shows
-//! that commit's diff alone, a second click the whole range again), then the changed files (a
-//! click scrolls the diff to the file, unfolding it first), then, when the session has more
-//! than one, its reviews, any of which opens. On the right is the unified diff in the
+//! `This round` and `Since last approval`.
+//!
+//! Under the summary stands a row of pickers. The first reads `All N commits`, or the commit
+//! whose diff alone is shown; its menu lists the commits, oldest first, and `All N commits`,
+//! which shows the whole range again. The second reads `N files`; its menu lists the changed
+//! files, and a pick scrolls the diff to that file, unfolding it first, and never stays picked.
+//! The third, shown once the session has more than one review, reads the review on screen;
+//! its menu opens any of them. A click on a picker opens its menu over the diff; a pick, a
+//! second click, a click beside the menu, Escape, another picker or leaving the tab closes
+//! it. While the commits and the diff load, or failed to, the first two read `Commits` and
+//! `Files` and open nothing. The scope switch stands at the row's right end.
+//!
+//! Below that the unified diff takes the window's whole width, in the
 //! monospaced font: per file a header with its path and counts, then its hunks, each line with
 //! its old and new line numbers on the theme's added or removed background. A large file
 //! starts folded behind an `N lines, show` button, and a binary file reads `binary`. Every row
@@ -25,7 +34,8 @@
 //! has no load yet ([`follow`]).
 //!
 //! While the review is open a bar at the foot approves it (also with Enter, which on this tab
-//! approves nothing else, and nothing while an older review is shown), asks for changes and
+//! approves nothing else, nothing while an older review is shown, and only closes a menu
+//! that is open), asks for changes and
 //! tells what approving sends. Both buttons are
 //! enabled only while the review can be decided, which an archived session or one in a turn
 //! cannot. Asking for changes opens the Session tab with `Changes after review: ` before the
@@ -35,7 +45,8 @@ use std::sync::Arc;
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Column, Id, Space, button, column, container, operation, responsive, row, scrollable, text,
+    Column, Id, Space, button, column, container, mouse_area, opaque, operation, responsive, row,
+    scrollable, stack, text,
 };
 use iced::{Alignment, Element, Length, Padding, Size, Task, alignment};
 use partitur_core::{
@@ -45,6 +56,7 @@ use partitur_core::{
 };
 
 use crate::app::{self, Message, State, Tab};
+use crate::icon::{Icon, icon};
 use crate::{
     badge, branch_controls, breadcrumb, clock, layout, session_view, status_pills, style, theme,
 };
@@ -67,8 +79,26 @@ const FOLD: f32 = 30.0;
 /// The space under each file of the diff.
 const FILE_GAP: f32 = 12.0;
 
-/// The width of the commit and file lists.
-const LIST_WIDTH: f32 = 300.0;
+/// The space left and right of every row of the diff, inside the row's background.
+const GUTTER: f32 = 20.0;
+
+/// The width of the commits picker.
+const COMMITS_WIDTH: f32 = 300.0;
+
+/// The width of the files picker.
+const FILES_WIDTH: f32 = 120.0;
+
+/// The width of the reviews picker.
+const PAST_WIDTH: f32 = 250.0;
+
+/// The space between two pickers.
+const PICKER_GAP: f32 = 8.0;
+
+/// The width of an open menu, wide enough for a path with its counts.
+const MENU_WIDTH: f32 = 520.0;
+
+/// The height an open menu grows to before it scrolls.
+const MENU_HEIGHT: f32 = 320.0;
 
 /// The width of a line number column.
 const NUMBER_WIDTH: f32 = 44.0;
@@ -88,6 +118,9 @@ const ROW_SLACK: f32 = 24.0;
 /// How far above and below the viewport the diff's rows are built too.
 const MARGIN: f32 = 20.0 * LINE;
 
+/// The side of a picker's chevron.
+const CHEVRON: f32 = 10.0;
+
 /// How many characters of a commit hash are shown.
 const SHORT: usize = 7;
 
@@ -97,11 +130,24 @@ const LOADING: &str = "loading…";
 /// The note of a review whose range starts at a merge base, since history was rewritten.
 const REWRITTEN: &str = "history was rewritten since the last review";
 
-/// What the Review tab remembers between frames: how far the diff is scrolled down, as its
-/// scrollable last reported it, and the width of the widest row of the loaded diff, measured
-/// once per load.
+/// A menu of the row of pickers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    /// The commits of the review, and all of them.
+    Commits,
+    /// The changed files.
+    Files,
+    /// The session's reviews.
+    Past,
+}
+
+/// What the Review tab remembers between frames: the menu that is open, how far the diff is
+/// scrolled down, as its scrollable last reported it, and the width of the widest row of the
+/// loaded diff, measured once per load.
 #[derive(Debug, Default)]
 pub(crate) struct ReviewState {
+    /// The picker's menu that is open.
+    menu: Option<Menu>,
     /// How far the diff is scrolled down.
     top: f32,
     /// The diff `widest` was measured for.
@@ -113,6 +159,8 @@ pub(crate) struct ReviewState {
 /// An interaction on the Review tab.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ReviewMessage {
+    /// This menu is to open, or to close when it is the open one.
+    Menu(Menu),
     /// The shown review is to be shown in this scope.
     Scope(ReviewScope),
     /// This review of the session is to be shown, in its own range.
@@ -159,10 +207,14 @@ impl Followed {
 /// measured, and the task that scrolls the diff back to its start is returned.
 pub(crate) fn follow(state: &mut State, before: &Followed) -> Task<Message> {
     if state.tab != Tab::Review {
+        state.review.menu = None;
         return Task::none();
     }
     let now = Followed::of(state);
     let moved = now.tab != before.tab || now.session != before.session;
+    if moved {
+        state.review.menu = None;
+    }
     let decidable = now.approvable.is_some() && now.approvable != before.approvable;
     if moved || decidable || state.app.review_needs_load() {
         match state.app.show_review(None, ReviewScope::Round) {
@@ -219,9 +271,21 @@ fn widest(diff: &Diff) -> f32 {
     widest + ROW_SLACK
 }
 
-/// Applies `message` to `state`; what the core refuses shows in the error bar.
+/// Applies `message` to `state`; what the core refuses shows in the error bar. Every message
+/// but a scroll of the diff closes the open menu, and [`ReviewMessage::Menu`] then opens its
+/// menu unless that was the open one.
 pub(crate) fn update(state: &mut State, message: ReviewMessage) -> Task<Message> {
+    let open = match message {
+        ReviewMessage::Scrolled(_) => state.review.menu,
+        _ => state.review.menu.take(),
+    };
     match message {
+        ReviewMessage::Menu(menu) => {
+            if open != Some(menu) {
+                state.review.menu = Some(menu);
+            }
+            Task::none()
+        }
         ReviewMessage::Scope(scope) => {
             let shown = state.app.review_view().map(|model| model.review.id);
             show(state, shown, scope)
@@ -250,10 +314,20 @@ pub(crate) fn update(state: &mut State, message: ReviewMessage) -> Task<Message>
     }
 }
 
+/// What Escape does on the Review tab: it closes the open menu.
+pub(crate) fn press_escape(state: &mut State) -> Task<Message> {
+    state.review.menu = None;
+    Task::none()
+}
+
 /// What Enter does on the Review tab when no widget took the key: it approves the open review
 /// when the tab shows it and it can be decided, then shows the transcript's end; otherwise
-/// nothing, as while an older review is shown read-only.
+/// nothing, as while an older review is shown read-only. While a menu is open it only closes
+/// the menu.
 pub(crate) fn press_enter(state: &mut State) -> Task<Message> {
+    if state.review.menu.take().is_some() {
+        return Task::none();
+    }
     let Some(approvable) = state.app.approvable_review() else {
         return Task::none();
     };
@@ -366,27 +440,28 @@ pub(crate) fn view<'a>(
         Padding::ZERO.top(16).bottom(12),
     ));
     page = page.push(style::hairline(|tokens| tokens.border_soft));
-    let body = row![
-        container(scrollable(lists(model)).height(Length::Fill))
-            .width(LIST_WIDTH)
-            .padding(Padding::ZERO.top(12).right(12)),
-        container(Space::new())
-            .width(1)
-            .height(Length::Fill)
-            .style(style::fill(|tokens| tokens.border_soft)),
-        container(pane(&model.content, review))
+    let body: Element<'a, Message> = match &model.content {
+        ReviewContent::Loaded { .. } => container(pane(&model.content, review))
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding(Padding::ZERO.top(12).left(12)),
-    ];
-    page = page.push(layout::framed(body, Padding::ZERO).height(Length::Fill));
+            .into(),
+        ReviewContent::Loading | ReviewContent::Failed(_) => {
+            layout::framed(pane(&model.content, review), Padding::ZERO.top(12))
+                .height(Length::Fill)
+                .into()
+        }
+    };
+    page = page.push(match review.menu.and_then(|menu| menu_panel(model, menu)) {
+        Some(menu) => stack![body, menu].into(),
+        None => body,
+    });
     if model.open {
         page = page.push(bar(approvable));
     }
     page.into()
 }
 
-/// The header, the summary, the note on rewritten history and the scope switch.
+/// The header, the summary, the note on rewritten history and the row of pickers.
 fn heading<'a>(model: &ReviewView) -> Element<'a, Message> {
     let review = &model.review;
     let commits = match &model.content {
@@ -415,9 +490,52 @@ fn heading<'a>(model: &ReviewView) -> Element<'a, Message> {
                 .style(style::ink(|tokens| tokens.asks_you.fg)),
         );
     }
+    heading.push(pickers(model)).into()
+}
+
+/// The row of pickers: commits, files and, with more than one, the session's reviews, then
+/// the scope switch at the right end once "since the last approval" differs from the round.
+fn pickers<'a>(model: &ReviewView) -> Element<'a, Message> {
+    let (commits, files) = match &model.content {
+        ReviewContent::Loaded { commits, diff, .. } => {
+            let label = match picked_commit(commits, &model.scope) {
+                Some(commit) => commit_label(commit),
+                None if matches!(model.scope, ReviewScope::Commit(_)) => "Commits".to_owned(),
+                None => all_commits(commits.len()),
+            };
+            (Some(label), Some(file_count(diff.files.len())))
+        }
+        ReviewContent::Loading | ReviewContent::Failed(_) => (None, None),
+    };
+    let mut pickers = row![
+        picker(
+            "review-commits",
+            commits.clone().unwrap_or_else(|| "Commits".to_owned()),
+            COMMITS_WIDTH,
+            commits.map(|_| Menu::Commits),
+        ),
+        picker(
+            "review-files",
+            files.clone().unwrap_or_else(|| "Files".to_owned()),
+            FILES_WIDTH,
+            files.map(|_| Menu::Files),
+        ),
+    ]
+    .spacing(PICKER_GAP)
+    .align_y(Alignment::Center);
+    let shown = model.past.iter().find(|past| past.id == model.review.id);
+    if let Some(shown) = shown.filter(|_| model.past.len() > 1) {
+        pickers = pickers.push(picker(
+            "review-past",
+            past_label(shown),
+            PAST_WIDTH,
+            Some(Menu::Past),
+        ));
+    }
+    pickers = pickers.push(Space::new().width(Length::Fill));
     if model.offers_since_approval {
         let since = model.scope == ReviewScope::SinceApproval;
-        heading = heading.push(branch_controls::switch(
+        pickers = pickers.push(branch_controls::switch(
             &[
                 (false, "This round", false),
                 (true, "Since last approval", false),
@@ -439,7 +557,171 @@ fn heading<'a>(model: &ReviewView) -> Element<'a, Message> {
             }),
         ));
     }
-    heading.into()
+    pickers.into()
+}
+
+/// A picker, found by `id`: `label`, cut off at `width`, and a chevron; a click opens `menu`,
+/// and nothing while there is none to open.
+fn picker<'a>(
+    id: &'static str,
+    label: String,
+    width: f32,
+    menu: Option<Menu>,
+) -> Element<'a, Message> {
+    let label = container(text(label).size(theme::SMALL).wrapping(Wrapping::None))
+        .width(Length::Fill)
+        .clip(true);
+    let chevron = icon(Icon::ChevronDown, |tokens| tokens.muted)
+        .width(CHEVRON)
+        .height(CHEVRON);
+    container(
+        button(row![label, chevron].spacing(6).align_y(Alignment::Center))
+            .width(width)
+            .padding(branch_controls::PICKER_PADDING)
+            .style(style::outlined_button)
+            .on_press_maybe(menu.map(|menu| Message::Review(ReviewMessage::Menu(menu)))),
+    )
+    .id(id)
+    .into()
+}
+
+/// The open `menu` over the diff, under its picker: its entries in a card that scrolls once
+/// it is taller than [`MENU_HEIGHT`], over a layer that closes the menu on a click beside it.
+/// `None` when the menu has nothing to list, as the commits while they load.
+fn menu_panel<'a>(model: &ReviewView, menu: Menu) -> Option<Element<'a, Message>> {
+    let entries = entries(model, menu);
+    if entries.is_empty() {
+        return None;
+    }
+    let offset = match menu {
+        Menu::Commits => 0.0,
+        Menu::Files => COMMITS_WIDTH + PICKER_GAP,
+        Menu::Past => COMMITS_WIDTH + FILES_WIDTH + 2.0 * PICKER_GAP,
+    };
+    let mut list = Column::new().spacing(2);
+    for (label, selected, message) in entries {
+        let style = if selected {
+            style::selected_row_button
+        } else {
+            style::row_button
+        };
+        list = list.push(
+            button(text(label).size(theme::SMALL).wrapping(Wrapping::None))
+                .width(Length::Fill)
+                .padding([4, 8])
+                .style(style)
+                .on_press(Message::Review(message)),
+        );
+    }
+    let card = container(scrollable(list))
+        .width(MENU_WIDTH)
+        .max_height(MENU_HEIGHT)
+        .padding(4)
+        .clip(true)
+        .style(style::card);
+    let beside = mouse_area(Space::new().width(Length::Fill).height(Length::Fill))
+        .on_press(Message::Review(ReviewMessage::Menu(menu)));
+    let placed = layout::framed(
+        row![Space::new().width(offset), opaque(card)],
+        Padding::ZERO.top(2),
+    );
+    Some(stack![beside, placed].into())
+}
+
+/// The entries of `menu`: each one's label, whether it is the one shown, and what a pick
+/// sends.
+fn entries(model: &ReviewView, menu: Menu) -> Vec<(String, bool, ReviewMessage)> {
+    let loaded = match &model.content {
+        ReviewContent::Loaded { commits, diff, .. } => Some((commits, diff)),
+        ReviewContent::Loading | ReviewContent::Failed(_) => None,
+    };
+    match (menu, loaded) {
+        (Menu::Commits, Some((commits, _))) => {
+            let all = !matches!(model.scope, ReviewScope::Commit(_));
+            let picked = picked_commit(commits, &model.scope);
+            std::iter::once((
+                all_commits(commits.len()),
+                all,
+                ReviewMessage::Scope(ReviewScope::Round),
+            ))
+            .chain(commits.iter().map(|commit| {
+                (
+                    commit_label(commit),
+                    picked.is_some_and(|picked| picked.sha == commit.sha),
+                    ReviewMessage::Scope(ReviewScope::Commit(commit.sha.clone())),
+                )
+            }))
+            .collect()
+        }
+        (Menu::Files, Some((_, diff))) => diff
+            .files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| {
+                let label = format!(
+                    "{} {}  +{} −{}",
+                    status_letter(file.status),
+                    file_path(file),
+                    file.added,
+                    file.removed
+                );
+                (label, false, ReviewMessage::ScrollToFile(index))
+            })
+            .collect(),
+        (Menu::Past, _) => model
+            .past
+            .iter()
+            .map(|past| {
+                (
+                    past_label(past),
+                    past.id == model.review.id,
+                    ReviewMessage::Past(past.id.clone()),
+                )
+            })
+            .collect(),
+        (Menu::Commits | Menu::Files, None) => Vec::new(),
+    }
+}
+
+/// The commit of `commits` whose diff alone `scope` shows: none for a range, and none when
+/// no commit has that hash, as after a new review loaded.
+fn picked_commit<'c>(commits: &'c [CommitInfo], scope: &ReviewScope) -> Option<&'c CommitInfo> {
+    let ReviewScope::Commit(sha) = scope else {
+        return None;
+    };
+    commits.iter().find(|commit| commit.sha == *sha)
+}
+
+/// What the commits picker reads for the whole range of `count` commits.
+fn all_commits(count: usize) -> String {
+    match count {
+        1 => "All 1 commit".to_owned(),
+        count => format!("All {count} commits"),
+    }
+}
+
+/// What the files picker reads for `count` changed files.
+fn file_count(count: usize) -> String {
+    match count {
+        1 => "1 file".to_owned(),
+        count => format!("{count} files"),
+    }
+}
+
+/// A commit in the picker and its menu: its short hash and its subject.
+fn commit_label(commit: &CommitInfo) -> String {
+    format!("{} {}", short(&commit.sha), commit.subject)
+}
+
+/// A review in the picker and its menu: its number, its range and where it stands.
+fn past_label(past: &PastReview) -> String {
+    format!(
+        "Review {} · {}..{} · {}",
+        past.number,
+        short(&past.from),
+        short(&past.to),
+        standing(past.decision.is_none(), past.decision)
+    )
 }
 
 /// Where a review stands: `waiting` while `open`, else its `decision` and who made it.
@@ -465,97 +747,6 @@ fn short(sha: &str) -> String {
     sha.chars().take(SHORT).collect()
 }
 
-/// The left column: the commits and files of the loaded scope, and the session's reviews when
-/// it has more than one.
-fn lists<'a>(model: &ReviewView) -> Element<'a, Message> {
-    let mut lists = Column::new().spacing(2);
-    if let ReviewContent::Loaded { commits, diff, .. } = &model.content {
-        lists = lists.push(list_heading("Commits"));
-        for commit in commits.iter() {
-            lists = lists.push(commit_row(commit, &model.scope));
-        }
-        lists = lists.push(list_heading("Files"));
-        for (index, file) in diff.files.iter().enumerate() {
-            let label = format!(
-                "{} {}  +{} −{}",
-                status_letter(file.status),
-                file_path(file),
-                file.added,
-                file.removed
-            );
-            lists = lists.push(list_button(
-                label,
-                false,
-                ReviewMessage::ScrollToFile(index),
-            ));
-        }
-    }
-    if model.past.len() > 1 {
-        lists = lists.push(list_heading("Reviews"));
-        for past in &model.past {
-            lists = lists.push(past_row(past, &model.review.id));
-        }
-    }
-    lists.into()
-}
-
-/// A heading over one of the lists.
-fn list_heading<'a>(label: &'static str) -> Element<'a, Message> {
-    container(
-        text(label)
-            .size(theme::SMALL)
-            .font(theme::UI_SEMIBOLD)
-            .style(style::muted),
-    )
-    .padding(Padding::ZERO.top(10).bottom(4))
-    .into()
-}
-
-/// A row of a list that sends `message`, on the selection colour when `selected`.
-fn list_button<'a>(label: String, selected: bool, message: ReviewMessage) -> Element<'a, Message> {
-    let style = if selected {
-        style::selected_row_button
-    } else {
-        style::row_button
-    };
-    button(text(label).size(theme::SMALL).wrapping(Wrapping::None))
-        .width(Length::Fill)
-        .padding([3, 6])
-        .style(style)
-        .on_press(Message::Review(message))
-        .into()
-}
-
-/// A commit's row: `●` when its diff alone is shown, which a click leaves, else `○`, which a
-/// click shows.
-fn commit_row<'a>(commit: &CommitInfo, scope: &ReviewScope) -> Element<'a, Message> {
-    let selected = matches!(scope, ReviewScope::Commit(sha) if *sha == commit.sha);
-    let (mark, next) = if selected {
-        ("●", ReviewScope::Round)
-    } else {
-        ("○", ReviewScope::Commit(commit.sha.clone()))
-    };
-    let label = format!("{mark} {} {}", short(&commit.sha), commit.subject);
-    list_button(label, selected, ReviewMessage::Scope(next))
-}
-
-/// A row of the session's reviews, on the selection colour for the one `shown`: the number and
-/// range, and on a line of its own where the review stands, so neither is cut off.
-fn past_row<'a>(past: &PastReview, shown: &ReviewId) -> Element<'a, Message> {
-    let label = format!(
-        "Review {} · {}..{}\n{}",
-        past.number,
-        short(&past.from),
-        short(&past.to),
-        standing(past.decision.is_none(), past.decision)
-    );
-    list_button(
-        label,
-        past.id == *shown,
-        ReviewMessage::Past(past.id.clone()),
-    )
-}
-
 /// The letter that tells how a file changed.
 fn status_letter(status: FileStatus) -> &'static str {
     match status {
@@ -574,7 +765,7 @@ fn file_path(file: &FileDiff) -> String {
     }
 }
 
-/// The right pane: `loading…`, the error with a retry link, or the diff (see [`diff_rows`]).
+/// The body: `loading…`, the error with a retry link, or the diff (see [`diff_rows`]).
 fn pane<'a>(content: &ReviewContent, review: &ReviewState) -> Element<'a, Message> {
     match content {
         ReviewContent::Loading => text(LOADING).style(style::muted).into(),
@@ -651,9 +842,15 @@ fn diff_rows<'a>(
 }
 
 /// How wide the diff's rows are in a pane `available` wide: the whole pane, or the `widest`
-/// row where that is wider, so the diff scrolls sideways rather than cutting it off.
+/// row with its gutters where that is wider, so the diff scrolls sideways rather than
+/// cutting it off.
 fn content_width(widest: f32, available: f32) -> f32 {
-    widest.max(available)
+    (widest + 2.0 * GUTTER).max(available)
+}
+
+/// The room every row of the diff keeps left and right.
+fn gutter() -> Padding {
+    Padding::ZERO.left(GUTTER).right(GUTTER)
 }
 
 /// One file of the diff, as tall as [`file_height`] says: its header, then its hunks, the
@@ -680,6 +877,7 @@ fn file_section<'a>(
         .spacing(12),
     )
     .height(FILE_HEADER)
+    .padding(gutter())
     .align_y(Alignment::Center);
     let mut section = Column::new().push(header);
     if file.binary {
@@ -694,6 +892,7 @@ fn file_section<'a>(
                     .on_press(Message::Review(ReviewMessage::Expand(index))),
             )
             .height(FOLD)
+            .padding(gutter())
             .align_y(Alignment::Center),
         );
     } else {
@@ -735,6 +934,7 @@ fn fixed<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(content)
         .height(LINE)
         .width(Length::Fill)
+        .padding(gutter())
         .align_y(Alignment::Center)
         .into()
 }
@@ -762,6 +962,7 @@ fn diff_line<'a>(line: &DiffLine) -> Element<'a, Message> {
     )
     .height(LINE)
     .width(Length::Fill)
+    .padding(gutter())
     .align_y(Alignment::Center)
     .style(style::diff_line(line.kind))
     .into()
@@ -1046,12 +1247,13 @@ mod tests {
             format!("Review 1 · a1b2c3d..e4f5a6b · 2 commits · requested {requested} · waiting");
         assert_eq!(shown(&mut ui, &header), 1);
         assert_eq!(shown(&mut ui, "Added the retry loop."), 1);
-        assert_eq!(shown(&mut ui, "Commits"), 1);
-        assert_eq!(shown(&mut ui, "Files"), 1);
-        assert_eq!(shown(&mut ui, "○ c3d4e5f feat: add the retry loop"), 1);
-        assert_eq!(shown(&mut ui, "○ e4f5a6b fix: count the attempts"), 1);
-        assert_eq!(shown(&mut ui, "M crates/git/src/cli.rs  +1 −1"), 1);
-        assert_eq!(shown(&mut ui, "A crates/git/src/retry.rs  +1 −0"), 1);
+        assert_eq!(shown(&mut ui, "All 2 commits"), 1);
+        assert_eq!(shown(&mut ui, "2 files"), 1);
+        // The lists are menus now, closed until their picker is clicked.
+        assert_eq!(shown(&mut ui, "c3d4e5f feat: add the retry loop"), 0);
+        assert_eq!(shown(&mut ui, "A crates/git/src/retry.rs  +1 −0"), 0);
+        // One review has no other review to open.
+        assert!(ui.find(Id::new("review-past")).is_err());
         assert_eq!(shown(&mut ui, "crates/git/src/cli.rs"), 1);
         assert_eq!(shown(&mut ui, "+1 −1"), 1);
         assert_eq!(shown(&mut ui, "+1 −0"), 1);
@@ -1073,25 +1275,27 @@ mod tests {
         // One review has nothing to switch to, and no change request came before it.
         assert_eq!(shown(&mut ui, "This round"), 0);
 
-        ui.click("○ c3d4e5f feat: add the retry loop").unwrap();
-        ui.click("A crates/git/src/retry.rs  +1 −0").unwrap();
+        ui.click("All 2 commits").unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
         assert_eq!(
-            ui.into_messages().collect::<Vec<_>>(),
-            [
-                Message::Review(ReviewMessage::Scope(ReviewScope::Commit("c3d4e5f6".into()))),
-                Message::Review(ReviewMessage::ScrollToFile(1)),
-            ]
+            messages,
+            [Message::Review(ReviewMessage::Menu(Menu::Commits))]
         );
-        let _task = apply_one(
-            &mut fixture.state,
-            Message::Review(ReviewMessage::ScrollToFile(1)),
-        );
-        apply(
-            &mut fixture.state,
+        apply(&mut fixture.state, messages);
+        let mut ui = simulator(window(&fixture.state));
+        assert_eq!(shown(&mut ui, "All 2 commits"), 2);
+        assert_eq!(shown(&mut ui, "e4f5a6b fix: count the attempts"), 1);
+        ui.click("c3d4e5f feat: add the retry loop").unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(
+            messages,
             [Message::Review(ReviewMessage::Scope(ReviewScope::Commit(
-                "c3d4e5f6".into(),
-            )))],
+                "c3d4e5f6".into()
+            )))]
         );
+        apply(&mut fixture.state, messages);
+        // A pick closes the menu.
+        assert_eq!(fixture.state.review.menu, None);
         let folder = fixture.child_folder.clone();
         fixture
             .git
@@ -1100,12 +1304,136 @@ mod tests {
         let model = fixture.state.app.review_view().unwrap();
         assert_eq!(model.scope, ReviewScope::Commit("c3d4e5f6".into()));
         let mut ui = simulator(window(&fixture.state));
-        assert_eq!(shown(&mut ui, "● c3d4e5f feat: add the retry loop"), 1);
-        ui.click("● c3d4e5f feat: add the retry loop").unwrap();
+        assert_eq!(shown(&mut ui, "c3d4e5f feat: add the retry loop"), 1);
+        assert_eq!(shown(&mut ui, "All 2 commits"), 0);
+        ui.click("c3d4e5f feat: add the retry loop").unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        apply(&mut fixture.state, messages);
+        let mut ui = simulator(window(&fixture.state));
+        ui.click("All 2 commits").unwrap();
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             [Message::Review(ReviewMessage::Scope(ReviewScope::Round))]
         );
+    }
+
+    #[test]
+    fn the_files_menu_jumps_to_a_file() {
+        let mut fixture = on_the_tab();
+        let mut ui = simulator(window(&fixture.state));
+        ui.click("2 files").unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        apply(&mut fixture.state, messages);
+        assert_eq!(fixture.state.review.menu, Some(Menu::Files));
+
+        let mut ui = simulator(window(&fixture.state));
+        assert_eq!(shown(&mut ui, "M crates/git/src/cli.rs  +1 −1"), 1);
+        ui.click("A crates/git/src/retry.rs  +1 −0").unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(messages, [Message::Review(ReviewMessage::ScrollToFile(1))]);
+        apply(&mut fixture.state, messages);
+
+        assert_eq!(fixture.state.review.menu, None);
+        assert!((fixture.state.review.top - 114.0).abs() < f32::EPSILON);
+        let mut ui = simulator(window(&fixture.state));
+        // The closed picker never shows a file as picked.
+        assert_eq!(shown(&mut ui, "2 files"), 1);
+        assert_eq!(shown(&mut ui, "A crates/git/src/retry.rs  +1 −0"), 0);
+    }
+
+    #[test]
+    fn a_menu_closes_on_a_second_click_on_escape_and_when_another_opens() {
+        let mut fixture = on_the_tab();
+        let open = |menu| Message::Review(ReviewMessage::Menu(menu));
+        apply(&mut fixture.state, [open(Menu::Commits)]);
+        assert_eq!(fixture.state.review.menu, Some(Menu::Commits));
+        apply(&mut fixture.state, [open(Menu::Files)]);
+        assert_eq!(fixture.state.review.menu, Some(Menu::Files));
+        // Scrolling the diff under it leaves it open.
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Scrolled(0.0))],
+        );
+        assert_eq!(fixture.state.review.menu, Some(Menu::Files));
+        apply(&mut fixture.state, [open(Menu::Files)]);
+        assert_eq!(fixture.state.review.menu, None);
+
+        apply(
+            &mut fixture.state,
+            [open(Menu::Commits), Message::Key(BareKey::Escape)],
+        );
+        assert_eq!(fixture.state.review.menu, None);
+        assert!(fixture.state.app.review_view().unwrap().open);
+        // Enter closes an open menu and approves nothing.
+        apply(
+            &mut fixture.state,
+            [open(Menu::Commits), Message::Key(BareKey::Enter)],
+        );
+        assert_eq!(fixture.state.review.menu, None);
+        assert!(fixture.state.app.review_view().unwrap().open);
+
+        // Leaving the tab closes it too.
+        apply(
+            &mut fixture.state,
+            [
+                open(Menu::Commits),
+                Message::SelectTab(Tab::Session),
+                Message::SelectTab(Tab::Review),
+            ],
+        );
+        assert_eq!(fixture.state.review.menu, None);
+    }
+
+    #[test]
+    fn picked_commit_is_found_only_in_the_loaded_commits() {
+        let commits = [commit("c3d4e5f6a7b8", "feat: add the retry loop")];
+        let picked = |scope| picked_commit(&commits, &scope);
+        assert_eq!(
+            picked(ReviewScope::Commit("c3d4e5f6a7b8".into())),
+            commits.first()
+        );
+        assert_eq!(picked(ReviewScope::Commit("gone".into())), None);
+        assert_eq!(picked(ReviewScope::Round), None);
+        assert_eq!(picked(ReviewScope::SinceApproval), None);
+    }
+
+    #[test]
+    fn a_commit_gone_from_the_range_leaves_the_picker_unpicked() {
+        let mut fixture = on_the_tab();
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Scope(ReviewScope::Commit(
+                "gone".into(),
+            )))],
+        );
+        let folder = fixture.child_folder.clone();
+        fixture.git.set_diff(&folder, Some("gone^"), "gone", diff());
+        let _task = settle_git(&mut fixture.state, &fixture.git);
+
+        let mut ui = simulator(window(&fixture.state));
+        assert_eq!(shown(&mut ui, "Commits"), 1);
+        assert_eq!(shown(&mut ui, "All 2 commits"), 0);
+        assert_eq!(shown(&mut ui, "crates/git/src/cli.rs"), 1);
+    }
+
+    #[test]
+    fn the_pickers_wait_for_the_load() {
+        let mut fixture = reviewed();
+        apply(&mut fixture.state, [Message::SelectTab(Tab::Review)]);
+        let mut ui = simulator(window(&fixture.state));
+        assert_eq!(shown(&mut ui, "Commits"), 1);
+        assert_eq!(shown(&mut ui, "Files"), 1);
+        ui.click("Commits").unwrap();
+        ui.click("Files").unwrap();
+        assert_eq!(ui.into_messages().count(), 0);
+    }
+
+    #[test]
+    fn one_commit_and_one_file_read_in_the_singular() {
+        assert_eq!(all_commits(1), "All 1 commit");
+        assert_eq!(all_commits(3), "All 3 commits");
+        assert_eq!(file_count(1), "1 file");
+        assert_eq!(file_count(8), "8 files");
     }
 
     #[test]
@@ -1515,10 +1843,12 @@ mod tests {
         let pane = ui.find(Id::new(DIFF)).unwrap().bounds();
         let rows = ui.find(Id::new(DIFF_ROWS)).unwrap().bounds();
 
-        assert!(pane.width > 600.0, "{pane:?}");
+        // The diff leaves the frame: it runs from the window's left edge to its right one.
+        assert!(pane.x.abs() < 1.0, "{pane:?}");
+        assert!(pane.width > layout::FRAME_WIDTH - 20.0, "{pane:?}");
         assert!((rows.width - pane.width).abs() < 1.0, "{rows:?} {pane:?}");
         assert!((content_width(100.0, 887.0) - 887.0).abs() < f32::EPSILON);
-        assert!((content_width(1_200.0, 887.0) - 1_200.0).abs() < f32::EPSILON);
+        assert!((content_width(1_200.0, 887.0) - 1_240.0).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -1554,18 +1884,28 @@ mod tests {
 
         let mut ui = simulator(window(&fixture.state));
         assert_eq!(shown(&mut ui, "This round"), 1);
+        // The reviews picker shows the review on screen, and its menu opens any other.
+        assert_eq!(shown(&mut ui, "Review 2 · e4f5a6b..0f1e2d3 · waiting"), 1);
         ui.click("Since last approval").unwrap();
-        ui.click("Review 1 · a1b2c3d..e4f5a6b\nchanges requested by you")
-            .unwrap();
+        ui.click("Review 2 · e4f5a6b..0f1e2d3 · waiting").unwrap();
         let messages: Vec<Message> = ui.into_messages().collect();
-        let first = model.past.last().unwrap().id.clone();
         assert_eq!(
             messages,
             [
                 Message::Review(ReviewMessage::Scope(ReviewScope::SinceApproval)),
-                Message::Review(ReviewMessage::Past(first)),
+                Message::Review(ReviewMessage::Menu(Menu::Past)),
             ]
         );
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Menu(Menu::Past))],
+        );
+        let mut ui = simulator(window(&fixture.state));
+        ui.click("Review 1 · a1b2c3d..e4f5a6b · changes requested by you")
+            .unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        let first = model.past.last().unwrap().id.clone();
+        assert_eq!(messages, [Message::Review(ReviewMessage::Past(first))]);
         apply(&mut fixture.state, messages);
         let model = fixture.state.app.review_view().unwrap();
         assert_eq!((model.number, model.open), (1, false));

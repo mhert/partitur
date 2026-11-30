@@ -680,6 +680,7 @@ fn press(state: &mut State, key: BareKey) -> Task<Message> {
         BareKey::Digit(digit) if state.tab == Tab::Session => {
             return question::press_digit(state, digit);
         }
+        BareKey::Escape if state.tab == Tab::Review => return review_view::press_escape(state),
         BareKey::Escape | BareKey::Digit(_) => return Task::none(),
         BareKey::Enter if state.tab == Tab::Session => return flow::press_enter(state),
         BareKey::Enter if state.tab == Tab::Spec => return flow::press_enter_on_spec(state),
