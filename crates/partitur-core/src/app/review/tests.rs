@@ -1853,6 +1853,34 @@ mod load {
     }
 
     #[test]
+    fn settling_stops_an_app_that_keeps_asking() {
+        let mut family = family();
+        let session = open(&mut family);
+        let dir = folder(&family.fixture, &session);
+        let root_retry = |family: &mut Family, rounds| {
+            family.fixture.git.fail_next(GitOp::Diff, &dir);
+            family
+                .fixture
+                .app
+                .show_review(None, ReviewScope::Commit("c1".into()))
+                .unwrap();
+            crate::testing::settle_within(&mut family.fixture.app, &family.fixture.git, rounds)
+        };
+
+        // The root retry needs a second round, which one round does not give.
+        let errors = root_retry(&mut family, 1);
+        assert!(
+            matches!(errors.as_slice(), [AppError::Git(crate::git::GitError::Unavailable(text))]
+                if text == "git was still asked after 1 rounds"),
+            "{errors:?}"
+        );
+        assert_eq!(content(&family), ReviewContent::Loading);
+
+        assert!(root_retry(&mut family, 2).is_empty());
+        assert!(matches!(content(&family), ReviewContent::Loaded { .. }));
+    }
+
+    #[test]
     fn a_root_commit_that_fails_again_shows_the_error() {
         let mut family = family();
         let session = open(&mut family);

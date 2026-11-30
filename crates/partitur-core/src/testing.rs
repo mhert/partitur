@@ -812,7 +812,8 @@ fn settle_store(
     errors
 }
 
-/// How many rounds of events [`apply_store`] feeds the app before it gives up.
+/// How many rounds of events [`apply_store`] and of answers [`settle`] feed the app before
+/// they give up.
 pub const SETTLE_ROUNDS: usize = 64;
 
 /// The error a [`MemoryStore`] told to fail reports for `path`.
@@ -1520,13 +1521,27 @@ impl Git for MemoryGit {
 /// returns the errors [`apply_git_event`](App::apply_git_event) reported, in order.
 ///
 /// `git` is a clone of the [`MemoryGit`] the app was loaded with, so the requests the app
-/// queues while it applies an answer are answered in the next round.
+/// queues while it applies an answer are answered in the next round. An app that still asks
+/// after [`SETTLE_ROUNDS`] rounds is taken to ask forever, as a broken retry would: the
+/// answering stops and the errors end with [`GitError::Unavailable`] saying so, so a test
+/// fails rather than hangs.
 pub fn settle(app: &mut App, git: &MemoryGit) -> Vec<AppError> {
+    settle_within(app, git, SETTLE_ROUNDS)
+}
+
+/// [`settle`] with at most `rounds` rounds of answers.
+pub fn settle_within(app: &mut App, git: &MemoryGit, rounds: usize) -> Vec<AppError> {
     let mut errors = Vec::new();
-    loop {
+    for round in 0..=rounds {
         let events = git.answer();
         if events.is_empty() {
-            return errors;
+            break;
+        }
+        if round == rounds {
+            errors.push(AppError::Git(GitError::Unavailable(format!(
+                "git was still asked after {rounds} rounds"
+            ))));
+            break;
         }
         errors.extend(
             events
@@ -1534,6 +1549,7 @@ pub fn settle(app: &mut App, git: &MemoryGit) -> Vec<AppError> {
                 .filter_map(|event| app.apply_git_event(event).err()),
         );
     }
+    errors
 }
 
 /// A [`ToolReply`] that records the answer it is given, for tests.
