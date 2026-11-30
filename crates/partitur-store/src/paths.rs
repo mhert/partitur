@@ -10,6 +10,7 @@ const UPDATE_FILE: &str = "update.json";
 const PROJECTS_DIR: &str = "projects";
 const HISTORY_SUFFIX: &str = "_history.jsonl";
 const META_SUFFIX: &str = "_meta.json";
+const LOCK_FILE: &str = "partitur.lock";
 const SETTINGS_FILE: &str = "settings.toml";
 const INSTRUCTIONS_DIR: &str = "agent-instructions";
 
@@ -19,6 +20,7 @@ const INSTRUCTIONS_DIR: &str = "agent-instructions";
 /// <dir>/projects.json
 /// <dir>/format.json
 /// <dir>/update.json
+/// <dir>/partitur.lock
 /// <dir>/agent-instructions/
 /// <dir>/projects/<project-id>/settings.toml
 /// <dir>/projects/<project-id>/<session-id>/<session-id>_history.jsonl
@@ -50,6 +52,11 @@ impl StatePaths {
     /// The file holding the release version the user dismissed.
     pub fn update_file(&self) -> PathBuf {
         self.data_dir.join(UPDATE_FILE)
+    }
+
+    /// The file whose lock marks the data folder as in use.
+    pub fn lock_file(&self) -> PathBuf {
+        self.data_dir.join(LOCK_FILE)
     }
 
     /// The file holding the settings of `project`.
@@ -114,6 +121,7 @@ mod tests {
         assert_eq!(paths.projects_file(), Path::new("/data/projects.json"));
         assert_eq!(paths.format_file(), Path::new("/data/format.json"));
         assert_eq!(paths.update_file(), Path::new("/data/update.json"));
+        assert_eq!(paths.lock_file(), Path::new("/data/partitur.lock"));
         assert_eq!(
             paths.settings_file(&project),
             Path::new(&format!("/data/projects/{project}/settings.toml"))

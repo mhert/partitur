@@ -82,7 +82,7 @@ fn answer_unstarted(
 
 fn answer(store: &FileStore, query: &FilesQuery) -> Result<FilesAnswer, FilesError> {
     match query {
-        FilesQuery::Scan(root) => scan(root).map(FilesAnswer::Scanned),
+        FilesQuery::Scan(root) => scan_folder(root).map(FilesAnswer::Scanned),
         FilesQuery::Read(path) => match read_text(path) {
             Ok(text) => Ok(FilesAnswer::Read(Some(text))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(FilesAnswer::Read(None)),
@@ -105,7 +105,14 @@ fn read_text(path: &Path) -> io::Result<String> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-fn scan(given: &Path) -> Result<ProjectListing, FilesError> {
+/// Scans the folder `given` as a [`FilesQuery::Scan`] does: resolves it to its canonical path
+/// and lists the repositories and entries in it.
+///
+/// # Errors
+///
+/// [`FilesError::NotADirectory`] when `given` is not a folder, and [`FilesError::Io`] when a
+/// check or the listing fails.
+pub fn scan_folder(given: &Path) -> Result<ProjectListing, FilesError> {
     let root = partitur_core::canonical(given).map_err(|_| FilesError::NotADirectory {
         path: given.to_path_buf(),
     })?;
@@ -218,6 +225,24 @@ mod tests {
             Ok(FilesAnswer::Scanned(listing)) => listing,
             other => panic!("not a listing: {other:?}"),
         }
+    }
+
+    #[test]
+    fn scan_folder_lists_repositories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = partitur_core::canonical(dir.path()).unwrap();
+        fs::create_dir_all(root.join("a/.git")).unwrap();
+        fs::write(root.join("CLAUDE.md"), "rules").unwrap();
+
+        let listing = scan_folder(&root).unwrap();
+
+        assert_eq!(listing.root, root);
+        assert_eq!(listing.entries, ["CLAUDE.md"]);
+        assert_eq!(listing.children.len(), 1);
+        assert!(matches!(
+            scan_folder(&root.join("CLAUDE.md")),
+            Err(FilesError::NotADirectory { .. })
+        ));
     }
 
     #[test]
