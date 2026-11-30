@@ -1293,7 +1293,10 @@ mod tests {
 
         apply(
             &mut fixture.state,
-            [Message::Notifier(NotifierEvent::Clicked(NoticeKey::Update))],
+            [Message::Notifier(NotifierEvent::Clicked {
+                key: NoticeKey::Update,
+                token: None,
+            })],
         );
 
         assert_eq!(fixture.state.app.current_session(), current);
@@ -2584,7 +2587,10 @@ mod tests {
 
         let task = update(
             &mut fixture.state,
-            Message::Notifier(NotifierEvent::Clicked(NoticeKey::Session(child.clone()))),
+            Message::Notifier(NotifierEvent::Clicked {
+                key: NoticeKey::Session(child.clone()),
+                token: None,
+            }),
         );
 
         assert_eq!(fixture.state.app.current_session(), Some(child.clone()));
@@ -2631,9 +2637,10 @@ mod tests {
 
         apply(
             &mut fixture.state,
-            [Message::Notifier(NotifierEvent::Clicked(
-                NoticeKey::Session(child),
-            ))],
+            [Message::Notifier(NotifierEvent::Clicked {
+                key: NoticeKey::Session(child),
+                token: None,
+            })],
         );
 
         assert_eq!(fixture.state.app.current_session(), Some(orchestrator));
@@ -2649,9 +2656,10 @@ mod tests {
 
         apply(
             &mut fixture.state,
-            [Message::Notifier(NotifierEvent::Clicked(
-                NoticeKey::Session(SessionId::new()),
-            ))],
+            [Message::Notifier(NotifierEvent::Clicked {
+                key: NoticeKey::Session(SessionId::new()),
+                token: None,
+            })],
         );
 
         assert_eq!(fixture.state.app.current_session(), current);

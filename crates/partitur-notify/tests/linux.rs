@@ -317,6 +317,14 @@ fn next_event(events: &mut UnboundedReceiver<NotifierEvent>) -> NotifierEvent {
     }
 }
 
+/// A click on the notice of `key`, with the activation token `token`.
+fn clicked(key: NoticeKey, token: Option<&str>) -> NotifierEvent {
+    NotifierEvent::Clicked {
+        key,
+        token: token.map(ToOwned::to_owned),
+    }
+}
+
 fn replaces(call: &Call) -> u32 {
     match call {
         Call::Notify { replaces_id, .. } => *replaces_id,
@@ -334,7 +342,7 @@ fn sender(call: &Call) -> String {
 fn failure(event: NotifierEvent) -> String {
     match event {
         NotifierEvent::Failed(text) => text,
-        NotifierEvent::Clicked(_) => panic!("expected a failure, got {event:?}"),
+        NotifierEvent::Clicked { .. } => panic!("expected a failure, got {event:?}"),
     }
 }
 
@@ -465,7 +473,86 @@ fn a_click_comes_back_as_clicked() {
     notifier.show(notice(&key, "first"));
     bus.settle(&mut notifier, 1);
     bus.emit("ActionInvoked", &(1_u32, "default"));
-    assert_eq!(next_event(&mut events), NotifierEvent::Clicked(key));
+    assert_eq!(next_event(&mut events), clicked(key, None));
+}
+
+#[test]
+fn a_click_carries_the_activation_token_sent_before_it() {
+    let bus = Bus::start();
+    let (mut notifier, mut events) = bus.notifier();
+    let key = key();
+    notifier.show(notice(&key, "first"));
+    bus.settle(&mut notifier, 1);
+    bus.emit("ActivationToken", &(1_u32, "plasma-token-1"));
+    bus.emit("ActionInvoked", &(1_u32, "default"));
+    assert_eq!(
+        next_event(&mut events),
+        clicked(key, Some("plasma-token-1"))
+    );
+}
+
+#[test]
+fn a_token_belongs_to_its_own_notification_only() {
+    let bus = Bus::start();
+    let (mut notifier, mut events) = bus.notifier();
+    let (first, second) = (key(), key());
+    notifier.show(notice(&first, "first"));
+    notifier.show(notice(&second, "second"));
+    bus.settle(&mut notifier, 2);
+    bus.emit("ActivationToken", &(1_u32, "for-the-first"));
+    bus.emit("ActionInvoked", &(2_u32, "default"));
+    assert_eq!(next_event(&mut events), clicked(second, None));
+    bus.emit("ActionInvoked", &(1_u32, "default"));
+    assert_eq!(
+        next_event(&mut events),
+        clicked(first, Some("for-the-first"))
+    );
+}
+
+#[test]
+fn a_token_is_used_for_one_click_only() {
+    let bus = Bus::start();
+    let (mut notifier, mut events) = bus.notifier();
+    let key = key();
+    notifier.show(notice(&key, "first"));
+    bus.settle(&mut notifier, 1);
+    bus.emit("ActivationToken", &(1_u32, "once"));
+    bus.emit("ActionInvoked", &(1_u32, "default"));
+    assert_eq!(next_event(&mut events), clicked(key.clone(), Some("once")));
+    bus.emit("ActionInvoked", &(1_u32, "default"));
+    assert_eq!(next_event(&mut events), clicked(key, None));
+}
+
+#[test]
+fn another_action_uses_up_the_token() {
+    let bus = Bus::start();
+    let (mut notifier, mut events) = bus.notifier();
+    let key = key();
+    notifier.show(notice(&key, "first"));
+    bus.settle(&mut notifier, 1);
+    bus.emit("ActivationToken", &(1_u32, "for-other"));
+    bus.emit("ActionInvoked", &(1_u32, "other"));
+    bus.emit("ActionInvoked", &(1_u32, "default"));
+    assert_eq!(next_event(&mut events), clicked(key, None));
+}
+
+#[test]
+fn a_token_for_a_notification_not_shown_yet_is_not_kept() {
+    let bus = Bus::start();
+    let (mut notifier, mut events) = bus.notifier();
+    let (first, later) = (key(), key());
+    notifier.show(notice(&first, "first"));
+    bus.settle(&mut notifier, 1);
+    // The settling notice was 2, so the next notice will be 3.
+    bus.emit("ActivationToken", &(3_u32, "too-early"));
+    bus.emit("ActivationToken", &("not an id",));
+    // The signals are read in order, so once this click is in, the token was seen.
+    bus.emit("ActionInvoked", &(1_u32, "default"));
+    assert_eq!(next_event(&mut events), clicked(first, None));
+    notifier.show(notice(&later, "later"));
+    bus.settle(&mut notifier, 3);
+    bus.emit("ActionInvoked", &(3_u32, "default"));
+    assert_eq!(next_event(&mut events), clicked(later, None));
 }
 
 #[test]
@@ -481,7 +568,7 @@ fn only_the_default_action_of_a_known_notice_is_a_click() {
     bus.emit("ActionInvoked", &(99_u32, "default"));
     bus.emit("ActionInvoked", &("not an id",));
     bus.emit("ActionInvoked", &(2_u32, "default"));
-    assert_eq!(next_event(&mut events), NotifierEvent::Clicked(second));
+    assert_eq!(next_event(&mut events), clicked(second, None));
 }
 
 #[test]
@@ -506,7 +593,7 @@ fn signals_from_another_sender_are_ignored() {
         )
         .expect("emit the stranger's signal");
     bus.emit("ActionInvoked", &(2_u32, "default"));
-    assert_eq!(next_event(&mut events), NotifierEvent::Clicked(second));
+    assert_eq!(next_event(&mut events), clicked(second, None));
 }
 
 #[test]
@@ -521,7 +608,7 @@ fn a_closed_notice_is_forgotten() {
     bus.emit("NotificationClosed", &(1_u32, 2_u32));
     bus.emit("ActionInvoked", &(1_u32, "default"));
     bus.emit("ActionInvoked", &(2_u32, "default"));
-    assert_eq!(next_event(&mut events), NotifierEvent::Clicked(second));
+    assert_eq!(next_event(&mut events), clicked(second, None));
 }
 
 #[test]
@@ -658,5 +745,5 @@ fn start_uses_the_session_bus_child() {
     let (mut notifier, mut events) = partitur_notify::start();
     let key = key();
     notifier.show(notice(&key, "from start"));
-    assert_eq!(next_event(&mut events), NotifierEvent::Clicked(key));
+    assert_eq!(next_event(&mut events), clicked(key, None));
 }

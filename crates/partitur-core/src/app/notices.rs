@@ -42,8 +42,14 @@ use crate::view_model::scope_label;
 /// What the UI does about a [`NotifierEvent`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotifierOutcome {
-    /// The user clicked the notice for this key; the UI opens what it is about.
-    Clicked(NoticeKey),
+    /// The user clicked the notice for this key; the UI opens what it is about and raises the
+    /// window, with the desktop's permission to do so if the click brought one.
+    Clicked {
+        /// What the clicked notice is about.
+        key: NoticeKey,
+        /// The click's activation token, passed on unchanged.
+        token: Option<String>,
+    },
     /// Showing notices failed, for the first time in this run, with the reason to report.
     Report(String),
     /// Nothing to do.
@@ -93,11 +99,11 @@ impl App {
         self.notifications.take_attention()
     }
 
-    /// Takes up what the notifier reported: a click is handed back for the UI to open, and a
-    /// failure is reported the first time only.
+    /// Takes up what the notifier reported: a click is handed back for the UI to open, with its
+    /// activation token unchanged, and a failure is reported the first time only.
     pub fn apply_notifier_event(&mut self, event: NotifierEvent) -> NotifierOutcome {
         match event {
-            NotifierEvent::Clicked(key) => NotifierOutcome::Clicked(key),
+            NotifierEvent::Clicked { key, token } => NotifierOutcome::Clicked { key, token },
             NotifierEvent::Failed(error) => self
                 .notifications
                 .failed(error)

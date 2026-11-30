@@ -74,7 +74,14 @@ impl Notifier for NoNotifier {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotifierEvent {
     /// The user clicked the notice for this key.
-    Clicked(NoticeKey),
+    Clicked {
+        /// What the clicked notice is about.
+        key: NoticeKey,
+        /// The desktop's permission to bring the window to the front for this click, as text
+        /// the core does not read. Present only where the platform gives one, such as a
+        /// notification server on Wayland.
+        token: Option<String>,
+    },
     /// Showing notices failed, with the reason.
     Failed(String),
 }

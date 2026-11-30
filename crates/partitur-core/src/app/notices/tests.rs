@@ -880,10 +880,31 @@ fn failures_report_once() {
         NotifierOutcome::Nothing
     );
     assert_eq!(
-        fixture
-            .app
-            .apply_notifier_event(NotifierEvent::Clicked(clicked.clone())),
-        NotifierOutcome::Clicked(clicked)
+        fixture.app.apply_notifier_event(NotifierEvent::Clicked {
+            key: clicked.clone(),
+            token: None,
+        }),
+        NotifierOutcome::Clicked {
+            key: clicked,
+            token: None,
+        }
+    );
+}
+
+#[test]
+fn a_click_hands_its_activation_token_on_unchanged() {
+    let mut fixture = fixture();
+    let clicked = key(&SessionId::new());
+
+    assert_eq!(
+        fixture.app.apply_notifier_event(NotifierEvent::Clicked {
+            key: clicked.clone(),
+            token: Some("plasma-token-1".into()),
+        }),
+        NotifierOutcome::Clicked {
+            key: clicked,
+            token: Some("plasma-token-1".into()),
+        }
     );
 }
 

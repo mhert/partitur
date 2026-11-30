@@ -17,6 +17,12 @@
 //! reported as [`NotifierEvent::Clicked`], and `NotificationClosed` forgets that notification.
 //! Both threads share the [`Registry`] of shown notifications.
 //!
+//! A service that hands out activation tokens sends `ActivationToken` just before the
+//! `ActionInvoked` of the same notification. The signal thread keeps that token for a known
+//! notification, one per notification, and the click on it carries the token; a click without
+//! one carries none. The token is dropped with that notification's next `ActionInvoked`,
+//! whatever its action, and when the notification closes, so it is used at most once.
+//!
 //! A connection that cannot be opened, or a call that fails, is reported as
 //! [`NotifierEvent::Failed`]; the worker closes that connection and the next command opens a
 //! new one. A call that gets no answer within ten seconds fails.
@@ -294,26 +300,41 @@ fn read_signals(
     registry: &Mutex<Registry>,
     events: &UnboundedSender<NotifierEvent>,
 ) {
+    let mut tokens = HashMap::new();
     for message in messages.flatten() {
-        if let Some(event) = signal(&message, registry) {
+        if let Some(event) = signal(&message, registry, &mut tokens) {
             let _ = events.unbounded_send(event);
         }
     }
 }
 
-/// Takes up one signal and returns what it reports.
-fn signal(message: &Message, registry: &Mutex<Registry>) -> Option<NotifierEvent> {
+/// Takes up one signal and returns what it reports; `tokens` holds the activation tokens of
+/// the known notifications that have not been clicked yet.
+fn signal(
+    message: &Message,
+    registry: &Mutex<Registry>,
+    tokens: &mut HashMap<u32, String>,
+) -> Option<NotifierEvent> {
     let header = message.header();
     match header.member()?.as_str() {
+        "ActivationToken" => {
+            let (id, token) = message.body().deserialize::<(u32, String)>().ok()?;
+            if registry::lock(registry).key(id).is_some() {
+                tokens.insert(id, token);
+            }
+            None
+        }
         "ActionInvoked" => {
             let (id, action) = message.body().deserialize::<(u32, String)>().ok()?;
+            let token = tokens.remove(&id);
             (action == DEFAULT_ACTION)
                 .then(|| registry::lock(registry).key(id))
                 .flatten()
-                .map(NotifierEvent::Clicked)
+                .map(|key| NotifierEvent::Clicked { key, token })
         }
         "NotificationClosed" => {
             let (id, _reason) = message.body().deserialize::<(u32, u32)>().ok()?;
+            tokens.remove(&id);
             registry::lock(registry).closed(id);
             None
         }

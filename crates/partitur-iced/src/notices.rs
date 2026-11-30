@@ -35,12 +35,18 @@ fn notifier_event(state: &mut State, event: NotifierEvent) -> Task<Message> {
         tracing::warn!(%error, "a desktop notification failed");
     }
     match state.app.apply_notifier_event(event) {
-        NotifierOutcome::Clicked(NoticeKey::Session(notified)) => open(state, &notified),
+        NotifierOutcome::Clicked {
+            key: NoticeKey::Session(notified),
+            ..
+        } => open(state, &notified),
         NotifierOutcome::Report(error) => {
             state.error = Some(error);
             Task::none()
         }
-        NotifierOutcome::Clicked(NoticeKey::Update) => updates::clicked(state),
+        NotifierOutcome::Clicked {
+            key: NoticeKey::Update,
+            ..
+        } => updates::clicked(state),
         NotifierOutcome::Nothing => Task::none(),
     }
 }

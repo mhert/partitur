@@ -5,7 +5,8 @@
 //! shared [`Registry`] as the one shown for its key, in place of any before it.
 //! [`withdraw`](Shown::withdraw) forgets the key. A click on any notice of a key counts while
 //! that key is shown, whether the notice clicked is its newest or an older one the platform still
-//! shows, and [`click`](Shown::click) turns it into [`NotifierEvent::Clicked`]; a click after the
+//! shows, and [`click`](Shown::click) turns it into [`NotifierEvent::Clicked`], without an
+//! activation token, since neither platform gives one; a click after the
 //! key was withdrawn is ignored. [`ended`](Shown::ended) forgets a notice the platform no longer
 //! shows, unless a newer notice of its key took its place.
 //!
@@ -44,7 +45,10 @@ impl Shown {
     pub(crate) fn click(&self, key: &NoticeKey) -> Option<NotifierEvent> {
         registry::lock(&self.registry)
             .id(key)
-            .map(|_| NotifierEvent::Clicked(key.clone()))
+            .map(|_| NotifierEvent::Clicked {
+                key: key.clone(),
+                token: None,
+            })
     }
 
     /// Forgets the notice numbered `id`, which the platform no longer shows.
@@ -87,7 +91,10 @@ mod tests {
         let shown = Shown::default();
         let key = key();
         shown.show(key.clone());
-        assert_eq!(shown.click(&key), Some(NotifierEvent::Clicked(key)));
+        assert_eq!(
+            shown.click(&key),
+            Some(NotifierEvent::Clicked { key, token: None })
+        );
     }
 
     #[test]
@@ -120,7 +127,10 @@ mod tests {
         let older = shown.show(key.clone());
         shown.show(key.clone());
         shown.ended(older);
-        assert_eq!(shown.click(&key), Some(NotifierEvent::Clicked(key)));
+        assert_eq!(
+            shown.click(&key),
+            Some(NotifierEvent::Clicked { key, token: None })
+        );
     }
 
     #[test]

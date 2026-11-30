@@ -205,7 +205,10 @@ mod tests {
     fn every_notifier_event_becomes_a_message_in_order() {
         let (sender, receiver) = mpsc::unbounded();
         let first = NotifierEvent::Failed("no server".into());
-        let second = NotifierEvent::Clicked(partitur_core::NoticeKey::Session(SessionId::new()));
+        let second = NotifierEvent::Clicked {
+            key: partitur_core::NoticeKey::Session(SessionId::new()),
+            token: None,
+        };
         sender.unbounded_send(first.clone()).unwrap();
         sender.unbounded_send(second.clone()).unwrap();
         drop(sender);
