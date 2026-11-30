@@ -7,9 +7,11 @@
 
 mod claude;
 mod placement;
+mod plan;
 
 pub use claude::{ClaudeSession, ImportedImage, ParseError, parse_session};
 pub use placement::{
     Account, Candidate, FolderFacts, Placement, SkipReason, imported_session, new_project_roots,
     place, skip_reason,
 };
+pub use plan::{ImportPlan, Planned, Skipped, build_plan, render};
