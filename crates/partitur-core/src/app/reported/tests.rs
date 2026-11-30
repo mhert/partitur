@@ -461,7 +461,7 @@ fn a_failed_inspect_answers_the_git_error() {
 
     let answers = reply.answers();
     assert!(
-        matches!(answers.as_slice(), [Err(text)] if text.starts_with("git ")),
+        matches!(answers.as_slice(), [Err(text)] if text.starts_with("git ") && text.contains(" failed: ")),
         "{answers:?}"
     );
     assert!(reported(&family.fixture, &child).is_empty());
