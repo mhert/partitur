@@ -41,16 +41,15 @@ impl App {
     /// caller gets the error text.
     ///
     /// A call whose caller stopped waiting, checked when the call is taken up, changes
-    /// nothing. A call from a session that does not exist or is not attached is answered with
-    /// `unknown session`, one from a session that is not an orchestrator with `this session
-    /// is not an orchestrator` when it asks for an orchestrator's tool or names a session to
-    /// rename, `rename_session` from a child with the hint to propose a title instead, and
-    /// `propose_title` from a session that is not a child with `this session is not a child`;
-    /// none of them changes anything. `show_svg` and `show_html` from any session answer `the
-    /// drawing is empty` or `the drawing is larger than 2 MB` for a bad drawing, `shown to the
-    /// user` when the session is the selected one and `kept in the session; ...` otherwise. A call whose handling fails is answered with the failure's text
-    /// before the failure is returned, so the caller does not wait for an answer that never
-    /// comes.
+    /// nothing. A call from a session that was deleted, does not exist or is not attached is
+    /// refused, as is a call of a tool the caller's role is refused
+    /// ([`access`](crate::tools::ToolName::access)) and, from a session that is not an
+    /// orchestrator, a report on a whole run or a rename of another session; none of them
+    /// changes anything. `show_svg` and `show_html` from any session answer `the drawing is
+    /// empty` or `the drawing is larger than 2 MB` for a bad drawing, `shown to the user` when
+    /// the session is the selected one and `kept in the session; ...` otherwise. A call whose
+    /// handling fails is answered with the failure's text before the failure is returned, so
+    /// the caller does not wait for an answer that never comes.
     ///
     /// # Errors
     ///
@@ -161,10 +160,10 @@ impl App {
     /// on a whole run or rename another session, and every other report about the workflow is
     /// taken from every session.
     fn tool_refusal(&self, session: &SessionId, tool: &PartiturTool) -> Option<&'static str> {
-        if let Some(refusal) = self.unknown_caller(session) {
-            return Some(refusal);
-        }
-        let role = self.session(session).ok()?.tool_role();
+        let role = match self.caller_role(session) {
+            Ok(role) => role,
+            Err(refusal) => return Some(refusal),
+        };
         if let Some(Access::Refused(text)) = tool.name().map(|name| name.access(role)) {
             return Some(text);
         }
@@ -178,15 +177,15 @@ impl App {
         (orchestrators_only && role != ToolRole::Orchestrator).then_some(NOT_AN_ORCHESTRATOR)
     }
 
-    /// Why a call from `session` is refused whatever it asks for: the session was deleted, or
-    /// does not exist or is not attached.
-    fn unknown_caller(&self, session: &SessionId) -> Option<&'static str> {
+    /// The role of the session a call comes from, or why the call is refused whatever it asks
+    /// for: the session was deleted, or does not exist or is not attached.
+    fn caller_role(&self, session: &SessionId) -> Result<ToolRole, &'static str> {
         if self.deleted.contains(session) {
-            Some(DELETED_SESSION)
-        } else if self.session(session).is_ok() && self.attached(session) {
-            None
-        } else {
-            Some(UNKNOWN_SESSION)
+            return Err(DELETED_SESSION);
+        }
+        match self.session(session) {
+            Ok(caller) if self.attached(session) => Ok(caller.tool_role()),
+            _ => Err(UNKNOWN_SESSION),
         }
     }
 
