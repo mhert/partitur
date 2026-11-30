@@ -1266,6 +1266,7 @@ impl Draft {
             review: settings.review(),
             review_state: None,
             resolved_cwd: None,
+            reported: Vec::new(),
             history: Some(HistoryMarks::default()),
         })
     }

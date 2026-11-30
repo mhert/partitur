@@ -1055,6 +1055,7 @@ impl App {
             review: choices.review,
             review_state: None,
             resolved_cwd: None,
+            reported: Vec::new(),
             history: Some(HistoryMarks::default()),
         };
         let request = self.next_request();

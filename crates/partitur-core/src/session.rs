@@ -27,6 +27,12 @@
 //! which v0.4.0 ignores and drops when it rewrites the session. A session read without them,
 //! saved by v0.4.0 or before they were kept, has none until the store fills them in from its
 //! history.
+//!
+//! A session also keeps the branches and worktrees its agent reported it made or switched to,
+//! each as git confirmed it, stored as `reported`. Partitur does not act on them: they do not
+//! change what the session's workspace records it made. A report repeating one already kept,
+//! the time aside, is not kept twice, and a session saved before reports were kept loads with
+//! none.
 
 use std::path::{Path, PathBuf};
 
@@ -525,6 +531,40 @@ pub struct Session {
     /// store fills it in from the history when it loads the session, and leaves it `None`
     /// only when the history cannot be read.
     pub history: Option<HistoryMarks>,
+    /// The branches and worktrees the session's agent reported, as git confirmed them, in the
+    /// order they were reported. Partitur does not act on them. Sessions saved before reports
+    /// were kept load with none.
+    pub reported: Vec<ReportedWorkspace>,
+}
+
+/// A branch, and maybe a worktree, the session's agent reported it made or switched to, as
+/// git confirmed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportedWorkspace {
+    /// The repository the branch lives in.
+    pub repository: RepositoryId,
+    /// The branch made or switched to.
+    pub branch: String,
+    /// The worktree the agent added, as git resolves its path; `None` when it reported none.
+    pub worktree: Option<PathBuf>,
+    /// When it was reported, in seconds since the Unix epoch.
+    pub at: u64,
+}
+
+impl Session {
+    /// Keeps `report` unless one with the same repository, branch and worktree is kept
+    /// already; returns whether it was kept.
+    pub fn add_reported(&mut self, report: ReportedWorkspace) -> bool {
+        let known = self.reported.iter().any(|kept| {
+            kept.repository == report.repository
+                && kept.branch == report.branch
+                && kept.worktree == report.worktree
+        });
+        if !known {
+            self.reported.push(report);
+        }
+        !known
+    }
 }
 
 /// How a [`Session`] is stored: today's fields in v0.4.0's shape, with `role` and then
@@ -592,6 +632,8 @@ struct SessionWire {
     review: ReviewMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review_state: Option<ReviewState>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reported: Vec<ReportedWorkspace>,
 }
 
 impl From<SessionWire> for Session {
@@ -634,6 +676,7 @@ impl From<SessionWire> for Session {
             history: wire.history,
             review: wire.review,
             review_state: wire.review_state,
+            reported: wire.reported,
         }
     }
 }
@@ -673,6 +716,7 @@ impl From<Session> for SessionWire {
             history: session.history,
             review: session.review,
             review_state: session.review_state,
+            reported: session.reported,
         }
     }
 }
@@ -794,6 +838,67 @@ mod tests {
 
         assert_eq!(session.role, Role::Plain);
         assert_eq!(session.wait_reported, None);
+    }
+
+    const OLD_SESSION: &str = r#"{
+        "id": "6f1c1d8e-2b4a-4c3e-9f5d-1a2b3c4d5e6f",
+        "project": "0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a",
+        "scope": "Project",
+        "cwd": "/work",
+        "title": "t",
+        "backend_session": null,
+        "backend": "claude",
+        "model": null,
+        "effort": null,
+        "status": "Idle",
+        "parent": null,
+        "auto_allow": false,
+        "instructions_injected": false,
+        "created_at": 1
+    }"#;
+
+    fn report(repository: &str, worktree: Option<&str>, at: u64) -> ReportedWorkspace {
+        ReportedWorkspace {
+            repository: RepositoryId::try_from(repository).unwrap(),
+            branch: "feat/x".into(),
+            worktree: worktree.map(PathBuf::from),
+            at,
+        }
+    }
+
+    #[test]
+    fn a_session_without_reports_loads_and_saves_without_the_field() {
+        let session: Session = serde_json::from_str(OLD_SESSION).unwrap();
+
+        assert!(session.reported.is_empty());
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(!json.contains("reported"), "{json}");
+    }
+
+    #[test]
+    fn reports_round_trip() {
+        let mut session: Session = serde_json::from_str(OLD_SESSION).unwrap();
+        session.reported = vec![report("api", Some("/tmp/wt"), 7), report("web", None, 8)];
+
+        let json = serde_json::to_string(&session).unwrap();
+        let read: Session = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(read.reported, session.reported);
+    }
+
+    #[test]
+    fn add_reported_ignores_the_time_of_a_repeat() {
+        let mut session: Session = serde_json::from_str(OLD_SESSION).unwrap();
+
+        assert!(session.add_reported(report("api", None, 1)));
+        assert!(!session.add_reported(report("api", None, 2)));
+        assert_eq!(session.reported, [report("api", None, 1)]);
+        assert!(session.add_reported(report("api", Some("/wt"), 3)));
+        assert!(session.add_reported(report("web", None, 4)));
+        let mut other_branch = report("api", None, 5);
+        other_branch.branch = "feat/y".into();
+        assert!(session.add_reported(other_branch));
+        assert_eq!(session.reported.len(), 4);
     }
 
     #[test]

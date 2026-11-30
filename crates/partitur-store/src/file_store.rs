@@ -560,6 +560,7 @@ mod tests {
             wait_reported: None,
             seen_branch: None,
             resolved_cwd: None,
+            reported: Vec::new(),
             history: Some(partitur_core::HistoryMarks::default()),
             review: partitur_core::ReviewMode::None,
             review_state: None,

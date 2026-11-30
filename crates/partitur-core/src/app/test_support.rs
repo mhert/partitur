@@ -303,6 +303,7 @@ pub(crate) fn stored_session(project: &Project, title: &str, created_at: u64) ->
         review: crate::ReviewMode::None,
         review_state: None,
         resolved_cwd: None,
+        reported: Vec::new(),
         history: None,
     }
 }
