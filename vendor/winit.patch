@@ -1,0 +1,60 @@
+--- a/src/platform/wayland.rs
++++ b/src/platform/wayland.rs
+@@ -16,6 +16,7 @@
+ 
+ use std::ffi::c_void;
+ use std::ptr::NonNull;
++use std::sync::Mutex; // partitur: the focus token's slot
+ 
+ use crate::event_loop::{ActiveEventLoop, EventLoop, EventLoopBuilder};
+ use crate::monitor::MonitorHandle;
+@@ -23,6 +24,30 @@
+ 
+ pub use crate::window::Theme;
+ 
++// partitur: the activation token the next `Window::focus_window` uses to raise its window.
++static FOCUS_TOKEN: Mutex<Option<String>> = Mutex::new(None);
++
++// partitur: hands winit the token for the next `focus_window`.
++/// Sets the xdg-activation token the next [`Window::focus_window`] call uses, or clears it.
++///
++/// Wayland lets a window come to the front only with a token that stems from a user's action,
++/// such as a click on a desktop notification. On Wayland, the next `focus_window` takes the
++/// token (each token is used once) and activates its window's surface with it; without a
++/// token, or without `xdg_activation_v1`, it does nothing. Every call overwrites the token
++/// set before. Other backends never read it.
++///
++/// [`Window::focus_window`]: crate::window::Window::focus_window
++pub fn set_focus_token(token: Option<String>) {
++    if let Ok(mut slot) = FOCUS_TOKEN.lock() {
++        *slot = token;
++    }
++}
++
++// partitur: takes the token `set_focus_token` stored; a poisoned lock counts as empty.
++pub(crate) fn take_focus_token() -> Option<String> {
++    FOCUS_TOKEN.lock().ok().and_then(|mut slot| slot.take())
++}
++
+ /// Additional methods on [`ActiveEventLoop`] that are specific to Wayland.
+ pub trait ActiveEventLoopExtWayland {
+     /// True if the [`ActiveEventLoop`] uses Wayland.
+--- a/src/platform_impl/linux/wayland/window/mod.rs
++++ b/src/platform_impl/linux/wayland/window/mod.rs
+@@ -626,7 +626,15 @@
+     }
+ 
+     #[inline]
+-    pub fn focus_window(&self) {}
++    pub fn focus_window(&self) {
++        // partitur: activate the surface with the token `platform::wayland::set_focus_token`
++        // handed in, if any; the event loop flushes the request before it polls again.
++        if let (Some(xdg_activation), Some(token)) =
++            (self.xdg_activation.as_ref(), crate::platform::wayland::take_focus_token())
++        {
++            xdg_activation.activate(token, self.surface());
++        }
++    }
+ 
+     #[inline]
+     pub fn surface(&self) -> &WlSurface {

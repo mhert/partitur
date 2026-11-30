@@ -14,6 +14,8 @@ members = [
     "crates/partitur-widget-engine",
     "crates/partitur-widgets",
 ]
+# The patched winit is vendored code, not a workspace member: the workspace's lints and gates do not apply to it.
+exclude = ["vendor/winit"]
 
 [workspace.package]
 version = "0.6.0"
@@ -67,6 +69,10 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 rustix = { version = "1", default-features = false, features = ["std", "stdio"] }
 objc2 = "0.6.3"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder"] }
+
+[patch.crates-io]
+# winit with a focus token for Wayland's focus_window; vendor/README.md says why and how to redo it on an upgrade.
+winit = { path = "vendor/winit" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
