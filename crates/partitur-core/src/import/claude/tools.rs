@@ -1,9 +1,10 @@
 //! Shows a Claude Code tool call the way the `claude-agent-acp` adapter reports it live: the
 //! same title, kind, content and locations for each tool its reporters name (read, write, edit,
 //! shell, search, web, agent, plan and skill tools), and for any other tool, an MCP tool among
-//! them, its name as the title with the kind `Other`. A result is never rendered again: it
-//! completes (or fails) the call and carries its text as the raw output, which the transcript
-//! shows when the call has no content of its own. Where a reporter needs live state that a file
+//! them, its name as the title with the kind `Other`. A result completes (or fails) the call and
+//! carries its text as the raw output; as live, that text also replaces what the call showed,
+//! as terminal output for a shell and as text for other tools, except that a file edit keeps
+//! its diff. Where a reporter needs live state that a file
 //! does not keep, such as the task list or a background task, the title comes from the input
 //! alone.
 
@@ -62,9 +63,17 @@ pub(crate) fn tool_call(id: &str, name: &str, input: &Value, cwd: &Path) -> Tran
     }
 }
 
-/// The update a `tool_result` block makes: the call is completed or failed and the result's
-/// text is its raw output. `content` is a string or an array of blocks.
-pub(crate) fn tool_result(id: &str, content: &Value, is_error: bool) -> TranscriptRecord {
+/// The update a `tool_result` block makes for a call of the tool `name`: the call is completed
+/// or failed and the result's text is its raw output. `content` is a string or an array of
+/// blocks. As live, the output replaces what the call showed: a shell's as terminal output,
+/// any other tool's as text when it has any. A file edit keeps its diff, so its output is only
+/// the raw output.
+pub(crate) fn tool_result(
+    id: &str,
+    name: &str,
+    content: &Value,
+    is_error: bool,
+) -> TranscriptRecord {
     let text = match content {
         Value::String(text) => text.clone(),
         Value::Array(blocks) => blocks
@@ -75,6 +84,12 @@ pub(crate) fn tool_result(id: &str, content: &Value, is_error: bool) -> Transcri
             .join("\n"),
         _ => String::new(),
     };
+    let shown = match name {
+        "Bash" | "PowerShell" => Some(vec![ToolContent::Terminal(text.clone())]),
+        "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => None,
+        _ if text.is_empty() => None,
+        _ => Some(vec![ToolContent::Text(text.clone())]),
+    };
     TranscriptRecord::ToolCallUpdate {
         id: ToolCallId::new(id),
         title: None,
@@ -84,7 +99,7 @@ pub(crate) fn tool_result(id: &str, content: &Value, is_error: bool) -> Transcri
         } else {
             ToolStatus::Completed
         }),
-        content: None,
+        content: shown,
         raw_output: Some(text),
         raw_input: None,
         call_result: None,
@@ -408,24 +423,36 @@ fn ask(input: &Value) -> Facts {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use serde_json::json;
 
     use super::*;
 
-    /// The title, kind, content and locations of a call in `/w/p`.
-    fn shown(name: &str, input: &Value) -> (String, ToolKind, Vec<ToolContent>, Vec<PathBuf>) {
-        match tool_call("t", name, input, Path::new("/w/p")) {
+    type Parts = (String, ToolKind, Vec<ToolContent>, Vec<PathBuf>);
+
+    /// The title, kind, content and locations of a tool call record, `None` for another record.
+    fn parts(record: TranscriptRecord) -> Option<Parts> {
+        match record {
             TranscriptRecord::ToolCall {
                 title,
                 kind,
                 content,
                 locations,
                 ..
-            } => (title, kind, content, locations),
-            other => panic!("not a tool call: {other:?}"),
+            } => Some((title, kind, content, locations)),
+            _ => None,
         }
+    }
+
+    /// The title, kind, content and locations of a call in `/w/p`.
+    fn shown(name: &str, input: &Value) -> Parts {
+        parts(tool_call("t", name, input, Path::new("/w/p"))).unwrap()
+    }
+
+    #[test]
+    fn an_update_has_no_call_parts() {
+        assert_eq!(parts(unanswered("t")), None);
     }
 
     fn title(name: &str, input: &Value) -> String {
@@ -832,49 +859,107 @@ mod tests {
     #[test]
     fn raw_input_is_the_input_json() {
         let input = json!({"command": "ls"});
-        let TranscriptRecord::ToolCall {
-            id,
-            status,
-            raw_input,
-            call_result,
-            widget,
-            ..
-        } = tool_call("toolu_1", "Bash", &input, Path::new("/w/p"))
-        else {
-            panic!("not a call");
-        };
-        assert_eq!(id, ToolCallId::new("toolu_1"));
-        assert_eq!(status, ToolStatus::InProgress);
-        assert_eq!(raw_input.as_deref(), Some("{\"command\":\"ls\"}"));
-        assert!(call_result.is_none() && widget.is_none());
-    }
-
-    #[test]
-    fn result_completes_with_raw_output() {
         assert_eq!(
-            tool_result("t", &json!("done"), false),
-            TranscriptRecord::ToolCallUpdate {
-                id: ToolCallId::new("t"),
-                title: None,
-                kind: None,
-                status: Some(ToolStatus::Completed),
-                content: None,
-                raw_output: Some("done".into()),
-                raw_input: None,
+            tool_call("toolu_1", "Bash", &input, Path::new("/w/p")),
+            TranscriptRecord::ToolCall {
+                id: ToolCallId::new("toolu_1"),
+                title: "ls".into(),
+                kind: ToolKind::Execute,
+                status: ToolStatus::InProgress,
+                content: vec![],
+                locations: vec![],
+                raw_input: Some("{\"command\":\"ls\"}".into()),
                 call_result: None,
                 widget: None,
             }
         );
     }
 
+    /// The update a result makes, with `status`, `content` shown and `raw` as raw output.
+    fn update(
+        status: ToolStatus,
+        content: Option<Vec<ToolContent>>,
+        raw: &str,
+    ) -> TranscriptRecord {
+        TranscriptRecord::ToolCallUpdate {
+            id: ToolCallId::new("t"),
+            title: None,
+            kind: None,
+            status: Some(status),
+            content,
+            raw_output: Some(raw.into()),
+            raw_input: None,
+            call_result: None,
+            widget: None,
+        }
+    }
+
+    #[test]
+    fn a_result_shows_as_text() {
+        for name in [
+            "Agent",
+            "Read",
+            "WebFetch",
+            "AskUserQuestion",
+            "mcp__x__y",
+            "Foo",
+        ] {
+            assert_eq!(
+                tool_result("t", name, &json!("done"), false),
+                update(ToolStatus::Completed, Some(text("done")), "done"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shell_result_is_terminal_output() {
+        for name in ["Bash", "PowerShell"] {
+            assert_eq!(
+                tool_result("t", name, &json!("files"), false),
+                update(
+                    ToolStatus::Completed,
+                    Some(vec![ToolContent::Terminal("files".into())]),
+                    "files"
+                ),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            tool_result("t", "Bash", &json!(""), false),
+            update(
+                ToolStatus::Completed,
+                Some(vec![ToolContent::Terminal(String::new())]),
+                ""
+            )
+        );
+    }
+
+    #[test]
+    fn a_file_edit_keeps_its_diff() {
+        for name in ["Edit", "MultiEdit", "Write", "NotebookEdit"] {
+            assert_eq!(
+                tool_result("t", name, &json!("updated"), false),
+                update(ToolStatus::Completed, None, "updated"),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_result_leaves_the_content() {
+        assert_eq!(
+            tool_result("t", "Agent", &json!(""), false),
+            update(ToolStatus::Completed, None, "")
+        );
+    }
+
     #[test]
     fn error_result_fails() {
-        let TranscriptRecord::ToolCallUpdate { status, .. } =
-            tool_result("t", &json!("boom"), true)
-        else {
-            panic!("not an update");
-        };
-        assert_eq!(status, Some(ToolStatus::Failed));
+        assert_eq!(
+            tool_result("t", "Read", &json!("boom"), true),
+            update(ToolStatus::Failed, Some(text("boom")), "boom")
+        );
     }
 
     #[test]
@@ -884,16 +969,13 @@ mod tests {
             {"type": "image", "source": {}},
             {"type": "text", "text": "two"}
         ]);
-        let TranscriptRecord::ToolCallUpdate { raw_output, .. } = tool_result("t", &blocks, false)
-        else {
-            panic!("not an update");
-        };
-        assert_eq!(raw_output.as_deref(), Some("one\ntwo"));
-        let TranscriptRecord::ToolCallUpdate { raw_output, .. } =
-            tool_result("t", &json!(null), false)
-        else {
-            panic!("not an update");
-        };
-        assert_eq!(raw_output.as_deref(), Some(""));
+        assert_eq!(
+            tool_result("t", "Grep", &blocks, false),
+            update(ToolStatus::Completed, Some(text("one\ntwo")), "one\ntwo")
+        );
+        assert_eq!(
+            tool_result("t", "Grep", &json!(null), false),
+            update(ToolStatus::Completed, None, "")
+        );
     }
 }

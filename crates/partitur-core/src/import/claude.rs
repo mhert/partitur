@@ -4,9 +4,13 @@
 //! through `parentUuid` (and `logicalParentUuid` across a compaction), so abandoned branches of
 //! a rewound conversation are left out. Sidechain, meta and compaction summary lines are never
 //! kept, and the text Claude Code injects into user turns is dropped or, for a slash command,
-//! turned back into what the user typed. A tool call shows as the Claude adapter shows it (see
-//! `tools`) and a result completes the call it answers; a result with no call before it on the
-//! branch is dropped, and a call that never got a result ends failed after the last line.
+//! turned back into what the user typed; a background task's notice starts a turn the agent
+//! takes on its own. The turns look like a live session's: a prompt is its text, and every turn
+//! ends before the next starts and after the last line. A tool call shows as the Claude adapter
+//! shows it (see `tools`) and a result completes the open call it answers. Results also count
+//! from user lines off the branch, since Claude Code hangs each result of parallel calls under
+//! its own call; such lines add nothing else. A result for no open call is dropped, and a call
+//! that never got a result ends failed after the last line.
 
 mod tools;
 
@@ -15,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::backend::SentAttachment;
+use crate::backend::{SentAttachment, StopReason};
 use crate::ids::BackendSessionId;
 use crate::record::TranscriptRecord;
 use crate::session::split_skill;
@@ -71,16 +75,25 @@ pub struct ClaudeSession {
     pub images: Vec<ImportedImage>,
 }
 
-/// Text Claude Code injects into a user turn, which the user never typed.
-const INJECTED: [&str; 7] = [
+/// Text Claude Code injects into a user turn, which the user never typed: dropped.
+const INJECTED: [&str; 12] = [
     "<local-command-stdout>",
     "<local-command-caveat>",
     "<system-reminder>",
     "<bash-input>",
     "<bash-stdout>",
     "<bash-stderr>",
+    "<command-message>",
     "[Request interrupted by user",
+    "[Child Session Update]",
+    "[Image: original",
+    "[Resuming after answering a question",
+    "This session is being continued from a previous conversation",
 ];
+
+/// Text Claude Code sends in the user's place when something the agent started in the
+/// background ends, so the agent goes on without a prompt.
+const CONTINUES: [&str; 2] = ["<task-notification>", "[System: background task"];
 
 /// Reads a session file's text. `id` is the session's id (the file name without extension).
 ///
@@ -136,28 +149,29 @@ pub fn parse_session(id: &str, text: &str) -> Result<ClaudeSession, ParseError> 
         .collect();
     let chain = active_chain(&lines);
 
-    let mut records = Vec::new();
-    let mut images = Vec::new();
-    let mut first_prompt = None;
-    let mut open_calls = Vec::new();
     let working_dir = cwd.unwrap_or_default();
-    for line in messages.iter().filter(|line| {
-        str_field(line, "uuid").is_some_and(|uuid| chain.contains(uuid)) && !is_dropped(line)
-    }) {
+    let mut converter = Converter::new(&working_dir);
+    for line in messages.iter().filter(|line| !is_dropped(line)) {
         let content = line.pointer("/message/content");
-        if str_field(line, "type") == Some("user") {
-            user_records(
-                content,
-                &mut records,
-                &mut images,
-                &mut first_prompt,
-                &mut open_calls,
-            );
+        let user = str_field(line, "type") == Some("user");
+        if !str_field(line, "uuid").is_some_and(|uuid| chain.contains(uuid)) {
+            // Claude Code hangs the result of each of several parallel calls under its own
+            // call, so all results but the last sit off the branch.
+            if user {
+                converter.answers(content);
+            }
+        } else if user {
+            converter.user(content);
         } else {
-            assistant_records(content, &mut records, &mut open_calls, &working_dir);
+            converter.assistant(content);
         }
     }
-    records.extend(open_calls.iter().map(|id| tools::unanswered(id)));
+    let Converter {
+        mut records,
+        images,
+        first_prompt,
+        ..
+    } = converter.finish();
     let conversation = records.iter().any(|record| {
         matches!(
             record,
@@ -243,56 +257,168 @@ fn blocks(content: Option<&Value>) -> Vec<&Value> {
     }
 }
 
-fn user_records(
-    content: Option<&Value>,
-    records: &mut Vec<TranscriptRecord>,
-    images: &mut Vec<ImportedImage>,
-    first_prompt: &mut Option<String>,
-    open_calls: &mut Vec<String>,
-) {
-    let mut texts = Vec::new();
-    let mut sent = Vec::new();
-    if let Some(Value::String(text)) = content {
-        texts.extend(user_text(text));
-    }
-    for block in blocks(content) {
-        match str_field(block, "type") {
-            Some("tool_result") => {
-                let id = str_field(block, "tool_use_id").unwrap_or_default();
-                if let Some(position) = open_calls.iter().position(|open| open == id) {
-                    open_calls.remove(position);
-                    records.push(tools::tool_result(
-                        id,
-                        block.get("content").unwrap_or(&Value::Null),
-                        flag(block, "is_error"),
-                    ));
-                }
-            }
-            Some("text") => texts.extend(str_field(block, "text").and_then(user_text)),
-            Some("image") => {
-                if let Some(image) = image(block, images.len() + 1) {
-                    sent.push(SentAttachment::Image {
-                        name: image.name.clone(),
-                        copy: image.name.clone().into(),
-                        preview: None,
-                    });
-                    images.push(image);
-                }
-            }
-            _ => {}
+/// What a piece of user text is.
+#[derive(Debug, PartialEq, Eq)]
+enum UserText {
+    /// What the user typed, or the command they ran.
+    Typed(String),
+    /// Text Claude Code sent so the agent goes on by itself.
+    Continues,
+    /// Text Claude Code injected, which shows nowhere.
+    Injected,
+}
+
+/// Turns the messages of the branch into records, in the order a live session records them: a
+/// prompt is its text and attachments, a turn the agent starts without one opens with
+/// [`TranscriptRecord::TurnStarted`], and every turn ends with
+/// [`TranscriptRecord::TurnEnded`] before the next one starts and after the last.
+struct Converter<'a> {
+    cwd: &'a Path,
+    records: Vec<TranscriptRecord>,
+    images: Vec<ImportedImage>,
+    first_prompt: Option<String>,
+    /// The calls without a result yet: their ids and tool names.
+    open_calls: Vec<(String, String)>,
+    /// Whether something was recorded since the last turn ended.
+    in_turn: bool,
+}
+
+impl<'a> Converter<'a> {
+    fn new(cwd: &'a Path) -> Self {
+        Self {
+            cwd,
+            records: Vec::new(),
+            images: Vec::new(),
+            first_prompt: None,
+            open_calls: Vec::new(),
+            in_turn: false,
         }
     }
-    if texts.is_empty() && sent.is_empty() {
-        return;
+
+    fn push(&mut self, record: TranscriptRecord) {
+        self.records.push(record);
+        self.in_turn = true;
     }
-    let text = texts.join("\n");
-    if first_prompt.is_none() && !text.is_empty() {
-        *first_prompt = Some(typed(&text));
+
+    /// Ends the turn that is going, if one is.
+    fn end_turn(&mut self) {
+        if self.in_turn {
+            self.records
+                .push(TranscriptRecord::TurnEnded(StopReason::EndTurn));
+            self.in_turn = false;
+        }
     }
-    records.push(TranscriptRecord::TurnStarted);
-    records.push(TranscriptRecord::UserText(text));
-    if !sent.is_empty() {
-        records.push(TranscriptRecord::UserAttachments(sent));
+
+    /// Completes the open call a `tool_result` block answers; a result for no open call is
+    /// dropped.
+    fn answer(&mut self, block: &Value) {
+        let id = str_field(block, "tool_use_id").unwrap_or_default();
+        if let Some(position) = self.open_calls.iter().position(|(open, _)| open == id) {
+            let (id, name) = self.open_calls.remove(position);
+            self.push(tools::tool_result(
+                &id,
+                &name,
+                block.get("content").unwrap_or(&Value::Null),
+                flag(block, "is_error"),
+            ));
+        }
+    }
+
+    /// The results a user line off the branch carries; nothing else of it is kept.
+    fn answers(&mut self, content: Option<&Value>) {
+        for block in blocks(content)
+            .into_iter()
+            .filter(|block| str_field(block, "type") == Some("tool_result"))
+        {
+            self.answer(block);
+        }
+    }
+
+    fn user(&mut self, content: Option<&Value>) {
+        let mut texts = Vec::new();
+        let mut continues = false;
+        let mut sent = Vec::new();
+        let mut take = |text: &str| match user_text(text) {
+            UserText::Typed(text) => texts.push(text),
+            UserText::Continues => continues = true,
+            UserText::Injected => {}
+        };
+        if let Some(Value::String(text)) = content {
+            take(text);
+        }
+        for block in blocks(content) {
+            match str_field(block, "type") {
+                Some("tool_result") => self.answer(block),
+                Some("text") => {
+                    if let Some(text) = str_field(block, "text") {
+                        take(text);
+                    }
+                }
+                Some("image") => {
+                    if let Some(image) = image(block, self.images.len() + 1) {
+                        sent.push(SentAttachment::Image {
+                            name: image.name.clone(),
+                            copy: image.name.clone().into(),
+                            preview: None,
+                        });
+                        self.images.push(image);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if texts.is_empty() && sent.is_empty() {
+            if continues {
+                self.end_turn();
+                self.push(TranscriptRecord::TurnStarted);
+            }
+            return;
+        }
+        let text = texts.join("\n");
+        if self.first_prompt.is_none() && !text.is_empty() {
+            self.first_prompt = Some(typed(&text));
+        }
+        self.end_turn();
+        self.push(TranscriptRecord::UserText(text));
+        if !sent.is_empty() {
+            self.push(TranscriptRecord::UserAttachments(sent));
+        }
+    }
+
+    fn assistant(&mut self, content: Option<&Value>) {
+        for block in blocks(content) {
+            match str_field(block, "type") {
+                Some("tool_use") => {
+                    if let (Some(id), Some(name)) =
+                        (str_field(block, "id"), str_field(block, "name"))
+                    {
+                        let input = block.get("input").unwrap_or(&Value::Null);
+                        self.push(tools::tool_call(id, name, input, self.cwd));
+                        self.open_calls.push((id.to_owned(), name.to_owned()));
+                    }
+                }
+                Some("text") => {
+                    if let Some(text) = str_field(block, "text") {
+                        self.push(TranscriptRecord::AgentText(text.to_owned()));
+                    }
+                }
+                Some("thinking") => {
+                    if let Some(text) = str_field(block, "thinking") {
+                        self.push(TranscriptRecord::AgentThought(text.to_owned()));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Fails every call that never got a result and ends the last turn.
+    fn finish(mut self) -> Self {
+        for (id, _) in std::mem::take(&mut self.open_calls) {
+            self.push(tools::unanswered(&id));
+        }
+        self.end_turn();
+        self
     }
 }
 
@@ -305,19 +431,22 @@ fn typed(text: &str) -> String {
     }
 }
 
-/// What a user text block contributes: nothing for injected text, the typed command for a
-/// slash command, else the text itself.
-fn user_text(text: &str) -> Option<String> {
+/// What a user text block is: a background task's notice continues the agent's work, a slash
+/// command (a `<command-name>` tag anywhere in the text) is the command as the user typed it,
+/// other text Claude Code injects is dropped, and the rest is what the user typed.
+fn user_text(text: &str) -> UserText {
     let trimmed = text.trim_start();
-    if trimmed.starts_with("<command-name>") {
-        let name = tag(trimmed, "command-name")?;
+    if CONTINUES.iter().any(|prefix| trimmed.starts_with(prefix)) {
+        return UserText::Continues;
+    }
+    if let Some(name) = tag(trimmed, "command-name") {
         let args = tag(trimmed, "command-args").unwrap_or_default();
-        return Some(format!("{name} {args}").trim().to_owned());
+        return UserText::Typed(format!("{name} {args}").trim().to_owned());
     }
     if INJECTED.iter().any(|prefix| trimmed.starts_with(prefix)) {
-        return None;
+        return UserText::Injected;
     }
-    Some(text.to_owned())
+    UserText::Typed(text.to_owned())
 }
 
 /// The trimmed text between `<name>` and `</name>`.
@@ -340,36 +469,6 @@ fn image(block: &Value, number: usize) -> Option<ImportedImage> {
         mime: mime.to_owned(),
         base64: data.to_owned(),
     })
-}
-
-fn assistant_records(
-    content: Option<&Value>,
-    records: &mut Vec<TranscriptRecord>,
-    open_calls: &mut Vec<String>,
-    cwd: &Path,
-) {
-    for block in blocks(content) {
-        match str_field(block, "type") {
-            Some("tool_use") => {
-                if let (Some(id), Some(name)) = (str_field(block, "id"), str_field(block, "name")) {
-                    let input = block.get("input").unwrap_or(&Value::Null);
-                    records.push(tools::tool_call(id, name, input, cwd));
-                    open_calls.push(id.to_owned());
-                }
-            }
-            Some("text") => {
-                if let Some(text) = str_field(block, "text") {
-                    records.push(TranscriptRecord::AgentText(text.to_owned()));
-                }
-            }
-            Some("thinking") => {
-                if let Some(text) = str_field(block, "thinking") {
-                    records.push(TranscriptRecord::AgentThought(text.to_owned()));
-                }
-            }
-            _ => {}
-        }
-    }
 }
 
 #[cfg(test)]
@@ -449,16 +548,19 @@ mod tests {
         assert_eq!(
             session.records,
             vec![
-                TranscriptRecord::TurnStarted,
                 TranscriptRecord::UserText("Fix the login".into()),
                 TranscriptRecord::AgentThought("Hmm".into()),
                 TranscriptRecord::AgentText("Done".into()),
                 tools::tool_call("t", "Bash", &serde_json::json!({}), Path::new("/w/p")),
                 failed("t"),
+                ENDED,
                 TranscriptRecord::Title("Login fix".into()),
             ]
         );
     }
+
+    /// The end of a turn, as a live turn ends.
+    const ENDED: TranscriptRecord = TranscriptRecord::TurnEnded(StopReason::EndTurn);
 
     fn failed(id: &str) -> TranscriptRecord {
         TranscriptRecord::ToolCallUpdate {
@@ -499,7 +601,6 @@ mod tests {
         assert_eq!(
             session.records,
             vec![
-                TranscriptRecord::TurnStarted,
                 TranscriptRecord::UserText("run it".into()),
                 tools::tool_call(
                     "t1",
@@ -507,8 +608,9 @@ mod tests {
                     &serde_json::json!({"command": "ls"}),
                     Path::new("/w/p")
                 ),
-                tools::tool_result("t1", &serde_json::json!("files"), false),
+                tools::tool_result("t1", "Bash", &serde_json::json!("files"), false),
                 TranscriptRecord::AgentText("done".into()),
+                ENDED,
             ]
         );
         assert_eq!(session.first_prompt, "run it");
@@ -524,8 +626,54 @@ mod tests {
         .concat();
         let session = parse_session("s", &file).unwrap();
         assert_eq!(
-            session.records.last(),
-            Some(&tools::tool_result("t1", &serde_json::json!("boom"), true))
+            session.records[session.records.len() - 2..],
+            [
+                tools::tool_result("t1", "Bash", &serde_json::json!("boom"), true),
+                ENDED
+            ]
+        );
+    }
+
+    fn read_block(id: &str) -> String {
+        format!(
+            "[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"Read\",\"input\":{{\"file_path\":\"/w/p/{id}\"}}}}]"
+        )
+    }
+
+    #[test]
+    fn results_of_parallel_calls_complete_their_calls() {
+        let sidechain = "{\"type\":\"user\",\"uuid\":\"x1\",\"parentUuid\":\"a2\",\"isSidechain\":true,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"side\"}]}}\n";
+        let first_result = "[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"one\"},{\"type\":\"text\",\"text\":\"stray\"}]";
+        let file = [
+            user("u1", "", "\"read both\""),
+            assistant("a1", "u1", &read_block("t1")),
+            assistant("a2", "a1", &read_block("t2")),
+            sidechain.to_owned(),
+            user("r1", "a1", first_result),
+            user("r2", "a2", &result_block("t2", "two", false)),
+            assistant("a3", "r2", &text("both read")),
+        ]
+        .concat();
+        let session = parse_session("s", &file).unwrap();
+        let call = |id: &str| {
+            tools::tool_call(
+                id,
+                "Read",
+                &serde_json::json!({"file_path": format!("/w/p/{id}")}),
+                Path::new("/w/p"),
+            )
+        };
+        assert_eq!(
+            session.records,
+            vec![
+                TranscriptRecord::UserText("read both".into()),
+                call("t1"),
+                call("t2"),
+                tools::tool_result("t1", "Read", &serde_json::json!("one"), false),
+                tools::tool_result("t2", "Read", &serde_json::json!("two"), false),
+                TranscriptRecord::AgentText("both read".into()),
+                ENDED,
+            ]
         );
     }
 
@@ -547,7 +695,12 @@ mod tests {
             .collect();
         assert_eq!(
             updates,
-            vec![&tools::tool_result("t1", &serde_json::json!("ok"), false)]
+            vec![&tools::tool_result(
+                "t1",
+                "Bash",
+                &serde_json::json!("ok"),
+                false
+            )]
         );
         assert!(!session.records.contains(&TranscriptRecord::TurnStarted));
         assert_eq!(session.first_prompt, "");
@@ -562,11 +715,117 @@ mod tests {
         ]
         .concat();
         let session = parse_session("s", &file).unwrap();
-        assert_eq!(session.records.last(), Some(&failed("t1")));
         let ends = session.records.len();
         assert_eq!(
-            session.records.get(ends - 2),
-            Some(&TranscriptRecord::AgentText("later".into()))
+            session.records[ends - 3..],
+            [
+                TranscriptRecord::AgentText("later".into()),
+                failed("t1"),
+                ENDED
+            ]
+        );
+    }
+
+    #[test]
+    fn every_turn_ends_before_the_next_prompt_and_at_the_end() {
+        let file = [
+            user("u1", "", "\"first\""),
+            assistant("a1", "u1", &text("one")),
+            user("u2", "a1", "\"second\""),
+            assistant("a2", "u2", &text("two")),
+        ]
+        .concat();
+        assert_eq!(
+            parse_session("s", &file).unwrap().records,
+            vec![
+                TranscriptRecord::UserText("first".into()),
+                TranscriptRecord::AgentText("one".into()),
+                ENDED,
+                TranscriptRecord::UserText("second".into()),
+                TranscriptRecord::AgentText("two".into()),
+                ENDED,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_background_notice_starts_a_turn_of_the_agent() {
+        let file = [
+            user("u1", "", "\"first\""),
+            assistant("a1", "u1", &text("one")),
+            user(
+                "u2",
+                "a1",
+                "\"<task-notification>\\n<task-id>b1</task-id>\\n<status>completed</status>\\n</task-notification>\"",
+            ),
+            assistant("a2", "u2", &text("two")),
+            user(
+                "u3",
+                "a2",
+                &text("[System: background task(s) finished: b2]"),
+            ),
+            assistant("a3", "u3", &text("three")),
+        ]
+        .concat();
+        let session = parse_session("s", &file).unwrap();
+        assert_eq!(
+            session.records,
+            vec![
+                TranscriptRecord::UserText("first".into()),
+                TranscriptRecord::AgentText("one".into()),
+                ENDED,
+                TranscriptRecord::TurnStarted,
+                TranscriptRecord::AgentText("two".into()),
+                ENDED,
+                TranscriptRecord::TurnStarted,
+                TranscriptRecord::AgentText("three".into()),
+                ENDED,
+            ]
+        );
+        assert_eq!(session.first_prompt, "first");
+    }
+
+    #[test]
+    fn a_session_may_start_with_a_background_notice() {
+        let file = [
+            user("u1", "", "\"<task-notification>done</task-notification>\""),
+            assistant("a1", "u1", &text("noted")),
+        ]
+        .concat();
+        let session = parse_session("s", &file).unwrap();
+        assert_eq!(
+            session.records,
+            vec![
+                TranscriptRecord::TurnStarted,
+                TranscriptRecord::AgentText("noted".into()),
+                ENDED,
+            ]
+        );
+        assert_eq!(session.first_prompt, "");
+    }
+
+    #[test]
+    fn unknown_blocks_are_skipped() {
+        let file = [
+            user(
+                "u1",
+                "",
+                "[{\"type\":\"document\",\"source\":{}},{\"type\":\"text\",\"text\":\"go\"}]",
+            ),
+            assistant(
+                "a1",
+                "u1",
+                "[{\"type\":\"redacted_thinking\",\"data\":\"x\"},{\"type\":\"text\",\"text\":\"ok\"}]",
+            ),
+        ]
+        .concat();
+        assert_eq!(
+            parse_session("s", &file).unwrap().records,
+            vec![
+                TranscriptRecord::UserText("go".into()),
+                TranscriptRecord::AgentText("ok".into()),
+                ENDED,
+            ]
         );
     }
 
@@ -693,16 +952,64 @@ mod tests {
         ]
         .concat();
         let session = parse_session("s", &file).unwrap();
-        assert_eq!(texts(&session), vec!["real prompt", "reply"]);
         assert_eq!(
-            session
-                .records
-                .iter()
-                .filter(|record| **record == TranscriptRecord::TurnStarted)
-                .count(),
-            1
+            session.records,
+            vec![
+                TranscriptRecord::UserText("real prompt".into()),
+                TranscriptRecord::AgentText("reply".into()),
+                ENDED,
+            ]
         );
         assert_eq!(session.first_prompt, "real prompt");
+    }
+
+    #[test]
+    fn drops_what_claude_code_writes_for_the_user() {
+        let injected = [
+            "\"[Child Session Update]\\nThe child finished.\"",
+            "[{\"type\":\"text\",\"text\":\"This session is being continued from a previous conversation that ran out of context.\"}]",
+            "\"[Resuming after answering a question in the side panel]\"",
+            "\"<command-message>loading</command-message>\"",
+            "\"<bash-input>ls</bash-input>\"",
+            "\"<local-command-caveat>Caveat</local-command-caveat>\"",
+        ];
+        for content in injected {
+            let file = [
+                user("u1", "", content),
+                assistant("a1", "u1", &text("reply")),
+            ]
+            .concat();
+            let session = parse_session("s", &file).unwrap();
+            assert_eq!(
+                session.records,
+                vec![TranscriptRecord::AgentText("reply".into()), ENDED],
+                "{content}"
+            );
+            assert_eq!(session.first_prompt, "", "{content}");
+        }
+    }
+
+    #[test]
+    fn drops_the_note_on_a_resized_image_but_keeps_the_image() {
+        let content = "[{\"type\":\"text\",\"text\":\"[Image: original 2000x1000, displayed at 1000x500]\"},{\"type\":\"image\",\"source\":{\"media_type\":\"image/png\",\"data\":\"iVBO\"}}]";
+        let file = [
+            user("u1", "", content),
+            assistant("a1", "u1", &text("seen")),
+        ]
+        .concat();
+        let session = parse_session("s", &file).unwrap();
+        assert_eq!(texts(&session), vec!["", "seen"]);
+        assert_eq!(session.images.len(), 1);
+        assert_eq!(session.first_prompt, "");
+    }
+
+    #[test]
+    fn a_command_whose_message_comes_first_is_the_command() {
+        let command = "\"<command-message>git-commit</command-message>\\n<command-name>/git-commit</command-name>\\n<command-args>now</command-args>\"";
+        let file = [user("u1", "", command), assistant("a1", "u1", &text("ok"))].concat();
+        let session = parse_session("s", &file).unwrap();
+        assert_eq!(texts(&session), vec!["/git-commit now", "ok"]);
+        assert_eq!(session.first_prompt, "/git-commit now");
     }
 
     #[test]
@@ -744,9 +1051,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            session.records[..3],
+            session.records[..2],
             [
-                TranscriptRecord::TurnStarted,
                 TranscriptRecord::UserText("look".into()),
                 TranscriptRecord::UserAttachments(vec![
                     SentAttachment::Image {
