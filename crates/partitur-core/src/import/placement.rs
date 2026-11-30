@@ -116,7 +116,11 @@ pub fn skip_reason(
         return Some(SkipReason::RanInPartitur);
     }
     all.iter()
-        .find(|other| is_copy_of(c, other))
+        .filter(|other| is_copy_of(c, other))
+        .max_by_key(|other| {
+            let kept = &other.session;
+            (kept.message_ids.len(), kept.last_activity, kept.id.as_str())
+        })
         .map(|other| SkipReason::Copy {
             of: other.session.id.clone(),
         })
@@ -186,7 +190,10 @@ pub fn place(
                 .max_by_key(|(_, r)| r.path.components().count())
                 .map(|(p, r)| (p, Scope::Repository(r.id.clone()), Some(&r.path)))
         })?;
-    let linked = fact.exists && fact.main_checkout.is_some() && fact.git_top != fact.main_checkout;
+    let linked = fact.exists
+        && fact.git_top.is_some()
+        && fact.main_checkout.is_some()
+        && fact.git_top != fact.main_checkout;
     let gone_worktree = !fact.exists
         && repo_path.is_some_and(|repo| {
             folder.strip_prefix(repo).is_ok_and(|below| {
@@ -748,6 +755,25 @@ mod tests {
             })
         );
         assert_eq!(skip(&high, &all, &[]), None);
+    }
+
+    #[test]
+    fn skip_copy_names_the_kept_file_of_nested_ones() {
+        let a = with_messages(cand("a", "/w/iqip"), &["m1"], 10);
+        let b = with_messages(cand("b", "/w/iqip"), &["m1", "m2"], 10);
+        let c = with_messages(cand("c", "/w/iqip"), &["m1", "m2", "m3"], 10);
+        let kept = Some(SkipReason::Copy {
+            of: BackendSessionId::new("c"),
+        });
+        for all in [
+            [a.clone(), b.clone(), c.clone()],
+            [c.clone(), b.clone(), a.clone()],
+            [b.clone(), c.clone(), a.clone()],
+        ] {
+            assert_eq!(skip(&a, &all, &[]), kept);
+            assert_eq!(skip(&b, &all, &[]), kept);
+            assert_eq!(skip(&c, &all, &[]), None);
+        }
     }
 
     #[test]
