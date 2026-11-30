@@ -109,6 +109,12 @@ pub(super) enum Work {
         /// the merge base again; empty for the first reading.
         earlier: Vec<Result<GitAnswer, GitError>>,
     },
+    /// Reading the repository, and the folder of the worktree it names, that `session`'s
+    /// `report_workspace` call reported. The answer goes to the call waiting for this request.
+    WorkspaceReport {
+        /// The session that called the tool.
+        session: SessionId,
+    },
     /// Reading the commits and the diff of a review's `scope` for `session`'s Review tab. The
     /// answer is shown only while it is the tab's latest load.
     ReviewLoad {

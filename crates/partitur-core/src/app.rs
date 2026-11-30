@@ -72,6 +72,7 @@ mod notices;
 mod opening;
 mod peers;
 mod question;
+mod reported;
 mod resolution;
 mod review;
 mod scheduler;
@@ -292,6 +293,8 @@ pub struct App {
     reads: HashMap<LoadId, PeerRead>,
     /// The `request_review` calls waiting for git, by session: the latest request of each.
     review_requests: HashMap<SessionId, review::PendingReview>,
+    /// The `report_workspace` calls waiting for git, by the request that serves each.
+    workspace_reports: HashMap<crate::ids::GitRequestId, reported::PendingReport>,
     /// The load of the Review tab's commits and diff, the latest one only.
     review_load: Option<review::ReviewLoad>,
     /// The id of the latest load queued.
@@ -461,6 +464,7 @@ impl App {
             clock,
             reads: HashMap::new(),
             review_requests: HashMap::new(),
+            workspace_reports: HashMap::new(),
             review_load: None,
             next_load: 0,
             global,
@@ -2085,6 +2089,10 @@ impl App {
                 }),
                 GitEvent::Answered { request, answers },
             ) => self.review_request_read(&session, request, summary, earlier, answers),
+            (Some(Work::WorkspaceReport { session }), GitEvent::Answered { request, answers }) => {
+                self.workspace_report_read(&session, request, answers);
+                Ok(())
+            }
             (
                 Some(Work::ReviewLoad { session, scope }),
                 GitEvent::Answered { request, answers },

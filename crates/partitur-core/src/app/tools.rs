@@ -11,6 +11,7 @@
 //! either is recorded as the orchestrator's.
 
 use super::live::AfterLoad;
+use super::reported::NOT_FOR_ORCHESTRATORS;
 use super::scheduler::{Generated, NO_FINAL_MESSAGE};
 use super::split::checked_children;
 use super::{App, AppError};
@@ -106,6 +107,20 @@ impl App {
                     None => return Ok(()),
                 }
             }
+            (
+                None,
+                PartiturTool::ReportWorkspace {
+                    repository,
+                    branch,
+                    worktree,
+                },
+            ) => match self
+                .report_workspace(&session, repository, &branch, worktree, &reply)
+                .transpose()
+            {
+                Some(handled) => handled,
+                None => return Ok(()),
+            },
             (None, PartiturTool::Peers(tool)) => {
                 match self.peer_tool(&session, tool, &reply).transpose() {
                     Some(handled) => handled,
@@ -188,6 +203,12 @@ impl App {
                     .session(session)
                     .is_ok_and(|caller| caller.tool_role() != ToolRole::Child)
                     .then_some(NOT_A_CHILD);
+            }
+            PartiturTool::ReportWorkspace { .. } => {
+                return self
+                    .session(session)
+                    .is_ok_and(|caller| caller.tool_role() == ToolRole::Orchestrator)
+                    .then_some(NOT_FOR_ORCHESTRATORS);
             }
             PartiturTool::Peers(PeerTool::ProposeSession { .. }) => {
                 return match self.session(session).map(Session::tool_role) {

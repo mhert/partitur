@@ -1,6 +1,7 @@
 //! Tool calls from sessions as an incoming port of the core.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::backend::OrchestratorTool;
@@ -106,6 +107,16 @@ pub enum PartiturTool {
     RequestReview {
         /// What the commits do, in the agent's words.
         summary: String,
+    },
+    /// A report of a branch the session's agent made or switched to, and maybe a worktree it
+    /// added, recorded once git confirms it.
+    ReportWorkspace {
+        /// The repository's directory name; `None` for the caller's own.
+        repository: Option<RepositoryId>,
+        /// The branch made or switched to, before it is trimmed.
+        branch: String,
+        /// A worktree the agent added, as the agent wrote it.
+        worktree: Option<PathBuf>,
     },
 }
 

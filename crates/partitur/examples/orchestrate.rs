@@ -423,6 +423,7 @@ impl Run {
             }
             PartiturTool::Show(drawing) => drawing.kind.tool().to_owned(),
             PartiturTool::RequestReview { .. } => "request_review".to_owned(),
+            PartiturTool::ReportWorkspace { branch, .. } => format!("report_workspace · {branch}"),
             PartiturTool::Session(SessionTool::Rename { title, session }) => match session {
                 Some(child) => format!("rename_session · {} · {title}", self.label(child)),
                 None => format!("rename_session · {title}"),
