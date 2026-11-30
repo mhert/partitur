@@ -215,7 +215,7 @@ impl App {
         reply: &Arc<dyn ToolReply>,
     ) -> Result<Option<ToolAnswer>, AppError> {
         let found = self.session(session)?;
-        if found.review.is_none() || found.role.is_orchestrator() {
+        if found.review.is_none() {
             return Ok(Some(Err(REVIEWS_OFF.to_owned())));
         }
         let folder = found.cwd.clone();

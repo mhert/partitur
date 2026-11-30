@@ -2947,3 +2947,82 @@ fn a_drawing_from_an_unknown_session_is_refused() {
     assert_eq!(answer, Err("unknown session".to_owned()));
     assert_eq!(fixture.app.take_drawing(), None);
 }
+
+/// A call of `name` whose arguments every role may send, so that only the role decides.
+fn any_role_call(name: crate::tools::ToolName) -> PartiturTool {
+    use crate::tools::ToolName;
+    let id = SessionId::new().to_string();
+    let arguments = match name {
+        ToolName::ProposeChildren => {
+            serde_json::json!({"children": [{"repository": "api", "prompt": "Go", "title": "API"}]})
+        }
+        ToolName::SendToChild => serde_json::json!({"session_id": id, "prompt": "Go"}),
+        ToolName::CancelChild | ToolName::GetChildResult | ToolName::ReadSession => {
+            serde_json::json!({"session_id": id})
+        }
+        ToolName::ProposeSession => serde_json::json!({"title": "T", "prompt": "Go"}),
+        ToolName::RenameSession | ToolName::ProposeTitle => serde_json::json!({"title": "T"}),
+        ToolName::RequestReview => serde_json::json!({"summary": "S"}),
+        ToolName::ReportWorkspace => serde_json::json!({"branch": "b"}),
+        ToolName::ShowSvg => serde_json::json!({"svg": "<svg/>"}),
+        ToolName::ShowHtml => serde_json::json!({"html": "<p/>"}),
+        ToolName::AskUser => {
+            serde_json::json!({"question": "Q", "options": [{"label": "a"}, {"label": "b"}]})
+        }
+        ToolName::ListChildren | ToolName::ListSessions => serde_json::json!({}),
+    };
+    crate::tools::parse(name, arguments, ToolRole::Plain).unwrap()
+}
+
+#[test]
+fn every_refused_pair_answers_its_text() {
+    use crate::tools::{Access, ToolName};
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let plain = attached_session(&mut fixture, &project, Scope::Repository(repository("web")));
+    let sessions = [
+        (ToolRole::Plain, plain),
+        (ToolRole::Orchestrator, parent),
+        (ToolRole::Child, child),
+    ];
+    let mut refused = 0;
+    for name in ToolName::ALL {
+        for (role, session) in &sessions {
+            let Access::Refused(text) = name.access(*role) else {
+                continue;
+            };
+            refused += 1;
+            let calls = fixture.backend.calls().len();
+            let entries = fixture.app.loaded(session).entries().len();
+            let reply = RecordingReply::new();
+            fixture
+                .app
+                .call_tool(ToolCall {
+                    session: session.clone(),
+                    tool: any_role_call(name),
+                    reply: reply.clone(),
+                })
+                .unwrap();
+            assert_eq!(
+                reply.answers(),
+                [Err(text.to_owned())],
+                "{} {role:?}",
+                name.as_str()
+            );
+            assert_eq!(fixture.backend.calls().len(), calls, "{}", name.as_str());
+            assert_eq!(
+                fixture.app.loaded(session).entries().len(),
+                entries,
+                "{} {role:?}",
+                name.as_str()
+            );
+        }
+    }
+    assert_eq!(refused, 17);
+    assert!(fixture.app.no_proposals());
+}

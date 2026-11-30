@@ -14,10 +14,7 @@ mod specs;
 
 pub use parse::parse;
 
-pub(crate) use specs::{
-    CHILD_CANNOT_START, CHILD_PROPOSES_TITLES, NOT_A_CHILD, NOT_AN_ORCHESTRATOR,
-    NOT_FOR_ORCHESTRATORS, ORCHESTRATOR_PROPOSES_CHILDREN, REVIEWS_OFF,
-};
+pub(crate) use specs::{NOT_AN_ORCHESTRATOR, REVIEWS_OFF};
 
 use crate::tool_call::ToolRole;
 

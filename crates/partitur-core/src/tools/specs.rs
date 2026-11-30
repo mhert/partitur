@@ -10,21 +10,21 @@ use crate::tool_call::ToolRole;
 pub(crate) const NOT_AN_ORCHESTRATOR: &str = "this session is not an orchestrator";
 
 /// The refusal of `propose_title` to a session that is not a child.
-pub(crate) const NOT_A_CHILD: &str = "this session is not a child";
+const NOT_A_CHILD: &str = "this session is not a child";
 
 /// The refusal of `rename_session` to a child.
-pub(crate) const CHILD_PROPOSES_TITLES: &str =
+const CHILD_PROPOSES_TITLES: &str =
     "a child cannot rename itself; propose a title with propose_title";
 
 /// The refusal of `propose_session` to an orchestrator.
-pub(crate) const ORCHESTRATOR_PROPOSES_CHILDREN: &str =
+const ORCHESTRATOR_PROPOSES_CHILDREN: &str =
     "an orchestrator proposes children with propose_children";
 
 /// The refusal of `propose_session` to a child.
-pub(crate) const CHILD_CANNOT_START: &str = "a child cannot start sessions; ask your orchestrator";
+const CHILD_CANNOT_START: &str = "a child cannot start sessions; ask your orchestrator";
 
 /// The refusal of `report_workspace` to an orchestrator.
-pub(crate) const NOT_FOR_ORCHESTRATORS: &str = "an orchestrator makes no branches or worktrees";
+const NOT_FOR_ORCHESTRATORS: &str = "an orchestrator makes no branches or worktrees";
 
 /// The refusal of `request_review` to an orchestrator, and to a session whose reviews are off.
 pub(crate) const REVIEWS_OFF: &str = "reviews are off for this session";

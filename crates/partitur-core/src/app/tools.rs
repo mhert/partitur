@@ -21,12 +21,9 @@ use crate::orchestrator::{PROPOSAL_RECORDED, state_line, state_lines};
 use crate::peers::status_word;
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
-use crate::session::{Scope, Session, Status, TitleSource};
-use crate::tool_call::{PartiturTool, PeerTool, SessionTool, ToolCall, ToolRole};
-use crate::tools::{
-    CHILD_CANNOT_START, CHILD_PROPOSES_TITLES, NOT_A_CHILD, NOT_AN_ORCHESTRATOR,
-    NOT_FOR_ORCHESTRATORS, ORCHESTRATOR_PROPOSES_CHILDREN,
-};
+use crate::session::{Scope, Status, TitleSource};
+use crate::tool_call::{PartiturTool, SessionTool, ToolCall, ToolRole};
+use crate::tools::{Access, NOT_AN_ORCHESTRATOR};
 use crate::workflow::{self, Closing, Decider, GateCloser};
 
 /// The answer to a tool call from a session that does not exist or is not attached.
@@ -159,56 +156,26 @@ impl App {
     }
 
     /// Why a call of `tool` from `session` is refused before looking at it, or `None` when it
-    /// is taken up. Only an orchestrator may call an orchestrator's tool, report on a whole run
-    /// or rename another session; every other report about the workflow is taken from every
-    /// session. A child never renames itself.
+    /// is taken up. Whether the caller's role may call the tool at all is the tool's
+    /// [`access`](crate::tools::ToolName::access); beyond that, only an orchestrator may report
+    /// on a whole run or rename another session, and every other report about the workflow is
+    /// taken from every session.
     fn tool_refusal(&self, session: &SessionId, tool: &PartiturTool) -> Option<&'static str> {
         if let Some(refusal) = self.unknown_caller(session) {
             return Some(refusal);
         }
+        let role = self.session(session).ok()?.tool_role();
+        if let Some(Access::Refused(text)) = tool.name().map(|name| name.access(role)) {
+            return Some(text);
+        }
         let orchestrators_only = match tool {
-            PartiturTool::Orchestrator(_) => true,
             PartiturTool::Workflow(event) => event.run_level(),
-            PartiturTool::AskUser(_)
-            | PartiturTool::Show(_)
-            | PartiturTool::RequestReview { .. }
-            | PartiturTool::Peers(PeerTool::ListSessions | PeerTool::ReadSession { .. }) => false,
             PartiturTool::Session(SessionTool::Rename {
-                session: target, ..
-            }) => {
-                if self
-                    .session(session)
-                    .is_ok_and(|caller| caller.tool_role() == ToolRole::Child)
-                {
-                    return Some(CHILD_PROPOSES_TITLES);
-                }
-                target.is_some()
-            }
-            PartiturTool::Session(SessionTool::ProposeTitle { .. }) => {
-                return self
-                    .session(session)
-                    .is_ok_and(|caller| caller.tool_role() != ToolRole::Child)
-                    .then_some(NOT_A_CHILD);
-            }
-            PartiturTool::ReportWorkspace { .. } => {
-                return self
-                    .session(session)
-                    .is_ok_and(|caller| caller.tool_role() == ToolRole::Orchestrator)
-                    .then_some(NOT_FOR_ORCHESTRATORS);
-            }
-            PartiturTool::Peers(PeerTool::ProposeSession { .. }) => {
-                return match self.session(session).map(Session::tool_role) {
-                    Ok(ToolRole::Orchestrator) => Some(ORCHESTRATOR_PROPOSES_CHILDREN),
-                    Ok(ToolRole::Child) => Some(CHILD_CANNOT_START),
-                    _ => None,
-                };
-            }
+                session: Some(_), ..
+            }) => true,
+            _ => false,
         };
-        (orchestrators_only
-            && self
-                .session(session)
-                .is_ok_and(|caller| !caller.role.is_orchestrator()))
-        .then_some(NOT_AN_ORCHESTRATOR)
+        (orchestrators_only && role != ToolRole::Orchestrator).then_some(NOT_AN_ORCHESTRATOR)
     }
 
     /// Why a call from `session` is refused whatever it asks for: the session was deleted, or
