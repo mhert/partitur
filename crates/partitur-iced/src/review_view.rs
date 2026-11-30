@@ -18,7 +18,7 @@
 //! `Files` and open nothing. Once a review follows a request for changes, the switch between
 //! `This round` and `Since last approval` stands at the row's right end.
 //!
-//! Below that the unified diff takes the window's whole width. While one commit is picked
+//! Below that the unified diff takes the whole width of the frame the header stands in. While one commit is picked
 //! its whole message leads the diff and scrolls away with it: a row with its short hash and
 //! subject, its author and the time it was authored, then a row for each line of its body,
 //! unwrapped, and a hairline. The whole range shows no message. The diff itself is in the
@@ -84,9 +84,6 @@ const MESSAGE_GAP: f32 = 12.0;
 
 /// The space under each file of the diff.
 const FILE_GAP: f32 = 12.0;
-
-/// The space left and right of every row of the diff, inside the row's background.
-const GUTTER: f32 = 20.0;
 
 /// The width of the commits picker.
 const COMMITS_WIDTH: f32 = 300.0;
@@ -517,18 +514,16 @@ pub(crate) fn view<'a>(
         Padding::ZERO.top(16).bottom(12),
     ));
     page = page.push(style::hairline(|tokens| tokens.border_soft));
-    let body: Element<'a, Message> = match &model.content {
-        ReviewContent::Loaded { .. } => container(pane(&model.content, &model.scope, review))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
-        ReviewContent::Loading | ReviewContent::Failed(_) => layout::framed(
-            pane(&model.content, &model.scope, review),
-            Padding::ZERO.top(12),
-        )
-        .height(Length::Fill)
-        .into(),
+    let top = match &model.content {
+        ReviewContent::Loaded { .. } => 0.0,
+        ReviewContent::Loading | ReviewContent::Failed(_) => 12.0,
     };
+    let body: Element<'a, Message> = layout::framed(
+        pane(&model.content, &model.scope, review),
+        Padding::ZERO.top(top),
+    )
+    .height(Length::Fill)
+    .into();
     page = page.push(match review.menu.and_then(|menu| menu_panel(model, menu)) {
         Some(menu) => stack![body, menu].into(),
         None => body,
@@ -938,15 +933,10 @@ fn diff_rows<'a>(
 }
 
 /// How wide the diff's rows are in a pane `available` wide: the whole pane, or the `widest`
-/// row with its gutters where that is wider, so the diff scrolls sideways rather than
+/// row where that is wider, so the diff scrolls sideways rather than
 /// cutting it off.
 fn content_width(widest: f32, available: f32) -> f32 {
-    (widest + 2.0 * GUTTER).max(available)
-}
-
-/// The room every row of the diff keeps left and right.
-fn gutter() -> Padding {
-    Padding::ZERO.left(GUTTER).right(GUTTER)
+    widest.max(available)
 }
 
 /// One file of the diff, as tall as [`file_height`] says: its header, then its hunks, the
@@ -973,7 +963,6 @@ fn file_section<'a>(
         .spacing(12),
     )
     .height(FILE_HEADER)
-    .padding(gutter())
     .align_y(Alignment::Center);
     let mut section = Column::new().push(header);
     if file.binary {
@@ -988,7 +977,6 @@ fn file_section<'a>(
                     .on_press(Message::Review(ReviewMessage::Expand(index))),
             )
             .height(FOLD)
-            .padding(gutter())
             .align_y(Alignment::Center),
         );
     } else {
@@ -1030,7 +1018,6 @@ fn fixed<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     container(content)
         .height(LINE)
         .width(Length::Fill)
-        .padding(gutter())
         .align_y(Alignment::Center)
         .into()
 }
@@ -1058,7 +1045,6 @@ fn diff_line<'a>(line: &DiffLine) -> Element<'a, Message> {
     )
     .height(LINE)
     .width(Length::Fill)
-    .padding(gutter())
     .align_y(Alignment::Center)
     .style(style::diff_line(line.kind))
     .into()
@@ -1983,12 +1969,17 @@ mod tests {
         let pane = ui.find(Id::new(DIFF)).unwrap().bounds();
         let rows = ui.find(Id::new(DIFF_ROWS)).unwrap().bounds();
 
-        // The diff leaves the frame: it runs from the window's left edge to its right one.
-        assert!(pane.x.abs() < 1.0, "{pane:?}");
-        assert!(pane.width > layout::FRAME_WIDTH - 20.0, "{pane:?}");
+        // The diff fills the frame the header stands in, from its left edge to its right one.
+        let header = ui.find(Id::new("review-commits")).unwrap().bounds();
+        assert!((pane.x - header.x).abs() < 1.0, "{pane:?} {header:?}");
+        assert!(pane.x >= layout::MARGIN_X - 1.0, "{pane:?}");
+        assert!(
+            pane.width > 600.0 && pane.width <= layout::FRAME_WIDTH,
+            "{pane:?}"
+        );
         assert!((rows.width - pane.width).abs() < 1.0, "{rows:?} {pane:?}");
         assert!((content_width(100.0, 887.0) - 887.0).abs() < f32::EPSILON);
-        assert!((content_width(1_200.0, 887.0) - 1_240.0).abs() < f32::EPSILON);
+        assert!((content_width(1_200.0, 887.0) - 1_200.0).abs() < f32::EPSILON);
     }
 
     #[test]

@@ -666,7 +666,7 @@ line of its body), and `All N commits` the whole range again, without a message.
 `N files` and lists the changed files with their status letter and counts; picking one
 scrolls the diff to the file. The third appears when the session has more than one review and
 opens any of them read-only. A click on the diff beside an open dropdown, `Escape` or `Enter` closes it. The scope
-switch stands at the right end of the row. Below, across the whole width of the window, is
+switch stands at the right end of the row. Below, as wide as the header above it, is
 the unified diff with the
 old and new line numbers of each line on an added or removed background, in both themes; long
 lines scroll sideways. A file of more than 5 000 changed lines, and every file once the diff
