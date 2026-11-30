@@ -111,8 +111,9 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
         true
     }
 
-    /// The `_meta` of `session/new` and `session/resume` (Claude's `systemPrompt.append`).
-    fn session_meta(&self) -> Option<two::Meta> {
+    /// The `_meta` of `session/new` and `session/resume` for a session in `role` (Claude's
+    /// `systemPrompt.append` with the instructions of the role).
+    fn session_meta(&self, _role: ToolRole) -> Option<two::Meta> {
         None
     }
 

@@ -169,6 +169,28 @@ fn copilots_initialize_carries_the_opt_in() {
 }
 
 #[test]
+fn the_instructions_folder_follows_the_role() {
+    let config = crate::runtime::AcpConfig {
+        instructions_dir: Some(std::path::PathBuf::from("/data/agent-instructions")),
+        ..crate::runtime::AcpConfig::default()
+    };
+    let inherited = |_: &str| Some("/mine".to_owned());
+    let env = Copilot.process_env(&ProcessStart {
+        config: &config,
+        role: partitur_core::ToolRole::Child,
+        tools_url: "http://tools",
+        inherited: &inherited,
+    });
+    assert_eq!(
+        env,
+        [(
+            INSTRUCTIONS_DIRS_VAR.to_owned(),
+            "/mine,/data/agent-instructions/child".to_owned()
+        )]
+    );
+}
+
+#[test]
 fn instructions_dirs_append_to_a_configured_value() {
     let dir = Path::new("/p");
     assert_eq!(instructions_dirs(Some("/a,/b"), dir), "/a,/b,/p");

@@ -631,14 +631,44 @@ fn fresh_dir() -> PathBuf {
 }
 
 #[test]
+fn the_role_folders_are_named_after_the_roles() {
+    assert_eq!(role_folder(ToolRole::Plain), "plain");
+    assert_eq!(role_folder(ToolRole::Orchestrator), "orchestrator");
+    assert_eq!(role_folder(ToolRole::Child), "child");
+}
+
+#[test]
+fn instructions_are_written_per_role() {
+    let dir = fresh_dir().join("agent-instructions");
+    write_instructions(&dir).unwrap();
+    for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
+        let file = dir.join(role_folder(role)).join(INSTRUCTIONS_FILE);
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            partitur_core::tool_instructions(role),
+            "{role:?}"
+        );
+    }
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn the_old_shared_file_is_removed() {
+    let dir = fresh_dir();
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(INSTRUCTIONS_FILE), "old").unwrap();
+    write_instructions(&dir).unwrap();
+    assert!(!dir.join(INSTRUCTIONS_FILE).exists());
+    // Without one there is nothing to remove, and no error.
+    write_instructions(&dir).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn write_instructions_rewrites_only_on_change() {
     let dir = fresh_dir().join("agent-instructions");
-    let file = write_instructions(&dir).unwrap();
-    assert_eq!(file, dir.join("partitur.instructions.md"));
-    assert_eq!(
-        fs::read_to_string(&file).unwrap(),
-        partitur_core::tool_instructions(partitur_core::ToolRole::Plain)
-    );
+    write_instructions(&dir).unwrap();
+    let file = dir.join("child").join("partitur.instructions.md");
     // Back-dated, so a rewrite would show in the modification time.
     let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
     fs::File::options()
@@ -647,14 +677,14 @@ fn write_instructions_rewrites_only_on_change() {
         .unwrap()
         .set_modified(long_ago)
         .unwrap();
-    assert_eq!(write_instructions(&dir).unwrap(), file);
+    write_instructions(&dir).unwrap();
     assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), long_ago);
     // Stale instructions are replaced.
     fs::write(&file, "stale").unwrap();
     write_instructions(&dir).unwrap();
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
-        partitur_core::tool_instructions(partitur_core::ToolRole::Plain)
+        partitur_core::tool_instructions(ToolRole::Child)
     );
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
@@ -669,11 +699,27 @@ fn instructions_that_cannot_be_written_are_an_error() {
     assert!(std::error::Error::source(&error).is_some());
     // A folder whose file cannot be written fails too.
     let dir = fresh_dir();
-    fs::create_dir_all(dir.join(INSTRUCTIONS_FILE)).unwrap();
+    fs::create_dir_all(dir.join("plain").join(INSTRUCTIONS_FILE)).unwrap();
     assert!(matches!(
         write_instructions(&dir),
         Err(AcpError::Instructions(_))
     ));
+    // So does a role folder that cannot be created.
+    let no_room = fresh_dir();
+    fs::create_dir_all(&no_room).unwrap();
+    fs::write(no_room.join("orchestrator"), "a file, not a folder").unwrap();
+    assert!(matches!(
+        write_instructions(&no_room),
+        Err(AcpError::Instructions(_))
+    ));
+    fs::remove_dir_all(&no_room).unwrap();
+    // And an old shared file that cannot be removed: here a folder in its place.
+    fs::create_dir_all(no_room.join(INSTRUCTIONS_FILE)).unwrap();
+    assert!(matches!(
+        write_instructions(&no_room),
+        Err(AcpError::Instructions(_))
+    ));
+    fs::remove_dir_all(no_room).unwrap();
     fs::remove_file(blocker).unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
@@ -704,7 +750,7 @@ fn every_instructions_folder_is_written_once_and_the_failed_ones_are_returned() 
         ),
     ]);
     assert_eq!(write_every_instructions(&backends), HashSet::from([bad]));
-    assert!(good.join(INSTRUCTIONS_FILE).is_file());
+    assert!(good.join("plain").join(INSTRUCTIONS_FILE).is_file());
     fs::remove_dir_all(good).unwrap();
     fs::remove_file(blocker).unwrap();
 }

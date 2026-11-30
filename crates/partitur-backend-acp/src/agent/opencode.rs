@@ -18,7 +18,7 @@
 //!   opencode's built-in agents ([`BUILT_IN_AGENTS`]), keeping what opencode denies them: plan
 //!   mode stays read-only. opencode's own `question` tool is denied in every session
 //!   ([`ALWAYS_DENIED`]), so the model asks through Partitur's `ask_user`. Its `instructions`
-//!   name Partitur's instructions file, and its `mcp` registers Partitur's tool server with
+//!   name Partitur's instructions file for the session's role, and its `mcp` registers Partitur's tool server with
 //!   opencode's Code Mode off, so that Partitur's tools are called directly. A value the backend's
 //!   environment, else Partitur's own, already gives the variable is kept beneath Partitur's.
 //! - [`AgentProfile::asking`]: that environment keeps it asking, so no config option is switched
@@ -59,7 +59,7 @@ use partitur_core::{TOOL_SERVER, ToolRole, workflow};
 use serde_json::{Map, Value};
 
 use super::{AgentProfile, Asking, ProcessStart};
-use crate::runtime::INSTRUCTIONS_FILE;
+use crate::runtime::{INSTRUCTIONS_FILE, role_folder};
 
 /// The name opencode gives itself in its `initialize` answer.
 pub(crate) const OPENCODE_NAME: &str = "OpenCode";
@@ -127,7 +127,7 @@ impl AgentProfile for OpenCode {
             .config
             .instructions_dir
             .as_ref()
-            .map(|dir| dir.join(INSTRUCTIONS_FILE));
+            .map(|dir| dir.join(role_folder(start.role)).join(INSTRUCTIONS_FILE));
         let content = config_content(
             configured.as_deref(),
             start.role,

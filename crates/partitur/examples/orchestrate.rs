@@ -24,9 +24,10 @@
 //! PARTITUR_E2E_COMMAND=opencode PARTITUR_E2E_ARGS=acp cargo run -p partitur --example orchestrate
 //! ```
 //!
-//! Partitur's tool instructions are written to `agent-instructions/partitur.instructions.md`
-//! in the throwaway data folder, and the adapter is given that folder as the app gives it its
-//! own, so an agent that reads them from a folder (GitHub Copilot CLI) gets them here too.
+//! Partitur's tool instructions are written to `agent-instructions/<role>/partitur.instructions.md`
+//! in the throwaway data folder, one folder per role, and the adapter is given that folder as
+//! the app gives it its own, so an agent that reads them from a folder (GitHub Copilot CLI)
+//! gets them here too.
 //!
 //! Environment:
 //! - `PARTITUR_E2E_COMMAND`: the adapter command line, split on whitespace (default
@@ -139,10 +140,13 @@ fn run(started: Instant) -> Result<(), BoxError> {
 
     let backend_id = BackendId::try_from(BACKEND)?;
     // The folder the app uses under its data folder; written here so the line below can name
-    // the file, and left alone by the backend since it already holds the instructions.
+    // it, and left alone by the backend since it already holds the instructions.
     let instructions_dir = data_dir.path().join("agent-instructions");
-    let instructions = write_instructions(&instructions_dir)?;
-    say(started, format!("instructions {}", instructions.display()));
+    write_instructions(&instructions_dir)?;
+    say(
+        started,
+        format!("instructions {}", instructions_dir.display()),
+    );
     let config = AcpConfig {
         instructions_dir: Some(instructions_dir),
         ..adapter_config()?

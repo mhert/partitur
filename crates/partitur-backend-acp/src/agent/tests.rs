@@ -143,14 +143,17 @@ fn the_process_gets_every_profiles_variables() {
             ),
             (
                 INSTRUCTIONS_DIRS_VAR.to_owned(),
-                "/data/agent-instructions".to_owned()
+                "/data/agent-instructions/plain".to_owned()
             ),
             (
                 CONFIG_CONTENT_VAR.to_owned(),
                 config_content(
                     None,
                     ToolRole::Plain,
-                    Some(&Path::new("/data/agent-instructions").join("partitur.instructions.md")),
+                    Some(
+                        &Path::new("/data/agent-instructions/plain")
+                            .join("partitur.instructions.md")
+                    ),
                     Some("http://tools")
                 )
             ),
@@ -181,7 +184,7 @@ fn a_configured_instructions_folder_is_kept_first() {
     let env = started_with(&config, Some("/inherited"));
     assert_eq!(
         value(&env, INSTRUCTIONS_DIRS_VAR),
-        Some("/mine,/data/agent-instructions")
+        Some("/mine,/data/agent-instructions/plain")
     );
 }
 
@@ -190,7 +193,7 @@ fn an_inherited_instructions_folder_is_kept_first() {
     let env = started_with(&instructed(), Some("/inherited"));
     assert_eq!(
         value(&env, INSTRUCTIONS_DIRS_VAR),
-        Some("/inherited,/data/agent-instructions")
+        Some("/inherited,/data/agent-instructions/plain")
     );
 }
 

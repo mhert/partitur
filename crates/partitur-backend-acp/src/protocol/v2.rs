@@ -37,7 +37,7 @@ use agent_client_protocol::v2::schema::{
 };
 use agent_client_protocol::v2::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, ConnectTo, UntypedMessage};
-use partitur_core::PermissionOptionId;
+use partitur_core::{PermissionOptionId, ToolRole};
 use tokio::sync::mpsc;
 
 use crate::agent::{dropped, for_agent, initialize_meta, restart_args};
@@ -167,6 +167,7 @@ impl ConnectTo<Agent> for V2Client {
                 let v2 = V2 {
                     cx,
                     shared: Arc::clone(&shared),
+                    role: opening.role,
                 };
                 let ending = drive(v2, &shared, &opening, commands, profile).await?;
                 opening.end(ending);
@@ -276,6 +277,8 @@ struct V2 {
     cx: ConnectionTo<Agent>,
     /// The state its handlers and command loop share.
     shared: Arc<Shared>,
+    /// The tools the session is offered, whose instructions it is opened with.
+    role: ToolRole,
 }
 
 impl Protocol for V2 {
@@ -287,7 +290,7 @@ impl Protocol for V2 {
         } = request;
         Ok(match open {
             Open::New => {
-                let meta = lock(&self.shared.profile).session_meta();
+                let meta = lock(&self.shared.profile).session_meta(self.role);
                 let request = new_session_request(cwd, mcp_servers, meta);
                 let response = self.cx.send_request(request).block_task().await?;
                 Opened {
@@ -297,7 +300,7 @@ impl Protocol for V2 {
             }
             Open::Load(id) => {
                 let id = schema::SessionId::new(id.as_str().to_owned());
-                let meta = lock(&self.shared.profile).session_meta();
+                let meta = lock(&self.shared.profile).session_meta(self.role);
                 let request = resume_session_request(id.clone(), cwd, mcp_servers, meta);
                 let response = self.cx.send_request(request).block_task().await?;
                 Opened {
@@ -432,7 +435,7 @@ mod tests {
     #[test]
     fn both_opening_requests_carry_the_profiles_session_meta() {
         let cwd = PathBuf::from("/work");
-        let expected = Claude.session_meta();
+        let expected = Claude.session_meta(partitur_core::ToolRole::Orchestrator);
         let id = || schema::SessionId::new("b-1");
         let new = new_session_request(cwd.clone(), Vec::new(), expected.clone());
         let resume = resume_session_request(id(), cwd.clone(), Vec::new(), expected.clone());

@@ -8,7 +8,8 @@
 //!   from the configured [`crate::runtime::ThinkingDisplay`], which tells the adapter how to
 //!   report reasoning.
 //! - [`AgentProfile::session_meta`]: every `session/new` and `session/resume` carries the
-//!   `_meta` that appends Partitur's tool instructions to the adapter's own system prompt,
+//!   `_meta` that appends Partitur's tool instructions for the session's role to the adapter's
+//!   own system prompt,
 //!   `systemPrompt.append`. It must be an object with `append`: a plain string would replace
 //!   the whole prompt. The adapter keeps nothing between processes, so every opening request
 //!   sends it.
@@ -20,6 +21,7 @@
 //!   status with `_meta.claudeCode.kind` set to `mcpServerStatus`.
 
 use agent_client_protocol::v2::schema as two;
+use partitur_core::ToolRole;
 
 use super::{AgentProfile, ProcessStart};
 
@@ -49,10 +51,10 @@ impl AgentProfile for Claude {
         vec![(THINKING_DISPLAY_VAR.to_owned(), display.to_owned())]
     }
 
-    fn session_meta(&self) -> Option<two::Meta> {
+    fn session_meta(&self, role: ToolRole) -> Option<two::Meta> {
         Some(two::Meta::from_iter([(
             "systemPrompt".to_owned(),
-            serde_json::json!({ "append": partitur_core::tool_instructions(partitur_core::ToolRole::Plain) }),
+            serde_json::json!({ "append": partitur_core::tool_instructions(role) }),
         )]))
     }
 

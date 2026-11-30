@@ -154,13 +154,16 @@ env = { COPILOT_HOME = "~/.copilot-work", COPILOT_GITHUB_TOKEN = "<token>" }
   two logins fully apart is not verified; a token per profile in `env` keeps them apart in any
   case.
 - `thinking` applies to Claude Code only; on Copilot it has no effect.
-- Partitur's instructions for its tools reach Claude Code through the system prompt. Copilot
-  reads them from a folder instead: Partitur writes them to
-  `agent-instructions/partitur.instructions.md` in its data folder and starts every adapter
-  with `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` naming that folder. A value the backend's `env` or
-  the inherited environment already sets is kept, with the folder appended after a comma.
-  Copilot adds the file to the repository's own `AGENTS.md` or `CLAUDE.md`. When the file
-  cannot be written, every session opened on a backend given that folder, Claude Code's
+- Partitur's instructions for its tools differ by the session's role: a plain session, an
+  orchestrator and a child are each told about the tools they are offered. They reach Claude
+  Code through the system prompt. Copilot reads them from a folder instead: Partitur writes
+  them to `agent-instructions/<role>/partitur.instructions.md` in its data folder, with one
+  folder each for `plain`, `orchestrator` and `child`, and starts every adapter with
+  `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` naming the folder of its session's role. A file left
+  directly in `agent-instructions` by an earlier version is removed. A value the backend's
+  `env` or the inherited environment already sets is kept, with the folder appended after a
+  comma. Copilot adds the file to the repository's own `AGENTS.md` or `CLAUDE.md`. When the
+  files cannot be written, every session opened on a backend given that folder, Claude Code's
   included, says so in its transcript:
   `Partitur's instructions could not be written; workflows and questions will not work on
   agents that read them from a folder`.
@@ -225,7 +228,7 @@ args = ["acp"]
   through Partitur's.
 - Partitur registers its tool server through the same configuration (`mcp.partitur`, with
   opencode's Code Mode off), not in the session, so that every call of Partitur's tools shows
-  as that tool. It names its instructions file in `instructions`.
+  as that tool. It names the instructions file of the session's role in `instructions`.
 - A value of `OPENCODE_CONFIG_CONTENT` in the backend's `env`, or else in Partitur's own
   environment, is kept: its `permission` follows Partitur's catch-all and reading rules, so it
   decides over them, and its `permissions` rules come before Partitur's six; an agent under

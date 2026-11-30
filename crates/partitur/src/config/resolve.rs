@@ -15,9 +15,9 @@
 //! that stopped could tell nobody, it is always deferred. Both paths take the adapter bundle
 //! of the release ([`bundled_adapter`](super::bundled_adapter)), which the default adapter command prefers over `PATH`
 //! and `npx` when Claude Code is installed. Every backend is then given Partitur's
-//! instructions folder in the data folder (`StatePaths::instructions_dir`), whose
-//! `partitur.instructions.md` agents such as GitHub Copilot CLI read Partitur's tool
-//! instructions from. On Windows every adapter is started through the binary's own
+//! instructions folder in the data folder (`StatePaths::instructions_dir`), from whose
+//! per-role `partitur.instructions.md` files agents such as GitHub Copilot CLI read Partitur's
+//! tool instructions. On Windows every adapter is started through the binary's own
 //! `--job-run` launcher ([`launcher`]). Both are applied in the pipeline, as its [`Launch`]
 //! says, so the two paths start an adapter the same way.
 

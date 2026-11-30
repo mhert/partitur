@@ -41,18 +41,26 @@ fn claude_is_chosen_by_its_adapters_name() {
 }
 
 #[test]
-fn claude_appends_the_tool_instructions() {
-    let meta = Claude.session_meta().unwrap();
-    assert_eq!(
-        meta["systemPrompt"],
-        json!({"append": partitur_core::tool_instructions(partitur_core::ToolRole::Plain)})
-    );
-    assert_eq!(meta.len(), 1);
+fn session_meta_carries_the_roles_instructions() {
+    use partitur_core::ToolRole::{Child, Orchestrator, Plain};
+    for role in [Plain, Orchestrator, Child] {
+        let meta = Claude.session_meta(role).unwrap();
+        assert_eq!(
+            meta["systemPrompt"],
+            json!({"append": partitur_core::tool_instructions(role)}),
+            "{role:?}"
+        );
+        assert_eq!(meta.len(), 1);
+    }
 }
 
 #[test]
 fn generic_sends_no_session_meta() {
-    assert!(Generic.session_meta().is_none());
+    assert!(
+        Generic
+            .session_meta(partitur_core::ToolRole::Orchestrator)
+            .is_none()
+    );
 }
 
 #[test]

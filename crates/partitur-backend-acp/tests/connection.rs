@@ -2530,6 +2530,7 @@ fn the_instructions_folder_reaches_the_agent() {
     let mut fake = Fake::with(only_claude(config));
     let (session, _) = create_on_copilot(&mut fake);
     fake.prompt(&session);
+    let dir = dir.join("plain");
     let dir = dir.display();
     assert_eq!(
         fake.take(3),
@@ -2608,6 +2609,7 @@ fn a_written_instructions_folder_brings_no_notice() {
     assert_nothing_more(&mut fake, &session);
     assert!(
         root.join("agent-instructions")
+            .join("plain")
             .join("partitur.instructions.md")
             .is_file()
     );
@@ -2755,6 +2757,7 @@ fn generic_v1_agent_still_gets_the_instructions_folder() {
     let mut fake = Fake::with(only_claude(config));
     let (session, _) = create_on_copilot(&mut fake);
     fake.prompt(&session);
+    let dir = dir.join("plain");
     let dir = dir.display();
     assert_eq!(
         fake.take(3),
@@ -3054,15 +3057,26 @@ fn the_tool_guard_outlives_a_running_adapter() {
 }
 
 /// What the fake agent playing `records-opening` under the name `name`, or under its own when
-/// `None`, logs when a session is created on it.
-fn opening_log(name: Option<&str>) -> Vec<String> {
+/// `None`, logs when a session in `role` is created on it, and then when one is loaded on it.
+fn opening_log(name: Option<&str>, role: ToolRole) -> Vec<String> {
     let log = method_log();
     let mut env = vec![(LOG_VAR.to_owned(), log.display().to_string())];
     if let Some(name) = name {
         env.push((AGENT_NAME_VAR.to_owned(), name.to_owned()));
     }
     let mut fake = Fake::with(only_claude(fake_agent("records-opening", env)));
-    fake.create();
+    fake.create_as(role);
+    fake.backend
+        .load_session(
+            RequestId(2),
+            SessionId::new(),
+            &claude(),
+            &BackendSessionId::new("fake-1"),
+            cwd(),
+            role,
+        )
+        .expect("the load is queued");
+    assert!(matches!(fake.next(), BackendEvent::SessionLoaded { .. }));
     let logged = methods(&log);
     let _ = std::fs::remove_file(log);
     logged
@@ -3070,12 +3084,25 @@ fn opening_log(name: Option<&str>) -> Vec<String> {
 
 #[test]
 fn a_generic_agent_is_opened_without_a_system_prompt() {
-    assert_eq!(opening_log(Some("Other")), ["session/new"]);
+    assert_eq!(
+        opening_log(Some("Other"), ToolRole::Plain),
+        ["session/new", "session/resume"]
+    );
 }
 
 #[test]
-fn claudes_adapter_is_opened_with_the_tool_instructions() {
-    assert_eq!(opening_log(None), ["session/new", "systemPrompt.append"]);
+fn claudes_adapter_is_opened_with_the_instructions_of_the_sessions_role() {
+    for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
+        let append = format!(
+            "systemPrompt.append {}",
+            serde_json::json!(partitur_core::tool_instructions(role))
+        );
+        assert_eq!(
+            opening_log(None, role),
+            ["session/new", &append, "session/resume", &append],
+            "{role:?}"
+        );
+    }
 }
 
 /// The line the fake v1 agent's `opencode-` scripts log their `OPENCODE_CONFIG_CONTENT` on.

@@ -303,22 +303,39 @@ pub enum AcpError {
     Instructions(#[source] io::Error),
 }
 
-/// Writes Partitur's tool instructions to [`INSTRUCTIONS_FILE`] in `dir`, creating `dir` first,
-/// and returns the file's path. A file that already holds them is left alone, so its
-/// modification time tells when they last changed.
+/// The folder under the instructions folder that holds the instructions of a session in `role`.
+#[must_use]
+pub fn role_folder(role: ToolRole) -> &'static str {
+    match role {
+        ToolRole::Plain => "plain",
+        ToolRole::Orchestrator => "orchestrator",
+        ToolRole::Child => "child",
+    }
+}
+
+/// Writes Partitur's tool instructions for each role to [`INSTRUCTIONS_FILE`] in that role's
+/// folder under `dir` ([`role_folder`]), creating the folders first, and then removes the file
+/// all roles once shared directly in `dir`. A file that already holds its instructions is left
+/// alone, so its modification time tells when they last changed.
 ///
 /// # Errors
 ///
-/// Returns [`AcpError::Instructions`] when `dir` cannot be created or the file cannot be
-/// written.
-pub fn write_instructions(dir: &Path) -> Result<PathBuf, AcpError> {
-    let file = dir.join(INSTRUCTIONS_FILE);
-    let instructions = partitur_core::tool_instructions(partitur_core::ToolRole::Plain);
-    fs::create_dir_all(dir).map_err(AcpError::Instructions)?;
-    if fs::read(&file).ok().as_deref() != Some(instructions.as_bytes()) {
-        fs::write(&file, instructions).map_err(AcpError::Instructions)?;
+/// Returns [`AcpError::Instructions`] when a folder cannot be created, a file cannot be
+/// written, or the old shared file is there but cannot be removed.
+pub fn write_instructions(dir: &Path) -> Result<(), AcpError> {
+    for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
+        let folder = dir.join(role_folder(role));
+        let file = folder.join(INSTRUCTIONS_FILE);
+        let instructions = partitur_core::tool_instructions(role);
+        fs::create_dir_all(&folder).map_err(AcpError::Instructions)?;
+        if fs::read(&file).ok().as_deref() != Some(instructions.as_bytes()) {
+            fs::write(&file, instructions).map_err(AcpError::Instructions)?;
+        }
     }
-    Ok(file)
+    match fs::remove_file(dir.join(INSTRUCTIONS_FILE)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(AcpError::Instructions(error)),
+        _ => Ok(()),
+    }
 }
 
 /// Writes the instructions into every folder the configs in `backends` name, once each, and

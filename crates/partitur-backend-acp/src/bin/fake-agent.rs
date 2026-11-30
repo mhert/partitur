@@ -111,10 +111,10 @@
 //!   first, one per line, to the file `PARTITUR_FAKE_LOG` names, and `initialize` once it is
 //!   asked to initialize, so a test sees how often the agent was started, and with which
 //!   arguments.
-//! - `records-opening`: like `happy`, but on `session/new` it appends `session/new` to the file
-//!   `PARTITUR_FAKE_LOG` names and, when the request's `_meta.systemPrompt.append` is a string,
-//!   `systemPrompt.append` after it, so a test sees whether the session was opened with the
-//!   tool instructions.
+//! - `records-opening`: like `happy`, but on `session/new` and `session/resume` it appends the
+//!   method to the file `PARTITUR_FAKE_LOG` names and, when the request's
+//!   `_meta.systemPrompt.append` is a string, `systemPrompt.append` and that string as JSON
+//!   after it, so a test sees which tool instructions the session was opened with.
 //! - `answers-late`: a turn streams `AgentMessageChunk("working…")`, ends with `idle` and
 //!   `end_turn` a moment later, and only then answers the prompt, the way GitHub Copilot CLI
 //!   answers a prompt only once its session is idle.
@@ -391,7 +391,7 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                 }
                 on_new.remember_tools(&request.mcp_servers);
                 if script == Script::RecordsOpening {
-                    record_opening(&request);
+                    record_opening("session/new", request.meta.as_ref());
                 }
                 let id = SessionId::new(session_id(script));
                 let config = config_options(script, "sonnet", OPENING_EFFORT, OPENING_MODE);
@@ -407,6 +407,9 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                         responder: Responder<ResumeSessionResponse>,
                         cx: ConnectionTo<Client>| {
                 on_resume.remember_tools(&request.mcp_servers);
+                if script == Script::RecordsOpening {
+                    record_opening("session/resume", request.meta.as_ref());
+                }
                 resume(&cx, script, &request, responder)
             },
             agent_client_protocol::on_receive_request!(),
@@ -452,15 +455,16 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Logs `session/new` and, when `request` appends to the system prompt, `systemPrompt.append`.
-fn record_opening(request: &NewSessionRequest) {
-    log_method("session/new");
-    let append = request.meta.as_ref().and_then(|meta| {
+/// Logs the opening `method` and, when its `meta` appends to the system prompt,
+/// `systemPrompt.append` with the appended text as JSON, on one line.
+fn record_opening(method: &str, meta: Option<&serde_json::Map<String, Value>>) {
+    log_method(method);
+    let append = meta.and_then(|meta| {
         let append = meta.get("systemPrompt")?.get("append")?;
         append.as_str()
     });
-    if append.is_some() {
-        log_method("systemPrompt.append");
+    if let Some(append) = append {
+        log_method(&format!("systemPrompt.append {}", json!(append)));
     }
 }
 
