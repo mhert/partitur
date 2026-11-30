@@ -532,10 +532,11 @@ fn commit_row<'a>(commit: &CommitInfo, scope: &ReviewScope) -> Element<'a, Messa
     list_button(label, selected, ReviewMessage::Scope(next))
 }
 
-/// A row of the session's reviews, on the selection colour for the one `shown`.
+/// A row of the session's reviews, on the selection colour for the one `shown`: the number and
+/// range, and on a line of its own where the review stands, so neither is cut off.
 fn past_row<'a>(past: &PastReview, shown: &ReviewId) -> Element<'a, Message> {
     let label = format!(
-        "Review {} · {}..{} · {}",
+        "Review {} · {}..{}\n{}",
         past.number,
         short(&past.from),
         short(&past.to),
@@ -1314,7 +1315,7 @@ mod tests {
         let mut ui = simulator(window(&fixture.state));
         assert_eq!(shown(&mut ui, "This round"), 1);
         ui.click("Since last approval").unwrap();
-        ui.click("Review 1 · a1b2c3d..e4f5a6b · changes requested by you")
+        ui.click("Review 1 · a1b2c3d..e4f5a6b\nchanges requested by you")
             .unwrap();
         let messages: Vec<Message> = ui.into_messages().collect();
         let first = model.past.last().unwrap().id.clone();
