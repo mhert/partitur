@@ -283,6 +283,47 @@ pub fn tokens(theme: &Theme) -> &'static Tokens {
     }
 }
 
+/// The relative luminance of `color`, as WCAG 2 defines it.
+fn luminance(color: Color) -> f32 {
+    let linear = |channel: f32| {
+        if channel <= 0.039_28 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+}
+
+/// The WCAG 2 contrast ratio between `text` and `surface`.
+pub(crate) fn contrast(text: Color, surface: Color) -> f32 {
+    let (text, surface) = (luminance(text), luminance(surface));
+    (text.max(surface) + 0.05) / (text.min(surface) + 0.05)
+}
+
+/// The least contrast a code colour needs on every surface a diff line can have.
+const CODE_CONTRAST: f32 = 4.5;
+
+/// `color` when highlighted code may be drawn in it: when it keeps a contrast of at least
+/// 4.5:1 on each surface a diff line can have under `tokens`, the background, the panel and
+/// the added and removed lines. A colour that is too faint on one of them gives none, and
+/// its text then keeps the plain text colour.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the diff highlighter is its first user")
+)]
+pub(crate) fn code_color(color: Color, tokens: &Tokens) -> Option<Color> {
+    [
+        tokens.bg,
+        tokens.panel,
+        tokens.diff_add_bg,
+        tokens.diff_del_bg,
+    ]
+    .into_iter()
+    .all(|surface| contrast(color, surface) >= CODE_CONTRAST)
+    .then_some(color)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -293,24 +334,6 @@ mod tests {
     )]
 
     use super::*;
-
-    /// The relative luminance of `color`, as WCAG 2 defines it.
-    fn luminance(color: Color) -> f32 {
-        let linear = |channel: f32| {
-            if channel <= 0.039_28 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
-    }
-
-    /// The WCAG 2 contrast ratio between `text` and `surface`.
-    fn contrast(text: Color, surface: Color) -> f32 {
-        let (text, surface) = (luminance(text), luminance(surface));
-        (text.max(surface) + 0.05) / (text.min(surface) + 0.05)
-    }
 
     /// Every pair of a text colour and a surface it is used on.
     fn text_pairs(tokens: &Tokens) -> Vec<(&'static str, Color, Color)> {
@@ -372,6 +395,20 @@ mod tests {
                 let ratio = contrast(text, surface);
                 assert!(ratio >= 4.5, "{theme}: {pair} has a contrast of {ratio}");
             }
+        }
+    }
+
+    #[test]
+    fn a_code_colour_readable_on_every_diff_surface_is_kept() {
+        for tokens in [&DARK, &LIGHT] {
+            assert_eq!(code_color(tokens.text, tokens), Some(tokens.text));
+        }
+    }
+
+    #[test]
+    fn a_code_colour_too_faint_on_a_diff_surface_is_dropped() {
+        for tokens in [&DARK, &LIGHT] {
+            assert_eq!(code_color(tokens.diff_add_bg, tokens), None);
         }
     }
 
