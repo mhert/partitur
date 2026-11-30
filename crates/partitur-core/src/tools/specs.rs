@@ -122,7 +122,7 @@ impl ToolName {
             }
             Self::ProposeTitle => Elsewhere("the note before a child's first prompt"),
             Self::ProposeSession => When(
-                "When work should run on its own, such as a hand-off or a side task, propose it with propose_session instead of doing it here or only describing it.",
+                "When the user asks to hand work off, or work clearly belongs in a session of its own, propose it with propose_session rather than only describing it.",
             ),
             Self::ListSessions => When(
                 "When earlier work in this project may help, find the session with list_sessions.",
@@ -131,7 +131,7 @@ impl ToolName {
                 When("To pick up from or learn from another session, read it with read_session.")
             }
             Self::RenameSession => When(
-                "When this session's subject is clear, or has changed, give it a short title with rename_session.",
+                "When the user asks you to name or rename this session, do it with rename_session.",
             ),
             Self::ReportWorkspace => When(
                 "Right after you create or switch to a branch, or add a worktree, call report_workspace with the branch, and with the worktree's path when you added one.",

@@ -141,7 +141,7 @@ sheet`. The sheet picks the session's settings before it exists.
 - A session is titled `untitled` until the agent titles it: Claude Code sends a short title
   after the first prompt, and Partitur takes it, as it takes GitHub Copilot's when Copilot
   sends one. The agent may also rename its session with Partitur's `rename_session` tool,
-  which replaces any title, also one you typed; a child proposes a title to its orchestrator
+  which it is told to use when you ask it to, and which replaces any title, also one you typed; a child proposes a title to its orchestrator
   instead (see [Orchestration](orchestration.md)). A title you typed, one an agent set with
   `rename_session`, or one an orchestrator gave a child, is never replaced by the agent's own
   title; a child whose title the split card derived from its prompt and you left alone takes
@@ -332,6 +332,8 @@ such as a Jira issue card. Partitur shows it in the transcript, right under the 
 An agent can show you something it drew: an SVG (a diagram, a sketch, a chart) or an HTML
 page. It does so with the `show_svg` tool, which every session has, and the `show_html` tool,
 which a session has where widgets run, and goes on without waiting. Nothing comes back from the drawing to the agent.
+Every agent is told to draw a mockup, diagram, layout or chart with `show_svg` rather than as
+ASCII art in its message.
 
 - The drawing opens over the window, in the viewer that also shows a picture you sent, when
   the agent is in the session you look at. An agent in another session opens nothing: the

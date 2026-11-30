@@ -558,3 +558,25 @@ fn tools_promoted_elsewhere_stay_out_of_the_block() {
         );
     }
 }
+
+#[test]
+fn rename_guidance_waits_for_the_user() {
+    // A title the user typed must not be replaced unasked: rename_session overwrites it.
+    assert_eq!(
+        ToolName::RenameSession.spec().guidance,
+        Guidance::When(
+            "When the user asks you to name or rename this session, do it with rename_session."
+        )
+    );
+}
+
+#[test]
+fn propose_session_guidance_keeps_small_tasks_here() {
+    // A side task the user asks for belongs in this session, not on an approval card.
+    assert_eq!(
+        ToolName::ProposeSession.spec().guidance,
+        Guidance::When(
+            "When the user asks to hand work off, or work clearly belongs in a session of its own, propose it with propose_session rather than only describing it."
+        )
+    );
+}

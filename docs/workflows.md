@@ -20,8 +20,9 @@ BMAD's [run tools](#a-bmad-run) as well. Calls to them are allowed without askin
 workflow when it creates or resumes it, Claude Code in its system prompt and GitHub Copilot
 through Partitur's [instructions folder](configuration.md#github-copilot); each tells the
 agent to call that workflow's tools only while it works with it, and to end its turn after a
-gate. One more block, for `ask_user`, tells every agent to ask a question that way and to end
-its turn after asking. A path an agent reports is relative to the session's working
+gate. One more block, `<partitur-tools>`, names the Partitur tools the session's role is
+offered and when to use each: among them to ask a question with `ask_user` and end its turn
+after asking, and to draw with `show_svg` rather than in ASCII art. A path an agent reports is relative to the session's working
 folder, which is its worktree when it has one.
 
 Every tool name carries the workflow and its version: `superpowers_v7_` names version 7 of
