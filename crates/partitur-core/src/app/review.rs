@@ -595,8 +595,8 @@ impl App {
             (Ok(commits), Ok(GitAnswer::Diff(diff))) => {
                 let collapsed = collapsed_files(&diff);
                 ReviewContent::Loaded {
-                    commits,
-                    diff,
+                    commits: commits.into(),
+                    diff: Arc::new(diff),
                     collapsed,
                 }
             }

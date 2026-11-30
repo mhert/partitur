@@ -15,6 +15,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::archive::Archived;
 use crate::backend::{ConfigCategory, ConfigChoice, ConfigOption, PermissionOption};
@@ -1348,12 +1349,13 @@ pub(crate) fn scope_label(project: &Project, scope: &Scope) -> String {
 pub enum ReviewContent {
     /// Git has not answered yet.
     Loading,
-    /// The scope's commits and diff.
+    /// The scope's commits and diff, shared with the app's load, so a view of the tab copies
+    /// neither.
     Loaded {
-        /// The commits of the scope, oldest first; empty for one commit's scope.
-        commits: Vec<CommitInfo>,
+        /// The commits of the scope, oldest first.
+        commits: Arc<[CommitInfo]>,
         /// What the scope changed.
-        diff: Diff,
+        diff: Arc<Diff>,
         /// Per file of the diff, whether it starts folded because it is large.
         collapsed: Vec<bool>,
     },

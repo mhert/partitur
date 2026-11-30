@@ -1438,11 +1438,26 @@ mod load {
         assert_eq!(
             view.content,
             ReviewContent::Loaded {
-                commits: vec![commit("h1")],
-                diff: diff(vec![file("a.rs", 2, 1)]),
+                commits: vec![commit("h1")].into(),
+                diff: std::sync::Arc::new(diff(vec![file("a.rs", 2, 1)])),
                 collapsed: vec![false],
             }
         );
+        // A view lends the loaded commits and diff rather than copying them.
+        let again = family.fixture.app.review_view().unwrap();
+        let (
+            ReviewContent::Loaded { commits, diff, .. },
+            ReviewContent::Loaded {
+                commits: commits_again,
+                diff: diff_again,
+                ..
+            },
+        ) = (&view.content, &again.content)
+        else {
+            panic!("not loaded");
+        };
+        assert!(std::sync::Arc::ptr_eq(commits, commits_again));
+        assert!(std::sync::Arc::ptr_eq(diff, diff_again));
         assert_eq!(view.scope, ReviewScope::Round);
         assert_eq!(view.number, 1);
         assert!(view.open);
@@ -1546,8 +1561,8 @@ mod load {
         assert_eq!(
             content(&family),
             ReviewContent::Loaded {
-                commits: vec![commit("c1"), commit("h1")],
-                diff: diff(vec![file("a.rs", 1, 1)]),
+                commits: vec![commit("c1"), commit("h1")].into(),
+                diff: std::sync::Arc::new(diff(vec![file("a.rs", 1, 1)])),
                 collapsed: vec![false],
             }
         );
@@ -1596,8 +1611,8 @@ mod load {
         assert_eq!(
             content(&family),
             ReviewContent::Loaded {
-                commits: Vec::new(),
-                diff: diff(vec![file("a.rs", 4, 0)]),
+                commits: Vec::new().into(),
+                diff: std::sync::Arc::new(diff(vec![file("a.rs", 4, 0)])),
                 collapsed: vec![false],
             }
         );
