@@ -1,6 +1,6 @@
 //! Where the store keeps its files.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use partitur_core::{ProjectId, SessionId};
 
@@ -37,6 +37,11 @@ impl StatePaths {
         Self {
             data_dir: data_dir.into(),
         }
+    }
+
+    /// The data folder itself.
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
     }
 
     /// The file listing the open projects.
