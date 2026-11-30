@@ -44,12 +44,12 @@ use partitur_core::testing::{
 use partitur_core::widget_host::{LatestFrame, ViewId, WidgetHostEvent};
 use partitur_core::{
     App, Approval, BackendEvent, BackendSessionId, BranchChoice, BranchMode, ChildChoice,
-    ConfigCategory, ConfigChoice, ConfigId, ConfigOption, ConfigValueId, Created, ExecutionMode,
-    Folder, GlobalSettings, ModuleEvent, OrchestratorTool, PartiturTool, PermissionId,
-    PermissionKind, PermissionOption, PermissionOptionId, PlannedTask, ProjectId, ProposalId,
-    ProposedChild, Question, QuestionOption, RepositoryId, Scope, SentAttachment, SessionId,
-    StopReason, Store, SuperpowersV7Event, ToolCallId, ToolKind, ToolStatus, TranscriptRecord,
-    Widget, WidgetSlot,
+    CommitInfo, ConfigCategory, ConfigChoice, ConfigId, ConfigOption, ConfigValueId, Created, Diff,
+    DiffLine, ExecutionMode, FileDiff, FileStatus, Folder, GlobalSettings, Hunk, LineKind,
+    ModuleEvent, OrchestratorTool, PartiturTool, PermissionId, PermissionKind, PermissionOption,
+    PermissionOptionId, PlannedTask, ProjectId, ProposalId, ProposedChild, Question,
+    QuestionOption, RepositoryId, Scope, SentAttachment, SessionId, StopReason, Store,
+    SuperpowersV7Event, ToolCallId, ToolKind, ToolStatus, TranscriptRecord, Widget, WidgetSlot,
 };
 use tempfile::TempDir;
 
@@ -60,8 +60,8 @@ use crate::new_session_sheet::NewSessionMessage;
 use crate::projects_view::ProjectsMessage;
 use crate::session_view::{ProposalMessage, SessionMessage};
 use crate::test_support::{
-    attach, deliver, deliver_tool, deliver_widget, feed, first_output, read_message, settle_files,
-    settle_ports,
+    HEAD, Orchestrated, START, attach, deliver, deliver_tool, deliver_widget, feed, first_output,
+    read_message, reviewed, settle_files, settle_git, settle_ports,
 };
 use crate::{settings, theme};
 
@@ -1958,6 +1958,139 @@ fn new_session_screens(
     assert_eq!(state.error, None);
 }
 
+/// A line of a diff.
+fn diff_line(kind: LineKind, old: Option<u32>, new: Option<u32>, text: &str) -> DiffLine {
+    DiffLine {
+        kind,
+        old,
+        new,
+        text: text.to_owned(),
+    }
+}
+
+/// A modified file of a diff with one hunk of `lines`.
+fn diff_file(path: &str, status: FileStatus, lines: Vec<DiffLine>) -> FileDiff {
+    let added = lines.iter().filter(|l| l.kind == LineKind::Added).count();
+    let removed = lines.iter().filter(|l| l.kind == LineKind::Removed).count();
+    FileDiff {
+        path: path.to_owned(),
+        old_path: None,
+        status,
+        binary: false,
+        hunks: vec![Hunk {
+            header: "@@ -118,5 +118,6 @@".to_owned(),
+            lines,
+        }],
+        added,
+        removed,
+    }
+}
+
+/// A diff of two files, one with a line longer than the pane.
+fn review_diff() -> Diff {
+    let long = "let outcome = client.send(&request).await.map_err(|error| Failure::Transport { attempt, error, request: request.clone() })?;";
+    Diff {
+        files: vec![
+            diff_file(
+                "crates/git/src/cli.rs",
+                FileStatus::Modified,
+                vec![
+                    diff_line(LineKind::Context, Some(118), Some(118), "fn run(&self) {"),
+                    diff_line(
+                        LineKind::Removed,
+                        Some(119),
+                        None,
+                        "    let outcome = send();",
+                    ),
+                    diff_line(LineKind::Added, None, Some(119), long),
+                    diff_line(LineKind::Added, None, Some(120), "    retry(&outcome);"),
+                    diff_line(LineKind::Context, Some(120), Some(121), "    done(outcome)"),
+                    diff_line(LineKind::Context, Some(121), Some(122), "}"),
+                ],
+            ),
+            diff_file(
+                "crates/git/src/retry.rs",
+                FileStatus::Added,
+                vec![
+                    diff_line(
+                        LineKind::Added,
+                        None,
+                        Some(1),
+                        "pub fn retry(outcome: &Outcome) {",
+                    ),
+                    diff_line(
+                        LineKind::Added,
+                        None,
+                        Some(2),
+                        "    // Try again a few times.",
+                    ),
+                    diff_line(LineKind::Added, None, Some(3), "}"),
+                ],
+            ),
+        ],
+    }
+}
+
+/// Answers the load of the review of `fixture`'s child that runs from `from` to `to`.
+fn answer_review(fixture: &mut Orchestrated, from: &str, to: &str) {
+    let commit = |sha: &str, subject: &str| CommitInfo {
+        sha: sha.to_owned(),
+        subject: subject.to_owned(),
+        body: String::new(),
+        author: "Ada".to_owned(),
+        time: 0,
+    };
+    let folder = fixture.child_folder.clone();
+    fixture.git.set_log(
+        &folder,
+        from,
+        to,
+        vec![
+            commit("c3d4e5f6a7b8", "feat: add the retry loop"),
+            commit(to, "fix: count the attempts"),
+        ],
+    );
+    fixture.git.set_diff(&folder, Some(from), to, review_diff());
+    let _task = settle_git(&mut fixture.state, &fixture.git);
+}
+
+/// The Review tab of a child with an open review, its commits and diff loaded.
+fn review_open() -> Orchestrated {
+    let mut fixture = reviewed();
+    let _task = update(&mut fixture.state, Message::SelectTab(Tab::Review));
+    answer_review(&mut fixture, START, HEAD);
+    assert_eq!(fixture.state.tab, Tab::Review);
+    fixture
+}
+
+/// The Review tab after the user asked for changes and the child asked again: the second
+/// review is open, with the switch between its round and everything since the last approval,
+/// and the first review in the list.
+fn review_changes() -> Orchestrated {
+    let mut fixture = review_open();
+    let (child, folder) = (fixture.child.clone(), fixture.child_folder.clone());
+    fixture
+        .state
+        .app
+        .submit_prompt("Changes after review: count the attempts too")
+        .unwrap();
+    let next = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c";
+    fixture.git.set_head(&folder, next);
+    fixture.git.set_merge_base(&folder, HEAD, "HEAD", HEAD);
+    deliver_tool(
+        &mut fixture.state,
+        child.clone(),
+        PartiturTool::RequestReview {
+            summary: "Counted the attempts too.".into(),
+        },
+    );
+    let _task = settle_git(&mut fixture.state, &fixture.git);
+    end_turn(&mut fixture.state, &child);
+    answer_review(&mut fixture, HEAD, next);
+    assert_eq!(fixture.state.app.review_view().unwrap().number, 2);
+    fixture
+}
+
 /// Walks every screen, handing each to [`render`].
 fn every_screen() {
     let (mut projects, backend, git, files, _folder) = two_projects();
@@ -2021,6 +2154,11 @@ fn every_screen() {
 
     let (mut sibling, sibling_git, sibling_files, id, _folder) = proposed_session();
     sibling_screens(&mut sibling, &sibling_git, &sibling_files, &id);
+
+    let mut review = review_open();
+    render(&mut review.state, "review-open");
+    let mut changes = review_changes();
+    render(&mut changes.state, "review-changes");
 
     let (mut asked, _folder) = question();
     render(&mut asked, "question");
