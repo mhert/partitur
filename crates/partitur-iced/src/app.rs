@@ -2627,7 +2627,20 @@ mod tests {
 
     #[test]
     fn a_click_on_the_update_notification_with_a_token_raises_the_window() {
-        let mut fixture = plain();
+        // The click also opens the release page, and `window_actions` runs that too: an
+        // opener that cannot start keeps it out of the user's browser.
+        let mut layer = partitur_core::SettingsLayer::default();
+        layer
+            .set(
+                partitur_core::Level::Global,
+                "link_opener",
+                "partitur-no-such-opener",
+            )
+            .unwrap();
+        let mut fixture = crate::test_support::plain_with(
+            MemoryStore::new(),
+            GlobalSettings { layer, home: None },
+        );
         let _updates = updating(&mut fixture.state, "0.6.0");
         found(&mut fixture.state, "0.7.0");
         let window = window::Id::unique();

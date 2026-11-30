@@ -475,6 +475,11 @@ pub(crate) fn plain() -> Plain {
 /// [`plain`] over `store`, which the app reads each project's settings from once, when the
 /// project is opened.
 pub(crate) fn plain_on(store: MemoryStore) -> Plain {
+    plain_with(store, GlobalSettings::default())
+}
+
+/// [`plain_on`] with the global settings `global`.
+pub(crate) fn plain_with(store: MemoryStore, global: GlobalSettings) -> Plain {
     let dir = temp_dir();
     let backend = RecordingBackend::new();
     let (backends, default) = single_claude();
@@ -487,7 +492,7 @@ pub(crate) fn plain_on(store: MemoryStore) -> Plain {
         Box::new(files.clone()),
         backends,
         default,
-        GlobalSettings::default(),
+        global,
         Box::new(partitur_core::testing::FixedClock::default()),
     )
     .unwrap();
