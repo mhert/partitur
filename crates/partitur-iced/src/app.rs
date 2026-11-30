@@ -40,7 +40,7 @@ use crate::env_view::{self, EnvMessage};
 use crate::jump::{self, JumpMessage, JumpState};
 use crate::new_session_sheet::{self, NewSessionMessage};
 use crate::projects_view::{self, ProjectsMessage, ProjectsState};
-use crate::review_view::{self, ReviewMessage};
+use crate::review_view::{self, ReviewMessage, ReviewState};
 use crate::session_view::{self, SessionMessage, SessionState, question};
 use crate::spec_view::state::{self as flow, FlowMessage, FlowState};
 use crate::viewer::{self, Prepared, Shown, Viewer};
@@ -217,6 +217,8 @@ pub struct State {
     /// The documents of the sessions' workflows, read in the background, and which one the
     /// Spec tab shows.
     pub(crate) flow: FlowState,
+    /// What the Review tab remembers between frames: the part of the diff in view.
+    pub(crate) review: ReviewState,
     /// The jump panel, while it is open over the window.
     pub(crate) jump: Option<JumpState>,
     /// The sheet that confirms archiving or deleting a session, while it is open over the
@@ -278,6 +280,7 @@ pub fn boot(
         home: std::env::home_dir(),
         session: SessionState::default(),
         flow: FlowState::default(),
+        review: ReviewState::default(),
         jump: None,
         confirm: None,
         viewer: None,
@@ -350,6 +353,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         message,
         Message::Widget(WidgetHostEvent::Frame { .. } | WidgetHostEvent::Cursor { .. })
             | Message::WidgetView(_, WidgetViewMessage::Input(_))
+            | Message::Review(ReviewMessage::Scrolled { .. })
     );
     if let Message::Backend(event) = &message {
         widgets::observe(&mut state.widgets, event);
@@ -377,15 +381,18 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     if tab != Tab::Session && state.tab == Tab::Session {
         session_view::shows_the_end(&mut state.session);
     }
-    let (previews, notices) = if streaming {
-        (Task::none(), Task::none())
+    let (previews, notices, review) = if streaming {
+        (Task::none(), Task::none(), Task::none())
     } else {
         new_session_sheet::sync(state);
-        (follow_up(state), notices::sync(state))
+        (
+            follow_up(state),
+            notices::sync(state),
+            review_view::follow(state, &reviewed),
+        )
     };
     env_git(state, tab);
-    review_view::follow(state, &reviewed);
-    Task::batch([task, previews, notices])
+    Task::batch([task, previews, notices, review])
 }
 
 /// What follows every message that is not streamed, as [`update`] describes: the Session
@@ -440,13 +447,12 @@ fn git_event(state: &mut State, event: GitEvent) -> Task<Message> {
 /// error bar says why it could not be opened; a session's files are kept for its Env tab and
 /// its first prompt, which goes out then, or the error bar says why it could not. The split
 /// cards take in whether the folders their worktrees would go to exist.
-fn files_event(state: &mut State, event: FilesEvent) -> Task<Message> {
+fn files_event(state: &mut State, event: FilesEvent) {
     if let Err(error) = state.app.apply_files_event(event) {
         tracing::warn!(%error, "an answer of the files port could not be applied");
         state.error = Some(error.to_string());
     }
     session_view::refresh_checks(state);
-    Task::none()
 }
 
 /// Applies what the store's queue reported: a failed write or load shows in the error bar,
@@ -471,6 +477,10 @@ fn tick(state: &mut State) -> Task<Message> {
 
 /// Applies `message` to `state` as [`update`] describes, without the re-check that follows
 /// a change of the sessions.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one arm per message, each handing it on to its module"
+)]
 fn dispatch(state: &mut State, message: Message) -> Task<Message> {
     match message {
         Message::Backend(event) => {
@@ -483,7 +493,10 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::Git(event) => git_event(state, event),
         Message::Store(event) => store_event(state, event),
-        Message::Files(event) => files_event(state, event),
+        Message::Files(event) => {
+            files_event(state, event);
+            Task::none()
+        }
         Message::Tool(call) => {
             if let Err(error) = state.app.call_tool(call) {
                 tracing::warn!(%error, "a tool call could not be handled");
@@ -742,7 +755,12 @@ fn overlaid(state: &State) -> Element<'_, Message> {
             state.app.review_view().map_or_else(
                 || layout::empty("No review yet"),
                 |model| {
-                    review_view::view(&session, &model, state.app.approvable_review().is_some())
+                    review_view::view(
+                        &session,
+                        &model,
+                        state.app.approvable_review().is_some(),
+                        &state.review,
+                    )
                 },
             )
         }),
@@ -1099,7 +1117,7 @@ mod tests {
 
     /// A simulator of `state`'s window wide enough to leave the pill its room.
     fn wide(state: &State) -> iced_test::Simulator<'_, Message> {
-        at(state, 1300.0)
+        at(state, 1200.0)
     }
 
     /// Whether the pill that names `version` shows in the toolbar of `state`.
@@ -1296,7 +1314,7 @@ mod tests {
 
     #[test]
     fn the_tabs_stay_where_they_are_when_the_pill_shows() {
-        for width in [1300.0, 1060.0] {
+        for width in [1200.0, 960.0] {
             let mut state = framed(WindowFrame::Partitur);
             let _updates = updating(&mut state, "0.6.0");
             let without = bounds_at(&state, width, &[], "Session");
@@ -1314,7 +1332,7 @@ mod tests {
         let _updates = updating(&mut state, "0.6.0");
         found(&mut state, "0.7.0");
 
-        let mut ui = at(&state, 1300.0);
+        let mut ui = at(&state, 1200.0);
 
         assert_eq!(crate::test_support::shown(&mut ui, "0.7.0 is available"), 1);
     }
@@ -1355,7 +1373,7 @@ mod tests {
         reason = "pixel positions of a window a few hundred pixels across"
     )]
     fn hovering_the_label_shows_the_tooltip_in_both_forms() {
-        for width in [1300.0, 1060.0] {
+        for width in [1200.0, 960.0] {
             let mut state = framed(WindowFrame::Partitur);
             let _updates = updating(&mut state, "0.6.0");
             found(&mut state, "0.7.0");
@@ -1380,7 +1398,7 @@ mod tests {
         let _updates = updating(&mut state, "0.6.0");
         found(&mut state, "0.7.0");
 
-        let mut ui = at(&state, 1060.0);
+        let mut ui = at(&state, 960.0);
         assert_eq!(crate::test_support::shown(&mut ui, "0.7.0"), 1);
         assert_eq!(crate::test_support::shown(&mut ui, "0.7.0 is available"), 0);
         let jump = ui.find("Jump to session").unwrap().bounds();
@@ -1399,7 +1417,7 @@ mod tests {
     #[test]
     fn a_pill_wider_than_its_room_is_cut_before_the_jump_button() {
         let ids = ["window-close", "window-minimize"];
-        for width in [640.0, 1300.0] {
+        for width in [640.0, 1200.0] {
             let mut state = framed(WindowFrame::Partitur);
             let _updates = updating(&mut state, "0.6.0");
             let without = bounds_at(&state, width, &ids, "Jump to session");

@@ -12,9 +12,11 @@
 //! than one, its reviews, any of which opens. On the right is the unified diff in the
 //! monospaced font: per file a header with its path and counts, then its hunks, each line with
 //! its old and new line numbers on the theme's added or removed background. A large file
-//! starts folded behind an `N lines, show` button, and a binary file reads `binary`. The diff
-//! is a plain column of one cheap row per line in a scrollable, all rows of a fixed height,
-//! so the offset of a file is known without measuring.
+//! starts folded behind an `N lines, show` button, and a binary file reads `binary`. Every row
+//! of the diff has a fixed height, so the offset of a file is known without measuring, and
+//! only the rows in view (with a margin) are built: the rest is empty space of the height it
+//! would take. The diff scrolls sideways too, as wide as its widest row, measured once per
+//! load, so no line is cut off.
 //!
 //! While git reads the commits and the diff the pane says `loading…`; when it fails, it shows
 //! the error and a `retry` link. Nothing here waits for git: the core asks it in the
@@ -27,13 +29,15 @@
 //! cannot. Asking for changes opens the Session tab with `Changes after review: ` before the
 //! draft in the prompt box.
 
+use std::sync::Arc;
+
 use iced::widget::text::Wrapping;
 use iced::widget::{
     Column, Id, Space, button, column, container, operation, row, scrollable, text,
 };
 use iced::{Alignment, Element, Length, Padding, Task, alignment};
 use partitur_core::{
-    AppError, CommitInfo, Decider, DiffLine, FileDiff, FileStatus, LineKind, PastReview,
+    AppError, CommitInfo, Decider, Diff, DiffLine, FileDiff, FileStatus, LineKind, PastReview,
     REVIEW_APPROVED, REVIEW_CHANGES_PREFIX, ReviewContent, ReviewDecision, ReviewId, ReviewScope,
     ReviewView, SessionId, SessionViewModel,
 };
@@ -64,6 +68,28 @@ const LIST_WIDTH: f32 = 300.0;
 /// The width of a line number column.
 const NUMBER_WIDTH: f32 = 44.0;
 
+/// The space between a diff line's numbers and its text.
+const ROW_SPACING: f32 = 10.0;
+
+/// The width of one character of the monospaced font at the diff's size (0.6 em).
+const CHAR_WIDTH: f32 = 7.2;
+
+/// The characters a file header adds to its path for the counts, at most.
+const HEADER_COUNTS: usize = 24;
+
+/// The room a row keeps right of its widest text.
+const ROW_SLACK: f32 = 24.0;
+
+/// The narrowest the diff's content is, before its viewport's width is known.
+const MIN_WIDTH: f32 = 600.0;
+
+/// The viewport height the diff assumes until its scrollable reports one: taller than any
+/// window, so nothing in view is left out.
+const FALLBACK_HEIGHT: f32 = 2_000.0;
+
+/// How far above and below the viewport the diff's rows are built too.
+const MARGIN: f32 = 20.0 * LINE;
+
 /// How many characters of a commit hash are shown.
 const SHORT: usize = 7;
 
@@ -73,8 +99,25 @@ const LOADING: &str = "loading…";
 /// The note of a review whose range starts at a merge base, since history was rewritten.
 const REWRITTEN: &str = "history was rewritten since the last review";
 
+/// What the Review tab remembers between frames: the part of the diff in view, as the diff's
+/// scrollable last reported it, and the width of the widest row of the loaded diff, measured
+/// once per load.
+#[derive(Debug, Default)]
+pub(crate) struct ReviewState {
+    /// How far the diff is scrolled down.
+    top: f32,
+    /// The height of the diff's viewport; `None` until the scrollable reports it.
+    height: Option<f32>,
+    /// The width of the diff's viewport.
+    width: f32,
+    /// The diff `widest` was measured for.
+    measured: Option<Arc<Diff>>,
+    /// The width the widest row of `measured` needs.
+    widest: f32,
+}
+
 /// An interaction on the Review tab.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ReviewMessage {
     /// The shown review is to be shown in this scope.
     Scope(ReviewScope),
@@ -90,6 +133,15 @@ pub enum ReviewMessage {
     Approve,
     /// The user asks for changes to the open review.
     RequestChanges,
+    /// The diff was scrolled, or its viewport changed.
+    Scrolled {
+        /// How far it is scrolled down.
+        top: f32,
+        /// The viewport's height.
+        height: f32,
+        /// The viewport's width.
+        width: f32,
+    },
 }
 
 /// What [`follow`] compares: the tab shown, the selected session and the review that can be
@@ -114,23 +166,68 @@ impl Followed {
 /// Loads the open review, else the latest, of the selected session while the Review tab
 /// shows, when that changed since `before`: the tab opened, another session was selected, or
 /// a review that was not can now be decided, as a new one once its turn ended. A session
-/// without a review yet loads nothing; any other failure shows in the error bar.
-pub(crate) fn follow(state: &mut State, before: &Followed) {
+/// without a review yet loads nothing; any other failure shows in the error bar. Then a diff
+/// that arrived since is measured, and the task that scrolls the diff back to its start is
+/// returned.
+pub(crate) fn follow(state: &mut State, before: &Followed) -> Task<Message> {
     if state.tab != Tab::Review {
-        return;
+        return Task::none();
     }
     let now = Followed::of(state);
     let moved = now.tab != before.tab || now.session != before.session;
     let decidable = now.approvable.is_some() && now.approvable != before.approvable;
-    if !moved && !decidable {
-        return;
-    }
-    match state.app.show_review(None, ReviewScope::Round) {
-        Ok(()) | Err(AppError::NoReview(_)) => {}
-        Err(error) => {
-            app::report(&mut state.error, Err::<(), _>(error));
+    if moved || decidable {
+        match state.app.show_review(None, ReviewScope::Round) {
+            Ok(()) | Err(AppError::NoReview(_)) => {}
+            Err(error) => {
+                app::report(&mut state.error, Err::<(), _>(error));
+            }
         }
     }
+    measure(state)
+}
+
+/// Measures the widest row of the loaded diff once it is not the one measured before, and
+/// puts the view at its start; returns the task that scrolls the diff there.
+fn measure(state: &mut State) -> Task<Message> {
+    let Some(ReviewContent::Loaded { diff, .. }) =
+        state.app.review_view().map(|model| model.content)
+    else {
+        return Task::none();
+    };
+    let review = &mut state.review;
+    if review
+        .measured
+        .as_ref()
+        .is_some_and(|measured| Arc::ptr_eq(measured, &diff))
+    {
+        return Task::none();
+    }
+    review.widest = widest(&diff);
+    review.measured = Some(diff);
+    review.top = 0.0;
+    operation::snap_to(Id::new(DIFF), operation::RelativeOffset::START)
+}
+
+/// The width the widest row of `diff` needs: a file's header, a hunk's header or a line with
+/// its two line numbers.
+fn widest(diff: &Diff) -> f32 {
+    let numbers = 2.0 * (NUMBER_WIDTH + ROW_SPACING);
+    let widest = diff
+        .files
+        .iter()
+        .flat_map(|file| {
+            let header = as_f32(file_path(file).chars().count() + HEADER_COUNTS) * CHAR_WIDTH;
+            let hunks = file.hunks.iter().flat_map(move |hunk| {
+                let lines = hunk.lines.iter().map(move |line| {
+                    numbers + as_f32(shown_text(line).chars().count()) * CHAR_WIDTH
+                });
+                std::iter::once(as_f32(hunk.header.chars().count()) * CHAR_WIDTH).chain(lines)
+            });
+            std::iter::once(header).chain(hunks)
+        })
+        .fold(0.0, f32::max);
+    widest + ROW_SLACK
 }
 
 /// Applies `message` to `state`; what the core refuses shows in the error bar.
@@ -156,6 +253,12 @@ pub(crate) fn update(state: &mut State, message: ReviewMessage) -> Task<Message>
                 return Task::none();
             }
             session_view::prefill_prompt(state, REVIEW_CHANGES_PREFIX)
+        }
+        ReviewMessage::Scrolled { top, height, width } => {
+            state.review.top = top;
+            state.review.height = Some(height);
+            state.review.width = width;
+            Task::none()
         }
     }
 }
@@ -196,14 +299,19 @@ fn scroll_to_file(state: &mut State, index: usize) -> Task<Message> {
     if collapsed.get(index) == Some(&true) {
         state.app.expand_review_file(index);
     }
-    let y = diff
-        .files
+    let y = file_offset(&diff.files, collapsed, index);
+    state.review.top = y;
+    operation::scroll_to(Id::new(DIFF), operation::AbsoluteOffset { x: 0.0, y })
+}
+
+/// Where file `index` of `files`, folded as `collapsed` says, starts in the diff.
+fn file_offset(files: &[FileDiff], collapsed: &[bool], index: usize) -> f32 {
+    files
         .iter()
         .zip(collapsed)
         .take(index)
         .map(|(file, folded)| file_height(file, *folded))
-        .sum();
-    operation::scroll_to(Id::new(DIFF), operation::AbsoluteOffset { x: 0.0, y })
+        .sum()
 }
 
 /// The height the diff gives `file`, `folded` or not, the space under it included.
@@ -213,25 +321,47 @@ fn file_height(file: &FileDiff, folded: bool) -> f32 {
     } else if folded {
         FOLD
     } else {
-        file.hunks
-            .iter()
-            .map(|hunk| LINE * rows(hunk.lines.len() + 1))
-            .sum()
+        LINE * as_f32(body_rows(file))
     };
     FILE_HEADER + body + FILE_GAP
 }
 
-/// `count` rows as a factor of a row's height.
-fn rows(count: usize) -> f32 {
-    f32::from(u16::try_from(count).unwrap_or(u16::MAX))
+/// How many rows the hunks of `file` take unfolded: a header and the lines of each.
+fn body_rows(file: &FileDiff) -> usize {
+    file.hunks.iter().map(|hunk| hunk.lines.len() + 1).sum()
 }
 
-/// The Review tab of the session `session`, showing `model`. The bar's buttons are enabled
-/// when the review is `approvable`, as the core tells it.
+/// `count` as a float, exact for every count a diff reaches (below 2^24).
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "row and character counts stay far below 2^24"
+)]
+fn as_f32(count: usize) -> f32 {
+    count as f32
+}
+
+/// The row at `y` of a run of rows of the diff's height that starts at 0, 0 above it.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is floored, non-negative and far below usize::MAX"
+)]
+fn row_at(y: f32) -> usize {
+    if y <= 0.0 {
+        0
+    } else {
+        (y / LINE).floor() as usize
+    }
+}
+
+/// The Review tab of the session `session`, showing `model` with the diff in view as `review`
+/// remembers it. The bar's buttons are enabled when the review is `approvable`, as the core
+/// tells it.
 pub(crate) fn view<'a>(
     session: &SessionViewModel<'_>,
     model: &ReviewView,
     approvable: bool,
+    review: &ReviewState,
 ) -> Element<'a, Message> {
     let mut page = column![breadcrumb::breadcrumb(
         &session.breadcrumb,
@@ -253,7 +383,7 @@ pub(crate) fn view<'a>(
             .width(1)
             .height(Length::Fill)
             .style(style::fill(|tokens| tokens.border_soft)),
-        container(pane(&model.content))
+        container(pane(&model.content, review))
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(Padding::ZERO.top(12).left(12)),
@@ -322,6 +452,8 @@ fn heading<'a>(model: &ReviewView) -> Element<'a, Message> {
 }
 
 /// Where a review stands: `waiting` while `open`, else its `decision` and who made it.
+/// `closed` is what a review reads that is neither open nor decided in the history: one whose
+/// close was never recorded, as when the store failed to write it.
 fn standing(open: bool, decision: Option<(ReviewDecision, Decider)>) -> String {
     let Some((decision, decider)) = decision else {
         return if open { "waiting" } else { "closed" }.to_owned();
@@ -348,7 +480,7 @@ fn lists<'a>(model: &ReviewView) -> Element<'a, Message> {
     let mut lists = Column::new().spacing(2);
     if let ReviewContent::Loaded { commits, diff, .. } = &model.content {
         lists = lists.push(list_heading("Commits"));
-        for commit in commits {
+        for commit in commits.iter() {
             lists = lists.push(commit_row(commit, &model.scope));
         }
         lists = lists.push(list_heading("Files"));
@@ -450,8 +582,10 @@ fn file_path(file: &FileDiff) -> String {
     }
 }
 
-/// The right pane: `loading…`, the error with a retry link, or the diff.
-fn pane<'a>(content: &ReviewContent) -> Element<'a, Message> {
+/// The right pane: `loading…`, the error with a retry link, or the diff. Only the diff's rows
+/// in view, with a margin above and below, are built; the space of the rest is left empty,
+/// as tall as [`file_height`] says. The diff scrolls both ways, as wide as its widest row.
+fn pane<'a>(content: &ReviewContent, review: &ReviewState) -> Element<'a, Message> {
     match content {
         ReviewContent::Loading => text(LOADING).style(style::muted).into(),
         ReviewContent::Failed(error) => column![
@@ -466,21 +600,64 @@ fn pane<'a>(content: &ReviewContent) -> Element<'a, Message> {
         ReviewContent::Loaded {
             diff, collapsed, ..
         } => {
-            let files = diff.files.iter().enumerate().map(|(index, file)| {
-                let folded = collapsed.get(index).copied().unwrap_or(false);
-                file_section(index, file, folded)
-            });
-            scrollable(Column::with_children(files))
+            let folded = |index: usize| collapsed.get(index).copied().unwrap_or(false);
+            let total: f32 = diff
+                .files
+                .iter()
+                .enumerate()
+                .map(|(index, file)| file_height(file, folded(index)))
+                .sum();
+            let height = review.height.unwrap_or(FALLBACK_HEIGHT);
+            // A diff that got shorter may leave the last offset reported past its end.
+            let top = review.top.min((total - height).max(0.0));
+            let (from, to) = (top - MARGIN, top + height + MARGIN);
+            let mut rows = Column::new();
+            let mut skipped = 0.0;
+            let mut y = 0.0;
+            for (index, file) in diff.files.iter().enumerate() {
+                let file_height = file_height(file, folded(index));
+                if y + file_height < from || y > to {
+                    skipped += file_height;
+                } else {
+                    rows = rows
+                        .push(Space::new().height(std::mem::take(&mut skipped)))
+                        .push(file_section(index, file, folded(index), from - y, to - y));
+                }
+                y += file_height;
+            }
+            rows = rows.push(Space::new().height(skipped));
+            let width = review.widest.max(review.width).max(MIN_WIDTH);
+            scrollable(container(rows).width(width))
+                .direction(scrollable::Direction::Both {
+                    vertical: scrollable::Scrollbar::default(),
+                    horizontal: scrollable::Scrollbar::default(),
+                })
                 .id(Id::new(DIFF))
+                .width(Length::Fill)
                 .height(Length::Fill)
+                .on_scroll(|viewport| {
+                    let bounds = viewport.bounds();
+                    Message::Review(ReviewMessage::Scrolled {
+                        top: viewport.absolute_offset().y,
+                        height: bounds.height,
+                        width: bounds.width,
+                    })
+                })
                 .into()
         }
     }
 }
 
 /// One file of the diff, as tall as [`file_height`] says: its header, then its hunks, the
-/// button that unfolds it while it is `folded`, or `binary`.
-fn file_section<'a>(index: usize, file: &FileDiff, folded: bool) -> Element<'a, Message> {
+/// button that unfolds it while it is `folded`, or `binary`. Of its hunks only the rows
+/// between `from` and `to`, measured from the file's top, are built.
+fn file_section<'a>(
+    index: usize,
+    file: &FileDiff,
+    folded: bool,
+    from: f32,
+    to: f32,
+) -> Element<'a, Message> {
     let header = container(
         row![
             text(file_path(file))
@@ -512,18 +689,35 @@ fn file_section<'a>(index: usize, file: &FileDiff, folded: bool) -> Element<'a, 
             .align_y(Alignment::Center),
         );
     } else {
+        let total = body_rows(file);
+        let first = row_at(from - FILE_HEADER).min(total);
+        let last = (row_at(to - FILE_HEADER) + 1).clamp(first, total);
+        section = section.push(Space::new().height(LINE * as_f32(first)));
+        let mut start = 0;
         for hunk in &file.hunks {
-            section = section.push(fixed(
-                text(hunk.header.clone())
-                    .size(theme::SMALL)
-                    .font(theme::MONO)
-                    .style(style::muted)
-                    .wrapping(Wrapping::None),
-            ));
-            for line in &hunk.lines {
-                section = section.push(diff_line(line));
+            let size = hunk.lines.len() + 1;
+            if start >= last {
+                break;
             }
+            if start + size > first {
+                if start >= first {
+                    section = section.push(fixed(
+                        text(hunk.header.clone())
+                            .size(theme::SMALL)
+                            .font(theme::MONO)
+                            .style(style::muted)
+                            .wrapping(Wrapping::None),
+                    ));
+                }
+                let skip = first.saturating_sub(start + 1);
+                let take = last.saturating_sub(start + 1).saturating_sub(skip);
+                for line in hunk.lines.iter().skip(skip).take(take) {
+                    section = section.push(diff_line(line));
+                }
+            }
+            start += size;
         }
+        section = section.push(Space::new().height(LINE * as_f32(total - last)));
     }
     section.push(Space::new().height(FILE_GAP)).into()
 }
@@ -549,18 +743,13 @@ fn diff_line<'a>(line: &DiffLine) -> Element<'a, Message> {
             .align_x(alignment::Horizontal::Right)
             .wrapping(Wrapping::None)
     };
-    let marker = match line.kind {
-        LineKind::Context => ' ',
-        LineKind::Added => '+',
-        LineKind::Removed => '-',
-    };
-    let content = text(format!("{marker} {}", line.text.replace('\t', "    ")))
+    let content = text(shown_text(line))
         .size(theme::SMALL)
         .font(theme::MONO)
         .wrapping(Wrapping::None);
     container(
         row![number(line.old), number(line.new), content]
-            .spacing(10)
+            .spacing(ROW_SPACING)
             .align_y(Alignment::Center),
     )
     .height(LINE)
@@ -568,6 +757,16 @@ fn diff_line<'a>(line: &DiffLine) -> Element<'a, Message> {
     .align_y(Alignment::Center)
     .style(style::diff_line(line.kind))
     .into()
+}
+
+/// The text a diff line shows: its marker, then its text with each tab as four spaces.
+fn shown_text(line: &DiffLine) -> String {
+    let marker = match line.kind {
+        LineKind::Context => ' ',
+        LineKind::Added => '+',
+        LineKind::Removed => '-',
+    };
+    format!("{marker} {}", line.text.replace('\t', "    "))
 }
 
 /// The bar under the open review: approve (also with Enter) and ask for changes, both
@@ -905,7 +1104,7 @@ mod tests {
         let fixture = on_the_tab();
         let session = fixture.state.app.session_view().unwrap();
         let model = fixture.state.app.review_view().unwrap();
-        let mut ui = simulator(view(&session, &model, false));
+        let mut ui = simulator(view(&session, &model, false, &fixture.state.review));
         ui.click("Approve").unwrap();
         ui.click("Request changes").unwrap();
         assert_eq!(ui.into_messages().count(), 0);
@@ -958,6 +1157,112 @@ mod tests {
         let mut ui = simulator(window(&fixture.state));
         assert_eq!(shown(&mut ui, "5001 lines, show"), 0);
         assert!(shown(&mut ui, "+ x") > 0);
+    }
+
+    #[test]
+    fn file_heights_and_offsets_follow_the_rows() {
+        let mut binary = file("logo.png", FileStatus::Added, Vec::new());
+        binary.binary = true;
+        binary.hunks.clear();
+        let folded = file("big.txt", FileStatus::Added, Vec::new());
+        let mut two_hunks = file(
+            "two.rs",
+            FileStatus::Modified,
+            vec![
+                line(LineKind::Context, Some(1), Some(1), "a"),
+                line(LineKind::Added, None, Some(2), "b"),
+            ],
+        );
+        two_hunks.hunks.push(Hunk {
+            header: "@@ -9,3 +10,3 @@".to_owned(),
+            lines: vec![
+                line(LineKind::Context, Some(9), Some(10), "c"),
+                line(LineKind::Removed, Some(10), None, "d"),
+                line(LineKind::Added, None, Some(11), "e"),
+            ],
+        });
+
+        assert!((file_height(&binary, false) - 60.0).abs() < f32::EPSILON);
+        assert!((file_height(&folded, true) - 72.0).abs() < f32::EPSILON);
+        // Two hunk headers and five lines: seven rows.
+        assert!((file_height(&two_hunks, false) - 168.0).abs() < f32::EPSILON);
+        let files = [binary, folded, two_hunks];
+        let collapsed = [false, true, false];
+        assert!(file_offset(&files, &collapsed, 0).abs() < f32::EPSILON);
+        assert!((file_offset(&files, &collapsed, 2) - 132.0).abs() < f32::EPSILON);
+        assert!((file_offset(&files, &collapsed, 3) - 300.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn scrolling_to_a_file_scrolls_to_its_offset() {
+        let mut fixture = reviewed();
+        apply(&mut fixture.state, [Message::SelectTab(Tab::Review)]);
+        let mut files = diff().files;
+        files.insert(
+            0,
+            file(
+                "big.txt",
+                FileStatus::Added,
+                (1..=5_001)
+                    .map(|number| line(LineKind::Added, None, Some(number), "x"))
+                    .collect(),
+            ),
+        );
+        answer(&mut fixture, START, HEAD, Diff { files });
+
+        let _task = apply_one(
+            &mut fixture.state,
+            Message::Review(ReviewMessage::ScrollToFile(2)),
+        );
+
+        // The folded first file and the second one lie above the third.
+        assert!((fixture.state.review.top - (72.0 + 114.0)).abs() < f32::EPSILON);
+        let _task = apply_one(
+            &mut fixture.state,
+            Message::Review(ReviewMessage::ScrollToFile(0)),
+        );
+        assert!(fixture.state.review.top.abs() < f32::EPSILON);
+        let ReviewContent::Loaded { collapsed, .. } =
+            fixture.state.app.review_view().unwrap().content
+        else {
+            panic!("the diff is loaded");
+        };
+        assert_eq!(collapsed, [false, false, false]);
+    }
+
+    #[test]
+    fn only_the_rows_in_view_are_built() {
+        let mut fixture = reviewed();
+        apply(&mut fixture.state, [Message::SelectTab(Tab::Review)]);
+        let long = "y".repeat(400);
+        let mut lines: Vec<DiffLine> = (1..=4_000)
+            .map(|number| line(LineKind::Added, None, Some(number), "x"))
+            .collect();
+        lines.push(line(LineKind::Added, None, Some(4_001), &long));
+        let files = vec![file("long.txt", FileStatus::Added, lines)];
+        answer(&mut fixture, START, HEAD, Diff { files });
+
+        let mut ui = simulator(window(&fixture.state));
+        let built = shown(&mut ui, "+ x");
+        assert!(built > 50 && built < 200, "{built}");
+        assert_eq!(shown(&mut ui, "2776"), 0);
+        drop(ui);
+        // The long line widens the diff, which scrolls sideways rather than cutting it off.
+        assert!(fixture.state.review.widest > 400.0 * CHAR_WIDTH);
+
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Scrolled {
+                top: 50_000.0,
+                height: 600.0,
+                width: 800.0,
+            })],
+        );
+        let mut ui = simulator(window(&fixture.state));
+        assert_eq!(shown(&mut ui, "2776"), 1);
+        assert_eq!(shown(&mut ui, "2700"), 0);
+        assert_eq!(shown(&mut ui, "1"), 0);
+        assert!(shown(&mut ui, "+ x") < 120);
     }
 
     #[test]

@@ -267,7 +267,7 @@ fn tab_button<'a>(tab: Tab, active: bool, enabled: bool) -> Element<'a, Message>
     // button takes instead of stretching the button across the bar.
     let content = column![
         container(text(label(tab)).font(font))
-            .padding([0, 18])
+            .padding([0, 14])
             .center_y(Length::Fill),
         underline
     ]
