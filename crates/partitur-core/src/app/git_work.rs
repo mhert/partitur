@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use super::cleanup::Removal;
 use super::split::Approving;
 use super::workspace::{Planned, workspace_of};
-use crate::git::{Git, GitError, GitQuery, GitStep, Head};
+use crate::git::{Git, GitAnswer, GitError, GitQuery, GitStep, Head};
 use crate::ids::{GitRequestId, ProjectId, ProposalId, SessionId};
 use crate::project::Repository;
 use crate::review::ReviewScope;
@@ -105,6 +105,9 @@ pub(super) enum Work {
         session: SessionId,
         /// The agent's summary of its commits.
         summary: String,
+        /// The head and the changes a first reading gave, when this request asks only for
+        /// the merge base again; empty for the first reading.
+        earlier: Vec<Result<GitAnswer, GitError>>,
     },
     /// Reading the commits and the diff of a review's `scope` for `session`'s Review tab. The
     /// answer is shown only while it is the tab's latest load.

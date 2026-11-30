@@ -2077,9 +2077,13 @@ impl App {
                 self.start_commit_read(&session, answer)
             }
             (
-                Some(Work::ReviewRequest { session, summary }),
+                Some(Work::ReviewRequest {
+                    session,
+                    summary,
+                    earlier,
+                }),
                 GitEvent::Answered { request, answers },
-            ) => self.review_request_read(&session, request, summary, answers),
+            ) => self.review_request_read(&session, request, summary, earlier, answers),
             (
                 Some(Work::ReviewLoad { session, scope }),
                 GitEvent::Answered { request, answers },

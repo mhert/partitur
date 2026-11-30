@@ -10,16 +10,21 @@
 //! `request_review` asks git, in the session's folder, for the head, the uncommitted changes of
 //! tracked files (untracked files never count) and the merge base of the head with the start
 //! of the round, and answers the agent's call late, off the update loop. The call is refused
-//! when it comes too early (uncommitted changes, no new commit) or when git fails, and nothing
-//! opens then. Otherwise the review opens over the
-//! commits since the round's start, or since their merge base with it when history was
-//! rewritten, and one that was still open is superseded. A newer request of a session answers
-//! the older one that is still waiting for git with an error, and the older one's answer is
-//! then ignored. A session whose state is unknown, because the reading of its start commit
-//! failed, reviews its head commit alone.
+//! when it comes too early (uncommitted changes, no new commit), when the open review already
+//! ends at the head, or when git fails, and nothing opens then. Otherwise the review opens over
+//! the commits since the round's start, or since their merge base with it when history was
+//! rewritten, and one that was still open is superseded. When git cannot find that merge base
+//! at all, as when the start was collected after a rebase, it is asked once more for the merge
+//! base with the head's parent, so the head commit alone is reviewed as rewritten history. A
+//! newer request of a session answers the older one that is still waiting for git with an
+//! error, and the older one's answer is then ignored. A session whose state is unknown,
+//! because the reading of its start commit failed, reviews its head commit alone, and a
+//! reading that arrives after a review was requested keeps the state that request started.
 //!
-//! The Review tab is offered for a session that is reviewed or has reviews from before. Its
-//! content is loaded off the update loop. `show_review` queues the commits and
+//! The Review tab is offered for a session that is reviewed or has reviews from before, never
+//! for an orchestrator. Its content is loaded off the update loop, and the UI asks
+//! `review_needs_load` whether the review shown has a load yet (it may open, or the history
+//! that holds it finish loading, while the tab shows). `show_review` queues the commits and
 //! the diff of a scope: the review's own range, everything since the last approval (the open
 //! review only; any other review shows its own range), or one commit's diff against its
 //! parent (against the empty tree when that fails, as for a root commit) with the commits of
@@ -60,6 +65,13 @@ const REVIEWS_OFF: &str = "reviews are off for this session";
 
 /// The answer to `request_review` while tracked files of the session have uncommitted changes.
 const UNCOMMITTED: &str = "commit or stash your changes first, then call request_review again";
+
+/// The answer to `request_review` when the open review already ends at the head.
+const ALREADY_OPEN: &str = "a review of these commits is already open";
+
+/// The start of the range when the round's start is unknown or gone: the head's parent, so
+/// the head commit alone is reviewed.
+const HEAD_PARENT: &str = "HEAD^";
 
 /// The answer to `request_review` when nothing was committed since the last review.
 const NO_NEW_COMMITS: &str = "no commits since the last review";
@@ -181,8 +193,11 @@ impl App {
             return Ok(());
         }
         self.apply_update(session, &TranscriptRecord::StartCommit { sha: sha.clone() })?;
+        // A review requested before this answer already started the state: it stays.
         self.change_session(session.clone(), |started| {
-            started.review_state = Some(ReviewState::started(sha));
+            started
+                .review_state
+                .get_or_insert_with(|| ReviewState::started(sha));
         })
     }
 
@@ -210,19 +225,16 @@ impl App {
         let start = found
             .review_state
             .as_ref()
-            .map_or_else(|| "HEAD^".to_owned(), |state| state.round_start.clone());
+            .map_or_else(|| HEAD_PARENT.to_owned(), |state| state.round_start.clone());
         let queries = vec![
             GitQuery::Head(folder.clone()),
             GitQuery::TrackedChanges(folder.clone()),
-            GitQuery::MergeBase {
-                folder,
-                a: start,
-                b: "HEAD".to_owned(),
-            },
+            merge_base(folder, start),
         ];
         let work = Work::ReviewRequest {
             session: session.clone(),
             summary,
+            earlier: Vec::new(),
         };
         let request = self.git_work.query(&*self.git, work, queries)?;
         let pending = PendingReview {
@@ -237,7 +249,14 @@ impl App {
 
     /// Takes the `answers` of git to the `request_review` of `session` that `request` served,
     /// whose summary is `summary`, and answers the call: with a refusal, or after opening the
-    /// review. An answer of a request a newer one replaced is ignored.
+    /// review. An answer of a request a newer one replaced is ignored. `earlier` holds the
+    /// head and the changes a first reading gave when this request asks only for the merge
+    /// base again.
+    ///
+    /// When git fails to find the merge base with the round's start, which a rebase whose old
+    /// commits were collected or a repository of one commit cause, it is asked once more for
+    /// the merge base with the head's parent; when that fails too, the call is answered with
+    /// the error.
     ///
     /// # Errors
     ///
@@ -248,9 +267,10 @@ impl App {
         session: &SessionId,
         request: GitRequestId,
         summary: String,
+        earlier: Vec<Result<GitAnswer, GitError>>,
         answers: Vec<Result<GitAnswer, GitError>>,
     ) -> Result<(), AppError> {
-        let Some(pending) = self.review_requests.remove(session) else {
+        let Some(mut pending) = self.review_requests.remove(session) else {
             return Ok(());
         };
         if pending.request != request {
@@ -258,6 +278,32 @@ impl App {
             self.review_requests.insert(session.clone(), pending);
             return Ok(());
         }
+        let mut answers = answers;
+        if earlier.is_empty()
+            && matches!(answers.get(2), Some(Err(GitError::Failed { .. })))
+            && let Ok(found) = self.session(session)
+        {
+            let query = merge_base(found.cwd.clone(), HEAD_PARENT.to_owned());
+            answers.truncate(2);
+            let work = Work::ReviewRequest {
+                session: session.clone(),
+                summary,
+                earlier: answers,
+            };
+            return match self.git_work.query(&*self.git, work, vec![query]) {
+                Ok(request) => {
+                    pending.request = request;
+                    self.review_requests.insert(session.clone(), pending);
+                    Ok(())
+                }
+                Err(error) => {
+                    let error = AppError::from(error);
+                    pending.reply.send(Err(error.to_string()));
+                    Err(error)
+                }
+            };
+        }
+        let answers = earlier.into_iter().chain(answers).collect();
         match self.open_review(session, summary, answers) {
             Ok(answer) => {
                 pending.reply.send(answer);
@@ -290,6 +336,12 @@ impl App {
         };
         if changes > 0 {
             return Ok(Err(UNCOMMITTED.to_owned()));
+        }
+        if self
+            .review_open(session)
+            .is_some_and(|open| open.to == head)
+        {
+            return Ok(Err(ALREADY_OPEN.to_owned()));
         }
         let round_start = known.unwrap_or_else(|| base.clone());
         if head == round_start {
@@ -355,13 +407,17 @@ impl App {
     }
 
     /// Whether the selected session has a Review tab: it is reviewed, or it has reviews
-    /// from before. `false` when no session is selected. Cheap enough to ask on every frame.
+    /// from before. `false` when no session is selected and for an orchestrator, whose mode
+    /// is only its children's default. Cheap enough to ask on every frame.
     #[must_use]
     pub fn has_reviews(&self) -> bool {
         self.current
             .as_ref()
             .and_then(|id| self.session(id).ok())
-            .is_some_and(|session| !session.review.is_none() || session.review_state.is_some())
+            .is_some_and(|session| {
+                !session.role.is_orchestrator()
+                    && (!session.review.is_none() || session.review_state.is_some())
+            })
     }
 
     /// The review `session` waits for, `None` when none is open or the session does not
@@ -412,13 +468,7 @@ impl App {
     #[must_use]
     pub fn review_view(&self) -> Option<ReviewView> {
         let session = self.current.as_ref()?;
-        let load = self
-            .review_load
-            .as_ref()
-            .filter(|load| &load.session == session);
-        let found = load
-            .and_then(|load| self.find_review(session, Some(&load.review)))
-            .or_else(|| self.find_review(session, None))?;
+        let (found, load) = self.shown_review(session)?;
         let (scope, content) = load
             .filter(|load| load.review == found.review.id)
             .map_or((ReviewScope::Round, ReviewContent::Loading), |load| {
@@ -437,6 +487,31 @@ impl App {
             scope,
             content,
         })
+    }
+
+    /// Whether the Review tab of the selected session shows a review that no load is for, so
+    /// it would say `Loading` until one is asked: a review that opened, or a history that
+    /// finished loading, after the tab last loaded. Cheap enough to ask after every message.
+    #[must_use]
+    pub fn review_needs_load(&self) -> bool {
+        let Some(session) = self.current.as_ref() else {
+            return false;
+        };
+        self.shown_review(session)
+            .is_some_and(|(found, load)| load.is_none_or(|load| load.review != found.review.id))
+    }
+
+    /// The review the Review tab of `session` shows, with the tab's load when it is for
+    /// `session`: the review that load is for, else the open one, else the latest.
+    fn shown_review(&self, session: &SessionId) -> Option<(Found, Option<&ReviewLoad>)> {
+        let load = self
+            .review_load
+            .as_ref()
+            .filter(|load| &load.session == session);
+        let found = load
+            .and_then(|load| self.find_review(session, Some(&load.review)))
+            .or_else(|| self.find_review(session, None))?;
+        Some((found, load))
     }
 
     /// Shows `review` (the open one, else the latest, when `None`) of the selected session in
@@ -626,11 +701,11 @@ impl App {
                     ReviewEvent::Closed { .. } => None,
                 })
                 .collect();
-            let index = match wanted {
-                Some(id) => requested.iter().position(|review| review.id == *id)?,
-                None => open
-                    .and_then(|open| requested.iter().position(|review| review.id == open.id))
-                    .or_else(|| requested.len().checked_sub(1))?,
+            // An open review the history does not hold is the state's, found below.
+            let index = match (wanted, open) {
+                (Some(id), _) => requested.iter().position(|review| review.id == *id)?,
+                (None, Some(open)) => requested.iter().position(|review| review.id == open.id)?,
+                (None, None) => requested.len().checked_sub(1)?,
             };
             let review = (*requested.get(index)?).clone();
             Some(Found {
@@ -675,6 +750,15 @@ impl App {
             .collect();
         past.reverse();
         past
+    }
+}
+
+/// The query for the merge base of `start` and the head in `folder`.
+fn merge_base(folder: std::path::PathBuf, start: String) -> GitQuery {
+    GitQuery::MergeBase {
+        folder,
+        a: start,
+        b: "HEAD".to_owned(),
     }
 }
 

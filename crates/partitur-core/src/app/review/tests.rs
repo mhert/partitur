@@ -214,6 +214,39 @@ fn an_answer_that_is_no_commit_or_for_a_deleted_session_changes_nothing() {
 }
 
 #[test]
+fn a_start_commit_read_after_a_review_opened_keeps_the_state() {
+    let mut family = family();
+    let child = family.child.clone();
+    let mut started = ReviewState::started("early".into());
+    started.open(crate::review::OpenReview {
+        id: crate::ids::ReviewId::new(),
+        from: "early".into(),
+        to: "h1".into(),
+        summary: "One".into(),
+        requested_at: 1,
+        rewritten: false,
+    });
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |reviewed| {
+            reviewed.review_state = Some(started.clone());
+        })
+        .unwrap();
+
+    family
+        .fixture
+        .app
+        .start_commit_read(&child, Ok(GitAnswer::Commit("late".into())))
+        .unwrap();
+
+    assert_eq!(
+        family.fixture.app.session(&child).unwrap().review_state,
+        Some(started)
+    );
+}
+
+#[test]
 fn an_answer_that_names_no_answer_is_an_error() {
     let mut family = family();
     let child = family.child.clone();
@@ -593,6 +626,145 @@ mod request {
     }
 
     #[test]
+    fn a_request_at_the_open_reviews_end_is_refused() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        git_knows(&family, &session, "h1", "base", "base");
+        request(&mut family.fixture, &session, "One");
+        assert!(settle(&mut family.fixture.app, &family.fixture.git).is_empty());
+        let before = state(&family, &session);
+
+        let reply = request(&mut family.fixture, &session, "Again");
+        assert!(settle(&mut family.fixture.app, &family.fixture.git).is_empty());
+
+        assert_eq!(
+            reply.answers(),
+            refused("a review of these commits is already open")
+        );
+        assert_eq!(state(&family, &session), before);
+        assert_eq!(records(&family, &session).len(), 1);
+    }
+
+    #[test]
+    fn a_vanished_round_start_falls_back_to_the_head_commit() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("gone"));
+        let folder = folder(&family.fixture, &session);
+        // git knows no merge base with `gone`, as after a rebase whose old commits were
+        // collected.
+        family.fixture.git.set_head(&folder, "h1");
+        family
+            .fixture
+            .git
+            .set_merge_base(&folder, "HEAD^", "HEAD", "parent");
+
+        let reply = request(&mut family.fixture, &session, "Rebased");
+        assert!(settle(&mut family.fixture.app, &family.fixture.git).is_empty());
+
+        assert_eq!(
+            reply.answers(),
+            [Ok(
+                "review requested; end your turn now and wait for the user's decision".to_owned()
+            )]
+        );
+        let open = state(&family, &session).open.unwrap();
+        assert_eq!((open.from.as_str(), open.to.as_str()), ("parent", "h1"));
+        assert!(open.rewritten);
+        let bases: Vec<GitCall> = family
+            .fixture
+            .git
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, GitCall::MergeBase { .. }))
+            .collect();
+        assert_eq!(
+            bases,
+            [
+                GitCall::MergeBase {
+                    folder: folder.clone(),
+                    a: "gone".into(),
+                    b: "HEAD".into()
+                },
+                GitCall::MergeBase {
+                    folder,
+                    a: "HEAD^".into(),
+                    b: "HEAD".into()
+                }
+            ]
+        );
+    }
+
+    /// Lets git answer what waits, one round, feeding the answers to the app.
+    fn answer_once(family: &mut Family) -> usize {
+        let events = family.fixture.git.answer();
+        let count = events.len();
+        for event in events {
+            let _ = family.fixture.app.apply_git_event(event);
+        }
+        count
+    }
+
+    #[test]
+    fn a_fallback_that_fails_too_answers_the_git_error() {
+        let mut family = family();
+        // One commit: neither `gone` nor `HEAD^` has a merge base with the head.
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("gone"));
+        let folder = folder(&family.fixture, &session);
+        family.fixture.git.set_head(&folder, "h1");
+
+        let reply = request(&mut family.fixture, &session, "First");
+        // Round by round, so a fallback that kept asking could not loop.
+        assert_eq!(answer_once(&mut family), 1);
+        assert_eq!(reply.answers(), []);
+        assert_eq!(answer_once(&mut family), 1);
+        assert_eq!(answer_once(&mut family), 0);
+
+        assert_eq!(
+            reply.answers(),
+            refused("git merge-base failed: not known to the memory git")
+        );
+        assert_eq!(state(&family, &session).open, None);
+    }
+
+    #[test]
+    fn a_failed_merge_base_of_a_deleted_session_asks_no_fallback() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("gone"));
+        let folder = folder(&family.fixture, &session);
+        family.fixture.git.set_head(&folder, "h1");
+        let reply = request(&mut family.fixture, &session, "Done");
+
+        family.fixture.app.delete(session.clone(), &[]).unwrap();
+        answer_once(&mut family);
+
+        assert_eq!(reply.answers(), refused("the session was deleted"));
+        assert_eq!(answer_once(&mut family), 0);
+    }
+
+    #[test]
+    fn a_fallback_the_port_refuses_answers_the_call() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("gone"));
+        let folder = folder(&family.fixture, &session);
+        family.fixture.git.set_head(&folder, "h1");
+        let reply = request(&mut family.fixture, &session, "Done");
+        let events = family.fixture.git.answer();
+        family.fixture.git.refuse_next_request();
+
+        let results: Vec<_> = events
+            .into_iter()
+            .map(|event| family.fixture.app.apply_git_event(event))
+            .collect();
+
+        assert!(
+            matches!(results.as_slice(), [Err(AppError::Git(_))]),
+            "{results:?}"
+        );
+        assert!(matches!(reply.answers().as_slice(), [Err(text)] if text.contains("refused")));
+        assert_eq!(state(&family, &session).open, None);
+    }
+
+    #[test]
     fn a_newer_request_answers_the_older_one_still_waiting_for_git() {
         let mut family = family();
         let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
@@ -733,6 +905,7 @@ mod request {
                 &session,
                 crate::ids::GitRequestId(99),
                 "Done".into(),
+                Vec::new(),
                 Vec::new(),
             )
             .unwrap();
@@ -1855,6 +2028,38 @@ mod load {
     }
 
     #[test]
+    fn a_failed_diff_of_the_round_is_not_asked_again() {
+        let mut family = family();
+        let session = open(&mut family);
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+        let request = family.fixture.app.review_load.as_ref().unwrap().request;
+        let calls = family.fixture.git.calls().len();
+
+        family.fixture.app.review_load_read(
+            &session,
+            &ReviewScope::Round,
+            request,
+            vec![
+                Ok(GitAnswer::Log(vec![])),
+                Err(crate::git::GitError::Failed {
+                    command: "diff".into(),
+                    stderr: "bad revision".into(),
+                }),
+            ],
+        );
+
+        assert_eq!(
+            content(&family),
+            ReviewContent::Failed("git diff failed: bad revision".into())
+        );
+        assert_eq!(family.fixture.git.calls().len(), calls);
+    }
+
+    #[test]
     fn an_answer_for_another_session_is_dropped() {
         let mut family = family();
         let session = open(&mut family);
@@ -2113,6 +2318,120 @@ mod load {
     }
 
     #[test]
+    fn a_review_that_opens_while_nothing_is_shown_needs_a_load() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        select(
+            &mut family.fixture.app,
+            &family.fixture.store,
+            session.clone(),
+        );
+        assert!(!family.fixture.app.review_needs_load());
+
+        git_knows(&family, &session, "h1", "base", "base");
+        request(&mut family.fixture, &session, "One");
+        settle_all(&mut family);
+        assert_eq!(content(&family), ReviewContent::Loading);
+        assert!(family.fixture.app.review_needs_load());
+
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+        assert!(!family.fixture.app.review_needs_load());
+        // A load of a review the session does not have is no load of the one shown.
+        family.fixture.app.review_load.as_mut().unwrap().review = ReviewId::new();
+        assert!(family.fixture.app.review_needs_load());
+    }
+
+    #[test]
+    fn a_load_of_another_session_is_no_load_of_the_shown_one() {
+        let mut family = family();
+        let session = open(&mut family);
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+        assert!(!family.fixture.app.review_needs_load());
+
+        family.fixture.app.review_load.as_mut().unwrap().session = SessionId::new();
+
+        assert!(family.fixture.app.review_needs_load());
+        assert!(family.fixture.app.session(&session).is_ok());
+        let mut bare = crate::app::test_support::fixture();
+        assert!(!bare.app.review_needs_load());
+        bare.app.expand_review_file(0);
+    }
+
+    #[test]
+    fn a_review_found_once_the_history_loads_needs_a_load() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        git_knows(&family, &session, "h1", "base", "base");
+        request(&mut family.fixture, &session, "One");
+        settle_all(&mut family);
+        family
+            .fixture
+            .app
+            .close_review(&session, ReviewDecision::Changes, Decider::User)
+            .unwrap();
+        family.fixture.app.live_entry(&session).transcript =
+            crate::app::live::TranscriptState::Unloaded;
+        family.fixture.app.select_session(session.clone()).unwrap();
+        // While the history loads no review is known: nothing shows and nothing loads.
+        assert!(matches!(
+            family.fixture.app.show_review(None, ReviewScope::Round),
+            Err(AppError::NoReview(_))
+        ));
+        assert_eq!(family.fixture.app.review_view(), None);
+        assert!(!family.fixture.app.review_needs_load());
+
+        let errors = crate::testing::apply_store(&mut family.fixture.app, &family.fixture.store);
+        assert!(errors.is_empty(), "{errors:?}");
+
+        assert_eq!(content(&family), ReviewContent::Loading);
+        assert!(family.fixture.app.review_needs_load());
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+        assert!(!family.fixture.app.review_needs_load());
+    }
+
+    #[test]
+    fn an_open_review_missing_from_the_history_is_still_shown() {
+        let mut family = family();
+        let session = open(&mut family);
+        let missing = OpenReview {
+            id: ReviewId::new(),
+            from: "h1".into(),
+            to: "h2".into(),
+            summary: "Not recorded".into(),
+            requested_at: 2,
+            rewritten: false,
+        };
+        family
+            .fixture
+            .app
+            .change_session(session.clone(), |reviewed| {
+                let state = reviewed.review_state.as_mut().unwrap();
+                state.close(ReviewDecision::Changes);
+                state.open(missing.clone());
+            })
+            .unwrap();
+
+        let view = family.fixture.app.review_view().unwrap();
+
+        assert_eq!(view.review, missing);
+        assert!(view.open);
+        assert_eq!(view.number, 2);
+        assert_eq!(view.past.len(), 1);
+    }
+
+    #[test]
     fn the_latest_review_shows_when_none_is_open() {
         let mut family = family();
         let session = open(&mut family);
@@ -2204,4 +2523,17 @@ fn has_reviews_follows_the_mode_and_the_state_of_the_selected_session() {
         Some(ReviewState::started("a".into()))
     ));
     assert!(!set(ReviewMode::None, None));
+
+    // An orchestrator's mode is only its children's default: it has no Review tab.
+    let parent = family.parent.clone();
+    family
+        .fixture
+        .app
+        .change_session(parent.clone(), |orchestrator| {
+            orchestrator.review = ReviewMode::EachUnit;
+            orchestrator.review_state = Some(ReviewState::started("a".into()));
+        })
+        .unwrap();
+    select(&mut family.fixture.app, &family.fixture.store, parent);
+    assert!(!family.fixture.app.has_reviews());
 }

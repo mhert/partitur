@@ -610,7 +610,10 @@ with `reviews are off for this session`.
   may call the tool again.
 - When history was rewritten since the last review (the previous end is no ancestor of the
   branch any more), the review covers what the branch has beyond the merge base and notes
-  `history was rewritten since the last review`.
+  `history was rewritten since the last review`. When git no longer knows the previous end
+  at all (a rebase whose old commits were collected), the review covers just the last commit
+  (`HEAD^..HEAD`) with the same note; when even that fails, as in a repository of one commit,
+  the request is refused with git's error.
 - An open review makes the session wait for you: it reads `asks you` in the tree, which also
   shows `review` in its row, and it survives a restart. It counts for `G` and in `N gates
   waiting` as a [workflow gate](workflows.md#gates) does, though it is not one. `G` jumps to
@@ -623,7 +626,8 @@ with `reviews are off for this session`.
   before anything you had typed. Sending that prompt closes the review as changes requested.
 - Any other prompt you send closes an open review as superseded, an answer to a
   [question](#questions) or the approval of a workflow gate included. So does a second
-  `request_review` while one is open. A decision shows who made it and no time, as `approved
+  `request_review` over new commits while one is open; one made while the branch is still at
+  the open review's end is refused with `a review of these commits is already open`. A decision shows who made it and no time, as `approved
   by you`.
 - After a request for changes, the next review's range starts after the last commit reviewed,
   and the Review tab offers `This round` and `Since last approval`, the range from the last
