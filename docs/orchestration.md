@@ -8,10 +8,13 @@ its children then work in that repository, which is the project folder itself wh
 folder is the repository.
 
 - Partitur gives an orchestrator five tools through its own MCP server `partitur`, which
-  serves every session (plain sessions get the workflow reporting tools of
-  [Workflow reporting](workflows.md), `rename_session` and `ask_user`, children get
-  `propose_title` in place of `rename_session`, and the core refuses these five from a session
-  that is not an orchestrator):
+  serves every session (every session gets the workflow reporting tools of
+  [Workflow reporting](workflows.md), `list_sessions`, `read_session`, `show_svg`, `ask_user`
+  and, once the widget engine runs, `show_html`; plain sessions also get `rename_session`,
+  `propose_session`, `request_review` and `report_workspace`, children get `propose_title` in
+  place of `rename_session` and no `propose_session`, an orchestrator gets `rename_session`
+  but neither `request_review` nor `report_workspace`, and the core refuses these five from a
+  session that is not an orchestrator):
   `propose_children` proposes child sessions (a repository, a prompt and a title each),
   `send_to_child` sends a follow-up prompt to one of its children (queued while the child is
   mid-turn, unless a gate or question is open) or decides the child's gate (see below),
