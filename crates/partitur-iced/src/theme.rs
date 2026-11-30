@@ -304,24 +304,39 @@ pub(crate) fn contrast(text: Color, surface: Color) -> f32 {
 /// The least contrast a code colour needs on every surface a diff line can have.
 const CODE_CONTRAST: f32 = 4.5;
 
-/// `color` when highlighted code may be drawn in it: when it keeps a contrast of at least
-/// 4.5:1 on each surface a diff line can have under `tokens`, the background, the panel and
-/// the added and removed lines. A colour that is too faint on one of them gives none, and
-/// its text then keeps the plain text colour.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the diff highlighter is its first user")
-)]
-pub(crate) fn code_color(color: Color, tokens: &Tokens) -> Option<Color> {
-    [
+/// How many steps [`code_color`] takes from a colour to the plain text colour.
+const CODE_STEPS: u8 = 8;
+
+/// The colour highlighted code of `color` is drawn in: `color` itself when it keeps a
+/// contrast of at least 4.5:1 on each surface a diff line can have under `tokens`, the
+/// background, the panel and the added and removed lines. A colour that is too faint on one
+/// of them is moved towards the plain text colour, an eighth of the way at a time, until it
+/// is readable on all; the text colour itself is the last step.
+pub(crate) fn code_color(color: Color, tokens: &Tokens) -> Color {
+    let surfaces = [
         tokens.bg,
         tokens.panel,
         tokens.diff_add_bg,
         tokens.diff_del_bg,
-    ]
-    .into_iter()
-    .all(|surface| contrast(color, surface) >= CODE_CONTRAST)
-    .then_some(color)
+    ];
+    let readable = |color: Color| {
+        surfaces
+            .into_iter()
+            .all(|surface| contrast(color, surface) >= CODE_CONTRAST)
+    };
+    let toward_text = |step: u8| {
+        let share = f32::from(step) / f32::from(CODE_STEPS);
+        let mix = |from: f32, to: f32| from + (to - from) * share;
+        Color::from_rgb(
+            mix(color.r, tokens.text.r),
+            mix(color.g, tokens.text.g),
+            mix(color.b, tokens.text.b),
+        )
+    };
+    (0..CODE_STEPS)
+        .map(toward_text)
+        .find(|color| readable(*color))
+        .unwrap_or(tokens.text)
 }
 
 #[cfg(test)]
@@ -401,14 +416,38 @@ mod tests {
     #[test]
     fn a_code_colour_readable_on_every_diff_surface_is_kept() {
         for tokens in [&DARK, &LIGHT] {
-            assert_eq!(code_color(tokens.text, tokens), Some(tokens.text));
+            assert_eq!(code_color(tokens.text, tokens), tokens.text);
+            assert_eq!(code_color(tokens.text_soft, tokens), tokens.text_soft);
         }
     }
 
     #[test]
-    fn a_code_colour_too_faint_on_a_diff_surface_is_dropped() {
-        for tokens in [&DARK, &LIGHT] {
-            assert_eq!(code_color(tokens.diff_add_bg, tokens), None);
+    fn a_code_colour_too_faint_on_a_diff_surface_moves_towards_the_text() {
+        // Each theme with the comment grey of its highlighter theme.
+        for (tokens, grey) in [(&DARK, color!(0x74_73_69)), (&LIGHT, color!(0x96_98_96))] {
+            for faint in [grey, tokens.bg, tokens.diff_add_bg] {
+                let drawn = code_color(faint, tokens);
+                assert_ne!(drawn, faint);
+                for surface in [
+                    tokens.bg,
+                    tokens.panel,
+                    tokens.diff_add_bg,
+                    tokens.diff_del_bg,
+                ] {
+                    assert!(
+                        contrast(drawn, surface) >= 4.5,
+                        "{faint:?} drawn as {drawn:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_faint_code_colour_stays_dimmer_than_the_text() {
+        for (tokens, grey) in [(&DARK, color!(0x74_73_69)), (&LIGHT, color!(0x96_98_96))] {
+            let drawn = code_color(grey, tokens);
+            assert!(contrast(drawn, tokens.bg) < contrast(tokens.text, tokens.bg));
         }
     }
 

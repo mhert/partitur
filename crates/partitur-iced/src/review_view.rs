@@ -44,6 +44,8 @@
 //! cannot. Asking for changes opens the Session tab with `Changes after review: ` before the
 //! draft in the prompt box.
 
+mod highlight;
+
 use std::sync::Arc;
 
 use iced::widget::text::Wrapping;
@@ -1063,7 +1065,7 @@ fn shown_text(line: &DiffLine) -> String {
         LineKind::Added => '+',
         LineKind::Removed => '-',
     };
-    format!("{marker} {}", line.text.replace('\t', "    "))
+    format!("{marker} {}", highlight::code(line))
 }
 
 /// The bar under the open review: approve (also with Enter) and ask for changes, both
