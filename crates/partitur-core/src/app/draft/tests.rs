@@ -4191,7 +4191,10 @@ fn review_setting_is_seeded_from_the_newest_session() {
         .prepare_session(project.id.clone(), Scope::Project)
         .unwrap();
 
-    assert_eq!(fixture.app.draft().unwrap().review, ReviewMode::EachUnit);
+    let seeded = fixture.app.draft.as_ref().unwrap().settings.review;
+    assert_eq!(seeded, ReviewMode::EachUnit);
+    // A folder that is no repository offers no review, so the switch shows `None`.
+    assert_eq!(fixture.app.draft().unwrap().review, ReviewMode::None);
 }
 
 #[test]
@@ -4227,6 +4230,8 @@ fn review_is_not_offered_outside_a_repository() {
     assert!(!draft.review_offered);
     assert_eq!(draft.review_shares, None);
     fixture.app.draft_review(ReviewMode::EachUnit).unwrap();
+    // The disabled switch shows what the session gets.
+    assert_eq!(fixture.app.draft().unwrap().review, ReviewMode::None);
 
     let created = create(&mut fixture);
 

@@ -164,6 +164,15 @@ impl Settings {
         self.branch.view().modes != [BranchMode::CheckedOut]
     }
 
+    /// The review the session gets: the chosen mode where review is offered, else `None`.
+    fn review(&self) -> ReviewMode {
+        if self.review_offered() {
+            self.review
+        } else {
+            ReviewMode::None
+        }
+    }
+
     /// The folder the session would share with other sessions, when it works in a checkout
     /// that other sessions may use too: the main checkout as it is now, or a worktree that
     /// exists already. Not an orchestrator, whose children pick their own, and not outside a
@@ -271,7 +280,7 @@ impl App {
             model: draft.choice(&ConfigCategory::Model, settings.model.as_ref()),
             effort: draft.choice(&ConfigCategory::Effort, settings.effort.as_ref()),
             auto_allow: settings.auto_allow,
-            review: settings.review,
+            review: settings.review(),
             review_offered: settings.review_offered(),
             review_shares: settings.review_shares(),
             warmup: draft.warmup(),
@@ -1254,11 +1263,7 @@ impl Draft {
             question: None,
             wait_reported: None,
             seen_branch: None,
-            review: if settings.review_offered() {
-                settings.review
-            } else {
-                ReviewMode::None
-            },
+            review: settings.review(),
             review_state: None,
             resolved_cwd: None,
             history: Some(HistoryMarks::default()),

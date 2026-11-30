@@ -484,7 +484,8 @@ pub struct DraftView {
     pub effort: DraftChoice,
     /// Whether the session will grant permission requests without asking.
     pub auto_allow: bool,
-    /// When the session's commits are shown for review.
+    /// When the session's commits are shown for review: `None` while review is not offered,
+    /// whatever was chosen.
     pub review: ReviewMode,
     /// Whether the session can be reviewed: false when its folder is no git repository,
     /// where the session is created with no review.
