@@ -3997,7 +3997,6 @@ dependencies = [
  "futures",
  "http-body-util",
  "partitur-core",
- "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

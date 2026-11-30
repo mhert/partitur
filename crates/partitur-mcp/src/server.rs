@@ -171,8 +171,8 @@ fn initialize(params: &Value) -> Value {
 
 /// The tools the server offers a session in `role`, as `tools/list` describes them: the
 /// orchestration tools of [`catalog::offered`] for an orchestrator, then the workflow
-/// tools, then the other tools of [`catalog::offered`] for the role in catalog order, without
-/// `show_html` unless `html` is set.
+/// tools, then the other tools of [`catalog::offered`] for the role in the order of
+/// [`ToolName::ALL`], without `show_html` unless `html` is set.
 fn tools(role: ToolRole, html: bool) -> Value {
     let orchestrator = role == ToolRole::Orchestrator;
     let listed = |tool: ToolName| {
