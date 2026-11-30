@@ -225,6 +225,141 @@ fn prompting_an_interrupted_session_resumes_it() {
     load_request(&restarted.backend);
 }
 
+/// Loads `sessions` of `project` on a fresh store; those stored as running come back
+/// interrupted.
+fn loaded(projects: &[(Project, Vec<Session>)]) -> Fixture {
+    let store = MemoryStore::new();
+    let all: Vec<Project> = projects
+        .iter()
+        .map(|(project, _)| project.clone())
+        .collect();
+    store.save_projects(&all).unwrap();
+    for (project, sessions) in projects {
+        store.save_sessions(project.id.clone(), sessions).unwrap();
+    }
+    fixture_with(store)
+}
+
+fn left_running(project: &Project, title: &str, created_at: u64) -> Session {
+    let mut session = stored_session(project, title, created_at);
+    session.status = Status::Running;
+    session
+}
+
+fn prompts_of(backend: &RecordingBackend) -> usize {
+    backend
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, Call::Prompt { .. } | Call::LoadSession { .. }))
+        .count()
+}
+
+#[test]
+fn resume_sends_the_resume_prompt_to_an_interrupted_session() {
+    assert_eq!(RESUME_PROMPT, "Continue where you left off.");
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+    fixture.app.submit_prompt("go").unwrap();
+    answer_files(&mut fixture);
+    let mut restarted = fixture_with(fixture.store.clone());
+
+    restarted.app.resume(&session).unwrap();
+
+    assert_eq!(session_status(&restarted.app, &session), Status::Running);
+    load_request(&restarted.backend);
+    select(&mut restarted.app, &restarted.store, session.clone());
+    assert!(
+        entries(&restarted.app)
+            .iter()
+            .any(|entry| matches!(entry, Entry::User { text, .. } if text == RESUME_PROMPT))
+    );
+}
+
+#[test]
+fn resume_leaves_a_session_that_is_not_interrupted_alone() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let idle = stored_session(&project, "idle", 1);
+    let mut done = stored_session(&project, "done", 2);
+    done.status = Status::Done;
+    let mut fixture = loaded(&[(project, vec![idle.clone(), done.clone()])]);
+    let before = session_status(&fixture.app, &done.id);
+
+    fixture.app.resume(&idle.id).unwrap();
+    fixture.app.resume(&done.id).unwrap();
+
+    assert_eq!(session_status(&fixture.app, &idle.id), Status::Idle);
+    assert_eq!(session_status(&fixture.app, &done.id), before);
+    assert_eq!(prompts_of(&fixture.backend), 0);
+}
+
+#[test]
+fn resume_of_an_unknown_session_is_an_error() {
+    let mut fixture = fixture();
+
+    assert!(fixture.app.resume(&SessionId::new()).is_err());
+}
+
+#[test]
+fn resume_all_resumes_every_live_interrupted_session_of_open_projects() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let first = left_running(&project, "first", 1);
+    let second = left_running(&project, "second", 2);
+    let idle = stored_session(&project, "idle", 3);
+    let mut archived = left_running(&project, "archived", 4);
+    archived.archived = Some(Archived { at: 10 });
+    let other = project_dir(&[]);
+    let mut shut = discovered(other.path());
+    shut.closed = true;
+    let in_shut = left_running(&shut, "in shut", 5);
+    let mut fixture = loaded(&[
+        (
+            project,
+            vec![
+                first.clone(),
+                second.clone(),
+                idle.clone(),
+                archived.clone(),
+            ],
+        ),
+        (shut, vec![in_shut.clone()]),
+    ]);
+    assert_eq!(
+        session_status(&fixture.app, &in_shut.id),
+        Status::Interrupted
+    );
+
+    fixture.app.resume_all().unwrap();
+
+    let status_of = |id: &SessionId| session_status(&fixture.app, id);
+    assert_eq!(status_of(&first.id), Status::Running);
+    assert_eq!(status_of(&second.id), Status::Running);
+    assert_eq!(status_of(&idle.id), Status::Idle);
+    assert_eq!(status_of(&archived.id), Status::Interrupted);
+    assert_eq!(status_of(&in_shut.id), Status::Interrupted);
+    answer_files(&mut fixture);
+}
+
+#[test]
+fn resume_all_goes_on_past_a_session_it_cannot_resume() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let mut gone = left_running(&project, "gone", 1);
+    gone.backend = backend_id("gone");
+    let kept = left_running(&project, "kept", 2);
+    let mut fixture = loaded(&[(project, vec![gone.clone(), kept.clone()])]);
+
+    let result = fixture.app.resume_all();
+
+    assert!(matches!(result, Err(AppError::UnknownBackend(_))));
+    assert_eq!(session_status(&fixture.app, &gone.id), Status::Interrupted);
+    assert_eq!(session_status(&fixture.app, &kept.id), Status::Running);
+    answer_files(&mut fixture);
+}
+
 #[test]
 fn load_rejects_an_empty_backend_list_and_an_unknown_default() {
     let load = |backends: Vec<BackendInfo>, default: BackendId| {
