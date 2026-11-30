@@ -128,13 +128,27 @@ fn truthy(input: &Value, key: &str) -> bool {
     }
 }
 
-/// A scalar field as JavaScript prints it in a template string.
+/// A field as JavaScript's `String(value)` prints it in a template string; `None` when the
+/// field is absent.
 fn printed(input: &Value, key: &str) -> Option<String> {
-    match input.get(key)? {
-        Value::String(text) => Some(text.clone()),
-        Value::Number(number) => Some(number.to_string()),
-        Value::Bool(flag) => Some(flag.to_string()),
-        _ => None,
+    input.get(key).map(js_string)
+}
+
+fn js_string(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Null => String::new(),
+                other => js_string(other),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_owned(),
     }
 }
 
@@ -207,12 +221,12 @@ fn shell(input: &Value) -> Facts {
 }
 
 fn read(input: &Value, cwd: &Path) -> Facts {
-    let offset = input.get("offset").and_then(Value::as_i64).unwrap_or(0);
+    let offset = input.get("offset").and_then(Value::as_i64);
     let limit = input.get("limit").and_then(Value::as_i64).unwrap_or(0);
     let range = if limit > 0 {
-        let from = if offset == 0 { 1 } else { offset };
+        let from = offset.unwrap_or(1);
         format!(" ({from} - {})", from + limit - 1)
-    } else if offset != 0 {
+    } else if let Some(offset) = offset.filter(|offset| *offset != 0) {
         format!(" (from line {offset})")
     } else {
         String::new()
@@ -452,7 +466,7 @@ mod tests {
         );
         assert_eq!(
             read(json!({"offset": 0, "limit": 5})),
-            "Read src/a.rs (1 - 5)"
+            "Read src/a.rs (0 - 4)"
         );
         assert_eq!(read(json!({"limit": 3})), "Read src/a.rs (1 - 3)");
         assert_eq!(read(json!({"offset": 10})), "Read src/a.rs (from line 10)");
@@ -621,7 +635,14 @@ mod tests {
         assert_eq!(grep(json!({"-n": 1})), "grep -n");
         assert_eq!(grep(json!({"-n": null})), "grep");
         assert_eq!(grep(json!({"-A": "3", "-B": true})), "grep -A 3 -B true");
-        assert_eq!(grep(json!({"-C": null, "head_limit": [1]})), "grep");
+        assert_eq!(
+            grep(json!({"-C": null, "head_limit": [1]})),
+            "grep -C null | head -1"
+        );
+        assert_eq!(
+            grep(json!({"-A": [1, null, "x", [2, 3]], "-B": {}})),
+            "grep -A 1,,x,2,3 -B [object Object]"
+        );
         assert_eq!(grep(json!({"multiline": [1]})), "grep -P");
     }
 
