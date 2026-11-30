@@ -10,12 +10,11 @@ the user's answer arrives as your next prompt: one option's label, or text of th
 /// One choice offered with a question.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct QuestionOption {
-    /// The text of the choice; it is also the answer when picked.
-    #[schemars(description = "The choice, which is also the answer when picked")]
+    // A field's doc comment is its description in the `ask_user` schema.
+    /// The choice, which is also the answer when picked
     pub label: String,
-    /// A longer explanation shown next to the label.
+    /// A longer explanation of the choice
     #[serde(default)]
-    #[schemars(description = "A longer explanation of the choice")]
     pub description: Option<String>,
 }
 

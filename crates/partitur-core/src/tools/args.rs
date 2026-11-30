@@ -11,6 +11,9 @@ use schemars::{JsonSchema, Schema, json_schema};
 use serde::Deserialize;
 use serde_json::Value;
 
+#[cfg(test)]
+mod tests;
+
 use super::ToolName;
 use crate::backend::GateDecision;
 use crate::question::QuestionOption;
@@ -173,15 +176,31 @@ fn schema<T: JsonSchema>() -> Value {
         .into_generator()
         .into_root_schema_for::<T>()
         .to_value();
-    tidy(&mut value);
+    tidy(&mut value, Place::Type);
     value
 }
 
-/// Removes from `schema` and its properties' and items' schemas what the tool server does not
-/// list: the `$schema`, the struct names (`title`), serde's defaults, the integer formats, the
-/// `null` an optional field's type allows (leaving it out is how a call omits it) and the
-/// struct documentation, which describes the Rust type and not the argument.
-fn tidy(schema: &mut Value) {
+/// Where a schema sits, which decides whether its `description` is an argument's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// A property's own schema, whose description is the field's doc comment, or the doc of
+    /// its type when the field has none.
+    Property,
+    /// The schema of a type alone (the root, an array's items, a member of a union), whose
+    /// description is the documentation of the Rust type and not of an argument.
+    Type,
+}
+
+/// The keywords whose value is a list of schemas a value matches some or all of.
+const UNIONS: [&str; 3] = ["anyOf", "oneOf", "allOf"];
+
+/// Removes from `schema` and every schema nested in it what the tool server does not list: the
+/// `$schema`, the type names (`title`), serde's defaults, the integer formats, the `null` an
+/// optional field allows (leaving it out is how a call omits it), whether in its `type`, among
+/// its `enum` values or as a member of a union, which a single remaining member then replaces, and the documentation of
+/// a type at a [`Place::Type`]. A field of a documented struct or enum type should therefore
+/// carry a doc comment of its own, or the type's documentation becomes its description.
+fn tidy(schema: &mut Value, place: Place) {
     let Some(object) = schema.as_object_mut() else {
         return;
     };
@@ -195,13 +214,35 @@ fn tidy(schema: &mut Value) {
             object.insert("type".to_owned(), kind);
         }
     }
-    if object.get("type").and_then(Value::as_str) == Some("object") {
+    if let Some(Value::Array(values)) = object.get_mut("enum") {
+        values.retain(|value| !value.is_null());
+    }
+    if place == Place::Type {
         object.remove("description");
     }
-    if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
-        properties.values_mut().for_each(tidy);
+    for key in UNIONS {
+        if let Some(Value::Array(members)) = object.get_mut(key) {
+            members.retain(|member| member.get("type").and_then(Value::as_str) != Some("null"));
+            for member in members.iter_mut() {
+                tidy(member, Place::Type);
+            }
+            if let [Value::Object(member)] = members.as_slice() {
+                let member = member.clone();
+                object.remove(key);
+                for (name, value) in member {
+                    object.entry(name).or_insert(value);
+                }
+            }
+        }
     }
-    if let Some(items) = object.get_mut("items") {
-        tidy(items);
+    if let Some(properties) = object.get_mut("properties").and_then(Value::as_object_mut) {
+        properties
+            .values_mut()
+            .for_each(|property| tidy(property, Place::Property));
+    }
+    for key in ["items", "additionalProperties"] {
+        if let Some(nested) = object.get_mut(key) {
+            tidy(nested, Place::Type);
+        }
     }
 }

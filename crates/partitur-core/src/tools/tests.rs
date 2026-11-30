@@ -265,6 +265,19 @@ fn schemas_are_pinned() {
     }
 }
 
+#[test]
+fn the_decision_schema_lists_every_gate_decision() {
+    use crate::backend::GateDecision;
+    let schema = ToolName::SendToChild.input_schema(Orchestrator);
+    let listed: Vec<GateDecision> =
+        serde_json::from_value(schema["properties"]["decision"]["enum"].clone()).unwrap();
+    // One arm per decision, so that a new one does not compile until the schema lists it.
+    let every = [GateDecision::Approve, GateDecision::Changes].map(|decision| match decision {
+        GateDecision::Approve | GateDecision::Changes => decision,
+    });
+    assert_eq!(listed, every);
+}
+
 /// One valid call of `name`, from a session in a role it is offered to.
 fn example(name: ToolName) -> (Value, ToolRole) {
     let id = SessionId::new().to_string();
