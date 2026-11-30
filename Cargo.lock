@@ -3946,6 +3946,7 @@ version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
  "dunce",
+ "jiff",
  "partitur-core",
  "semver",
  "serde",

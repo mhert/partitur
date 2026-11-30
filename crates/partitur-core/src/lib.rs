@@ -12,6 +12,7 @@ mod git;
 mod git_card;
 mod history_marks;
 mod ids;
+pub mod import;
 mod instructions;
 mod jump;
 mod link_opener;
