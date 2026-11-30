@@ -43,7 +43,8 @@ mod worktree_path;
 
 pub use age::age_label;
 pub use app::{
-    App, AppError, Approval, ChildChoice, Cleanup, Created, NotifierOutcome, Prepared, image_mime,
+    App, AppError, Approval, ChildChoice, Cleanup, Created, NotifierOutcome, Prepared,
+    REVIEW_APPROVED, REVIEW_CHANGES_PREFIX, image_mime,
 };
 pub use archive::{Archived, day_month};
 pub use backend::{
@@ -106,8 +107,9 @@ pub use updates::{NoUpdates, Release, UpdateNotice, Updates, UpdatesEvent};
 pub use view_model::{
     Ancestry, ApprovalView, BranchCleanup, BranchView, ChildCheck, ChildPermission, ChoiceView,
     CleanupView, DraftChoice, DraftView, EnvViewModel, ExistingOption, InstructionFileView,
-    OpeningNode, ProjectNode, RepositoryNode, ScopeChoice, SessionNode, SessionSummary,
-    SessionViewModel, StepCell, TreeModel, Warmup, WorkflowView, WorktreeCleanup, background_shown,
+    OpeningNode, PastReview, ProjectNode, RepositoryNode, ReviewContent, ReviewView, ScopeChoice,
+    SessionNode, SessionSummary, SessionViewModel, StepCell, TreeModel, Warmup, WorkflowView,
+    WorktreeCleanup, background_shown,
 };
 pub use workflow::display::{
     AtWork, BlockMark, DocRef, GateView, OutlineBlock, OutlineLine, PhasePill, RailRight, RailStep,

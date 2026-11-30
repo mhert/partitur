@@ -17,7 +17,8 @@
 //! then ignored. A session whose state is unknown, because the reading of its start commit
 //! failed, reviews its head commit alone.
 //!
-//! The Review tab's content is loaded off the update loop. `show_review` queues the commits and
+//! The Review tab is offered for a session that is reviewed or has reviews from before. Its
+//! content is loaded off the update loop. `show_review` queues the commits and
 //! the diff of a scope: the review's own range, everything since the last approval (the open
 //! review only; any other review shows its own range), or one commit's diff against its
 //! parent (against the empty tree when that fails, as for a root commit) with the commits of
@@ -350,6 +351,16 @@ impl App {
         let id = self.current.as_ref()?;
         let open = self.review_open(id)?;
         self.check_promptable(id).is_ok().then(|| open.id.clone())
+    }
+
+    /// Whether the selected session has a Review tab: it is reviewed, or it has reviews
+    /// from before. `false` when no session is selected. Cheap enough to ask on every frame.
+    #[must_use]
+    pub fn has_reviews(&self) -> bool {
+        self.current
+            .as_ref()
+            .and_then(|id| self.session(id).ok())
+            .is_some_and(|session| !session.review.is_none() || session.review_state.is_some())
     }
 
     /// The review `session` waits for, `None` when none is open or the session does not

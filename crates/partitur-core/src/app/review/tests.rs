@@ -2136,3 +2136,34 @@ mod load {
         ));
     }
 }
+
+#[test]
+fn has_reviews_follows_the_mode_and_the_state_of_the_selected_session() {
+    let mut family = family();
+    assert!(!family.fixture.app.has_reviews());
+    let child = family.child.clone();
+    select(
+        &mut family.fixture.app,
+        &family.fixture.store,
+        child.clone(),
+    );
+    assert!(!family.fixture.app.has_reviews());
+
+    let mut set = |review: ReviewMode, state: Option<ReviewState>| {
+        family
+            .fixture
+            .app
+            .change_session(child.clone(), |session| {
+                session.review = review;
+                session.review_state = state;
+            })
+            .unwrap();
+        family.fixture.app.has_reviews()
+    };
+    assert!(set(ReviewMode::AtEnd, None));
+    assert!(set(
+        ReviewMode::None,
+        Some(ReviewState::started("a".into()))
+    ));
+    assert!(!set(ReviewMode::None, None));
+}

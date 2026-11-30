@@ -92,6 +92,7 @@ use live::{LiveSession, Permissions, Requests, TranscriptState, owned};
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
 use peers::PeerRead;
+pub use review::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
 use split::SplitState;
 pub use split::{Approval, ChildChoice};
 use updates::UpdateCheck;
