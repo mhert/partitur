@@ -197,7 +197,7 @@ fn lists(files: &[String], name: &str) -> bool {
 /// worktree). When the folder itself holds `.git`, it is the project's single repository and
 /// its children are not looked at. Hidden child folders are skipped, and so is a child whose
 /// name cannot serve as a [`RepositoryId`].
-pub(crate) fn discover_project(listing: &ProjectListing) -> Project {
+pub fn discover_project(listing: &ProjectListing) -> Project {
     Project {
         id: ProjectId::new(),
         root: listing.root.clone(),

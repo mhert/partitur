@@ -84,7 +84,7 @@ pub use notify_event::{NotifyEvent, NotifyEventError, NotifyEvents};
 pub use orchestrator::{PROPOSAL_RECORDED, TOOL_SERVER};
 pub use peers::SiblingDefaults;
 pub use process::{ProcessEnv, ProcessEnvSetter, canonical, no_window};
-pub use project::{Project, Repository};
+pub use project::{Project, Repository, discover_project};
 pub use question::{QUESTION_INSTRUCTIONS, Question, QuestionOption, QuestionOutcome};
 pub use record::TranscriptRecord;
 pub use review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope, ReviewState};
