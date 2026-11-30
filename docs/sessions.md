@@ -393,7 +393,10 @@ still shows it, and the status line counts it as `N interrupted`. The mark stays
 session's next turn. While its prompt box is empty and no file is attached, the `Send`
 button reads `Resume`: it, and `Enter` in the prompt box, send `Continue where you left off.`
 as your prompt, and the session goes on from where it was cut off. A prompt you type resumes
-it as it would an idle one. A session whose turn finished or failed
+it as it would an idle one. Beside `N interrupted`, the Projects tab's status line has a
+`Resume all` button that resumes every interrupted session of the open projects that is not
+archived, the same way. A session that cannot be resumed, such as one whose backend is no
+longer configured, is reported in the error bar, and the others resume all the same. A session whose turn finished or failed
 is not interrupted, and neither is an orchestrator whose turn ended on a proposal you had not
 decided yet. A session whose turn finished while a [permission
 request](#permission-requests) stayed open, or that got one after its turn, does come back

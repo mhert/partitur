@@ -50,7 +50,9 @@
 //! The status line counts the live sessions that run, that wait for the user, that were
 //! interrupted and that failed, each with its dot, then those that are idle and done, joined
 //! by dots, and, dim, the archived
-//! ones, leaving out every count of none. On the right it names the keys `Enter`, `G`, `N` and `A`.
+//! ones, leaving out every count of none. Beside the interrupted count, `Resume all` resumes
+//! every interrupted session of the open projects. On the right it names the keys `Enter`,
+//! `G`, `N` and `A`.
 //!
 //! A session whose review waits for the user reads `review` in its step column, beside the
 //! colour of a session that asks the user.
@@ -290,6 +292,8 @@ pub enum ProjectsMessage {
     /// The user pressed N: the new-session sheet opens for a session of the whole project
     /// in the cursor's project.
     NewSessionAtCursor,
+    /// The user asked to resume every interrupted session of the open projects.
+    ResumeAll,
 }
 
 /// The Projects tab: every project of `tree` with its sessions and repositories, drawn with
@@ -424,6 +428,9 @@ fn dispatch(state: &mut State, message: ProjectsMessage) -> Task<Message> {
         ProjectsMessage::CancelRename => state.projects.renaming = None,
         ProjectsMessage::ToggleArchived(project) => toggle_archived(state, project),
         ProjectsMessage::Restore(session) => restore(state, &session),
+        ProjectsMessage::ResumeAll => {
+            report(&mut state.error, state.app.resume_all());
+        }
         ProjectsMessage::Archive(session) => {
             return confirm_sheet::open(state, Action::Archive, &session);
         }
@@ -1541,7 +1548,7 @@ fn mono<'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
 /// The line at the bottom of the tab: on the left, each with its dot, how many live sessions
 /// of `tree` run, wait for the user, were interrupted and failed, then how many are idle and
 /// done joined by dots, then, dim, how many are archived, every count only when there is one; on the right
-/// the keys.
+/// the keys. The interrupted count is followed by a button that resumes them all.
 fn status_line<'a>(tree: &TreeModel) -> Element<'a, Message> {
     let count = |status: Status| tree.sessions_showing(status);
     let dotted: [(Status, &str, Ink); 4] = [
@@ -1571,11 +1578,18 @@ fn status_line<'a>(tree: &TreeModel) -> Element<'a, Message> {
             }
         }
         if count > 0 {
-            line = line.push(
-                row![badge::dot(dot), small(format!("{count} {label}"))]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-            );
+            let mut told = row![badge::dot(dot), small(format!("{count} {label}"))]
+                .spacing(6)
+                .align_y(Alignment::Center);
+            if status == Status::Interrupted {
+                told = told.push(
+                    button(text("Resume all").size(theme::SMALL))
+                        .padding([3, 10])
+                        .style(style::primary_button)
+                        .on_press(Message::Projects(ProjectsMessage::ResumeAll)),
+                );
+            }
+            line = line.push(told);
         }
     }
     let settled: Vec<Element<'a, Message>> = [(Status::Idle, "idle"), (Status::Done, "done")]

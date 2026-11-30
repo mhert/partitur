@@ -1223,6 +1223,38 @@ fn an_interrupted_session_does_not_mark_itself() {
 }
 
 #[test]
+fn the_status_line_offers_resume_all_beside_interrupted_sessions() {
+    let dir = project_dir();
+    let mut state = state_after_interrupted_turn(&dir);
+    let session = state.app.current_session().unwrap();
+
+    let mut ui = simulator(view(&state));
+    ui.find("1 interrupted").unwrap();
+    ui.click("Resume all").unwrap();
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert_eq!(
+        messages,
+        [crate::app::Message::Projects(ProjectsMessage::ResumeAll)]
+    );
+    apply(&mut state, [ProjectsMessage::ResumeAll]);
+
+    assert!(state.app.session_view().unwrap().running());
+    assert_eq!(state.app.current_session(), Some(session));
+    let mut ui = simulator(view(&state));
+    assert_eq!(shown(&mut ui, "interrupted"), 0);
+    assert!(ui.find("Resume all").is_err());
+}
+
+#[test]
+fn a_status_line_without_interrupted_sessions_offers_no_resume_all() {
+    let dir = project_dir();
+    let (fixture, _idle) = orchestrated_and_another_project(&dir);
+
+    let mut ui = simulator(view(&fixture.state));
+    assert!(ui.find("Resume all").is_err());
+}
+
+#[test]
 fn a_parent_of_a_waiting_child_is_marked_in_the_tree() {
     let mut fixture = orchestrated();
     expand(&mut fixture);
