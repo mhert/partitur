@@ -2601,6 +2601,47 @@ mod tests {
     }
 
     #[test]
+    fn a_click_with_an_activation_token_opens_the_session_and_raises_the_window() {
+        let mut fixture = orchestrated();
+        let child = fixture.child.clone();
+        fixture.state.tab = Tab::Projects;
+        let window = window::Id::unique();
+
+        let task = update(
+            &mut fixture.state,
+            Message::Notifier(NotifierEvent::Clicked {
+                key: NoticeKey::Session(child.clone()),
+                token: Some("plasma-token-1".into()),
+            }),
+        );
+
+        assert_eq!(fixture.state.app.current_session(), Some(child.clone()));
+        assert_eq!(fixture.state.tab, Tab::Session);
+        assert_eq!(fixture.state.projects.cursor, Some(child));
+        assert_eq!(fixture.state.error, None);
+        assert_eq!(window_actions(task, window), ["latest", "focus"]);
+    }
+
+    #[test]
+    fn a_click_on_the_update_notification_with_a_token_raises_the_window() {
+        let mut fixture = plain();
+        let _updates = updating(&mut fixture.state, "0.6.0");
+        found(&mut fixture.state, "0.7.0");
+        let window = window::Id::unique();
+
+        let task = update(
+            &mut fixture.state,
+            Message::Notifier(NotifierEvent::Clicked {
+                key: NoticeKey::Update,
+                token: Some("plasma-token-2".into()),
+            }),
+        );
+
+        assert!(window_actions(task, window).contains(&"focus".to_owned()));
+        assert_eq!(fixture.state.error, None);
+    }
+
+    #[test]
     fn a_click_on_a_childs_permission_opens_the_orchestrator() {
         use partitur_core::{
             PermissionId, PermissionKind, PermissionOption, PermissionOptionId, ToolCallId,

@@ -3982,6 +3982,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "usvg",
+ "winit",
 ]
 
 [[package]]

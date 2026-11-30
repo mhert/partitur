@@ -463,15 +463,19 @@ interrupted`.
   after the load, such as a waiting prompt going out, does. A session found
   [interrupted](#interrupted-sessions) at start does notify.
 - A project whose `settings.toml` cannot be read notifies for every event.
-- Clicking a notification opens its session; a child's permission request opens its
-  orchestrator, where the request waits too. Opening a session withdraws its notification
+- Clicking a notification opens its session and brings the window to the front; a child's
+  permission request opens its orchestrator, where the request waits too. Opening a session withdraws its notification
   and those of its children's permission requests. Archiving or deleting a session, or
   closing its project, withdraws its notification.
 - Each notification also asks the taskbar or dock to draw your attention to the window.
 
 The desktop shows the notifications, so what you see depends on it:
 
-- On Linux a notification server must run; most desktops bring one.
+- On Linux a notification server must run; most desktops bring one. Under Wayland a click
+  brings the window to the front only where the notification server hands Partitur the
+  desktop's permission for it with the click, as Plasma's does. With a server that does not,
+  the click still opens the session, but the window stays behind and its taskbar entry asks
+  for your attention.
 - On Windows a notification clicked after Partitur quit does nothing. The zip build
   registers `HKCU\Software\Classes\AppUserModelId\mhert.partitur` when the MSI's
   registration is missing, so its notifications show Partitur's name; they may show a generic

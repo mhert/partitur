@@ -26,6 +26,11 @@ open.workspace = true
 # Formats times in the user's local time zone.
 jiff.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Hands a notification click's activation token to winit, so the window comes to the front on
+# Wayland; the version iced uses, which the workspace patches (vendor/README.md).
+winit = { version = "0.30", default-features = false, features = ["wayland"] }
+
 [dev-dependencies]
 iced_test.workspace = true
 # Enables the in-memory fakes for the simulator tests and the `shell` example.
