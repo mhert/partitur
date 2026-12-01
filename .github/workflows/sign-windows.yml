@@ -1,0 +1,157 @@
+name: Sign Windows files
+
+# Authenticode-signs Windows files with the Certum SimplySign cloud certificate. release.yml calls
+# it twice per release: once for the PE files (executables and DLLs) before they are packaged, and
+# once for the MSI built from them. It is the only place the signing secrets are read.
+#
+# The job runs in the `codesign` environment, whose secrets CERTUM_EMAIL and CERTUM_OTP (the
+# SimplySign TOTP seed) only it can read; the environment's deployment rule admits the branch
+# main and tags v*. With neither secret set it signs nothing and reports `signed=false`, so the
+# release goes out unsigned and says so; with only one of them set it fails, since signing was
+# meant to happen. It refuses to sign on pull request events, in a fork, and for a commit that is
+# not on main. Signing goes through IvanHanloth/super-simply-sign, an unofficial client of
+# Certum's cloud API: it is pinned to a reviewed commit, and only its step sees the secrets. Every
+# file it signed is then checked with scripts\check-signature.ps1 (signtool verify /pa /v, a
+# trusted chain, a timestamp, and the signing certificate's SHA-256).
+#
+# The artifact named by `artifact` holds the files to sign, every file in it at any depth. The
+# signed files are uploaded under `signed-artifact` with the same relative paths.
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        description: "The artifact holding the files to sign"
+        type: string
+        required: true
+      signed-artifact:
+        description: "The name to upload the signed files under"
+        type: string
+        required: true
+      ref:
+        description: "The commit being released, which must be on main"
+        type: string
+        required: true
+    outputs:
+      signed:
+        description: "'true' when the files were signed and checked, 'false' when signing is not configured"
+        value: ${{ jobs.sign.outputs.signed }}
+      fingerprint:
+        description: "The SHA-256 fingerprint of the signing certificate, upper-case hex"
+        value: ${{ jobs.sign.outputs.fingerprint }}
+      not-after:
+        description: "The signing certificate's expiry (ISO 8601)"
+        value: ${{ jobs.sign.outputs.not-after }}
+
+permissions: {}
+
+jobs:
+  sign:
+    # A pull request never reaches this (release.yml has no such trigger), but the guard stays
+    # here so that no future caller can change that. A fork's run has no access to the secrets
+    # anyway; refusing it outright keeps a fork's tag from even trying.
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.event_name != 'pull_request_target' &&
+      !github.event.repository.fork
+    runs-on: windows-2025
+    timeout-minutes: 30
+    environment: codesign
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    outputs:
+      signed: ${{ steps.mode.outputs.signed }}
+      fingerprint: ${{ steps.check.outputs.fingerprint }}
+      not-after: ${{ steps.sign.outputs.certificate-not-after }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Decide whether to sign
+        # Only whether each secret is set reaches this step, never its value.
+        id: mode
+        env:
+          HAVE_EMAIL: ${{ secrets.CERTUM_EMAIL != '' }}
+          HAVE_OTP: ${{ secrets.CERTUM_OTP != '' }}
+          ARTIFACT: ${{ inputs.artifact }}
+        run: |
+          if ($env:HAVE_EMAIL -eq 'true' -and $env:HAVE_OTP -eq 'true') {
+            $signed = 'true'
+          } elseif ($env:HAVE_EMAIL -eq 'true' -or $env:HAVE_OTP -eq 'true') {
+            throw "only one of CERTUM_EMAIL and CERTUM_OTP is set in the codesign environment; set both, or neither for unsigned builds"
+          } else {
+            $signed = 'false'
+            Write-Output "::warning::Windows code signing is not configured (no CERTUM_EMAIL and CERTUM_OTP in the codesign environment), so this build is UNSIGNED"
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Windows code signing: not configured`n`nThe files of ``$env:ARTIFACT`` were **not signed**."
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "signed=$signed"
+      - name: The commit is on main
+        # The environment admits tags v* and the branch main, but a tag can be pushed at any
+        # commit. Only what main holds is signed.
+        if: steps.mode.outputs.signed == 'true'
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          git fetch --no-tags origin main
+          if ($LASTEXITCODE -ne 0) { throw "git fetch origin main exited with status $LASTEXITCODE" }
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw "$env:REF is not on main; only commits on main are signed" }
+      - name: Fetch the files to sign
+        if: steps.mode.outputs.signed == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: to-sign
+      - name: Sign
+        # The action reads only the inputs below, all documented in its action.yml at this commit.
+        # It masks the seed and every one-time code it derives, talks to cloudsign.webnotarius.pl
+        # and the timestamp authority only, verifies each signature and timestamp before it
+        # writes a file, and signs in place. Files that already carry a signature make it fail
+        # (replace-existing-signature stays off), so nothing third-party is re-signed by mistake.
+        if: steps.mode.outputs.signed == 'true'
+        id: sign
+        uses: IvanHanloth/super-simply-sign@5cc1417f169e01640ae1627d5d3d9d687bb237c6 # 0.1.1
+        with:
+          files: to-sign/**
+          email: ${{ secrets.CERTUM_EMAIL }}
+          otp-seed: ${{ secrets.CERTUM_OTP }}
+          timestamp-url: http://time.certum.pl/
+          description: Partitur
+          url: ${{ github.server_url }}/${{ github.repository }}
+      - name: Check every signed file
+        # The fingerprint the action reports is the certificate it was handed by the cloud; each
+        # file must be signed by exactly that one, chain trusted, timestamped, and accepted by
+        # signtool verify /pa /v.
+        if: steps.mode.outputs.signed == 'true'
+        id: check
+        env:
+          FINGERPRINT: ${{ steps.sign.outputs.certificate-fingerprint }}
+          COUNT: ${{ steps.sign.outputs.signed-count }}
+          DIR: to-sign
+        run: |
+          $fp = ($env:FINGERPRINT -replace '[:\s]', '').ToUpperInvariant()
+          if ($fp -notmatch '^[0-9A-F]{64}$') { throw "the action reported no certificate fingerprint" }
+          $files = @(Get-ChildItem -LiteralPath $env:DIR -Recurse -File)
+          if ($files.Count -eq 0 -or $files.Count -ne [int]$env:COUNT) {
+            throw "the artifact holds $($files.Count) file(s), the action signed $env:COUNT"
+          }
+          foreach ($file in $files) {
+            & .\scripts\check-signature.ps1 -Path $file.FullName -Sha256 $fp -RequireTrusted -RequireTimestamp
+            if ($LASTEXITCODE -ne 0) { throw "the signature of $($file.FullName) failed its check" }
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "fingerprint=$fp"
+      - name: Upload the signed files
+        if: steps.mode.outputs.signed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.signed-artifact }}
+          path: to-sign/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1

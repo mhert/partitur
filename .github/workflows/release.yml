@@ -189,12 +189,15 @@ jobs:
   # nor a user's own shell and dotfiles; nor a start on macOS 11 to 14: the runners are
   # macOS 15, so the 11.0 minimum is built for, not run.
   #
-  # Windows signing is optional and off unless the SIGNPATH_* repository variables are set; an
-  # unsigned build is the normal case. When signing is configured, the Windows job signs the MSI
-  # and partitur.exe and the widget engine helper through SignPath and checks every signature with
-  # scripts/check-signature.ps1: the MSI's, the staged executables that go into the zip, and the
-  # installed ones, which are the copies the MSI carried. On a release the signer must be SignPath Foundation, trusted and timestamped; on
-  # a dry run it must be SignPath's test certificate. It installs its MSI silently with msiexec,
+  # Windows signing is optional and off until the codesign environment holds CERTUM_EMAIL and
+  # CERTUM_OTP; until then a release goes out unsigned, and its job summary and release notes say
+  # so. A dry run never signs. When signing is configured, a release signs every executable and
+  # DLL of the stage that carries no vendor signature, and then the MSI built from them, with the
+  # Certum SimplySign certificate (sign-windows.yml), and checks every signature with
+  # scripts/check-signature.ps1 (signtool verify /pa /v, a trusted chain, an RFC 3161 timestamp
+  # and the certificate's SHA-256): in the signing job, on the MSI and the zip that go into the
+  # release, and on the installed copies, which are the ones the MSI carried; docs/code-signing.md
+  # has the setup. The windows job installs its MSI silently with msiexec,
   # as a user's double-click would with its defaults, and checks what the install left: the
   # uninstall entry Settings > Apps reads, carrying the version being released, the three files,
   # and the Start menu shortcut. It puts the installed partitur.exe through
@@ -766,16 +769,21 @@ jobs:
   # partitur-widget-engine.exe and CEF's runtime beside them, where Windows loads libcef.dll from
   # for the helper, and the patched adapter with its node.exe in adapter\. The C runtime is
   # linked into both executables, so there is nothing else to bundle beside them.
-  windows:
+  # The Windows release is five jobs, because signing runs in a job of its own that alone can read
+  # the signing secrets (sign-windows.yml, in the codesign environment), and the MSI has to be
+  # built from signed executables and then signed itself:
+  # windows-build builds and stages, windows-sign-pe signs the stage's unsigned executables and
+  # DLLs, windows-package zips the stage and builds the MSI, windows-sign-msi signs the MSI, and
+  # windows checks, installs, smokes and uploads. Only a release signs; a dry run builds unsigned.
+  windows-build:
     needs: prepare
     runs-on: windows-2025
-    # The signing request waits up to an hour for its approval, on top of the build.
-    timeout-minutes: 120
+    permissions:
+      contents: read
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       # Git for Windows checks text files out with CRLF line ends by default, and the README
       # and LICENSE in the artifacts would then differ from the repository's.
@@ -799,7 +807,7 @@ jobs:
       - name: Point the build at the CEF distribution
         shell: bash
         run: echo "CEF_PATH=$RUNNER_TEMP/cef" >> "$GITHUB_ENV"
-      - run: cargo build --release --locked -p partitur -p partitur-widget-engine
+      - run: cargo build --release --locked --target x86_64-pc-windows-msvc -p partitur -p partitur-widget-engine
       - name: Fetch Node.js for the adapter
         # Unpacked here rather than by the bundle script, which would need an unzip that Git
         # Bash does not promise; the archive is checked against nodejs.org's SHA-256 first.
@@ -814,7 +822,7 @@ jobs:
         shell: bash
         run: |
           mkdir stage
-          cp target/release/partitur.exe target/release/partitur-widget-engine.exe LICENSE README.md stage/
+          cp target/x86_64-pc-windows-msvc/release/partitur.exe target/x86_64-pc-windows-msvc/release/partitur-widget-engine.exe LICENSE README.md stage/
           sh scripts/cef-runtime.sh "$(cygpath -u "$CEF_PATH")" stage
           mv stage/CREDITS.html stage/CEF-CREDITS.html
           sh scripts/adapter-bundle.sh stage/adapter \
@@ -833,157 +841,201 @@ jobs:
             }
             Write-Output "stage\${name}: no VCRUNTIME140 import"
           }
-      - name: Build the MSI
-        # install-wix.ps1 pins the WiX version: this compiler builds an artifact that runs
-        # elevated on a user's machine, so a new version must not land unreviewed.
-        id: msi
+      - name: Gather the executables and DLLs to sign
+        # Every PE file the packages ship: Partitur's own two, CEF's DLLs, and whatever the
+        # adapter bundle holds. Those that carry no signature are copied, with their paths
+        # relative to the stage, into to-sign\ for windows-sign-pe. Those already validly signed
+        # by their vendor (node.exe by the OpenJS Foundation, Microsoft's DLLs) keep that
+        # signature: a second one would strip it. Any other status (a broken signature) fails.
         run: |
-          .\scripts\install-wix.ps1
-          if ($LASTEXITCODE -ne 0) { throw "install-wix.ps1 exited with status $LASTEXITCODE" }
-          .\scripts\build-msi.ps1 -Version $env:VERSION -Stage stage -Output "partitur-$env:VERSION-x86_64-windows.msi"
-          if ($LASTEXITCODE -ne 0) { throw "build-msi.ps1 exited with status $LASTEXITCODE" }
-      - name: Decide how to sign
-        # Signing is optional: it stays off until SignPath repository variables are set, and an
-        # unsigned build is the normal case, noted as such in the run. Once the organisation is
-        # set, a real release signs with SignPath Foundation's certificate, and then a failed,
-        # rejected or timed-out request fails the job. A dry run takes the same path against the
-        # test-signing policy, which needs no approval, so a mistake in the artifact
-        # configuration or the checks shows before a tag is pushed. This step reads variables
-        # only; the API token is handed to the SignPath step alone.
-        id: signing
-        env:
-          IS_RELEASE: ${{ needs.prepare.outputs.is_release }}
-          ORGANIZATION: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          PROJECT: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          ARTIFACT_CONFIGURATION: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
-          POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
-          TEST_POLICY: ${{ vars.SIGNPATH_TEST_SIGNING_POLICY_SLUG }}
-          TEST_SIGNER: ${{ vars.SIGNPATH_TEST_SIGNER }}
-        run: |
-          # Windows drops an environment variable whose value is empty, so an unset repository
-          # variable reads as $null here, and `$null -ne ''` is true. Every test therefore goes
-          # through IsNullOrEmpty, which treats both alike.
-          function Test-Set([string]$Value) { -not [string]::IsNullOrEmpty($Value) }
-          # Once the organisation is set, signing was meant to happen: a variable left out then
-          # fails the job by name rather than letting a release go out unsigned or SignPath
-          # answer with a vaguer error.
-          function Assert-Set([string]$Name, [string]$Value) {
-            if (-not (Test-Set $Value)) { throw "SIGNPATH_ORGANIZATION_ID is set but $Name is not; set it or unset SIGNPATH_ORGANIZATION_ID" }
+          $stage = (Resolve-Path stage).ProviderPath
+          New-Item -ItemType Directory -Path to-sign | Out-Null
+          $pe = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Include *.exe, *.dll, *.node, *.sys)
+          foreach ($file in $pe) {
+            $rel = $file.FullName.Substring($stage.Length + 1)
+            $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            switch ([string]$sig.Status) {
+              'NotSigned' {
+                $dest = Join-Path to-sign $rel
+                New-Item -ItemType Directory -Force -Path (Split-Path $dest) | Out-Null
+                Copy-Item -LiteralPath $file.FullName -Destination $dest
+                Write-Output "to sign:     $rel"
+              }
+              'Valid' { Write-Output "vendor-signed: $rel ($($sig.SignerCertificate.Subject))" }
+              default { throw "$rel carries a signature with status $($sig.Status): $($sig.StatusMessage)" }
+            }
           }
-          $release = $env:IS_RELEASE -eq 'true'
-          if ($release -and (Test-Set $env:ORGANIZATION)) {
-            Assert-Set 'SIGNPATH_SIGNING_POLICY_SLUG' $env:POLICY
-            $mode = 'release'; $policy = $env:POLICY; $signer = 'SignPath Foundation'
-          } elseif (-not $release -and (Test-Set $env:ORGANIZATION) -and (Test-Set $env:TEST_POLICY)) {
-            # The test certificate's subject is whatever SignPath gives it. While the variable
-            # is empty the signature check fails and prints the subject it found, which is the
-            # value to set.
-            $mode = 'test'; $policy = $env:TEST_POLICY; $signer = [string]$env:TEST_SIGNER
-          } else {
-            $mode = 'none'; $policy = ''; $signer = ''
-            Write-Output "::notice::Windows signing is not configured (it is optional), so this build is unsigned"
+          foreach ($name in 'partitur.exe', 'partitur-widget-engine.exe') {
+            if (-not (Test-Path -LiteralPath "to-sign\$name")) { throw "$name is not among the files to sign" }
           }
-          if ($mode -ne 'none') {
-            Assert-Set 'SIGNPATH_PROJECT_SLUG' $env:PROJECT
-            Assert-Set 'SIGNPATH_ARTIFACT_CONFIGURATION_SLUG' $env:ARTIFACT_CONFIGURATION
-          }
-          # SignPath checks each file's product version against the one the request names, so
-          # it is read from the binary: on a dry run VERSION is the bumped version, while the
-          # binary, built from the un-bumped commit, still carries the one before it.
-          $exeVersion = (Get-Item stage\partitur.exe).VersionInfo.ProductVersion
-          if ($mode -ne 'none' -and [string]::IsNullOrEmpty($exeVersion)) {
-            throw "stage\partitur.exe carries no product version to sign it under"
-          }
-          Write-Output "signing: mode $mode, policy '$policy', signer '$signer', product version $exeVersion"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "mode=$mode", "policy=$policy", "signer=$signer", "exe_version=$exeVersion"
-      - name: Gather the files to sign
-        # The artifact configuration expects the MSI, partitur.exe and the widget engine helper
-        # side by side at the artifact's root. Uploading them from stage\ directly would keep the
-        # stage\ folder in the artifact, so they are copied into one folder first.
-        if: steps.signing.outputs.mode != 'none'
-        run: |
-          New-Item -ItemType Directory -Path unsigned | Out-Null
-          Copy-Item "partitur-$env:VERSION-x86_64-windows.msi", stage\partitur.exe, stage\partitur-widget-engine.exe -Destination unsigned
-      - name: Upload the unsigned files for SignPath
-        # SignPath fetches what it signs from a workflow artifact, so one artifact carries
-        # everything one request signs. A re-run of this job uploads it again under the same name.
-        # It is kept for a day only: SignPath fetches it within the hour the request may wait,
-        # and unsigned copies lying beside a release would only invite downloading the wrong one.
-        if: steps.signing.outputs.mode != 'none'
-        id: unsigned
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      # The stage carries the adapter's thousands of files; the next jobs take it from here. Both
+      # artifacts are kept for a day only: unsigned copies lying beside a release would only
+      # invite downloading the wrong one.
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: windows-unsigned
-          path: unsigned/
+          name: windows-stage
+          path: stage/
           if-no-files-found: error
           overwrite: true
           retention-days: 1
-      - name: Sign through SignPath
-        # One request signs the MSI, the partitur.exe and helper inside it and the zip's two
-        # executables, so a release waits on one manual approval. The wait covers that approval; the job's timeout
-        # is raised to match.
-        if: steps.signing.outputs.mode != 'none'
-        id: sign
-        uses: signpath/github-action-submit-signing-request@4a84eb4ad763290f059275786f2deed97c2c672b # v3.1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
-          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
-          signing-policy-slug: ${{ steps.signing.outputs.policy }}
-          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
-          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: signed
-          parameters: |
-            version: "${{ steps.signing.outputs.exe_version }}"
-      - name: Link the signing request in the job summary
-        # Written whether the request succeeded or not, so a rejected or timed-out one can be
-        # looked up from the run.
-        if: always() && steps.sign.outputs.signing-request-web-url != ''
-        env:
-          URL: ${{ steps.sign.outputs.signing-request-web-url }}
+          name: windows-pe-unsigned
+          path: to-sign/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  windows-sign-pe:
+    needs: [prepare, windows-build]
+    if: needs.prepare.outputs.is_release == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sign-windows.yml
+    with:
+      artifact: windows-pe-unsigned
+      signed-artifact: windows-pe-signed
+      ref: ${{ needs.prepare.outputs.ref || github.sha }}
+
+  windows-package:
+    # Runs after windows-sign-pe, or without it on a dry run, when it is skipped.
+    needs: [prepare, windows-build, windows-sign-pe]
+    if: >-
+      !cancelled() &&
+      needs.windows-build.result == 'success' &&
+      (needs.windows-sign-pe.result == 'success' || needs.windows-sign-pe.result == 'skipped')
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      SIGNED: ${{ needs.windows-sign-pe.outputs.signed == 'true' }}
+      FINGERPRINT: ${{ needs.windows-sign-pe.outputs.fingerprint }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.ref || github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-stage
+          path: stage
+      - if: env.SIGNED == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-pe-signed
+          path: signed
+      - name: Put the signed files into the stage
+        # Each signed file replaces its unsigned original, at the same relative path. Then every
+        # PE file of the stage must be signed: by Partitur's certificate, or validly by its vendor.
+        if: env.SIGNED == 'true'
         run: |
-          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "Windows signing request: $env:URL"
-      - name: Use the signed files
-        # The zip is packed after this step, so it takes the signed executables from the stage.
-        if: steps.signing.outputs.mode != 'none'
-        run: |
-          $msi = "partitur-$env:VERSION-x86_64-windows.msi"
-          foreach ($file in "signed\$msi", 'signed\partitur.exe', 'signed\partitur-widget-engine.exe') {
-            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "the signed artifact holds no $file" }
+          $signed = (Resolve-Path signed).ProviderPath
+          foreach ($file in Get-ChildItem -LiteralPath $signed -Recurse -File) {
+            $rel = $file.FullName.Substring($signed.Length + 1)
+            if (-not (Test-Path -LiteralPath "stage\$rel" -PathType Leaf)) { throw "the stage holds no $rel" }
+            Copy-Item -LiteralPath $file.FullName -Destination "stage\$rel" -Force
           }
-          Copy-Item -LiteralPath "signed\$msi" -Destination $msi -Force
-          Copy-Item -LiteralPath signed\partitur.exe -Destination stage\partitur.exe -Force
-          Copy-Item -LiteralPath signed\partitur-widget-engine.exe -Destination stage\partitur-widget-engine.exe -Force
-      - name: Check the signatures
-        # A release accepts only SignPath Foundation's certificate, trusted and timestamped. A
-        # dry run's test certificate is not one this runner trusts, and the test policy need not
-        # timestamp, so there only the signer is checked.
-        if: steps.signing.outputs.mode != 'none'
-        env:
-          MODE: ${{ steps.signing.outputs.mode }}
-          SIGNER: ${{ steps.signing.outputs.signer }}
-        run: |
-          $strict = @{}
-          if ($env:MODE -eq 'release') { $strict = @{ RequireTrusted = $true; RequireTimestamp = $true } }
-          foreach ($file in "partitur-$env:VERSION-x86_64-windows.msi", 'stage\partitur.exe', 'stage\partitur-widget-engine.exe') {
-            & .\scripts\check-signature.ps1 -Path $file -Signer "$env:SIGNER" @strict
-            if ($LASTEXITCODE -ne 0) { throw "the signature of $file failed its check" }
+          foreach ($file in Get-ChildItem -LiteralPath stage -Recurse -File -Include *.exe, *.dll, *.node, *.sys) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+            if ($sig.Status -ne 'Valid') { throw "$($file.FullName) is not validly signed: $($sig.Status)" }
+          }
+          foreach ($name in 'partitur.exe', 'partitur-widget-engine.exe') {
+            & .\scripts\check-signature.ps1 -Path "stage\$name" -Sha256 $env:FINGERPRINT -RequireTrusted -RequireTimestamp
+            if ($LASTEXITCODE -ne 0) { throw "the signature of $name failed its check" }
           }
       - name: Zip
         run: |
           7z a "partitur-$env:VERSION-x86_64-windows.zip" .\stage\*
           if ($LASTEXITCODE -ne 0) { throw "7z exited with status $LASTEXITCODE" }
+      - name: Build the MSI
+        # install-wix.ps1 pins the WiX version: this compiler builds an artifact that runs
+        # elevated on a user's machine, so a new version must not land unreviewed.
+        run: |
+          .\scripts\install-wix.ps1
+          if ($LASTEXITCODE -ne 0) { throw "install-wix.ps1 exited with status $LASTEXITCODE" }
+          .\scripts\build-msi.ps1 -Version $env:VERSION -Stage stage -Output "msi\partitur-$env:VERSION-x86_64-windows.msi"
+          if ($LASTEXITCODE -ne 0) { throw "build-msi.ps1 exited with status $LASTEXITCODE" }
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-zip
+          path: partitur-*-x86_64-windows.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-msi-unsigned
+          path: msi/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  windows-sign-msi:
+    # Signs the MSI only when the executables inside it were signed: an MSI whose own signature
+    # is valid while it installs unsigned programs would claim more than it holds.
+    needs: [prepare, windows-sign-pe, windows-package]
+    if: >-
+      !cancelled() &&
+      needs.windows-package.result == 'success' &&
+      needs.windows-sign-pe.outputs.signed == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sign-windows.yml
+    with:
+      artifact: windows-msi-unsigned
+      signed-artifact: windows-msi-signed
+      ref: ${{ needs.prepare.outputs.ref || github.sha }}
+
+  windows:
+    needs: [prepare, windows-sign-pe, windows-package, windows-sign-msi]
+    if: >-
+      !cancelled() &&
+      needs.windows-package.result == 'success' &&
+      (needs.windows-sign-msi.result == 'success' || needs.windows-sign-msi.result == 'skipped')
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      # Signed only when both signing jobs signed; a release whose MSI signing was skipped
+      # despite signed executables cannot happen, since windows-sign-msi then runs.
+      SIGNED: ${{ needs.windows-sign-pe.outputs.signed == 'true' && needs.windows-sign-msi.outputs.signed == 'true' }}
+      FINGERPRINT: ${{ needs.windows-sign-pe.outputs.fingerprint }}
+      MSI_FINGERPRINT: ${{ needs.windows-sign-msi.outputs.fingerprint }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.ref || github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-zip
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.SIGNED == 'true' && 'windows-msi-signed' || 'windows-msi-unsigned' }}
+      - name: Check the signatures
+        # Both signing jobs must have used the same certificate. The MSI, and the two programs in
+        # the zip, are checked again here on what goes into the release.
+        if: env.SIGNED == 'true'
+        run: |
+          if ($env:FINGERPRINT -ne $env:MSI_FINGERPRINT) {
+            throw "the executables and the MSI were signed with different certificates: $env:FINGERPRINT and $env:MSI_FINGERPRINT"
+          }
+          & .\scripts\check-signature.ps1 -Path "partitur-$env:VERSION-x86_64-windows.msi" -Sha256 $env:FINGERPRINT -RequireTrusted -RequireTimestamp
+          if ($LASTEXITCODE -ne 0) { throw "the signature of the MSI failed its check" }
       - name: Install silently and check the entry and the shortcut
         # msiexec writes its log in UTF-16, which the job's log would show as spaced-out
         # characters, so a failed install prints it decoded to make the run diagnosable; pwsh
         # finds the encoding from the file's byte order mark. When the build was signed, the
         # installed partitur.exe and helper are checked as the staged ones were: that proves the
         # copies inside the MSI were signed too, which no check on the MSI itself shows.
-        env:
-          MODE: ${{ steps.signing.outputs.mode }}
-          SIGNER: ${{ steps.signing.outputs.signer }}
         run: |
           Import-Module .\scripts\windows-install.psm1
           $log = Join-Path $env:RUNNER_TEMP 'partitur-install.log'
@@ -994,11 +1046,9 @@ jobs:
           }
           Assert-PartiturInstalled -Version $env:VERSION
           Get-PartiturEntry | Format-List
-          if ($env:MODE -eq 'release' -or $env:MODE -eq 'test') {
-            $strict = @{}
-            if ($env:MODE -eq 'release') { $strict = @{ RequireTrusted = $true; RequireTimestamp = $true } }
+          if ($env:SIGNED -eq 'true') {
             foreach ($name in 'partitur.exe', 'partitur-widget-engine.exe') {
-              & .\scripts\check-signature.ps1 -Path "$env:ProgramFiles\Partitur\$name" -Signer "$env:SIGNER" @strict
+              & .\scripts\check-signature.ps1 -Path "$env:ProgramFiles\Partitur\$name" -Sha256 $env:FINGERPRINT -RequireTrusted -RequireTimestamp
               if ($LASTEXITCODE -ne 0) { throw "the signature of the installed $name failed its check" }
             }
           }
@@ -1008,10 +1058,11 @@ jobs:
         run: |
           & .\scripts\smoke-windows.ps1 "$env:ProgramFiles\Partitur\partitur.exe" "$env:EXPECTED"
           if ($LASTEXITCODE -ne 0) { throw "the installed program failed its smoke" }
-      - name: Check the zip's contents and its program's version
+      - name: Check the zip's contents, its signatures and its program's version
         # The window was proven on the installed copy of the same build; this proves the zip
         # holds the program, the widget engine, its documents, CEF and the adapter, and a program
-        # that starts.
+        # that starts. When the build was signed, every executable and DLL in it must be signed:
+        # Partitur's own two by Partitur's certificate, the rest by it or validly by their vendor.
         env:
           EXPECTED: ${{ needs.prepare.outputs.is_release == 'true' && needs.prepare.outputs.version || '' }}
         run: |
@@ -1028,6 +1079,16 @@ jobs:
           }
           $sdk = @(Get-ChildItem -LiteralPath $dir -Recurse -Directory -Filter 'claude-agent-sdk-*')
           if ($sdk.Count -gt 0) { throw "the zip holds a per-platform Claude Agent SDK package: $($sdk[0].FullName)" }
+          if ($env:SIGNED -eq 'true') {
+            foreach ($file in Get-ChildItem -LiteralPath $dir -Recurse -File -Include *.exe, *.dll, *.node, *.sys) {
+              $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+              if ($sig.Status -ne 'Valid') { throw "the zip's $($file.FullName) is not validly signed: $($sig.Status)" }
+            }
+            foreach ($name in 'partitur.exe', 'partitur-widget-engine.exe') {
+              & .\scripts\check-signature.ps1 -Path (Join-Path $dir $name) -Sha256 $env:FINGERPRINT -RequireTrusted -RequireTimestamp
+              if ($LASTEXITCODE -ne 0) { throw "the signature of the zip's $name failed its check" }
+            }
+          }
           & .\scripts\smoke-windows.ps1 "$dir\partitur.exe" "$env:EXPECTED" -VersionOnly
           if ($LASTEXITCODE -ne 0) { throw "the zip's program failed its --version or adapter check" }
       - name: Uninstall and check it is all gone
@@ -1045,6 +1106,17 @@ jobs:
           # The folder holds the adapter's thousands of files in subfolders: none may stay.
           if (Test-Path "$env:ProgramFiles\Partitur") { throw "the uninstall left $env:ProgramFiles\Partitur behind" }
           Write-Output "uninstalled: the folder, the entry and the shortcut are gone"
+      - name: Say in the job summary whether the build is signed
+        env:
+          NOT_AFTER: ${{ needs.windows-sign-pe.outputs.not-after }}
+        run: |
+          if ($env:SIGNED -eq 'true') {
+            $text = "### Windows: signed`n`nThe zip's executables and DLLs and the MSI are Authenticode-signed and timestamped with the certificate SHA-256 ``$env:FINGERPRINT`` (valid until $env:NOT_AFTER)."
+          } else {
+            $text = "### Windows: UNSIGNED`n`nThe Windows zip and MSI of this build are **not code-signed**."
+            Write-Output "::warning::The Windows zip and MSI of this build are not code-signed"
+          }
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $text
       - name: Upload
         if: needs.prepare.outputs.is_release == 'true'
         env:
@@ -1054,6 +1126,25 @@ jobs:
             "partitur-$env:VERSION-x86_64-windows.zip" `
             "partitur-$env:VERSION-x86_64-windows.msi" --repo "$env:GITHUB_REPOSITORY" --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release upload exited with status $LASTEXITCODE" }
+      - name: Say in the release notes whether the Windows files are signed
+        # The note sits between two markers, so a re-run (say, after the secrets were added)
+        # replaces it rather than adding a second one; a signed build removes it.
+        if: needs.prepare.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $begin = '<!-- windows-signing -->'
+          $end = '<!-- /windows-signing -->'
+          $body = gh release view "v$env:VERSION" --repo "$env:GITHUB_REPOSITORY" --json body --jq .body
+          if ($LASTEXITCODE -ne 0) { throw "gh release view exited with status $LASTEXITCODE" }
+          $body = ($body -join "`n") -replace "(?s)\n*$([regex]::Escape($begin)).*?$([regex]::Escape($end))", ''
+          if ($env:SIGNED -ne 'true') {
+            $body += "`n`n$begin`n> [!WARNING]`n> The Windows downloads of this release (``partitur-$env:VERSION-x86_64-windows.zip`` and ``.msi``) are **not code-signed**. Windows SmartScreen warns on their first start, and machines that allow only signed programs refuse them.`n$end"
+          }
+          $notes = Join-Path $env:RUNNER_TEMP 'notes.md'
+          Set-Content -LiteralPath $notes -Value $body -NoNewline -Encoding utf8NoBOM
+          gh release edit "v$env:VERSION" --repo "$env:GITHUB_REPOSITORY" --notes-file $notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release edit exited with status $LASTEXITCODE" }
       - if: needs.prepare.outputs.is_release != 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

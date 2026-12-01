@@ -7,8 +7,9 @@
 # signs copies of that executable without a timestamp, runs `pwsh -File check-signature.ps1`
 # over them and compares each exit code with the expected one. Because the certificates' root
 # is not trusted, a valid signature reports UnknownError, which is the status -RequireTrusted
-# rejects. Both certificates are removed again whatever happens. One line is printed per case;
-# the script exits with status 1 if any case came out wrong.
+# rejects. The trusted path, signtool included, runs over the pwsh.exe that runs these tests,
+# which Microsoft signs and timestamps. Both certificates are removed again whatever happens. One
+# line is printed per case; the script exits with status 1 if any case came out wrong.
 $ErrorActionPreference = 'Stop'
 
 $checker = Join-Path $PSScriptRoot 'check-signature.ps1'
@@ -75,15 +76,27 @@ try {
         $stream.WriteByte([byte](($byte + 1) % 256))
     } finally { $stream.Dispose() }
 
-    $name = 'Partitur Signature Test'
-    Assert-Case 'unsigned file' $unsigned @('-Signer', $name) 1
-    Assert-Case 'signed by the test certificate' $signed @('-Signer', $name) 0
-    Assert-Case 'untrusted root with -RequireTrusted' $signed @('-Signer', $name, '-RequireTrusted') 1
-    Assert-Case 'no timestamp with -RequireTimestamp' $signed @('-Signer', $name, '-RequireTimestamp') 1
-    Assert-Case 'signed by another certificate' $signedOther @('-Signer', $name) 1
-    Assert-Case 'signer that is only a prefix' $signed @('-Signer', 'Partitur Signature') 1
-    Assert-Case 'one hashed byte changed after signing' $tampered @('-Signer', $name) 1
-    Assert-Case 'empty signer prints the subject found' $signed @('-Signer', '') 1 "CN=$name"
+    function Get-Fingerprint($Certificate) {
+        [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Certificate.RawData))
+    }
+    $fp = Get-Fingerprint $good
+    # The `ab:cd:…` form a certificate viewer or Node's X509Certificate shows.
+    $fpColons = (($fp.ToLowerInvariant() -split '(..)' | Where-Object { $_ }) -join ':')
+
+    Assert-Case 'unsigned file' $unsigned @('-Sha256', $fp) 1
+    Assert-Case 'signed by the test certificate' $signed @('-Sha256', $fp) 0
+    Assert-Case 'fingerprint in lower case with colons' $signed @('-Sha256', $fpColons) 0
+    Assert-Case 'untrusted root with -RequireTrusted' $signed @('-Sha256', $fp, '-RequireTrusted') 1
+    Assert-Case 'no timestamp with -RequireTimestamp' $signed @('-Sha256', $fp, '-RequireTimestamp') 1
+    Assert-Case 'signed by another certificate' $signedOther @('-Sha256', $fp) 1
+    Assert-Case 'fingerprint that is only a prefix' $signed @('-Sha256', $fp.Substring(0, 32)) 1
+    Assert-Case 'one hashed byte changed after signing' $tampered @('-Sha256', $fp) 1
+    Assert-Case 'empty fingerprint prints the one found' $signed @('-Sha256', '') 1 $fp
+
+    $pwsh = (Get-Process -Id $PID).Path
+    $pwshFp = Get-Fingerprint (Get-AuthenticodeSignature -LiteralPath $pwsh).SignerCertificate
+    Assert-Case 'trusted and timestamped, through signtool' $pwsh @('-Sha256', $pwshFp, '-RequireTrusted', '-RequireTimestamp') 0
+    Assert-Case 'trusted, but signed by another certificate' $pwsh @('-Sha256', $fp, '-RequireTrusted') 1
 } finally {
     foreach ($certificate in $certificates) {
         Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($certificate.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
