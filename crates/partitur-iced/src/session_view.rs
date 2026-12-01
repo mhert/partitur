@@ -12,13 +12,16 @@
 //! while a scroll keeps the viewport well inside them, and while the user selects text in
 //! the transcript the first of them stays put, so the selection holds. A row below the
 //! viewport that turns out taller or shorter than guessed scrolls the transcript along, so
-//! the view stays still. Under it sits the composer. The composer
+//! the view stays still. Under it sits the composer. Each session has a composer of its own
+//! (see `composer`): switching sessions shows that session's prompt and attachments with the
+//! cursor where it was left, and a paste or a file dialog that finishes after a switch lands
+//! in the session it was started in. The composer
 //! lists the files attached to the next prompt as chips. `Ctrl V` in the prompt box attaches
 //! copied files, and saves a copied image as a PNG and attaches it, with a `pasting…` chip
 //! while it saves; other copied text goes into the prompt (see [`paste`]). A prompt with
 //! attachments is not sent at once: its images are copied and previewed in the background
-//! (see `prepare`), the composer says `sending…` in place of the send button and takes no
-//! new input meanwhile (the prompt box still holds the focus and its keys, so none of them
+//! (see `prepare`), the session's composer says `sending…` in place of the send button and
+//! takes no new input meanwhile, while the other sessions' composers still do (the prompt box still holds the focus and its keys, so none of them
 //! reaches the tab's shortcuts), and the prompt goes out when the files are ready. A
 //! failure leaves the composer as it was and says why in the error bar; a chip that lands
 //! during the send stays for the next prompt. The composer then frames the attach button,
@@ -51,6 +54,7 @@ const LOADING: &str = "Loading…";
 const LOAD_FAILED: &str =
     "This session's history could not be read. Select the session again to retry.";
 
+mod composer;
 mod entries;
 mod prompt_keys;
 mod proposal;
@@ -63,6 +67,7 @@ mod widget;
 mod window;
 mod workflow_rows;
 
+pub(crate) use composer::Composer;
 pub(crate) use proposal::refresh_checks;
 pub use proposal::{ProposalDraft, ProposalMessage};
 pub use question::QuestionMessage;
@@ -151,25 +156,18 @@ const USAGE_BAR: (u16, f32) = (80, 4.0);
 
 /// What the Session tab remembers between frames.
 ///
-/// The prompt and its attachments belong to the tab, not to a session: switching sessions
-/// keeps the draft.
+/// The prompt and its attachments belong to a session, not to the tab: each session has its
+/// own [`Composer`], so switching sessions shows each one's draft.
 #[derive(Debug)]
 pub struct SessionState {
-    /// The prompt being written.
-    pub(crate) prompt: text_editor::Content,
-    /// The files that go with the next prompt.
-    pub(crate) attachments: Vec<PathBuf>,
+    /// Every session's composer, by session; made when the session is first written in.
+    pub(crate) composers: HashMap<SessionId, Composer>,
+    /// The composer shown for a session that has none yet: always empty.
+    blank: Composer,
     /// Reads the clipboard when the user pastes into the prompt.
     pub(crate) clipboard: paste::Reader,
     /// Where pasted images are saved.
     pub(crate) paste_dir: PathBuf,
-    /// How many pastes still wait for the clipboard to be read.
-    pub(crate) reading: usize,
-    /// How many pasted images are still being saved.
-    pub(crate) pasting: usize,
-    /// Whether the files of a sent prompt are being prepared; the composer reads `sending…`
-    /// and takes no new input until the outcome arrives.
-    pub(crate) sending: bool,
     /// The transcript entries the user expanded (thoughts and tool calls), by session and
     /// entry index.
     pub(crate) expanded: HashSet<(SessionId, usize)>,
@@ -208,13 +206,10 @@ pub struct SessionState {
 impl Default for SessionState {
     fn default() -> Self {
         Self {
-            prompt: text_editor::Content::new(),
-            attachments: Vec::new(),
+            composers: HashMap::new(),
+            blank: Composer::default(),
             clipboard: paste::system,
             paste_dir: paste::default_dir(),
-            reading: 0,
-            pasting: 0,
-            sending: false,
             expanded: HashSet::new(),
             expanded_tools: HashSet::new(),
             markdown: MarkdownCache::default(),
@@ -233,11 +228,27 @@ impl Default for SessionState {
     }
 }
 
+/// The composer of `session` in `session_state`, made empty when it has none yet.
+pub(crate) fn composer_mut<'a>(
+    session_state: &'a mut SessionState,
+    _app: &App,
+    session: &SessionId,
+) -> &'a mut Composer {
+    session_state.composers.entry(session.clone()).or_default()
+}
+
 impl SessionState {
-    /// Forgets what the tab remembers about `sessions`, which left the tree: expanded
-    /// entries, approval card drafts, question drafts, parsed answers, image previews,
-    /// measured row heights and the rows of their transcripts.
+    /// The composer of `session`, `None` while it has none.
+    pub(crate) fn composer(&self, session: &SessionId) -> Option<&Composer> {
+        self.composers.get(session)
+    }
+
+    /// Forgets what the tab remembers about `sessions`, which left the tree: their composers,
+    /// expanded entries, approval card drafts, question drafts, parsed answers, image
+    /// previews, measured row heights and the rows of their transcripts.
     pub(crate) fn forget(&mut self, sessions: &[SessionId]) {
+        self.composers
+            .retain(|session, _| !sessions.contains(session));
         self.rows.forget(sessions);
         self.expanded
             .retain(|(session, _)| !sessions.contains(session));
@@ -275,19 +286,21 @@ pub enum SessionMessage {
     Recall(RecallStep),
     /// The user asked to attach files; the file dialog opens.
     Attach,
-    /// The file dialog closed with these files, none when it was cancelled.
-    Attached(Vec<PathBuf>),
+    /// The file dialog opened in this session closed with these files, none when it was
+    /// cancelled.
+    Attached(SessionId, Vec<PathBuf>),
     /// The user removed the attachment at this position.
     RemoveAttachment(usize),
     /// The user pasted into the prompt; the clipboard is read in the background.
     Paste,
-    /// The clipboard held this when the user pasted.
-    Pasted(paste::Pasted),
-    /// A pasted image was saved to this file, or could not be, for this reason.
-    PasteSaved(Result<PathBuf, String>),
-    /// The window's own clipboard held this text, read when the system clipboard yielded
-    /// nothing.
-    PastedText(Option<String>),
+    /// The clipboard held this when the user pasted into this session.
+    Pasted(SessionId, paste::Pasted),
+    /// An image pasted into this session was saved to this file, or could not be, for this
+    /// reason.
+    PasteSaved(SessionId, Result<PathBuf, String>),
+    /// The window's own clipboard held this text, read for a paste into this session when the
+    /// system clipboard yielded nothing.
+    PastedText(SessionId, Option<String>),
     /// The files `files` of the prompt `text`, written in `session`, were prepared, or could
     /// not be, for this reason.
     Prepared {
@@ -514,14 +527,28 @@ fn repository_name(model: &SessionViewModel<'_>, repository: &RepositoryId) -> S
 /// error bar shows why. A clicked link is opened with the session's `link_opener` in the
 /// background, in the application's process environment (see [`link`]).
 pub fn update(state: &mut State, message: SessionMessage) -> Task<Message> {
-    let session = &mut state.session;
-    if session.sending && starts_input(&message) {
-        return Task::none();
+    let current = state.app.current_session();
+    if starts_input(&message) {
+        let Some(id) = current else {
+            return Task::none();
+        };
+        let sending = state
+            .session
+            .composer(&id)
+            .is_some_and(|composer| composer.sending);
+        if sending {
+            return Task::none();
+        }
+        return input(state, &id, message);
     }
+    let session = &mut state.session;
     match message {
-        SessionMessage::Prompt(action) => edit_prompt(session, action),
-        SessionMessage::Recall(step) => recall_prompt(state, step),
-        SessionMessage::Submit => return submit(state),
+        SessionMessage::Prompt(_)
+        | SessionMessage::Recall(_)
+        | SessionMessage::Submit
+        | SessionMessage::Attach
+        | SessionMessage::RemoveAttachment(_)
+        | SessionMessage::Paste => {}
         SessionMessage::Prepared {
             session: id,
             text,
@@ -532,28 +559,19 @@ pub fn update(state: &mut State, message: SessionMessage) -> Task<Message> {
             return prepared(state, &id, &text, &files, dir, result);
         }
         SessionMessage::Stop => return stop(state),
-        SessionMessage::Attach => {
-            return Task::perform(pick_files(), |files| {
-                Message::Session(SessionMessage::Attached(files))
-            });
-        }
-        SessionMessage::Attached(files) => session.attachments.extend(files),
-        SessionMessage::RemoveAttachment(index) => remove_attachment(session, index),
-        SessionMessage::Paste => {
-            session.reading += 1;
-            return paste::read(session.clipboard)
-                .map(|pasted| Message::Session(SessionMessage::Pasted(pasted)));
-        }
-        SessionMessage::Pasted(pasted) => {
-            session.reading = session.reading.saturating_sub(1);
-            return pasted_into(session, pasted);
-        }
-        SessionMessage::PastedText(text) => {
-            if let Some(text) = text.filter(|text| !text.is_empty()) {
-                paste_text(session, text);
+        SessionMessage::Attached(id, files) => {
+            if let Some(composer) = session.composers.get_mut(&id) {
+                composer.attachments.extend(files);
             }
         }
-        SessionMessage::PasteSaved(saved) => return image_saved(session, saved),
+        SessionMessage::Pasted(id, pasted) => return pasted_into(session, &id, pasted),
+        SessionMessage::PastedText(id, text) => {
+            let composer = session.composers.get_mut(&id);
+            if let (Some(composer), Some(text)) = (composer, text.filter(|text| !text.is_empty())) {
+                paste_text(composer, text);
+            }
+        }
+        SessionMessage::PasteSaved(id, saved) => return image_saved(session, &id, saved),
         SessionMessage::ToggleEntry(index) => {
             if let Some(current) = state.app.current_session() {
                 toggle(&mut session.expanded, (current, index));
@@ -728,26 +746,63 @@ pub(crate) fn sync_markdown(state: &mut State) {
     proposal::sync_drafts(state);
 }
 
-/// Drops the attachment at `index`, if there is one.
-fn remove_attachment(session: &mut SessionState, index: usize) {
-    if index < session.attachments.len() {
-        session.attachments.remove(index);
+/// Applies `message`, which starts new input, to the composer of the current session `id`;
+/// a paste and the file dialog tag what they bring back with `id`, so it lands there even
+/// when another session is shown by then.
+fn input(state: &mut State, id: &SessionId, message: SessionMessage) -> Task<Message> {
+    let composer = composer_mut(&mut state.session, &state.app, id);
+    match message {
+        SessionMessage::Prompt(action) => {
+            let edit = action.is_edit();
+            composer.prompt.perform(action);
+            if edit {
+                state.session.recall = None;
+            }
+        }
+        SessionMessage::Recall(step) => recall_prompt(state, id, step),
+        SessionMessage::Submit => return submit(state),
+        SessionMessage::Attach => {
+            let id = id.clone();
+            return Task::perform(pick_files(), move |files| {
+                Message::Session(SessionMessage::Attached(id.clone(), files))
+            });
+        }
+        SessionMessage::RemoveAttachment(index) => {
+            if index < composer.attachments.len() {
+                composer.attachments.remove(index);
+            }
+        }
+        SessionMessage::Paste => {
+            composer.reading += 1;
+            let id = id.clone();
+            return paste::read(state.session.clipboard)
+                .map(move |pasted| Message::Session(SessionMessage::Pasted(id.clone(), pasted)));
+        }
+        _ => {}
     }
+    Task::none()
 }
 
-/// Attaches the pasted image that was saved, or reports why it could not be.
-fn image_saved(session: &mut SessionState, saved: Result<PathBuf, String>) -> Task<Message> {
-    session.pasting = session.pasting.saturating_sub(1);
-    match saved {
-        Ok(path) => {
-            session.attachments.push(path);
-            Task::none()
+/// Attaches the image pasted into `id` that was saved, or reports why it could not be.
+fn image_saved(
+    session: &mut SessionState,
+    id: &SessionId,
+    saved: Result<PathBuf, String>,
+) -> Task<Message> {
+    let composer = session.composers.get_mut(id);
+    if let Some(composer) = composer {
+        composer.pasting = composer.pasting.saturating_sub(1);
+        if let Ok(path) = &saved {
+            composer.attachments.push(path.clone());
         }
+    }
+    match saved {
+        Ok(_) => Task::none(),
         Err(error) => Task::done(Message::Error(error)),
     }
 }
 
-/// Whether `message` starts new input, which the composer ignores while it prepares a prompt.
+/// Whether `message` starts new input, which a composer ignores while it prepares a prompt.
 /// What is in flight (`Attached`, `Pasted`, `PastedText`, `PasteSaved`) still lands.
 fn starts_input(message: &SessionMessage) -> bool {
     matches!(
@@ -771,15 +826,15 @@ fn resume(state: &mut State) -> Task<Message> {
     if !state.app.resumable(&id) || app::report(&mut state.error, state.app.resume(&id)).is_none() {
         return Task::none();
     }
-    state.session.prompt = text_editor::Content::new();
+    composer_mut(&mut state.session, &state.app, &id).prompt = text_editor::Content::new();
     state.session.recall = None;
     to_the_end(&mut state.session)
 }
 
 /// Whether the composer offers to resume the session: it can be resumed and neither a
 /// prompt nor an attachment waits to be sent.
-fn resumable(model: &SessionViewModel<'_>, state: &SessionState) -> bool {
-    model.resumable && state.prompt.text().trim().is_empty() && state.attachments.is_empty()
+fn resumable(model: &SessionViewModel<'_>, composer: &Composer) -> bool {
+    model.resumable && composer.prompt.text().trim().is_empty() && composer.attachments.is_empty()
 }
 
 /// Sends the prompt and the attachments, then empties the prompt box, scrolls to the end and
@@ -788,31 +843,31 @@ fn resumable(model: &SessionViewModel<'_>, state: &SessionState) -> bool {
 /// The prompt goes out trimmed. A blank prompt without attachments resumes an interrupted
 /// session and is not sent otherwise.
 fn submit(state: &mut State) -> Task<Message> {
-    let session = &mut state.session;
-    let text = session.prompt.text();
-    let prompt = text.trim();
-    if prompt.is_empty() && session.attachments.is_empty() && !pasting(session) {
-        return resume(state);
-    }
-    if !sendable(prompt, &session.attachments) || pasting(session) {
-        return Task::none();
-    }
-    if session.attachments.is_empty() {
-        if app::report(&mut state.error, state.app.submit_prompt(prompt)).is_none() {
-            return Task::none();
-        }
-        state.session.prompt = text_editor::Content::new();
-        return after_sending(&mut state.session);
-    }
-    let prompt = prompt.to_owned();
-    let files = session.attachments.clone();
     let Some(id) = state.app.current_session() else {
         return Task::none();
     };
+    let composer = composer_mut(&mut state.session, &state.app, &id);
+    let text = composer.prompt.text();
+    let prompt = text.trim();
+    if prompt.is_empty() && composer.attachments.is_empty() && !composer.pasting() {
+        return resume(state);
+    }
+    if !sendable(prompt, &composer.attachments) || composer.pasting() {
+        return Task::none();
+    }
+    if composer.attachments.is_empty() {
+        if app::report(&mut state.error, state.app.submit_prompt(prompt)).is_none() {
+            return Task::none();
+        }
+        composer_mut(&mut state.session, &state.app, &id).prompt = text_editor::Content::new();
+        return after_sending(&mut state.session);
+    }
+    let prompt = prompt.to_owned();
+    let files = composer.attachments.clone();
     let Some(dir) = app::report(&mut state.error, state.app.attachment_dir(&id)) else {
         return Task::none();
     };
-    state.session.sending = true;
+    composer_mut(&mut state.session, &state.app, &id).sending = true;
     prepare::prepare(dir.clone(), files.clone()).map(move |result| {
         Message::Session(SessionMessage::Prepared {
             session: id.clone(),
@@ -824,9 +879,9 @@ fn submit(state: &mut State) -> Task<Message> {
     })
 }
 
-/// Sends the prompt whose files were prepared, then empties the prompt box, drops the
-/// attachments the preparation took (a chip that landed meanwhile stays) and scrolls to
-/// the end. A failed preparation, or a session that takes no prompt now, keeps the composer
+/// Sends the prompt whose files were prepared, then empties the prompt box of `session`,
+/// drops the attachments the preparation took (a chip that landed meanwhile stays) and
+/// scrolls to the end. A failed preparation, or a session that takes no prompt now, keeps the composer
 /// and shows why; the copies already written in `dir` are removed then, even when the
 /// session is gone.
 fn prepared(
@@ -837,7 +892,9 @@ fn prepared(
     dir: PathBuf,
     result: Result<Vec<Prepared>, String>,
 ) -> Task<Message> {
-    state.session.sending = false;
+    if let Some(composer) = state.session.composers.get_mut(session) {
+        composer.sending = false;
+    }
     let list = match result {
         Ok(list) => list,
         Err(error) => {
@@ -854,10 +911,12 @@ fn prepared(
     if sent.is_none() {
         return prepare::discard(dir, records).discard();
     }
-    state.session.prompt = text_editor::Content::new();
-    for file in files {
-        if let Some(index) = state.session.attachments.iter().position(|a| a == file) {
-            state.session.attachments.remove(index);
+    if let Some(composer) = state.session.composers.get_mut(session) {
+        composer.prompt = text_editor::Content::new();
+        for file in files {
+            if let Some(index) = composer.attachments.iter().position(|a| a == file) {
+                composer.attachments.remove(index);
+            }
         }
     }
     after_sending(&mut state.session)
@@ -871,12 +930,16 @@ fn after_sending(session: &mut SessionState) -> Task<Message> {
     Task::batch([to_the_end(session), operation::focus(PROMPT)])
 }
 
-/// Shows the Session tab with `prefix` before the draft in the prompt box, its cursor at the
-/// end and the focus in the box: how a request for changes starts, to a gate or to a review.
-/// A draft that begins with `prefix` already is kept as it is.
+/// Shows the Session tab with `prefix` before the current session's draft in the prompt box,
+/// its cursor at the end and the focus in the box: how a request for changes starts, to a
+/// gate or to a review. A draft that begins with `prefix` already is kept as it is.
 pub(crate) fn prefill_prompt(state: &mut State, prefix: &str) -> Task<Message> {
     state.tab = app::Tab::Session;
-    let draft = state.session.prompt.text();
+    let Some(id) = state.app.current_session() else {
+        return Task::none();
+    };
+    let composer = composer_mut(&mut state.session, &state.app, &id);
+    let draft = composer.prompt.text();
     let text = if draft.starts_with(prefix) {
         draft
     } else {
@@ -884,7 +947,7 @@ pub(crate) fn prefill_prompt(state: &mut State, prefix: &str) -> Task<Message> {
     };
     let mut prompt = text_editor::Content::with_text(&text);
     prompt.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
-    state.session.prompt = prompt;
+    composer.prompt = prompt;
     operation::focus(PROMPT)
 }
 
@@ -932,12 +995,6 @@ pub(crate) fn shows_the_end(session: &mut SessionState) {
     }
 }
 
-/// Whether a paste has not landed yet: its clipboard read or its image save still runs, so
-/// a prompt sent now would go without it.
-fn pasting(session: &SessionState) -> bool {
-    session.reading > 0 || session.pasting > 0
-}
-
 /// Whether there is something to send: trimmed prompt text or an attachment.
 fn sendable(trimmed_prompt: &str, attachments: &[PathBuf]) -> bool {
     !trimmed_prompt.is_empty() || !attachments.is_empty()
@@ -956,37 +1013,45 @@ fn on_current_session(
     app::report(&mut state.error, result);
 }
 
-/// Lets the user pick files in the desktop's file dialog; none when it is cancelled.
-/// Puts what the clipboard held into the composer: files as attachments, text into the
-/// prompt, and an image, once it is saved in the background, as an attachment.
-fn pasted_into(session: &mut SessionState, pasted: paste::Pasted) -> Task<Message> {
+/// Puts what the clipboard held when the user pasted into `id` into that session's composer:
+/// files as attachments, text into the prompt, and an image, once it is saved in the
+/// background, as an attachment. A session deleted meanwhile has no composer, and the paste is
+/// dropped.
+fn pasted_into(session: &mut SessionState, id: &SessionId, pasted: paste::Pasted) -> Task<Message> {
+    let Some(composer) = session.composers.get_mut(id) else {
+        return Task::none();
+    };
+    composer.reading = composer.reading.saturating_sub(1);
     match pasted {
-        paste::Pasted::Files(files) => session.attachments.extend(files),
-        paste::Pasted::Text(text) => paste_text(session, text),
+        paste::Pasted::Files(files) => composer.attachments.extend(files),
+        paste::Pasted::Text(text) => paste_text(composer, text),
         paste::Pasted::Image(image) => {
-            session.pasting += 1;
+            composer.pasting += 1;
+            let id = id.clone();
             return paste::save(session.paste_dir.clone(), image)
-                .map(|saved| Message::Session(SessionMessage::PasteSaved(saved)));
+                .map(move |saved| Message::Session(SessionMessage::PasteSaved(id.clone(), saved)));
         }
         // The system clipboard could not be read: the window's own clipboard may still
         // hold text, as before pasting files was possible.
         paste::Pasted::Nothing => {
+            let id = id.clone();
             return iced::clipboard::read()
-                .map(|text| Message::Session(SessionMessage::PastedText(text)));
+                .map(move |text| Message::Session(SessionMessage::PastedText(id.clone(), text)));
         }
     }
     Task::none()
 }
 
-/// Pastes `text` into the prompt at the cursor, over the selection.
-fn paste_text(session: &mut SessionState, text: String) {
-    session
+/// Pastes `text` into the composer's prompt at the cursor, over the selection.
+fn paste_text(composer: &mut Composer, text: String) {
+    composer
         .prompt
         .perform(text_editor::Action::Edit(text_editor::Edit::Paste(
             Arc::new(text),
         )));
 }
 
+/// Lets the user pick files in the desktop's file dialog; none when it is cancelled.
 async fn pick_files() -> Vec<PathBuf> {
     let files = rfd::AsyncFileDialog::new().pick_files().await;
     files
@@ -1001,29 +1066,21 @@ async fn pick_files() -> Vec<PathBuf> {
 /// The parts are keyed, so the chips coming and going above the prompt box do not move the
 /// box to another place in the widget tree, where it would lose its state and the focus.
 fn composer<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> Element<'a, Message> {
+    let shown = state.composer(&model.id).unwrap_or(&state.blank);
     let mut composer = keyed_column([]).spacing(8);
-    if !state.attachments.is_empty() || state.pasting > 0 {
-        composer = composer.push("chips", attachment_chips(&state.attachments, state.pasting));
+    if !shown.attachments.is_empty() || shown.pasting > 0 {
+        composer = composer.push("chips", attachment_chips(&shown.attachments, shown.pasting));
     }
     composer
-        .push("prompt", prompt_frame(model, state))
+        .push("prompt", prompt_frame(model, shown, state.recall.as_ref()))
         .push("options", options(model))
         .into()
 }
 
-/// Applies the prompt box's `action`; an edit of a recalled prompt makes it the user's own
-/// draft, ending the recall.
-fn edit_prompt(session: &mut SessionState, action: text_editor::Action) {
-    if action.is_edit() {
-        session.recall = None;
-    }
-    session.prompt.perform(action);
-}
-
-/// Steps the recall of the current session's sent prompts as `step` asks, filling the
-/// recalled prompt into the box with the cursor at its end, or emptying the box past the
-/// newest. Without a sent prompt nothing changes.
-fn recall_prompt(state: &mut State, step: RecallStep) {
+/// Steps the recall of the sent prompts of `id`, the current session, as `step` asks, filling
+/// the recalled prompt into its composer with the cursor at its end, or emptying the box past
+/// the newest. Without a sent prompt nothing changes.
+fn recall_prompt(state: &mut State, id: &SessionId, step: RecallStep) {
     let Some(model) = state.app.session_view() else {
         return;
     };
@@ -1033,7 +1090,7 @@ fn recall_prompt(state: &mut State, step: RecallStep) {
     }
     let session = &mut state.session;
     session.recall = recall::step(session.recall.as_ref(), &model.id, &prompts, step);
-    session.prompt = match &session.recall {
+    let prompt = match &session.recall {
         Some(recall) => {
             let mut prompt = text_editor::Content::with_text(&recall.filled);
             prompt.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
@@ -1041,6 +1098,9 @@ fn recall_prompt(state: &mut State, step: RecallStep) {
         }
         None => text_editor::Content::new(),
     };
+    if let Some(composer) = session.composers.get_mut(id) {
+        composer.prompt = prompt;
+    }
 }
 
 /// Whether the shown session waits for a decision a bare key makes on the Session tab: an
@@ -1076,7 +1136,11 @@ pub(crate) fn stop(state: &mut State) -> Task<Message> {
 /// The frame around the attach button, the prompt box, the keys that send the prompt and
 /// break its line, and the send button. While a turn runs the stop button stands for the
 /// send button and the keys are not named, since Enter then sends nothing.
-fn prompt_frame<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> Element<'a, Message> {
+fn prompt_frame<'a>(
+    model: &SessionViewModel<'_>,
+    state: &'a Composer,
+    recall: Option<&Recall>,
+) -> Element<'a, Message> {
     let running = model.running();
     let attach = button(container(icon(Icon::Plus, |tokens| tokens.muted)).center(Length::Fill))
         .padding(0)
@@ -1091,7 +1155,7 @@ fn prompt_frame<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> El
     let keys = prompt_keys::PromptKeys::of(
         &state.prompt,
         running,
-        prompt_keys::recall_ready(&state.prompt, state.recall.as_ref(), &model.id),
+        prompt_keys::recall_ready(&state.prompt, recall, &model.id),
     );
     let editor = text_editor(&state.prompt)
         .id(PROMPT)
@@ -1123,9 +1187,9 @@ fn prompt_frame<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> El
     } else if state.sending {
         line.push(text("sending…").size(theme::SMALL).style(style::muted))
     } else {
-        let resume = resumable(model, state) && !pasting(state);
+        let resume = resumable(model, state) && !state.pasting();
         let can_send =
-            resume || sendable(state.prompt.text().trim(), &state.attachments) && !pasting(state);
+            resume || sendable(state.prompt.text().trim(), &state.attachments) && !state.pasting();
         line.push(key_hints(resume)).push(
             button(label(if resume { "Resume" } else { "Send" }))
                 .padding([3, 10])

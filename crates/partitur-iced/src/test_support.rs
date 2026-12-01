@@ -583,3 +583,15 @@ pub(crate) fn first_output<T: Send + 'static>(task: Task<T>) -> T {
         }
     }
 }
+
+/// The composer of the session the state shows, made if it has none yet.
+pub(crate) fn shown_composer(state: &mut State) -> &mut crate::session_view::Composer {
+    let id = state.app.current_session().unwrap();
+    crate::session_view::composer_mut(&mut state.session, &state.app, &id)
+}
+
+/// The composer of the session the state shows.
+pub(crate) fn composer_of(state: &State) -> &crate::session_view::Composer {
+    let id = state.app.current_session().unwrap();
+    state.session.composer(&id).unwrap()
+}

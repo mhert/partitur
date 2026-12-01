@@ -36,8 +36,8 @@ use crate::jump::JumpMessage;
 use crate::paste::{Image, Pasted};
 use crate::status_pills::{CHILD_ASKS_YOU, shown_status};
 use crate::test_support::{
-    backend_id, deliver, deliver_tool, feed, orchestrated, settle_files, shown,
-    state_after_interrupted_turn, state_on_removed_backend, temp_dir, two_backends,
+    backend_id, composer_of, deliver, deliver_tool, feed, orchestrated, settle_files, shown,
+    shown_composer, state_after_interrupted_turn, state_on_removed_backend, temp_dir, two_backends,
 };
 
 /// A state whose current session was created by the backend with a model and an effort
@@ -880,9 +880,10 @@ fn submitting_sends_the_prompt_and_clears_the_editor() {
             .map(text_editor::Edit::Insert)
             .chain([text_editor::Edit::Enter, text_editor::Edit::Enter])
             .map(|edit| session(SessionMessage::Prompt(text_editor::Action::Edit(edit))))
-            .chain([session(SessionMessage::Attached(vec![PathBuf::from(
-                "/tmp/notes.txt",
-            )]))]),
+            .chain([session(SessionMessage::Attached(
+                fixture.session.clone(),
+                vec![PathBuf::from("/tmp/notes.txt")],
+            ))]),
     );
     let prepare = update(&mut fixture.state, session(SessionMessage::Submit));
     apply(&mut fixture.state, [first_message(prepare)]);
@@ -906,8 +907,8 @@ fn submitting_sends_the_prompt_and_clears_the_editor() {
         Some(Entry::User { text, attachments })
             if text == "Run it" && attachments.len() == 1
     ));
-    assert_eq!(fixture.state.session.prompt.text(), "");
-    assert!(fixture.state.session.attachments.is_empty());
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "");
+    assert!(composer_of(&fixture.state).attachments.is_empty());
     assert_eq!(fixture.state.error, None);
 }
 
@@ -1612,7 +1613,7 @@ fn an_empty_prompt_without_attachments_is_not_sent() {
     assert_eq!(ui.into_messages().count(), 0, "Send is disabled");
     apply(&mut fixture.state, [session(SessionMessage::Submit)]);
 
-    assert_eq!(fixture.state.session.prompt.text(), " \n");
+    assert_eq!(composer_of(&fixture.state).prompt.text(), " \n");
     assert!(
         !fixture
             .backend
@@ -1673,7 +1674,7 @@ fn enter_in_a_blank_prompt_of_an_interrupted_session_resumes_it() {
     apply(&mut state, [session(SessionMessage::Submit)]);
 
     assert!(state.app.session_view().unwrap().running());
-    assert_eq!(state.session.prompt.text().trim(), "");
+    assert_eq!(composer_of(&state).prompt.text().trim(), "");
 }
 
 #[test]
@@ -1691,11 +1692,13 @@ fn typing_into_an_interrupted_session_turns_resume_back_into_send() {
 fn an_interrupted_session_with_attachments_offers_send() {
     let dir = temp_dir();
     let mut state = interrupted(&dir);
+    let id = state.app.current_session().unwrap();
     apply(
         &mut state,
-        [session(SessionMessage::Attached(vec![PathBuf::from(
-            "/tmp/a.png",
-        )]))],
+        [session(SessionMessage::Attached(
+            id,
+            vec![PathBuf::from("/tmp/a.png")],
+        ))],
     );
 
     let mut ui = simulator(view(&state));
@@ -1721,10 +1724,10 @@ fn attachments_show_as_chips_that_can_be_removed() {
     let mut fixture = fixture(Vec::new());
     apply(
         &mut fixture.state,
-        [session(SessionMessage::Attached(vec![
-            PathBuf::from("/tmp/a.png"),
-            PathBuf::from("/tmp/b.txt"),
-        ]))],
+        [session(SessionMessage::Attached(
+            fixture.session.clone(),
+            vec![PathBuf::from("/tmp/a.png"), PathBuf::from("/tmp/b.txt")],
+        ))],
     );
     let mut ui = simulator(view(&fixture.state));
     ui.find("a.png").unwrap();
@@ -1736,7 +1739,7 @@ fn attachments_show_as_chips_that_can_be_removed() {
     apply(&mut fixture.state, messages);
 
     assert_eq!(
-        fixture.state.session.attachments,
+        composer_of(&fixture.state).attachments,
         [PathBuf::from("/tmp/b.txt")]
     );
 }
@@ -1783,7 +1786,7 @@ fn the_paste_key_in_the_prompt_reads_the_clipboard() {
 #[test]
 fn the_paste_key_reads_the_clipboard_while_a_turn_runs() {
     let mut fixture = fixture(Vec::new());
-    fixture.state.session.prompt = text_editor::Content::with_text("go");
+    shown_composer(&mut fixture.state).prompt = text_editor::Content::with_text("go");
     apply(&mut fixture.state, [session(SessionMessage::Submit)]);
     assert!(fixture.state.app.session_view().unwrap().running());
     let mut ui = simulator(view(&fixture.state));
@@ -1800,7 +1803,10 @@ fn paste_runs_the_configured_reader() {
     let task = update(&mut fixture.state, session(SessionMessage::Paste));
     assert_eq!(
         first_message(task),
-        session(SessionMessage::Pasted(Pasted::Text("hi".into())))
+        session(SessionMessage::Pasted(
+            fixture.session.clone(),
+            Pasted::Text("hi".into())
+        ))
     );
 }
 
@@ -1809,15 +1815,16 @@ fn pasted_files_become_chips() {
     let mut fixture = fixture(Vec::new());
     apply(
         &mut fixture.state,
-        [session(SessionMessage::Pasted(Pasted::Files(vec![
-            PathBuf::from("/tmp/a.png"),
-        ])))],
+        [session(SessionMessage::Pasted(
+            fixture.session.clone(),
+            Pasted::Files(vec![PathBuf::from("/tmp/a.png")]),
+        ))],
     );
     assert_eq!(
-        fixture.state.session.attachments,
+        composer_of(&fixture.state).attachments,
         [PathBuf::from("/tmp/a.png")]
     );
-    assert_eq!(fixture.state.session.prompt.text().trim_end(), "");
+    assert_eq!(composer_of(&fixture.state).prompt.text().trim_end(), "");
 }
 
 /// Whether the prompt box holds the focus in `ui`.
@@ -1857,7 +1864,10 @@ fn the_prompt_keeps_the_focus_when_a_paste_adds_chips() {
     // An image paste first shows the `pasting…` chip, then the image's own chip.
     let saved = update(
         &mut fixture.state,
-        session(SessionMessage::Pasted(Pasted::Image(pixel()))),
+        session(SessionMessage::Pasted(
+            fixture.session.clone(),
+            Pasted::Image(pixel()),
+        )),
     );
     let mut ui = UserInterface::build(view(&fixture.state), size, cache, &mut renderer);
     assert!(prompt_focused(&mut ui, &renderer), "while the image saves");
@@ -1888,12 +1898,16 @@ fn pasted_text_goes_into_the_prompt() {
     let mut fixture = fixture(Vec::new());
     apply(
         &mut fixture.state,
-        [session(SessionMessage::Pasted(Pasted::Text(
-            "fix this".into(),
-        )))],
+        [session(SessionMessage::Pasted(
+            fixture.session.clone(),
+            Pasted::Text("fix this".into()),
+        ))],
     );
-    assert_eq!(fixture.state.session.prompt.text().trim_end(), "fix this");
-    assert!(fixture.state.session.attachments.is_empty());
+    assert_eq!(
+        composer_of(&fixture.state).prompt.text().trim_end(),
+        "fix this"
+    );
+    assert!(composer_of(&fixture.state).attachments.is_empty());
 }
 
 #[test]
@@ -1901,11 +1915,14 @@ fn pasting_nothing_changes_nothing() {
     let mut fixture = fixture(Vec::new());
     apply(
         &mut fixture.state,
-        [session(SessionMessage::Pasted(Pasted::Nothing))],
+        [session(SessionMessage::Pasted(
+            fixture.session.clone(),
+            Pasted::Nothing,
+        ))],
     );
-    assert!(fixture.state.session.attachments.is_empty());
-    assert_eq!(fixture.state.session.pasting, 0);
-    assert_eq!(fixture.state.session.prompt.text().trim_end(), "");
+    assert!(composer_of(&fixture.state).attachments.is_empty());
+    assert_eq!(composer_of(&fixture.state).pasting, 0);
+    assert_eq!(composer_of(&fixture.state).prompt.text().trim_end(), "");
 }
 
 #[test]
@@ -1915,15 +1932,18 @@ fn a_pasted_image_shows_pending_then_becomes_a_chip() {
     fixture.state.session.paste_dir = dir.path().join("partitur-paste");
     let task = update(
         &mut fixture.state,
-        session(SessionMessage::Pasted(Pasted::Image(pixel()))),
+        session(SessionMessage::Pasted(
+            fixture.session.clone(),
+            Pasted::Image(pixel()),
+        )),
     );
-    assert_eq!(fixture.state.session.pasting, 1);
+    assert_eq!(composer_of(&fixture.state).pasting, 1);
     simulator(view(&fixture.state)).find("pasting…").unwrap();
 
     let saved = first_message(task);
     apply(&mut fixture.state, [saved]);
-    assert_eq!(fixture.state.session.pasting, 0);
-    let [path] = fixture.state.session.attachments.as_slice() else {
+    assert_eq!(composer_of(&fixture.state).pasting, 0);
+    let [path] = composer_of(&fixture.state).attachments.as_slice() else {
         panic!("one chip")
     };
     assert!(path.starts_with(dir.path()));
@@ -1939,20 +1959,26 @@ fn two_images_pasted_in_a_row_both_attach() {
     fixture.state.session.paste_dir = dir.path().join("partitur-paste");
     let first = update(
         &mut fixture.state,
-        session(SessionMessage::Pasted(Pasted::Image(pixel()))),
+        session(SessionMessage::Pasted(
+            fixture.session.clone(),
+            Pasted::Image(pixel()),
+        )),
     );
     let second = update(
         &mut fixture.state,
-        session(SessionMessage::Pasted(Pasted::Image(pixel()))),
+        session(SessionMessage::Pasted(
+            fixture.session.clone(),
+            Pasted::Image(pixel()),
+        )),
     );
-    assert_eq!(fixture.state.session.pasting, 2);
+    assert_eq!(composer_of(&fixture.state).pasting, 2);
 
     apply(&mut fixture.state, [first_message(first)]);
-    assert_eq!(fixture.state.session.pasting, 1);
+    assert_eq!(composer_of(&fixture.state).pasting, 1);
     simulator(view(&fixture.state)).find("pasting…").unwrap();
     apply(&mut fixture.state, [first_message(second)]);
-    assert_eq!(fixture.state.session.pasting, 0);
-    let attachments = &fixture.state.session.attachments;
+    assert_eq!(composer_of(&fixture.state).pasting, 0);
+    let attachments = &composer_of(&fixture.state).attachments;
     assert_eq!(attachments.len(), 2);
     assert_ne!(attachments[0], attachments[1]);
 }
@@ -1960,15 +1986,16 @@ fn two_images_pasted_in_a_row_both_attach() {
 #[test]
 fn a_failed_image_save_clears_pending_and_reports() {
     let mut fixture = fixture(Vec::new());
-    fixture.state.session.pasting = 1;
+    shown_composer(&mut fixture.state).pasting = 1;
     let task = update(
         &mut fixture.state,
-        session(SessionMessage::PasteSaved(Err(
-            "cannot save the pasted image: denied".into(),
-        ))),
+        session(SessionMessage::PasteSaved(
+            fixture.session.clone(),
+            Err("cannot save the pasted image: denied".into()),
+        )),
     );
-    assert_eq!(fixture.state.session.pasting, 0);
-    assert!(fixture.state.session.attachments.is_empty());
+    assert_eq!(composer_of(&fixture.state).pasting, 0);
+    assert!(composer_of(&fixture.state).attachments.is_empty());
     assert_eq!(
         first_message(task),
         Message::Error("cannot save the pasted image: denied".into())
@@ -1980,7 +2007,10 @@ fn a_clipboard_arboard_cannot_read_falls_back_to_the_window_clipboard() {
     let mut fixture = fixture(Vec::new());
     let task = update(
         &mut fixture.state,
-        session(SessionMessage::Pasted(Pasted::Nothing)),
+        session(SessionMessage::Pasted(
+            fixture.session.clone(),
+            Pasted::Nothing,
+        )),
     );
     let mut actions = runtime::task::into_stream(task).unwrap();
     assert!(matches!(
@@ -1995,11 +2025,17 @@ fn text_from_the_window_clipboard_goes_into_the_prompt() {
     apply(
         &mut fixture.state,
         [
-            session(SessionMessage::PastedText(Some("from iced".into()))),
-            session(SessionMessage::PastedText(None)),
+            session(SessionMessage::PastedText(
+                fixture.session.clone(),
+                Some("from iced".into()),
+            )),
+            session(SessionMessage::PastedText(fixture.session.clone(), None)),
         ],
     );
-    assert_eq!(fixture.state.session.prompt.text().trim_end(), "from iced");
+    assert_eq!(
+        composer_of(&fixture.state).prompt.text().trim_end(),
+        "from iced"
+    );
 }
 
 #[test]
@@ -2020,7 +2056,7 @@ fn shift_with_the_paste_key_pastes_plain_text() {
 fn a_prompt_is_not_sent_while_a_paste_is_read() {
     let mut fixture = fixture(Vec::new());
     fixture.state.session.clipboard = || Pasted::Files(vec![PathBuf::from("/tmp/a.txt")]);
-    fixture.state.session.prompt = text_editor::Content::with_text("look");
+    shown_composer(&mut fixture.state).prompt = text_editor::Content::with_text("look");
     let read = update(&mut fixture.state, session(SessionMessage::Paste));
     apply(&mut fixture.state, [session(SessionMessage::Submit)]);
     assert!(!sent(&fixture));
@@ -2044,10 +2080,13 @@ fn a_prompt_is_not_sent_while_a_pasted_image_is_saved() {
     fixture
         .store
         .set_attachment_root(blocker.join("attachments"));
-    fixture.state.session.prompt = text_editor::Content::with_text("look");
+    shown_composer(&mut fixture.state).prompt = text_editor::Content::with_text("look");
     let save = update(
         &mut fixture.state,
-        session(SessionMessage::Pasted(Pasted::Image(pixel()))),
+        session(SessionMessage::Pasted(
+            fixture.session.clone(),
+            Pasted::Image(pixel()),
+        )),
     );
     apply(&mut fixture.state, [session(SessionMessage::Submit)]);
     assert!(!sent(&fixture));
@@ -2056,7 +2095,7 @@ fn a_prompt_is_not_sent_while_a_pasted_image_is_saved() {
     // The image is attached now, so the prompt goes into preparation. Its copy cannot be
     // written, so the job fails and nothing is sent.
     let prepare = update(&mut fixture.state, session(SessionMessage::Submit));
-    assert!(fixture.state.session.sending);
+    assert!(composer_of(&fixture.state).sending);
     let prepared = first_message(prepare);
     let Message::Session(SessionMessage::Prepared {
         result: Err(error), ..
@@ -2069,9 +2108,9 @@ fn a_prompt_is_not_sent_while_a_pasted_image_is_saved() {
     apply(&mut fixture.state, [prepared]);
 
     assert!(!sent(&fixture));
-    assert!(!fixture.state.session.sending);
-    assert_eq!(fixture.state.session.prompt.text(), "look");
-    assert_eq!(fixture.state.session.attachments.len(), 1);
+    assert!(!composer_of(&fixture.state).sending);
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "look");
+    assert_eq!(composer_of(&fixture.state).attachments.len(), 1);
     assert_eq!(fixture.state.error, Some(error));
 }
 
@@ -2113,8 +2152,8 @@ fn produces_nothing(task: Task<Message>) -> bool {
 /// A fixture whose composer holds the prompt "look" and one attached file.
 fn with_a_file() -> Fixture {
     let mut fixture = fixture(Vec::new());
-    fixture.state.session.prompt = text_editor::Content::with_text("look");
-    fixture.state.session.attachments = vec![PathBuf::from("/tmp/a.txt")];
+    shown_composer(&mut fixture.state).prompt = text_editor::Content::with_text("look");
+    shown_composer(&mut fixture.state).attachments = vec![PathBuf::from("/tmp/a.txt")];
     fixture
 }
 
@@ -2122,7 +2161,7 @@ fn with_a_file() -> Fixture {
 fn a_prompt_with_attachments_is_prepared_before_it_is_sent() {
     let mut fixture = with_a_file();
     let task = update(&mut fixture.state, session(SessionMessage::Submit));
-    assert!(fixture.state.session.sending);
+    assert!(composer_of(&fixture.state).sending);
     assert!(!sent(&fixture));
 
     let prepared = first_message(task);
@@ -2143,26 +2182,26 @@ fn a_prompt_with_attachments_is_prepared_before_it_is_sent() {
             }
         ]]
     );
-    assert_eq!(fixture.state.session.prompt.text(), "");
-    assert!(fixture.state.session.attachments.is_empty());
-    assert!(!fixture.state.session.sending);
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "");
+    assert!(composer_of(&fixture.state).attachments.is_empty());
+    assert!(!composer_of(&fixture.state).sending);
     assert_eq!(fixture.state.error, None);
 }
 
 #[test]
 fn a_prompt_without_attachments_is_sent_at_once() {
     let mut fixture = fixture(Vec::new());
-    fixture.state.session.prompt = text_editor::Content::with_text("look");
+    shown_composer(&mut fixture.state).prompt = text_editor::Content::with_text("look");
     let _task = update(&mut fixture.state, session(SessionMessage::Submit));
     fixture.answer_files();
     assert!(sent(&fixture));
-    assert!(!fixture.state.session.sending);
+    assert!(!composer_of(&fixture.state).sending);
 }
 
 #[test]
 fn the_composer_says_sending_and_ignores_input_while_preparing() {
     let mut fixture = with_a_file();
-    fixture.state.session.sending = true;
+    shown_composer(&mut fixture.state).sending = true;
     simulator(view(&fixture.state)).find("sending…").unwrap();
 
     let ignored = [
@@ -2178,16 +2217,16 @@ fn the_composer_says_sending_and_ignores_input_while_preparing() {
             session(message)
         )));
     }
-    assert_eq!(fixture.state.session.prompt.text(), "look");
-    assert_eq!(fixture.state.session.attachments.len(), 1);
-    assert_eq!(fixture.state.session.reading, 0);
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "look");
+    assert_eq!(composer_of(&fixture.state).attachments.len(), 1);
+    assert_eq!(composer_of(&fixture.state).reading, 0);
     assert!(!sent(&fixture));
 }
 
 #[test]
 fn a_failed_preparation_keeps_the_composer_and_reports() {
     let mut fixture = with_a_file();
-    fixture.state.session.sending = true;
+    shown_composer(&mut fixture.state).sending = true;
     apply(
         &mut fixture.state,
         [session(SessionMessage::Prepared {
@@ -2198,9 +2237,9 @@ fn a_failed_preparation_keeps_the_composer_and_reports() {
             result: Err("cannot attach x: gone".into()),
         })],
     );
-    assert!(!fixture.state.session.sending);
-    assert_eq!(fixture.state.session.prompt.text(), "look");
-    assert_eq!(fixture.state.session.attachments.len(), 1);
+    assert!(!composer_of(&fixture.state).sending);
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "look");
+    assert_eq!(composer_of(&fixture.state).attachments.len(), 1);
     assert_eq!(
         fixture.state.error.as_deref(),
         Some("cannot attach x: gone")
@@ -2231,11 +2270,11 @@ fn with_a_written_copy(fixture: &Fixture, root: &Path) -> (PathBuf, Prepared) {
 fn a_prepared_prompt_for_a_busy_session_is_kept_and_its_copies_removed() {
     let root = tempfile::tempdir().unwrap();
     let mut fixture = with_a_file();
-    fixture.state.session.attachments = vec![PathBuf::from("/tmp/a.png")];
+    shown_composer(&mut fixture.state).attachments = vec![PathBuf::from("/tmp/a.png")];
     let (dir, one) = with_a_written_copy(&fixture, root.path());
     fixture.state.app.submit_prompt("x").unwrap();
     fixture.answer_files();
-    fixture.state.session.sending = true;
+    shown_composer(&mut fixture.state).sending = true;
     let task = update(
         &mut fixture.state,
         session(SessionMessage::Prepared {
@@ -2248,9 +2287,9 @@ fn a_prepared_prompt_for_a_busy_session_is_kept_and_its_copies_removed() {
     );
 
     assert_eq!(prompts(&fixture).len(), 1);
-    assert_eq!(fixture.state.session.prompt.text(), "look");
-    assert_eq!(fixture.state.session.attachments.len(), 1);
-    assert!(!fixture.state.session.sending);
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "look");
+    assert_eq!(composer_of(&fixture.state).attachments.len(), 1);
+    assert!(!composer_of(&fixture.state).sending);
     assert_eq!(
         fixture.state.error.as_deref(),
         Some(AppError::TurnInProgress.to_string().as_str())
@@ -2266,7 +2305,7 @@ fn the_copies_of_a_prompt_whose_session_was_deleted_meanwhile_are_removed() {
     let root = tempfile::tempdir().unwrap();
     let mut fixture = with_a_file();
     let (dir, one) = with_a_written_copy(&fixture, root.path());
-    fixture.state.session.sending = true;
+    shown_composer(&mut fixture.state).sending = true;
     fixture
         .state
         .app
@@ -2300,8 +2339,8 @@ fn an_image_sent_through_the_composer_is_copied_sent_and_shown() {
         .save(&shot)
         .unwrap();
     let bytes = std::fs::read(&shot).unwrap();
-    fixture.state.session.prompt = text_editor::Content::with_text("look");
-    fixture.state.session.attachments = vec![shot.clone()];
+    shown_composer(&mut fixture.state).prompt = text_editor::Content::with_text("look");
+    shown_composer(&mut fixture.state).attachments = vec![shot.clone()];
 
     let task = update(&mut fixture.state, session(SessionMessage::Submit));
     apply(&mut fixture.state, [first_message(task)]);
@@ -2329,13 +2368,13 @@ fn an_image_sent_through_the_composer_is_copied_sent_and_shown() {
             }],
         })
     );
-    assert!(fixture.state.session.attachments.is_empty());
+    assert!(composer_of(&fixture.state).attachments.is_empty());
 }
 
 #[test]
 fn the_prompt_keeps_enter_and_digits_while_sending() {
     let mut fixture = with_a_file();
-    fixture.state.session.sending = true;
+    shown_composer(&mut fixture.state).sending = true;
     let mut ui = simulator(view(&fixture.state));
     ui.click(Id::new("prompt")).unwrap();
     // A key the box let through would reach the window: Enter approves a waiting gate or
@@ -2344,7 +2383,7 @@ fn the_prompt_keeps_enter_and_digits_while_sending() {
     assert_eq!(ui.typewrite("2"), iced::event::Status::Captured);
     let messages: Vec<Message> = ui.into_messages().collect();
     apply(&mut fixture.state, messages);
-    assert_eq!(fixture.state.session.prompt.text(), "look");
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "look");
     assert!(!sent(&fixture));
 }
 
@@ -2390,19 +2429,20 @@ fn a_chip_that_lands_while_sending_stays_for_the_next_prompt() {
     let task = update(&mut fixture.state, session(SessionMessage::Submit));
     apply(
         &mut fixture.state,
-        [session(SessionMessage::Attached(vec![PathBuf::from(
-            "/tmp/late.txt",
-        )]))],
+        [session(SessionMessage::Attached(
+            fixture.session.clone(),
+            vec![PathBuf::from("/tmp/late.txt")],
+        ))],
     );
     apply(&mut fixture.state, [first_message(task)]);
     fixture.answer_files();
 
     assert_eq!(
-        fixture.state.session.attachments,
+        composer_of(&fixture.state).attachments,
         [PathBuf::from("/tmp/late.txt")]
     );
-    assert_eq!(fixture.state.session.prompt.text(), "");
-    assert!(!fixture.state.session.sending);
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "");
+    assert!(!composer_of(&fixture.state).sending);
     assert_eq!(prompts(&fixture).len(), 1);
 }
 
@@ -2701,7 +2741,7 @@ fn enter_does_not_submit_while_the_turn_runs() {
         if turn == "waiting" {
             feed(&mut fixture.state, &fixture.session, waiting.clone());
         }
-        fixture.state.session.prompt = text_editor::Content::new();
+        shown_composer(&mut fixture.state).prompt = text_editor::Content::new();
         let mut ui = simulator(view(&fixture.state));
         ui.click(Id::new("prompt")).unwrap();
         let _ = ui.typewrite("hi");
@@ -2726,7 +2766,7 @@ fn enter_does_not_submit_while_the_turn_runs() {
             "{turn}"
         );
         apply(&mut fixture.state, messages);
-        assert_eq!(fixture.state.session.prompt.text(), "hi\n", "{turn}");
+        assert_eq!(composer_of(&fixture.state).prompt.text(), "hi\n", "{turn}");
     }
     assert_eq!(fixture.state.error, None);
 }
@@ -4332,7 +4372,7 @@ fn sending_gives_the_prompt_the_focus_again() {
     let task = super::update(&mut fixture.state, SessionMessage::Submit);
 
     assert_eq!(fixture.state.error, None);
-    assert_eq!(fixture.state.session.prompt.text().trim(), "");
+    assert_eq!(composer_of(&fixture.state).prompt.text().trim(), "");
     // The transcript snaps to its end and the box takes the focus.
     assert_eq!(task.units(), 2);
 }
@@ -4356,13 +4396,25 @@ fn up_fills_in_the_last_prompt_and_an_edit_ends_the_recall() {
     let mut fixture = two_sent_prompts();
 
     apply(&mut fixture.state, [recall(RecallStep::Older)]);
-    assert_eq!(fixture.state.session.prompt.text().trim_end(), "second");
+    assert_eq!(
+        composer_of(&fixture.state).prompt.text().trim_end(),
+        "second"
+    );
     apply(&mut fixture.state, [recall(RecallStep::Older)]);
-    assert_eq!(fixture.state.session.prompt.text().trim_end(), "first");
+    assert_eq!(
+        composer_of(&fixture.state).prompt.text().trim_end(),
+        "first"
+    );
     apply(&mut fixture.state, [recall(RecallStep::Older)]);
-    assert_eq!(fixture.state.session.prompt.text().trim_end(), "first");
+    assert_eq!(
+        composer_of(&fixture.state).prompt.text().trim_end(),
+        "first"
+    );
     apply(&mut fixture.state, [recall(RecallStep::Newer)]);
-    assert_eq!(fixture.state.session.prompt.text().trim_end(), "second");
+    assert_eq!(
+        composer_of(&fixture.state).prompt.text().trim_end(),
+        "second"
+    );
     assert!(fixture.state.session.recall.is_some());
 
     apply(
@@ -4372,7 +4424,10 @@ fn up_fills_in_the_last_prompt_and_an_edit_ends_the_recall() {
         )))],
     );
     assert_eq!(fixture.state.session.recall, None);
-    assert_eq!(fixture.state.session.prompt.text().trim_end(), "second!");
+    assert_eq!(
+        composer_of(&fixture.state).prompt.text().trim_end(),
+        "second!"
+    );
 }
 
 #[test]
@@ -4397,7 +4452,7 @@ fn down_past_the_newest_empties_the_prompt() {
 
     apply(&mut fixture.state, [recall(RecallStep::Newer)]);
 
-    assert_eq!(fixture.state.session.prompt.text().trim_end(), "");
+    assert_eq!(composer_of(&fixture.state).prompt.text().trim_end(), "");
     assert_eq!(fixture.state.session.recall, None);
 }
 
@@ -4407,7 +4462,7 @@ fn up_with_no_history_leaves_the_prompt_empty() {
 
     apply(&mut fixture.state, [recall(RecallStep::Older)]);
 
-    assert_eq!(fixture.state.session.prompt.text().trim_end(), "");
+    assert_eq!(composer_of(&fixture.state).prompt.text().trim_end(), "");
     assert_eq!(fixture.state.session.recall, None);
 }
 
@@ -4423,7 +4478,10 @@ fn up_in_the_empty_prompt_box_recalls_through_the_window() {
         "{messages:?}"
     );
     apply(&mut fixture.state, messages);
-    assert_eq!(fixture.state.session.prompt.text().trim_end(), "second");
+    assert_eq!(
+        composer_of(&fixture.state).prompt.text().trim_end(),
+        "second"
+    );
 }
 
 #[test]
@@ -4433,7 +4491,10 @@ fn sending_a_recalled_prompt_ends_the_recall() {
         &mut fixture.state,
         [recall(RecallStep::Older), recall(RecallStep::Older)],
     );
-    assert_eq!(fixture.state.session.prompt.text().trim_end(), "first");
+    assert_eq!(
+        composer_of(&fixture.state).prompt.text().trim_end(),
+        "first"
+    );
 
     apply(&mut fixture.state, [session(SessionMessage::Submit)]);
 
@@ -4450,4 +4511,274 @@ fn opening_the_model_picker_reports_it_so_escape_stops_no_turn() {
 
     let messages: Vec<Message> = ui.into_messages().collect();
     assert!(messages.contains(&Message::Picker(true)), "{messages:?}");
+}
+
+/// A fixture with a second session `b` of the same project, created by the backend; the
+/// fixture's own session `a` is shown again.
+fn two_sessions() -> (Fixture, SessionId) {
+    let mut fixture = fixture(Vec::new());
+    let project = fixture.state.app.tree().projects[0].id.clone();
+    let b = fixture
+        .state
+        .app
+        .new_session(project, Scope::Project)
+        .unwrap();
+    let request = fixture
+        .backend
+        .calls()
+        .iter()
+        .rev()
+        .find_map(|call| call.as_new_session().map(|(request, ..)| request))
+        .unwrap();
+    let created = BackendEvent::SessionCreated {
+        request,
+        session: b.clone(),
+        backend_session: BackendSessionId::new("b-2"),
+        config: config(),
+    };
+    apply(&mut fixture.state, [Message::Backend(created)]);
+    select(&mut fixture.state, &fixture.session.clone());
+    assert_eq!(fixture.state.error, None);
+    (fixture, b)
+}
+
+fn select(state: &mut State, session: &SessionId) {
+    apply(state, [Message::SelectSession(session.clone())]);
+    state.tab = Tab::Session;
+}
+
+fn type_text(state: &mut State, typed: &str) {
+    for character in typed.chars() {
+        type_into_prompt(state, character);
+    }
+}
+
+#[test]
+fn each_session_keeps_its_own_draft() {
+    let (mut fixture, b) = two_sessions();
+    let a = fixture.session.clone();
+    type_text(&mut fixture.state, "one");
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Attached(
+            a.clone(),
+            vec![PathBuf::from("/tmp/a.png")],
+        ))],
+    );
+
+    select(&mut fixture.state, &b);
+    {
+        let mut ui = simulator(view(&fixture.state));
+        assert!(ui.find("a.png").is_err());
+    }
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "");
+    type_text(&mut fixture.state, "two");
+
+    select(&mut fixture.state, &a);
+    simulator(view(&fixture.state)).find("a.png").unwrap();
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "one");
+    assert_eq!(
+        fixture.state.session.composer(&b).unwrap().prompt.text(),
+        "two"
+    );
+}
+
+#[test]
+fn the_cursor_stays_where_it_was_left() {
+    let (mut fixture, b) = two_sessions();
+    let a = fixture.session.clone();
+    type_text(&mut fixture.state, "abc");
+    for _ in 0..2 {
+        apply(
+            &mut fixture.state,
+            [session(SessionMessage::Prompt(text_editor::Action::Move(
+                text_editor::Motion::Left,
+            )))],
+        );
+    }
+
+    select(&mut fixture.state, &b);
+    select(&mut fixture.state, &a);
+    type_text(&mut fixture.state, "X");
+
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "aXbc");
+}
+
+#[test]
+fn a_paste_lands_in_the_session_it_was_started_in() {
+    let (mut fixture, b) = two_sessions();
+    let a = fixture.session.clone();
+    fixture.state.session.clipboard = || Pasted::Nothing;
+    let _reading = update(&mut fixture.state, session(SessionMessage::Paste));
+    let _reading = update(&mut fixture.state, session(SessionMessage::Paste));
+    assert_eq!(fixture.state.session.composer(&a).unwrap().reading, 2);
+
+    select(&mut fixture.state, &b);
+    apply(
+        &mut fixture.state,
+        [
+            session(SessionMessage::Pasted(
+                a.clone(),
+                Pasted::Files(vec![PathBuf::from("/tmp/f.txt")]),
+            )),
+            session(SessionMessage::Pasted(a.clone(), Pasted::Text("hi".into()))),
+        ],
+    );
+
+    let shown = fixture.state.session.composer(&a).unwrap();
+    assert_eq!(shown.attachments, [PathBuf::from("/tmp/f.txt")]);
+    assert_eq!(shown.prompt.text().trim_end(), "hi");
+    assert_eq!(shown.reading, 0);
+    let other = composer_of(&fixture.state);
+    assert!(other.attachments.is_empty());
+    assert_eq!(other.prompt.text().trim_end(), "");
+}
+
+#[test]
+fn text_from_the_window_clipboard_lands_in_its_session() {
+    let (mut fixture, b) = two_sessions();
+    let a = fixture.session.clone();
+    select(&mut fixture.state, &b);
+
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::PastedText(
+            a.clone(),
+            Some("late".into()),
+        ))],
+    );
+
+    let landed = fixture.state.session.composer(&a).unwrap();
+    assert_eq!(landed.prompt.text().trim_end(), "late");
+    assert_eq!(composer_of(&fixture.state).prompt.text().trim_end(), "");
+}
+
+#[test]
+fn an_image_saved_after_a_switch_lands_in_its_session() {
+    let (mut fixture, b) = two_sessions();
+    let a = fixture.session.clone();
+    let dir = temp_dir();
+    fixture.state.session.paste_dir = dir.path().join("partitur-paste");
+    let saving = update(
+        &mut fixture.state,
+        session(SessionMessage::Pasted(a.clone(), Pasted::Image(pixel()))),
+    );
+    assert_eq!(fixture.state.session.composer(&a).unwrap().pasting, 1);
+    select(&mut fixture.state, &b);
+
+    apply(&mut fixture.state, [first_message(saving)]);
+
+    let landed = fixture.state.session.composer(&a).unwrap();
+    assert_eq!(landed.pasting, 0);
+    assert_eq!(landed.attachments.len(), 1);
+    assert!(composer_of(&fixture.state).attachments.is_empty());
+}
+
+#[test]
+fn a_dialogs_files_land_in_the_session_it_was_opened_in() {
+    let (mut fixture, b) = two_sessions();
+    let a = fixture.session.clone();
+    select(&mut fixture.state, &b);
+
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Attached(
+            a.clone(),
+            vec![PathBuf::from("/tmp/a.png")],
+        ))],
+    );
+
+    assert_eq!(
+        fixture.state.session.composer(&a).unwrap().attachments,
+        [PathBuf::from("/tmp/a.png")]
+    );
+    assert!(composer_of(&fixture.state).attachments.is_empty());
+}
+
+#[test]
+fn another_session_takes_input_while_one_is_sending() {
+    let (mut fixture, b) = two_sessions();
+    let a = fixture.session.clone();
+    type_text(&mut fixture.state, "look");
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Attached(
+            a.clone(),
+            vec![PathBuf::from("/tmp/a.txt")],
+        ))],
+    );
+    let preparing = update(&mut fixture.state, session(SessionMessage::Submit));
+    assert!(composer_of(&fixture.state).sending);
+
+    select(&mut fixture.state, &b);
+    type_text(&mut fixture.state, "b");
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "b");
+    select(&mut fixture.state, &a);
+    type_text(&mut fixture.state, "x");
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "look");
+    select(&mut fixture.state, &b);
+
+    apply(&mut fixture.state, [first_message(preparing)]);
+    fixture.answer_files();
+
+    let sent = fixture.state.session.composer(&a).unwrap();
+    assert_eq!(sent.prompt.text(), "");
+    assert!(sent.attachments.is_empty());
+    assert!(!sent.sending);
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "b");
+    assert_eq!(fixture.state.error, None);
+}
+
+#[test]
+fn prefill_goes_into_the_shown_sessions_draft() {
+    let (mut fixture, b) = two_sessions();
+    let a = fixture.session.clone();
+    type_text(&mut fixture.state, "mine");
+    select(&mut fixture.state, &b);
+
+    let _focus = prefill_prompt(&mut fixture.state, "Changes: ");
+
+    assert_eq!(composer_of(&fixture.state).prompt.text(), "Changes: ");
+    assert_eq!(
+        fixture.state.session.composer(&a).unwrap().prompt.text(),
+        "mine"
+    );
+}
+
+#[test]
+fn a_deleted_sessions_composer_is_forgotten() {
+    let (mut fixture, _b) = two_sessions();
+    let a = fixture.session.clone();
+    type_text(&mut fixture.state, "gone");
+
+    fixture.state.app.delete(a.clone(), &[]).unwrap();
+    crate::app::forget_sessions(&mut fixture.state, std::slice::from_ref(&a));
+
+    assert!(fixture.state.session.composer(&a).is_none());
+}
+
+#[test]
+fn a_late_paste_for_a_deleted_session_is_dropped() {
+    let (mut fixture, _b) = two_sessions();
+    let a = fixture.session.clone();
+    fixture.state.app.delete(a.clone(), &[]).unwrap();
+    crate::app::forget_sessions(&mut fixture.state, std::slice::from_ref(&a));
+
+    apply(
+        &mut fixture.state,
+        [
+            session(SessionMessage::Attached(
+                a.clone(),
+                vec![PathBuf::from("/tmp/a")],
+            )),
+            session(SessionMessage::Pasted(a.clone(), Pasted::Text("x".into()))),
+            session(SessionMessage::PastedText(a.clone(), Some("x".into()))),
+            session(SessionMessage::PasteSaved(
+                a.clone(),
+                Ok(PathBuf::from("/tmp/b")),
+            )),
+        ],
+    );
+
+    assert!(fixture.state.session.composer(&a).is_none());
 }

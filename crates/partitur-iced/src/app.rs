@@ -483,10 +483,14 @@ fn prompt_focus_due(before: &OnScreen, after: &OnScreen) -> bool {
         && (before.0 != Tab::Session || before.1 != after.1 || !before.2)
 }
 
-/// What follows every message that is not streamed, as [`update`] describes: the Session
-/// tab's window of rows, the widgets and the previews follow the current session, whose view
+/// What follows every message that is not streamed, as [`update`] describes: the current
+/// session's composer exists, the Session tab's window of rows, the widgets and the previews follow the current session, whose view
 /// is built once for all three. Returns the work that loads the previews.
 pub(crate) fn follow_up(state: &mut State) -> Task<Message> {
+    // The view has only `&State`, so the shown session's composer is made here.
+    if let Some(current) = state.app.current_session() {
+        session_view::composer_mut(&mut state.session, &state.app, &current);
+    }
     let model = state.app.session_view();
     let model = model.as_ref();
     session_view::keep_window(&mut state.session, state.tab, model);

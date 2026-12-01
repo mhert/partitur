@@ -522,7 +522,8 @@ mod tests {
     use super::*;
     use crate::app::{BareKey, update as apply, view};
     use crate::test_support::{
-        Orchestrated, Plain, deliver_tool, end_turn, feed, orchestrated, plain, read_message,
+        Orchestrated, Plain, composer_of, deliver_tool, end_turn, feed, orchestrated, plain,
+        read_message, shown_composer,
     };
     use iced::widget::text_editor;
 
@@ -1054,16 +1055,16 @@ mod tests {
             ),
         ] {
             let mut fixture = waiting_at_the_plan();
-            fixture.state.session.prompt = text_editor::Content::with_text(draft);
+            shown_composer(&mut fixture.state).prompt = text_editor::Content::with_text(draft);
 
             let _task = apply(
                 &mut fixture.state,
                 Message::Flow(FlowMessage::RequestChanges),
             );
 
-            assert_eq!(fixture.state.session.prompt.text(), expected);
+            assert_eq!(composer_of(&fixture.state).prompt.text(), expected);
             assert_eq!(
-                fixture.state.session.prompt.cursor().position,
+                composer_of(&fixture.state).prompt.cursor().position,
                 text_editor::Position {
                     line: 0,
                     column: expected.len()
@@ -1083,9 +1084,12 @@ mod tests {
         );
 
         assert_eq!(fixture.state.tab, Tab::Session);
-        assert_eq!(fixture.state.session.prompt.text(), "Changes to the plan: ");
         assert_eq!(
-            fixture.state.session.prompt.cursor().position,
+            composer_of(&fixture.state).prompt.text(),
+            "Changes to the plan: "
+        );
+        assert_eq!(
+            composer_of(&fixture.state).prompt.cursor().position,
             text_editor::Position {
                 line: 0,
                 column: "Changes to the plan: ".len()
@@ -1101,7 +1105,7 @@ mod tests {
         let _task = update(&mut fixture.state, FlowMessage::RequestChanges);
 
         assert_eq!(fixture.state.tab, Tab::Env);
-        assert_eq!(fixture.state.session.prompt.text(), "");
+        assert_eq!(composer_of(&fixture.state).prompt.text(), "");
     }
 
     #[test]

@@ -1308,8 +1308,8 @@ mod tests {
         BareKey, Tab, tab_enabled, tab_shortcut, update as apply_one, view as window,
     };
     use crate::test_support::{
-        HEAD, Orchestrated, START, attach, end_turn, feed, plain, reviewed, settle_files,
-        settle_git, shown,
+        HEAD, Orchestrated, START, attach, composer_of, end_turn, feed, plain, reviewed,
+        settle_files, settle_git, shown, shown_composer,
     };
 
     fn apply(state: &mut State, messages: impl IntoIterator<Item = Message>) {
@@ -1995,7 +1995,7 @@ mod tests {
     #[test]
     fn request_changes_prefills_the_prompt() {
         let mut fixture = on_the_tab();
-        fixture.state.session.prompt = text_editor::Content::with_text("rename it");
+        shown_composer(&mut fixture.state).prompt = text_editor::Content::with_text("rename it");
 
         let mut ui = simulator(window(&fixture.state));
         ui.click("Request changes").unwrap();
@@ -2005,7 +2005,7 @@ mod tests {
 
         assert_eq!(fixture.state.tab, Tab::Session);
         assert_eq!(
-            fixture.state.session.prompt.text(),
+            composer_of(&fixture.state).prompt.text(),
             "Changes after review: rename it"
         );
         assert!(fixture.state.app.review_view().unwrap().open);

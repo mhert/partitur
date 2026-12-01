@@ -500,7 +500,7 @@ mod tests {
     use super::state::ReadFailure;
     use super::*;
     use crate::app::{BareKey, State, Tab, tab_shortcut, update, view};
-    use crate::test_support::{Plain, deliver_tool, end_turn, plain, read_message};
+    use crate::test_support::{Plain, composer_of, deliver_tool, end_turn, plain, read_message};
 
     /// Feeds the superpowers report `event` of `session` through the application.
     fn report(state: &mut State, session: &SessionId, event: SuperpowersV7Event) {
@@ -973,7 +973,10 @@ mod tests {
         assert_eq!(messages, [Message::Flow(FlowMessage::RequestChanges)]);
         apply(&mut fixture.state, messages);
         assert_eq!(fixture.state.tab, Tab::Session);
-        assert_eq!(fixture.state.session.prompt.text(), "Changes to the plan: ");
+        assert_eq!(
+            composer_of(&fixture.state).prompt.text(),
+            "Changes to the plan: "
+        );
 
         let mut fixture = at_the_plan();
         apply(&mut fixture.state, [Message::SelectTab(Tab::Spec)]);
