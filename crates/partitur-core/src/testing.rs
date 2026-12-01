@@ -42,6 +42,7 @@ use crate::ids::{
     PermissionOptionId, ProjectId, RequestId, SessionId,
 };
 use crate::project::Project;
+use crate::prompt_draft::PromptDraft;
 use crate::record::TranscriptRecord;
 use crate::session::Session;
 use crate::settings::ProjectSettings;
@@ -387,6 +388,8 @@ struct Memory {
     failing_update_loads: usize,
     /// The folder the sessions' attachment folders are made in, when it is a real one.
     attachment_root: Option<PathBuf>,
+    /// The saved unsent prompts, by session; an empty draft is never kept.
+    drafts: HashMap<SessionId, PromptDraft>,
     /// The queued commands waiting for [`MemoryStore::release`], `None` when queued commands
     /// are carried out at once.
     held: Option<VecDeque<StoreCommand>>,
@@ -482,6 +485,11 @@ impl MemoryStore {
                 self.save_sessions(project.clone(), sessions)
             }
             StoreCommand::SaveDismissedUpdate(version) => self.save_dismissed_update(version),
+            StoreCommand::SaveDraft {
+                project,
+                session,
+                draft,
+            } => self.save_prompt_draft(project.clone(), session.clone(), draft),
             StoreCommand::Delete { project, session } => {
                 self.delete_records(project.clone(), session.clone())
             }
@@ -618,6 +626,12 @@ impl MemoryStore {
     pub fn update_loads(&self) -> usize {
         locked(&self.state).update_loads
     }
+
+    /// The saved unsent prompt of `session`, `None` when none is saved (an empty draft
+    /// removes the saved one, and so does deleting the session).
+    pub fn prompt_draft(&self, session: &SessionId) -> Option<PromptDraft> {
+        locked(&self.state).drafts.get(session).cloned()
+    }
 }
 
 impl Store for MemoryStore {
@@ -713,6 +727,7 @@ impl Store for MemoryStore {
         if std::mem::take(&mut state.fail_next_delete) {
             return Err(simulated_failure(format!("memory/{session}.jsonl")));
         }
+        state.drafts.remove(&session);
         state.updates.remove(&(project, session));
         Ok(())
     }
@@ -761,6 +776,29 @@ impl Store for MemoryStore {
             return Err(simulated_failure("memory/update.json".into()));
         }
         state.dismissed_update = Some(version.to_owned());
+        Ok(())
+    }
+
+    fn load_prompt_draft(
+        &self,
+        _project: ProjectId,
+        session: SessionId,
+    ) -> Result<PromptDraft, StoreError> {
+        Ok(self.prompt_draft(&session).unwrap_or_default())
+    }
+
+    fn save_prompt_draft(
+        &self,
+        _project: ProjectId,
+        session: SessionId,
+        draft: &PromptDraft,
+    ) -> Result<(), StoreError> {
+        let mut state = locked(&self.state);
+        if draft.is_empty() {
+            state.drafts.remove(&session);
+        } else {
+            state.drafts.insert(session, draft.clone());
+        }
         Ok(())
     }
 }
@@ -1795,6 +1833,62 @@ mod tests {
     }
     use crate::session::{Scope, Status, Workspace};
     use crate::settings::Level;
+
+    #[test]
+    fn memory_store_keeps_a_saved_draft_and_an_empty_one_removes_it() {
+        let store = MemoryStore::new();
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        let draft = PromptDraft {
+            text: "hi".into(),
+            attachments: vec!["/tmp/a.png".into()],
+        };
+        store.send(StoreCommand::SaveDraft {
+            project: project.clone(),
+            session: session.clone(),
+            draft: draft.clone(),
+        });
+        assert_eq!(store.prompt_draft(&session), Some(draft.clone()));
+        assert_eq!(
+            store
+                .load_prompt_draft(project.clone(), session.clone())
+                .unwrap(),
+            draft
+        );
+        store.send(StoreCommand::SaveDraft {
+            project: project.clone(),
+            session: session.clone(),
+            draft: PromptDraft::default(),
+        });
+        assert_eq!(store.prompt_draft(&session), None);
+        assert_eq!(
+            store.load_prompt_draft(project, session).unwrap(),
+            PromptDraft::default()
+        );
+        assert!(store.take_events().is_empty());
+    }
+
+    #[test]
+    fn memory_store_delete_removes_the_draft() {
+        let store = MemoryStore::new();
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        let draft = PromptDraft {
+            text: "hi".into(),
+            attachments: Vec::new(),
+        };
+        store
+            .save_prompt_draft(project.clone(), session.clone(), &draft)
+            .unwrap();
+        let other = SessionId::new();
+        store
+            .save_prompt_draft(project.clone(), other.clone(), &draft)
+            .unwrap();
+        store.send(StoreCommand::Delete {
+            project,
+            session: session.clone(),
+        });
+        assert_eq!(store.prompt_draft(&session), None);
+        assert_eq!(store.prompt_draft(&other), Some(draft));
+    }
 
     #[test]
     fn settling_stops_once_nothing_more_is_reported() {

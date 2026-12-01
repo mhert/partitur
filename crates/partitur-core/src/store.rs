@@ -15,6 +15,7 @@ use thiserror::Error;
 
 use crate::ids::{ProjectId, SessionId};
 use crate::project::Project;
+use crate::prompt_draft::PromptDraft;
 use crate::record::TranscriptRecord;
 use crate::session::Session;
 use crate::settings::ProjectSettings;
@@ -155,6 +156,31 @@ pub trait Store: Send {
     ///
     /// Returns [`StoreError`] when the version cannot be written.
     fn save_dismissed_update(&self, version: &str) -> Result<(), StoreError>;
+
+    /// Loads the unsent prompt of `session`, a session of `project`; a session that has none
+    /// saved yields an empty draft. Attachments whose files are gone are left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the saved draft cannot be read or understood.
+    fn load_prompt_draft(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+    ) -> Result<PromptDraft, StoreError>;
+
+    /// Replaces the saved unsent prompt of `session`, a session of `project`, with `draft`; an
+    /// [empty](PromptDraft::is_empty) draft removes the saved one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the draft cannot be written or removed.
+    fn save_prompt_draft(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+        draft: &PromptDraft,
+    ) -> Result<(), StoreError>;
 }
 
 /// Correlates a [`StoreCommand::Load`] with the [`StoreEvent::Loaded`] that answers it.
@@ -198,6 +224,17 @@ pub enum StoreCommand {
     },
     /// Replaces the stored dismissed release version, as [`Store::save_dismissed_update`] does.
     SaveDismissedUpdate(String),
+    /// Replaces the saved unsent prompt of `session`, as [`Store::save_prompt_draft`] does.
+    /// Like an [`Append`](Self::Append), it is dropped when queued after the session's
+    /// [`Delete`](Self::Delete).
+    SaveDraft {
+        /// The project the session belongs to.
+        project: ProjectId,
+        /// The session whose draft it is.
+        session: SessionId,
+        /// The draft; an empty one removes the saved draft.
+        draft: PromptDraft,
+    },
     /// Loads every record of `session`, after every write queued before it; answered with
     /// [`StoreEvent::Loaded`].
     Load {
@@ -212,7 +249,7 @@ pub enum StoreCommand {
 
 impl StoreCommand {
     /// The command's name in a [`StoreEvent::Failed`]: `append`, `save projects`,
-    /// `save sessions`, `save update`, `delete` or `load`.
+    /// `save sessions`, `save update`, `delete`, `load` or `save draft`.
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
@@ -222,6 +259,7 @@ impl StoreCommand {
             Self::SaveDismissedUpdate(_) => "save update",
             Self::Delete { .. } => "delete",
             Self::Load { .. } => "load",
+            Self::SaveDraft { .. } => "save draft",
         }
     }
 
@@ -231,7 +269,8 @@ impl StoreCommand {
         match self {
             Self::Append { session, .. }
             | Self::Delete { session, .. }
-            | Self::Load { session, .. } => Some(session),
+            | Self::Load { session, .. }
+            | Self::SaveDraft { session, .. } => Some(session),
             Self::SaveProjects(_) | Self::SaveSessions { .. } | Self::SaveDismissedUpdate(_) => {
                 None
             }
@@ -384,10 +423,15 @@ mod tests {
         };
         let projects = StoreCommand::SaveProjects(Vec::new());
         let sessions = StoreCommand::SaveSessions {
-            project,
+            project: project.clone(),
             sessions: Vec::new(),
         };
-        let named: Vec<_> = [&append, &projects, &sessions, &delete, &load]
+        let draft = StoreCommand::SaveDraft {
+            project,
+            session: session.clone(),
+            draft: PromptDraft::default(),
+        };
+        let named: Vec<_> = [&append, &projects, &sessions, &delete, &load, &draft]
             .iter()
             .map(|command| (command.name(), command.session().cloned()))
             .collect();
@@ -398,7 +442,8 @@ mod tests {
                 ("save projects", None),
                 ("save sessions", None),
                 ("delete", Some(session.clone())),
-                ("load", Some(session)),
+                ("load", Some(session.clone())),
+                ("save draft", Some(session)),
             ]
         );
     }
