@@ -505,7 +505,14 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
             flow::sync(state)
         }
         Message::Git(event) => git_event(state, event),
-        Message::Store(event) => store_event(state, event),
+        Message::Store(event) => {
+            let indexed = matches!(event, StoreEvent::SearchIndexed);
+            let task = store_event(state, event);
+            if indexed {
+                jump::indexed(state);
+            }
+            task
+        }
         Message::Files(event) => {
             files_event(state, event);
             Task::none()

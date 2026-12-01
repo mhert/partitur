@@ -20,8 +20,9 @@
 //! the part says `Searching…`; while a newer query runs it keeps the last answer, so it does not
 //! flicker as the user types, and only the answer to the latest query counts. When the search
 //! found nothing it says `Nothing found in conversations`, which then speaks for both parts, and
-//! while the store still indexes older sessions it adds `Still indexing older sessions…`. A
-//! shorter query that matches no title says `No session matches`.
+//! while the store still indexes older sessions it adds `Still indexing older sessions…`. Once
+//! the store has indexed them all, the query is sent again, so the sessions indexed since are
+//! searched too. A shorter query that matches no title says `No session matches`.
 //!
 //! A row names the session, then its project and, for a spawned session, the session it
 //! was spawned from, and carries its status pill. One row is highlighted; the arrow keys
@@ -348,6 +349,19 @@ fn search(state: &mut State) {
     panel.request = Some(request);
     let scopes = search_scopes(&state.app.tree(), panel.include_archived);
     state.search.search(request, panel.query.clone(), scopes);
+}
+
+/// Sends the open panel's query again once the store has indexed every older session, so that
+/// sessions indexed only after the last answer are searched too; a panel that does not search
+/// the conversations sends nothing. The last answer stays until the new one arrives.
+pub fn indexed(state: &mut State) {
+    if state
+        .jump
+        .as_ref()
+        .is_some_and(|panel| panel.request.is_some())
+    {
+        search(state);
+    }
 }
 
 /// Applies what the search port answered: the hits of the open panel's latest request replace
@@ -1481,6 +1495,50 @@ mod tests {
         );
 
         assert!(!shows(&fixture.state, "Still indexing older sessions…"));
+    }
+
+    #[test]
+    fn the_query_is_sent_again_once_the_store_has_indexed_every_session() {
+        let (mut fixture, _other, _dir) = open_panel();
+        apply(&mut fixture.state, [JumpMessage::Query("nginx".into())]);
+        let first = latest(&fixture.state);
+        answer(
+            &mut fixture.state,
+            first,
+            vec![hit(&fixture.child, "set up nginx")],
+        );
+
+        let _task = update_app(
+            &mut fixture.state,
+            Message::Store(partitur_core::StoreEvent::SearchIndexed),
+        );
+
+        let requests = fixture.search.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[1].0, latest(&fixture.state));
+        assert_ne!(requests[1].0, first);
+        assert_eq!(requests[1].1, "nginx");
+        // The last answer stays while the new one runs.
+        assert!(shown_in_row(&fixture.state, &fixture.child, "set up nginx"));
+        assert!(!shows(&fixture.state, "Searching…"));
+    }
+
+    #[test]
+    fn indexing_sends_nothing_without_a_search_of_the_conversations() {
+        let (mut fixture, _other, _dir) = open_panel();
+        apply(&mut fixture.state, [JumpMessage::Query("ng".into())]);
+
+        let _task = update_app(
+            &mut fixture.state,
+            Message::Store(partitur_core::StoreEvent::SearchIndexed),
+        );
+        apply(&mut fixture.state, [JumpMessage::Close]);
+        let _task = update_app(
+            &mut fixture.state,
+            Message::Store(partitur_core::StoreEvent::SearchIndexed),
+        );
+
+        assert!(fixture.search.requests().is_empty());
     }
 
     #[test]
