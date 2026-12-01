@@ -189,10 +189,6 @@ pub struct LoadId(pub u64);
 
 /// One write or load queued through a [`StoreQueue`].
 #[derive(Debug, Clone, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "almost every command is an append, which a box would only make allocate again"
-)]
 pub enum StoreCommand {
     /// Appends `record` to the log of `session`, a session of `project`, as
     /// [`Store::append_record`] does.
