@@ -129,6 +129,15 @@ pub enum BareKey {
     Digit(u8),
 }
 
+/// A step through the sessions in the order the Projects tree lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Neighbour {
+    /// The session above.
+    Previous,
+    /// The session below.
+    Next,
+}
+
 /// How often the current time the activity column tells from is brought up to date.
 const TICK: Duration = Duration::from_secs(30);
 
@@ -155,6 +164,8 @@ pub enum Message {
     Projects(ProjectsMessage),
     /// The user picked a session, on any tab: the Session tab shows it.
     SelectSession(SessionId),
+    /// The user asked for the session above or below the current one in the tree.
+    NeighbourSession(Neighbour),
     /// An interaction on the Session tab.
     Session(SessionMessage),
     /// An interaction on the Env tab.
@@ -554,6 +565,9 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         {
             Task::none()
         }
+        // Stepping to another session waits for the jump panel too, which lists them itself.
+        Message::NeighbourSession(_) if modal_open(state) => Task::none(),
+        Message::NeighbourSession(step) => projects_view::neighbour(state, step),
         Message::SelectTab(tab) if !tab_enabled(state, tab) => Task::none(),
         Message::SelectTab(tab) => {
             state.tab = tab;
@@ -894,7 +908,8 @@ fn covered<'a, 't>(
 }
 
 /// The keyboard shortcuts (Ctrl+F opens the search panel; Ctrl+1 to Ctrl+5 select a tab;
-/// Shift+Tab selects the tab before; the bare keys Tab, the arrows, Enter, Escape, N, A, D, G, F2 and 1 to 6 go to whoever answers
+/// Shift+Tab selects the tab before; Alt+↑ and Alt+↓ open the session above or below; the
+/// bare keys Tab, the arrows, Enter, Escape, N, A, D, G, F2 and 1 to 6 go to whoever answers
 /// to them),
 /// the desktop's changes between light and dark, the window's changes of its scale factor and
 /// of its focus, and a tick every 30 seconds. When the toolbar draws the window's buttons,
@@ -991,6 +1006,18 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
         return bare_key(&key)
             .filter(|bare| !(repeat && *bare == BareKey::Enter))
             .map(Message::Key);
+    }
+    // Alt and an arrow, and only that, steps to the session above or below.
+    if modifiers == keyboard::Modifiers::ALT {
+        match key.as_ref() {
+            keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
+                return Some(Message::NeighbourSession(Neighbour::Previous));
+            }
+            keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
+                return Some(Message::NeighbourSession(Neighbour::Next));
+            }
+            _ => {}
+        }
     }
     // Shift and Tab, and only that, goes back through the tabs, held down like Tab.
     if modifiers == keyboard::Modifiers::SHIFT
@@ -2234,6 +2261,36 @@ mod tests {
         assert_eq!(state.tab, Tab::Projects);
         assert_eq!(state.jump, None);
         assert_eq!(state.error, None);
+    }
+
+    #[test]
+    fn alt_and_the_arrows_ask_for_the_neighbouring_session() {
+        let named = |named: key::Named, modifiers| keyboard::Event::KeyPressed {
+            key: Key::Named(named),
+            modified_key: Key::Named(named),
+            physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        };
+
+        assert_eq!(
+            shortcut(named(key::Named::ArrowUp, Modifiers::ALT)),
+            Some(Message::NeighbourSession(Neighbour::Previous))
+        );
+        assert_eq!(
+            shortcut(named(key::Named::ArrowDown, Modifiers::ALT)),
+            Some(Message::NeighbourSession(Neighbour::Next))
+        );
+        assert_eq!(
+            shortcut(named(
+                key::Named::ArrowDown,
+                Modifiers::ALT | Modifiers::SHIFT
+            )),
+            None
+        );
+        assert_eq!(shortcut(named(key::Named::ArrowLeft, Modifiers::ALT)), None);
     }
 
     /// How many cancels `backend` was asked for.

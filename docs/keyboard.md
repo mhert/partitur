@@ -14,6 +14,10 @@ command key.
   [review](sessions.md#reviews), on every tab, and opens its Spec tab for a gate or its Review
   tab for a review (a session waiting at both shows its gate); a child whose gate waits for
   its orchestrator is skipped. It does nothing when no session waits for you.
+- `Alt ↑` and `Alt ↓` open the session above or below the selected one in the Projects tree,
+  on every tab and in the prompt box, skipping folded projects and archived sessions and
+  stopping at the first and the last. The tab stays when the new session has it, otherwise
+  the Session tab shows.
 - `Ctrl F` (`⌘F` on macOS) opens the search panel; the toolbar's `Search sessions` button does
   the same. Type to filter the sessions of all open projects by title, move with the arrow
   keys, `Enter` opens the highlighted session, `Escape` closes the panel. Sessions waiting for

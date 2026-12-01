@@ -76,7 +76,7 @@ use partitur_core::{
     StepCell, TreeModel, age_label, day_month,
 };
 
-use crate::app::{self, Message, State, Tab, report};
+use crate::app::{self, Message, Neighbour, State, Tab, report};
 use crate::confirm_sheet::{self, Action};
 use crate::ellipsis::{keep_end, keep_head, keep_start};
 use crate::icon::{self, Icon, icon};
@@ -357,6 +357,37 @@ pub fn select(state: &mut State, session: SessionId) -> Task<Message> {
     pick(state, session);
     settle(state);
     Task::none()
+}
+
+/// Opens the session above or below the current one, as `step` asks, in the order the tree
+/// lists its rows: folded projects and the sessions folded under another are skipped, and
+/// archived sessions are not listed. At the first or the last row, or when the current
+/// session is not among the rows, nothing happens; with no current session `Next` opens the
+/// first row. The tab stays when the new session has it enabled, otherwise the Session tab
+/// shows.
+pub(crate) fn neighbour(state: &mut State, step: Neighbour) -> Task<Message> {
+    let rows = state.app.tree().visible_sessions(&HashSet::new());
+    let target = match state.app.current_session() {
+        Some(current) => rows
+            .iter()
+            .position(|row| *row == current)
+            .and_then(|at| match step {
+                Neighbour::Previous => at.checked_sub(1),
+                Neighbour::Next => at.checked_add(1),
+            })
+            .and_then(|at| rows.get(at)),
+        None if step == Neighbour::Next => rows.first(),
+        None => None,
+    };
+    let Some(target) = target.cloned() else {
+        return Task::none();
+    };
+    let tab = state.tab;
+    let task = select(state, target);
+    if app::tab_enabled(state, tab) {
+        state.tab = tab;
+    }
+    task
 }
 
 /// Makes the session current and shows it, after the title field closed.

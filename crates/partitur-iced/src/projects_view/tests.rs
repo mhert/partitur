@@ -3255,3 +3255,135 @@ fn an_idle_session_shows_its_known_context() {
     assert!(shows_within(&mut ui, "idle", row));
     assert!(shows_within(&mut ui, "68k / 1M", row));
 }
+
+/// Two projects, the first with two sessions and the second with one, the sessions as the
+/// tree lists them top to bottom, and the files fake that opens folders; the dirs must
+/// outlive the state.
+fn three_sessions() -> (State, Vec<SessionId>, MemoryFiles, [TempDir; 2]) {
+    let first = project_dir();
+    let second = temp_dir();
+    let (mut state, _backend, _, files) = state_with_project_and_files(&first);
+    let project =
+        partitur_core::testing::open_project(&mut state.app, &files, second.path()).unwrap();
+    state.app.new_session(project, Scope::Project).unwrap();
+    let rows = state
+        .app
+        .tree()
+        .visible_sessions(&std::collections::HashSet::new());
+    assert_eq!(rows.len(), 3);
+    (state, rows, files, [first, second])
+}
+
+/// Asks for the session above or below the current one, as Alt and an arrow do.
+fn step(state: &mut State, step: crate::app::Neighbour) {
+    let _task = update(state, crate::app::Message::NeighbourSession(step));
+}
+
+#[test]
+fn the_neighbouring_session_follows_the_trees_order_and_stops_at_the_ends() {
+    use crate::app::Neighbour::{Next, Previous};
+    let (mut state, rows, _files, _dirs) = three_sessions();
+    let projects = state.app.tree().projects.clone();
+    assert!(projects[0].sessions.iter().any(|top| top.id == rows[1]));
+    assert!(projects[1].sessions.iter().any(|top| top.id == rows[2]));
+    select(&mut state, rows[0].clone());
+    state.tab = Tab::Session;
+
+    step(&mut state, Previous);
+    assert_eq!(state.app.current_session(), Some(rows[0].clone()));
+    step(&mut state, Next);
+    assert_eq!(state.app.current_session(), Some(rows[1].clone()));
+    step(&mut state, Next);
+    assert_eq!(state.app.current_session(), Some(rows[2].clone()));
+    assert_eq!(state.projects.cursor, Some(rows[2].clone()));
+    step(&mut state, Next);
+    assert_eq!(state.app.current_session(), Some(rows[2].clone()));
+    step(&mut state, Previous);
+    assert_eq!(state.app.current_session(), Some(rows[1].clone()));
+    assert_eq!(state.error, None);
+}
+
+#[test]
+fn the_neighbouring_session_skips_folded_projects_and_archived_sessions() {
+    use crate::app::Neighbour::{Next, Previous};
+    let (mut state, rows, files, _dirs) = three_sessions();
+    let second_project = state.app.tree().projects[1].id.clone();
+    // A third project after the second, so folding the second leaves a row to step to.
+    let third = temp_dir();
+    let project =
+        partitur_core::testing::open_project(&mut state.app, &files, third.path()).unwrap();
+    let last = state.app.new_session(project, Scope::Project).unwrap();
+    state.app.toggle_project(second_project).unwrap();
+    // The second session of the first project is archived.
+    state.app.archive(rows[1].clone()).unwrap();
+    select(&mut state, rows[0].clone());
+
+    step(&mut state, Next);
+    assert_eq!(state.app.current_session(), Some(last.clone()));
+    step(&mut state, Previous);
+    assert_eq!(state.app.current_session(), Some(rows[0].clone()));
+    assert_eq!(state.error, None);
+}
+
+#[test]
+fn the_neighbouring_session_keeps_the_tab_when_it_is_enabled() {
+    use crate::app::Neighbour::{Next, Previous};
+    let mut fixture = crate::test_support::plain();
+    let first = fixture.session.clone();
+    crate::test_support::end_at_the_design(&mut fixture.state, &first);
+    let project = fixture.state.app.tree().projects[0].id.clone();
+    let other = fixture
+        .state
+        .app
+        .new_session(project, Scope::Project)
+        .unwrap();
+    select(&mut fixture.state, first.clone());
+    let rows = fixture
+        .state
+        .app
+        .tree()
+        .visible_sessions(&std::collections::HashSet::new());
+    let towards_other = if rows[0] == first { Next } else { Previous };
+    let back = if towards_other == Next {
+        Previous
+    } else {
+        Next
+    };
+
+    fixture.state.tab = Tab::Env;
+    step(&mut fixture.state, towards_other);
+    assert_eq!(fixture.state.app.current_session(), Some(other.clone()));
+    assert_eq!(fixture.state.tab, Tab::Env);
+
+    fixture.state.tab = Tab::Projects;
+    step(&mut fixture.state, back);
+    assert_eq!(fixture.state.app.current_session(), Some(first.clone()));
+    assert_eq!(fixture.state.tab, Tab::Projects);
+
+    // The other session reports no workflow, so its Spec tab is disabled.
+    fixture.state.tab = Tab::Spec;
+    step(&mut fixture.state, towards_other);
+    assert_eq!(fixture.state.app.current_session(), Some(other));
+    assert_eq!(fixture.state.tab, Tab::Session);
+}
+
+#[test]
+fn the_neighbouring_session_waits_while_a_sheet_or_the_jump_panel_is_open() {
+    use crate::app::Neighbour::Next;
+    let (mut state, rows, _files, _dirs) = three_sessions();
+    select(&mut state, rows[0].clone());
+
+    let _task = update(
+        &mut state,
+        crate::app::Message::Jump(crate::jump::JumpMessage::Open),
+    );
+    assert!(state.jump.is_some());
+    step(&mut state, Next);
+    assert_eq!(state.app.current_session(), Some(rows[0].clone()));
+    state.jump = None;
+
+    apply(&mut state, [ProjectsMessage::Archive(rows[0].clone())]);
+    assert!(state.confirm.is_some());
+    step(&mut state, Next);
+    assert_eq!(state.app.current_session(), Some(rows[0].clone()));
+}

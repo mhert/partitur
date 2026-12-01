@@ -3,7 +3,8 @@
 //! digit, and Ctrl+K opens the jump panel instead of typing its letter. The platform's word
 //! modifier (Ctrl, ⌥ on macOS) with Backspace or Delete deletes the word before or after the
 //! cursor, or only the selection when there is one. Escape is left to the window, where it
-//! stops the running turn, and the box keeps the focus. Everything else edits as usual.
+//! stops the running turn, and the box keeps the focus. Alt+↑ and Alt+↓ open the session
+//! above or below, as they do outside the box. Everything else edits as usual.
 //!
 //! [`PromptKeys`] is what the binding needs to know about the box beyond the key itself; it
 //! is taken from the box's content where the box is drawn.
@@ -11,7 +12,7 @@
 use iced::keyboard::{self, key};
 use iced::widget::text_editor::{self, Binding, Motion};
 
-use crate::app::{self, Message};
+use crate::app::{self, Message, Neighbour};
 use crate::jump::JumpMessage;
 
 use super::SessionMessage;
@@ -54,7 +55,15 @@ pub(super) fn binding(press: text_editor::KeyPress, keys: &PromptKeys) -> Option
     }
     let shift = press.modifiers.shift();
     let jump = press.modifiers.jump();
+    let alt_only = press.modifiers == keyboard::Modifiers::ALT;
     match press.key.as_ref() {
+        // Alt and an arrow step to another session, as they do outside the box.
+        keyboard::Key::Named(key::Named::ArrowUp) if alt_only => Some(Binding::Custom(
+            Message::NeighbourSession(Neighbour::Previous),
+        )),
+        keyboard::Key::Named(key::Named::ArrowDown) if alt_only => {
+            Some(Binding::Custom(Message::NeighbourSession(Neighbour::Next)))
+        }
         keyboard::Key::Named(key::Named::Enter) if !shift => Some(if keys.running {
             Binding::Sequence(Vec::new())
         } else {
@@ -96,6 +105,7 @@ mod tests {
     use iced::widget::text_editor::{self, Binding, Motion};
 
     use super::{PromptKeys, binding};
+    use crate::app::{Message, Neighbour};
 
     fn key_press(key: Key, modifiers: Modifiers) -> text_editor::KeyPress {
         text_editor::KeyPress {
@@ -173,6 +183,33 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn alt_and_the_arrows_in_the_prompt_step_to_the_neighbouring_session() {
+        assert_eq!(
+            binding(
+                key_press(Key::Named(key::Named::ArrowUp), Modifiers::ALT),
+                &IDLE
+            ),
+            Some(Binding::Custom(Message::NeighbourSession(
+                Neighbour::Previous
+            )))
+        );
+        assert_eq!(
+            binding(
+                key_press(Key::Named(key::Named::ArrowDown), Modifiers::ALT),
+                &IDLE
+            ),
+            Some(Binding::Custom(Message::NeighbourSession(Neighbour::Next)))
+        );
+        assert_eq!(
+            binding(
+                key_press(Key::Named(key::Named::ArrowDown), Modifiers::empty()),
+                &IDLE
+            ),
+            Some(Binding::Move(Motion::Down))
+        );
     }
 
     #[test]
