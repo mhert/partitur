@@ -51,10 +51,6 @@ pub(crate) fn encode(text: &str) -> String {
 
 /// The text a search line holds, with its escapes undone. A backslash before any other
 /// letter stands for that letter, and a lone backslash at the end stays.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the session search cuts its snippets with it")
-)]
 pub(crate) fn decode(line: &str) -> String {
     let mut text = String::with_capacity(line.len());
     let mut letters = line.chars();

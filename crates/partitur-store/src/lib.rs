@@ -5,6 +5,7 @@ pub mod file_store;
 pub mod files;
 pub mod lock;
 pub mod paths;
+mod search_match;
 mod search_text;
 mod settings_file;
 pub mod writer;
