@@ -6,7 +6,7 @@
 //! two, where a typo is a letter missing, added, changed or swapped with its neighbour, and the
 //! word is compared with the closest start of the message's word. A session is found when each
 //! word of the query matches somewhere in it. It ranks best when the whole query stands in one
-//! message as a phrase, next when every word matches in one message, and last when the words
+//! message as a phrase that starts at a word, next when every word matches in one message, and last when the words
 //! are spread over several messages. Among the messages of one tier the one with the fewest
 //! words matched by typo is chosen, then a prompt of the user over the rest, then the earliest.
 //! The snippet is that message's text, cut to [`SNIPPET_CHARS`] chars around its first match.
@@ -86,7 +86,7 @@ pub(crate) fn best_match(query: &Query, file: &str) -> Option<(HitRank, String)>
         let covered = matcher.cover(text);
         spread.add(covered, prompt, text);
         if covered.iter().all(Option::is_some) {
-            let tier = if text.contains(&query.phrase) {
+            let tier = if holds_phrase(text, &query.phrase) {
                 MatchTier::Phrase
             } else {
                 MatchTier::OneMessage
@@ -117,6 +117,26 @@ pub(crate) fn best_match(query: &Query, file: &str) -> Option<(HitRank, String)>
         return Some((rank, snippet(best.text, best.at)));
     }
     spread.rank()
+}
+
+/// Whether the encoded line `text` holds `phrase` starting at a word: at the start of the
+/// line or after a char that is not a letter or digit, where an escape counts as the char it
+/// stands for.
+fn holds_phrase(text: &str, phrase: &str) -> bool {
+    text.match_indices(phrase)
+        .any(|(at, _)| starts_word(text.get(..at).unwrap_or_default()))
+}
+
+/// Whether a word may start right after the encoded text `before`: it is empty, ends in a
+/// char that is not a letter or digit, or ends in the letter of an escape.
+fn starts_word(before: &str) -> bool {
+    let mut letters = before.chars().rev();
+    match letters.next() {
+        Some(last) if last.is_alphanumeric() => {
+            letters.take_while(|&letter| letter == '\\').count() % 2 == 1
+        }
+        _ => true,
+    }
 }
 
 /// The best line of a session that matches every word, with its sort key: its tier, the
@@ -500,6 +520,21 @@ mod tests {
 
         assert_eq!(found.tier, MatchTier::Phrase);
         assert_eq!(search("ors head", "A cors headers"), None);
+    }
+
+    #[test]
+    fn a_phrase_must_start_at_a_word() {
+        let (found, _) = search("ors head", "A cors headers ors").unwrap();
+        assert_eq!(found.tier, MatchTier::OneMessage);
+
+        let (found, _) = search("ors head", "A cors headers ors heads").unwrap();
+        assert_eq!(found.tier, MatchTier::Phrase);
+        let (found, _) = search("ors head", "A ors heads").unwrap();
+        assert_eq!(found.tier, MatchTier::Phrase);
+        let (found, _) = search("ors head", "A x\\nors heads").unwrap();
+        assert_eq!(found.tier, MatchTier::Phrase);
+        let (found, _) = search("ors head", "A ors x\\\\nors heads").unwrap();
+        assert_eq!(found.tier, MatchTier::OneMessage);
     }
 
     #[test]
