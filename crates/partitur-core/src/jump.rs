@@ -1,4 +1,4 @@
-//! The ranking behind the jump panel: which sessions of the project tree a search lists, and
+//! The ranking behind the search panel: which sessions of the project tree a search lists, and
 //! in what order.
 //!
 //! [`JumpModel::build`] walks every live session of every project in the tree's order, each
@@ -29,7 +29,7 @@ use crate::search::{HitRank, SearchHit, SearchScope};
 use crate::session::Status;
 use crate::view_model::{SessionNode, TreeModel, background_shown};
 
-/// A session the jump panel can take the user to, with what its row shows and what the query
+/// A session the search panel can take the user to, with what its row shows and what the query
 /// is matched against.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JumpEntry {
@@ -110,7 +110,7 @@ impl JumpModel {
     }
 }
 
-/// The jump panel's list when the conversations are searched too: the sessions whose title and
+/// The search panel's list when the conversations are searched too: the sessions whose title and
 /// context match, and the ones only their conversation matches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchModel {
