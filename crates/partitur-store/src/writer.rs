@@ -1797,6 +1797,12 @@ mod tests {
         store
             .save_prompt_draft(project.clone(), session.clone(), &draft)
             .unwrap();
+        assert_eq!(
+            store
+                .load_prompt_draft(project.clone(), session.clone())
+                .unwrap(),
+            draft
+        );
         writer.send(save_draft(&project, &session, "queued"));
 
         assert_eq!(
