@@ -5,11 +5,14 @@
 //! every session it names and sends one [`SearchEvent::Found`] with a hit for each session
 //! whose file matches, ranked and with a snippet as [`best_match`] finds them; when the
 //! receiver [`DiskSearch::start`] returned is gone the event is dropped. A missing or
-//! unreadable search file is skipped, and a query without a word is answered with no hits.
+//! unreadable search file is skipped, and a query without a word is answered with no hits. A
+//! file is read as UTF-8 with every invalid sequence replaced, so that a file a crash cut in
+//! the middle of a letter is still searched.
 //!
 //! The worker shares the files of a query out among itself and up to [`MAX_SCAN_THREADS`] - 1
 //! scoped threads (`search-<n>`), as many as the machine runs at once, each taking the next
-//! file not yet taken; a scoped thread that does not start leaves its share to the others.
+//! file not yet taken; a scoped thread that does not start leaves its share to the others, and
+//! the share of one that panicked is lost and logged.
 //! Each file is read once. It is first matched with the words of the query only at word
 //! starts, and only a file found that way nowhere is matched again allowing typos, which is
 //! what makes matching slow. The typo hits count only when fewer than [`TYPO_PASS_BELOW`]
@@ -208,7 +211,13 @@ fn search_files(
             })
             .collect();
         let mut shares = vec![scan.run()];
-        shares.extend(helpers.into_iter().filter_map(|helper| helper.join().ok()));
+        shares.extend(helpers.into_iter().filter_map(|helper| {
+            let joined = helper.join();
+            if joined.is_err() {
+                tracing::warn!("a thread of the session search ended in a panic");
+            }
+            joined.ok()
+        }));
         shares
     });
     if shares.iter().any(|share| share.superseded) {
@@ -256,9 +265,10 @@ impl Scan<'_> {
                 break;
             }
             let path = self.paths.search_file(&scope.project, &scope.session);
-            let Ok(file) = std::fs::read_to_string(path) else {
+            let Ok(bytes) = std::fs::read(path) else {
                 continue;
             };
+            let file = String::from_utf8_lossy(&bytes);
             if let Some(hit) = hit(scope, self.query, &file, false) {
                 self.exact.fetch_add(1, Ordering::Relaxed);
                 share.exact.push(hit);
@@ -298,7 +308,7 @@ mod disk_search {
     use partitur_core::{HitRank, MatchTier, ProjectId, SessionId};
 
     use super::*;
-    use crate::SEARCH_HEADER;
+    use crate::search_text::header;
 
     /// The next event `events` brings, failing the test once none came for ten seconds.
     fn next_event(events: &mut UnboundedReceiver<SearchEvent>) -> SearchEvent {
@@ -320,7 +330,7 @@ mod disk_search {
         };
         let path = StatePaths::under(data).search_file(project, &scope.session);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, format!("{SEARCH_HEADER}\n{lines}")).unwrap();
+        fs::write(path, format!("{}\n{lines}", header(0))).unwrap();
         scope
     }
 
@@ -455,6 +465,56 @@ mod disk_search {
 
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].session, found.session);
+    }
+
+    #[test]
+    fn a_file_cut_in_the_middle_of_a_letter_is_searched() {
+        let data = tempfile::tempdir().unwrap();
+        let scope = session(data.path(), &ProjectId::new(), "A cors");
+        let path = StatePaths::under(data.path()).search_file(&scope.project, &scope.session);
+        let mut bytes = fs::read(&path).unwrap();
+        // The first byte of the two of `ä`.
+        bytes.extend_from_slice(b" \xc3");
+        fs::write(&path, bytes).unwrap();
+
+        let hits = hits(data.path(), "cors", vec![scope.clone()]);
+
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session, scope.session);
+    }
+
+    #[test]
+    fn a_thread_that_panicked_loses_only_its_share() {
+        let data = tempfile::tempdir().unwrap();
+        let project = ProjectId::new();
+        let sessions = vec![
+            session(data.path(), &project, "A cors"),
+            session(data.path(), &project, "A cors"),
+        ];
+        let paths = StatePaths::under(data.path());
+        let broke = std::sync::atomic::AtomicBool::new(false);
+        let checks = AtomicUsize::new(0);
+        // The helper thread breaks at its first file, and the calling thread waits for that
+        // before its own first file, so each takes one.
+        let current = || {
+            if std::thread::current().name() == Some("search-1") {
+                broke.store(true, Ordering::SeqCst);
+                panic!("the helper broke");
+            }
+            if checks.fetch_add(1, Ordering::SeqCst) == 0 {
+                return true;
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !broke.load(Ordering::SeqCst) {
+                assert!(Instant::now() < deadline, "the helper never ran");
+                std::thread::yield_now();
+            }
+            true
+        };
+
+        let hits = search_files(&paths, "cors", &sessions, &current, 2).unwrap();
+
+        assert_eq!(hits.len(), 1);
     }
 
     #[test]
