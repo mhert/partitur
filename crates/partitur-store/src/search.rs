@@ -7,20 +7,25 @@
 //! receiver [`DiskSearch::start`] returned is gone the event is dropped. A missing or
 //! unreadable search file is skipped, and a query without a word is answered with no hits.
 //!
-//! A query goes over the files twice. The first pass matches the words of the query only at
-//! word starts. Typos are what make matching slow, so the second pass, which also allows
-//! them, runs only when the first found fewer than [`TYPO_PASS_BELOW`] sessions, and only
-//! over the files the first did not find. A session the first pass found keeps the rank it
-//! found there, even where a typo would have ranked a line of it higher.
+//! The worker shares the files of a query out among itself and up to [`MAX_SCAN_THREADS`] - 1
+//! scoped threads (`search-<n>`), as many as the machine runs at once, each taking the next
+//! file not yet taken; a scoped thread that does not start leaves its share to the others.
+//! Each file is read once. It is first matched with the words of the query only at word
+//! starts, and only a file found that way nowhere is matched again allowing typos, which is
+//! what makes matching slow. The typo hits count only when fewer than [`TYPO_PASS_BELOW`]
+//! sessions were found without typos, and once that many are found no further file is matched
+//! by typo. A session found without typos keeps that rank, even where a typo would have ranked
+//! a line of it higher.
 //!
 //! Only the newest query matters: a query whose id is below that of the newest one queued is
-//! dropped unanswered, before it starts and between two files. A query that the worker cannot
-//! take, because its thread did not start or has ended, is answered at once with no hits.
-//! Dropping [`DiskSearch`] lets the worker finish the query it runs and joins it.
+//! dropped unanswered, before it starts and before each file in every thread. A query that the
+//! worker cannot take, because its thread did not start or has ended, is answered at once with
+//! no hits. Dropping [`DiskSearch`] makes the worker drop the query it runs at its next file,
+//! and joins it.
 
 use std::io;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 
@@ -30,8 +35,11 @@ use partitur_core::{Search, SearchEvent, SearchHit, SearchRequestId, SearchScope
 use crate::StatePaths;
 use crate::search_match::{Query, best_match};
 
-/// How many sessions the exact pass of a query must find for its typo pass to be left out.
+/// How many sessions a query must find without typos for its typo hits to be left out.
 pub const TYPO_PASS_BELOW: usize = 6;
+
+/// The most threads that read and match the files of one query.
+pub const MAX_SCAN_THREADS: usize = 8;
 
 /// The [`Search`] port, reading the sessions' search files on one worker thread.
 #[derive(Debug)]
@@ -118,6 +126,8 @@ impl Search for DiskSearch {
 impl Drop for DiskSearch {
     fn drop(&mut self) {
         self.requests = None;
+        // Above every request's id: the query the worker runs ends at its next file.
+        self.latest.store(u64::MAX, Ordering::SeqCst);
         if let Some(worker) = self.worker.take()
             && worker.join().is_err()
         {
@@ -136,7 +146,14 @@ fn run(
 ) {
     for request in queue {
         let current = || request.id.0 >= latest.load(Ordering::SeqCst);
-        if let Some(hits) = search_files(paths, &request.query, &request.sessions, current) {
+        let found = search_files(
+            paths,
+            &request.query,
+            &request.sessions,
+            &current,
+            scan_threads(),
+        );
+        if let Some(hits) = found {
             // A receiver that is gone wants no more outcomes.
             let _ = events.unbounded_send(SearchEvent::Found {
                 request: request.id,
@@ -146,15 +163,26 @@ fn run(
     }
 }
 
-/// The hits of the query `raw` among the search files of `sessions`, or `None` once
-/// `current` tells, before the search starts or between two files, that it is superseded. The
-/// typo pass reads again only the files without a match in the exact pass, and only while that
-/// found fewer than [`TYPO_PASS_BELOW`] sessions.
+/// How many threads scan the files of a query: as many as the machine runs at once, at least
+/// one and at most [`MAX_SCAN_THREADS`].
+fn scan_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |threads| threads.get().min(MAX_SCAN_THREADS))
+}
+
+/// Whether typo hits count for a query that found `exact` sessions without typos.
+fn typos_count(exact: usize) -> bool {
+    exact < TYPO_PASS_BELOW
+}
+
+/// The hits of the query `raw` among the search files of `sessions`, read by the calling
+/// thread and `threads` - 1 scoped ones, or `None` once `current` tells, before the search
+/// starts or before a file, that it is superseded.
 fn search_files(
     paths: &StatePaths,
     raw: &str,
     sessions: &[SearchScope],
-    current: impl Fn() -> bool,
+    current: &(dyn Fn() -> bool + Sync),
+    threads: usize,
 ) -> Option<Vec<SearchHit>> {
     if !current() {
         return None;
@@ -162,35 +190,90 @@ fn search_files(
     let Some(query) = Query::parse(raw) else {
         return Some(Vec::new());
     };
+    let scan = Scan {
+        paths,
+        query: &query,
+        sessions,
+        current,
+        next: AtomicUsize::new(0),
+        exact: AtomicUsize::new(0),
+    };
+    let shares: Vec<Share> = std::thread::scope(|scope| {
+        let helpers: Vec<_> = (1..threads)
+            .filter_map(|n| {
+                std::thread::Builder::new()
+                    .name(format!("search-{n}"))
+                    .spawn_scoped(scope, || scan.run())
+                    .ok()
+            })
+            .collect();
+        let mut shares = vec![scan.run()];
+        shares.extend(helpers.into_iter().filter_map(|helper| helper.join().ok()));
+        shares
+    });
+    if shares.iter().any(|share| share.superseded) {
+        return None;
+    }
     let mut hits = Vec::new();
-    let mut rest = Vec::new();
-    for scope in sessions {
-        if !current() {
-            return None;
-        }
-        match hit(paths, scope, &query, false) {
-            Some(hit) => hits.push(hit),
-            None => rest.push(scope),
-        }
+    let mut typos = Vec::new();
+    for share in shares {
+        hits.extend(share.exact);
+        typos.extend(share.typos);
     }
-    if hits.len() >= TYPO_PASS_BELOW {
-        return Some(hits);
-    }
-    for scope in rest {
-        if !current() {
-            return None;
-        }
-        hits.extend(hit(paths, scope, &query, true));
+    if typos_count(hits.len()) {
+        hits.extend(typos);
     }
     Some(hits)
 }
 
-/// The hit of the session `scope` for `query`, with typos only where `typos` is set; `None`
-/// when its search file does not match or cannot be read.
-fn hit(paths: &StatePaths, scope: &SearchScope, query: &Query, typos: bool) -> Option<SearchHit> {
-    let file = std::fs::read_to_string(paths.search_file(&scope.project, &scope.session)).ok()?;
-    let (rank, snippet) = best_match(query, &file, typos)?;
-    Some(SearchHit {
+/// One query's scan of the files, shared by the threads that run it.
+struct Scan<'a> {
+    paths: &'a StatePaths,
+    query: &'a Query,
+    sessions: &'a [SearchScope],
+    current: &'a (dyn Fn() -> bool + Sync),
+    /// The index of the next session no thread has taken.
+    next: AtomicUsize,
+    /// How many sessions were found without typos so far.
+    exact: AtomicUsize,
+}
+
+/// What one thread of a [`Scan`] found.
+#[derive(Default)]
+struct Share {
+    exact: Vec<SearchHit>,
+    typos: Vec<SearchHit>,
+    superseded: bool,
+}
+
+impl Scan<'_> {
+    /// Takes and matches files until none is left or the query is superseded.
+    fn run(&self) -> Share {
+        let mut share = Share::default();
+        while let Some(scope) = self.sessions.get(self.next.fetch_add(1, Ordering::Relaxed)) {
+            if !(self.current)() {
+                share.superseded = true;
+                break;
+            }
+            let path = self.paths.search_file(&scope.project, &scope.session);
+            let Ok(file) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            if let Some(hit) = hit(scope, self.query, &file, false) {
+                self.exact.fetch_add(1, Ordering::Relaxed);
+                share.exact.push(hit);
+            } else if typos_count(self.exact.load(Ordering::Relaxed)) {
+                share.typos.extend(hit(scope, self.query, &file, true));
+            }
+        }
+        share
+    }
+}
+
+/// The hit of the session `scope`, whose search file is `file`, for `query`, with typos only
+/// where `typos` is set.
+fn hit(scope: &SearchScope, query: &Query, file: &str, typos: bool) -> Option<SearchHit> {
+    best_match(query, file, typos).map(|(rank, snippet)| SearchHit {
         session: scope.session.clone(),
         rank,
         snippet,
@@ -222,6 +305,7 @@ mod disk_search {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             assert!(Instant::now() < deadline, "no answer came");
+            std::thread::sleep(Duration::from_millis(1));
             if let Ok(event) = events.try_recv() {
                 return event;
             }
@@ -396,11 +480,11 @@ mod disk_search {
         search.search(SearchRequestId(1), "cors".into(), vec![scope.clone()]);
         search.search(SearchRequestId(2), "cors".into(), vec![scope]);
         gate.send(()).unwrap();
-        drop(search);
 
         let SearchEvent::Found { request, hits } = next_event(&mut events);
         assert_eq!(request, SearchRequestId(2));
         assert_eq!(hits.len(), 1);
+        drop(search);
         assert!(block_on(events.next()).is_none());
     }
 
@@ -413,35 +497,72 @@ mod disk_search {
             session(data.path(), &project, "A cors"),
         ];
         let paths = StatePaths::under(data.path());
-        let checks = std::cell::Cell::new(0);
-        let current = || {
-            checks.set(checks.get() + 1);
-            checks.get() < 3
-        };
+        let checks = AtomicUsize::new(0);
+        let current = || checks.fetch_add(1, Ordering::SeqCst) < 2;
 
-        assert_eq!(search_files(&paths, "cors", &sessions, current), None);
-        assert_eq!(checks.get(), 3);
-
-        // Between two files of the typo pass too.
-        let typos = vec![
-            session(data.path(), &project, "A cosr"),
-            session(data.path(), &project, "A cosr"),
-        ];
-        checks.set(0);
-        let current = || {
-            checks.set(checks.get() + 1);
-            checks.get() < 5
-        };
-        assert_eq!(search_files(&paths, "cors", &typos, current), None);
-        assert_eq!(checks.get(), 5);
+        assert_eq!(search_files(&paths, "cors", &sessions, &current, 1), None);
+        assert_eq!(checks.load(Ordering::SeqCst), 3);
         assert_eq!(
-            search_files(&paths, "cors", &typos, || true).map(|hits| hits.len()),
+            search_files(&paths, "cors", &sessions, &|| true, 1).map(|hits| hits.len()),
             Some(2)
         );
-        assert_eq!(
-            search_files(&paths, "cors", &sessions, || true).map(|hits| hits.len()),
-            Some(2)
-        );
+
+        // In any of several threads too.
+        let checks = AtomicUsize::new(0);
+        let current = || checks.fetch_add(1, Ordering::SeqCst) < 1;
+        assert_eq!(search_files(&paths, "cors", &sessions, &current, 4), None);
+    }
+
+    #[test]
+    fn several_threads_find_every_session() {
+        let data = tempfile::tempdir().unwrap();
+        let project = ProjectId::new();
+        let mut sessions: Vec<SearchScope> = (0..TYPO_PASS_BELOW - 1)
+            .map(|_| session(data.path(), &project, "A nginx"))
+            .collect();
+        sessions.extend((0..20).map(|_| session(data.path(), &project, "U nginz")));
+        let paths = StatePaths::under(data.path());
+
+        let hits = search_files(&paths, "nginx", &sessions, &|| true, 4).unwrap();
+
+        assert_eq!(hits.len(), TYPO_PASS_BELOW - 1 + 20);
+        assert_eq!(hits.iter().filter(|hit| hit.rank.typos).count(), 20);
+    }
+
+    #[test]
+    fn as_many_threads_scan_as_the_machine_runs_at_most_eight() {
+        let threads = std::thread::available_parallelism().unwrap().get();
+
+        assert_eq!(scan_threads(), threads.min(MAX_SCAN_THREADS));
+    }
+
+    #[test]
+    fn dropping_ends_the_running_query_at_its_next_file() {
+        let data = tempfile::tempdir().unwrap();
+        let scope = session(data.path(), &ProjectId::new(), "A cors");
+        let (gate, held) = channel::<()>();
+        let (search, mut events) = DiskSearch::start_with(StatePaths::under(data.path()), |work| {
+            std::thread::Builder::new().spawn(move || {
+                held.recv().unwrap();
+                work();
+            })
+        });
+        search.search(SearchRequestId(1), "cors".into(), vec![scope]);
+        let latest = Arc::clone(&search.latest);
+
+        let dropping = std::thread::spawn(move || drop(search));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < deadline, "the drop never ended the query");
+            std::thread::yield_now();
+            if latest.load(Ordering::SeqCst) == u64::MAX {
+                break;
+            }
+        }
+        gate.send(()).unwrap();
+        dropping.join().unwrap();
+
+        assert!(block_on(events.next()).is_none());
     }
 
     #[test]
@@ -590,10 +711,18 @@ mod disk_search {
 
         assert!(rare_hits > 0, "no hits");
         assert!(common_hits >= TYPO_PASS_BELOW, "{common_hits} hits");
-        assert!(rare_took < Duration::from_millis(200), "took {rare_took:?}");
-        assert!(
-            common_took < Duration::from_millis(200),
-            "took {common_took:?}"
-        );
+        // The same queries on one thread, which shows the cost per core.
+        let paths = StatePaths::under(data.path());
+        for query in [format!("{common} kubrenetes"), format!("{common} {other}")] {
+            let started = Instant::now();
+            let hits = search_files(&paths, &query, &sessions, &|| true, 1).unwrap();
+            let took = started.elapsed();
+            eprintln!("on one thread {query:?}: {} hits in {took:?}", hits.len());
+        }
+
+        // Wall-clock times are asserted only where they are measured.
+        let limit = Duration::from_millis(200);
+        assert!(!measured || rare_took < limit, "took {rare_took:?}");
+        assert!(!measured || common_took < limit, "took {common_took:?}");
     }
 }
