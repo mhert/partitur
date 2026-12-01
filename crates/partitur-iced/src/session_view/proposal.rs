@@ -1186,6 +1186,8 @@ fn add_row<'a>(
             move |picked| message(&on_add, ProposalMessage::Add(picked.id)),
         )
         .placeholder(ADD_CHILD)
+        .on_open(Message::Picker(true))
+        .on_close(Message::Picker(false))
         .text_size(theme::SMALL)
         .padding([4, 8])
         .handle(pick_list::Handle::None)

@@ -82,8 +82,9 @@ command key.
 - On the Session, Spec, Env and Review tabs `Escape` stops the selected session's running
   turn, as the `Stop` button does, also while the cursor is in the prompt box (which keeps
   it). Whatever is open takes `Escape` first: the jump panel, a sheet, the picture viewer, the
-  title field, a Review dropdown, an open question. In an orchestrator it stops only the
-  orchestrator's own turn. With no turn running it does nothing.
+  title field, a Review dropdown, an open question. In another text field `Escape` only
+  leaves the field, and while a picker's menu is open it stops nothing. In an orchestrator it
+  stops only the orchestrator's own turn. With no turn running it does nothing.
 - On the Session tab, with the cursor in no field, `Enter` approves the gate a session waits
   at, and does nothing while the gate cannot be approved; without an open gate it approves an
   orchestrator's proposed split. On the Spec tab `Enter` approves only the gate, never a

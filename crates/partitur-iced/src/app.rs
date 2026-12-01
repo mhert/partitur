@@ -160,6 +160,12 @@ pub enum Message {
     SelectTab(Tab),
     /// The user pressed one of the bare keys.
     Key(BareKey),
+    /// The user pressed Escape in a text field that took it: what is open closes as for
+    /// [`BareKey::Escape`], but no turn stops.
+    FieldEscape,
+    /// A picker's menu opened (`true`) or closed (`false`); while one is open Escape stops no
+    /// turn.
+    Picker(bool),
     /// An interaction on the Projects tab.
     Projects(ProjectsMessage),
     /// The user picked a session, on any tab: the Session tab shows it.
@@ -406,7 +412,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     }
     let before = watched.then(|| sessions_seen(&state.app));
     let tab = state.tab;
-    let shown = (state.tab, state.app.current_session());
+    let before_shown = shown(state);
     let reviewed = review_view::Followed::of(state);
     let task = dispatch(state, message);
     if !tab_enabled(state, state.tab) {
@@ -424,6 +430,11 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     if tab != state.tab {
         state.projects.renaming = None;
     }
+    // A picker's menu that closed with its page sends no word of it, so it holds Escape no
+    // longer.
+    if tab != state.tab || before_shown.1 != state.app.current_session() {
+        state.session.picker_open = false;
+    }
     // The Session tab is built anew when it is shown again, its transcript at the end.
     if tab != Tab::Session && state.tab == Tab::Session {
         session_view::shows_the_end(&mut state.session);
@@ -439,7 +450,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         )
     };
     env_git(state, tab);
-    let focus = if prompt_focus_due(&shown, &(state.tab, state.app.current_session()))
+    let focus = if prompt_focus_due(&before_shown, &shown(state))
         && !session_view::takes_bare_keys(state)
     {
         operation::focus(session_view::PROMPT)
@@ -449,13 +460,27 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     Task::batch([task, previews, notices, review, focus])
 }
 
+/// What the window shows, as far as the prompt box's focus goes: the tab, the current session
+/// and, on the Session tab, whether that session's history has loaded (a split waiting for
+/// Enter is known only then).
+type OnScreen = (Tab, Option<SessionId>, bool);
+
+/// What `state` shows, as [`OnScreen`] describes; the view of the transcript is built only on
+/// the Session tab.
+fn shown(state: &State) -> OnScreen {
+    let loaded =
+        state.tab == Tab::Session && state.app.session_view().is_some_and(|model| !model.loading);
+    (state.tab, state.app.current_session(), loaded)
+}
+
 /// Whether the prompt box takes the focus after a message that changed what the window shows
-/// from `before` to `after`, each the tab and the current session: when the Session tab
-/// comes to show a session, or shows another one.
-fn prompt_focus_due(before: &(Tab, Option<SessionId>), after: &(Tab, Option<SessionId>)) -> bool {
+/// from `before` to `after`: when the Session tab comes to show a session, shows another one,
+/// or its session's history has just loaded. Nothing while the history still loads.
+fn prompt_focus_due(before: &OnScreen, after: &OnScreen) -> bool {
     after.0 == Tab::Session
         && after.1.is_some()
-        && (before.0 != Tab::Session || before.1 != after.1)
+        && after.2
+        && (before.0 != Tab::Session || before.1 != after.1 || !before.2)
 }
 
 /// What follows every message that is not streamed, as [`update`] describes: the Session
@@ -598,6 +623,11 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Key(key) => press(state, key),
+        Message::FieldEscape => press_escape(state, false),
+        Message::Picker(open) => {
+            state.session.picker_open = open;
+            Task::none()
+        }
         Message::Projects(message) => projects_view::update(state, message),
         Message::SelectSession(session) => projects_view::select(state, session),
         Message::Session(message) => session_view::update(state, message),
@@ -728,6 +758,34 @@ fn unix_seconds() -> u64 {
 /// (it stops the current session's running turn), G (on
 /// every tab: the Spec tab of the oldest waiting gate) and the Projects tab's tree (the arrow keys, Enter, N, A, D and F2).
 fn press(state: &mut State, key: BareKey) -> Task<Message> {
+    if key == BareKey::Escape {
+        return press_escape(state, true);
+    }
+    press_key(state, key)
+}
+
+/// What Escape does, as [`press`] describes; it stops the running turn only when `may_stop`
+/// holds (a text field other than the prompt box did not take it) and no picker's menu is
+/// open.
+fn press_escape(state: &mut State, may_stop: bool) -> Task<Message> {
+    let taken = state.viewer.is_some()
+        || state.app.draft().is_some()
+        || state.confirm.is_some()
+        || state.jump.is_some()
+        || (state.tab == Tab::Projects && state.projects.renaming.is_some())
+        || (state.tab == Tab::Session && state.app.current_question().is_some())
+        || (state.tab == Tab::Review && review_view::menu_open(state));
+    if taken {
+        return press_key(state, BareKey::Escape);
+    }
+    if may_stop && !state.session.picker_open && state.tab != Tab::Projects {
+        return session_view::stop(state);
+    }
+    Task::none()
+}
+
+/// Hands every bare key on as [`press`] describes, Escape only to what is open.
+fn press_key(state: &mut State, key: BareKey) -> Task<Message> {
     if state.viewer.is_some() {
         return viewer::press(state, key);
     }
@@ -766,7 +824,6 @@ fn press(state: &mut State, key: BareKey) -> Task<Message> {
         BareKey::Escape if state.tab == Tab::Review && review_view::menu_open(state) => {
             return review_view::press_escape(state);
         }
-        BareKey::Escape if state.tab != Tab::Projects => return session_view::stop(state),
         BareKey::Escape | BareKey::Digit(_) => return Task::none(),
         BareKey::Enter if state.tab == Tab::Session => return flow::press_enter(state),
         BareKey::Enter if state.tab == Tab::Spec => return flow::press_enter_on_spec(state),
@@ -953,7 +1010,9 @@ pub fn subscription(state: &State) -> Subscription<Message> {
 ///
 /// A shortcut counts only when no widget took its key, with one exception: a focused text
 /// field takes Escape to give up the focus, and the search panel's field has the focus while
-/// the panel is open, yet Escape closes the panel all the same.
+/// the panel is open, yet Escape closes the panel all the same. Such an Escape is a
+/// [`Message::FieldEscape`], which closes what is open but stops no turn. The prompt box
+/// leaves Escape to the window, so there it stops the turn.
 pub(crate) fn key_message(
     event: Event,
     status: event::Status,
@@ -963,8 +1022,10 @@ pub(crate) fn key_message(
         return None;
     };
     let message = shortcut(event)?;
-    (status == event::Status::Ignored || message == Message::Key(BareKey::Escape))
-        .then_some(message)
+    if status == event::Status::Ignored {
+        return Some(message);
+    }
+    (message == Message::Key(BareKey::Escape)).then_some(Message::FieldEscape)
 }
 
 /// The window's new scale factor, if `event` reports one.
@@ -2256,10 +2317,11 @@ mod tests {
             key_message(named(key::Named::Enter), captured, window),
             None
         );
-        // A focused text field takes Escape for itself, and the search panel still closes.
+        // A focused text field takes Escape for itself, and the search panel still closes,
+        // but a turn is not stopped by it.
         assert_eq!(
             key_message(named(key::Named::Escape), captured, window),
-            Some(Message::Key(BareKey::Escape))
+            Some(Message::FieldEscape)
         );
         assert_eq!(
             key_message(named(key::Named::Escape), ignored, window),
@@ -2317,33 +2379,46 @@ mod tests {
     #[test]
     fn the_prompt_is_due_the_focus_when_the_session_tab_or_its_session_changes() {
         let (a, b) = (SessionId::new(), SessionId::new());
-        assert!(prompt_focus_due(
-            &(Tab::Projects, Some(a.clone())),
-            &(Tab::Session, Some(a.clone()))
+        let due = |before: (Tab, Option<&SessionId>, bool),
+                   after: (Tab, Option<&SessionId>, bool)| {
+            prompt_focus_due(
+                &(before.0, before.1.cloned(), before.2),
+                &(after.0, after.1.cloned(), after.2),
+            )
+        };
+        assert!(due(
+            (Tab::Projects, Some(&a), false),
+            (Tab::Session, Some(&a), true)
         ));
-        assert!(prompt_focus_due(
-            &(Tab::Session, Some(a.clone())),
-            &(Tab::Session, Some(b.clone()))
+        assert!(due(
+            (Tab::Session, Some(&a), true),
+            (Tab::Session, Some(&b), true)
         ));
-        assert!(prompt_focus_due(
-            &(Tab::Env, None),
-            &(Tab::Session, Some(b.clone()))
+        assert!(due((Tab::Env, None, false), (Tab::Session, Some(&b), true)));
+        // The history of the shown session has just loaded.
+        assert!(due(
+            (Tab::Session, Some(&a), false),
+            (Tab::Session, Some(&a), true)
         ));
-        assert!(!prompt_focus_due(
-            &(Tab::Session, Some(a.clone())),
-            &(Tab::Session, Some(a.clone()))
+        assert!(!due(
+            (Tab::Session, Some(&a), true),
+            (Tab::Session, Some(&a), true)
         ));
-        assert!(!prompt_focus_due(
-            &(Tab::Session, Some(a.clone())),
-            &(Tab::Env, Some(a))
+        assert!(!due(
+            (Tab::Projects, Some(&a), false),
+            (Tab::Session, Some(&a), false)
         ));
-        assert!(!prompt_focus_due(
-            &(Tab::Session, Some(b.clone())),
-            &(Tab::Projects, Some(b))
+        assert!(!due(
+            (Tab::Session, Some(&a), true),
+            (Tab::Env, Some(&a), false)
         ));
-        assert!(!prompt_focus_due(
-            &(Tab::Projects, None),
-            &(Tab::Session, None)
+        assert!(!due(
+            (Tab::Session, Some(&b), true),
+            (Tab::Projects, Some(&b), false)
+        ));
+        assert!(!due(
+            (Tab::Projects, None, false),
+            (Tab::Session, None, false)
         ));
     }
 
@@ -2497,6 +2572,119 @@ mod tests {
 
         apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
         assert_eq!(cancels(&fixture.backend), before + 1);
+    }
+
+    #[test]
+    fn escape_that_a_field_took_does_not_stop_the_turn() {
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Session;
+
+        apply(&mut fixture.state, [Message::FieldEscape]);
+
+        assert_eq!(cancels(&fixture.backend), 0);
+    }
+
+    #[test]
+    fn escape_that_a_field_took_still_closes_what_is_open() {
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Session;
+        apply(&mut fixture.state, [Message::Jump(JumpMessage::Open)]);
+
+        apply(&mut fixture.state, [Message::FieldEscape]);
+
+        assert!(fixture.state.jump.is_none());
+        assert_eq!(cancels(&fixture.backend), 0);
+    }
+
+    #[test]
+    fn escape_with_a_picker_open_does_not_stop_the_turn() {
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Session;
+        apply(&mut fixture.state, [Message::Picker(true)]);
+
+        apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+        assert_eq!(cancels(&fixture.backend), 0);
+
+        apply(
+            &mut fixture.state,
+            [Message::Picker(false), Message::Key(BareKey::Escape)],
+        );
+        assert_eq!(cancels(&fixture.backend), 1);
+    }
+
+    #[test]
+    fn a_picker_left_open_by_a_change_of_tab_no_longer_holds_escape() {
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Session;
+        apply(
+            &mut fixture.state,
+            [Message::Picker(true), Message::SelectTab(Tab::Env)],
+        );
+
+        apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+
+        assert_eq!(cancels(&fixture.backend), 1);
+    }
+
+    #[test]
+    fn the_prompt_waits_for_the_focus_until_the_history_has_loaded() {
+        let (mut state, orchestrator, store) = booted_with_a_split();
+        state.tab = Tab::Projects;
+        let before = shown(&state);
+
+        apply(&mut state, [Message::SelectSession(orchestrator)]);
+        let loading = shown(&state);
+        assert_eq!(state.tab, Tab::Session);
+        assert!(!loading.2, "the history is still loading");
+        assert!(!prompt_focus_due(&before, &loading));
+
+        crate::test_support::settle_store(&mut state, &store);
+        assert!(shown(&state).2);
+        assert!(
+            session_view::takes_bare_keys(&state),
+            "the split waits for Enter"
+        );
+    }
+
+    /// An orchestrator with an undecided split, loaded again from its store and booted: the
+    /// booted state, the orchestrator and the store, whose loads have not been answered.
+    fn booted_with_a_split() -> (State, SessionId, MemoryStore) {
+        let mut orchestrated = orchestrated();
+        let orchestrator = orchestrated.orchestrator.clone();
+        crate::test_support::feed(
+            &mut orchestrated.state,
+            &orchestrator,
+            TranscriptRecord::ChildrenProposed {
+                id: partitur_core::ProposalId::new(),
+                children: vec![ProposedChild {
+                    repository: RepositoryId::try_from("web").unwrap(),
+                    prompt: "Add the page".into(),
+                    title: "Web page".into(),
+                    title_source: partitur_core::TitleSource::Given,
+                    base: None,
+                }],
+            },
+        );
+        crate::test_support::end_turn(&mut orchestrated.state, &orchestrator);
+        let store = orchestrated.store.clone();
+        drop(orchestrated);
+        let (backends, default) = single_claude();
+        let files =
+            partitur_core::testing::MemoryFiles::on_disk().with_settings_from(store.clone());
+        let app = App::load(
+            Box::new(RecordingBackend::default()),
+            Box::new(store.clone()),
+            Box::new(store.clone()),
+            Box::new(MemoryGit::new()),
+            Box::new(files),
+            backends,
+            default,
+            GlobalSettings::default(),
+            Box::new(FixedClock::default()),
+        )
+        .unwrap();
+        let state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+        (state, orchestrator, store)
     }
 
     #[test]

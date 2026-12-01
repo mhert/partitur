@@ -4423,3 +4423,29 @@ fn up_in_the_empty_prompt_box_recalls_through_the_window() {
     apply(&mut fixture.state, messages);
     assert_eq!(fixture.state.session.prompt.text().trim_end(), "second");
 }
+
+#[test]
+fn sending_a_recalled_prompt_ends_the_recall() {
+    let mut fixture = two_sent_prompts();
+    apply(
+        &mut fixture.state,
+        [recall(RecallStep::Older), recall(RecallStep::Older)],
+    );
+    assert_eq!(fixture.state.session.prompt.text().trim_end(), "first");
+
+    apply(&mut fixture.state, [session(SessionMessage::Submit)]);
+
+    assert_eq!(fixture.state.error, None);
+    assert_eq!(fixture.state.session.recall, None);
+}
+
+#[test]
+fn opening_the_model_picker_reports_it_so_escape_stops_no_turn() {
+    let fixture = fixture(Vec::new());
+    let mut ui = simulator(view(&fixture.state));
+
+    ui.click(Id::new(MODEL)).unwrap();
+
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(messages.contains(&Message::Picker(true)), "{messages:?}");
+}

@@ -200,6 +200,9 @@ pub struct SessionState {
     pub(crate) selecting: bool,
     /// The sent prompt ↑ or ↓ filled into the prompt box, until the user edits it.
     pub(crate) recall: Option<Recall>,
+    /// Whether one of the tab's pickers has its menu open, which keeps Escape from stopping
+    /// the turn.
+    pub(crate) picker_open: bool,
 }
 
 impl Default for SessionState {
@@ -225,6 +228,7 @@ impl Default for SessionState {
             shown: None,
             selecting: false,
             recall: None,
+            picker_open: false,
         }
     }
 }
@@ -768,6 +772,7 @@ fn resume(state: &mut State) -> Task<Message> {
         return Task::none();
     }
     state.session.prompt = text_editor::Content::new();
+    state.session.recall = None;
     to_the_end(&mut state.session)
 }
 
@@ -858,9 +863,11 @@ fn prepared(
     after_sending(&mut state.session)
 }
 
-/// What follows a sent prompt: the transcript scrolls to its end and the prompt box takes the
-/// focus again, also after a click on `Send`.
+/// What follows a sent prompt: a recall ends, since the history it counted back in grew, the
+/// transcript scrolls to its end and the prompt box takes the focus again, also after a click
+/// on `Send`.
 fn after_sending(session: &mut SessionState) -> Task<Message> {
+    session.recall = None;
     Task::batch([to_the_end(session), operation::focus(PROMPT)])
 }
 
@@ -1324,6 +1331,8 @@ fn backend_picker<'a>(model: &SessionViewModel<'_>) -> Element<'a, Message> {
     let picker = pick_list(options, current, |picked: BackendChoice| {
         Message::Session(SessionMessage::SetBackend(picked.id))
     })
+    .on_open(Message::Picker(true))
+    .on_close(Message::Picker(false))
     .text_size(theme::SMALL)
     .padding(PICKER_PADDING)
     .handle(pick_list::Handle::None)
@@ -1369,6 +1378,8 @@ fn picker<'a>(
     let picker = pick_list(options, Some(current), move |picked: Choice| {
         Message::Session(on_select(picked.id))
     })
+    .on_open(Message::Picker(true))
+    .on_close(Message::Picker(false))
     .text_size(theme::SMALL)
     .padding(PICKER_PADDING)
     .handle(pick_list::Handle::None)

@@ -336,6 +336,9 @@ pub(crate) fn base_picker<'a>(
             let picker = pick_list(options, selected, move |picked: BaseOption| {
                 on_pick(picked.name)
             })
+            // While its menu is open, Escape stops no turn.
+            .on_open(Message::Picker(true))
+            .on_close(Message::Picker(false))
             .width(PICKER_WIDTH)
             .padding(PICKER_PADDING)
             .text_size(theme::SMALL)
