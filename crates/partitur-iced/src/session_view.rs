@@ -515,13 +515,7 @@ pub fn update(state: &mut State, message: SessionMessage) -> Task<Message> {
         return Task::none();
     }
     match message {
-        SessionMessage::Prompt(action) => {
-            // Editing the recalled text makes it the user's own draft.
-            if action.is_edit() {
-                session.recall = None;
-            }
-            session.prompt.perform(action);
-        }
+        SessionMessage::Prompt(action) => edit_prompt(session, action),
         SessionMessage::Recall(step) => recall_prompt(state, step),
         SessionMessage::Submit => return submit(state),
         SessionMessage::Prepared {
@@ -1010,6 +1004,15 @@ fn composer<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> Elemen
         .into()
 }
 
+/// Applies the prompt box's `action`; an edit of a recalled prompt makes it the user's own
+/// draft, ending the recall.
+fn edit_prompt(session: &mut SessionState, action: text_editor::Action) {
+    if action.is_edit() {
+        session.recall = None;
+    }
+    session.prompt.perform(action);
+}
+
 /// Steps the recall of the current session's sent prompts as `step` asks, filling the
 /// recalled prompt into the box with the cursor at its end, or emptying the box past the
 /// newest. Without a sent prompt nothing changes.
@@ -1017,7 +1020,7 @@ fn recall_prompt(state: &mut State, step: RecallStep) {
     let Some(model) = state.app.session_view() else {
         return;
     };
-    let prompts = recall::sent_prompts(&model.entries);
+    let prompts = recall::sent_prompts(model.entries);
     if prompts.is_empty() {
         return;
     }
@@ -1087,7 +1090,7 @@ fn prompt_frame<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> El
         .id(PROMPT)
         .placeholder(placeholder(model))
         .on_action(|action| Message::Session(SessionMessage::Prompt(action)))
-        .key_binding(move |press| prompt_keys::binding(press, &keys))
+        .key_binding(move |press| prompt_keys::binding(press, keys))
         .padding(0)
         .line_height(Pixels(theme::LINE_HEIGHT))
         .max_height(PROMPT_MAX_HEIGHT)

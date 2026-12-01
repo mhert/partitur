@@ -62,7 +62,7 @@ pub(super) fn recall_ready(
 ///
 /// Enter stays with the box even while it does nothing: a key the box lets through goes
 /// to the window, where Enter approves a proposed split.
-pub(super) fn binding(press: text_editor::KeyPress, keys: &PromptKeys) -> Option<Binding<Message>> {
+pub(super) fn binding(press: text_editor::KeyPress, keys: PromptKeys) -> Option<Binding<Message>> {
     if !matches!(press.status, text_editor::Status::Focused { .. }) {
         return None;
     }
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn jump_backspace_deletes_the_word_before_the_cursor() {
         assert_eq!(
-            binding(key_press(Key::Named(key::Named::Backspace), jump()), &IDLE),
+            binding(key_press(Key::Named(key::Named::Backspace), jump()), IDLE),
             Some(Binding::Sequence(vec![
                 Binding::Select(Motion::WordLeft),
                 Binding::Backspace
@@ -182,7 +182,7 @@ mod tests {
     #[test]
     fn jump_delete_deletes_the_word_after_the_cursor() {
         assert_eq!(
-            binding(key_press(Key::Named(key::Named::Delete), jump()), &IDLE),
+            binding(key_press(Key::Named(key::Named::Delete), jump()), IDLE),
             Some(Binding::Sequence(vec![
                 Binding::Select(Motion::WordRight),
                 Binding::Delete
@@ -197,11 +197,11 @@ mod tests {
             ..IDLE
         };
         assert_eq!(
-            binding(key_press(Key::Named(key::Named::Backspace), jump()), &keys),
+            binding(key_press(Key::Named(key::Named::Backspace), jump()), keys),
             Some(Binding::Backspace)
         );
         assert_eq!(
-            binding(key_press(Key::Named(key::Named::Delete), jump()), &keys),
+            binding(key_press(Key::Named(key::Named::Delete), jump()), keys),
             Some(Binding::Delete)
         );
     }
@@ -213,7 +213,7 @@ mod tests {
             assert_eq!(
                 binding(
                     key_press(Key::Named(key::Named::Escape), Modifiers::empty()),
-                    &keys
+                    keys
                 ),
                 None
             );
@@ -225,7 +225,7 @@ mod tests {
         assert_eq!(
             binding(
                 key_press(Key::Named(key::Named::ArrowUp), Modifiers::ALT),
-                &IDLE
+                IDLE
             ),
             Some(Binding::Custom(Message::NeighbourSession(
                 Neighbour::Previous
@@ -234,14 +234,14 @@ mod tests {
         assert_eq!(
             binding(
                 key_press(Key::Named(key::Named::ArrowDown), Modifiers::ALT),
-                &IDLE
+                IDLE
             ),
             Some(Binding::Custom(Message::NeighbourSession(Neighbour::Next)))
         );
         assert_eq!(
             binding(
                 key_press(Key::Named(key::Named::ArrowDown), Modifiers::empty()),
-                &IDLE
+                IDLE
             ),
             Some(Binding::Move(Motion::Down))
         );
@@ -255,13 +255,13 @@ mod tests {
         };
         let bare = |named| key_press(Key::Named(named), Modifiers::empty());
         assert_eq!(
-            binding(bare(key::Named::ArrowUp), &keys),
+            binding(bare(key::Named::ArrowUp), keys),
             Some(Binding::Custom(Message::Session(SessionMessage::Recall(
                 RecallStep::Older
             ))))
         );
         assert_eq!(
-            binding(bare(key::Named::ArrowDown), &keys),
+            binding(bare(key::Named::ArrowDown), keys),
             Some(Binding::Custom(Message::Session(SessionMessage::Recall(
                 RecallStep::Newer
             ))))
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(
             binding(
                 key_press(Key::Named(key::Named::ArrowUp), Modifiers::SHIFT),
-                &keys
+                keys
             ),
             Some(Binding::Select(Motion::Up))
         );
@@ -280,11 +280,11 @@ mod tests {
     fn up_in_a_typed_prompt_moves_the_cursor() {
         let bare = |named| key_press(Key::Named(named), Modifiers::empty());
         assert_eq!(
-            binding(bare(key::Named::ArrowUp), &IDLE),
+            binding(bare(key::Named::ArrowUp), IDLE),
             Some(Binding::Move(Motion::Up))
         );
         assert_eq!(
-            binding(bare(key::Named::ArrowDown), &IDLE),
+            binding(bare(key::Named::ArrowDown), IDLE),
             Some(Binding::Move(Motion::Down))
         );
     }
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(
             binding(
                 key_press(Key::Named(key::Named::Backspace), Modifiers::empty()),
-                &IDLE
+                IDLE
             ),
             Some(Binding::Backspace)
         );

@@ -439,7 +439,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         )
     };
     env_git(state, tab);
-    let focus = if prompt_focus_due(shown, (state.tab, state.app.current_session()))
+    let focus = if prompt_focus_due(&shown, &(state.tab, state.app.current_session()))
         && !session_view::takes_bare_keys(state)
     {
         operation::focus(session_view::PROMPT)
@@ -452,7 +452,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
 /// Whether the prompt box takes the focus after a message that changed what the window shows
 /// from `before` to `after`, each the tab and the current session: when the Session tab
 /// comes to show a session, or shows another one.
-fn prompt_focus_due(before: (Tab, Option<SessionId>), after: (Tab, Option<SessionId>)) -> bool {
+fn prompt_focus_due(before: &(Tab, Option<SessionId>), after: &(Tab, Option<SessionId>)) -> bool {
     after.0 == Tab::Session
         && after.1.is_some()
         && (before.0 != Tab::Session || before.1 != after.1)
@@ -2318,32 +2318,32 @@ mod tests {
     fn the_prompt_is_due_the_focus_when_the_session_tab_or_its_session_changes() {
         let (a, b) = (SessionId::new(), SessionId::new());
         assert!(prompt_focus_due(
-            (Tab::Projects, Some(a.clone())),
-            (Tab::Session, Some(a.clone()))
+            &(Tab::Projects, Some(a.clone())),
+            &(Tab::Session, Some(a.clone()))
         ));
         assert!(prompt_focus_due(
-            (Tab::Session, Some(a.clone())),
-            (Tab::Session, Some(b.clone()))
+            &(Tab::Session, Some(a.clone())),
+            &(Tab::Session, Some(b.clone()))
         ));
         assert!(prompt_focus_due(
-            (Tab::Env, None),
-            (Tab::Session, Some(b.clone()))
+            &(Tab::Env, None),
+            &(Tab::Session, Some(b.clone()))
         ));
         assert!(!prompt_focus_due(
-            (Tab::Session, Some(a.clone())),
-            (Tab::Session, Some(a.clone()))
+            &(Tab::Session, Some(a.clone())),
+            &(Tab::Session, Some(a.clone()))
         ));
         assert!(!prompt_focus_due(
-            (Tab::Session, Some(a.clone())),
-            (Tab::Env, Some(a))
+            &(Tab::Session, Some(a.clone())),
+            &(Tab::Env, Some(a))
         ));
         assert!(!prompt_focus_due(
-            (Tab::Session, Some(b.clone())),
-            (Tab::Projects, Some(b))
+            &(Tab::Session, Some(b.clone())),
+            &(Tab::Projects, Some(b))
         ));
         assert!(!prompt_focus_due(
-            (Tab::Projects, None),
-            (Tab::Session, None)
+            &(Tab::Projects, None),
+            &(Tab::Session, None)
         ));
     }
 
