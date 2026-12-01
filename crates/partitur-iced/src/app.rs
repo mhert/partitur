@@ -1014,16 +1014,17 @@ fn covered<'a, 't>(
 /// The keyboard shortcuts (Ctrl+F opens the search panel; Ctrl+1 to Ctrl+5 select a tab;
 /// Shift+Tab selects the tab before; Alt+↑ and Alt+↓ open the session above or below; the
 /// bare keys Tab, the arrows, Enter, Escape, N, A, D, G, F2 and 1 to 6 go to whoever answers
-/// to them),
-/// the desktop's changes between light and dark, the window's changes of its scale factor and
-/// of its focus, a tick every 30 seconds and, while a prompt draft is unsaved, a tick every
-/// [`DRAFT_TICK`](session_view::DRAFT_TICK) that saves it once it has been quiet. When the toolbar draws the window's buttons,
-/// every resize of the window asks again whether it is maximized.
+/// to them), the files dropped on the window, the desktop's changes between light and dark,
+/// the window's changes of its scale factor and of its focus, a tick every 30 seconds and,
+/// while a prompt draft is unsaved, a tick every [`DRAFT_TICK`](session_view::DRAFT_TICK)
+/// that saves it once it has been quiet. When the toolbar draws the window's buttons, every
+/// resize of the window asks again whether it is maximized.
 pub fn subscription(state: &State) -> Subscription<Message> {
     let mut subscriptions = vec![
         event::listen_with(key_message),
         event::listen_with(rescaled),
         event::listen_with(focus_message),
+        event::listen_with(dropped),
         system::theme_changes().map(Message::SystemTheme),
         time::every(TICK).map(|_| Message::Tick),
     ];
@@ -1069,6 +1070,21 @@ pub(crate) fn key_message(
 fn rescaled(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
     match event {
         Event::Window(window::Event::Rescaled(scale)) => Some(Message::Rescaled(scale)),
+        _ => None,
+    }
+}
+
+/// The file dropped on the window, if `event` reports one; iced reports each file of a drop
+/// on its own.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "`event::listen_with` hands the event over by value"
+)]
+fn dropped(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
+    match event {
+        Event::Window(window::Event::FileDropped(path)) => {
+            Some(Message::Session(SessionMessage::Dropped(path)))
+        }
         _ => None,
     }
 }
@@ -3435,5 +3451,25 @@ mod tests {
             Some(Message::Focus(false))
         );
         assert_eq!(message(window::Event::Rescaled(2.0)), None);
+    }
+
+    #[test]
+    fn a_dropped_file_becomes_a_drop_message() {
+        let status = event::Status::Ignored;
+        let id = window::Id::unique();
+        let path = PathBuf::from("/tmp/a.png");
+
+        assert_eq!(
+            dropped(
+                Event::Window(window::Event::FileDropped(path.clone())),
+                status,
+                id
+            ),
+            Some(Message::Session(SessionMessage::Dropped(path.clone())))
+        );
+        assert_eq!(
+            dropped(Event::Window(window::Event::FileHovered(path)), status, id),
+            None
+        );
     }
 }

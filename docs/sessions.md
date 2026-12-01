@@ -236,6 +236,9 @@ Calls to these tools are allowed without asking.
 ## Attaching files
 
 - The `+` button beside the prompt box picks files to send with the next prompt.
+- Files dropped on the window are attached to the shown session's prompt in the same way,
+  and the Session tab shows. Without a selected session, on an archived one and while its
+  prompt is being sent, a drop does nothing.
 - `Ctrl V` (`Cmd V` on macOS) in the prompt box attaches files copied in a file manager, and
   text made only of `file://` lines. A copied image or screenshot is saved as a PNG and
   attached; a `pasting…` chip shows until it is saved, and an image that cannot be saved is

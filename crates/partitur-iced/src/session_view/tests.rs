@@ -5048,3 +5048,85 @@ fn an_image_chip_waits_for_its_thumbnail_with_its_name_alone() {
     ui.find("a.png").unwrap();
     assert!(ui.find(Id::new("thumbnail-0")).is_err());
 }
+
+fn drop_file(state: &mut State, path: &str) {
+    apply(
+        state,
+        [session(SessionMessage::Dropped(PathBuf::from(path)))],
+    );
+}
+
+#[test]
+fn a_dropped_file_is_attached_to_the_shown_session() {
+    let mut fixture = fixture(Vec::new());
+
+    drop_file(&mut fixture.state, "/tmp/a.png");
+
+    simulator(view(&fixture.state)).find("a.png").unwrap();
+    assert!(fixture.state.session.unsaved_since.is_some());
+    assert_eq!(
+        fixture
+            .state
+            .app
+            .prompt_draft(&fixture.session)
+            .map(|draft| draft.attachments.clone()),
+        Some(vec![PathBuf::from("/tmp/a.png")])
+    );
+}
+
+#[test]
+fn a_drop_on_another_tab_attaches_and_shows_the_session_tab() {
+    let mut fixture = fixture(Vec::new());
+    fixture.state.tab = Tab::Env;
+
+    drop_file(&mut fixture.state, "/tmp/a.png");
+
+    assert_eq!(fixture.state.tab, Tab::Session);
+    assert_eq!(
+        composer_of(&fixture.state).attachments,
+        [PathBuf::from("/tmp/a.png")]
+    );
+}
+
+#[test]
+fn a_drop_without_a_session_does_nothing() {
+    let mut fixture = fixture(Vec::new());
+    fixture
+        .state
+        .app
+        .delete(fixture.session.clone(), &[])
+        .unwrap();
+    crate::app::forget_sessions(&mut fixture.state, std::slice::from_ref(&fixture.session));
+    fixture.state.tab = Tab::Projects;
+
+    drop_file(&mut fixture.state, "/tmp/a.png");
+
+    assert_eq!(fixture.state.tab, Tab::Projects);
+    assert!(fixture.state.session.composers.is_empty());
+    assert_eq!(fixture.state.error, None);
+}
+
+#[test]
+fn a_drop_while_sending_is_ignored() {
+    let mut fixture = with_a_file();
+    shown_composer(&mut fixture.state).sending = true;
+
+    drop_file(&mut fixture.state, "/tmp/b.png");
+
+    assert_eq!(
+        composer_of(&fixture.state).attachments,
+        [PathBuf::from("/tmp/a.txt")]
+    );
+}
+
+#[test]
+fn a_drop_on_an_archived_session_is_ignored() {
+    let mut fixture = fixture(Vec::new());
+    fixture.state.app.archive(fixture.session.clone()).unwrap();
+    fixture.state.tab = Tab::Env;
+
+    drop_file(&mut fixture.state, "/tmp/a.png");
+
+    assert_eq!(fixture.state.tab, Tab::Env);
+    assert!(composer_of(&fixture.state).attachments.is_empty());
+}

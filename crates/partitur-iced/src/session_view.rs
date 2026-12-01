@@ -18,7 +18,9 @@
 //! in the session it was started in. Each change of a draft is handed to the core [`App`],
 //! which saves the drafts once their edits have been quiet for [`DRAFT_QUIET`] and keeps them
 //! across restarts. The composer
-//! lists the files attached to the next prompt as chips. `Ctrl V` in the prompt box attaches
+//! lists the files attached to the next prompt as chips; files dropped on the window are
+//! attached to the shown session's composer as the attach button does, and the Session tab
+//! shows. `Ctrl V` in the prompt box attaches
 //! copied files, and saves a copied image as a PNG in the `pasted` folder of the session's
 //! attachment folder, so a draft keeps it across restarts, and attaches it, with a
 //! `pasting…` chip while it saves; other copied text goes into the prompt (see [`paste`]). A prompt with
@@ -282,6 +284,25 @@ fn sync_draft(state: &mut State, session: &SessionId) {
     }
 }
 
+/// Attaches the file `path`, dropped on the window, to the composer of the `current` session
+/// and shows the Session tab, so its chip is seen. Without a current session, for an archived
+/// one and while its prompt is being prepared, the drop does nothing.
+fn dropped(state: &mut State, current: Option<SessionId>, path: PathBuf) {
+    let Some(id) = current else {
+        return;
+    };
+    let archived = state
+        .app
+        .session_view()
+        .is_some_and(|model| model.archived.is_some());
+    let composer = composer_mut(&mut state.session, &state.app, &id);
+    if archived || composer.sending {
+        return;
+    }
+    composer.attachments.push(path);
+    state.tab = app::Tab::Session;
+}
+
 /// Saves the drafts once their edits have been quiet for [`DRAFT_QUIET`] at `now`.
 fn draft_tick(state: &mut State, now: Instant) {
     let quiet = state
@@ -409,6 +430,8 @@ pub enum SessionMessage {
     Selecting(bool),
     /// The time, every [`DRAFT_TICK`] while a draft is unsaved.
     DraftTick(Instant),
+    /// A file was dropped on the window.
+    Dropped(PathBuf),
 }
 
 /// The Session tab for the selected session `model`, its answers drawn in the colours of
@@ -707,6 +730,7 @@ fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage)
         }
         SessionMessage::Selecting(selecting) => session.selecting = selecting,
         SessionMessage::DraftTick(now) => draft_tick(state, now),
+        SessionMessage::Dropped(path) => dropped(state, current, path),
     }
     Task::none()
 }
