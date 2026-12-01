@@ -125,9 +125,13 @@ pub(crate) fn best_match(query: &Query, file: &str, typos: bool) -> Option<(HitR
 /// Whether the encoded line `text` holds `phrase` starting at a word: at the start of the
 /// line or after a char that is not a letter or digit, where an escape counts as the char it
 /// stands for.
+///
+/// Occurrences may overlap, so every char is tried as the start of one.
 fn holds_phrase(text: &str, phrase: &str) -> bool {
-    text.match_indices(phrase)
-        .any(|(at, _)| starts_word(text.get(..at).unwrap_or_default()))
+    text.char_indices().any(|(at, _)| {
+        text.get(at..).is_some_and(|rest| rest.starts_with(phrase))
+            && starts_word(text.get(..at).unwrap_or_default())
+    })
 }
 
 /// Whether a word may start right after the encoded text `before`: it is empty, ends in a
@@ -617,6 +621,12 @@ mod tests {
 
         assert_eq!(found.tier, MatchTier::Phrase);
         assert_eq!(search("ors head", "A cors headers"), None);
+    }
+
+    #[test]
+    fn overlapping_occurrences_of_a_phrase_are_each_tried() {
+        let (found, _) = search("go go", "A ago go go").unwrap();
+        assert_eq!(found.tier, MatchTier::Phrase);
     }
 
     #[test]
