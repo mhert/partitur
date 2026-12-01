@@ -20,6 +20,8 @@
 //! [`MemoryFiles`] queues each request the same way until [`MemoryFiles::answer`], and answers
 //! from an in-memory tree or the real disk; [`open_project`] opens a folder and answers at once.
 //!
+//! [`MemorySearch`] records each query it is asked and answers none.
+//!
 //! [`premultiplied`] makes the [`Picture`] a widget engine would paint for pixels given in RGBA.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -50,12 +52,14 @@ use crate::widget_host::{Picture, ViewId, WidgetHost, WidgetHostError, WidgetInp
 
 mod files;
 mod notifier;
+mod search;
 mod updates;
 
 #[cfg(test)]
 pub(crate) use files::discovered;
 pub use files::{MemoryFiles, apply_files, open_project};
 pub use notifier::{NotifierCall, RecordingNotifier};
+pub use search::MemorySearch;
 pub use updates::RecordingUpdates;
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -2161,7 +2165,7 @@ mod tests {
                 StoreEvent::Failed {
                     command, session, ..
                 } => Some((*command, session.clone())),
-                StoreEvent::Loaded { .. } => None,
+                StoreEvent::Loaded { .. } | StoreEvent::SearchIndexed => None,
             })
             .collect();
         assert_eq!(

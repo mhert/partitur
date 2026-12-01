@@ -293,6 +293,8 @@ pub struct App {
     clock: Box<dyn Clock>,
     /// The `read_session` calls whose loads are queued, by load; their answers are not kept.
     reads: HashMap<LoadId, PeerRead>,
+    /// Whether every session has its search file.
+    search_indexed: bool,
     /// The `request_review` calls waiting for git, by session: the latest request of each.
     review_requests: HashMap<SessionId, review::PendingReview>,
     /// The `report_workspace` calls waiting for git, by the request that serves each.
@@ -465,6 +467,7 @@ impl App {
             folders: folders::Folders::default(),
             clock,
             reads: HashMap::new(),
+            search_indexed: false,
             review_requests: HashMap::new(),
             workspace_reports: HashMap::new(),
             review_load: None,
@@ -505,6 +508,10 @@ impl App {
     pub fn apply_store_event(&mut self, event: StoreEvent) -> Result<(), AppError> {
         match event {
             StoreEvent::Failed { error, .. } => Err(AppError::Store(owned(error))),
+            StoreEvent::SearchIndexed => {
+                self.search_indexed = true;
+                Ok(())
+            }
             StoreEvent::Loaded {
                 request,
                 session,
@@ -517,6 +524,12 @@ impl App {
                 None => self.transcript_loaded(request, &session, records),
             },
         }
+    }
+
+    /// Whether every session has its search file: `false` until a
+    /// [`StoreEvent::SearchIndexed`] was applied.
+    pub fn search_indexed(&self) -> bool {
+        self.search_indexed
     }
 
     /// The configured backends, in the order [`load`](Self::load) received them (sorted by

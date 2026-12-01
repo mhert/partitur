@@ -7498,3 +7498,14 @@ fn a_record_reaches_the_store_and_the_loaded_transcript() {
         Err(AppError::UnknownSession(id)) if id == ghost
     ));
 }
+
+#[test]
+fn search_indexed_turns_true_with_its_store_event() {
+    let mut fixture = fixture();
+    assert!(!fixture.app.search_indexed());
+    fixture
+        .app
+        .apply_store_event(StoreEvent::SearchIndexed)
+        .unwrap();
+    assert!(fixture.app.search_indexed());
+}

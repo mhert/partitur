@@ -26,6 +26,7 @@ mod project;
 mod question;
 mod record;
 mod review;
+mod search;
 mod session;
 mod settings;
 mod split_draft;
@@ -88,6 +89,9 @@ pub use project::{Project, Repository, discover_project};
 pub use question::{Question, QuestionOption, QuestionOutcome};
 pub use record::TranscriptRecord;
 pub use review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope, ReviewState};
+pub use search::{
+    HitRank, MatchTier, NoSearch, Search, SearchEvent, SearchHit, SearchRequestId, SearchScope,
+};
 pub use semver::Version;
 pub use session::{
     BranchChoice, BranchKind, BranchMode, Fold, Folder, Role, Scope, Session, Status, TitleSource,

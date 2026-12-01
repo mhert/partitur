@@ -263,6 +263,8 @@ pub enum StoreEvent {
         /// The records in the order they were appended, or why they could not be read.
         records: Result<Vec<TranscriptRecord>, Arc<StoreError>>,
     },
+    /// Every session has its search file, so a search sees all of them.
+    SearchIndexed,
 }
 
 impl StoreEvent {
