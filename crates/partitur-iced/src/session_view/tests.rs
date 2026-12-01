@@ -1843,7 +1843,7 @@ fn the_prompt_keeps_the_focus_when_a_paste_adds_chips() {
     use iced::advanced::widget::operation::focusable;
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = fixture(Vec::new());
-    fixture.state.session.paste_dir = dir.path().join("partitur-paste");
+    fixture.state.session.paste_dir = Some(dir.path().join("partitur-paste"));
     let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
         iced::Font::DEFAULT,
         iced::Pixels(16.0),
@@ -1929,7 +1929,7 @@ fn pasting_nothing_changes_nothing() {
 fn a_pasted_image_shows_pending_then_becomes_a_chip() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = fixture(Vec::new());
-    fixture.state.session.paste_dir = dir.path().join("partitur-paste");
+    fixture.state.session.paste_dir = Some(dir.path().join("partitur-paste"));
     let task = update(
         &mut fixture.state,
         session(SessionMessage::Pasted(
@@ -1956,7 +1956,7 @@ fn a_pasted_image_shows_pending_then_becomes_a_chip() {
 fn two_images_pasted_in_a_row_both_attach() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = fixture(Vec::new());
-    fixture.state.session.paste_dir = dir.path().join("partitur-paste");
+    fixture.state.session.paste_dir = Some(dir.path().join("partitur-paste"));
     let first = update(
         &mut fixture.state,
         session(SessionMessage::Pasted(
@@ -2072,7 +2072,7 @@ fn a_prompt_is_not_sent_while_a_paste_is_read() {
 fn a_prompt_is_not_sent_while_a_pasted_image_is_saved() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = fixture(Vec::new());
-    fixture.state.session.paste_dir = dir.path().join("partitur-paste");
+    fixture.state.session.paste_dir = Some(dir.path().join("partitur-paste"));
     // The attachment folder lies under a plain file, so its copy cannot be written on any
     // platform.
     let blocker = dir.path().join("blocker");
@@ -4658,7 +4658,7 @@ fn an_image_saved_after_a_switch_lands_in_its_session() {
     let (mut fixture, b) = two_sessions();
     let a = fixture.session.clone();
     let dir = temp_dir();
-    fixture.state.session.paste_dir = dir.path().join("partitur-paste");
+    fixture.state.session.paste_dir = Some(dir.path().join("partitur-paste"));
     let saving = update(
         &mut fixture.state,
         session(SessionMessage::Pasted(a.clone(), Pasted::Image(pixel()))),
@@ -4781,4 +4781,224 @@ fn a_late_paste_for_a_deleted_session_is_dropped() {
     );
 
     assert!(fixture.state.session.composer(&a).is_none());
+}
+
+/// An app over `store` with one Claude backend, as `partitur` loads it at start.
+fn load_on(store: &MemoryStore, files: &partitur_core::testing::MemoryFiles) -> App {
+    let (backends, default) = single_claude();
+    App::load(
+        Box::new(RecordingBackend::new()),
+        Box::new(store.clone()),
+        Box::new(store.clone()),
+        Box::new(MemoryGit::new()),
+        Box::new(files.clone()),
+        backends,
+        default,
+        GlobalSettings::default(),
+        Box::new(partitur_core::testing::FixedClock::default()),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_saved_draft_shows_when_its_session_opens() {
+    let dir = temp_dir();
+    let store = MemoryStore::new();
+    let files = partitur_core::testing::MemoryFiles::on_disk().with_settings_from(store.clone());
+    let mut app = load_on(&store, &files);
+    let project = partitur_core::testing::open_project(&mut app, &files, dir.path()).unwrap();
+    let id = app.new_session(project, Scope::Project).unwrap();
+    let draft = partitur_core::PromptDraft {
+        text: "draft".into(),
+        attachments: vec![PathBuf::from("/tmp/a.png")],
+    };
+    app.set_prompt_draft(&id, draft).unwrap();
+    // Closing the window drops the app, which saves the draft.
+    drop(app);
+
+    let app = load_on(&store, &files);
+    let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+    select(&mut state, &id);
+
+    simulator(view(&state)).find("a.png").unwrap();
+    let shown = composer_of(&state);
+    assert_eq!(shown.prompt.text(), "draft");
+    assert_eq!(
+        shown.prompt.cursor().position,
+        text_editor::Position { line: 0, column: 5 }
+    );
+}
+
+#[test]
+fn typing_saves_after_a_quiet_second() {
+    let mut fixture = fixture(Vec::new());
+    type_text(&mut fixture.state, "hi");
+    let since = fixture.state.session.unsaved_since.unwrap();
+    assert_eq!(fixture.store.prompt_draft(&fixture.session), None);
+
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::DraftTick(
+            since + std::time::Duration::from_millis(500),
+        ))],
+    );
+    assert_eq!(fixture.store.prompt_draft(&fixture.session), None);
+    assert!(fixture.state.session.unsaved_since.is_some());
+
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::DraftTick(since + DRAFT_QUIET))],
+    );
+    assert_eq!(
+        fixture
+            .store
+            .prompt_draft(&fixture.session)
+            .map(|draft| draft.text),
+        Some("hi".to_owned())
+    );
+    assert_eq!(fixture.state.session.unsaved_since, None);
+}
+
+#[test]
+fn a_landed_paste_marks_its_draft_unsaved() {
+    let (mut fixture, b) = two_sessions();
+    let a = fixture.session.clone();
+    select(&mut fixture.state, &b);
+
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Pasted(
+            a.clone(),
+            Pasted::Files(vec![PathBuf::from("/tmp/f.txt")]),
+        ))],
+    );
+
+    assert!(fixture.state.session.unsaved_since.is_some());
+    assert_eq!(
+        fixture
+            .state
+            .app
+            .prompt_draft(&a)
+            .map(|draft| draft.attachments.clone()),
+        Some(vec![PathBuf::from("/tmp/f.txt")])
+    );
+    assert_eq!(fixture.state.app.prompt_draft(&b), None);
+}
+
+#[test]
+fn moving_the_cursor_marks_nothing_unsaved() {
+    let mut fixture = fixture(Vec::new());
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Prompt(text_editor::Action::Move(
+            text_editor::Motion::Left,
+        )))],
+    );
+    assert_eq!(fixture.state.session.unsaved_since, None);
+}
+
+#[test]
+fn sending_saves_an_empty_draft() {
+    let mut fixture = fixture(Vec::new());
+    type_text(&mut fixture.state, "hi");
+    let since = fixture.state.session.unsaved_since.unwrap();
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::DraftTick(since + DRAFT_QUIET))],
+    );
+    assert!(fixture.store.prompt_draft(&fixture.session).is_some());
+
+    apply(&mut fixture.state, [session(SessionMessage::Submit)]);
+    fixture.answer_files();
+    let since = fixture.state.session.unsaved_since.unwrap();
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::DraftTick(since + DRAFT_QUIET))],
+    );
+
+    assert_eq!(fixture.store.prompt_draft(&fixture.session), None);
+}
+
+#[test]
+fn a_prefill_marks_the_draft_unsaved() {
+    let mut fixture = fixture(Vec::new());
+
+    let _focus = prefill_prompt(&mut fixture.state, "Changes: ");
+
+    assert!(fixture.state.session.unsaved_since.is_some());
+    assert_eq!(
+        fixture
+            .state
+            .app
+            .prompt_draft(&fixture.session)
+            .map(|draft| draft.text.clone()),
+        Some("Changes: ".to_owned())
+    );
+}
+
+#[test]
+fn a_pasted_image_is_saved_in_its_sessions_attachment_folder() {
+    let (mut fixture, b) = two_sessions();
+    let a = fixture.session.clone();
+    let root = temp_dir();
+    fixture.store.set_attachment_root(root.path());
+    fixture.state.session.paste_dir = None;
+    let saving = update(
+        &mut fixture.state,
+        session(SessionMessage::Pasted(a.clone(), Pasted::Image(pixel()))),
+    );
+    select(&mut fixture.state, &b);
+
+    apply(&mut fixture.state, [first_message(saving)]);
+
+    let [path] = fixture
+        .state
+        .session
+        .composer(&a)
+        .unwrap()
+        .attachments
+        .as_slice()
+    else {
+        panic!("one attachment expected");
+    };
+    let folder = fixture.state.app.attachment_dir(&a).unwrap();
+    assert!(path.starts_with(&folder), "{path:?} is not in {folder:?}");
+    assert!(path.exists());
+    assert_eq!(fixture.state.error, None);
+}
+
+#[test]
+fn a_pasted_image_is_sent_from_the_attachment_folder() {
+    let mut fixture = fixture(Vec::new());
+    let root = temp_dir();
+    fixture.store.set_attachment_root(root.path());
+    fixture.state.session.paste_dir = None;
+    let saving = update(
+        &mut fixture.state,
+        session(SessionMessage::Pasted(
+            fixture.session.clone(),
+            Pasted::Image(pixel()),
+        )),
+    );
+    apply(&mut fixture.state, [first_message(saving)]);
+    let pasted = composer_of(&fixture.state).attachments[0].clone();
+    let original = std::fs::read(&pasted).unwrap();
+
+    let preparing = update(&mut fixture.state, session(SessionMessage::Submit));
+    apply(&mut fixture.state, [first_message(preparing)]);
+    fixture.answer_files();
+
+    assert_eq!(fixture.state.error, None);
+    assert!(sent(&fixture));
+    // The pasted file is copied under a fresh name, never onto itself.
+    assert_eq!(std::fs::read(&pasted).unwrap(), original);
+    let folder = fixture.state.app.attachment_dir(&fixture.session).unwrap();
+    let copies: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.is_file() && path != &pasted && !path.to_string_lossy().ends_with(".preview.png")
+        })
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
 }

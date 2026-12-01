@@ -1000,7 +1000,8 @@ fn covered<'a, 't>(
 /// bare keys Tab, the arrows, Enter, Escape, N, A, D, G, F2 and 1 to 6 go to whoever answers
 /// to them),
 /// the desktop's changes between light and dark, the window's changes of its scale factor and
-/// of its focus, and a tick every 30 seconds. When the toolbar draws the window's buttons,
+/// of its focus, a tick every 30 seconds and, while a prompt draft is unsaved, a tick every
+/// [`DRAFT_TICK`](session_view::DRAFT_TICK) that saves it once it has been quiet. When the toolbar draws the window's buttons,
 /// every resize of the window asks again whether it is maximized.
 pub fn subscription(state: &State) -> Subscription<Message> {
     let mut subscriptions = vec![
@@ -1010,6 +1011,12 @@ pub fn subscription(state: &State) -> Subscription<Message> {
         system::theme_changes().map(Message::SystemTheme),
         time::every(TICK).map(|_| Message::Tick),
     ];
+    if state.session.unsaved_since.is_some() {
+        subscriptions.push(
+            time::every(session_view::DRAFT_TICK)
+                .map(|now| Message::Session(SessionMessage::DraftTick(now))),
+        );
+    }
     if state.chrome.controls {
         subscriptions.push(window::resize_events().map(|_| Message::Resized));
     }

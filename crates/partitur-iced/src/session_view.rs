@@ -15,10 +15,13 @@
 //! the view stays still. Under it sits the composer. Each session has a composer of its own
 //! (see `composer`): switching sessions shows that session's prompt and attachments with the
 //! cursor where it was left, and a paste or a file dialog that finishes after a switch lands
-//! in the session it was started in. The composer
+//! in the session it was started in. Each change of a draft is handed to the core [`App`],
+//! which saves the drafts once their edits have been quiet for [`DRAFT_QUIET`] and keeps them
+//! across restarts. The composer
 //! lists the files attached to the next prompt as chips. `Ctrl V` in the prompt box attaches
-//! copied files, and saves a copied image as a PNG and attaches it, with a `pasting…` chip
-//! while it saves; other copied text goes into the prompt (see [`paste`]). A prompt with
+//! copied files, and saves a copied image as a PNG in the `pasted` folder of the session's
+//! attachment folder, so a draft keeps it across restarts, and attaches it, with a
+//! `pasting…` chip while it saves; other copied text goes into the prompt (see [`paste`]). A prompt with
 //! attachments is not sent at once: its images are copied and previewed in the background
 //! (see `prepare`), the session's composer says `sending…` in place of the send button and
 //! takes no new input meanwhile, while the other sessions' composers still do (the prompt box still holds the focus and its keys, so none of them
@@ -82,7 +85,9 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
+use iced::time::Instant;
 use iced::widget::{
     Column, Id, Row, Space, button, column, container, keyed_column, markdown, operation,
     pick_list, row, scrollable, space, stack, text, text_editor, toggler,
@@ -151,6 +156,16 @@ const PICKER_PADDING: Padding = Padding {
     left: 6.0,
 };
 
+/// How long a draft's edits must have been quiet before it is saved.
+pub(crate) const DRAFT_QUIET: Duration = Duration::from_secs(1);
+
+/// How often the Session tab looks whether an unsaved draft has been quiet long enough,
+/// while one is unsaved.
+pub(crate) const DRAFT_TICK: Duration = Duration::from_millis(250);
+
+/// The folder in a session's attachment folder where images pasted into it are saved.
+const PASTED_DIR: &str = "pasted";
+
 /// The width and the height of the bar that shows the context usage, in logical pixels.
 const USAGE_BAR: (u16, f32) = (80, 4.0);
 
@@ -164,10 +179,13 @@ pub struct SessionState {
     pub(crate) composers: HashMap<SessionId, Composer>,
     /// The composer shown for a session that has none yet: always empty.
     blank: Composer,
+    /// When a draft last changed that is not saved yet, `None` while every draft is saved.
+    pub(crate) unsaved_since: Option<Instant>,
     /// Reads the clipboard when the user pastes into the prompt.
     pub(crate) clipboard: paste::Reader,
-    /// Where pasted images are saved.
-    pub(crate) paste_dir: PathBuf,
+    /// Where pasted images are saved instead of the `pasted` folder in the attachment folder
+    /// of the session pasted into; set by tests only.
+    pub(crate) paste_dir: Option<PathBuf>,
     /// The transcript entries the user expanded (thoughts and tool calls), by session and
     /// entry index.
     pub(crate) expanded: HashSet<(SessionId, usize)>,
@@ -208,8 +226,9 @@ impl Default for SessionState {
         Self {
             composers: HashMap::new(),
             blank: Composer::default(),
+            unsaved_since: None,
             clipboard: paste::system,
-            paste_dir: paste::default_dir(),
+            paste_dir: None,
             expanded: HashSet::new(),
             expanded_tools: HashSet::new(),
             markdown: MarkdownCache::default(),
@@ -228,13 +247,47 @@ impl Default for SessionState {
     }
 }
 
-/// The composer of `session` in `session_state`, made empty when it has none yet.
+/// The composer of `session` in `session_state`. One it has not made yet starts with the
+/// draft `app` keeps for the session, the cursor at the text's end.
 pub(crate) fn composer_mut<'a>(
     session_state: &'a mut SessionState,
-    _app: &App,
+    app: &App,
     session: &SessionId,
 ) -> &'a mut Composer {
-    session_state.composers.entry(session.clone()).or_default()
+    session_state
+        .composers
+        .entry(session.clone())
+        .or_insert_with(|| {
+            app.prompt_draft(session)
+                .map_or_else(Composer::default, Composer::from_draft)
+        })
+}
+
+/// Hands the draft of `session`'s composer to `app` when it differs from the one `app` keeps,
+/// and notes that a draft is unsaved; a cursor move or a selection changes nothing.
+fn sync_draft(state: &mut State, session: &SessionId) {
+    let Some(composer) = state.session.composer(session) else {
+        return;
+    };
+    let draft = composer.draft();
+    if state.app.prompt_draft(session).cloned().unwrap_or_default() == draft {
+        return;
+    }
+    if state.app.set_prompt_draft(session, draft).is_ok() {
+        state.session.unsaved_since = Some(Instant::now());
+    }
+}
+
+/// Saves the drafts once their edits have been quiet for [`DRAFT_QUIET`] at `now`.
+fn draft_tick(state: &mut State, now: Instant) {
+    let quiet = state
+        .session
+        .unsaved_since
+        .is_some_and(|since| now.saturating_duration_since(since) >= DRAFT_QUIET);
+    if quiet {
+        state.app.save_prompt_drafts();
+        state.session.unsaved_since = None;
+    }
 }
 
 impl SessionState {
@@ -350,6 +403,8 @@ pub enum SessionMessage {
     Measured(SessionId, RowKey, f32),
     /// The user came to select text in the transcript, or nothing is selected any more.
     Selecting(bool),
+    /// The time, every [`DRAFT_TICK`] while a draft is unsaved.
+    DraftTick(Instant),
 }
 
 /// The Session tab for the selected session `model`, its answers drawn in the colours of
@@ -528,6 +583,23 @@ fn repository_name(model: &SessionViewModel<'_>, repository: &RepositoryId) -> S
 /// background, in the application's process environment (see [`link`]).
 pub fn update(state: &mut State, message: SessionMessage) -> Task<Message> {
     let current = state.app.current_session();
+    let target = match &message {
+        SessionMessage::Attached(id, _)
+        | SessionMessage::Pasted(id, _)
+        | SessionMessage::PasteSaved(id, _)
+        | SessionMessage::PastedText(id, _)
+        | SessionMessage::Prepared { session: id, .. } => Some(id.clone()),
+        _ => current.clone(),
+    };
+    let task = apply(state, current, message);
+    if let Some(target) = target {
+        sync_draft(state, &target);
+    }
+    task
+}
+
+/// Applies `message` as [`update`] describes, the current session being `current`.
+fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage) -> Task<Message> {
     if starts_input(&message) {
         let Some(id) = current else {
             return Task::none();
@@ -564,7 +636,7 @@ pub fn update(state: &mut State, message: SessionMessage) -> Task<Message> {
                 composer.attachments.extend(files);
             }
         }
-        SessionMessage::Pasted(id, pasted) => return pasted_into(session, &id, pasted),
+        SessionMessage::Pasted(id, pasted) => return pasted_into(state, &id, pasted),
         SessionMessage::PastedText(id, text) => {
             let composer = session.composers.get_mut(&id);
             if let (Some(composer), Some(text)) = (composer, text.filter(|text| !text.is_empty())) {
@@ -630,6 +702,7 @@ pub fn update(state: &mut State, message: SessionMessage) -> Task<Message> {
             return measured(state, &owner, key, extent);
         }
         SessionMessage::Selecting(selecting) => session.selecting = selecting,
+        SessionMessage::DraftTick(now) => draft_tick(state, now),
     }
     Task::none()
 }
@@ -948,6 +1021,7 @@ pub(crate) fn prefill_prompt(state: &mut State, prefix: &str) -> Task<Message> {
     let mut prompt = text_editor::Content::with_text(&text);
     prompt.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
     composer.prompt = prompt;
+    sync_draft(state, &id);
     operation::focus(PROMPT)
 }
 
@@ -1017,7 +1091,15 @@ fn on_current_session(
 /// files as attachments, text into the prompt, and an image, once it is saved in the
 /// background, as an attachment. A session deleted meanwhile has no composer, and the paste is
 /// dropped.
-fn pasted_into(session: &mut SessionState, id: &SessionId, pasted: paste::Pasted) -> Task<Message> {
+fn pasted_into(state: &mut State, id: &SessionId, pasted: paste::Pasted) -> Task<Message> {
+    let dir = match (&state.session.paste_dir, &pasted) {
+        (Some(dir), _) => Ok(dir.clone()),
+        (None, paste::Pasted::Image(_)) => {
+            state.app.attachment_dir(id).map(|dir| dir.join(PASTED_DIR))
+        }
+        (None, _) => Ok(PathBuf::new()),
+    };
+    let session = &mut state.session;
     let Some(composer) = session.composers.get_mut(id) else {
         return Task::none();
     };
@@ -1026,9 +1108,13 @@ fn pasted_into(session: &mut SessionState, id: &SessionId, pasted: paste::Pasted
         paste::Pasted::Files(files) => composer.attachments.extend(files),
         paste::Pasted::Text(text) => paste_text(composer, text),
         paste::Pasted::Image(image) => {
+            let dir = match dir {
+                Ok(dir) => dir,
+                Err(error) => return Task::done(Message::Error(error.to_string())),
+            };
             composer.pasting += 1;
             let id = id.clone();
-            return paste::save(session.paste_dir.clone(), image)
+            return paste::save(dir, image)
                 .map(move |saved| Message::Session(SessionMessage::PasteSaved(id.clone(), saved)));
         }
         // The system clipboard could not be read: the window's own clipboard may still

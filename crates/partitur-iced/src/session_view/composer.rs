@@ -37,6 +37,17 @@ impl Default for Composer {
 }
 
 impl Composer {
+    /// A composer holding `draft`, its cursor at the end of the text.
+    pub(crate) fn from_draft(draft: &PromptDraft) -> Self {
+        let mut prompt = text_editor::Content::with_text(&draft.text);
+        prompt.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+        Self {
+            prompt,
+            attachments: draft.attachments.clone(),
+            ..Self::default()
+        }
+    }
+
     /// The draft the composer holds: the prompt's text and the attachments.
     pub(crate) fn draft(&self) -> PromptDraft {
         PromptDraft {

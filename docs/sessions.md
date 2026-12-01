@@ -245,9 +245,11 @@ Calls to these tools are allowed without asking.
   pastes the copied text instead.
 - Until a paste has landed, the prompt is not sent: `Enter` does nothing and the send button
   is disabled.
-- Pasted images are saved in `partitur-paste` in the user's runtime folder
-  (`XDG_RUNTIME_DIR`), or else in the system's temporary folder. On Linux and macOS that
-  folder is created for you alone, and one that other users can reach is refused.
+- Pasted images are saved in the `pasted` folder of the session's attachment folder, so they
+  stay with the session's draft across restarts and reboots, and are deleted with the
+  session. On Linux and macOS that folder is created for you alone, and one that other users
+  can reach is refused. A paste or a file dialog that finishes after you switched to another
+  session lands in the session it was started in.
 - Each attachment is a chip above the prompt box, with a button that removes it.
 - PNG, JPEG, GIF and WebP files go to the agent inline as images; any other file goes as a
   link the agent reads itself.
@@ -258,6 +260,14 @@ Calls to these tools are allowed without asking.
 - Images sent are kept with the session as a copy and a preview, and are deleted with it.
 - A prompt with attachments is prepared before it goes out: its images are copied and the
   composer says `sending…` until it is sent, or until the error bar says why it was not.
+  Meanwhile you can switch to another session and write there.
+
+### Drafts
+
+Each session keeps its own unsent prompt and attachments: switching sessions shows that
+session's draft with the cursor where you left it. Drafts are saved a second after you stop
+typing, and when Partitur closes, and come back after a restart; an attached file that is
+gone by then is left out. Deleting a session deletes its draft.
 
 ## Widgets
 

@@ -9,12 +9,11 @@
 //! Neither the read nor the saving of an image runs on the update loop: [`read`] runs the
 //! reader on a thread of its own (`clipboard`) and [`save`] writes the image on another
 //! (`paste-save`), each resolving as a task. A pasted image is saved as a PNG, one uniquely
-//! named file per paste, in the folder it is given; the Session tab passes [`default_dir`],
-//! `partitur-paste` in the user's runtime folder or else in the system's temporary folder.
-//! On Unix that folder is created for the user alone, and a folder there that other users
-//! can reach, or a link in its place, is refused.
+//! named file per paste, in the folder it is given; the Session tab passes the `pasted` folder
+//! in the attachment folder of the session pasted into, so a saved draft keeps the image
+//! across restarts. On Unix that folder is created for the user alone, and a folder there
+//! that other users can reach, or a link in its place, is refused.
 
-use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
@@ -51,21 +50,6 @@ pub struct Image {
 
 /// Reads the clipboard; blocks, so it runs only through [`read`].
 pub(crate) type Reader = fn() -> Pasted;
-
-/// Where pasted images go: `partitur-paste` in the user's runtime folder
-/// (`XDG_RUNTIME_DIR`), which no other user can reach, or else in the system's temporary
-/// folder.
-pub(crate) fn default_dir() -> PathBuf {
-    dir_in(std::env::var_os("XDG_RUNTIME_DIR"), std::env::temp_dir())
-}
-
-/// `partitur-paste` in `runtime` when it is set and not empty, in `temp` otherwise.
-fn dir_in(runtime: Option<OsString>, temp: PathBuf) -> PathBuf {
-    runtime
-        .filter(|runtime| !runtime.is_empty())
-        .map_or(temp, PathBuf::from)
-        .join("partitur-paste")
-}
 
 /// Reads the system clipboard in the order the module describes.
 ///
@@ -389,22 +373,6 @@ mod tests {
         assert!(
             error.starts_with("cannot save the pasted image: "),
             "{error}"
-        );
-    }
-
-    #[test]
-    fn pasted_images_go_to_the_runtime_folder_when_there_is_one() {
-        assert_eq!(
-            super::dir_in(Some("/run/user/1000".into()), PathBuf::from("/tmp")),
-            PathBuf::from("/run/user/1000/partitur-paste")
-        );
-        assert_eq!(
-            super::dir_in(Some("".into()), PathBuf::from("/tmp")),
-            PathBuf::from("/tmp/partitur-paste")
-        );
-        assert_eq!(
-            super::dir_in(None, PathBuf::from("/tmp")),
-            PathBuf::from("/tmp/partitur-paste")
         );
     }
 
