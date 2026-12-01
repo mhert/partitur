@@ -10,9 +10,22 @@
 //! their orchestrator last. Among sessions that stand alike a title match comes first, then
 //! one elsewhere in one piece, then a scattered one, and equally good ones keep the tree's
 //! order. The list holds at most [`JumpModel::ROWS`] entries, cut after the ranking.
+//!
+//! [`SearchModel::build`] adds what the sessions' conversations hold to that list: its `titles`
+//! part is the [`JumpModel`]'s entries, each carrying the snippet of its own hit, and its
+//! `found` part lists the sessions whose conversation matched but whose title row is not shown,
+//! best hit first, the more recently active session first among equal ones, and the tree's
+//! order after that, so the result does not depend on the order the hits arrived in. The
+//! `found` part holds at most [`SearchModel::FOUND_ROWS`] entries. [`searches_content`] says
+//! whether a query is long enough to search conversations and [`search_scopes`] lists the
+//! sessions such a search looks through.
+
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 
 use crate::archive::Archived;
-use crate::ids::SessionId;
+use crate::ids::{ProjectId, SessionId};
+use crate::search::{HitRank, SearchHit, SearchScope};
 use crate::session::Status;
 use crate::view_model::{SessionNode, TreeModel, background_shown};
 
@@ -39,6 +52,11 @@ pub struct JumpEntry {
     pub delegated: bool,
     /// When the session was archived, `None` while it is live.
     pub archived: Option<Archived>,
+    /// When the session last did anything, in Unix seconds.
+    pub active_at: u64,
+    /// A piece of the session's conversation around what the query matched there, if the
+    /// query matched it.
+    pub snippet: Option<String>,
 }
 
 /// The sessions a search lists, best first.
@@ -92,6 +110,101 @@ impl JumpModel {
     }
 }
 
+/// The jump panel's list when the conversations are searched too: the sessions whose title and
+/// context match, and the ones only their conversation matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchModel {
+    /// The sessions [`JumpModel`] lists, each with the snippet of its own hit, if it has one.
+    pub titles: Vec<JumpEntry>,
+    /// The sessions listed only for their conversation, best hit first, at most
+    /// [`FOUND_ROWS`](Self::FOUND_ROWS) of them.
+    pub found: Vec<JumpEntry>,
+}
+
+impl SearchModel {
+    /// The most sessions the `found` part lists.
+    pub const FOUND_ROWS: usize = 6;
+    /// The fewest characters a query has to hold, once trimmed, to search conversations.
+    pub const MIN_QUERY: usize = 3;
+
+    /// The list for `query` over `tree`, given the `hits` of the conversation search, in any
+    /// order. A hit for a session the tree does not list (archived ones only count when
+    /// `include_archived` is set) is dropped, and of two hits for one session the better counts.
+    #[must_use]
+    pub fn build(
+        tree: &TreeModel,
+        query: &str,
+        include_archived: bool,
+        hits: &[SearchHit],
+    ) -> Self {
+        let mut best: HashMap<&SessionId, &SearchHit> = HashMap::new();
+        for hit in hits {
+            let slot = best.entry(&hit.session).or_insert(hit);
+            if hit.rank < slot.rank {
+                *slot = hit;
+            }
+        }
+        let mut titles = JumpModel::build(tree, query, include_archived).entries;
+        for entry in &mut titles {
+            entry.snippet = best.get(&entry.id).map(|hit| hit.snippet.clone());
+        }
+        let shown: HashSet<SessionId> = titles.iter().map(|entry| entry.id.clone()).collect();
+        let mut found: Vec<(HitRank, JumpEntry)> = entries(tree, include_archived)
+            .into_iter()
+            .filter(|entry| !shown.contains(&entry.id))
+            .filter_map(|mut entry| {
+                let hit = best.get(&entry.id)?;
+                entry.snippet = Some(hit.snippet.clone());
+                Some((hit.rank, entry))
+            })
+            .collect();
+        // The sort is stable, so equal ones keep the tree's order whatever order the hits came in.
+        found.sort_by_key(|(rank, entry)| (*rank, Reverse(entry.active_at)));
+        Self {
+            titles,
+            found: found
+                .into_iter()
+                .take(Self::FOUND_ROWS)
+                .map(|(_, entry)| entry)
+                .collect(),
+        }
+    }
+
+    /// Every entry in the order the highlight walks: the `titles`, then the `found` ones.
+    pub fn entries(&self) -> impl Iterator<Item = &JumpEntry> {
+        self.titles.iter().chain(&self.found)
+    }
+}
+
+/// Whether `query` is long enough to search the sessions' conversations.
+#[must_use]
+pub fn searches_content(query: &str) -> bool {
+    query.trim().chars().count() >= SearchModel::MIN_QUERY
+}
+
+/// The sessions a conversation search looks through: every live session of every project,
+/// children included, and the archived ones when `include_archived` is set.
+#[must_use]
+pub fn search_scopes(tree: &TreeModel, include_archived: bool) -> Vec<SearchScope> {
+    fn walk(sessions: &[SessionNode], project: &ProjectId, scopes: &mut Vec<SearchScope>) {
+        for session in sessions {
+            scopes.push(SearchScope {
+                project: project.clone(),
+                session: session.id.clone(),
+            });
+            walk(&session.children, project, scopes);
+        }
+    }
+    let mut scopes = Vec::new();
+    for project in &tree.projects {
+        walk(&project.sessions, &project.id, &mut scopes);
+        if include_archived {
+            walk(&project.archived, &project.id, &mut scopes);
+        }
+    }
+    scopes
+}
+
 /// Every live session of every project of `tree` in the tree's order, each followed by the
 /// sessions spawned from it, then, when `include_archived` is set, the archived ones in the
 /// same way.
@@ -127,6 +240,8 @@ fn collect(
             background: session.background,
             delegated: session.delegated,
             archived: session.archived,
+            active_at: session.active_at,
+            snippet: None,
         });
         collect(&session.children, project, Some(&session.title), found);
     }
@@ -193,7 +308,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::ids::ProjectId;
+    use crate::search::MatchTier;
     use crate::session::Fold;
     use crate::view_model::ProjectNode;
 
@@ -524,6 +639,190 @@ mod tests {
             titles(&tree, ""),
             ["quiet", "deferring", "deferring busy", "finished"]
         );
+    }
+
+    /// A hit of `tier` for `session` with the snippet `snippet`.
+    fn hit(session: &SessionNode, tier: MatchTier, snippet: &str) -> SearchHit {
+        SearchHit {
+            session: session.id.clone(),
+            rank: HitRank {
+                tier,
+                typos: false,
+                in_prompt: false,
+            },
+            snippet: snippet.into(),
+        }
+    }
+
+    fn ids(entries: &[JumpEntry]) -> Vec<String> {
+        entries.iter().map(|entry| entry.title.clone()).collect()
+    }
+
+    #[test]
+    fn content_hits_follow_the_title_matches() {
+        let a = node("alpha", "", Vec::new());
+        let b = node("beta", "", Vec::new());
+        let c = node("gamma", "", Vec::new());
+        let hits = [
+            hit(&c, MatchTier::Spread, "c"),
+            hit(&b, MatchTier::Phrase, "b"),
+        ];
+        let tree = tree(vec![("work", vec![a, b, c])]);
+
+        let model = SearchModel::build(&tree, "alp", false, &hits);
+
+        assert_eq!(ids(&model.titles), ["alpha"]);
+        assert_eq!(ids(&model.found), ["beta", "gamma"]);
+        assert_eq!(model.found[0].snippet.as_deref(), Some("b"));
+        let all: Vec<_> = model.entries().map(|entry| entry.title.as_str()).collect();
+        assert_eq!(all, ["alpha", "beta", "gamma"]);
+    }
+
+    #[test]
+    fn a_visible_title_row_takes_its_hit_snippet_and_leaves_the_found_part() {
+        let a = node("alpha", "", Vec::new());
+        let b = node("alpine", "", Vec::new());
+        let hits = [hit(&b, MatchTier::Phrase, "about alp")];
+        let tree = tree(vec![("work", vec![a, b])]);
+
+        let model = SearchModel::build(&tree, "alp", false, &hits);
+
+        assert_eq!(ids(&model.titles), ["alpha", "alpine"]);
+        assert_eq!(model.titles[0].snippet, None);
+        assert_eq!(model.titles[1].snippet.as_deref(), Some("about alp"));
+        assert!(model.found.is_empty());
+    }
+
+    #[test]
+    fn equal_ranks_list_the_newer_session_first() {
+        let mut old = node("old", "", Vec::new());
+        old.active_at = 5;
+        let mut new = node("new", "", Vec::new());
+        new.active_at = 9;
+        let hits = [
+            hit(&old, MatchTier::Phrase, "o"),
+            hit(&new, MatchTier::Phrase, "n"),
+        ];
+        let tree = tree(vec![("work", vec![old, new])]);
+
+        let model = SearchModel::build(&tree, "zzz", false, &hits);
+
+        assert_eq!(ids(&model.found), ["new", "old"]);
+    }
+
+    #[test]
+    fn the_order_the_hits_arrive_in_does_not_matter() {
+        let a = node("a", "", Vec::new());
+        let b = node("b", "", Vec::new());
+        let c = node("c", "", Vec::new());
+        let hits = [
+            hit(&a, MatchTier::Phrase, "a"),
+            hit(&b, MatchTier::Phrase, "b"),
+            hit(&c, MatchTier::Phrase, "c"),
+        ];
+        let reversed: Vec<SearchHit> = hits.iter().rev().cloned().collect();
+        let tree = tree(vec![("work", vec![a, b, c])]);
+
+        let first = SearchModel::build(&tree, "zzz", false, &hits);
+        let second = SearchModel::build(&tree, "zzz", false, &reversed);
+
+        assert_eq!(first, second);
+        assert_eq!(ids(&first.found), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn two_hits_for_one_session_keep_the_better_rank() {
+        let a = node("a", "", Vec::new());
+        let b = node("b", "", Vec::new());
+        let hits = [
+            hit(&a, MatchTier::Spread, "worse"),
+            hit(&b, MatchTier::OneMessage, "b"),
+            hit(&a, MatchTier::Phrase, "better"),
+            hit(&a, MatchTier::OneMessage, "middle"),
+            hit(&a, MatchTier::Phrase, "equal"),
+        ];
+        let tree = tree(vec![("work", vec![a, b])]);
+
+        let model = SearchModel::build(&tree, "zzz", false, &hits);
+
+        assert_eq!(ids(&model.found), ["a", "b"]);
+        assert_eq!(model.found[0].snippet.as_deref(), Some("better"));
+    }
+
+    #[test]
+    fn archived_hits_need_include_archived() {
+        let live = node("live", "", Vec::new());
+        let mut old = with_status("old", Status::Done);
+        old.archived = Some(Archived { at: 1 });
+        let hits = [hit(&old, MatchTier::Phrase, "o")];
+        let mut tree = tree(vec![("work", vec![live])]);
+        tree.projects[0].archived.push(old);
+
+        let without = SearchModel::build(&tree, "zzz", false, &hits);
+        let with = SearchModel::build(&tree, "zzz", true, &hits);
+
+        assert!(without.found.is_empty());
+        assert_eq!(ids(&with.found), ["old"]);
+    }
+
+    #[test]
+    fn hits_for_sessions_not_in_the_tree_are_dropped() {
+        let stranger = node("stranger", "", Vec::new());
+        let hits = [hit(&stranger, MatchTier::Phrase, "s")];
+        let tree = tree(vec![("work", vec![node("a", "", Vec::new())])]);
+
+        let model = SearchModel::build(&tree, "zzz", false, &hits);
+
+        assert!(model.found.is_empty());
+    }
+
+    #[test]
+    fn at_most_six_found_rows() {
+        let sessions: Vec<SessionNode> = (0..7)
+            .map(|number| node(&format!("s{number}"), "", Vec::new()))
+            .collect();
+        let hits: Vec<SearchHit> = sessions
+            .iter()
+            .map(|session| hit(session, MatchTier::Phrase, "x"))
+            .collect();
+        let tree = tree(vec![("work", sessions)]);
+
+        let seven = SearchModel::build(&tree, "zzz", false, &hits);
+        let six = SearchModel::build(&tree, "zzz", false, &hits[..6]);
+
+        assert_eq!(SearchModel::FOUND_ROWS, 6);
+        assert_eq!(seven.found.len(), 6);
+        assert_eq!(six.found.len(), 6);
+        assert_eq!(ids(&seven.found), ["s0", "s1", "s2", "s3", "s4", "s5"]);
+    }
+
+    #[test]
+    fn content_search_starts_at_three_characters() {
+        assert_eq!(SearchModel::MIN_QUERY, 3);
+        assert!(!searches_content("ab "));
+        assert!(!searches_content(""));
+        assert!(searches_content("abc"));
+        assert!(searches_content(" äöü "));
+    }
+
+    #[test]
+    fn scopes_cover_children_and_archived_only_when_asked() {
+        let child = node("child", "", Vec::new());
+        let parent = node("parent", "", vec![child]);
+        let mut old = with_status("old", Status::Done);
+        old.archived = Some(Archived { at: 1 });
+        let mut tree = tree(vec![("work", vec![parent])]);
+        let old_id = old.id.clone();
+        tree.projects[0].archived.push(old);
+        let project = tree.projects[0].id.clone();
+
+        let without = search_scopes(&tree, false);
+        let with = search_scopes(&tree, true);
+
+        assert_eq!(without.len(), 2);
+        assert_eq!(with.len(), 3);
+        assert!(with.iter().all(|scope| scope.project == project));
+        assert_eq!(with[2].session, old_id);
     }
 
     #[test]

@@ -77,7 +77,7 @@ pub use ids::{
     QuestionId, RepositoryId, RequestId, ReviewId, SessionId, ToolCallId,
 };
 pub use instructions::{InstructionFile, InstructionScope, SkippedInstruction};
-pub use jump::{JumpEntry, JumpModel};
+pub use jump::{JumpEntry, JumpModel, SearchModel, search_scopes, searches_content};
 pub use link_opener::{LinkOpener, LinkOpenerError};
 pub use notifications::{FocusRule, Notifications};
 pub use notifier::{NoNotifier, Notice, NoticeKey, Notifier, NotifierEvent};
