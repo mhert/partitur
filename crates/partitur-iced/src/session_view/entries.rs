@@ -3,7 +3,10 @@
 //! A prompt sits on the right in a tinted bubble, under a line that says who sent it: the
 //! user, the session's orchestrator or Partitur. A user's prompt also shows what it was
 //! sent with: a preview of each image, which opens the viewer, and a chip for each other
-//! file. The agent's answers are Markdown. A thought is an event row that shows how it
+//! file. The agent's answers are Markdown. While the pointer is over an answer, a `Copy`
+//! button at its bottom right copies its Markdown source, and one at the top right of each of
+//! its code blocks copies that code; a button reads `Copied` for a moment after its click.
+//! Prompts and tool calls have no copy button. A thought is an event row that shows how it
 //! begins and expands to the whole thought. Consecutive tool calls share one event row that
 //! names what each call does to which file; expanded, it lists the calls, and each call
 //! expands to its output and the files it touches. A call that carries an agent's drawing is
@@ -30,7 +33,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{
-    Column, Row, Space, button, column, container, image, markdown, row, sensor, space, text,
+    Column, Row, Space, button, column, container, hover, image, markdown, row, sensor, space, text,
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding, Pixels, Size, Theme, border};
 use partitur_core::{
@@ -45,7 +48,7 @@ use super::{
 use crate::app::Message;
 use crate::ellipsis::{keep_end, keep_start};
 use crate::previews::Previews;
-use crate::prose::{LinkTarget, Prose};
+use crate::prose::{self, LinkTarget, Prose};
 use crate::selectable::{self, Text};
 use crate::theme::Tokens;
 use crate::viewer::{self, Shown};
@@ -327,6 +330,7 @@ pub(super) fn entry<'a>(
             state.markdown.items(session, index),
             answer,
             answers,
+            state,
         ))
         .padding([4, 12])
         .into(),
@@ -560,16 +564,30 @@ pub(super) fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, 
 }
 
 /// The agent's answer as Markdown drawn with the settings `answers`, or as plain text until
-/// it has been parsed.
+/// it has been parsed. While the pointer is over it, a button at its bottom right copies its
+/// Markdown source; it and the buttons of its code blocks read `Copied` while what they copy
+/// is what the tab's `state` copied last.
 pub(super) fn answer<'a>(
     items: Option<&'a [markdown::Item]>,
     answer: &'a str,
     answers: &markdown::Settings,
+    state: &'a SessionState,
 ) -> Element<'a, Message> {
-    match items {
-        Some(items) => markdown::view_with(items, *answers, &Prose::<InAnswer>::new()),
+    let copied = state.copied.as_ref().map(|(text, _)| text.as_str());
+    let shown = match items {
+        Some(items) => markdown::view_with(items, *answers, &Prose::<InAnswer>::copying(copied)),
         None => selectable::text(answer).line_height(LINE).into(),
-    }
+    };
+    let copy = prose::copy_button(
+        Message::Session(SessionMessage::Copy(answer.to_owned())),
+        copied == Some(answer),
+    );
+    hover(
+        shown,
+        container(copy)
+            .align_right(Length::Fill)
+            .align_bottom(Length::Fill),
+    )
 }
 
 /// The links in an agent's answer, which the Session tab opens.
@@ -578,6 +596,10 @@ struct InAnswer;
 impl LinkTarget for InAnswer {
     fn message(uri: markdown::Uri) -> Message {
         Message::Session(SessionMessage::LinkClicked(uri))
+    }
+
+    fn copy(text: &str) -> Option<Message> {
+        Some(Message::Session(SessionMessage::Copy(text.to_owned())))
     }
 }
 

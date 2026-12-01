@@ -216,6 +216,15 @@ pub fn outlined_button(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// A button that floats over content: the [outlined button](outlined_button) on the panel
+/// colour, so what lies under it does not show through.
+pub fn floating_button(theme: &Theme, status: button::Status) -> button::Style {
+    button::Style {
+        background: Some(theme::tokens(theme).panel.into()),
+        ..outlined_button(theme, status)
+    }
+}
+
 /// The archive button: text on the archive surface, its outline colour while hovered, and
 /// thinned while it cannot be pressed.
 pub fn archive_button(theme: &Theme, status: button::Status) -> button::Style {

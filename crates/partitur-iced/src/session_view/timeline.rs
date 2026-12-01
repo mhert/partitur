@@ -204,7 +204,7 @@ fn entry<'a>(
         ),
         Entry::Agent(answer) => (
             BY_ORCHESTRATOR,
-            entries::answer(state.markdown.items(session, index), answer, answers),
+            entries::answer(state.markdown.items(session, index), answer, answers, state),
         ),
         Entry::PartiturPrompt(message) => (
             Mark::FramedDot(|tokens| tokens.dim),

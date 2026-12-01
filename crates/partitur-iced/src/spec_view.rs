@@ -676,6 +676,25 @@ mod tests {
     }
 
     #[test]
+    fn a_documents_code_block_offers_no_copy() {
+        let mut fixture = at_the_plan();
+        let state = &mut fixture.state;
+        apply(state, [Message::SelectTab(Tab::Spec)]);
+        let read = read_message(
+            state,
+            "plan",
+            Ok("# Plan\n\n```sh\ncargo test\n```\n".into()),
+        );
+        apply(state, [read]);
+
+        let mut ui = simulator(view(state));
+        let code = ui.find("cargo test").unwrap().bounds();
+        ui.point_at(code.center());
+
+        assert!(ui.find(crate::prose::COPY).is_err());
+    }
+
+    #[test]
     fn a_missing_document_reads_as_not_found() {
         let mut fixture = at_the_plan();
         let state = &mut fixture.state;

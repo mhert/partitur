@@ -239,6 +239,11 @@ The transcript stays at its end while the agent writes. Once you scroll up to re
 earlier, a `Latest` button shows at the transcript's bottom right; it takes you back to the
 end, and hides again there.
 
+Point at an agent's answer to copy it: a `Copy` button shows at its bottom right and copies
+the answer's Markdown source. A code block in an answer has its own `Copy` button at its top
+right, which copies just the code, without the fences. The button says `Copied` for a moment
+once it has copied. Your prompts and tool calls have no copy button.
+
 ## Attaching files
 
 - The `+` button beside the prompt box picks files to send with the next prompt.

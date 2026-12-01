@@ -6,6 +6,7 @@
 )]
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -34,6 +35,7 @@ use super::*;
 use crate::app::{Message, State, Tab, boot, update, view};
 use crate::jump::JumpMessage;
 use crate::paste::{Image, Pasted};
+use crate::prose::{COPIED, COPY};
 use crate::status_pills::{CHILD_ASKS_YOU, shown_status};
 use crate::test_support::{
     backend_id, composer_of, deliver, deliver_tool, feed, orchestrated, settle_files, shown,
@@ -287,6 +289,142 @@ fn an_answers_headings_paragraphs_and_code_are_selectable_text() {
         ui.find(heading).unwrap();
     }
     ui.find("let x = 1;").unwrap();
+}
+
+/// The first text `label` whose centre lies within `area`.
+fn text_within(
+    ui: &mut iced_test::Simulator<'_, Message>,
+    label: &'static str,
+    area: Rectangle,
+) -> Option<Rectangle> {
+    ui.find(
+        move |candidate: iced_test::selector::Candidate<'_>| match candidate {
+            iced_test::selector::Candidate::Text {
+                content, bounds, ..
+            } if content == label && area.contains(bounds.center()) => Some(bounds),
+            _ => None,
+        },
+    )
+    .ok()
+}
+
+#[test]
+fn copying_a_code_block_takes_its_code_without_the_trailing_newline() {
+    assert_eq!(crate::prose::copied_code("fn main() {}\n"), "fn main() {}");
+    assert_eq!(crate::prose::copied_code("x"), "x");
+    assert_eq!(crate::prose::copied_code("a\n\n"), "a\n");
+}
+
+#[test]
+fn an_answer_offers_to_copy_it_and_a_click_copies_its_markdown() {
+    let fixture = fixture([TranscriptRecord::AgentText("Use **this**.".into())]);
+    let mut ui = simulator(view(&fixture.state));
+    let answer = ui.find("Use this.").unwrap().bounds();
+
+    ui.point_at(answer.center());
+    ui.click(COPY).unwrap();
+
+    assert!(
+        ui.into_messages()
+            .any(|message| message == session(SessionMessage::Copy("Use **this**.".into())))
+    );
+}
+
+#[test]
+fn a_code_block_offers_to_copy_its_code() {
+    let fixture = fixture([TranscriptRecord::AgentText(
+        "Run:\n\n```sh\ncargo test\n```\n\nThen push.".into(),
+    )]);
+    let mut ui = simulator(view(&fixture.state));
+    let code = ui.find("cargo test").unwrap().bounds();
+    let answer_end = ui.find("Then push.").unwrap().bounds();
+    // The block's button sits at its top right, the answer's at the answer's bottom right.
+    let block_row = Rectangle {
+        x: 0.0,
+        y: code.y - 40.0,
+        width: 4000.0,
+        height: answer_end.y - code.y + 40.0,
+    };
+    let button = text_within(&mut ui, COPY, block_row).unwrap();
+
+    ui.point_at(button.center());
+    let _ = ui.simulate(iced_test::simulator::click());
+
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [session(SessionMessage::Copy("cargo test".into()))]
+    );
+}
+
+#[test]
+fn a_copied_answer_reads_copied_on_its_button() {
+    let mut fixture = fixture([TranscriptRecord::AgentText("Use **this**.".into())]);
+    fixture.state.session.copied = Some(("Use **this**.".into(), Instant::now()));
+
+    let mut ui = simulator(view(&fixture.state));
+
+    ui.find(COPIED).unwrap();
+    assert!(ui.find(COPY).is_err());
+}
+
+#[test]
+fn a_copy_writes_the_clipboard_and_reads_copied_until_it_fades() {
+    let mut fixture = fixture(Vec::new());
+    let task = super::update(&mut fixture.state, SessionMessage::Copy("x".into()));
+    assert!(task.units() > 0);
+    assert_eq!(
+        fixture
+            .state
+            .session
+            .copied
+            .as_ref()
+            .map(|(text, _)| text.as_str()),
+        Some("x")
+    );
+
+    let _ = super::update(&mut fixture.state, SessionMessage::CopyFade);
+    assert!(fixture.state.session.copied.is_some(), "not yet faded");
+
+    fixture.state.session.copied.as_mut().unwrap().1 =
+        Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
+    let _ = super::update(&mut fixture.state, SessionMessage::CopyFade);
+    assert!(fixture.state.session.copied.is_none());
+}
+
+#[test]
+fn the_fade_tick_runs_only_while_something_is_copied() {
+    let mut fixture = fixture(Vec::new());
+    let idle = crate::app::subscription(&fixture.state);
+    fixture.state.session.copied = Some(("x".into(), Instant::now()));
+    let copying = crate::app::subscription(&fixture.state);
+
+    assert_eq!(
+        iced::advanced::subscription::into_recipes(copying).len(),
+        iced::advanced::subscription::into_recipes(idle).len() + 1
+    );
+}
+
+#[test]
+fn user_prompts_and_tool_calls_offer_no_copy() {
+    let mut fixture = fixture([
+        TranscriptRecord::UserText("Explain the build".into()),
+        tool_call(
+            "t-1",
+            ToolKind::Read,
+            "Read Cargo.toml",
+            PathBuf::from("Cargo.toml"),
+        ),
+    ]);
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::ToggleTools(1))],
+    );
+    let mut ui = simulator(view(&fixture.state));
+    let prompt = ui.find("Explain the build").unwrap().bounds();
+
+    ui.point_at(prompt.center());
+
+    assert!(ui.find(COPY).is_err());
 }
 
 #[test]

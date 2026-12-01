@@ -2,14 +2,25 @@
 //! and a paragraph's lines are as high as those of all other prose. Where a click on a link
 //! goes is up to the place that shows the Markdown: an agent's answer on the Session tab or
 //! a document on the Spec tab names its own [`LinkTarget`].
+//!
+//! The target also says whether a code block can be copied. Where it can, as in an agent's
+//! answer, a `Copy` button shows at the block's top right while the pointer is over the block,
+//! and copies its code without the fences and without the line break that ends it; it reads
+//! `Copied` while that code is what was copied last. The Spec tab's documents offer no copy.
 
 use std::marker::PhantomData;
 
-use iced::widget::{Column, container, markdown, scrollable};
+use iced::widget::{Column, button, container, hover, markdown, scrollable, text};
 use iced::{Element, Length, Padding, Pixels, Theme};
 
 use crate::app::Message;
-use crate::{selectable, theme};
+use crate::{selectable, style, theme};
+
+/// What a copy button reads.
+pub(crate) const COPY: &str = "Copy";
+
+/// What a copy button reads while what it copies is what was copied last.
+pub(crate) const COPIED: &str = "Copied";
 
 /// The height of a line of prose, in logical pixels.
 const LINE: Pixels = Pixels(theme::LINE_HEIGHT);
@@ -18,21 +29,56 @@ const LINE: Pixels = Pixels(theme::LINE_HEIGHT);
 pub(crate) trait LinkTarget: 'static {
     /// The message a click on the link to `uri` sends.
     fn message(uri: markdown::Uri) -> Message;
+
+    /// The message that copies `text`, `None` where nothing can be copied.
+    fn copy(_text: &str) -> Option<Message> {
+        None
+    }
 }
 
 /// Draws Markdown the way iced does, except that its text is selectable and a paragraph's
 /// lines are as high as those of all other prose. A click on a link sends the message of
-/// `Links`.
-pub(crate) struct Prose<Links>(PhantomData<Links>);
+/// `Links`, and a code block has a copy button where `Links` copies; the button of the code
+/// that is `copied` reads [`COPIED`].
+pub(crate) struct Prose<'c, Links> {
+    copied: Option<&'c str>,
+    links: PhantomData<Links>,
+}
 
-impl<Links> Prose<Links> {
-    /// The viewer.
+impl<Links> Prose<'_, Links> {
+    /// The viewer, with nothing copied.
     pub(crate) fn new() -> Self {
-        Self(PhantomData)
+        Self::copying(None)
     }
 }
 
-impl<'a, Links: LinkTarget> markdown::Viewer<'a, Message> for Prose<Links> {
+impl<'c, Links> Prose<'c, Links> {
+    /// The viewer, with `copied` as what was copied last.
+    pub(crate) fn copying(copied: Option<&'c str>) -> Self {
+        Self {
+            copied,
+            links: PhantomData,
+        }
+    }
+}
+
+/// `code` as a code block's copy button copies it: without the one line break that ends a
+/// fenced block.
+pub(crate) fn copied_code(code: &str) -> &str {
+    code.strip_suffix('\n').unwrap_or(code)
+}
+
+/// A small copy button that sends `message`, reading [`COPIED`] when `copied` and [`COPY`]
+/// otherwise.
+pub(crate) fn copy_button<'a>(message: Message, copied: bool) -> Element<'a, Message> {
+    button(text(if copied { COPIED } else { COPY }).size(theme::SMALL))
+        .padding([2, 8])
+        .style(style::floating_button)
+        .on_press(message)
+        .into()
+}
+
+impl<'a, 'c: 'a, Links: LinkTarget> markdown::Viewer<'a, Message> for Prose<'c, Links> {
     fn on_link_click(uri: markdown::Uri) -> Message {
         Links::message(uri)
     }
@@ -83,7 +129,7 @@ impl<'a, Links: LinkTarget> markdown::Viewer<'a, Message> for Prose<Links> {
         &self,
         settings: markdown::Settings,
         _language: Option<&'a str>,
-        _code: &'a str,
+        code: &'a str,
         lines: &'a [markdown::Text],
     ) -> Element<'a, Message> {
         let lines = lines.iter().map(|line| {
@@ -102,10 +148,19 @@ impl<'a, Links: LinkTarget> markdown::Viewer<'a, Message> for Prose<Links> {
                         .width(bar)
                         .scroller_width(bar),
                 ));
-        container(lines)
+        let block = container(lines)
             .width(Length::Fill)
             .padding(settings.code_size.0 / 4.0)
-            .class(<Theme as markdown::Catalog>::code_block())
-            .into()
+            .class(<Theme as markdown::Catalog>::code_block());
+        let code = copied_code(code);
+        match Links::copy(code) {
+            Some(message) => hover(
+                block,
+                container(copy_button(message, self.copied == Some(code)))
+                    .padding(settings.code_size.0 / 2.0)
+                    .align_right(Length::Fill),
+            ),
+            None => block.into(),
+        }
     }
 }

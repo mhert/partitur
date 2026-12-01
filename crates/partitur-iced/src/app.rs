@@ -141,6 +141,9 @@ pub enum Neighbour {
 /// How often the current time the activity column tells from is brought up to date.
 const TICK: Duration = Duration::from_secs(30);
 
+/// How often, while a copy button reads `Copied`, the Session tab checks whether that is over.
+const COPY_FADE_TICK: Duration = Duration::from_millis(250);
+
 /// Everything that changes the [`State`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Message {
@@ -1036,6 +1039,12 @@ pub fn subscription(state: &State) -> Subscription<Message> {
     }
     if state.chrome.controls {
         subscriptions.push(window::resize_events().map(|_| Message::Resized));
+    }
+    if state.session.copied.is_some() {
+        subscriptions.push(
+            time::every(COPY_FADE_TICK)
+                .map(|_| Message::Session(crate::session_view::SessionMessage::CopyFade)),
+        );
     }
     Subscription::batch(subscriptions)
 }

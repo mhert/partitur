@@ -14,7 +14,9 @@
 //! viewport that turns out taller or shorter than guessed scrolls the transcript along, so
 //! the view stays still. While the transcript stands more than a few lines away from its end,
 //! a `Latest` button sits at its bottom right and scrolls it back there; only the button takes
-//! the pointer, so the wheel beside it still scrolls the transcript. Under it sits the composer. Each session has a composer of its own
+//! the pointer, so the wheel beside it still scrolls the transcript. A copy button in the
+//! transcript writes its text to the clipboard and reads `Copied` until 1.5 s have passed,
+//! which a tick checks every 250 ms while something is copied. Under it sits the composer. Each session has a composer of its own
 //! (see `composer`): switching sessions shows that session's prompt and attachments with the
 //! cursor where it was left, and a paste or a file dialog that finishes after a switch lands
 //! in the session it was started in. Each change of a draft is handed to the core [`App`],
@@ -162,6 +164,9 @@ const LATEST_ID: &str = "to-latest";
 /// How far that button sits from the transcript's bottom right corner, in logical pixels.
 const LATEST_INSET: f32 = 16.0;
 
+/// How long a copy button reads `Copied` after its click.
+pub(crate) const COPIED_FOR: Duration = Duration::from_millis(1500);
+
 /// The side of the attach button, in logical pixels.
 const ATTACH_SIZE: f32 = 24.0;
 
@@ -239,6 +244,9 @@ pub struct SessionState {
     /// Whether one of the tab's pickers has its menu open, which keeps Escape from stopping
     /// the turn.
     pub(crate) picker_open: bool,
+    /// The text a copy button in the transcript copied last and when, until
+    /// [`COPIED_FOR`] has passed.
+    pub(crate) copied: Option<(String, Instant)>,
 }
 
 impl Default for SessionState {
@@ -264,6 +272,7 @@ impl Default for SessionState {
             selecting: false,
             recall: None,
             picker_open: false,
+            copied: None,
         }
     }
 }
@@ -449,6 +458,11 @@ pub enum SessionMessage {
     Dropped(PathBuf),
     /// The user asked to scroll the transcript to its latest entry.
     ToLatest,
+    /// The user clicked a copy button in the transcript, which copies this text.
+    Copy(String),
+    /// A tick while something is copied: the copy button's confirmation ends once
+    /// [`COPIED_FOR`] has passed.
+    CopyFade,
 }
 
 /// The Session tab for the selected session `model`, its answers drawn in the colours of
@@ -537,10 +551,7 @@ fn latest_button<'a>() -> Element<'a, Message> {
         container(
             button(label)
                 .padding([3, 10])
-                .style(|theme: &Theme, status| button::Style {
-                    background: Some(theme::tokens(theme).panel.into()),
-                    ..style::outlined_button(theme, status)
-                })
+                .style(style::floating_button)
                 .on_press(Message::Session(SessionMessage::ToLatest)),
         )
         .id(LATEST_ID),
@@ -772,6 +783,19 @@ fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage)
             on_current_session(state, |app, session| app.stop_children(&session));
         }
         SessionMessage::ToLatest => return to_the_end(session),
+        SessionMessage::Copy(text) => {
+            session.copied = Some((text.clone(), Instant::now()));
+            return iced::clipboard::write(text);
+        }
+        SessionMessage::CopyFade => {
+            if session
+                .copied
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() >= COPIED_FOR)
+            {
+                session.copied = None;
+            }
+        }
         SessionMessage::Scrolled(visible) => {
             session.heights.set_width(visible.width);
             session.visible = Some(visible);
