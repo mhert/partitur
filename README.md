@@ -127,8 +127,10 @@ its line in `SHA256SUMS`:
 Get-FileHash -Algorithm SHA256 partitur-<version>-x86_64-windows.msi
 ```
 
-The files are not signed, so SmartScreen stops the first start with "Windows protected your
-PC". Choose "More info", then "Run anyway". Partitur is a window without a console, so
+Releases are Authenticode-signed once the project's certificate is set up; until then the
+release notes say that the Windows files are not signed, and SmartScreen stops the first start
+with "Windows protected your PC". Choose "More info", then "Run anyway". How signing works, and
+how to check a signature, is in [docs/code-signing.md](docs/code-signing.md). Partitur is a window without a console, so
 `--version` prints only when its output is redirected: `partitur --version | more`. Its
 configuration and data live in `%APPDATA%\mhert\partitur\`; uninstalling leaves them there.
 
