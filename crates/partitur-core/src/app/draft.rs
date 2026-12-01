@@ -1263,6 +1263,7 @@ impl Draft {
             question: None,
             wait_reported: None,
             seen_branch: None,
+            unread: false,
             review: settings.review(),
             review_state: None,
             resolved_cwd: None,

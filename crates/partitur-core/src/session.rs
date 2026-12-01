@@ -33,6 +33,9 @@
 //! change what the session's workspace records it made. A report repeating one already kept,
 //! the time aside, is not kept twice, and a session saved before reports were kept loads with
 //! none.
+//!
+//! A session also keeps whether an agent message arrived since the user last showed it, stored
+//! last as `unread` only while it is true.
 
 use std::path::{Path, PathBuf};
 
@@ -535,6 +538,9 @@ pub struct Session {
     /// order they were reported. Partitur does not act on them. Sessions saved before reports
     /// were kept load with none.
     pub reported: Vec<ReportedWorkspace>,
+    /// Whether an agent message arrived since the user last showed the session; `false` in
+    /// sessions saved before it was kept.
+    pub unread: bool,
 }
 
 /// A branch, and maybe a worktree, the session's agent reported it made or switched to, as
@@ -568,7 +574,7 @@ impl Session {
 }
 
 /// How a [`Session`] is stored: today's fields in v0.4.0's shape, with `role` and then
-/// `history` added last.
+/// `history` added after them, and `unread` last.
 ///
 /// Reading takes `role` when it is there, so it wins over `orchestrator` and `parent` should a
 /// hand edit make them disagree; v0.4.0 rewrites a session without `role`, so its own writes
@@ -634,6 +640,8 @@ struct SessionWire {
     review_state: Option<ReviewState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reported: Vec<ReportedWorkspace>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unread: bool,
 }
 
 impl From<SessionWire> for Session {
@@ -677,6 +685,7 @@ impl From<SessionWire> for Session {
             review: wire.review,
             review_state: wire.review_state,
             reported: wire.reported,
+            unread: wire.unread,
         }
     }
 }
@@ -717,6 +726,7 @@ impl From<Session> for SessionWire {
             review: session.review,
             review_state: session.review_state,
             reported: session.reported,
+            unread: session.unread,
         }
     }
 }
@@ -884,6 +894,22 @@ mod tests {
         let read: Session = serde_json::from_str(&json).unwrap();
 
         assert_eq!(read.reported, session.reported);
+    }
+
+    #[test]
+    fn an_unread_session_round_trips_and_is_stored_last() {
+        let mut session: Session = serde_json::from_str(V0_4_0_SESSION).unwrap();
+        session.unread = true;
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(json.ends_with(",\"unread\":true}"), "{json}");
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
+    }
+
+    #[test]
+    fn a_read_session_stores_no_unread_and_an_old_one_reads_as_read() {
+        let session: Session = serde_json::from_str(V0_4_0_SESSION).unwrap();
+        assert!(!session.unread);
+        assert!(!serde_json::to_string(&session).unwrap().contains("unread"));
     }
 
     #[test]

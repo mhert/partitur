@@ -1097,6 +1097,7 @@ impl App {
             question: None,
             wait_reported: None,
             seen_branch: None,
+            unread: false,
             review: choices.review,
             review_state: None,
             resolved_cwd: None,

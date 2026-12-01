@@ -300,6 +300,7 @@ pub(crate) fn stored_session(project: &Project, title: &str, created_at: u64) ->
         question: None,
         wait_reported: None,
         seen_branch: None,
+        unread: false,
         review: crate::ReviewMode::None,
         review_state: None,
         resolved_cwd: None,
