@@ -390,6 +390,10 @@ struct Memory {
     attachment_root: Option<PathBuf>,
     /// The saved unsent prompts, by session; an empty draft is never kept.
     drafts: HashMap<SessionId, PromptDraft>,
+    /// How many times a draft was saved, empty ones included.
+    draft_saves: usize,
+    /// The sessions whose draft fails to load.
+    failing_draft_loads: HashSet<SessionId>,
     /// The queued commands waiting for [`MemoryStore::release`], `None` when queued commands
     /// are carried out at once.
     held: Option<VecDeque<StoreCommand>>,
@@ -632,6 +636,18 @@ impl MemoryStore {
     pub fn prompt_draft(&self, session: &SessionId) -> Option<PromptDraft> {
         locked(&self.state).drafts.get(session).cloned()
     }
+
+    /// How many times [`save_prompt_draft`](Store::save_prompt_draft) was called, empty drafts
+    /// included.
+    pub fn draft_saves(&self) -> usize {
+        locked(&self.state).draft_saves
+    }
+
+    /// Makes [`load_prompt_draft`](Store::load_prompt_draft) report [`StoreError::Corrupt`]
+    /// for `session` from now on.
+    pub fn fail_draft_load(&self, session: SessionId) {
+        locked(&self.state).failing_draft_loads.insert(session);
+    }
 }
 
 impl Store for MemoryStore {
@@ -784,6 +800,12 @@ impl Store for MemoryStore {
         _project: ProjectId,
         session: SessionId,
     ) -> Result<PromptDraft, StoreError> {
+        if locked(&self.state).failing_draft_loads.contains(&session) {
+            return Err(StoreError::Corrupt {
+                path: PathBuf::from(format!("memory/{session}_draft.json")),
+                detail: "simulated corruption".into(),
+            });
+        }
         Ok(self.prompt_draft(&session).unwrap_or_default())
     }
 
@@ -794,6 +816,7 @@ impl Store for MemoryStore {
         draft: &PromptDraft,
     ) -> Result<(), StoreError> {
         let mut state = locked(&self.state);
+        state.draft_saves += 1;
         if draft.is_empty() {
             state.drafts.remove(&session);
         } else {

@@ -14,6 +14,9 @@
 //! typed by the user or given by its orchestrator, is kept whole together with the skill it
 //! starts with, and does not change the title; a later prompt never replaces it.
 //!
+//! Each session's unsent prompt is kept here too, saved when the UI asks and when the app is
+//! dropped (`prompt_drafts`).
+//!
 //! A child's permission request stays the user's to answer, never its orchestrator's. It
 //! waits in the child's own session and, until it is settled, in its orchestrator's too.
 
@@ -47,6 +50,7 @@ use crate::orchestrator::{
     PathCheck, PathDecision, denial_notice, is_orchestrator, preamble, restrained,
 };
 use crate::project::{Project, Repository};
+use crate::prompt_draft::PromptDraft;
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
 use crate::review::{ReviewDecision, ReviewMode};
@@ -71,6 +75,7 @@ mod live;
 mod notices;
 mod opening;
 mod peers;
+mod prompt_drafts;
 mod question;
 mod reported;
 mod resolution;
@@ -352,6 +357,10 @@ pub struct App {
     notices: SessionNotices,
     /// The check for a newer release of Partitur, off until [`App::set_updates`].
     updates: UpdateCheck,
+    /// Every session's unsent prompt that is not empty, by session.
+    prompt_drafts: HashMap<SessionId, PromptDraft>,
+    /// The sessions whose draft changed since it was last queued for saving.
+    unsaved_drafts: HashSet<SessionId>,
 }
 
 impl App {
@@ -380,6 +389,9 @@ impl App {
     /// the app is loaded.
     ///
     /// `clock` is where the app takes every time it stamps from.
+    ///
+    /// Each loaded session's saved [`PromptDraft`] is read too; one that cannot be read is
+    /// left out, so that session starts with an empty prompt.
     ///
     /// Everything above is read and written through `store` before this returns. Every
     /// write after that goes through `queue` and does not wait for the store: its failure
@@ -456,6 +468,15 @@ impl App {
             .map(|project| (project.id.clone(), read_settings(&*store, &project.id)))
             .collect();
         let updates = UpdateCheck::load(store.as_ref());
+        let prompt_drafts = sessions
+            .iter()
+            .filter_map(|session| {
+                let draft = store
+                    .load_prompt_draft(session.project.clone(), session.id.clone())
+                    .ok()?;
+                (!draft.is_empty()).then(|| (session.id.clone(), draft))
+            })
+            .collect();
         Ok(Self {
             queue,
             backend,
@@ -493,6 +514,8 @@ impl App {
             notifications: Notifications::new(Box::new(NoNotifier)),
             notices: SessionNotices::new(interrupted),
             updates,
+            prompt_drafts,
+            unsaved_drafts: HashSet::new(),
         })
     }
 
@@ -802,6 +825,7 @@ impl App {
         self.forget_splits(family);
         for session in family {
             self.forget_live(session);
+            self.forget_prompt_draft(session);
         }
         if self.current.as_ref().is_some_and(member) {
             self.current = None;
@@ -811,8 +835,8 @@ impl App {
 
     /// Whether anything `App` keeps per session still mentions `session`: the session list,
     /// its live entry, the requests, permissions and splits made for it, the git readings
-    /// asked for its Env tab or delete sheet, the draft whose warm session it is, and the
-    /// shown session. What a forgotten split leaves behind no longer names its session, so it
+    /// asked for its Env tab or delete sheet, the draft whose warm session it is, its unsent
+    /// prompt, and the shown session. What a forgotten split leaves behind no longer names its session, so it
     /// counts for every session: worktree folders still shown for a proposal no split is left
     /// for, and a hold that keeps repositories busy for no waiting Create or approval.
     /// `deleted` is left out on purpose: a forgotten session stays in it, so its late events,
@@ -831,6 +855,8 @@ impl App {
             || self.splits.values().any(|split| split.session() == session)
             || self.git_work.reads_for(session)
             || self.is_draft(session)
+            || self.prompt_drafts.contains_key(session)
+            || self.unsaved_drafts.contains(session)
             || self.current.as_ref() == Some(session)
             || self.folders.shown.keys().any(|owner| {
                 matches!(owner, folders::Owner::Proposal(proposal)
