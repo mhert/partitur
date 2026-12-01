@@ -464,7 +464,7 @@ fn write_list<T: Serialize>(path: &Path, items: &[T]) -> Result<(), StoreError> 
 /// over the target. On Unix the parent folder is flushed too, so the rename itself survives a
 /// power cut. Writes run one at a time, so two threads writing one file share its `.tmp` file
 /// in turn: both succeed, and the later one's content stays.
-fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _one_at_a_time = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let tmp = path.with_added_extension("tmp");

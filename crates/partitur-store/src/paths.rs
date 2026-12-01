@@ -10,6 +10,7 @@ const UPDATE_FILE: &str = "update.json";
 const PROJECTS_DIR: &str = "projects";
 const HISTORY_SUFFIX: &str = "_history.jsonl";
 const META_SUFFIX: &str = "_meta.json";
+const SEARCH_SUFFIX: &str = "_search.txt";
 const LOCK_FILE: &str = "partitur.lock";
 const SETTINGS_FILE: &str = "settings.toml";
 const INSTRUCTIONS_DIR: &str = "agent-instructions";
@@ -25,6 +26,7 @@ const INSTRUCTIONS_DIR: &str = "agent-instructions";
 /// <dir>/projects/<project-id>/settings.toml
 /// <dir>/projects/<project-id>/<session-id>/<session-id>_history.jsonl
 /// <dir>/projects/<project-id>/<session-id>/<session-id>_meta.json
+/// <dir>/projects/<project-id>/<session-id>/<session-id>_search.txt
 /// ```
 #[derive(Debug, Clone)]
 pub struct StatePaths {
@@ -78,6 +80,12 @@ impl StatePaths {
     pub fn history_file(&self, project: &ProjectId, session: &SessionId) -> PathBuf {
         self.session_dir(project, session)
             .join(format!("{session}{HISTORY_SUFFIX}"))
+    }
+
+    /// The plain-text file the session search reads for `session`, derived from its history.
+    pub fn search_file(&self, project: &ProjectId, session: &SessionId) -> PathBuf {
+        self.session_dir(project, session)
+            .join(format!("{session}{SEARCH_SUFFIX}"))
     }
 
     /// The JSON file holding the session record of `session`.
@@ -145,6 +153,12 @@ mod tests {
             paths.meta_file(&project, &session),
             Path::new(&format!(
                 "/data/projects/{project}/{session}/{session}_meta.json"
+            ))
+        );
+        assert_eq!(
+            paths.search_file(&project, &session),
+            Path::new(&format!(
+                "/data/projects/{project}/{session}/{session}_search.txt"
             ))
         );
     }

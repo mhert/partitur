@@ -8,6 +8,18 @@
 //! its delete is dropped, so it cannot bring the session's folder back. A failed write, and
 //! every load, is reported as a [`StoreEvent`] on the receiver [`FileWriter::start`] returns.
 //!
+//! Beside each history the thread keeps the session's search file, in the format the
+//! crate's `search_text` module writes. Every append that reaches the history adds the
+//! record's line to it; a search file that is missing or starts with another line than
+//! [`SEARCH_HEADER`] is first rebuilt from the whole history, written to a `.tmp` file and
+//! renamed over it. A search file that fails a write is removed and the failure logged, not
+//! reported, since the file is rebuilt from the history later. While its queue is empty, the
+//! thread backfills: the first time it is idle it lists every session folder without a
+//! valid search file, then builds one file each time the queue is empty, looking at the queue
+//! again in between. A session deleted since, or whose history is gone, is passed over, and a
+//! history that cannot be read is logged and skipped. When none is left, which on a later
+//! start is at once, it reports [`StoreEvent::SearchIndexed`], once.
+//!
 //! [`FileWriter::store`] hands out a [`QueuedStore`], the synchronous [`Store`] over the same
 //! files. Its reads and writes of projects, sessions and histories run on the writer's thread
 //! too, in queue order, and the caller waits for them: a history it loads holds every record
@@ -21,12 +33,13 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::{self, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -35,8 +48,9 @@ use partitur_core::{
     StoreEvent, StoreQueue, TranscriptRecord,
 };
 
-use crate::FileStore;
-use crate::file_store::{history_line, io_error, open_history};
+use crate::file_store::{history_line, io_error, open_history, read_history, write_bytes};
+use crate::search_text::{self, SEARCH_HEADER};
+use crate::{FileStore, StatePaths};
 
 /// How many history files the writer keeps open at most. Opening one more closes them all
 /// first; each is opened again on its next append.
@@ -80,6 +94,9 @@ impl FileWriter {
             store: Arc::clone(&store),
             histories: HashMap::new(),
             deleted: HashSet::new(),
+            open_search: HashMap::new(),
+            pending: None,
+            indexed: false,
             events: events.clone(),
         };
         let thread = thread::Builder::new()
@@ -131,6 +148,41 @@ fn queue(jobs: &Sender<Job>, events: &UnboundedSender<StoreEvent>, command: Stor
     if let Err(mpsc::SendError(Job::Command(command))) = jobs.send(Job::Command(command)) {
         let _ = events.unbounded_send(StoreEvent::failed(&command, stopped()));
     }
+}
+
+/// Whether the search file at `path` starts with the line [`SEARCH_HEADER`]; a file that is
+/// missing or cannot be read does not. Only as many bytes as that line holds are read.
+fn has_header(path: &Path) -> bool {
+    let mut start = Vec::with_capacity(SEARCH_HEADER.len() + 1);
+    let read = File::open(path).and_then(|file| {
+        file.take(SEARCH_HEADER.len() as u64 + 1)
+            .read_to_end(&mut start)
+    });
+    read.is_ok() && start.strip_suffix(b"\n").unwrap_or(&start) == SEARCH_HEADER.as_bytes()
+}
+
+/// The sessions under `paths` whose search file is missing or in another format: every
+/// `projects/<project-id>/<session-id>` folder, whether it holds a history or not.
+fn missing(paths: &StatePaths) -> Vec<(ProjectId, SessionId)> {
+    let mut missing = Vec::new();
+    for project in folder_ids::<ProjectId>(&paths.projects_dir()) {
+        for session in folder_ids::<SessionId>(&paths.project_dir(&project)) {
+            if !has_header(&paths.search_file(&project, &session)) {
+                missing.push((project.clone(), session));
+            }
+        }
+    }
+    missing
+}
+
+/// The ids the entries of the folder `dir` are named after; none when it cannot be read.
+fn folder_ids<T: FromStr>(dir: &Path) -> Vec<T> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .collect()
 }
 
 /// The failure a writer that panicked reports, once: the commands still queued are lost.
@@ -241,20 +293,108 @@ struct Writer {
     histories: HashMap<SessionId, File>,
     /// The sessions deleted, whose later appends are dropped.
     deleted: HashSet<SessionId>,
+    /// The sessions whose search file this run wrote, with the kind of the line still open
+    /// at its end (`None` when it is closed).
+    open_search: HashMap<SessionId, Option<char>>,
+    /// The sessions whose search file the backfill is still to build; `None` until the
+    /// writer is first idle and looks for them.
+    pending: Option<Vec<(ProjectId, SessionId)>>,
+    /// Whether the backfill is done and reported.
+    indexed: bool,
     events: UnboundedSender<StoreEvent>,
 }
 
 impl Writer {
     /// Carries out the jobs from `inbox` in order until [`Job::Stop`] or until every sender
-    /// is gone.
+    /// is gone. While the backfill is not done, an empty inbox builds one more search file
+    /// before the inbox is looked at again.
     fn run(&mut self, inbox: &Receiver<Job>) {
-        while let Ok(job) = inbox.recv() {
+        loop {
+            let job = if self.indexed {
+                inbox.recv().ok()
+            } else {
+                match inbox.try_recv() {
+                    Err(TryRecvError::Empty) => {
+                        self.backfill_one();
+                        continue;
+                    }
+                    received => received.ok(),
+                }
+            };
             match job {
-                Job::Command(command) => self.carry_out(&command),
-                Job::Call(work) => work(self),
-                Job::Stop => break,
+                Some(Job::Command(command)) => self.carry_out(&command),
+                Some(Job::Call(work)) => work(self),
+                Some(Job::Stop) | None => break,
             }
         }
+    }
+
+    /// Builds the search file of the next session the backfill is to build, after listing
+    /// them the first time; reports [`StoreEvent::SearchIndexed`] when none is left.
+    fn backfill_one(&mut self) {
+        let paths = self.store.paths();
+        let pending = self.pending.get_or_insert_with(|| missing(paths));
+        let Some((project, session)) = pending.pop() else {
+            self.indexed = true;
+            let _ = self.events.unbounded_send(StoreEvent::SearchIndexed);
+            return;
+        };
+        // A session deleted since, or whose folder is gone, gets no folder back.
+        let history = paths.history_file(&project, &session);
+        if self.deleted.contains(&session) || !history.exists() {
+            return;
+        }
+        if let Err(error) = self.rebuild_search(&project, &session) {
+            tracing::warn!(%error, %session, "the search file was not built");
+        }
+    }
+
+    /// Replaces the search file of `session` with one built from its whole history.
+    fn rebuild_search(&self, project: &ProjectId, session: &SessionId) -> Result<(), StoreError> {
+        let paths = self.store.paths();
+        let records = read_history(&paths.history_file(project, session))?;
+        let text = search_text::rebuild(records.into_iter());
+        write_bytes(&paths.search_file(project, session), text.as_bytes())
+    }
+
+    /// Adds `record`, just appended to the history of `session`, to its search file. A file
+    /// that is missing or in another format is rebuilt from the whole history instead. A
+    /// failure is only logged: the file is removed, so it is rebuilt later.
+    fn index(&mut self, project: &ProjectId, session: &SessionId, record: &TranscriptRecord) {
+        let path = self.store.paths().search_file(project, session);
+        let done = if self.open_search.contains_key(session) || has_header(&path) {
+            self.extend_search(&path, session, record)
+        } else {
+            self.rebuild_search(project, session).map(|()| {
+                let (_, open) = search_text::addition(None, record);
+                self.open_search.insert(session.clone(), open);
+            })
+        };
+        if let Err(error) = done {
+            tracing::warn!(%error, %session, "the search file was not written");
+            self.open_search.remove(session);
+            let _ = fs::remove_file(&path);
+        }
+    }
+
+    /// Appends what `record` adds to the search file at `path`, which is in this format.
+    fn extend_search(
+        &mut self,
+        path: &Path,
+        session: &SessionId,
+        record: &TranscriptRecord,
+    ) -> Result<(), StoreError> {
+        let open = self.open_search.get(session).copied().flatten();
+        let (text, after) = search_text::addition(open, record);
+        if let Some(text) = text {
+            OpenOptions::new()
+                .append(true)
+                .open(path)
+                .and_then(|mut file| file.write_all(text.as_bytes()))
+                .map_err(io_error(path))?;
+        }
+        self.open_search.insert(session.clone(), after);
+        Ok(())
     }
 
     /// Carries out `command` and reports a failure or a load.
@@ -323,7 +463,9 @@ impl Writer {
         if written.is_err() {
             self.histories.remove(session);
         }
-        written.map_err(io_error(&path))
+        written.map_err(io_error(&path))?;
+        self.index(project, session, record);
+        Ok(())
     }
 
     /// Closes the history of `session` and removes its stored data; later appends to it are
@@ -344,13 +486,11 @@ mod tests {
         clippy::indexing_slicing
     )]
 
-    use std::fs;
-    use std::path::Path;
+    use std::time::{Duration, Instant};
 
     use partitur_core::{BackendId, LoadId, Scope, Status, Workspace};
 
     use super::*;
-    use crate::StatePaths;
 
     fn project(root: &Path) -> Project {
         Project {
@@ -400,8 +540,16 @@ mod tests {
         }
     }
 
-    fn start(dir: &Path) -> (FileWriter, UnboundedReceiver<StoreEvent>) {
+    /// A writer over `dir` whose backfill is still to run.
+    fn start_indexing(dir: &Path) -> (FileWriter, UnboundedReceiver<StoreEvent>) {
         FileWriter::start(FileStore::new(StatePaths::under(dir))).unwrap()
+    }
+
+    /// A writer over `dir` whose backfill is done and reported.
+    fn start(dir: &Path) -> (FileWriter, UnboundedReceiver<StoreEvent>) {
+        let (writer, mut receiver) = start_indexing(dir);
+        wait_indexed(&mut receiver);
+        (writer, receiver)
     }
 
     fn append(project: &ProjectId, session: &SessionId, text: &str) -> StoreCommand {
@@ -736,6 +884,9 @@ mod tests {
             store: Arc::new(FileStore::new(StatePaths::under(dir))),
             histories: HashMap::new(),
             deleted: HashSet::new(),
+            open_search: HashMap::new(),
+            pending: None,
+            indexed: false,
             events,
         }
     }
@@ -843,6 +994,309 @@ mod tests {
             store.load_dismissed_update().unwrap(),
             Some("0.7.0".to_owned())
         );
+    }
+
+    fn say(project: &ProjectId, session: &SessionId, record: TranscriptRecord) -> StoreCommand {
+        StoreCommand::Append {
+            project: project.clone(),
+            session: session.clone(),
+            record,
+        }
+    }
+
+    fn user(text: &str) -> TranscriptRecord {
+        TranscriptRecord::UserText(text.into())
+    }
+
+    fn reply(text: &str) -> TranscriptRecord {
+        TranscriptRecord::AgentText(text.into())
+    }
+
+    fn search_file(dir: &Path, project: &ProjectId, session: &SessionId) -> PathBuf {
+        StatePaths::under(dir).search_file(project, session)
+    }
+
+    fn search_text(dir: &Path, project: &ProjectId, session: &SessionId) -> String {
+        fs::read_to_string(search_file(dir, project, session)).unwrap()
+    }
+
+    /// Waits up to ten seconds for the next event, which must be
+    /// [`StoreEvent::SearchIndexed`].
+    fn wait_indexed(receiver: &mut UnboundedReceiver<StoreEvent>) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(event) = receiver.try_recv() {
+                assert!(matches!(event, StoreEvent::SearchIndexed), "{event:?}");
+                return;
+            }
+            assert!(Instant::now() < deadline, "no SearchIndexed in time");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Writes `records` as the history of a new session, the way an earlier run left it.
+    fn history(dir: &Path, records: &[TranscriptRecord]) -> (ProjectId, SessionId) {
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        let store = FileStore::new(StatePaths::under(dir));
+        for record in records {
+            store
+                .append_record(project.clone(), session.clone(), record)
+                .unwrap();
+        }
+        (project, session)
+    }
+
+    #[test]
+    fn an_append_writes_its_search_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, _receiver) = start(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+
+        writer.send(say(&project, &session, user("Nginx CORS")));
+        drop(writer);
+
+        assert_eq!(
+            search_text(dir.path(), &project, &session),
+            "partitur-search 1\nU nginx cors"
+        );
+    }
+
+    #[test]
+    fn streamed_reply_chunks_join_on_one_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, _receiver) = start(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+
+        writer.send(say(&project, &session, user("Go")));
+        writer.send(say(&project, &session, reply("ab")));
+        writer.send(say(&project, &session, reply("cd")));
+        writer.send(say(&project, &session, user("Again")));
+        drop(writer);
+
+        assert_eq!(
+            search_text(dir.path(), &project, &session),
+            "partitur-search 1\nU go\nA abcd\nU again"
+        );
+    }
+
+    #[test]
+    fn a_record_that_is_not_searched_closes_the_reply_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, _receiver) = start(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+
+        writer.send(say(&project, &session, reply("ab")));
+        writer.send(append(&project, &session, "a notice"));
+        writer.send(say(&project, &session, reply("cd")));
+        drop(writer);
+
+        assert_eq!(
+            search_text(dir.path(), &project, &session),
+            "partitur-search 1\nA ab\nA cd"
+        );
+    }
+
+    #[test]
+    fn a_missing_search_file_is_rebuilt_from_the_history_before_appending() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, session) = history(dir.path(), &[user("Old"), reply("Answer")]);
+        let mut writer = writer(dir.path());
+
+        writer.append(&project, &session, &reply("ab")).unwrap();
+        writer.append(&project, &session, &reply("cd")).unwrap();
+
+        assert_eq!(
+            search_text(dir.path(), &project, &session),
+            "partitur-search 1\nU old\nA answerabcd"
+        );
+    }
+
+    #[test]
+    fn a_valid_search_file_is_appended_to_not_rebuilt() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, session) = history(dir.path(), &[user("Old")]);
+        let file = search_file(dir.path(), &project, &session);
+        fs::write(&file, "partitur-search 1\nU kept").unwrap();
+        let (writer, _receiver) = start(dir.path());
+
+        writer.send(say(&project, &session, user("New")));
+        drop(writer);
+
+        assert_eq!(
+            search_text(dir.path(), &project, &session),
+            "partitur-search 1\nU kept\nU new"
+        );
+    }
+
+    #[test]
+    fn a_file_with_another_header_is_rebuilt() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, session) = history(dir.path(), &[user("Old")]);
+        let file = search_file(dir.path(), &project, &session);
+        fs::write(&file, "partitur-search 0\nU stale").unwrap();
+        let mut writer = writer(dir.path());
+
+        writer.append(&project, &session, &user("New")).unwrap();
+
+        assert_eq!(
+            search_text(dir.path(), &project, &session),
+            "partitur-search 1\nU old\nU new"
+        );
+    }
+
+    #[test]
+    fn only_a_file_whose_first_line_is_the_header_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("search.txt");
+        for (text, valid) in [
+            ("partitur-search 1", true),
+            ("partitur-search 1\nU x", true),
+            ("partitur-search 12\nU x", false),
+            ("partitur-search 0\n", false),
+            ("", false),
+        ] {
+            fs::write(&file, text).unwrap();
+            assert_eq!(has_header(&file), valid, "{text:?}");
+        }
+        assert!(!has_header(&dir.path().join("missing.txt")));
+    }
+
+    #[test]
+    fn backfill_builds_missing_files_and_reports_indexed() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = history(dir.path(), &[user("One")]);
+        let second = history(dir.path(), &[user("Two"), reply("Yes")]);
+        let (_writer, mut receiver) = start_indexing(dir.path());
+
+        wait_indexed(&mut receiver);
+
+        assert_eq!(
+            search_text(dir.path(), &first.0, &first.1),
+            "partitur-search 1\nU one"
+        );
+        assert_eq!(
+            search_text(dir.path(), &second.0, &second.1),
+            "partitur-search 1\nU two\nA yes"
+        );
+    }
+
+    #[test]
+    fn indexed_is_reported_once_when_nothing_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, mut receiver) = start_indexing(dir.path());
+
+        wait_indexed(&mut receiver);
+        writer.send(say(&ProjectId::new(), &SessionId::new(), user("x")));
+        writer.store().load_projects().unwrap();
+        drop(writer);
+
+        assert_eq!(receiver.try_recv().ok(), None);
+    }
+
+    #[test]
+    fn backfill_skips_a_history_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, broken) = (ProjectId::new(), SessionId::new());
+        let garbage = StatePaths::under(dir.path()).history_file(&project, &broken);
+        fs::create_dir_all(garbage.parent().unwrap()).unwrap();
+        fs::write(&garbage, "not json\n").unwrap();
+        let valid = history(dir.path(), &[user("Fine")]);
+        let (_writer, mut receiver) = start_indexing(dir.path());
+
+        wait_indexed(&mut receiver);
+
+        assert!(!search_file(dir.path(), &project, &broken).exists());
+        assert_eq!(
+            search_text(dir.path(), &valid.0, &valid.1),
+            "partitur-search 1\nU fine"
+        );
+    }
+
+    #[test]
+    fn backfill_leaves_deleted_and_vanished_sessions_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let deleted = history(dir.path(), &[user("Gone")]);
+        let vanished = (ProjectId::new(), SessionId::new());
+        let mut writer = writer(dir.path());
+        writer.deleted.insert(deleted.1.clone());
+        writer.pending = Some(vec![deleted.clone(), vanished.clone()]);
+
+        writer.backfill_one();
+        writer.backfill_one();
+
+        assert!(!search_file(dir.path(), &deleted.0, &deleted.1).exists());
+        let folder = StatePaths::under(dir.path()).session_dir(&vanished.0, &vanished.1);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn an_append_after_delete_writes_no_search_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, _receiver) = start(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+
+        writer.send(StoreCommand::Delete {
+            project: project.clone(),
+            session: session.clone(),
+        });
+        writer.send(say(&project, &session, user("late")));
+        drop(writer);
+
+        let folder = StatePaths::under(dir.path()).session_dir(&project, &session);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_search_file_that_cannot_be_rebuilt_fails_quietly() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, mut receiver) = start(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        // A folder where the rebuilt file is written first, so the rebuild cannot be written.
+        let file = search_file(dir.path(), &project, &session);
+        fs::create_dir_all(file.with_added_extension("tmp")).unwrap();
+
+        writer.send(say(&project, &session, user("kept")));
+
+        assert_eq!(events(&writer, &mut receiver), []);
+        assert!(!file.exists());
+        assert_eq!(
+            writer.store().load_records(project, session).unwrap(),
+            [user("kept")]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_search_file_that_fails_a_write_is_removed_and_rebuilt_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = writer(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        writer.append(&project, &session, &user("one")).unwrap();
+        let file = search_file(dir.path(), &project, &session);
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink("/dev/full", &file).unwrap();
+
+        writer.append(&project, &session, &user("two")).unwrap();
+        assert!(fs::symlink_metadata(&file).is_err());
+
+        writer.append(&project, &session, &user("three")).unwrap();
+        assert_eq!(
+            search_text(dir.path(), &project, &session),
+            "partitur-search 1\nU one\nU two\nU three"
+        );
+    }
+
+    #[test]
+    fn the_writer_stops_when_every_sender_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        for indexed in [false, true] {
+            let mut writer = writer(dir.path());
+            writer.indexed = indexed;
+            let (jobs, inbox) = mpsc::channel::<Job>();
+            drop(jobs);
+
+            writer.run(&inbox);
+        }
     }
 
     #[test]
