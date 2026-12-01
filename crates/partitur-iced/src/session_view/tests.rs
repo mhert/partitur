@@ -32,6 +32,7 @@ use tempfile::TempDir;
 use super::entries::EXCERPT_BUDGET;
 use super::*;
 use crate::app::{Message, State, Tab, boot, update, view};
+use crate::jump::JumpMessage;
 use crate::paste::{Image, Pasted};
 use crate::status_pills::{CHILD_ASKS_YOU, shown_status};
 use crate::test_support::{
@@ -4312,4 +4313,24 @@ fn a_permission_whose_paths_are_being_checked_cannot_be_allowed_yet() {
             })
         );
     }
+}
+
+#[test]
+fn sending_gives_the_prompt_the_focus_again() {
+    let mut fixture = fixture(Vec::new());
+    apply(
+        &mut fixture.state,
+        "Run it".chars().map(|c| {
+            session(SessionMessage::Prompt(text_editor::Action::Edit(
+                text_editor::Edit::Insert(c),
+            )))
+        }),
+    );
+
+    let task = super::update(&mut fixture.state, SessionMessage::Submit);
+
+    assert_eq!(fixture.state.error, None);
+    assert_eq!(fixture.state.session.prompt.text().trim(), "");
+    // The transcript snaps to its end and the box takes the focus.
+    assert_eq!(task.units(), 2);
 }

@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::channel::mpsc::UnboundedReceiver;
 use iced::theme::Mode;
-use iced::widget::{column, image};
+use iced::widget::{column, image, operation};
 use iced::{Element, Event, Subscription, Task, event, keyboard, system, time, window};
 use partitur_core::widget_host::{NoWidgetHost, ViewId, WidgetHost, WidgetHostEvent};
 use partitur_core::{
@@ -377,6 +377,10 @@ pub fn boot(
 /// Session tab takes the place of a disabled Spec or Review tab while a session is selected,
 /// and the Projects tab takes the place of any other.
 ///
+/// When the Session tab comes to show a session, by a switch of tab or because another
+/// session was opened, the prompt box takes the focus, unless the session waits for a decision
+/// a bare key makes there (see [`session_view::takes_bare_keys`]).
+///
 /// While the Review tab shows, the review it shows is loaded when the tab opens, when another
 /// session is selected, when a new review can be decided and when the review shown has no load
 /// yet (see [`review_view::follow`]).
@@ -402,6 +406,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     }
     let before = watched.then(|| sessions_seen(&state.app));
     let tab = state.tab;
+    let shown = (state.tab, state.app.current_session());
     let reviewed = review_view::Followed::of(state);
     let task = dispatch(state, message);
     if !tab_enabled(state, state.tab) {
@@ -434,7 +439,23 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
         )
     };
     env_git(state, tab);
-    Task::batch([task, previews, notices, review])
+    let focus = if prompt_focus_due(shown, (state.tab, state.app.current_session()))
+        && !session_view::takes_bare_keys(state)
+    {
+        operation::focus(session_view::PROMPT)
+    } else {
+        Task::none()
+    };
+    Task::batch([task, previews, notices, review, focus])
+}
+
+/// Whether the prompt box takes the focus after a message that changed what the window shows
+/// from `before` to `after`, each the tab and the current session: when the Session tab
+/// comes to show a session, or shows another one.
+fn prompt_focus_due(before: (Tab, Option<SessionId>), after: (Tab, Option<SessionId>)) -> bool {
+    after.0 == Tab::Session
+        && after.1.is_some()
+        && (before.0 != Tab::Session || before.1 != after.1)
 }
 
 /// What follows every message that is not streamed, as [`update`] describes: the Session
@@ -2291,6 +2312,130 @@ mod tests {
             None
         );
         assert_eq!(shortcut(named(key::Named::ArrowLeft, Modifiers::ALT)), None);
+    }
+
+    #[test]
+    fn the_prompt_is_due_the_focus_when_the_session_tab_or_its_session_changes() {
+        let (a, b) = (SessionId::new(), SessionId::new());
+        assert!(prompt_focus_due(
+            (Tab::Projects, Some(a.clone())),
+            (Tab::Session, Some(a.clone()))
+        ));
+        assert!(prompt_focus_due(
+            (Tab::Session, Some(a.clone())),
+            (Tab::Session, Some(b.clone()))
+        ));
+        assert!(prompt_focus_due(
+            (Tab::Env, None),
+            (Tab::Session, Some(b.clone()))
+        ));
+        assert!(!prompt_focus_due(
+            (Tab::Session, Some(a.clone())),
+            (Tab::Session, Some(a.clone()))
+        ));
+        assert!(!prompt_focus_due(
+            (Tab::Session, Some(a.clone())),
+            (Tab::Env, Some(a))
+        ));
+        assert!(!prompt_focus_due(
+            (Tab::Session, Some(b.clone())),
+            (Tab::Projects, Some(b))
+        ));
+        assert!(!prompt_focus_due(
+            (Tab::Projects, None),
+            (Tab::Session, None)
+        ));
+    }
+
+    #[test]
+    fn selecting_a_session_hands_the_prompt_the_focus() {
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Projects;
+        let session = fixture.session.clone();
+        let unfocused = update(&mut fixture.state, Message::SelectTab(Tab::Projects)).units();
+
+        let task = update(&mut fixture.state, Message::SelectSession(session));
+
+        assert_eq!(fixture.state.tab, Tab::Session);
+        assert_eq!(task.units(), unfocused + 1, "the prompt box gets the focus");
+    }
+
+    #[test]
+    fn switching_to_the_session_tab_hands_the_prompt_the_focus() {
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Env;
+        let unfocused = update(&mut fixture.state, Message::SelectTab(Tab::Env)).units();
+
+        let task = update(&mut fixture.state, Message::SelectTab(Tab::Session));
+
+        assert_eq!(task.units(), unfocused + 1, "the prompt box gets the focus");
+        let again = update(&mut fixture.state, Message::SelectTab(Tab::Session));
+        assert_eq!(again.units(), unfocused, "already shown: no focus again");
+    }
+
+    #[test]
+    fn a_session_that_waits_for_a_bare_key_keeps_the_focus_where_it_is() {
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Env;
+        let unfocused = update(&mut fixture.state, Message::SelectTab(Tab::Env)).units();
+        let session = fixture.session.clone();
+        crate::test_support::end_at_the_design(&mut fixture.state, &session);
+        assert!(session_view::takes_bare_keys(&fixture.state));
+
+        let task = update(&mut fixture.state, Message::SelectTab(Tab::Session));
+
+        assert_eq!(task.units(), unfocused, "Enter keeps approving the gate");
+    }
+
+    #[test]
+    fn a_session_with_an_open_question_gate_or_split_keeps_the_bare_keys() {
+        let mut fixture = plain();
+        assert!(!session_view::takes_bare_keys(&fixture.state));
+
+        let question = partitur_core::Question {
+            text: "Merge or PR?".into(),
+            options: ["Merge", "PR"]
+                .into_iter()
+                .map(|label| partitur_core::QuestionOption {
+                    label: label.into(),
+                    description: None,
+                })
+                .collect(),
+        };
+        crate::test_support::deliver_tool(
+            &mut fixture.state,
+            fixture.session.clone(),
+            PartiturTool::AskUser(question),
+        );
+        assert!(session_view::takes_bare_keys(&fixture.state), "question");
+
+        let mut fixture = plain();
+        let session = fixture.session.clone();
+        crate::test_support::end_at_the_design(&mut fixture.state, &session);
+        assert!(session_view::takes_bare_keys(&fixture.state), "gate");
+
+        let mut fixture = orchestrated();
+        let orchestrator = fixture.orchestrator.clone();
+        apply(
+            &mut fixture.state,
+            [Message::SelectSession(orchestrator.clone())],
+        );
+        assert!(!session_view::takes_bare_keys(&fixture.state));
+        crate::test_support::feed(
+            &mut fixture.state,
+            &orchestrator,
+            TranscriptRecord::ChildrenProposed {
+                id: partitur_core::ProposalId::new(),
+                children: vec![ProposedChild {
+                    repository: RepositoryId::try_from("web").unwrap(),
+                    prompt: "Add the page".into(),
+                    title: "Web page".into(),
+                    title_source: partitur_core::TitleSource::Given,
+                    base: None,
+                }],
+            },
+        );
+        assert!(session_view::takes_bare_keys(&fixture.state), "split");
     }
 
     /// How many cancels `backend` was asked for.

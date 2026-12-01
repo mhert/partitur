@@ -59,6 +59,11 @@ command key.
   deletes and `Escape` cancels; no other key reaches the window while either is open.
 - In the new-session sheet `Enter` creates the session and `Escape` cancels; no other key
   reaches the window while it is open.
+- The cursor goes into the prompt box whenever the Session tab shows a session: when you
+  open a session (from the tree, the jump panel, `G`, `Alt ↑/↓` or a card), switch to the
+  Session tab, or send. It does not while the session waits for a decision a key makes there
+  (an open question, a gate, a proposed split), so `1` to `6` and `Enter` keep working. Click
+  outside the box to use `G`, `Enter` and the digits.
 - In the prompt `Enter` sends and `Shift Enter` breaks the line. In the empty prompt of an
   [interrupted](sessions.md#interrupted-sessions) session `Enter` resumes it. `Ctrl V` (`Cmd V` on macOS)
   attaches copied files and a copied image and pastes other copied text; `Ctrl Shift V`

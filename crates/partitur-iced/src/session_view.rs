@@ -89,7 +89,6 @@ use crate::app::{self, Message, State};
 use crate::controls::{BackendChoice, Choice, usage_fill, with_chevron};
 use crate::ellipsis::keep_start;
 use crate::icon::{Icon, icon};
-use crate::jump::JumpMessage;
 use crate::layout::{FRAME_WIDTH, MARGIN_X};
 use crate::markdown_cache::MarkdownCache;
 use crate::previews::Previews;
@@ -761,7 +760,8 @@ fn resumable(model: &SessionViewModel<'_>, state: &SessionState) -> bool {
     model.resumable && state.prompt.text().trim().is_empty() && state.attachments.is_empty()
 }
 
-/// Sends the prompt and the attachments, then empties the prompt box and scrolls to the end.
+/// Sends the prompt and the attachments, then empties the prompt box, scrolls to the end and
+/// puts the cursor back into the box.
 ///
 /// The prompt goes out trimmed. A blank prompt without attachments resumes an interrupted
 /// session and is not sent otherwise.
@@ -780,7 +780,7 @@ fn submit(state: &mut State) -> Task<Message> {
             return Task::none();
         }
         state.session.prompt = text_editor::Content::new();
-        return to_the_end(&mut state.session);
+        return after_sending(&mut state.session);
     }
     let prompt = prompt.to_owned();
     let files = session.attachments.clone();
@@ -838,7 +838,13 @@ fn prepared(
             state.session.attachments.remove(index);
         }
     }
-    to_the_end(&mut state.session)
+    after_sending(&mut state.session)
+}
+
+/// What follows a sent prompt: the transcript scrolls to its end and the prompt box takes the
+/// focus again, also after a click on `Send`.
+fn after_sending(session: &mut SessionState) -> Task<Message> {
+    Task::batch([to_the_end(session), operation::focus(PROMPT)])
 }
 
 /// Shows the Session tab with `prefix` before the draft in the prompt box, its cursor at the
@@ -979,6 +985,23 @@ fn composer<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> Elemen
         .push("prompt", prompt_frame(model, state))
         .push("options", options(model))
         .into()
+}
+
+/// Whether the shown session waits for a decision a bare key makes on the Session tab: an
+/// open question (the digits), an open gate or an undecided proposed split (Enter). The
+/// prompt box then does not take the focus by itself, so those keys reach the window.
+pub(crate) fn takes_bare_keys(state: &State) -> bool {
+    let current = state.app.current_session();
+    state.app.current_question().is_some()
+        || state
+            .app
+            .current_workflow()
+            .is_some_and(|workflow| workflow.gate.is_some())
+        || state
+            .session
+            .proposals
+            .keys()
+            .any(|(session, _)| Some(session) == current.as_ref())
 }
 
 /// Stops the current session's running turn, as the `Stop` button and Escape do; nothing
