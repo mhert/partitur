@@ -177,13 +177,13 @@ pub const COMMAND_KEY: &str = if cfg!(target_os = "macos") {
 };
 
 /// The words of the shortcut that is the command key and `key`, as the platform writes it:
-/// `⌘K` on macOS and `Ctrl K` elsewhere.
+/// `⌘F` on macOS and `Ctrl F` elsewhere.
 pub fn command_shortcut(key: &str) -> String {
     let gap = if cfg!(target_os = "macos") { "" } else { " " };
     format!("{COMMAND_KEY}{gap}{key}")
 }
 
-/// A key cap naming a shortcut, such as [`command_shortcut`]'s `⌘K` or `Ctrl K`, or `Enter`.
+/// A key cap naming a shortcut, such as [`command_shortcut`]'s `⌘F` or `Ctrl F`, or `Enter`.
 pub fn key_cap<'a, Message: 'a>(keys: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     cap(keys, |tokens| tokens.muted_strong, |tokens| tokens.border)
 }

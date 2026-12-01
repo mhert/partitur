@@ -424,7 +424,7 @@ so a folded parent still shows it, and the status line counts it, with its dot, 
 Claude Code can leave work running in the background after its reply ends: subagents,
 commands it sent to the background, monitors and other tasks. While any run, the session's
 pill reads `1 background task` or `N background tasks` in the running colour instead of
-`done` (or `idle`), in the tree, the jump panel, the session header, a parent's child cards
+`done` (or `idle`), in the tree, the search panel, the session header, a parent's child cards
 and the archive and delete sheets. The pill turns to `done` when the last one ends.
 
 - The session takes prompts at once: its turn is over, and a prompt does not wait for the
@@ -773,8 +773,9 @@ A sheet asks for confirmation first, and only on confirmation does anything chan
   A child's result that came in while its orchestrator was archived is sent to it then, as
   long as Partitur kept running in between; like the results held for a closed project,
   it is not kept across a restart.
-- The status line counts live sessions only and says how many are archived; the jump panel
-  leaves archived sessions out unless `include archived` is checked.
+- The status line counts live sessions only and says how many are archived; the search panel
+  leaves archived sessions out, in its conversation search too, unless `include archived` is
+  checked.
 
 Partitur does not archive anything on its own.
 

@@ -388,7 +388,7 @@ and decide there, but you never have to.
   `child waits` of that child still queued for the orchestrator is dropped, and the child's
   next result reaches the orchestrator marked `(turn started by the user)`.
 - A child that waits for its orchestrator reads `waits for orchestrator` in muted letters in
-  the tree, the jump panel and its own session, not `asks you`. Its step dot is dim, it marks
+  the tree, the search panel and its own session, not `asks you`. Its step dot is dim, it marks
   none of the sessions above it with `child asks you`, and neither `N gates waiting` nor `G`
   counts it: they count only the gates you decide, an orchestrator's own and those of
   sessions without an orchestrator.

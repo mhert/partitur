@@ -108,7 +108,7 @@ folder is the repository.
 - In the tree an orchestrator starts folded, with one row under it that sums up its
   children: `2 children · api running · web idle`, each child as its repository and status.
   The orchestrator's chevron shows the children's own rows instead; Partitur remembers which
-  orchestrators are expanded. Opening a child from elsewhere (the jump panel, a card) expands
+  orchestrators are expanded. Opening a child from elsewhere (the search panel, a card) expands
   the orchestrators above it.
 - Approving starts the children under the orchestrator in the tree and tells the
   orchestrator their session ids, and for each child its mode (`worktree`, `new branch`,

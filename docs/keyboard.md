@@ -13,11 +13,28 @@ command key.
   [review](sessions.md#reviews), on every tab, and opens its Spec tab for a gate or its Review
   tab for a review (a session waiting at both shows its gate); a child whose gate waits for
   its orchestrator is skipped. It does nothing when no session waits for you.
-- `Ctrl K` opens the jump panel: type to filter the sessions of all open projects, move with
-  the arrow keys, `Enter` opens the highlighted session, `Escape` closes the panel. Sessions
-  waiting for you come first, then running ones, then the rest, and done ones last, whatever
-  you type; within each, the best match comes first. Archived sessions are listed only while
-  its `include archived` box is checked, after the live ones.
+- `Ctrl F` (`⌘F` on macOS) opens the search panel; the toolbar's `Search sessions` button does
+  the same. Type to filter the sessions of all open projects by title, move with the arrow
+  keys, `Enter` opens the highlighted session, `Escape` closes the panel. Sessions waiting for
+  you come first, then running ones, then the rest, and done ones last, whatever you type;
+  within each, the best match comes first, and at most 8 are listed. Archived sessions are
+  listed only while its `include archived` box is checked, after the live ones, and the box
+  applies to the conversation search below too.
+  From 3 characters (blanks around the query do not count) the panel also searches the
+  conversations and lists up to 6 more sessions under `Found in conversation`, each with a
+  one-line snippet of the matching message, in lowercase. A session that is listed by title
+  and also matched in its conversation shows the snippet on its title row instead. The panel
+  searches what you sent, the agent's replies and the results of child sessions; tool calls
+  and their output, permission requests and thoughts are not searched.
+  The words of the query may come in any order, each matches from the start of a word, and
+  a small typo is forgiven: none in a word of fewer than 4 letters, 1 in a word of 4 to 7, 2
+  from 8. A message that holds the query as a phrase ranks first, then one that holds all its
+  words, then one that holds them spread over several messages; within each, matches without
+  typos come first, then your own prompts before the agent's replies, then the most recent.
+  `Searching…` shows until the first answer to a query, and the earlier results stay while you
+  type; `Nothing found in conversations` says there was no hit. `Still indexing older
+  sessions…` shows while some sessions have no search file yet: after the update that brings
+  this search, Partitur indexes the existing sessions in the background.
 - On the Projects tab the arrow keys move the highlighted row, skipping the rows of a folded
   project, `Enter` opens its session, `N` opens the new-session sheet for its project, `A`
   archives its session and `D` deletes it.
@@ -29,7 +46,7 @@ command key.
   included, opens the session; only the chevron folds its children instead.
 - The chevron in a project header folds the project's rows away under the header and opens
   them again; Partitur remembers which projects are folded. Opening a session from elsewhere
-  (the jump panel, a card) opens its folded project. The header's close button `×` shows
+  (the search panel, a card) opens its folded project. The header's close button `×` shows
   only while the pointer is over the header.
 - While the picture viewer is open, `Escape` or a click beside the picture closes it; no other key reaches the window.
 - In the archive sheet `Enter` archives and `Escape` cancels, and in the delete sheet `Enter`

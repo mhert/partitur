@@ -21,7 +21,11 @@
   notice you dismissed, so the notice stays away across restarts until a newer release. A file that cannot be read counts as nothing dismissed.
 - A session's files: `projects/<project-id>/<session-id>/` in that data folder, holding
   `<session-id>_meta.json` (the session's record) and `<session-id>_history.jsonl` (its
-  transcript, including the workflow reports of its [workflow](workflows.md)).
+  transcript, including the workflow reports of its [workflow](workflows.md)). Beside them
+  `<session-id>_search.txt` holds the lowercase text of what the [search
+  panel](keyboard.md) searches; it is derived from the history, so Partitur builds it again
+  when it is missing or written in another version of its format, and deleting it loses
+  nothing.
 - Partitur writes to the data folder in the background, one write after another in the order
   they happened, so the window never waits for the disk; closing the window finishes every
   write still pending. When a write fails, what it would have saved still shows in the window
@@ -96,7 +100,7 @@ thinking = "summarized"
   move the window, double-click it to maximize or restore it and right-click it for the
   window menu. On Linux and Windows it has its own minimize, maximize and close buttons and
   the window resizes from its edges; on macOS it keeps the native traffic lights at its left.
-  The bar keeps working while a sheet or the jump panel is open. `"system"` keeps the
+  The bar keeps working while a sheet or the search panel is open. `"system"` keeps the
   desktop's own title bar above the toolbar, for example on a tiling window manager:
 
   ```toml

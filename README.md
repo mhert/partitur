@@ -31,8 +31,8 @@ Copilot and opencode are supported.
   has. Split cards offer the same. Cleanup leaves branches and worktrees that other sessions
   share or that were there before, and says why.
 - **Every agent at a glance.** The main window is a session tree per project, not an editor:
-  live status and workflow step, `asks you` where a session waits for you, and `Ctrl K` to
-  jump anywhere. The Env tab shows what shaped a session: instruction files, model, effort,
+  live status and workflow step, `asks you` where a session waits for you, and `Ctrl F` to
+  search every session by title or conversation. The Env tab shows what shaped a session: instruction files, model, effort,
   backend.
 - **Desktop notifications** when a session needs you, with a click that opens it.
 - **Update notice** when a newer release is out, with a link to its page.
