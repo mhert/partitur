@@ -1130,6 +1130,52 @@ fn the_latest_button_shows_only_while_scrolled_away_from_the_end() {
 }
 
 #[test]
+fn the_latest_button_showing_keeps_where_the_transcript_stands() {
+    let mut fixture = long_transcript();
+    let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
+        iced::Font::DEFAULT,
+        iced::Pixels(16.0),
+        None,
+    ))
+    .unwrap();
+    let size = Size::new(1024.0, 768.0);
+    let mut ui = UserInterface::build(
+        view(&fixture.state),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    let mut messages = Vec::new();
+    let _ = ui.update(
+        &[iced::Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: 10.0 },
+        })],
+        mouse::Cursor::Available(Point::new(512.0, 300.0)),
+        &mut renderer,
+        &mut iced::advanced::clipboard::Null,
+        &mut messages,
+    );
+    let cache = ui.into_cache();
+    apply(&mut fixture.state, messages);
+    assert!(fixture.state.session.visible.unwrap().bottom > LATEST_SLACK);
+
+    let mut ui = UserInterface::build(view(&fixture.state), size, cache, &mut renderer);
+
+    let mut read = ReadScroll {
+        id: fixture.state.session.scroll.clone(),
+        found: None,
+    };
+    ui.operate(&renderer, &mut read);
+    let found = read.found.unwrap();
+    let end = found.content_bounds.height - found.bounds.height;
+    assert!(
+        found.translation.y < end - LATEST_SLACK,
+        "the transcript stays scrolled up, at {} of {end}",
+        found.translation.y
+    );
+}
+
+#[test]
 fn a_click_on_latest_scrolls_to_the_end() {
     let mut fixture = long_transcript();
     apply(

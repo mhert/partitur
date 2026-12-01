@@ -496,12 +496,14 @@ pub fn view<'a>(
         .id(state.scroll.clone())
         .width(Length::Fill)
         .height(Length::Fill);
-        let transcript = widget::wheel_to_widgets(transcript.into());
-        page = page.push(if away_from_the_end(state.visible) {
-            stack![transcript, latest_button()].into()
+        // The transcript stays the first layer whether the button shows or not, so showing
+        // it keeps the transcript's scroll position.
+        let latest: Element<'a, Message> = if away_from_the_end(state.visible) {
+            latest_button()
         } else {
-            transcript
-        });
+            Space::new().into()
+        };
+        page = page.push(stack![widget::wheel_to_widgets(transcript.into()), latest]);
     }
     // An archived session is read-only: it takes no prompt until it is restored.
     if model.archived.is_none() {
