@@ -1308,7 +1308,7 @@ fn bare_picker(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
 
 /// The prompt box's keys: Enter sends (and does nothing while a turn is `running`, keeping
 /// the text), Shift+Enter breaks the line, the tab shortcuts switch tabs instead of typing
-/// their digit, and Ctrl+K opens the jump panel instead of typing its letter. Everything
+/// their digit, and Ctrl+F opens the search panel instead of typing its letter. Everything
 /// else edits as usual.
 ///
 /// Enter stays with the box even while it does nothing: a key the box lets through goes

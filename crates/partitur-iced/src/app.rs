@@ -17,7 +17,8 @@
 //! sessions' notices up to date after every message but the streamed ones and asks the desktop
 //! for the user's attention when one was shown. The tick also lets the core start a due check
 //! for a newer release, whose answers go to [`updates`], and the toolbar shows a pill while a
-//! newer release is known and not dismissed.
+//! newer release is known and not dismissed. It holds the search port the search panel
+//! sends its queries to, and the port's answers go to the panel (see [`jump`]).
 
 use std::cell::OnceCell;
 use std::path::PathBuf;
@@ -29,8 +30,8 @@ use iced::widget::{column, image};
 use iced::{Element, Event, Subscription, Task, event, keyboard, system, time, window};
 use partitur_core::widget_host::{NoWidgetHost, ViewId, WidgetHost, WidgetHostEvent};
 use partitur_core::{
-    App, AppError, BackendEvent, FilesEvent, GitEvent, NotifierEvent, ProcessEnv, SessionId,
-    StoreEvent, ToolCall, TreeModel, UpdatesEvent,
+    App, AppError, BackendEvent, FilesEvent, GitEvent, NoSearch, NotifierEvent, ProcessEnv, Search,
+    SearchEvent, SessionId, StoreEvent, ToolCall, TreeModel, UpdatesEvent,
 };
 
 use crate::branch_controls::ExistingPick;
@@ -93,7 +94,7 @@ pub enum BareKey {
     /// Enter: the highlighted row is opened, or a waiting gate, a review or a proposed split is
     /// approved.
     Enter,
-    /// Escape: the viewer or the jump panel closes, the open question on the Session tab is
+    /// Escape: the viewer or the search panel closes, the open question on the Session tab is
     /// cancelled, or the open menu on the Review tab closes.
     Escape,
     /// N: the new-session sheet opens.
@@ -144,7 +145,7 @@ pub enum Message {
     Flow(FlowMessage),
     /// An interaction on the Review tab.
     Review(ReviewMessage),
-    /// An interaction with the jump panel, or the request to open it.
+    /// An interaction with the search panel, or the request to open it.
     Jump(JumpMessage),
     /// An interaction with the confirmation sheet.
     Confirm(ConfirmMessage),
@@ -181,6 +182,8 @@ pub enum Message {
     Maximized(bool),
     /// The widget engine reported something.
     Widget(WidgetHostEvent),
+    /// The search port answered a search of the sessions' conversations.
+    Search(SearchEvent),
     /// A widget's view in the transcript reported something.
     WidgetView(ViewId, WidgetViewMessage),
     /// The window's scale factor, at the start and whenever it changes.
@@ -220,7 +223,7 @@ pub struct State {
     pub(crate) flow: FlowState,
     /// What the Review tab remembers between frames: the part of the diff in view.
     pub(crate) review: ReviewState,
-    /// The jump panel, while it is open over the window.
+    /// The search panel, while it is open over the window.
     pub(crate) jump: Option<JumpState>,
     /// The sheet that confirms archiving or deleting a session, while it is open over the
     /// window.
@@ -245,6 +248,11 @@ pub struct State {
     pub(crate) widget_host: Box<dyn WidgetHost>,
     /// The widgets of the shown session.
     pub(crate) widgets: Widgets,
+    /// The port the search panel searches the sessions' conversations through; one that
+    /// answers nothing until [`crate::run`] hands over the application's.
+    pub(crate) search: Box<dyn Search>,
+    /// The id of the search request sent last; the next one counts on from it.
+    pub(crate) next_search: u64,
 }
 
 /// The initial state on the Projects tab with the tree's cursor on the current session, and
@@ -292,6 +300,8 @@ pub fn boot(
         bar_pressed: false,
         widget_host: Box::new(NoWidgetHost),
         widgets: Widgets::default(),
+        search: Box::new(NoSearch),
+        next_search: 0,
     };
     let mode = system::theme().map(Message::SystemTheme);
     let scale = window::latest()
@@ -350,6 +360,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
             | Message::Files(_)
             | Message::Widget(_)
             | Message::WidgetView(..)
+            | Message::Search(_)
     );
     let streaming = matches!(
         message,
@@ -534,6 +545,10 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         Message::Flow(message) => flow::update(state, message),
         Message::Review(message) => review_view::update(state, message),
         Message::Jump(message) => jump::update(state, message),
+        Message::Search(event) => {
+            jump::found(state, event);
+            Task::none()
+        }
         Message::Confirm(message) => confirm_sheet::update(state, message),
         Message::Show(shown) => viewer::show(state, shown),
         Message::Shown(asked, result) => {
@@ -642,7 +657,7 @@ fn unix_seconds() -> u64 {
 }
 
 /// Hands the bare `key` to whoever answers to it now: the viewer, the new-session sheet, the
-/// confirmation sheet or the jump panel while it is open, then the title field of the
+/// confirmation sheet or the search panel while it is open, then the title field of the
 /// Projects tab while it is open (Enter commits it, Escape cancels it and every other key is
 /// ignored), else the tabs (Tab cycles them, skipping the disabled ones), the Session tab
 /// (Enter approves the gate the session waits at, or else a proposed split; Escape cancels
@@ -703,10 +718,10 @@ fn press(state: &mut State, key: BareKey) -> Task<Message> {
 }
 
 /// The window: the toolbar, the error bar when there is an error, and the active tab; over
-/// it the viewer, the new-session sheet, the confirmation sheet or the jump panel while it is
+/// it the viewer, the new-session sheet, the confirmation sheet or the search panel while it is
 /// open. Under the system's frame that covers the toolbar too. When the toolbar is the title
 /// bar it covers only what lies below the toolbar, whose window buttons and dragging keep
-/// working while its tabs and jump button do nothing. When the toolbar draws the window's
+/// working while its tabs and search button do nothing. When the toolbar draws the window's
 /// buttons and the window is not maximized, the edges that resize it lie over everything.
 pub fn view(state: &State) -> Element<'_, Message> {
     let window = overlaid(state);
@@ -718,8 +733,8 @@ pub fn view(state: &State) -> Element<'_, Message> {
 }
 
 /// The toolbar and the page with the viewer, the new-session sheet, the confirmation sheet or
-/// the jump panel over it while it is open, as [`view`] describes. The tree is built only for
-/// the Projects tab and the jump panel, once for both.
+/// the search panel over it while it is open, as [`view`] describes. The tree is built only for
+/// the Projects tab and the search panel, once for both.
 fn overlaid(state: &State) -> Element<'_, Message> {
     let no_session = || layout::empty("No session selected");
     let tree = OnceCell::new();
@@ -799,7 +814,7 @@ fn overlaid(state: &State) -> Element<'_, Message> {
     }
 }
 
-/// Whether the viewer, the new-session sheet, the confirmation sheet or the jump panel is
+/// Whether the viewer, the new-session sheet, the confirmation sheet or the search panel is
 /// open.
 fn modal_open(state: &State) -> bool {
     state.viewer.is_some()
@@ -808,8 +823,8 @@ fn modal_open(state: &State) -> bool {
         || state.jump.is_some()
 }
 
-/// `page` with the viewer, the new-session sheet, the confirmation sheet or the jump panel
-/// over it while it is open, the first of them that is open; `tree` gives what the jump panel
+/// `page` with the viewer, the new-session sheet, the confirmation sheet or the search panel
+/// over it while it is open, the first of them that is open; `tree` gives what the search panel
 /// lists, and is asked only while it is open.
 fn covered<'a, 't>(
     state: &'a State,
@@ -839,12 +854,12 @@ fn covered<'a, 't>(
         );
     }
     match &state.jump {
-        Some(panel) => jump::view(page, tree(), panel),
+        Some(panel) => jump::view(page, tree(), panel, state.app.search_indexed()),
         None => page,
     }
 }
 
-/// The keyboard shortcuts (Ctrl+K opens the jump panel; Ctrl+1 to Ctrl+5 select a tab; the
+/// The keyboard shortcuts (Ctrl+F opens the search panel; Ctrl+1 to Ctrl+5 select a tab; the
 /// bare keys Tab, the arrows, Enter, Escape, N, A, D, G, F2 and 1 to 6 go to whoever answers
 /// to them),
 /// the desktop's changes between light and dark, the window's changes of its scale factor and
@@ -867,7 +882,7 @@ pub fn subscription(state: &State) -> Subscription<Message> {
 /// What the keyboard `event` asks for, given whether a widget took it (`status`).
 ///
 /// A shortcut counts only when no widget took its key, with one exception: a focused text
-/// field takes Escape to give up the focus, and the jump panel's field has the focus while
+/// field takes Escape to give up the focus, and the search panel's field has the focus while
 /// the panel is open, yet Escape closes the panel all the same.
 pub(crate) fn key_message(
     event: Event,
@@ -990,7 +1005,7 @@ pub(crate) fn bare_key(key: &keyboard::Key) -> Option<BareKey> {
     }
 }
 
-/// Whether the key press is Ctrl and K, which opens the jump panel.
+/// Whether the key press is Ctrl and F (⌘F on macOS), which opens the search panel.
 ///
 /// The letter is the one the key types on a Latin layout, so the shortcut sits on the same
 /// key whatever script the layout types.
@@ -1002,7 +1017,7 @@ pub(crate) fn jump_shortcut(
     modifiers.command()
         && key
             .to_latin(physical_key)
-            .is_some_and(|letter| letter.eq_ignore_ascii_case(&'k'))
+            .is_some_and(|letter| letter.eq_ignore_ascii_case(&'f'))
 }
 
 /// The tab that Ctrl and a digit select: 1 to 5 in the toolbar's order.
@@ -1408,7 +1423,7 @@ mod tests {
         let mut ui = at(&state, 960.0);
         assert_eq!(crate::test_support::shown(&mut ui, "0.7.0"), 1);
         assert_eq!(crate::test_support::shown(&mut ui, "0.7.0 is available"), 0);
-        let jump = ui.find("Jump to session").unwrap().bounds();
+        let jump = ui.find("Search sessions").unwrap().bounds();
         let dismiss = ui.find(Id::new("update-dismiss")).unwrap().bounds();
         assert!(dismiss.width > 0.0, "{dismiss:?}");
         assert!(dismiss.x + dismiss.width <= jump.x, "{dismiss:?} {jump:?}");
@@ -1422,22 +1437,22 @@ mod tests {
     }
 
     #[test]
-    fn a_pill_wider_than_its_room_is_cut_before_the_jump_button() {
+    fn a_pill_wider_than_its_room_is_cut_before_the_search_button() {
         let ids = ["window-close", "window-minimize"];
         for width in [640.0, 1200.0] {
             let mut state = framed(WindowFrame::Partitur);
             let _updates = updating(&mut state, "0.6.0");
-            let without = bounds_at(&state, width, &ids, "Jump to session");
+            let without = bounds_at(&state, width, &ids, "Search sessions");
 
             found(
                 &mut state,
                 "18446744073709551615.18446744073709551615.18446744073709551615",
             );
-            let with = bounds_at(&state, width, &ids, "Jump to session");
+            let with = bounds_at(&state, width, &ids, "Search sessions");
             assert_eq!(with, without, "{width}");
 
             let mut ui = at(&state, width);
-            let jump = ui.find("Jump to session").unwrap().bounds();
+            let jump = ui.find("Search sessions").unwrap().bounds();
             let seen = ui
                 .find(Id::new("update-open"))
                 .ok()
@@ -1464,7 +1479,7 @@ mod tests {
         );
 
         ui.click(Id::new("window-close")).unwrap();
-        ui.click("Jump to session").unwrap();
+        ui.click("Search sessions").unwrap();
 
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
@@ -1851,7 +1866,7 @@ mod tests {
     }
 
     #[test]
-    fn the_window_buttons_work_while_the_jump_panel_or_a_sheet_is_open() {
+    fn the_window_buttons_work_while_the_search_panel_or_a_sheet_is_open() {
         let mut fixture = plain();
         fixture.state.chrome = chrome(WindowFrame::Partitur, Platform::Other);
         fixture.state.jump = Some(JumpState::default());
@@ -1879,14 +1894,14 @@ mod tests {
     }
 
     #[test]
-    fn the_tabs_and_the_jump_button_do_nothing_while_the_jump_panel_is_open() {
+    fn the_tabs_and_the_search_button_do_nothing_while_the_search_panel_is_open() {
         let mut fixture = plain();
         fixture.state.chrome = chrome(WindowFrame::Partitur, Platform::Other);
         fixture.state.tab = Tab::Projects;
         fixture.state.jump = Some(JumpState::default());
         let mut ui = simulator(view(&fixture.state));
         ui.click("Session").unwrap();
-        ui.click("Jump to session").unwrap();
+        ui.click("Search sessions").unwrap();
         let messages: Vec<Message> = ui.into_messages().collect();
         assert_eq!(messages, []);
     }
@@ -2057,7 +2072,7 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_and_k_ask_for_the_jump_panel() {
+    fn ctrl_f_opens_the_panel_and_ctrl_k_does_nothing() {
         let press = |character: &str, code, modifiers| keyboard::Event::KeyPressed {
             key: Key::Character(character.into()),
             modified_key: Key::Character(character.into()),
@@ -2070,23 +2085,27 @@ mod tests {
         let open = Some(Message::Jump(JumpMessage::Open));
 
         assert_eq!(
-            shortcut(press("k", key::Code::KeyK, Modifiers::COMMAND)),
+            shortcut(press("f", key::Code::KeyF, Modifiers::COMMAND)),
             open
         );
         assert_eq!(
-            shortcut(press("K", key::Code::KeyK, Modifiers::COMMAND)),
+            shortcut(press("F", key::Code::KeyF, Modifiers::COMMAND)),
             open
         );
         // A layout of another script types its own letter on the key.
         assert_eq!(
-            shortcut(press("л", key::Code::KeyK, Modifiers::COMMAND)),
+            shortcut(press("а", key::Code::KeyF, Modifiers::COMMAND)),
             open
         );
         assert_eq!(
-            shortcut(press("k", key::Code::KeyK, Modifiers::empty())),
+            shortcut(press("f", key::Code::KeyF, Modifiers::empty())),
             None
         );
-        assert_eq!(shortcut(press("k", key::Code::KeyK, Modifiers::ALT)), None);
+        assert_eq!(shortcut(press("f", key::Code::KeyF, Modifiers::ALT)), None);
+        assert_eq!(
+            shortcut(press("k", key::Code::KeyK, Modifiers::COMMAND)),
+            None
+        );
         assert_eq!(
             shortcut(press("j", key::Code::KeyJ, Modifiers::COMMAND)),
             None
@@ -2117,7 +2136,7 @@ mod tests {
             key_message(named(key::Named::Enter), captured, window),
             None
         );
-        // A focused text field takes Escape for itself, and the jump panel still closes.
+        // A focused text field takes Escape for itself, and the search panel still closes.
         assert_eq!(
             key_message(named(key::Named::Escape), captured, window),
             Some(Message::Key(BareKey::Escape))
@@ -2135,7 +2154,7 @@ mod tests {
     }
 
     #[test]
-    fn escape_without_the_jump_panel_changes_nothing() {
+    fn escape_without_the_search_panel_changes_nothing() {
         let mut state = state();
 
         apply(&mut state, [Message::Key(BareKey::Escape)]);

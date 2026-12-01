@@ -4,7 +4,7 @@
 //! takes every click meant for the page and sends the message that closes what it shows; the
 //! card is opaque to clicks, so only a click beside it reaches the backdrop. The backdrop is
 //! the window's colour at [`BACKDROP_STRENGTH`] in both themes, the same for the confirmation
-//! and new session sheets, the viewer and the jump panel.
+//! and new session sheets, the viewer and the search panel.
 //!
 //! The sheets' own surface and measures live here too: [`sheet_style`], [`WIDTH`],
 //! [`PADDING`], [`GAP`] and [`TITLE_SIZE`].

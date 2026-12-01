@@ -6,9 +6,10 @@
 //! cancelled too, and of a session whose tool calls show a widget painted, loading and
 //! unavailable),
 //! the viewer over a session whose agent drew an SVG,
-//! the jump panel, the delete sheet of an orchestrator whose children work in worktrees
-//! (before and after git has answered), and archiving (the tree with archived sessions, the archive
-//! sheet, an archived session and the jump panel listing archived sessions) and the
+//! the search panel (while it searches and with its answer), the delete sheet of an
+//! orchestrator whose children work in worktrees (before and after git has answered), and
+//! archiving (the tree with archived sessions, the archive
+//! sheet, an archived session and the search panel listing archived sessions) and the
 //! new-session sheet (for an orchestrator, and for a repository in each branch mode, while
 //! its agent and git start, once they have answered and while Create waits for git) to PNG
 //! files in both themes, for checking the interface by eye. Nothing is asserted about the pixels, so the
@@ -45,11 +46,12 @@ use partitur_core::widget_host::{LatestFrame, ViewId, WidgetHostEvent};
 use partitur_core::{
     App, Approval, BackendEvent, BackendSessionId, BranchChoice, BranchMode, ChildChoice,
     CommitInfo, ConfigCategory, ConfigChoice, ConfigId, ConfigOption, ConfigValueId, Created, Diff,
-    DiffLine, ExecutionMode, FileDiff, FileStatus, Folder, GlobalSettings, Hunk, LineKind,
-    ModuleEvent, OrchestratorTool, PartiturTool, PermissionId, PermissionKind, PermissionOption,
-    PermissionOptionId, PlannedTask, ProjectId, ProposalId, ProposedChild, Question,
-    QuestionOption, RepositoryId, ReviewScope, Scope, SentAttachment, SessionId, StopReason, Store,
-    SuperpowersV7Event, ToolCallId, ToolKind, ToolStatus, TranscriptRecord, Widget, WidgetSlot,
+    DiffLine, ExecutionMode, FileDiff, FileStatus, Folder, GlobalSettings, HitRank, Hunk, LineKind,
+    MatchTier, ModuleEvent, OrchestratorTool, PartiturTool, PermissionId, PermissionKind,
+    PermissionOption, PermissionOptionId, PlannedTask, ProjectId, ProposalId, ProposedChild,
+    Question, QuestionOption, RepositoryId, ReviewScope, Scope, SearchEvent, SearchHit,
+    SentAttachment, SessionId, StopReason, Store, SuperpowersV7Event, ToolCallId, ToolKind,
+    ToolStatus, TranscriptRecord, Widget, WidgetSlot,
 };
 use tempfile::TempDir;
 
@@ -1797,6 +1799,49 @@ fn carry_on(state: &mut State, backend: &RecordingBackend, orchestrator: &Sessio
     assert_eq!(state.error, None);
 }
 
+/// Renders the search panel over the Projects tab of [`two_projects`] with the query
+/// `gift card`, which three titles match: first while the conversations are searched and older
+/// sessions are still indexed (`jump-searching`), then with the answer, in which `Add gift
+/// cards` and two sessions whose titles do not match were found, once every session is indexed
+/// (`jump`). The panel is closed after.
+fn search_screens(state: &mut State) {
+    for message in [JumpMessage::Open, JumpMessage::Query("gift card".into())] {
+        let _task = update(state, Message::Jump(message));
+    }
+    render(state, "jump-searching");
+    let hit = |title: &str, snippet: &str| SearchHit {
+        session: titled(state, title),
+        rank: HitRank {
+            tier: MatchTier::Phrase,
+            typos: false,
+            in_prompt: true,
+        },
+        snippet: snippet.into(),
+    };
+    let hits = vec![
+        hit(
+            "Add gift cards",
+            "add gift cards to the shop: a customer buys a card and redeems it at checkout…",
+        ),
+        hit(
+            "Fix checkout 500",
+            "…checkout answers 500 when a gift card covers the whole order and the total is 0…",
+        ),
+        hit(
+            "Order totals",
+            "…the order total has to subtract the gift card balance before the tax is added…",
+        ),
+    ];
+    let request = state.jump.as_ref().unwrap().request.unwrap();
+    let _task = update(state, Message::Search(SearchEvent::Found { request, hits }));
+    let _task = update(
+        state,
+        Message::Store(partitur_core::StoreEvent::SearchIndexed),
+    );
+    render(state, "jump");
+    let _task = update(state, Message::Jump(JumpMessage::Close));
+}
+
 /// The live or archived session of `state` titled `title`.
 fn titled(state: &State, title: &str) -> SessionId {
     fn find(sessions: &[partitur_core::SessionNode], title: &str) -> Option<SessionId> {
@@ -1822,7 +1867,7 @@ fn titled(state: &State, title: &str) -> SessionId {
 /// orchestrator `Fix checkout 500`, whose row shows the action strip, while the pointer is
 /// over the archived row, which shows its own (`archive-tree`); then
 /// the archive sheet for that orchestrator (`archive-sheet`), the archived session on the
-/// Session tab (`archived-session`) and the jump panel listing archived sessions too
+/// Session tab (`archived-session`) and the search panel listing archived sessions too
 /// (`jump-archived`).
 fn archive_screens(state: &mut State) {
     let renamed = titled(state, "Rename config keys");
@@ -2132,12 +2177,7 @@ fn every_screen() {
     render(&mut projects, "toolbar-update");
     let _task = update(&mut projects, Message::DismissUpdate);
 
-    // The jump panel over the Projects tab, with a query a few sessions match.
-    for message in [JumpMessage::Open, JumpMessage::Query("gift".into())] {
-        let _task = update(&mut projects, Message::Jump(message));
-    }
-    render(&mut projects, "jump");
-    let _task = update(&mut projects, Message::Jump(JumpMessage::Close));
+    search_screens(&mut projects);
     archive_screens(&mut projects);
     new_session_screens(&mut projects, &backend, &git, &files);
 

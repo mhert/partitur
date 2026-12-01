@@ -16,7 +16,7 @@ use iced::Task;
 use iced_test::Simulator;
 use iced_test::selector::Candidate;
 use partitur_core::testing::{
-    Call, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, RecordingReply,
+    Call, MemoryFiles, MemoryGit, MemorySearch, MemoryStore, RecordingBackend, RecordingReply,
     RecordingWidgetHost, single_claude,
 };
 use partitur_core::widget_host::WidgetHostEvent;
@@ -163,6 +163,8 @@ pub(crate) struct Orchestrated {
     pub(crate) files: MemoryFiles,
     /// The git fake the application asks.
     pub(crate) git: MemoryGit,
+    /// The search fake the search panel asks, which answers nothing by itself.
+    pub(crate) search: MemorySearch,
     /// The child's folder, the repository `api`.
     pub(crate) child_folder: std::path::PathBuf,
     /// The project folder, which must outlive the state.
@@ -359,6 +361,8 @@ fn orchestrated_with(prompt: Option<&str>, review: ReviewMode) -> Orchestrated {
     )
     .unwrap();
     let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+    let search = MemorySearch::new();
+    state.search = Box::new(search.clone());
     let project = partitur_core::testing::open_project(&mut state.app, &files, dir.path()).unwrap();
     let orchestrator = state.app.new_session(project, Scope::Project).unwrap();
     attach(&mut state, &backend, &orchestrator, "b-orchestrator");
@@ -407,6 +411,7 @@ fn orchestrated_with(prompt: Option<&str>, review: ReviewMode) -> Orchestrated {
         store,
         files,
         git,
+        search,
         child_folder,
         _dir: dir,
     }

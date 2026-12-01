@@ -7,7 +7,7 @@
 //!
 //! Archiving keeps the transcript and the Env data: the session moves under `archived` in
 //! its project and can be restored, and archived sessions leave the status counts and the
-//! jump panel. `Archive` (or `Stop and archive`, when a turn is still going) archives it.
+//! search panel. `Archive` (or `Stop and archive`, when a turn is still going) archives it.
 //!
 //! Deleting removes the transcript and the Env data for good and cannot be undone; for a
 //! session that is not archived yet the sheet points to archiving as the way to keep it.
@@ -466,7 +466,7 @@ fn subline(summary: &SessionSummary) -> String {
 }
 
 /// The box that tells what archiving keeps, where the session goes in `project` and that
-/// archived sessions leave the counts and the jump panel.
+/// archived sessions leave the counts and the search panel.
 fn what_stays<'a>(project: &str, tokens: &Tokens) -> Element<'a, Message> {
     let kept: text::Rich<'a, (), Message> = rich_text![
         span("Transcript and Env are kept. The session moves under "),
@@ -478,7 +478,7 @@ fn what_stays<'a>(project: &str, tokens: &Tokens) -> Element<'a, Message> {
     .color(tokens.muted);
     let excluded = Row::new()
         .push(small("Excluded from status counts and from"))
-        .push(badge::key_cap(badge::command_shortcut("K")))
+        .push(badge::key_cap(badge::command_shortcut("F")))
         .push(small("unless “include archived” is on."))
         .spacing(4)
         .align_y(Alignment::Center);

@@ -833,7 +833,28 @@ fn command_and_a_digit_in_the_prompt_select_a_tab_instead_of_typing() {
 }
 
 #[test]
-fn command_and_k_in_the_prompt_open_the_jump_panel_instead_of_typing() {
+fn command_and_f_in_the_prompt_open_the_search_panel_instead_of_typing() {
+    let fixture = fixture(conversation());
+    let mut ui = simulator(view(&fixture.state));
+
+    ui.click(Id::new("prompt")).unwrap();
+    let _ = ui.simulate([press(
+        Key::Character("f".into()),
+        Some("f"),
+        Modifiers::COMMAND,
+    )]);
+    let messages: Vec<Message> = ui.into_messages().collect();
+
+    assert_eq!(messages.last(), Some(&Message::Jump(JumpMessage::Open)));
+    assert!(
+        !messages.contains(&session(SessionMessage::Prompt(text_editor::Action::Edit(
+            text_editor::Edit::Insert('f')
+        ))))
+    );
+}
+
+#[test]
+fn command_and_k_in_the_prompt_opens_no_panel() {
     let fixture = fixture(conversation());
     let mut ui = simulator(view(&fixture.state));
 
@@ -845,12 +866,7 @@ fn command_and_k_in_the_prompt_open_the_jump_panel_instead_of_typing() {
     )]);
     let messages: Vec<Message> = ui.into_messages().collect();
 
-    assert_eq!(messages.last(), Some(&Message::Jump(JumpMessage::Open)));
-    assert!(
-        !messages.contains(&session(SessionMessage::Prompt(text_editor::Action::Edit(
-            text_editor::Edit::Insert('k')
-        ))))
-    );
+    assert!(!messages.contains(&Message::Jump(JumpMessage::Open)));
 }
 
 #[test]

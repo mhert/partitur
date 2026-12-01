@@ -97,7 +97,7 @@ use partitur_core::{
 };
 use partitur_git::GitCli;
 use partitur_mcp::{HtmlOffer, ToolServer};
-use partitur_store::{DiskFiles, FileStore, FileWriter, StatePaths};
+use partitur_store::{DiskFiles, DiskSearch, FileStore, FileWriter, StatePaths};
 use partitur_widgets::host::{EngineError, EngineHost};
 use tracing_subscriber::EnvFilter;
 
@@ -347,6 +347,8 @@ fn start(command: &Command) -> anyhow::Result<()> {
     // Every later read of the file system, such as the scan of a folder opened as a project,
     // runs on a thread of its own.
     let (files, files_events) = DiskFiles::start(FileStore::new(paths.clone()));
+    // The search panel's searches of the sessions' conversations run on a worker thread too.
+    let (search, search_events) = DiskSearch::start(paths.clone());
     let mut app = App::load(
         Box::new(backend),
         Box::new(writer.store()),
@@ -386,6 +388,8 @@ fn start(command: &Command) -> anyhow::Result<()> {
         tool_calls,
         widget_host,
         widget_events,
+        Box::new(search),
+        search_events,
         notifier_events,
         updates_events,
         run_mode(command),

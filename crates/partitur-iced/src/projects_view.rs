@@ -45,7 +45,7 @@
 //! interface remembered about the deleted sessions; when the Session, Spec, Env or Review tab
 //! showed one of them, the Projects tab is shown instead. Folding a project takes the cursor
 //! off its rows; N then starts a session in that project until a row has the cursor again.
-//! Picking a session elsewhere (the jump panel, a card) opens its project when it is folded.
+//! Picking a session elsewhere (the search panel, a card) opens its project when it is folded.
 //!
 //! The status line counts the live sessions that run, that wait for the user, that were
 //! interrupted and that failed, each with its dot, then those that are idle and done, joined

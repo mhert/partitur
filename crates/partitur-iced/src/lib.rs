@@ -2,7 +2,7 @@
 //!
 //! [`run`] opens the Partitur window: a toolbar, which is the window's title bar unless the
 //! [`WindowFrame`] leaves that to the system, with the wordmark at its left, the button that
-//! opens the jump panel at its right and the Projects, Session, Spec and Env tabs centered
+//! opens the search panel at its right and the Projects, Session, Spec and Env tabs centered
 //! between them, and the active tab's content below. A link opener started from the window
 //! runs in the process environment [`run`] is given. The MCP App widgets of tool calls are
 //! drawn from the frames of the widget engine [`run`] is given. The desktop notifications of
@@ -63,8 +63,8 @@ use iced::widget::space;
 use iced::{Element, Pixels, Settings, Subscription, Task, Theme, window};
 use partitur_core::widget_host::{WidgetHost, WidgetHostEvent};
 use partitur_core::{
-    App, BackendEvent, FilesEvent, GitEvent, NotifierEvent, ProcessEnv, StoreEvent, ToolCall,
-    UpdatesEvent,
+    App, BackendEvent, FilesEvent, GitEvent, NotifierEvent, ProcessEnv, Search, SearchEvent,
+    StoreEvent, ToolCall, UpdatesEvent,
 };
 
 use crate::app::Message;
@@ -110,7 +110,8 @@ pub enum Run {
 /// `app` as it arrives, and every call `tool_calls` yields is handled by it; the backend, the
 /// git port, the store's queue, the files port and the tool server keep the matching senders. A failed write to the store
 /// shows in the error bar. Widgets are shown through `widget_host`, which reports what
-/// its views do through `widget_events`. The sessions' desktop notices go to the notifier
+/// its views do through `widget_events`. The search panel searches the sessions'
+/// conversations through `search`, which answers through `search_events`. The sessions' desktop notices go to the notifier
 /// `app` holds ([`App::set_notifier`]), which reports clicks and failures through
 /// `notifier_events`, and the update checker's answers arrive through `updates_events`; a
 /// receiver whose senders are gone reports nothing. A configured link
@@ -154,6 +155,8 @@ pub enum Run {
 /// let (_caller, tool_calls) = futures::channel::mpsc::unbounded();
 /// let widget_host = Box::new(partitur_core::widget_host::NoWidgetHost);
 /// let (_engine, widget_events) = futures::channel::mpsc::unbounded();
+/// let search = Box::new(partitur_core::NoSearch);
+/// let (_searcher, search_events) = futures::channel::mpsc::unbounded();
 /// let (_notifier, notifier_events) = futures::channel::mpsc::unbounded();
 /// let (_checker, updates_events) = futures::channel::mpsc::unbounded();
 /// let env = partitur_core::ProcessEnv::ready(Vec::new());
@@ -166,6 +169,8 @@ pub enum Run {
 ///     tool_calls,
 ///     widget_host,
 ///     widget_events,
+///     search,
+///     search_events,
 ///     notifier_events,
 ///     updates_events,
 ///     partitur_iced::Run::UntilClosed,
@@ -188,6 +193,8 @@ pub fn run(
     tool_calls: UnboundedReceiver<ToolCall>,
     widget_host: Box<dyn WidgetHost>,
     widget_events: UnboundedReceiver<WidgetHostEvent>,
+    search: Box<dyn Search>,
+    search_events: UnboundedReceiver<SearchEvent>,
     notifier_events: UnboundedReceiver<NotifierEvent>,
     updates_events: UnboundedReceiver<UpdatesEvent>,
     run: Run,
@@ -197,7 +204,7 @@ pub fn run(
     let chrome = chrome(frame, Platform::current());
     // iced takes the boot logic as an `Fn`, yet `app` and the receivers can be handed over
     // only once, so the closure moves them out of a cell.
-    let widgets = (widget_host, widget_events);
+    let widgets = (widget_host, widget_events, search, search_events);
     let ports = (
         git_events,
         store_events,
@@ -209,20 +216,24 @@ pub fn run(
     let boot = move || match seed.take() {
         Some((app, events, ports, tool_calls, widgets, env)) => {
             let (git_events, store_events, files_events, notifier_events, updates_events) = ports;
-            let (widget_host, widget_events) = widgets;
+            let (widget_host, widget_events, search, search_events) = widgets;
             let (mut state, task) = app::boot(app, events, tool_calls);
             state.process_env = env;
             state.chrome = chrome;
             state.widget_host = widget_host;
+            state.search = search;
             let git = bridge::git_events(git_events);
             let store = bridge::store_events(store_events);
             let files = bridge::files_events(files_events);
             let widgets = bridge::widget_events(widget_events);
+            let searches = bridge::search_events(search_events);
             let notifier = bridge::notifier_events(notifier_events);
             let updates = bridge::updates_events(updates_events);
             (
                 Shell(Some(state), run),
-                Task::batch([task, git, store, files, widgets, notifier, updates]),
+                Task::batch([
+                    task, git, store, files, widgets, searches, notifier, updates,
+                ]),
             )
         }
         None => (Shell(None, run), Task::none()),

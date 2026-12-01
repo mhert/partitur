@@ -718,7 +718,7 @@ fn selecting_a_session_expands_the_folded_sessions_above_it() {
     assert!(ui.find(child_row.clone()).is_err());
     drop(ui);
 
-    // The child is picked somewhere else: in the jump panel, on its card.
+    // The child is picked somewhere else: in the search panel, on its card.
     select(&mut fixture.state, fixture.child.clone());
 
     assert_eq!(fixture.state.error, None);
@@ -741,7 +741,7 @@ fn selecting_a_session_in_a_folded_project_opens_the_project() {
     fixture.state.app.toggle_project(first.clone()).unwrap();
     fixture.state.app.toggle_project(second.clone()).unwrap();
 
-    // The session is picked somewhere else: in the jump panel.
+    // The session is picked somewhere else: in the search panel.
     select(&mut fixture.state, other.clone());
 
     assert_eq!(fixture.state.error, None);

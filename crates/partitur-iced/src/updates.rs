@@ -56,7 +56,7 @@ pub(crate) fn clicked(state: &State) -> Task<Message> {
     Task::batch([open(state), window::latest().and_then(window::gain_focus)])
 }
 
-/// The room the slot leaves the pill's right edge, so it does not touch the jump button.
+/// The room the slot leaves the pill's right edge, so it does not touch the search button.
 const SLOT_GAP: f32 = 8.0;
 
 /// An estimate of the width of one letter of the pill's label at `theme::SMALL`, rounded up so

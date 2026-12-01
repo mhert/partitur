@@ -1,26 +1,45 @@
-//! The jump panel: a search over every session of every open project, opened with Ctrl+K or
-//! the toolbar's button, that takes the user to the session they pick.
+//! The search panel: a search over every session of every open project, by its title and by
+//! its conversation, opened with Ctrl+F (⌘F on macOS) or the toolbar's button, that takes the
+//! user to the session they pick.
 //!
 //! The panel lies over the window, which stays visible under a dimming backdrop: a card
-//! with a search field and, under it, at most eight of the sessions that match what was
-//! typed. Sessions waiting for the user come first, then running ones, then failed,
+//! with a search field and, under it, the list in two parts. The first part lists at most
+//! eight of the sessions whose title, project, repository or parent matches what was typed.
+//! Sessions waiting for the user come first, then running ones, then failed,
 //! interrupted and idle ones, and done ones last, whatever was typed. A child that waits for
 //! its orchestrator does not wait for the user: it is listed with the done ones, and its
 //! pill says `waits for orchestrator`. Among sessions that stand alike the best match comes
 //! first, and equally good ones keep the tree's order.
+//!
+//! From three characters on the query also goes to the [`Search`](partitur_core::Search) port,
+//! which looks through the sessions' conversations in the background; the update loop never
+//! waits for it. Under the heading `Found in conversation` the second part lists at most six
+//! sessions whose conversation matched and that the first part does not show, each with the
+//! line of the conversation that matched under it; a title row whose session matched too shows
+//! that line as well. Until the first answer arrives the part says `Searching…`; while a newer
+//! query runs it keeps the last answer, so it does not flicker as the user types, and only the
+//! answer to the latest query counts. When the search found nothing it says
+//! `Nothing found in conversations`, and while the store still indexes older sessions it adds
+//! `Still indexing older sessions…`. `No session matches` shows only when neither part lists
+//! anything and no search is pending.
+//!
 //! A row names the session, then its project and, for a spawned session, the session it
 //! was spawned from, and carries its status pill. One row is highlighted; the arrow keys
-//! move the highlight, which then stays on its session when a change of status reorders
-//! the list, Enter or a click opens the session on the Session tab, and Escape or a click
-//! on the backdrop closes the panel. Archived sessions
-//! are left out unless the `include archived` box under the list is checked; then they
-//! follow the live ones, their titles muted and the date they were archived beside them.
+//! move the highlight over both parts as one list, and it then stays on its session when a
+//! change of status or a new answer reorders the list, Enter or a click opens the session on
+//! the Session tab, and Escape or a click on the backdrop closes the panel, which forgets its
+//! query and its search. Archived sessions are left out of both parts unless the
+//! `include archived` box under the list is checked; then they follow the live ones, their
+//! titles muted and the date they were archived beside them.
 
 use iced::widget::{
     Column, Row, button, checkbox, column, container, operation, space, text, text_input,
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding, Task, Theme};
-use partitur_core::{JumpEntry, JumpModel, SessionId, TreeModel, day_month};
+use partitur_core::{
+    JumpEntry, SearchEvent, SearchHit, SearchModel, SearchRequestId, SessionId, TreeModel,
+    day_month, search_scopes, searches_content,
+};
 
 use crate::app::{BareKey, Message, State};
 use crate::ellipsis::keep_start;
@@ -32,7 +51,7 @@ use crate::{badge, sheet, style, theme};
 const QUERY: &str = "jump-query";
 
 /// What the search field says while it is empty.
-const PLACEHOLDER: &str = "Jump to session…";
+const PLACEHOLDER: &str = "Search sessions…";
 
 /// The width of the panel's card, in logical pixels.
 const WIDTH: f32 = 520.0;
@@ -42,6 +61,10 @@ const TOP: f32 = 96.0;
 
 /// The height of a session's row, in logical pixels.
 const ROW_HEIGHT: f32 = 28.0;
+
+/// The height of a session's row with the line of its conversation under it: room for a line
+/// of text and a line of small text.
+const SNIPPET_ROW_HEIGHT: f32 = 46.0;
 
 /// The room the list keeps around its rows, and a row left and right of its content.
 const LIST_PADDING: f32 = 6.0;
@@ -55,11 +78,15 @@ const TITLE_BUDGET: usize = 32;
 /// The most characters of a session's project and parent a row shows.
 const CONTEXT_BUDGET: usize = 28;
 
+/// The most characters of the line of a session's conversation a row shows, so it stays on
+/// one line of the card.
+const SNIPPET_BUDGET: usize = 72;
+
 /// A colour picked from the active theme's tokens.
 type Ink = fn(&Tokens) -> Color;
 
-/// What the open panel remembers between frames. A panel opens with an empty query and
-/// its first row highlighted.
+/// What the open panel remembers between frames. A panel opens with an empty query, its first
+/// row highlighted and no search sent.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct JumpState {
     /// What the user typed into the search field.
@@ -72,9 +99,31 @@ pub struct JumpState {
     pub(crate) held: Option<SessionId>,
     /// Whether archived sessions are listed too.
     pub(crate) include_archived: bool,
+    /// The search of the conversations sent last; `None` while the query is too short.
+    pub(crate) request: Option<SearchRequestId>,
+    /// The sessions the latest answer found, kept until a newer answer arrives.
+    pub(crate) hits: Vec<SearchHit>,
+    /// Whether the search sent last has been answered.
+    pub(crate) answered: bool,
 }
 
 impl JumpState {
+    /// What the panel lists over `tree`: the title matches, and the conversation matches of
+    /// the hits it holds.
+    fn model(&self, tree: &TreeModel) -> SearchModel {
+        SearchModel::build(tree, &self.query, self.include_archived, &self.hits)
+    }
+
+    /// Every session the panel lists over `tree`, in the order the highlight walks them.
+    fn listed(&self, tree: &TreeModel) -> Vec<JumpEntry> {
+        self.model(tree).entries().cloned().collect()
+    }
+
+    /// Whether a search of the conversations runs and none of its answers has arrived yet.
+    fn searching(&self) -> bool {
+        self.request.is_some() && !self.answered && self.hits.is_empty()
+    }
+
     /// The position of the highlighted row among the `found` sessions: where the held
     /// session is listed now, or, when none is held or it is no longer listed, the last
     /// position the highlight had, kept within the list.
@@ -93,7 +142,7 @@ impl JumpState {
     }
 }
 
-/// An interaction with the jump panel.
+/// An interaction with the search panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JumpMessage {
     /// The user asked for the panel: it opens and its search field takes the focus.
@@ -115,13 +164,15 @@ pub enum JumpMessage {
 }
 
 /// `page` with the panel of `state` over it, listing the sessions of `tree` that match the
-/// panel's query.
+/// panel's query; `indexed` says whether the store has indexed every older session for the
+/// search.
 ///
 /// The backdrop takes every click meant for the page; a click on it closes the panel.
 pub fn view<'a>(
     page: Element<'a, Message>,
     tree: &TreeModel,
     state: &JumpState,
+    indexed: bool,
 ) -> Element<'a, Message> {
     let query = text_input(PLACEHOLDER, &state.query)
         .id(QUERY)
@@ -129,18 +180,48 @@ pub fn view<'a>(
         .on_submit(Message::Jump(JumpMessage::OpenHighlighted))
         .padding([10, 16])
         .style(query_style);
-    let found = JumpModel::build(tree, &state.query, state.include_archived).entries;
+    let model = state.model(tree);
+    let listed: Vec<JumpEntry> = model.entries().cloned().collect();
+    let highlight = state.position(&listed);
+    let content = searches_content(&state.query);
     let mut list = Column::new().spacing(2).padding(LIST_PADDING);
-    if found.is_empty() {
-        list = list.push(
-            container(text("No session matches").style(style::muted))
-                .center_y(ROW_HEIGHT)
-                .padding([0.0, PART_GAP]),
-        );
+    if listed.is_empty() && !state.searching() {
+        list = list.push(note("No session matches"));
     }
-    let highlight = state.position(&found);
-    for (position, target) in found.iter().enumerate() {
+    for (position, target) in model.titles.iter().enumerate() {
         list = list.push(row(target, position == highlight));
+    }
+    if content {
+        let snippets = listed.iter().any(|target| target.snippet.is_some());
+        let status = if !model.found.is_empty() {
+            None
+        } else if state.searching() {
+            Some("Searching…")
+        } else if state.answered && !snippets {
+            Some("Nothing found in conversations")
+        } else {
+            None
+        };
+        if !model.found.is_empty() || status.is_some() {
+            list = list.push(
+                container(
+                    text("Found in conversation")
+                        .size(theme::SMALL)
+                        .style(style::muted),
+                )
+                .padding(Padding::from([0.0, PART_GAP]).top(8.0).bottom(2.0)),
+            );
+        }
+        if let Some(status) = status {
+            list = list.push(note(status));
+        }
+        let first = model.titles.len();
+        for (offset, target) in model.found.iter().enumerate() {
+            list = list.push(row(target, first.saturating_add(offset) == highlight));
+        }
+        if !indexed {
+            list = list.push(note("Still indexing older sessions…"));
+        }
     }
     let include = checkbox(state.include_archived)
         .label("include archived")
@@ -167,13 +248,24 @@ pub fn view<'a>(
     )
 }
 
+/// A muted line of the list, as high as a row, that tells where the list stands.
+fn note(words: &str) -> Element<'_, Message> {
+    container(text(words).style(style::muted))
+        .center_y(ROW_HEIGHT)
+        .padding([0.0, PART_GAP])
+        .into()
+}
+
 /// Applies `message` to the panel and returns the follow-up work.
 ///
-/// Opening gives the search field the focus. Typing starts over at the first match. The
-/// highlight stops at the first and the last listed row, and the arrow keys hold the session
-/// they move it to, so it stays on that session when a change of status reorders the list. Picking a session closes the panel
-/// and selects the session the way a click in the tree does, which shows it on the Session
-/// tab. Everything but opening means nothing while the panel is closed.
+/// Opening gives the search field the focus. Typing starts over at the first match and, from
+/// three characters on, sends the query to the search port; a shorter query forgets the last
+/// search. Checking or clearing `include archived` sends the query again over the sessions now
+/// listed. The highlight stops at the first and the last listed row, and the arrow keys hold
+/// the session they move it to, so it stays on that session when a change of status or a new
+/// answer reorders the list. Picking a session closes the panel and selects the session the
+/// way a click in the tree does, which shows it on the Session tab. Closing forgets the query
+/// and the search. Everything but opening means nothing while the panel is closed.
 pub fn update(state: &mut State, message: JumpMessage) -> Task<Message> {
     match message {
         JumpMessage::Open => {
@@ -186,6 +278,7 @@ pub fn update(state: &mut State, message: JumpMessage) -> Task<Message> {
                 panel.query = query;
                 panel.highlight = 0;
                 panel.held = None;
+                search(state);
             }
         }
         JumpMessage::IncludeArchived(include) => {
@@ -193,13 +286,14 @@ pub fn update(state: &mut State, message: JumpMessage) -> Task<Message> {
                 panel.include_archived = include;
                 panel.highlight = 0;
                 panel.held = None;
+                search(state);
                 return operation::focus(QUERY);
             }
         }
         JumpMessage::HighlightNext => {
             let tree = state.app.tree();
             if let Some(panel) = &mut state.jump {
-                let found = JumpModel::build(&tree, &panel.query, panel.include_archived).entries;
+                let found = panel.listed(&tree);
                 let last = found.len().saturating_sub(1);
                 let next = panel.position(&found).saturating_add(1).min(last);
                 panel.hold(&found, next);
@@ -208,16 +302,14 @@ pub fn update(state: &mut State, message: JumpMessage) -> Task<Message> {
         JumpMessage::HighlightPrevious => {
             let tree = state.app.tree();
             if let Some(panel) = &mut state.jump {
-                let found = JumpModel::build(&tree, &panel.query, panel.include_archived).entries;
+                let found = panel.listed(&tree);
                 let previous = panel.position(&found).saturating_sub(1);
                 panel.hold(&found, previous);
             }
         }
         JumpMessage::OpenHighlighted => {
             let highlighted = state.jump.as_ref().and_then(|panel| {
-                let found =
-                    JumpModel::build(&state.app.tree(), &panel.query, panel.include_archived)
-                        .entries;
+                let found = panel.listed(&state.app.tree());
                 let position = panel.position(&found);
                 found.into_iter().nth(position)
             });
@@ -232,6 +324,39 @@ pub fn update(state: &mut State, message: JumpMessage) -> Task<Message> {
         }
     }
     Task::none()
+}
+
+/// Sends the open panel's query to the search port under a new request id when it is long
+/// enough to search the conversations, over every session the panel may list; for a shorter
+/// query forgets the last search and its answer.
+fn search(state: &mut State) {
+    let Some(panel) = &mut state.jump else {
+        return;
+    };
+    if !searches_content(&panel.query) {
+        panel.request = None;
+        panel.hits.clear();
+        panel.answered = false;
+        return;
+    }
+    state.next_search = state.next_search.wrapping_add(1);
+    let request = SearchRequestId(state.next_search);
+    panel.request = Some(request);
+    panel.answered = false;
+    let scopes = search_scopes(&state.app.tree(), panel.include_archived);
+    state.search.search(request, panel.query.clone(), scopes);
+}
+
+/// Applies what the search port answered: the hits of the open panel's latest request replace
+/// the ones it held; an answer to an older request, or to a panel since closed, is dropped.
+pub fn found(state: &mut State, event: SearchEvent) {
+    let SearchEvent::Found { request, hits } = event;
+    if let Some(panel) = &mut state.jump
+        && panel.request == Some(request)
+    {
+        panel.hits = hits;
+        panel.answered = true;
+    }
 }
 
 /// What the bare `key` does while the panel is open: the arrow keys move the highlight,
@@ -273,7 +398,9 @@ fn query_style(theme: &Theme, _status: text_input::Status) -> text_input::Style 
 
 /// The row of `target`, found by `jump-<id>`: its title, its project and parent, and at the
 /// right its status pill; for an archived session, a muted title and the date it was
-/// archived instead of the pill. A click picks the session.
+/// archived instead of the pill. A session the conversation search found has the line that
+/// matched under that, in small muted text, which makes its row taller. A click picks the
+/// session.
 fn row<'a>(target: &JumpEntry, highlighted: bool) -> Element<'a, Message> {
     // The weaker muted colour is too faint on the selection colour.
     let (title_ink, context_ink): (Ink, Ink) = match (highlighted, target.archived) {
@@ -309,14 +436,30 @@ fn row<'a>(target: &JumpEntry, highlighted: bool) -> Element<'a, Message> {
     } else {
         style::row_button
     };
+    let (content, height): (Element<'a, Message>, f32) = match &target.snippet {
+        Some(snippet) => {
+            // The weaker muted colour is too faint on the selection colour.
+            let ink: Ink = if highlighted {
+                |tokens| tokens.muted_strong
+            } else {
+                |tokens| tokens.muted
+            };
+            let snippet = text(keep_start(snippet, SNIPPET_BUDGET))
+                .size(theme::SMALL)
+                .wrapping(text::Wrapping::None)
+                .style(style::ink(ink));
+            (column![line, snippet].spacing(2).into(), SNIPPET_ROW_HEIGHT)
+        }
+        None => (line.into(), ROW_HEIGHT),
+    };
     button(
-        container(line)
+        container(content)
             .id(format!("jump-{}", target.id))
             .center_y(Length::Fill),
     )
     .padding([0.0, PART_GAP])
     .width(Length::Fill)
-    .height(ROW_HEIGHT)
+    .height(height)
     .style(look)
     .on_press(Message::Jump(JumpMessage::Pick(target.id.clone())))
     .into()
@@ -346,12 +489,15 @@ mod tests {
     use iced::keyboard::key;
     use iced::widget::Id;
     use iced_test::simulator::{self, simulator};
-    use partitur_core::{ProjectId, ProjectNode, Scope, SessionNode, Status};
+    use partitur_core::{
+        HitRank, MatchTier, ProjectId, ProjectNode, Scope, SearchEvent, SessionNode, Status,
+    };
     use tempfile::TempDir;
 
     use super::*;
     use crate::app::{Tab, update as update_app, view as window};
     use crate::test_support::{Orchestrated, orchestrated};
+    use partitur_core::JumpModel;
 
     /// A session row of a tree, titled `title`, working in `repository` (empty for the whole
     /// project), with the sessions spawned from it.
@@ -539,8 +685,7 @@ mod tests {
 
         let mut ui = simulator(window(state));
         assert!(ui.find(Id::new(QUERY)).is_err());
-        ui.find(badge::command_shortcut("K")).unwrap();
-        ui.click("Jump to session").unwrap();
+        ui.click("Search sessions").unwrap();
         let messages: Vec<Message> = ui.into_messages().collect();
 
         assert_eq!(messages, [Message::Jump(JumpMessage::Open)]);
@@ -550,6 +695,29 @@ mod tests {
         ui.find(Id::new(QUERY)).unwrap();
         ui.find(row_id(&fixture.orchestrator)).unwrap();
         ui.find(row_id(&fixture.child)).unwrap();
+    }
+
+    #[test]
+    fn the_toolbar_names_ctrl_f() {
+        let fixture = orchestrated();
+
+        let mut ui = simulator(window(&fixture.state));
+
+        ui.find(badge::command_shortcut("F")).unwrap();
+        assert!(ui.find(badge::command_shortcut("K")).is_err());
+        assert!(ui.find("Jump to session").is_err());
+        ui.click("Search sessions").unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        assert_eq!(messages, [Message::Jump(JumpMessage::Open)]);
+    }
+
+    #[test]
+    fn the_empty_field_says_what_it_searches() {
+        let (fixture, _other, _dir) = open_panel();
+
+        let mut ui = simulator(window(&fixture.state));
+
+        ui.find("Search sessions…").unwrap();
     }
 
     #[test]
@@ -595,7 +763,7 @@ mod tests {
     #[test]
     fn a_click_on_the_backdrop_closes_the_panel_and_one_on_the_card_does_not() {
         let (mut fixture, _other, _dir) = open_panel();
-        apply(&mut fixture.state, [JumpMessage::Query("zzz".into())]);
+        apply(&mut fixture.state, [JumpMessage::Query("zq".into())]);
 
         let mut ui = simulator(window(&fixture.state));
         ui.click("No session matches").unwrap();
@@ -638,15 +806,11 @@ mod tests {
 
         apply(state, [JumpMessage::Query("endpoint".into())]);
 
-        assert_eq!(
-            state.jump,
-            Some(JumpState {
-                query: "endpoint".into(),
-                highlight: 0,
-                held: None,
-                include_archived: false,
-            })
-        );
+        let panel = state.jump.as_ref().unwrap();
+        assert_eq!(panel.query, "endpoint");
+        assert_eq!(panel.highlight, 0);
+        assert_eq!(panel.held, None);
+        assert!(!panel.include_archived);
         let mut ui = simulator(window(state));
         ui.find(row_id(&fixture.child)).unwrap();
         assert!(ui.find(row_id(&fixture.orchestrator)).is_err());
@@ -658,7 +822,8 @@ mod tests {
     fn a_query_nothing_matches_says_so() {
         let (mut fixture, _other, _dir) = open_panel();
 
-        apply(&mut fixture.state, [JumpMessage::Query("zzz".into())]);
+        // Too short to search the conversations, so nothing is pending.
+        apply(&mut fixture.state, [JumpMessage::Query("zq".into())]);
 
         let mut ui = simulator(window(&fixture.state));
         ui.find("No session matches").unwrap();
@@ -866,11 +1031,15 @@ mod tests {
     /// The ids of the sessions the open panel of `state` lists, top to bottom.
     fn listed(state: &State) -> Vec<SessionId> {
         let panel = state.jump.as_ref().unwrap();
-        JumpModel::build(&state.app.tree(), &panel.query, panel.include_archived)
-            .entries
-            .into_iter()
-            .map(|target| target.id)
-            .collect()
+        SearchModel::build(
+            &state.app.tree(),
+            &panel.query,
+            panel.include_archived,
+            &panel.hits,
+        )
+        .entries()
+        .map(|target| target.id.clone())
+        .collect()
     }
 
     #[test]
@@ -975,5 +1144,324 @@ mod tests {
             Some(fixture.orchestrator.clone())
         );
         assert!(fixture.state.app.session_view().unwrap().archived.is_some());
+    }
+
+    /// A hit for `session` whose best match, a phrase in a prompt, reads `snippet`.
+    fn hit(session: &SessionId, snippet: &str) -> SearchHit {
+        SearchHit {
+            session: session.clone(),
+            rank: HitRank {
+                tier: MatchTier::Phrase,
+                typos: false,
+                in_prompt: true,
+            },
+            snippet: snippet.into(),
+        }
+    }
+
+    /// The request the open panel of `state` sent last.
+    fn latest(state: &State) -> SearchRequestId {
+        state.jump.as_ref().unwrap().request.unwrap()
+    }
+
+    /// Feeds the answer `hits` to `request` through the application's `update`.
+    fn answer(state: &mut State, request: SearchRequestId, hits: Vec<SearchHit>) {
+        let _task = update_app(state, Message::Search(SearchEvent::Found { request, hits }));
+    }
+
+    /// Whether the window of `state` shows the text `label` inside the row of `session`.
+    fn shown_in_row(state: &State, session: &SessionId, label: &str) -> bool {
+        let mut ui = simulator(window(state));
+        let Ok(row) = ui.find(row_id(session)) else {
+            return false;
+        };
+        let row = row.bounds();
+        let label = label.to_owned();
+        ui.find(
+            move |candidate: iced_test::selector::Candidate<'_>| match candidate {
+                iced_test::selector::Candidate::Text {
+                    content, bounds, ..
+                } if content == label && row.contains(bounds.center()) => Some(()),
+                _ => None,
+            },
+        )
+        .is_ok()
+    }
+
+    /// Whether the window of `state` shows the text `label`.
+    fn shows(state: &State, label: &str) -> bool {
+        crate::test_support::shown(&mut simulator(window(state)), label) > 0
+    }
+
+    #[test]
+    fn typing_three_characters_asks_the_search_port() {
+        let (mut fixture, other, _dir) = open_panel();
+
+        apply(&mut fixture.state, [JumpMessage::Query("ng".into())]);
+        assert!(fixture.search.requests().is_empty());
+        assert_eq!(fixture.state.jump.as_ref().unwrap().request, None);
+
+        apply(&mut fixture.state, [JumpMessage::Query("ngi".into())]);
+
+        let requests = fixture.search.requests();
+        assert_eq!(requests.len(), 1);
+        let (request, query, scopes) = &requests[0];
+        assert_eq!(*request, latest(&fixture.state));
+        assert_eq!(query, "ngi");
+        assert_eq!(scopes, &search_scopes(&fixture.state.app.tree(), false));
+        let sessions: Vec<&SessionId> = scopes.iter().map(|scope| &scope.session).collect();
+        assert_eq!(sessions.len(), 3);
+        for session in [&fixture.orchestrator, &fixture.child, &other] {
+            assert!(sessions.contains(&session));
+        }
+    }
+
+    #[test]
+    fn every_request_has_a_new_id() {
+        let (mut fixture, _other, _dir) = open_panel();
+
+        apply(
+            &mut fixture.state,
+            [
+                JumpMessage::Query("ngi".into()),
+                JumpMessage::Query("ngin".into()),
+            ],
+        );
+
+        let requests = fixture.search.requests();
+        assert_eq!(requests.len(), 2);
+        assert_ne!(requests[0].0, requests[1].0);
+        assert_eq!(requests[1].0, latest(&fixture.state));
+    }
+
+    #[test]
+    fn include_archived_searches_archived_sessions_too() {
+        let (mut fixture, other, _dir) = open_panel_with_archived();
+        apply(&mut fixture.state, [JumpMessage::Query("nginx".into())]);
+
+        apply(&mut fixture.state, [JumpMessage::IncludeArchived(true)]);
+
+        let requests = fixture.search.requests();
+        assert_eq!(requests.len(), 2);
+        let sessions = |index: usize| -> Vec<SessionId> {
+            requests[index]
+                .2
+                .iter()
+                .map(|scope| scope.session.clone())
+                .collect()
+        };
+        assert_eq!(sessions(0), std::slice::from_ref(&other));
+        assert_eq!(requests[1].1, "nginx");
+        let archived = sessions(1);
+        assert_eq!(archived.len(), 3);
+        for session in [&other, &fixture.orchestrator, &fixture.child] {
+            assert!(archived.contains(session));
+        }
+        assert_eq!(requests[1].0, latest(&fixture.state));
+    }
+
+    #[test]
+    fn a_short_query_forgets_the_last_search() {
+        let (mut fixture, _other, _dir) = open_panel();
+        apply(&mut fixture.state, [JumpMessage::Query("nginx".into())]);
+        let request = latest(&fixture.state);
+        answer(
+            &mut fixture.state,
+            request,
+            vec![hit(&fixture.child, "set up nginx")],
+        );
+
+        apply(&mut fixture.state, [JumpMessage::Query("ng".into())]);
+
+        let panel = fixture.state.jump.as_ref().unwrap();
+        assert_eq!(panel.request, None);
+        assert!(panel.hits.is_empty());
+        assert!(!panel.answered);
+        assert!(!shows(&fixture.state, "Found in conversation"));
+        assert_eq!(fixture.search.requests().len(), 1);
+    }
+
+    #[test]
+    fn searching_shows_until_the_first_answer() {
+        let (mut fixture, _other, _dir) = open_panel();
+
+        apply(&mut fixture.state, [JumpMessage::Query("nginx".into())]);
+
+        assert!(shows(&fixture.state, "Searching…"));
+        assert!(shows(&fixture.state, "Found in conversation"));
+        // A search is pending, so it is too early to say nothing matches.
+        assert!(!shows(&fixture.state, "No session matches"));
+
+        let request = latest(&fixture.state);
+        answer(
+            &mut fixture.state,
+            request,
+            vec![hit(&fixture.child, "set up nginx")],
+        );
+
+        assert!(!shows(&fixture.state, "Searching…"));
+    }
+
+    #[test]
+    fn found_rows_show_their_snippet_under_the_heading() {
+        let (mut fixture, _other, _dir) = open_panel();
+        apply(&mut fixture.state, [JumpMessage::Query("nginx".into())]);
+        let request = latest(&fixture.state);
+
+        answer(
+            &mut fixture.state,
+            request,
+            vec![hit(&fixture.child, "…we put nginx in front of it…")],
+        );
+
+        let mut ui = simulator(window(&fixture.state));
+        let heading = ui.find("Found in conversation").unwrap().bounds();
+        let row = ui.find(row_id(&fixture.child)).unwrap().bounds();
+        assert!(heading.y + heading.height <= row.y, "{heading:?} {row:?}");
+        assert!(shown_in_row(
+            &fixture.state,
+            &fixture.child,
+            "…we put nginx in front of it…"
+        ));
+        assert!(shown_in_row(&fixture.state, &fixture.child, "API endpoint"));
+        assert!(!shows(&fixture.state, "No session matches"));
+    }
+
+    #[test]
+    fn a_title_row_shows_the_snippet_of_its_own_hit() {
+        let (mut fixture, _other, _dir) = open_panel();
+        apply(&mut fixture.state, [JumpMessage::Query("endpoint".into())]);
+        let request = latest(&fixture.state);
+
+        answer(
+            &mut fixture.state,
+            request,
+            vec![hit(&fixture.child, "the endpoint returns 404")],
+        );
+
+        assert!(shown_in_row(
+            &fixture.state,
+            &fixture.child,
+            "the endpoint returns 404"
+        ));
+        // The only hit is on a title row: nothing is listed under the heading, and the search
+        // did find something.
+        assert!(!shows(&fixture.state, "Found in conversation"));
+        assert!(!shows(&fixture.state, "Nothing found in conversations"));
+    }
+
+    #[test]
+    fn an_older_answer_is_ignored() {
+        let (mut fixture, _other, _dir) = open_panel();
+        apply(&mut fixture.state, [JumpMessage::Query("ngin".into())]);
+        let first = latest(&fixture.state);
+        apply(&mut fixture.state, [JumpMessage::Query("nginx".into())]);
+        let second = latest(&fixture.state);
+
+        answer(
+            &mut fixture.state,
+            first,
+            vec![hit(&fixture.child, "set up ngin")],
+        );
+
+        assert!(fixture.state.jump.as_ref().unwrap().hits.is_empty());
+        assert!(
+            simulator(window(&fixture.state))
+                .find(row_id(&fixture.child))
+                .is_err()
+        );
+        assert!(shows(&fixture.state, "Searching…"));
+
+        answer(
+            &mut fixture.state,
+            second,
+            vec![hit(&fixture.child, "set up nginx")],
+        );
+
+        assert!(shown_in_row(&fixture.state, &fixture.child, "set up nginx"));
+    }
+
+    #[test]
+    fn an_answer_to_a_closed_panel_is_dropped() {
+        let (mut fixture, _other, _dir) = open_panel();
+        apply(&mut fixture.state, [JumpMessage::Query("nginx".into())]);
+        let request = latest(&fixture.state);
+        apply(&mut fixture.state, [JumpMessage::Close]);
+
+        answer(
+            &mut fixture.state,
+            request,
+            vec![hit(&fixture.child, "set up nginx")],
+        );
+
+        assert_eq!(fixture.state.jump, None);
+        apply(&mut fixture.state, [JumpMessage::Open]);
+        assert_eq!(fixture.state.jump, Some(JumpState::default()));
+    }
+
+    #[test]
+    fn the_previous_hits_stay_while_a_new_search_runs() {
+        let (mut fixture, _other, _dir) = open_panel();
+        apply(&mut fixture.state, [JumpMessage::Query("nginx".into())]);
+        let request = latest(&fixture.state);
+        answer(
+            &mut fixture.state,
+            request,
+            vec![hit(&fixture.child, "set up nginx")],
+        );
+
+        apply(&mut fixture.state, [JumpMessage::Query("nginx c".into())]);
+
+        assert_ne!(latest(&fixture.state), request);
+        assert!(shown_in_row(&fixture.state, &fixture.child, "set up nginx"));
+        assert!(!shows(&fixture.state, "Searching…"));
+    }
+
+    #[test]
+    fn nothing_found_says_so() {
+        let (mut fixture, _other, _dir) = open_panel();
+        apply(&mut fixture.state, [JumpMessage::Query("nginx".into())]);
+        let request = latest(&fixture.state);
+
+        answer(&mut fixture.state, request, Vec::new());
+
+        assert!(shows(&fixture.state, "Nothing found in conversations"));
+        assert!(!shows(&fixture.state, "Searching…"));
+        assert!(shows(&fixture.state, "No session matches"));
+    }
+
+    #[test]
+    fn still_indexing_shows_until_the_store_reports_it() {
+        let (mut fixture, _other, _dir) = open_panel();
+        assert!(!shows(&fixture.state, "Still indexing older sessions…"));
+        apply(&mut fixture.state, [JumpMessage::Query("nginx".into())]);
+
+        assert!(shows(&fixture.state, "Still indexing older sessions…"));
+
+        let _task = update_app(
+            &mut fixture.state,
+            Message::Store(partitur_core::StoreEvent::SearchIndexed),
+        );
+
+        assert!(!shows(&fixture.state, "Still indexing older sessions…"));
+    }
+
+    #[test]
+    fn the_arrow_keys_walk_into_the_found_part_and_enter_opens_it() {
+        let (mut fixture, other, _dir) = open_panel();
+        let state = &mut fixture.state;
+        apply(state, [JumpMessage::Query("endpoint".into())]);
+        let request = latest(state);
+        answer(state, request, vec![hit(&other, "which endpoint to call")]);
+        assert_eq!(listed(state), [fixture.child.clone(), other.clone()]);
+
+        press_keys(state, [BareKey::ArrowDown, BareKey::ArrowDown]);
+        assert_eq!(state.jump.as_ref().unwrap().highlight, 1);
+        assert_eq!(state.jump.as_ref().unwrap().held, Some(other.clone()));
+        press_keys(state, [BareKey::Enter]);
+
+        assert_eq!(state.app.current_session(), Some(other));
+        assert_eq!(state.tab, Tab::Session);
+        assert_eq!(state.jump, None);
     }
 }

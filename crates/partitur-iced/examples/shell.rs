@@ -18,7 +18,7 @@ use partitur_core::testing::{
     MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, single_claude,
 };
 use partitur_core::widget_host::NoWidgetHost;
-use partitur_core::{App, GlobalSettings, ProcessEnv};
+use partitur_core::{App, GlobalSettings, NoSearch, ProcessEnv};
 
 /// How often the fake git port answers what waits, and the store's events are passed on.
 const GIT_ANSWER_INTERVAL: Duration = Duration::from_millis(100);
@@ -69,6 +69,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (_caller, tool_calls) = futures::channel::mpsc::unbounded();
     // No engine renders widgets here: a tool call's widget falls back to its text.
     let (_engine, widget_events) = futures::channel::mpsc::unbounded();
+    // No conversation is searched here: the search panel finds sessions by their titles.
+    let (_searcher, search_events) = futures::channel::mpsc::unbounded();
     // The app keeps its default notifier, which shows nothing and so reports nothing.
     let (_notifier, notifier_events) = futures::channel::mpsc::unbounded();
     // No release is looked for here.
@@ -82,6 +84,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tool_calls,
         Box::new(NoWidgetHost),
         widget_events,
+        Box::new(NoSearch),
+        search_events,
         notifier_events,
         updates_events,
         partitur_iced::Run::UntilClosed,

@@ -1,16 +1,16 @@
 //! The toolbar, which is the window's title bar: the wordmark on the left, on the right the
-//! button that opens the jump panel, with the keys that do the same, and the tabs centered
+//! button that opens the search panel, with the keys that do the same, and the tabs centered
 //! between the two.
 //!
 //! While a newer release is known, its pill (see [`crate::updates`]) shows right of the tabs,
-//! at the right end of the room between them and the jump button. The tabs sit between two
+//! at the right end of the room between them and the search button. The tabs sit between two
 //! slots of equal width, so they stay exactly where they are with and without the pill. The
 //! pill lives only in its slot: it reads `<version> is available` where the slot has room for
 //! that, shows the version alone in a narrower one, and is cut at the slot's edges where even
-//! that does not fit. The jump button and the window's buttons keep their place.
+//! that does not fit. The search button and the window's buttons keep their place.
 //!
 //! When Partitur draws the window's frame itself, the window's minimize, maximize and close
-//! buttons follow the jump button in the right corner, and dragging the bar anywhere outside
+//! buttons follow the search button in the right corner, and dragging the bar anywhere outside
 //! its buttons moves the window, a double click maximizes or restores it and a right click
 //! opens the system's window menu. The move starts with the mouse's first move after the
 //! press, so the presses of a double click never start one. On macOS the bar keeps room at its
@@ -31,7 +31,7 @@ use crate::{badge, style, theme, updates};
 const HEIGHT: f32 = 44.0;
 
 /// The width of the wordmark's slot, not counting the room kept free left of it, and without
-/// the window's buttons also the width of the jump button's slot.
+/// the window's buttons also the width of the search button's slot.
 const SIDE: f32 = 180.0;
 
 /// The width of one of the window's buttons.
@@ -63,7 +63,7 @@ pub(crate) const TABS: [Tab; 5] = [
 /// The toolbar with `active` marked as the selected tab, over the line that parts it from
 /// the tab's content. A tab can be picked only when `enabled` lets it through; otherwise it
 /// is drawn dim and does nothing. While a `modal` sheet or panel is open no tab can be
-/// picked and the jump button does nothing, but the window's buttons and the bar still work.
+/// picked and the search button does nothing, but the window's buttons and the bar still work.
 /// `chrome` decides whether the bar draws the window's buttons, whether pressing it moves the
 /// window and how much room it keeps free at its left; `maximized` turns the maximize button
 /// into the one that restores the window. While the bar is `pressed` it reports the mouse's
@@ -97,7 +97,7 @@ pub(crate) fn toolbar<'a>(
     let middle = row![Space::new().width(Length::FillPortion(1)), tabs, pill_slot]
         .height(Length::Fill)
         .align_y(Alignment::Center);
-    // Without the window's buttons the jump button's slot is as wide as the wordmark's,
+    // Without the window's buttons the search button's slot is as wide as the wordmark's,
     // which keeps the tabs centered in the window.
     let right: Element<'a, Message> = if chrome.controls {
         row![jump_button(!modal), Space::new().width(8)]
@@ -218,15 +218,15 @@ fn control_style(theme: &Theme, status: button::Status, close: bool) -> button::
     }
 }
 
-/// The button that opens the jump panel: what it does in words, then the keys that do the
+/// The button that opens the search panel: what it does in words, then the keys that do the
 /// same. Unless it is `enabled` it does nothing, and pressing it does not move the window
 /// either.
 fn jump_button<'a>(enabled: bool) -> Element<'a, Message> {
     opaque(
         button(
             row![
-                text("Jump to session").size(theme::SMALL),
-                badge::key_cap(badge::command_shortcut("K"))
+                text("Search sessions").size(theme::SMALL),
+                badge::key_cap(badge::command_shortcut("F"))
             ]
             .spacing(8)
             .align_y(Alignment::Center),

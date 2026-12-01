@@ -655,7 +655,7 @@ fn enter_approves_the_newest_undecided_proposal_on_the_session_tab() {
 }
 
 #[test]
-fn enter_approves_nothing_on_another_tab_or_under_the_jump_panel() {
+fn enter_approves_nothing_on_another_tab_or_under_the_search_panel() {
     let mut fixture = fixture();
     let id = fixture.propose();
     let before = fixture.new_sessions();
