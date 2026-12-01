@@ -1193,8 +1193,6 @@ fn title_cell<'a>(
     cell.into()
 }
 
-/// The title of `session`, cut to [`TITLE_BUDGET`] characters and never wrapped, with the
-/// first prompt as its tooltip. It is drawn in `ink`, in the medium weight when `strong`.
 /// The dot before the title of a session whose agent sent a message since the user last
 /// showed it, in a container with the id `id`.
 pub(crate) fn unread_dot<'a>(id: String) -> Element<'a, Message> {
@@ -1203,6 +1201,8 @@ pub(crate) fn unread_dot<'a>(id: String) -> Element<'a, Message> {
         .into()
 }
 
+/// The title of `session`, cut to [`TITLE_BUDGET`] characters and never wrapped, with the
+/// first prompt as its tooltip. It is drawn in `ink`, in the medium weight when `strong`.
 fn title_text<'a>(session: &SessionNode, strong: bool, ink: Ink) -> Element<'a, Message> {
     let font = if strong { theme::UI_MEDIUM } else { theme::UI };
     let label = text(keep_start(&session.title, TITLE_BUDGET))
