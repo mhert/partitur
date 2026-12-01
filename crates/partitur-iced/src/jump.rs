@@ -16,12 +16,12 @@
 //! waits for it. Under the heading `Found in conversation` the second part lists at most six
 //! sessions whose conversation matched and that the first part does not show, each with the
 //! line of the conversation that matched under it; a title row whose session matched too shows
-//! that line as well. Until the first answer arrives the part says `Searching…`; while a newer
-//! query runs it keeps the last answer, so it does not flicker as the user types, and only the
-//! answer to the latest query counts. When the search found nothing it says
-//! `Nothing found in conversations`, and while the store still indexes older sessions it adds
-//! `Still indexing older sessions…`. `No session matches` shows only when neither part lists
-//! anything and no search is pending.
+//! that line as well. Until the first answer since the query reached three characters arrives
+//! the part says `Searching…`; while a newer query runs it keeps the last answer, so it does not
+//! flicker as the user types, and only the answer to the latest query counts. When the search
+//! found nothing it says `Nothing found in conversations`, which then speaks for both parts, and
+//! while the store still indexes older sessions it adds `Still indexing older sessions…`. A
+//! shorter query that matches no title says `No session matches`.
 //!
 //! A row names the session, then its project and, for a spawned session, the session it
 //! was spawned from, and carries its status pill. One row is highlighted; the arrow keys
@@ -103,7 +103,9 @@ pub struct JumpState {
     pub(crate) request: Option<SearchRequestId>,
     /// The sessions the latest answer found, kept until a newer answer arrives.
     pub(crate) hits: Vec<SearchHit>,
-    /// Whether the search sent last has been answered.
+    /// Whether an answer arrived since the query last reached three characters; it stays set
+    /// while newer queries run, so the part does not fall back to `Searching…` as the user
+    /// types.
     pub(crate) answered: bool,
 }
 
@@ -119,9 +121,10 @@ impl JumpState {
         self.model(tree).entries().cloned().collect()
     }
 
-    /// Whether a search of the conversations runs and none of its answers has arrived yet.
+    /// Whether the conversations are searched and no answer has arrived since the query
+    /// reached three characters.
     fn searching(&self) -> bool {
-        self.request.is_some() && !self.answered && self.hits.is_empty()
+        self.request.is_some() && !self.answered
     }
 
     /// The position of the highlighted row among the `found` sessions: where the held
@@ -185,7 +188,8 @@ pub fn view<'a>(
     let highlight = state.position(&listed);
     let content = searches_content(&state.query);
     let mut list = Column::new().spacing(2).padding(LIST_PADDING);
-    if listed.is_empty() && !state.searching() {
+    // From three characters on, the conversation part speaks for an empty list.
+    if listed.is_empty() && !content {
         list = list.push(note("No session matches"));
     }
     for (position, target) in model.titles.iter().enumerate() {
@@ -342,7 +346,6 @@ fn search(state: &mut State) {
     state.next_search = state.next_search.wrapping_add(1);
     let request = SearchRequestId(state.next_search);
     panel.request = Some(request);
-    panel.answered = false;
     let scopes = search_scopes(&state.app.tree(), panel.include_archived);
     state.search.search(request, panel.query.clone(), scopes);
 }
@@ -1427,7 +1430,41 @@ mod tests {
 
         assert!(shows(&fixture.state, "Nothing found in conversations"));
         assert!(!shows(&fixture.state, "Searching…"));
-        assert!(shows(&fixture.state, "No session matches"));
+        // The conversation part says it for both parts.
+        assert!(!shows(&fixture.state, "No session matches"));
+    }
+
+    #[test]
+    fn a_longer_query_after_an_empty_answer_does_not_flicker() {
+        let (mut fixture, _other, _dir) = open_panel();
+        apply(&mut fixture.state, [JumpMessage::Query("xyzq".into())]);
+        let request = latest(&fixture.state);
+        answer(&mut fixture.state, request, Vec::new());
+
+        apply(&mut fixture.state, [JumpMessage::Query("xyzqr".into())]);
+
+        assert_ne!(latest(&fixture.state), request);
+        assert!(shows(&fixture.state, "Nothing found in conversations"));
+        assert!(!shows(&fixture.state, "Searching…"));
+    }
+
+    #[test]
+    fn searching_shows_again_once_the_query_reaches_three_characters_anew() {
+        let (mut fixture, _other, _dir) = open_panel();
+        apply(&mut fixture.state, [JumpMessage::Query("xyz".into())]);
+        let request = latest(&fixture.state);
+        answer(&mut fixture.state, request, Vec::new());
+
+        apply(
+            &mut fixture.state,
+            [
+                JumpMessage::Query("xy".into()),
+                JumpMessage::Query("xyw".into()),
+            ],
+        );
+
+        assert!(shows(&fixture.state, "Searching…"));
+        assert!(!shows(&fixture.state, "Nothing found in conversations"));
     }
 
     #[test]
