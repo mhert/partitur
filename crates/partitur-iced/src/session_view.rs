@@ -16,7 +16,8 @@
 //! a `Latest` button sits at its bottom right and scrolls it back there; only the button takes
 //! the pointer, so the wheel beside it still scrolls the transcript. A copy button in the
 //! transcript writes its text to the clipboard and reads `Copied` until 1.5 s have passed,
-//! which a tick checks every 250 ms while something is copied. Under it sits the composer. Each session has a composer of its own
+//! which a tick checks every 250 ms while something is copied. Under it sits the composer.
+//! Each session has a composer of its own
 //! (see `composer`): switching sessions shows that session's prompt and attachments with the
 //! cursor where it was left, and a paste or a file dialog that finishes after a switch lands
 //! in the session it was started in. Each change of a draft is handed to the core [`App`],
