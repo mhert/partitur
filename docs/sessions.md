@@ -151,6 +151,8 @@ sheet`. The sheet picks the session's settings before it exists.
   transcript says `Loading…` until it is read, and a prompt you send meanwhile goes out once
   it is. A history that cannot be read says so in its place, in the error colour, with the
   error in the error bar; selecting the session again tries once more.
+- Beside its history each session keeps a search file for the search panel's conversation
+  search; [Configuration](configuration.md) says where it lies and when Partitur rebuilds it.
 - The first prompt an agent gets carries the `AGENTS.md` instruction files that apply (and an
   orchestrator's introduction). Partitur reads those files in the background when you send
   it, so it goes out a moment later, with the files as they are then.

@@ -23,9 +23,12 @@
   `<session-id>_meta.json` (the session's record) and `<session-id>_history.jsonl` (its
   transcript, including the workflow reports of its [workflow](workflows.md)). Beside them
   `<session-id>_search.txt` holds the lowercase text of what the [search
-  panel](keyboard.md) searches; it is derived from the history, so Partitur builds it again
-  when it is missing or written in another version of its format, and deleting it loses
-  nothing.
+  panel](keyboard.md) searches; it is derived from the history and records how much of the
+  history it covers. Partitur catches it up with the rest of the history when it covers less,
+  as after a crash or after an older Partitur wrote to the session, and builds it again when it
+  is missing, covers more than the history holds or is written in another version of its
+  format; deleting it loses nothing. That work runs in the background once the window's
+  start has read the data folder.
 - Partitur writes to the data folder in the background, one write after another in the order
   they happened, so the window never waits for the disk; closing the window finishes every
   write still pending. When a write fails, what it would have saved still shows in the window

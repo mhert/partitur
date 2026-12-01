@@ -34,7 +34,8 @@ command key.
   `Searching…` shows until the first answer to a query, and the earlier results stay while you
   type; `Nothing found in conversations` says there was no hit. `Still indexing older
   sessions…` shows while some sessions have no search file yet: after the update that brings
-  this search, Partitur indexes the existing sessions in the background.
+  this search, Partitur indexes the existing sessions in the background, and once it is done
+  the query in the panel is searched again.
 - On the Projects tab the arrow keys move the highlighted row, skipping the rows of a folded
   project, `Enter` opens its session, `N` opens the new-session sheet for its project, `A`
   archives its session and `D` deletes it.
