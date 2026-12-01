@@ -237,6 +237,19 @@ pub(crate) fn read(reader: Reader) -> Task<Pasted> {
     Task::future(off_loop("clipboard", reader)).map(|found| found.unwrap_or(Pasted::Nothing))
 }
 
+/// Removes the saved image `path`, and its folder once that is empty, on a thread of its own
+/// (`paste-discard`); errors are ignored.
+pub(crate) fn discard(path: PathBuf) -> Task<()> {
+    Task::future(off_loop("paste-discard", move || {
+        let _ = fs::remove_file(&path);
+        if let Some(folder) = path.parent() {
+            // Fails, and keeps the folder, while other images are in it.
+            let _ = fs::remove_dir(folder);
+        }
+    }))
+    .discard()
+}
+
 /// Saves `image` in `dir` on a thread of its own and resolves with the file, or with why it
 /// could not be saved.
 pub(crate) fn save(dir: PathBuf, image: Image) -> Task<Result<PathBuf, String>> {

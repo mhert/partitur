@@ -5130,3 +5130,62 @@ fn a_drop_on_an_archived_session_is_ignored() {
     assert_eq!(fixture.state.tab, Tab::Env);
     assert!(composer_of(&fixture.state).attachments.is_empty());
 }
+
+#[test]
+fn a_send_that_finishes_in_another_session_leaves_the_shown_transcript_where_it_is() {
+    let (mut fixture, b) = two_sessions();
+    let a = fixture.session.clone();
+    type_text(&mut fixture.state, "look");
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Attached(
+            a.clone(),
+            vec![PathBuf::from("/tmp/a.txt")],
+        ))],
+    );
+    let preparing = update(&mut fixture.state, session(SessionMessage::Submit));
+    select(&mut fixture.state, &b);
+    fixture.state.session.visible = Some(Visible {
+        bottom: 300.0,
+        height: 400.0,
+        width: 800.0,
+    });
+
+    apply(&mut fixture.state, [first_message(preparing)]);
+    fixture.answer_files();
+
+    assert!(sent(&fixture));
+    assert_eq!(
+        fixture.state.session.visible.map(|visible| visible.bottom),
+        Some(300.0)
+    );
+}
+
+#[test]
+fn an_image_saved_for_a_deleted_session_is_removed_again() {
+    let (mut fixture, _b) = two_sessions();
+    let a = fixture.session.clone();
+    let root = temp_dir();
+    fixture.store.set_attachment_root(root.path());
+    fixture.state.session.paste_dir = None;
+    let saving = update(
+        &mut fixture.state,
+        session(SessionMessage::Pasted(a.clone(), Pasted::Image(pixel()))),
+    );
+    let folder = fixture.state.app.attachment_dir(&a).unwrap();
+    fixture.state.app.delete(a.clone(), &[]).unwrap();
+    crate::app::forget_sessions(&mut fixture.state, std::slice::from_ref(&a));
+    let saved = first_message(saving);
+    let Message::Session(SessionMessage::PasteSaved(_, Ok(path))) = &saved else {
+        panic!("{saved:?}");
+    };
+    let path = path.clone();
+    assert!(path.exists());
+
+    let removing = update(&mut fixture.state, saved);
+    let _ = runtime::task::into_stream(removing)
+        .map(|actions| futures::executor::block_on(actions.collect::<Vec<_>>()));
+
+    assert!(!path.exists());
+    assert!(!folder.join("pasted").exists());
+}

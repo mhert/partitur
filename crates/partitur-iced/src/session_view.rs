@@ -875,21 +875,24 @@ fn input(state: &mut State, id: &SessionId, message: SessionMessage) -> Task<Mes
     Task::none()
 }
 
-/// Attaches the image pasted into `id` that was saved, or reports why it could not be.
+/// Attaches the image pasted into `id` that was saved, or reports why it could not be. An
+/// image saved for a session deleted meanwhile is removed again, so it brings no folder of
+/// the session back.
 fn image_saved(
     session: &mut SessionState,
     id: &SessionId,
     saved: Result<PathBuf, String>,
 ) -> Task<Message> {
-    let composer = session.composers.get_mut(id);
-    if let Some(composer) = composer {
-        composer.pasting = composer.pasting.saturating_sub(1);
-        if let Ok(path) = &saved {
-            composer.attachments.push(path.clone());
-        }
-    }
+    let Some(composer) = session.composers.get_mut(id) else {
+        // The session was deleted while the image was saved: nothing will ever send it.
+        return saved.map_or_else(|_| Task::none(), |path| paste::discard(path).discard());
+    };
+    composer.pasting = composer.pasting.saturating_sub(1);
     match saved {
-        Ok(_) => Task::none(),
+        Ok(path) => {
+            composer.attachments.push(path);
+            Task::none()
+        }
         Err(error) => Task::done(Message::Error(error)),
     }
 }
@@ -973,7 +976,7 @@ fn submit(state: &mut State) -> Task<Message> {
 
 /// Sends the prompt whose files were prepared, then empties the prompt box of `session`,
 /// drops the attachments the preparation took (a chip that landed meanwhile stays) and
-/// scrolls to the end. A failed preparation, or a session that takes no prompt now, keeps the composer
+/// scrolls to the end while `session` is still the one shown. A failed preparation, or a session that takes no prompt now, keeps the composer
 /// and shows why; the copies already written in `dir` are removed then, even when the
 /// session is gone.
 fn prepared(
@@ -1010,6 +1013,19 @@ fn prepared(
                 composer.attachments.remove(index);
             }
         }
+    }
+    // Another session's transcript and composer may be shown by now; they stay as they are,
+    // and only a recall in the session that sent ends.
+    if state.app.current_session().as_ref() != Some(session) {
+        if state
+            .session
+            .recall
+            .as_ref()
+            .is_some_and(|recall| &recall.session == session)
+        {
+            state.session.recall = None;
+        }
+        return Task::none();
     }
     after_sending(&mut state.session)
 }
