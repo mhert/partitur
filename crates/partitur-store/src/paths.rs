@@ -11,6 +11,7 @@ const PROJECTS_DIR: &str = "projects";
 const HISTORY_SUFFIX: &str = "_history.jsonl";
 const META_SUFFIX: &str = "_meta.json";
 const SEARCH_SUFFIX: &str = "_search.txt";
+const DRAFT_SUFFIX: &str = "_draft.json";
 const LOCK_FILE: &str = "partitur.lock";
 const SETTINGS_FILE: &str = "settings.toml";
 const INSTRUCTIONS_DIR: &str = "agent-instructions";
@@ -27,6 +28,7 @@ const INSTRUCTIONS_DIR: &str = "agent-instructions";
 /// <dir>/projects/<project-id>/<session-id>/<session-id>_history.jsonl
 /// <dir>/projects/<project-id>/<session-id>/<session-id>_meta.json
 /// <dir>/projects/<project-id>/<session-id>/<session-id>_search.txt
+/// <dir>/projects/<project-id>/<session-id>/<session-id>_draft.json
 /// ```
 #[derive(Debug, Clone)]
 pub struct StatePaths {
@@ -94,6 +96,12 @@ impl StatePaths {
             .join(format!("{session}{META_SUFFIX}"))
     }
 
+    /// The JSON file holding the unsent prompt of `session`, there only while it has one.
+    pub fn draft_file(&self, project: &ProjectId, session: &SessionId) -> PathBuf {
+        self.session_dir(project, session)
+            .join(format!("{session}{DRAFT_SUFFIX}"))
+    }
+
     /// The folder Partitur's tool instructions are written to, for agents that read them from
     /// a folder.
     pub fn instructions_dir(&self) -> PathBuf {
@@ -159,6 +167,12 @@ mod tests {
             paths.search_file(&project, &session),
             Path::new(&format!(
                 "/data/projects/{project}/{session}/{session}_search.txt"
+            ))
+        );
+        assert_eq!(
+            paths.draft_file(&project, &session),
+            Path::new(&format!(
+                "/data/projects/{project}/{session}/{session}_draft.json"
             ))
         );
     }

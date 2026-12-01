@@ -19,6 +19,11 @@
 //! (`{"dismissed": "0.7.0"}`), replaced atomically like the projects. A folder without it has
 //! no dismissal, and one whose file is not that JSON is corrupt. It has no format of its own.
 //!
+//! A session's unsent prompt is the file `<session>_draft.json` in its folder, the
+//! [`PromptDraft`] as JSON, there only while the draft is not empty. Older versions never look
+//! at it, so it needs no format of its own. Its attachments whose files are gone are left out
+//! when it is loaded.
+//!
 //! A session's meta file read without its history marks, as v0.4.0 writes it, gets them from
 //! the session's history file when the sessions are loaded, and is written back with them at
 //! once, so the history is read for them only once.
@@ -31,8 +36,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use partitur_core::{
-    HistoryMarks, Project, ProjectId, ProjectSettings, Session, SessionId, Store, StoreError,
-    TranscriptRecord,
+    HistoryMarks, Project, ProjectId, ProjectSettings, PromptDraft, Session, SessionId, Store,
+    StoreError, TranscriptRecord,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -309,6 +314,45 @@ impl Store for FileStore {
             .paths
             .session_dir(&project, &session)
             .join("attachments"))
+    }
+
+    /// Reads the session's draft file; a session without one has an empty draft.
+    fn load_prompt_draft(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+    ) -> Result<PromptDraft, StoreError> {
+        let path = self.paths.draft_file(&project, &session);
+        let mut draft: PromptDraft = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(corrupt(&path))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(PromptDraft::default());
+            }
+            Err(error) => return Err(io_error(&path)(error)),
+        };
+        draft.attachments.retain(|attachment| attachment.exists());
+        Ok(draft)
+    }
+
+    /// Replaces the session's draft file, or removes it for an empty draft; removing a file
+    /// that is not there is no error.
+    fn save_prompt_draft(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+        draft: &PromptDraft,
+    ) -> Result<(), StoreError> {
+        let path = self.paths.draft_file(&project, &session);
+        if draft.is_empty() {
+            return match fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(io_error(&path)(error)),
+            };
+        }
+        self.raise_format()?;
+        let bytes = serde_json::to_vec_pretty(draft).map_err(corrupt(&path))?;
+        write_bytes(&path, &bytes)
     }
 
     /// Reads the project's `settings.toml`. A project without one gets the commented template
@@ -2256,5 +2300,148 @@ mod tests {
         let result = store(dir.path()).load_dismissed_update();
 
         assert!(matches!(result, Err(StoreError::Io { path: named, .. }) if named == path));
+    }
+
+    fn draft(text: &str, attachments: Vec<PathBuf>) -> PromptDraft {
+        PromptDraft {
+            text: text.into(),
+            attachments,
+        }
+    }
+
+    #[test]
+    fn a_draft_round_trips_and_drops_attachments_that_are_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        let kept = dir.path().join("a.png");
+        fs::write(&kept, b"x").unwrap();
+        let gone = dir.path().join("gone.txt");
+
+        store
+            .save_prompt_draft(
+                project.clone(),
+                session.clone(),
+                &draft("hi", vec![kept.clone(), gone]),
+            )
+            .unwrap();
+
+        assert_eq!(
+            store.load_prompt_draft(project, session).unwrap(),
+            draft("hi", vec![kept])
+        );
+    }
+
+    #[test]
+    fn a_session_without_a_draft_loads_an_empty_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            store(dir.path())
+                .load_prompt_draft(ProjectId::new(), SessionId::new())
+                .unwrap(),
+            PromptDraft::default()
+        );
+    }
+
+    #[test]
+    fn an_empty_draft_removes_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        let file = StatePaths::under(dir.path()).draft_file(&project, &session);
+        store
+            .save_prompt_draft(project.clone(), session.clone(), &draft("hi", Vec::new()))
+            .unwrap();
+        assert!(file.exists());
+
+        store
+            .save_prompt_draft(project.clone(), session.clone(), &PromptDraft::default())
+            .unwrap();
+        assert!(!file.exists());
+        store
+            .save_prompt_draft(project, session, &PromptDraft::default())
+            .unwrap();
+    }
+
+    #[test]
+    fn a_corrupt_draft_is_reported_as_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        let file = StatePaths::under(dir.path()).draft_file(&project, &session);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "{").unwrap();
+
+        let error = store(dir.path())
+            .load_prompt_draft(project, session)
+            .unwrap_err();
+
+        assert!(
+            matches!(&error, StoreError::Corrupt { path, .. } if *path == file),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_unreadable_draft_is_an_io_error_and_cannot_be_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        // A folder where the file belongs, which cannot be read or removed as a file.
+        let file = StatePaths::under(dir.path()).draft_file(&project, &session);
+        fs::create_dir_all(file.join("x")).unwrap();
+
+        let read = store.load_prompt_draft(project.clone(), session.clone());
+        assert!(
+            matches!(&read, Err(StoreError::Io { path, .. }) if *path == file),
+            "{read:?}"
+        );
+        let removed = store.save_prompt_draft(project, session, &PromptDraft::default());
+        assert!(
+            matches!(&removed, Err(StoreError::Io { path, .. }) if *path == file),
+            "{removed:?}"
+        );
+    }
+
+    #[test]
+    fn a_draft_is_not_written_into_a_newer_format() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("format.json"), "{\"format\": 4}").unwrap();
+        let (project, session) = (ProjectId::new(), SessionId::new());
+
+        let saved = store(dir.path()).save_prompt_draft(
+            project.clone(),
+            session.clone(),
+            &draft("hi", Vec::new()),
+        );
+
+        assert!(
+            matches!(saved, Err(StoreError::NewerFormat { .. })),
+            "{saved:?}"
+        );
+        assert!(
+            !StatePaths::under(dir.path())
+                .draft_file(&project, &session)
+                .exists()
+        );
+    }
+
+    #[test]
+    fn deleting_a_session_removes_its_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        store
+            .save_prompt_draft(project.clone(), session.clone(), &draft("hi", Vec::new()))
+            .unwrap();
+
+        store
+            .delete_records(project.clone(), session.clone())
+            .unwrap();
+
+        assert!(
+            !StatePaths::under(dir.path())
+                .draft_file(&project, &session)
+                .exists()
+        );
     }
 }

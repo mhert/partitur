@@ -5,7 +5,8 @@
 //! write queued before it. The thread keeps each session's history file open once it has
 //! appended to it, up to [`OPEN_HISTORIES`] files, and closes a session's file before a
 //! [`Delete`](StoreCommand::Delete) removes its folder. An append queued for a session after
-//! its delete is dropped, so it cannot bring the session's folder back. A failed write, and
+//! its delete is dropped, so it cannot bring the session's folder back, and so is a
+//! [`SaveDraft`](StoreCommand::SaveDraft). A failed write, and
 //! every load, is reported as a [`StoreEvent`] on the receiver [`FileWriter::start`] returns.
 //!
 //! Beside each history the thread keeps the session's search file, in the format the
@@ -31,7 +32,7 @@
 //! [`StoreEvent::SearchIndexed`], once.
 //!
 //! [`FileWriter::store`] hands out a [`QueuedStore`], the synchronous [`Store`] over the same
-//! files. Its reads and writes of projects, sessions and histories run on the writer's thread
+//! files. Its reads and writes of projects, sessions, histories and drafts run on the writer's thread
 //! too, in queue order, and the caller waits for them: a history it loads holds every record
 //! queued before. Settings and attachment folders are not written by the queue, so they are
 //! answered at once.
@@ -54,8 +55,8 @@ use std::thread::{self, JoinHandle};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use partitur_core::{
-    Project, ProjectId, ProjectSettings, Session, SessionId, Store, StoreCommand, StoreError,
-    StoreEvent, StoreQueue, TranscriptRecord,
+    Project, ProjectId, ProjectSettings, PromptDraft, Session, SessionId, Store, StoreCommand,
+    StoreError, StoreEvent, StoreQueue, TranscriptRecord,
 };
 
 use crate::file_store::{history_line, io_error, open_history};
@@ -425,6 +426,24 @@ impl Store for QueuedStore {
     fn load_settings(&self, project: ProjectId) -> Result<ProjectSettings, StoreError> {
         self.store.load_settings(project)
     }
+
+    fn load_prompt_draft(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+    ) -> Result<PromptDraft, StoreError> {
+        self.call(move |writer| writer.store.load_prompt_draft(project, session))
+    }
+
+    fn save_prompt_draft(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+        draft: &PromptDraft,
+    ) -> Result<(), StoreError> {
+        let draft = draft.clone();
+        self.call(move |writer| writer.save_draft(project, &session, &draft))
+    }
 }
 
 /// Where the writer's backfill stands.
@@ -562,6 +581,11 @@ impl Writer {
             StoreCommand::Delete { project, session } => {
                 self.delete(project.clone(), session.clone())
             }
+            StoreCommand::SaveDraft {
+                project,
+                session,
+                draft,
+            } => self.save_draft(project.clone(), session, draft),
             StoreCommand::Load {
                 request,
                 project,
@@ -620,6 +644,20 @@ impl Writer {
         let length = open.length;
         self.index(project, session, record, length);
         Ok(())
+    }
+
+    /// Saves the draft of `session`, unless the session was deleted before.
+    fn save_draft(
+        &self,
+        project: ProjectId,
+        session: &SessionId,
+        draft: &PromptDraft,
+    ) -> Result<(), StoreError> {
+        if self.deleted.contains(session) {
+            return Ok(());
+        }
+        self.store
+            .save_prompt_draft(project, session.clone(), draft)
     }
 
     /// Closes the history of `session` and removes its stored data; later appends to it are
@@ -1716,6 +1754,93 @@ mod tests {
                 events.as_slice(),
                 [StoreEvent::Failed { command: "save update", session: None, error }]
                     if matches!(**error, StoreError::Io { .. })
+            ),
+            "{events:?}"
+        );
+    }
+
+    fn save_draft(project: &ProjectId, session: &SessionId, text: &str) -> StoreCommand {
+        StoreCommand::SaveDraft {
+            project: project.clone(),
+            session: session.clone(),
+            draft: PromptDraft {
+                text: text.into(),
+                attachments: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn a_draft_is_saved_through_the_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, mut receiver) = start(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+
+        writer.send(save_draft(&project, &session, "hi"));
+
+        assert_eq!(events(&writer, &mut receiver), []);
+        let loaded = writer.store().load_prompt_draft(project, session).unwrap();
+        assert_eq!(loaded.text, "hi");
+    }
+
+    #[test]
+    fn the_queued_store_saves_and_loads_a_draft_in_queue_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, _receiver) = start(dir.path());
+        let store = writer.store();
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        let draft = PromptDraft {
+            text: "sync".into(),
+            attachments: Vec::new(),
+        };
+
+        store
+            .save_prompt_draft(project.clone(), session.clone(), &draft)
+            .unwrap();
+        writer.send(save_draft(&project, &session, "queued"));
+
+        assert_eq!(
+            store.load_prompt_draft(project, session).unwrap().text,
+            "queued"
+        );
+    }
+
+    #[test]
+    fn a_draft_queued_after_a_delete_does_not_bring_the_session_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, mut receiver) = start(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        let folder = StatePaths::under(dir.path()).session_dir(&project, &session);
+
+        writer.send(save_draft(&project, &session, "before"));
+        writer.send(StoreCommand::Delete {
+            project: project.clone(),
+            session: session.clone(),
+        });
+        writer.send(save_draft(&project, &session, "after"));
+
+        assert_eq!(events(&writer, &mut receiver), []);
+        assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_failed_draft_save_reports_save_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, mut receiver) = start(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        // A file where the session's folder belongs, so the draft cannot be written.
+        let folder = StatePaths::under(dir.path()).session_dir(&project, &session);
+        fs::create_dir_all(folder.parent().unwrap()).unwrap();
+        fs::write(&folder, "in the way").unwrap();
+
+        writer.send(save_draft(&project, &session, "lost"));
+
+        let events = events(&writer, &mut receiver);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [StoreEvent::Failed { command: "save draft", session: Some(failed), .. }]
+                    if *failed == session
             ),
             "{events:?}"
         );
