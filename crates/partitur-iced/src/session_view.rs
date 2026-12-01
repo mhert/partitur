@@ -767,35 +767,15 @@ fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage)
         SessionMessage::SetEffort(value) => {
             on_current_session(state, |app, session| app.set_effort(session, value));
         }
-        SessionMessage::LinkClicked(uri) => {
-            let opener = state
-                .app
-                .current_session()
-                .ok_or(AppError::NoCurrentSession)
-                .and_then(|session| state.app.link_opener(&session));
-            if let Some(opener) = app::report(&mut state.error, opener) {
-                return link::open(opener, uri, state.process_env.clone());
-            }
-        }
+        SessionMessage::LinkClicked(uri) => return open_link(state, uri),
         SessionMessage::Proposal(id, message) => return proposal::update(state, id, message),
         SessionMessage::Question(id, message) => return question::update(state, id, message),
         SessionMessage::StopChildren => {
             on_current_session(state, |app, session| app.stop_children(&session));
         }
         SessionMessage::ToLatest => return to_the_end(session),
-        SessionMessage::Copy(text) => {
-            session.copied = Some((text.clone(), Instant::now()));
-            return iced::clipboard::write(text);
-        }
-        SessionMessage::CopyFade => {
-            if session
-                .copied
-                .as_ref()
-                .is_some_and(|(_, at)| at.elapsed() >= COPIED_FOR)
-            {
-                session.copied = None;
-            }
-        }
+        SessionMessage::Copy(text) => return copy(session, text),
+        SessionMessage::CopyFade => fade_copied(session),
         SessionMessage::Scrolled(visible) => {
             session.heights.set_width(visible.width);
             session.visible = Some(visible);
@@ -1187,6 +1167,36 @@ pub(crate) fn laid_out_entries(
     entries.fold(first, |all, row| {
         all.start.min(row.start)..all.end.max(row.end)
     })
+}
+
+/// Opens `uri`, clicked in an answer, with the current session's `link_opener` in the
+/// background; without a current session or opener the error bar says why.
+fn open_link(state: &mut State, uri: markdown::Uri) -> Task<Message> {
+    let opener = state
+        .app
+        .current_session()
+        .ok_or(AppError::NoCurrentSession)
+        .and_then(|session| state.app.link_opener(&session));
+    app::report(&mut state.error, opener).map_or_else(Task::none, |opener| {
+        link::open(opener, uri, state.process_env.clone())
+    })
+}
+
+/// Writes `text` to the clipboard and notes it as copied now, so its button reads `Copied`.
+fn copy(session: &mut SessionState, text: String) -> Task<Message> {
+    session.copied = Some((text.clone(), Instant::now()));
+    iced::clipboard::write(text)
+}
+
+/// Forgets what was copied once [`COPIED_FOR`] has passed since.
+fn fade_copied(session: &mut SessionState) {
+    if session
+        .copied
+        .as_ref()
+        .is_some_and(|(_, at)| at.elapsed() >= COPIED_FOR)
+    {
+        session.copied = None;
+    }
 }
 
 /// Notes that the transcript's viewport stands at its end, before its scrollable reports it.
