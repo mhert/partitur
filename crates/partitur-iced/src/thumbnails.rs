@@ -51,8 +51,8 @@ impl Thumbnails {
 
     /// Keeps the outcome of decoding `path`: its thumbnail, or `None` when it could not be
     /// decoded. An outcome for a file that was never asked for is dropped.
-    pub(crate) fn keep(&mut self, path: PathBuf, picture: Option<Handle>) {
-        if let Some(thumb) = self.files.get_mut(&path) {
+    pub(crate) fn keep(&mut self, path: &Path, picture: Option<Handle>) {
+        if let Some(thumb) = self.files.get_mut(path) {
             *thumb = picture.map_or(Thumb::Missing, Thumb::Ready);
         }
     }
@@ -138,12 +138,12 @@ mod tests {
         assert_eq!(sync(&mut thumbnails, &attachments).units(), 0);
         assert!(thumbnails.get(Path::new("/tmp/a.png")).is_none());
 
-        thumbnails.keep(PathBuf::from("/tmp/a.png"), None);
+        thumbnails.keep(Path::new("/tmp/a.png"), None);
         assert!(thumbnails.get(Path::new("/tmp/a.png")).is_none());
         let picture = Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
-        thumbnails.keep(PathBuf::from("/tmp/a.png"), Some(picture.clone()));
+        thumbnails.keep(Path::new("/tmp/a.png"), Some(picture.clone()));
         assert_eq!(thumbnails.get(Path::new("/tmp/a.png")), Some(&picture));
-        thumbnails.keep(PathBuf::from("/tmp/c.png"), Some(picture));
+        thumbnails.keep(Path::new("/tmp/c.png"), Some(picture));
         assert!(thumbnails.get(Path::new("/tmp/c.png")).is_none());
     }
 }

@@ -669,7 +669,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::Preview(path, picture) => previews::landed(state, path, picture),
         Message::Thumbnail(path, picture) => {
-            state.session.thumbnails.keep(path, picture);
+            state.session.thumbnails.keep(&path, picture);
             Task::none()
         }
         Message::CloseViewer => {
@@ -1076,10 +1076,6 @@ fn rescaled(event: Event, _status: event::Status, _window: window::Id) -> Option
 
 /// The file dropped on the window, if `event` reports one; iced reports each file of a drop
 /// on its own.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "`event::listen_with` hands the event over by value"
-)]
 fn dropped(event: Event, _status: event::Status, _window: window::Id) -> Option<Message> {
     match event {
         Event::Window(window::Event::FileDropped(path)) => {

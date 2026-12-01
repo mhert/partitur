@@ -658,18 +658,9 @@ fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage)
             return prepared(state, &id, &text, &files, dir, result);
         }
         SessionMessage::Stop => return stop(state),
-        SessionMessage::Attached(id, files) => {
-            if let Some(composer) = session.composers.get_mut(&id) {
-                composer.attachments.extend(files);
-            }
-        }
+        SessionMessage::Attached(id, files) => attached(session, &id, files),
         SessionMessage::Pasted(id, pasted) => return pasted_into(state, &id, pasted),
-        SessionMessage::PastedText(id, text) => {
-            let composer = session.composers.get_mut(&id);
-            if let (Some(composer), Some(text)) = (composer, text.filter(|text| !text.is_empty())) {
-                paste_text(composer, text);
-            }
-        }
+        SessionMessage::PastedText(id, text) => window_text(session, &id, text),
         SessionMessage::PasteSaved(id, saved) => return image_saved(session, &id, saved),
         SessionMessage::ToggleEntry(index) => {
             if let Some(current) = state.app.current_session() {
@@ -1154,6 +1145,23 @@ fn pasted_into(state: &mut State, id: &SessionId, pasted: paste::Pasted) -> Task
         }
     }
     Task::none()
+}
+
+/// Attaches `files`, picked in the file dialog opened in `id`, to that session's composer,
+/// unless the session is gone.
+fn attached(session: &mut SessionState, id: &SessionId, files: Vec<PathBuf>) {
+    if let Some(composer) = session.composers.get_mut(id) {
+        composer.attachments.extend(files);
+    }
+}
+
+/// Pastes `text`, read from the window's own clipboard for a paste into `id`, into that
+/// session's composer, unless it is empty or the session is gone.
+fn window_text(session: &mut SessionState, id: &SessionId, text: Option<String>) {
+    let composer = session.composers.get_mut(id);
+    if let (Some(composer), Some(text)) = (composer, text.filter(|text| !text.is_empty())) {
+        paste_text(composer, text);
+    }
 }
 
 /// Pastes `text` into the composer's prompt at the cursor, over the selection.
