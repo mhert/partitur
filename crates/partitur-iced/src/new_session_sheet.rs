@@ -245,6 +245,7 @@ pub(crate) fn press(state: &mut State, key: BareKey) -> Task<Message> {
         }
         BareKey::Escape => update(state, NewSessionMessage::Cancel),
         BareKey::Tab
+        | BareKey::BackTab
         | BareKey::ArrowDown
         | BareKey::ArrowUp
         | BareKey::N

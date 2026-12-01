@@ -79,6 +79,21 @@ impl Tab {
             .find(|tab| enabled(*tab))
             .unwrap_or(Self::Projects)
     }
+
+    /// The first tab before this one in the toolbar's order, before the first coming the
+    /// last, that `enabled` lets through. The Projects tab is taken when no other tab is.
+    pub(crate) fn previous(self, enabled: impl Fn(Tab) -> bool) -> Self {
+        let tabs = toolbar::TABS;
+        let at = tabs.iter().rev().position(|tab| *tab == self).unwrap_or(0);
+        tabs.iter()
+            .rev()
+            .cycle()
+            .skip(at + 1)
+            .take(tabs.len())
+            .copied()
+            .find(|tab| enabled(*tab))
+            .unwrap_or(Self::Projects)
+    }
 }
 
 /// A key pressed without a modifier that the application answers to. Who answers depends on
@@ -87,6 +102,8 @@ impl Tab {
 pub enum BareKey {
     /// Tab: the tab after the active one.
     Tab,
+    /// Shift and Tab: the tab before the active one.
+    BackTab,
     /// The down arrow: the row below the highlighted one.
     ArrowDown,
     /// The up arrow: the row above the highlighted one.
@@ -666,7 +683,8 @@ fn unix_seconds() -> u64 {
 /// Hands the bare `key` to whoever answers to it now: the viewer, the new-session sheet, the
 /// confirmation sheet or the search panel while it is open, then the title field of the
 /// Projects tab while it is open (Enter commits it, Escape cancels it and every other key is
-/// ignored), else the tabs (Tab cycles them, skipping the disabled ones), the Session tab
+/// ignored), else the tabs (Tab cycles them forward and Shift+Tab back, skipping the disabled
+/// ones), the Session tab
 /// (Enter approves the gate the session waits at, or else a proposed split; Escape cancels
 /// the open question and the digits 1 to 6 pick its options), the Spec tab
 /// (Enter approves only the gate), the Review tab (Enter approves only the review; Enter and
@@ -696,6 +714,10 @@ fn press(state: &mut State, key: BareKey) -> Task<Message> {
     let tree_key = match key {
         BareKey::Tab => {
             state.tab = state.tab.next(|tab| tab_enabled(state, tab));
+            return Task::none();
+        }
+        BareKey::BackTab => {
+            state.tab = state.tab.previous(|tab| tab_enabled(state, tab));
             return Task::none();
         }
         BareKey::Escape if state.tab == Tab::Session && state.app.current_question().is_some() => {
@@ -866,8 +888,8 @@ fn covered<'a, 't>(
     }
 }
 
-/// The keyboard shortcuts (Ctrl+F opens the search panel; Ctrl+1 to Ctrl+5 select a tab; the
-/// bare keys Tab, the arrows, Enter, Escape, N, A, D, G, F2 and 1 to 6 go to whoever answers
+/// The keyboard shortcuts (Ctrl+F opens the search panel; Ctrl+1 to Ctrl+5 select a tab;
+/// Shift+Tab selects the tab before; the bare keys Tab, the arrows, Enter, Escape, N, A, D, G, F2 and 1 to 6 go to whoever answers
 /// to them),
 /// the desktop's changes between light and dark, the window's changes of its scale factor and
 /// of its focus, and a tick every 30 seconds. When the toolbar draws the window's buttons,
@@ -964,6 +986,12 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
         return bare_key(&key)
             .filter(|bare| !(repeat && *bare == BareKey::Enter))
             .map(Message::Key);
+    }
+    // Shift and Tab, and only that, goes back through the tabs, held down like Tab.
+    if modifiers == keyboard::Modifiers::SHIFT
+        && key == keyboard::Key::Named(keyboard::key::Named::Tab)
+    {
+        return Some(Message::Key(BareKey::BackTab));
     }
     if jump_shortcut(&key, physical_key, modifiers) {
         return Some(Message::Jump(JumpMessage::Open));
@@ -1533,6 +1561,7 @@ mod tests {
             &mut fixture.state,
             [
                 Message::Key(BareKey::Tab),
+                Message::Key(BareKey::BackTab),
                 Message::Key(BareKey::ArrowDown),
                 Message::Key(BareKey::A),
             ],
@@ -1962,6 +1991,37 @@ mod tests {
             visited.push(state.tab);
         }
         assert_eq!(visited, [Tab::Session, Tab::Env, Tab::Projects]);
+    }
+
+    #[test]
+    fn shift_and_tab_cycle_back_through_the_tabs() {
+        // The fixture keeps the project folder alive while its state is used.
+        let fixture = plain();
+        let mut state = fixture.state;
+        state.tab = Tab::Projects;
+        let tab = |modifiers| keyboard::Event::KeyPressed {
+            key: Key::Named(key::Named::Tab),
+            modified_key: Key::Named(key::Named::Tab),
+            physical_key: key::Physical::Code(key::Code::Tab),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        };
+
+        assert_eq!(
+            shortcut(tab(Modifiers::SHIFT)),
+            Some(Message::Key(BareKey::BackTab))
+        );
+        assert_eq!(shortcut(tab(Modifiers::SHIFT | Modifiers::CTRL)), None);
+        assert_eq!(shortcut(tab(Modifiers::SHIFT | Modifiers::ALT)), None);
+
+        let mut visited = Vec::new();
+        for _ in 0..3 {
+            apply(&mut state, [Message::Key(BareKey::BackTab)]);
+            visited.push(state.tab);
+        }
+        assert_eq!(visited, [Tab::Env, Tab::Session, Tab::Projects]);
     }
 
     #[test]

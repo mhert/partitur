@@ -386,6 +386,7 @@ pub fn press(state: &mut State, key: BareKey) -> Task<Message> {
         BareKey::Enter => JumpMessage::OpenHighlighted,
         BareKey::Escape => JumpMessage::Close,
         BareKey::Tab
+        | BareKey::BackTab
         | BareKey::N
         | BareKey::A
         | BareKey::D

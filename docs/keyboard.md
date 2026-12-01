@@ -3,7 +3,8 @@
 On macOS, `Ctrl` in this document means `⌘` (Command): the shortcuts follow the platform's
 command key.
 
-- `Tab` switches to the next tab, skipping the disabled ones; `Ctrl 1` to `Ctrl 5` select
+- `Tab` switches to the next tab and `Shift Tab` to the previous one, skipping the disabled
+  ones and wrapping around; `Ctrl 1` to `Ctrl 5` select
   Projects, Session, Spec, Env and Review. The Session and Env tabs are enabled while a
   session is selected, the Spec tab for a session that reports a [workflow](workflows.md), and
   the Review tab for a session that is [reviewed](sessions.md#reviews) or has a review. A tab
