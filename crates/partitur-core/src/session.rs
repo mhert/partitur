@@ -582,6 +582,10 @@ impl Session {
 /// a session with a `parent` a child of it, and any other plain. Writing derives
 /// `orchestrator` and `parent` from the role.
 #[derive(Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the stored shape: each flag is a field of its own in the session's JSON"
+)]
 struct SessionWire {
     id: SessionId,
     project: ProjectId,
