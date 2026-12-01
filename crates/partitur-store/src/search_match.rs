@@ -40,10 +40,6 @@ pub(crate) struct Query {
 
 impl Query {
     /// The query `raw` asks for, or `None` when it holds no word.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the session search parses its queries with it")
-    )]
     pub(crate) fn parse(raw: &str) -> Option<Query> {
         let lower = raw.to_lowercase();
         let phrase = lower.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -69,10 +65,6 @@ pub(crate) fn typo_budget(word: &str) -> usize {
 /// The rank of the session whose search file is `file` against `query`, with a snippet of
 /// its best line; `None` when some word of the query matches nowhere in it, or when the file
 /// does not start with [`SEARCH_HEADER`]. Words match with typos only where `typos` is set.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the session search ranks each session with it")
-)]
 pub(crate) fn best_match(query: &Query, file: &str, typos: bool) -> Option<(HitRank, String)> {
     let (header, body) = file.split_once('\n').unwrap_or((file, ""));
     if header != SEARCH_HEADER {
