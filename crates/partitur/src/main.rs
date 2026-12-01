@@ -349,6 +349,9 @@ fn start(command: &Command) -> anyhow::Result<()> {
     let (files, files_events) = DiskFiles::start(FileStore::new(paths.clone()));
     // The search panel's searches of the sessions' conversations run on a worker thread too.
     let (search, search_events) = DiskSearch::start(paths.clone());
+    // The writer builds the search files of older sessions only once the start's own reads
+    // of the store are done, so they do not wait behind it.
+    let backfill = writer.backfill_trigger();
     let mut app = App::load(
         Box::new(backend),
         Box::new(writer.store()),
@@ -360,6 +363,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
         global,
         Box::new(partitur_core::process::SystemClock),
     )?;
+    backfill.start();
     if let Some(folder) = project_to_open(command, env::var_os("PARTITUR_OPEN")) {
         // Scanned in the background like a picked folder: the project shows once the scan
         // arrives, and a folder that cannot be opened is reported in the window.

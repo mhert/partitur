@@ -21,7 +21,7 @@
 
 use partitur_core::{HitRank, MatchTier};
 
-use crate::search_text::{SEARCH_HEADER, decode};
+use crate::search_text::{covered, decode};
 
 /// The most chars a snippet shows of the line it comes from, besides the `…` marking a cut.
 pub const SNIPPET_CHARS: usize = 90;
@@ -64,12 +64,10 @@ pub(crate) fn typo_budget(word: &str) -> usize {
 
 /// The rank of the session whose search file is `file` against `query`, with a snippet of
 /// its best line; `None` when some word of the query matches nowhere in it, or when the file
-/// does not start with [`SEARCH_HEADER`]. Words match with typos only where `typos` is set.
+/// does not start with a header line of its format. Words match with typos only where `typos` is set.
 pub(crate) fn best_match(query: &Query, file: &str, typos: bool) -> Option<(HitRank, String)> {
     let (header, body) = file.split_once('\n').unwrap_or((file, ""));
-    if header != SEARCH_HEADER {
-        return None;
-    }
+    covered(header.as_bytes())?;
     let mut matcher = Matcher::new(query, typos);
     if !matcher.may_cover(body) {
         return None;
@@ -533,11 +531,11 @@ mod tests {
     )]
 
     use super::*;
-    use crate::search_text::SEARCH_HEADER;
+    use crate::search_text::header;
 
     fn search(query: &str, lines: &str) -> Option<(HitRank, String)> {
         let query = Query::parse(query).unwrap();
-        best_match(&query, &format!("{SEARCH_HEADER}\n{lines}"), true)
+        best_match(&query, &format!("{}\n{lines}", header(0)), true)
     }
 
     fn rank(tier: MatchTier, typos: bool, in_prompt: bool) -> HitRank {
@@ -682,17 +680,13 @@ mod tests {
     #[test]
     fn without_typos_only_word_starts_match() {
         let query = Query::parse("migration nginx").unwrap();
-        let file = format!("{SEARCH_HEADER}\nA migartion nginx\nU migrations");
+        let file = format!("{}\nA migartion nginx\nU migrations", header(0));
 
         let (found, snippet) = best_match(&query, &file, false).unwrap();
         assert_eq!(found, rank(MatchTier::Spread, false, true));
         assert_eq!(snippet, "migrations");
         assert_eq!(
-            best_match(
-                &query,
-                &format!("{SEARCH_HEADER}\nA migartion nginx"),
-                false
-            ),
+            best_match(&query, &format!("{}\nA migartion nginx", header(0)), false),
             None
         );
     }
@@ -780,7 +774,10 @@ mod tests {
         let query = Query::parse("cors").unwrap();
 
         assert_eq!(best_match(&query, "partitur-search 0\nA cors", true), None);
+        assert_eq!(best_match(&query, "partitur-search 1\nA cors", true), None);
         assert_eq!(best_match(&query, "", true), None);
+        let current = format!("{}\nA cors", header(123));
+        assert!(best_match(&query, &current, true).is_some());
     }
 
     #[test]
