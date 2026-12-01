@@ -847,7 +847,15 @@ fn input(state: &mut State, id: &SessionId, message: SessionMessage) -> Task<Mes
         SessionMessage::Prompt(action) => {
             let edit = action.is_edit();
             composer.prompt.perform(action);
-            if edit {
+            // An edit makes a recalled prompt the user's own draft; a recall in another
+            // session's composer stays.
+            if edit
+                && state
+                    .session
+                    .recall
+                    .as_ref()
+                    .is_some_and(|recall| &recall.session == id)
+            {
                 state.session.recall = None;
             }
         }

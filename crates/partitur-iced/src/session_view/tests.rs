@@ -4518,7 +4518,12 @@ fn opening_the_model_picker_reports_it_so_escape_stops_no_turn() {
 /// A fixture with a second session `b` of the same project, created by the backend; the
 /// fixture's own session `a` is shown again.
 fn two_sessions() -> (Fixture, SessionId) {
-    let mut fixture = fixture(Vec::new());
+    two_sessions_with(Vec::new())
+}
+
+/// [`two_sessions`], with `records` in the transcript of the fixture's session `a`.
+fn two_sessions_with(records: Vec<TranscriptRecord>) -> (Fixture, SessionId) {
+    let mut fixture = fixture(records);
     let project = fixture.state.app.tree().projects[0].id.clone();
     let b = fixture
         .state
@@ -5188,4 +5193,81 @@ fn an_image_saved_for_a_deleted_session_is_removed_again() {
 
     assert!(!path.exists());
     assert!(!folder.join("pasted").exists());
+}
+
+#[test]
+fn a_recall_fills_only_the_shown_sessions_composer_and_becomes_its_draft() {
+    let (mut fixture, b) = two_sessions_with(vec![
+        TranscriptRecord::UserText("first".into()),
+        TranscriptRecord::AgentText("One.".into()),
+        TranscriptRecord::UserText("second".into()),
+        TranscriptRecord::AgentText("Two.".into()),
+    ]);
+    let a = fixture.session.clone();
+
+    apply(&mut fixture.state, [recall(RecallStep::Older)]);
+
+    assert_eq!(
+        composer_of(&fixture.state).prompt.text().trim_end(),
+        "second"
+    );
+    assert_eq!(
+        fixture
+            .state
+            .app
+            .prompt_draft(&a)
+            .map(|draft| draft.text.trim_end().to_owned()),
+        Some("second".to_owned())
+    );
+    select(&mut fixture.state, &b);
+    assert_eq!(composer_of(&fixture.state).prompt.text().trim_end(), "");
+}
+
+#[test]
+fn typing_in_another_session_keeps_the_recall_of_the_first() {
+    let (mut fixture, b) = two_sessions_with(vec![
+        TranscriptRecord::UserText("first".into()),
+        TranscriptRecord::AgentText("One.".into()),
+        TranscriptRecord::UserText("second".into()),
+        TranscriptRecord::AgentText("Two.".into()),
+    ]);
+    let a = fixture.session.clone();
+    apply(&mut fixture.state, [recall(RecallStep::Older)]);
+
+    select(&mut fixture.state, &b);
+    type_text(&mut fixture.state, "elsewhere");
+    select(&mut fixture.state, &a);
+    apply(&mut fixture.state, [recall(RecallStep::Older)]);
+
+    assert_eq!(
+        composer_of(&fixture.state).prompt.text().trim_end(),
+        "first"
+    );
+}
+
+#[test]
+fn a_send_that_lands_while_another_session_is_shown_ends_its_recall() {
+    let (mut fixture, b) = two_sessions_with(vec![
+        TranscriptRecord::UserText("first".into()),
+        TranscriptRecord::AgentText("One.".into()),
+    ]);
+    let a = fixture.session.clone();
+    apply(
+        &mut fixture.state,
+        [
+            recall(RecallStep::Older),
+            session(SessionMessage::Attached(
+                a.clone(),
+                vec![PathBuf::from("/tmp/a.txt")],
+            )),
+        ],
+    );
+    let preparing = update(&mut fixture.state, session(SessionMessage::Submit));
+    select(&mut fixture.state, &b);
+
+    apply(&mut fixture.state, [first_message(preparing)]);
+    fixture.answer_files();
+
+    assert!(sent(&fixture));
+    assert_eq!(fixture.state.session.recall, None);
 }
