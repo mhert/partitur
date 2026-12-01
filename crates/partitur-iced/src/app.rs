@@ -623,6 +623,12 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Key(key) => press(state, key),
+        // A pick closes a picker's menu without its `on_close`, and every pick is one of
+        // these.
+        Message::Session(_) | Message::NewSession(_) if state.session.picker_open => {
+            state.session.picker_open = false;
+            dispatch(state, message)
+        }
         Message::FieldEscape => press_escape(state, false),
         Message::Picker(open) => {
             state.session.picker_open = open;
@@ -2609,6 +2615,26 @@ mod tests {
             &mut fixture.state,
             [Message::Picker(false), Message::Key(BareKey::Escape)],
         );
+        assert_eq!(cancels(&fixture.backend), 1);
+    }
+
+    #[test]
+    fn a_pick_closes_the_pickers_menu_for_escape_too() {
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Session;
+        // A pick closes the menu without a word of its own.
+        apply(
+            &mut fixture.state,
+            [
+                Message::Picker(true),
+                Message::Session(SessionMessage::SetBackend(crate::test_support::backend_id(
+                    "claude",
+                ))),
+            ],
+        );
+
+        apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+
         assert_eq!(cancels(&fixture.backend), 1);
     }
 

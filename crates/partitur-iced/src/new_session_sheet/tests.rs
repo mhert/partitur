@@ -1045,7 +1045,13 @@ fn the_new_controls_are_found_by_their_ids() {
     let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: first });
     let _ = ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
     let messages: Vec<Message> = ui.into_messages().collect();
-    assert_eq!(messages, [sheet(NewSessionMessage::Base("dev".into()))]);
+    assert_eq!(
+        messages,
+        [
+            Message::Picker(true),
+            sheet(NewSessionMessage::Base("dev".into()))
+        ]
+    );
     for message in messages {
         send(&mut fixture.state, message);
     }

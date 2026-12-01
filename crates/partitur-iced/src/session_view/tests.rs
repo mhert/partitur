@@ -3715,11 +3715,13 @@ fn a_click_on_a_pickers_chevron_opens_its_menu() {
     let _ = ui.simulate(std::iter::once(moved(last_entry)).chain(iced_test::simulator::click()));
 
     let messages: Vec<Message> = ui.into_messages().collect();
+    // Opening the menu says so, which keeps Escape from stopping the turn.
     assert_eq!(
         messages,
-        [session(SessionMessage::SetModel(ConfigValueId::new(
-            "opus"
-        )))]
+        [
+            Message::Picker(true),
+            session(SessionMessage::SetModel(ConfigValueId::new("opus")))
+        ]
     );
 }
 
