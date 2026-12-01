@@ -4,12 +4,20 @@
 //! A query is split into words, and a word matches a word of a message when that word starts
 //! with it. A word of four to seven letters may also match with one typo and a longer word with
 //! two, where a typo is a letter missing, added, changed or swapped with its neighbour, and the
-//! word is compared with the closest start of the message's word. A session is found when each
-//! word of the query matches somewhere in it. It ranks best when the whole query stands in one
-//! message as a phrase that starts at a word, next when every word matches in one message, and last when the words
-//! are spread over several messages. Among the messages of one tier the one with the fewest
-//! words matched by typo is chosen, then a prompt of the user over the rest, then the earliest.
-//! The snippet is that message's text, cut to [`SNIPPET_CHARS`] chars around its first match.
+//! word is compared with the closest start of the message's word; a match may also be asked for
+//! without typos. A session is found when each word of the query matches somewhere in it. It
+//! ranks best when the whole query stands in one message as a phrase that starts at a word,
+//! next when every word matches in one message, and last when the words are spread over several
+//! messages. Among the messages of one tier the one with the fewest words matched by typo is
+//! chosen, then a prompt of the user over the rest, then the earliest. The snippet is that
+//! message's text, cut to [`SNIPPET_CHARS`] chars around its first match.
+//!
+//! Matching is kept cheap for the many sessions and messages that do not match. A file is
+//! first checked as a whole for each word, which it must hold as text or match with a typo
+//! somewhere, before its messages are ranked one by one; a message that holds none of the words
+//! that need an exact match is not split into words; and a word of a message is compared by
+//! typo only when it is long enough and lacks no more of the query word's letters than typos
+//! are allowed.
 
 use partitur_core::{HitRank, MatchTier};
 
@@ -60,20 +68,23 @@ pub(crate) fn typo_budget(word: &str) -> usize {
 
 /// The rank of the session whose search file is `file` against `query`, with a snippet of
 /// its best line; `None` when some word of the query matches nowhere in it, or when the file
-/// does not start with [`SEARCH_HEADER`].
+/// does not start with [`SEARCH_HEADER`]. Words match with typos only where `typos` is set.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "the session search ranks each session with it")
 )]
-pub(crate) fn best_match(query: &Query, file: &str) -> Option<(HitRank, String)> {
-    let mut lines = file.lines();
-    if lines.next() != Some(SEARCH_HEADER) {
+pub(crate) fn best_match(query: &Query, file: &str, typos: bool) -> Option<(HitRank, String)> {
+    let (header, body) = file.split_once('\n').unwrap_or((file, ""));
+    if header != SEARCH_HEADER {
         return None;
     }
-    let mut matcher = Matcher::new(query);
+    let mut matcher = Matcher::new(query, typos);
+    if !matcher.may_cover(body) {
+        return None;
+    }
     let mut best: Option<Best<'_>> = None;
     let mut spread = Spread::new(query.words.len());
-    for line in lines {
+    for line in body.lines() {
         let mut letters = line.chars();
         let Some(kind) = letters.next() else {
             continue;
@@ -256,23 +267,50 @@ struct Matcher<'q, 'a> {
     rows: Rows,
 }
 
-/// A word of the query with its chars and typo budget.
+/// A word of the query with its chars, typo budget and [`letter_set`].
 struct Word<'q> {
     text: &'q str,
     letters: Vec<char>,
     budget: usize,
+    set: u64,
+}
+
+impl<'q> Word<'q> {
+    fn new(text: &'q str) -> Self {
+        Self {
+            text,
+            letters: text.chars().collect(),
+            budget: typo_budget(text),
+            set: letter_set(text.chars()),
+        }
+    }
+
+    /// Whether the token `token` may match the word within its budget, as far as the letters
+    /// of the token's prefix tell: the closest prefix is at most as long as the word and its
+    /// budget, and each typo puts back at most one letter of the word that the prefix lacks.
+    fn may_match(&self, token: &str) -> bool {
+        let prefix = letter_set(token.chars().take(self.letters.len() + self.budget));
+        let lacking = (self.set & !prefix).count_ones();
+        usize::try_from(lacking).is_ok_and(|lacking| lacking <= self.budget)
+    }
+}
+
+/// The set of `letters` as a bit per letter, where letters may share a bit: a cheap test for
+/// letters that are surely absent.
+fn letter_set(letters: impl Iterator<Item = char>) -> u64 {
+    letters.fold(0, |set, letter| set | 1u64.rotate_left(u32::from(letter)))
 }
 
 impl<'q, 'a> Matcher<'q, 'a> {
-    fn new(query: &'q Query) -> Self {
+    /// The matcher of `query`, whose words match with typos only where `typos` is set.
+    fn new(query: &'q Query, typos: bool) -> Self {
         Self {
             words: query
                 .words
                 .iter()
                 .map(|word| Word {
-                    text: word,
-                    letters: word.chars().collect(),
-                    budget: typo_budget(word),
+                    budget: if typos { typo_budget(word) } else { 0 },
+                    ..Word::new(word)
                 })
                 .collect(),
             tokens: Vec::new(),
@@ -282,23 +320,72 @@ impl<'q, 'a> Matcher<'q, 'a> {
         }
     }
 
+    /// Whether every word of the query may match somewhere in the lines `body`: the text
+    /// holds it, which a match without a typo needs, or it matches some token with a typo.
+    /// Most sessions lack some word, and this tells so without going through their lines; the
+    /// words the text does not hold are looked for by typo in one pass over its tokens.
+    fn may_cover(&mut self, body: &'a str) -> bool {
+        let Self {
+            words,
+            letters,
+            rows,
+            ..
+        } = self;
+        let mut pending: Vec<&Word<'q>> = words
+            .iter()
+            .filter(|word| !body.contains(word.text))
+            .collect();
+        if pending.iter().any(|word| word.budget == 0) {
+            return false;
+        }
+        let mut tokens = Tokens::new(body);
+        while !pending.is_empty() {
+            let Some(token) = tokens.next() else {
+                return false;
+            };
+            pending.retain(|word| !typo_token(word, token.text, letters, rows));
+        }
+        true
+    }
+
     /// Per word of the query, how it matched in the line `text`, if at all; an exact match is
     /// preferred over a typo.
+    ///
+    /// A word the line does not hold cannot match it without a typo, so a line that holds no
+    /// word without a typo budget is not split into tokens at all.
     fn cover(&mut self, text: &'a str) -> &[Option<Found>] {
-        tokens(text, &mut self.tokens);
         self.covered.clear();
+        let mut tokenized = false;
         for word in &self.words {
-            let exact = self
-                .tokens
-                .iter()
-                .find(|token| token.text.starts_with(word.text))
-                .map(|token| Found {
-                    exact: true,
-                    at: token.at,
-                });
+            let held = text.contains(word.text);
+            if !held && word.budget == 0 {
+                self.covered.push(None);
+                continue;
+            }
+            if !tokenized {
+                self.tokens.clear();
+                self.tokens.extend(Tokens::new(text));
+                tokenized = true;
+            }
+            let exact = if held {
+                self.tokens
+                    .iter()
+                    .find(|token| token.text.starts_with(word.text))
+                    .map(|token| Found {
+                        exact: true,
+                        at: token.at,
+                    })
+            } else {
+                None
+            };
             let found = exact.or_else(|| {
-                typo_match(word, &self.tokens, &mut self.letters, &mut self.rows)
-                    .map(|at| Found { exact: false, at })
+                typo_match(
+                    word,
+                    self.tokens.iter().copied(),
+                    &mut self.letters,
+                    &mut self.rows,
+                )
+                .map(|at| Found { exact: false, at })
             });
             self.covered.push(found);
         }
@@ -307,57 +394,71 @@ impl<'q, 'a> Matcher<'q, 'a> {
 }
 
 /// The position of the first token `word` matches with a typo within its budget.
-fn typo_match(
+fn typo_match<'a>(
     word: &Word<'_>,
-    tokens: &[Token<'_>],
+    mut tokens: impl Iterator<Item = Token<'a>>,
     letters: &mut Vec<char>,
     rows: &mut Rows,
 ) -> Option<usize> {
     if word.budget == 0 {
         return None;
     }
-    let shortest = word.letters.len().saturating_sub(word.budget);
-    tokens.iter().find_map(|token| {
-        letters.clear();
-        letters.extend(token.text.chars());
-        (letters.len() >= shortest
-            && osa_prefix_distance(&word.letters, letters, word.budget, rows) <= word.budget)
-            .then_some(token.at)
-    })
+    tokens.find_map(|token| typo_token(word, token.text, letters, rows).then_some(token.at))
 }
 
-/// Fills `out` with the tokens of the encoded line `text`. An escape (`\` and the letter after
-/// it) separates tokens and counts as the one char it stands for.
-fn tokens<'a>(text: &'a str, out: &mut Vec<Token<'a>>) {
-    out.clear();
-    let mut start: Option<(usize, usize)> = None;
-    let mut at = 0;
-    let mut letters = text.char_indices();
-    while let Some((offset, letter)) = letters.next() {
-        if letter.is_alphanumeric() {
-            start.get_or_insert((offset, at));
-        } else {
-            if let Some((from, token_at)) = start.take()
-                && let Some(token) = text.get(from..offset)
-            {
-                out.push(Token {
-                    text: token,
-                    at: token_at,
-                });
+/// Whether `word` matches the token `token` with at most as many typos as its budget.
+fn typo_token(word: &Word<'_>, token: &str, letters: &mut Vec<char>, rows: &mut Rows) -> bool {
+    // A token has at least as many bytes as chars, so too few bytes rule it out at once.
+    if token.len() < word.letters.len().saturating_sub(word.budget) {
+        return false;
+    }
+    if !word.may_match(token) {
+        return false;
+    }
+    letters.clear();
+    letters.extend(token.chars());
+    osa_prefix_distance(&word.letters, letters, word.budget, rows) <= word.budget
+}
+
+/// The tokens of the encoded text `text`, one after the other. An escape (`\` and the letter
+/// after it) separates tokens and counts as the one char it stands for.
+struct Tokens<'a> {
+    text: &'a str,
+    letters: std::str::CharIndices<'a>,
+    /// The position among the chars of the decoded text of the next char.
+    at: usize,
+}
+
+impl<'a> Tokens<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            letters: text.char_indices(),
+            at: 0,
+        }
+    }
+}
+
+impl<'a> Iterator for Tokens<'a> {
+    type Item = Token<'a>;
+
+    fn next(&mut self) -> Option<Token<'a>> {
+        let mut start: Option<(usize, usize)> = None;
+        while let Some((offset, letter)) = self.letters.next() {
+            let at = self.at;
+            self.at += 1;
+            if letter.is_alphanumeric() {
+                start.get_or_insert((offset, at));
+                continue;
             }
             if letter == '\\' {
-                letters.next();
+                self.letters.next();
+            }
+            if let Some((from, at)) = start {
+                return self.text.get(from..offset).map(|text| Token { text, at });
             }
         }
-        at += 1;
-    }
-    if let Some((from, token_at)) = start
-        && let Some(token) = text.get(from..)
-    {
-        out.push(Token {
-            text: token,
-            at: token_at,
-        });
+        start.and_then(|(from, at)| self.text.get(from..).map(|text| Token { text, at }))
     }
 }
 
@@ -373,7 +474,8 @@ struct Rows {
 /// The optimal-string-alignment distance between `word` and the closest prefix of `token`
 /// whose length lies within `budget` of the word's: the fewest letters missing, added, changed
 /// or swapped with a neighbour that turn one into the other. `usize::MAX` when the token has
-/// no prefix that long.
+/// no prefix that long, or as soon as a whole row of the table exceeds `budget`, since no later
+/// row can then come back within it.
 fn osa_prefix_distance(word: &[char], token: &[char], budget: usize, rows: &mut Rows) -> usize {
     let width = token.len().min(word.len() + budget);
     let Rows { two, one, current } = rows;
@@ -393,6 +495,9 @@ fn osa_prefix_distance(word: &[char], token: &[char], budget: usize, rows: &mut 
                 distance = distance.min(cell(two, column - 1) + 1);
             }
             current.push(distance);
+        }
+        if current.iter().all(|&distance| distance > budget) {
+            return usize::MAX;
         }
         std::mem::swap(two, one);
         std::mem::swap(one, current);
@@ -436,7 +541,7 @@ mod tests {
 
     fn search(query: &str, lines: &str) -> Option<(HitRank, String)> {
         let query = Query::parse(query).unwrap();
-        best_match(&query, &format!("{SEARCH_HEADER}\n{lines}"))
+        best_match(&query, &format!("{SEARCH_HEADER}\n{lines}"), true)
     }
 
     fn rank(tier: MatchTier, typos: bool, in_prompt: bool) -> HitRank {
@@ -573,12 +678,72 @@ mod tests {
     }
 
     #[test]
+    fn without_typos_only_word_starts_match() {
+        let query = Query::parse("migration nginx").unwrap();
+        let file = format!("{SEARCH_HEADER}\nA migartion nginx\nU migrations");
+
+        let (found, snippet) = best_match(&query, &file, false).unwrap();
+        assert_eq!(found, rank(MatchTier::Spread, false, true));
+        assert_eq!(snippet, "migrations");
+        assert_eq!(
+            best_match(
+                &query,
+                &format!("{SEARCH_HEADER}\nA migartion nginx"),
+                false
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn a_swapped_pair_counts_as_one_typo() {
         assert!(!found("teh", "A the"));
         let (found, _) = search("cosr", "A cors").unwrap();
         assert_eq!(found, rank(MatchTier::OneMessage, true, false));
         assert!(super::tests::found("abcdefhg", "A abcdefgh"));
         assert!(super::tests::found("bacdfegh", "A abcdefgh"));
+    }
+
+    #[test]
+    fn a_token_lacking_more_letters_than_the_budget_cannot_match() {
+        let word = Word::new("kubernetes");
+
+        assert!(word.may_match("kubernetes"));
+        assert!(word.may_match("kubexxxtes"));
+        assert!(!word.may_match("kuxxxxxtes"));
+        // Only the prefix the word may match counts.
+        assert!(!word.may_match("kuxxxxxtesxxbrn"));
+        assert!(word.may_match("kuxxxxxtesbrn"));
+        assert!(!Word::new("nginx").may_match("zzzzz"));
+    }
+
+    #[test]
+    fn a_body_lacking_some_word_cannot_be_covered() {
+        let query = Query::parse("cors nginz ab").unwrap();
+        let mut matcher = Matcher::new(&query, true);
+
+        assert!(matcher.may_cover("A cors\nU nginx\nA ab"));
+        assert!(matcher.may_cover("U nginx abc\nA corsets"));
+        assert!(!matcher.may_cover("A cors\nA ab"));
+        assert!(!matcher.may_cover("A cors nginx"));
+        assert!(!matcher.may_cover(""));
+
+        // Two words found only by typo, in one pass.
+        let query = Query::parse("corz nginz").unwrap();
+        let mut matcher = Matcher::new(&query, true);
+        assert!(matcher.may_cover("A nginx\nU cors"));
+        assert!(!matcher.may_cover("A cors"));
+    }
+
+    #[test]
+    fn letter_sets_tell_letters_apart() {
+        assert_eq!(letter_set("".chars()), 0);
+        assert_ne!(letter_set("a".chars()), letter_set("b".chars()));
+        assert_eq!(letter_set("ab".chars()), letter_set("ba".chars()));
+        assert_eq!(
+            letter_set("ab".chars()),
+            letter_set("a".chars()) | letter_set("b".chars())
+        );
     }
 
     #[test]
@@ -592,12 +757,15 @@ mod tests {
         assert_eq!(distance("cors", "cors", 1), 0);
         assert_eq!(distance("cosr", "corsets", 1), 1);
         assert_eq!(distance("ngnx", "nginx", 1), 1);
-        assert_eq!(distance("abc", "xyz", 0), 3);
-        assert_eq!(distance("ab", "ba", 0), 1);
+        assert_eq!(distance("abc", "xyz", 0), usize::MAX);
+        assert_eq!(distance("ab", "ba", 1), 1);
         assert_eq!(distance("xabcd", "abcd", 1), 1);
         assert_eq!(distance("abcd", "ba", 1), usize::MAX);
         // A longer prefix of the token would be closer, but it lies beyond the window.
-        assert_eq!(distance("abcdefgh", "axbxcxdefgh", 2), 4);
+        assert_eq!(distance("abcdefgh", "axbxcxdefgh", 2), usize::MAX);
+        // A row at the budget goes on, and a later row may still end within it.
+        assert_eq!(distance("abxd", "abcd", 1), 1);
+        assert_eq!(distance("abcdefgh", "abxyefgh", 2), 2);
     }
 
     #[test]
@@ -609,8 +777,8 @@ mod tests {
     fn a_file_without_the_header_finds_nothing() {
         let query = Query::parse("cors").unwrap();
 
-        assert_eq!(best_match(&query, "partitur-search 0\nA cors"), None);
-        assert_eq!(best_match(&query, ""), None);
+        assert_eq!(best_match(&query, "partitur-search 0\nA cors", true), None);
+        assert_eq!(best_match(&query, "", true), None);
     }
 
     #[test]
