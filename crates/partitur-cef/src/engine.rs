@@ -180,7 +180,6 @@ fn probe_exit(sandbox: bool) -> i32 {
 /// Whether a helper process started with `args` (the program's arguments, without its name)
 /// enters the sandbox: unless one before a `--` is `--no-sandbox`, which CEF hands every helper
 /// of a browser process that runs without the sandbox.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn helper_sandboxed<I>(args: I) -> bool
 where
     I: IntoIterator,
@@ -196,9 +195,38 @@ where
 /// Runs this process as a CEF helper when it was started as one.
 pub(crate) fn subprocess() -> Option<i32> {
     match started_as(std::env::args_os().skip(1)) {
-        Started::Helper => Some(run_helper()),
+        Started::Helper => Some(end_helper(
+            run_helper(),
+            helper_sandboxed(std::env::args_os().skip(1)),
+        )),
         Started::Other => None,
     }
+}
+
+/// Ends a sandboxed helper of a coverage build (`cargo llvm-cov`) at once with `code`, without
+/// the exit handlers. One of them writes the coverage profile, and its first step,
+/// `prctl(PR_GET_PDEATHSIG)`, is a call CEF's seccomp policy answers by crashing the process. The
+/// profile could not be written anyway: the namespace sandbox hides the file system from the
+/// helper. Any other helper returns `code` to `main` and exits normally.
+#[cfg(all(coverage, target_os = "linux"))]
+fn end_helper(code: i32, sandboxed: bool) -> i32 {
+    if sandboxed {
+        #[expect(
+            unsafe_code,
+            reason = "_exit has no preconditions; it skips only the exit handlers, as wanted"
+        )]
+        // SAFETY: `_exit` takes any status and does not return; the process ends here.
+        unsafe {
+            libc::_exit(code)
+        }
+    }
+    code
+}
+
+/// Returns `code` to `main`, where the helper exits normally.
+#[cfg(not(all(coverage, target_os = "linux")))]
+fn end_helper(code: i32, _sandboxed: bool) -> i32 {
+    code
 }
 
 /// Hands a helper process over to CEF; on macOS it first enters the sandbox, unless told not to,

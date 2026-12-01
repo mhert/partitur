@@ -13,6 +13,8 @@ repository.workspace = true
 # in step with the workspace `[workspace.lints]` table.
 [lints.rust]
 unsafe_code = "deny"
+# `cargo llvm-cov` builds with `--cfg coverage`.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage)"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
@@ -41,6 +43,10 @@ tracing.workspace = true
 # inherit standard output, cannot write into it.
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
+# Ends a sandboxed CEF helper of a coverage build without the exit handlers, where the coverage
+# profile's would crash it (see `end_helper` in `engine.rs`). Only such a build uses it; Cargo
+# does not see the `coverage` cfg when it picks the dependencies.
+libc = "0.2"
 
 # Make the shared `NSApplication` one that speaks CEF's application protocol, as CEF's browser
 # process on macOS needs; at the versions `cef` itself builds on.
