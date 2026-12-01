@@ -512,9 +512,7 @@ pub fn update(state: &mut State, message: SessionMessage) -> Task<Message> {
         } => {
             return prepared(state, &id, &text, &files, dir, result);
         }
-        SessionMessage::Stop => {
-            app::report(&mut state.error, state.app.cancel());
-        }
+        SessionMessage::Stop => return stop(state),
         SessionMessage::Attach => {
             return Task::perform(pick_files(), |files| {
                 Message::Session(SessionMessage::Attached(files))
@@ -981,6 +979,19 @@ fn composer<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> Elemen
         .push("prompt", prompt_frame(model, state))
         .push("options", options(model))
         .into()
+}
+
+/// Stops the current session's running turn, as the `Stop` button and Escape do; nothing
+/// while no turn runs. In an orchestrator only its own turn stops, not its children's.
+pub(crate) fn stop(state: &mut State) -> Task<Message> {
+    if state
+        .app
+        .session_view()
+        .is_some_and(|model| model.running())
+    {
+        app::report(&mut state.error, state.app.cancel());
+    }
+    Task::none()
 }
 
 /// The frame around the attach button, the prompt box, the keys that send the prompt and

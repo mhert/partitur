@@ -439,6 +439,11 @@ pub(crate) fn update(state: &mut State, message: ReviewMessage) -> Task<Message>
     }
 }
 
+/// Whether one of the Review tab's menus is open, which then takes Escape.
+pub(crate) fn menu_open(state: &State) -> bool {
+    state.review.menu.is_some()
+}
+
 /// What Escape does on the Review tab: it closes the open menu.
 pub(crate) fn press_escape(state: &mut State) -> Task<Message> {
     state.review.menu = None;

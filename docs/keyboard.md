@@ -65,8 +65,12 @@ command key.
   to `6` pick the option of that number when the cursor is in no field (in a field a digit is
   just a digit), `Enter` in its `Other` field sends what you typed, and `Escape` cancels the
   question and puts the cursor into the prompt box, whatever has the focus. The digits do
-  nothing while the session is in its turn. Without an open question `Escape` does nothing
-  there.
+  nothing while the session is in its turn.
+- On the Session, Spec, Env and Review tabs `Escape` stops the selected session's running
+  turn, as the `Stop` button does, also while the cursor is in the prompt box (which keeps
+  it). Whatever is open takes `Escape` first: the jump panel, a sheet, the picture viewer, the
+  title field, a Review dropdown, an open question. In an orchestrator it stops only the
+  orchestrator's own turn. With no turn running it does nothing.
 - On the Session tab, with the cursor in no field, `Enter` approves the gate a session waits
   at, and does nothing while the gate cannot be approved; without an open gate it approves an
   orchestrator's proposed split. On the Spec tab `Enter` approves only the gate, never a

@@ -112,7 +112,8 @@ pub enum BareKey {
     /// approved.
     Enter,
     /// Escape: the viewer or the search panel closes, the open question on the Session tab is
-    /// cancelled, or the open menu on the Review tab closes.
+    /// cancelled, or the open menu on the Review tab closes; failing those, on every tab but
+    /// Projects, the current session's running turn stops.
     Escape,
     /// N: the new-session sheet opens.
     N,
@@ -688,7 +689,8 @@ fn unix_seconds() -> u64 {
 /// (Enter approves the gate the session waits at, or else a proposed split; Escape cancels
 /// the open question and the digits 1 to 6 pick its options), the Spec tab
 /// (Enter approves only the gate), the Review tab (Enter approves only the review; Enter and
-/// Escape close its open menu), G (on
+/// Escape close its open menu), Escape on every tab but Projects when nothing above took it
+/// (it stops the current session's running turn), G (on
 /// every tab: the Spec tab of the oldest waiting gate) and the Projects tab's tree (the arrow keys, Enter, N, A, D and F2).
 fn press(state: &mut State, key: BareKey) -> Task<Message> {
     if state.viewer.is_some() {
@@ -726,7 +728,10 @@ fn press(state: &mut State, key: BareKey) -> Task<Message> {
         BareKey::Digit(digit) if state.tab == Tab::Session => {
             return question::press_digit(state, digit);
         }
-        BareKey::Escape if state.tab == Tab::Review => return review_view::press_escape(state),
+        BareKey::Escape if state.tab == Tab::Review && review_view::menu_open(state) => {
+            return review_view::press_escape(state);
+        }
+        BareKey::Escape if state.tab != Tab::Projects => return session_view::stop(state),
         BareKey::Escape | BareKey::Digit(_) => return Task::none(),
         BareKey::Enter if state.tab == Tab::Session => return flow::press_enter(state),
         BareKey::Enter if state.tab == Tab::Spec => return flow::press_enter_on_spec(state),
@@ -1105,8 +1110,8 @@ mod tests {
     use iced::{Point, Rectangle, Size};
     use iced_test::simulator;
     use partitur_core::testing::{
-        FixedClock, MemoryGit, MemoryStore, NotifierCall, RecordingBackend, RecordingNotifier,
-        RecordingReply, RecordingUpdates, single_claude,
+        Call, FixedClock, MemoryGit, MemoryStore, NotifierCall, RecordingBackend,
+        RecordingNotifier, RecordingReply, RecordingUpdates, single_claude,
     };
     use partitur_core::{
         AgentUpdate, App, BackendEvent, Drawing, DrawingKind, GitRequestId, GlobalSettings,
@@ -2229,6 +2234,139 @@ mod tests {
         assert_eq!(state.tab, Tab::Projects);
         assert_eq!(state.jump, None);
         assert_eq!(state.error, None);
+    }
+
+    /// How many cancels `backend` was asked for.
+    fn cancels(backend: &RecordingBackend) -> usize {
+        backend
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, Call::Cancel { .. }))
+            .count()
+    }
+
+    #[test]
+    fn escape_stops_the_running_turn_on_the_session_and_env_tabs() {
+        for tab in [Tab::Session, Tab::Env] {
+            let mut fixture = plain();
+            fixture.state.tab = tab;
+
+            apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+
+            assert_eq!(cancels(&fixture.backend), 1, "{tab:?}");
+            assert_eq!(fixture.state.error, None);
+            assert_eq!(fixture.state.tab, tab);
+        }
+    }
+
+    #[test]
+    fn escape_stops_the_running_turn_on_the_spec_tab() {
+        let mut fixture = plain();
+        let session = fixture.session.clone();
+        crate::test_support::end_at_the_design(&mut fixture.state, &session);
+        fixture.state.app.submit_prompt("Go on").unwrap();
+        assert!(fixture.state.app.session_view().unwrap().running());
+        fixture.state.tab = Tab::Spec;
+
+        apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+
+        assert_eq!(cancels(&fixture.backend), 1);
+        assert_eq!(fixture.state.error, None);
+    }
+
+    #[test]
+    fn escape_closes_the_review_tabs_menu_before_it_stops_the_turn() {
+        let mut fixture = crate::test_support::reviewed();
+        fixture.state.app.submit_prompt("Go on").unwrap();
+        crate::test_support::settle_files(&mut fixture.state, &fixture.files);
+        assert!(fixture.state.app.session_view().unwrap().running());
+        apply(&mut fixture.state, [Message::SelectTab(Tab::Review)]);
+        assert_eq!(fixture.state.tab, Tab::Review);
+        apply(
+            &mut fixture.state,
+            [Message::Review(ReviewMessage::Menu(
+                review_view::Menu::Commits,
+            ))],
+        );
+        let before = cancels(&fixture.backend);
+
+        apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+        assert_eq!(cancels(&fixture.backend), before, "the menu takes Escape");
+
+        apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+        assert_eq!(cancels(&fixture.backend), before + 1);
+    }
+
+    #[test]
+    fn escape_on_an_idle_session_does_nothing() {
+        let mut fixture = plain();
+        let session = fixture.session.clone();
+        crate::test_support::end_turn(&mut fixture.state, &session);
+        fixture.state.tab = Tab::Session;
+        let calls = fixture.backend.calls().len();
+
+        apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+
+        assert_eq!(fixture.backend.calls().len(), calls);
+        assert_eq!(fixture.state.error, None);
+    }
+
+    #[test]
+    fn escape_on_the_projects_tab_does_not_stop_the_turn() {
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Projects;
+
+        apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+
+        assert_eq!(cancels(&fixture.backend), 0);
+    }
+
+    #[test]
+    fn escape_closes_what_is_open_before_it_stops_a_turn() {
+        // The jump panel.
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Session;
+        apply(&mut fixture.state, [Message::Jump(JumpMessage::Open)]);
+        assert!(fixture.state.jump.is_some());
+        apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+        assert!(fixture.state.jump.is_none());
+        assert_eq!(cancels(&fixture.backend), 0, "jump panel");
+
+        // The title field.
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Projects;
+        let session = fixture.session.clone();
+        apply(
+            &mut fixture.state,
+            [Message::Projects(ProjectsMessage::StartRename(session))],
+        );
+        apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+        assert_eq!(fixture.state.projects.renaming, None);
+        assert_eq!(cancels(&fixture.backend), 0, "title field");
+
+        // A question asked while the turn runs.
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Session;
+        let question = partitur_core::Question {
+            text: "Merge or PR?".into(),
+            options: ["Merge", "PR"]
+                .into_iter()
+                .map(|label| partitur_core::QuestionOption {
+                    label: label.into(),
+                    description: None,
+                })
+                .collect(),
+        };
+        crate::test_support::deliver_tool(
+            &mut fixture.state,
+            fixture.session.clone(),
+            PartiturTool::AskUser(question),
+        );
+        assert!(fixture.state.app.current_question().is_some());
+        apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+        assert!(fixture.state.app.current_question().is_none());
+        assert_eq!(cancels(&fixture.backend), 0, "question");
+        assert!(fixture.state.app.session_view().unwrap().running());
     }
 
     #[test]

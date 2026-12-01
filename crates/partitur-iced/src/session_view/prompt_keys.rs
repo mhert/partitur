@@ -2,7 +2,8 @@
 //! text), Shift+Enter breaks the line, the tab shortcuts switch tabs instead of typing their
 //! digit, and Ctrl+K opens the jump panel instead of typing its letter. The platform's word
 //! modifier (Ctrl, ⌥ on macOS) with Backspace or Delete deletes the word before or after the
-//! cursor, or only the selection when there is one. Everything else edits as usual.
+//! cursor, or only the selection when there is one. Escape is left to the window, where it
+//! stops the running turn, and the box keeps the focus. Everything else edits as usual.
 //!
 //! [`PromptKeys`] is what the binding needs to know about the box beyond the key itself; it
 //! is taken from the box's content where the box is drawn.
@@ -59,6 +60,9 @@ pub(super) fn binding(press: text_editor::KeyPress, keys: &PromptKeys) -> Option
         } else {
             Binding::Custom(Message::Session(SessionMessage::Submit))
         }),
+        // Escape stops the running turn, which the window decides; the box lets it through
+        // and keeps the focus instead of giving it up.
+        keyboard::Key::Named(key::Named::Escape) if press.modifiers.is_empty() => None,
         keyboard::Key::Named(key::Named::Backspace) if jump => Some(if keys.selection {
             Binding::Backspace
         } else {
@@ -155,6 +159,20 @@ mod tests {
             binding(key_press(Key::Named(key::Named::Delete), jump()), &keys),
             Some(Binding::Delete)
         );
+    }
+
+    #[test]
+    fn escape_leaves_the_prompt_to_the_window_without_unfocusing() {
+        for running in [true, false] {
+            let keys = PromptKeys { running, ..IDLE };
+            assert_eq!(
+                binding(
+                    key_press(Key::Named(key::Named::Escape), Modifiers::empty()),
+                    &keys
+                ),
+                None
+            );
+        }
     }
 
     #[test]
