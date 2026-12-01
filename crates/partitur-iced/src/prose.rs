@@ -30,8 +30,9 @@ pub(crate) trait LinkTarget: 'static {
     /// The message a click on the link to `uri` sends.
     fn message(uri: markdown::Uri) -> Message;
 
-    /// The message that copies `text`, `None` where nothing can be copied.
-    fn copy(_text: &str) -> Option<Message> {
+    /// What makes the message that copies a text, `None` where nothing can be copied. A
+    /// button builds the message only when it is clicked, so drawing copies no text.
+    fn copy() -> Option<fn(String) -> Message> {
         None
     }
 }
@@ -68,13 +69,18 @@ pub(crate) fn copied_code(code: &str) -> &str {
     code.strip_suffix('\n').unwrap_or(code)
 }
 
-/// A small copy button that sends `message`, reading [`COPIED`] when `copied` and [`COPY`]
-/// otherwise.
-pub(crate) fn copy_button<'a>(message: Message, copied: bool) -> Element<'a, Message> {
+/// A small copy button that sends what `copy` makes of `source` when it is clicked, reading
+/// [`COPIED`] when `copied` and [`COPY`] otherwise. The text is copied into the message only
+/// on the click, not each time the button is drawn.
+pub(crate) fn copy_button(
+    source: &str,
+    copy: fn(String) -> Message,
+    copied: bool,
+) -> Element<'_, Message> {
     button(text(if copied { COPIED } else { COPY }).size(theme::SMALL))
         .padding([2, 8])
         .style(style::floating_button)
-        .on_press(message)
+        .on_press_with(move || copy(source.to_owned()))
         .into()
 }
 
@@ -153,10 +159,10 @@ impl<'a, 'c: 'a, Links: LinkTarget> markdown::Viewer<'a, Message> for Prose<'c, 
             .padding(settings.code_size.0 / 4.0)
             .class(<Theme as markdown::Catalog>::code_block());
         let code = copied_code(code);
-        match Links::copy(code) {
-            Some(message) => hover(
+        match Links::copy() {
+            Some(copy) => hover(
                 block,
-                container(copy_button(message, self.copied == Some(code)))
+                container(copy_button(code, copy, self.copied == Some(code)))
                     .padding(settings.code_size.0 / 2.0)
                     .align_right(Length::Fill),
             ),

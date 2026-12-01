@@ -578,10 +578,7 @@ pub(super) fn answer<'a>(
         Some(items) => markdown::view_with(items, *answers, &Prose::<InAnswer>::copying(copied)),
         None => selectable::text(answer).line_height(LINE).into(),
     };
-    let copy = prose::copy_button(
-        Message::Session(SessionMessage::Copy(answer.to_owned())),
-        copied == Some(answer),
-    );
+    let copy = prose::copy_button(answer, copy_message, copied == Some(answer));
     hover(
         shown,
         container(copy)
@@ -598,9 +595,14 @@ impl LinkTarget for InAnswer {
         Message::Session(SessionMessage::LinkClicked(uri))
     }
 
-    fn copy(text: &str) -> Option<Message> {
-        Some(Message::Session(SessionMessage::Copy(text.to_owned())))
+    fn copy() -> Option<fn(String) -> Message> {
+        Some(copy_message)
     }
+}
+
+/// The message that copies `text` from the transcript.
+fn copy_message(text: String) -> Message {
+    Message::Session(SessionMessage::Copy(text))
 }
 
 /// The event row of the kind `kind` for the `words` of the entry at `index`: the agent's
