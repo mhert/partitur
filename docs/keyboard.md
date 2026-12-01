@@ -69,7 +69,11 @@ command key.
   attaches copied files and a copied image and pastes other copied text; `Ctrl Shift V`
   always pastes the text (see [Attaching files](sessions.md#attaching-files)).
   `Ctrl Backspace` and `Ctrl Delete` delete the word before and after the cursor (`⌥⌫` and
-  `⌥⌦` on macOS); with text selected they delete just the selection.
+  `⌥⌦` on macOS); with text selected they delete just the selection. In an empty prompt `↑`
+  fills in the last prompt you sent in this session and further `↑` goes further back; `↓`
+  comes forward again and past the newest leaves the box empty. Only the text comes back, not
+  the attachments. Editing the recalled text ends the recall, and the arrows move the cursor
+  again.
 - On the Session tab, while the session's [question](sessions.md#questions) card is open, `1`
   to `6` pick the option of that number when the cursor is in no field (in a field a digit is
   just a digit), `Enter` in its `Other` field sends what you typed, and `Escape` cancels the

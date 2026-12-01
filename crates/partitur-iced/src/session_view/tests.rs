@@ -4334,3 +4334,92 @@ fn sending_gives_the_prompt_the_focus_again() {
     // The transcript snaps to its end and the box takes the focus.
     assert_eq!(task.units(), 2);
 }
+
+/// A fixture whose session sent the prompts `first` and then `second`, its turn over.
+fn two_sent_prompts() -> Fixture {
+    fixture([
+        TranscriptRecord::UserText("first".into()),
+        TranscriptRecord::AgentText("One.".into()),
+        TranscriptRecord::UserText("second".into()),
+        TranscriptRecord::AgentText("Two.".into()),
+    ])
+}
+
+fn recall(step: RecallStep) -> Message {
+    session(SessionMessage::Recall(step))
+}
+
+#[test]
+fn up_fills_in_the_last_prompt_and_an_edit_ends_the_recall() {
+    let mut fixture = two_sent_prompts();
+
+    apply(&mut fixture.state, [recall(RecallStep::Older)]);
+    assert_eq!(fixture.state.session.prompt.text().trim_end(), "second");
+    apply(&mut fixture.state, [recall(RecallStep::Older)]);
+    assert_eq!(fixture.state.session.prompt.text().trim_end(), "first");
+    apply(&mut fixture.state, [recall(RecallStep::Older)]);
+    assert_eq!(fixture.state.session.prompt.text().trim_end(), "first");
+    apply(&mut fixture.state, [recall(RecallStep::Newer)]);
+    assert_eq!(fixture.state.session.prompt.text().trim_end(), "second");
+    assert!(fixture.state.session.recall.is_some());
+
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Prompt(text_editor::Action::Edit(
+            text_editor::Edit::Insert('!'),
+        )))],
+    );
+    assert_eq!(fixture.state.session.recall, None);
+    assert_eq!(fixture.state.session.prompt.text().trim_end(), "second!");
+}
+
+#[test]
+fn moving_the_cursor_keeps_the_recall() {
+    let mut fixture = two_sent_prompts();
+    apply(&mut fixture.state, [recall(RecallStep::Older)]);
+
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Prompt(text_editor::Action::Move(
+            text_editor::Motion::Home,
+        )))],
+    );
+
+    assert!(fixture.state.session.recall.is_some());
+}
+
+#[test]
+fn down_past_the_newest_empties_the_prompt() {
+    let mut fixture = two_sent_prompts();
+    apply(&mut fixture.state, [recall(RecallStep::Older)]);
+
+    apply(&mut fixture.state, [recall(RecallStep::Newer)]);
+
+    assert_eq!(fixture.state.session.prompt.text().trim_end(), "");
+    assert_eq!(fixture.state.session.recall, None);
+}
+
+#[test]
+fn up_with_no_history_leaves_the_prompt_empty() {
+    let mut fixture = fixture(Vec::new());
+
+    apply(&mut fixture.state, [recall(RecallStep::Older)]);
+
+    assert_eq!(fixture.state.session.prompt.text().trim_end(), "");
+    assert_eq!(fixture.state.session.recall, None);
+}
+
+#[test]
+fn up_in_the_empty_prompt_box_recalls_through_the_window() {
+    let mut fixture = two_sent_prompts();
+    let mut ui = simulator(view(&fixture.state));
+    ui.click(Id::new(PROMPT)).unwrap();
+    let _ = ui.tap_key(key::Named::ArrowUp);
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        messages.contains(&recall(RecallStep::Older)),
+        "{messages:?}"
+    );
+    apply(&mut fixture.state, messages);
+    assert_eq!(fixture.state.session.prompt.text().trim_end(), "second");
+}

@@ -55,6 +55,7 @@ mod entries;
 mod prompt_keys;
 mod proposal;
 pub(crate) mod question;
+mod recall;
 mod row_cache;
 mod rows;
 mod timeline;
@@ -65,6 +66,8 @@ mod workflow_rows;
 pub(crate) use proposal::refresh_checks;
 pub use proposal::{ProposalDraft, ProposalMessage};
 pub use question::QuestionMessage;
+use recall::Recall;
+pub use recall::RecallStep;
 use row_cache::RowCache;
 pub(crate) use widget::page;
 use window::{Heights, Kept};
@@ -195,6 +198,8 @@ pub struct SessionState {
     pub(crate) shown: Option<Kept>,
     /// Whether the user selects text in the transcript, or holds a press that may.
     pub(crate) selecting: bool,
+    /// The sent prompt ↑ or ↓ filled into the prompt box, until the user edits it.
+    pub(crate) recall: Option<Recall>,
 }
 
 impl Default for SessionState {
@@ -219,6 +224,7 @@ impl Default for SessionState {
             rows: RowCache::default(),
             shown: None,
             selecting: false,
+            recall: None,
         }
     }
 }
@@ -238,6 +244,13 @@ impl SessionState {
         self.question_drafts
             .retain(|(session, _), _| !sessions.contains(session));
         self.previews.forget(sessions);
+        if self
+            .recall
+            .as_ref()
+            .is_some_and(|recall| sessions.contains(&recall.session))
+        {
+            self.recall = None;
+        }
         for session in sessions {
             self.markdown.forget(session);
             self.heights.forget(session);
@@ -254,6 +267,8 @@ pub enum SessionMessage {
     Submit,
     /// The user asked to stop the running turn.
     Stop,
+    /// The user pressed ↑ or ↓ in an empty or recalled prompt.
+    Recall(RecallStep),
     /// The user asked to attach files; the file dialog opens.
     Attach,
     /// The file dialog closed with these files, none when it was cancelled.
@@ -500,7 +515,14 @@ pub fn update(state: &mut State, message: SessionMessage) -> Task<Message> {
         return Task::none();
     }
     match message {
-        SessionMessage::Prompt(action) => session.prompt.perform(action),
+        SessionMessage::Prompt(action) => {
+            // Editing the recalled text makes it the user's own draft.
+            if action.is_edit() {
+                session.recall = None;
+            }
+            session.prompt.perform(action);
+        }
+        SessionMessage::Recall(step) => recall_prompt(state, step),
         SessionMessage::Submit => return submit(state),
         SessionMessage::Prepared {
             session: id,
@@ -733,6 +755,7 @@ fn starts_input(message: &SessionMessage) -> bool {
     matches!(
         message,
         SessionMessage::Prompt(_)
+            | SessionMessage::Recall(_)
             | SessionMessage::Submit
             | SessionMessage::Attach
             | SessionMessage::RemoveAttachment(_)
@@ -987,6 +1010,29 @@ fn composer<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> Elemen
         .into()
 }
 
+/// Steps the recall of the current session's sent prompts as `step` asks, filling the
+/// recalled prompt into the box with the cursor at its end, or emptying the box past the
+/// newest. Without a sent prompt nothing changes.
+fn recall_prompt(state: &mut State, step: RecallStep) {
+    let Some(model) = state.app.session_view() else {
+        return;
+    };
+    let prompts = recall::sent_prompts(&model.entries);
+    if prompts.is_empty() {
+        return;
+    }
+    let session = &mut state.session;
+    session.recall = recall::step(session.recall.as_ref(), &model.id, &prompts, step);
+    session.prompt = match &session.recall {
+        Some(recall) => {
+            let mut prompt = text_editor::Content::with_text(&recall.filled);
+            prompt.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
+            prompt
+        }
+        None => text_editor::Content::new(),
+    };
+}
+
 /// Whether the shown session waits for a decision a bare key makes on the Session tab: an
 /// open question (the digits), an open gate or an undecided proposed split (Enter). The
 /// prompt box then does not take the focus by itself, so those keys reach the window.
@@ -1032,7 +1078,11 @@ fn prompt_frame<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> El
     // The box keeps its action handler while the prompt is being prepared, so it still takes
     // its keys (Enter and digits would reach the window's shortcuts otherwise); `update`
     // ignores the edits and the sending then.
-    let keys = prompt_keys::PromptKeys::of(&state.prompt, running);
+    let keys = prompt_keys::PromptKeys::of(
+        &state.prompt,
+        running,
+        prompt_keys::recall_ready(&state.prompt, state.recall.as_ref(), &model.id),
+    );
     let editor = text_editor(&state.prompt)
         .id(PROMPT)
         .placeholder(placeholder(model))

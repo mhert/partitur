@@ -4,7 +4,9 @@
 //! modifier (Ctrl, ⌥ on macOS) with Backspace or Delete deletes the word before or after the
 //! cursor, or only the selection when there is one. Escape is left to the window, where it
 //! stops the running turn, and the box keeps the focus. Alt+↑ and Alt+↓ open the session
-//! above or below, as they do outside the box. Everything else edits as usual.
+//! above or below, as they do outside the box. In an empty box, or one that holds a recalled
+//! prompt unchanged, ↑ and ↓ recall the prompts sent before (see `recall`). Everything else
+//! edits as usual.
 //!
 //! [`PromptKeys`] is what the binding needs to know about the box beyond the key itself; it
 //! is taken from the box's content where the box is drawn.
@@ -15,7 +17,10 @@ use iced::widget::text_editor::{self, Binding, Motion};
 use crate::app::{self, Message, Neighbour};
 use crate::jump::JumpMessage;
 
+use partitur_core::SessionId;
+
 use super::SessionMessage;
+use super::recall::{Recall, RecallStep};
 
 /// What the prompt box's keys depend on besides the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,14 +34,28 @@ pub(super) struct PromptKeys {
 }
 
 impl PromptKeys {
-    /// The keys' state of the box holding `content`.
-    pub(super) fn of(content: &text_editor::Content, running: bool) -> Self {
+    /// The keys' state of the box holding `content`, with the arrows recalling prompts when
+    /// `recall` holds (see [`recall_ready`]).
+    pub(super) fn of(content: &text_editor::Content, running: bool, recall: bool) -> Self {
         Self {
             running,
             selection: content.selection().is_some(),
-            recall: false,
+            recall,
         }
     }
+}
+
+/// Whether the arrows recall prompts in the box holding `content` of `session`: it is empty,
+/// or it holds the prompt `recall` filled in for that session, unchanged.
+pub(super) fn recall_ready(
+    content: &text_editor::Content,
+    recall: Option<&Recall>,
+    session: &SessionId,
+) -> bool {
+    let text = content.text();
+    let text = text.trim_end_matches('\n');
+    text.is_empty()
+        || recall.is_some_and(|recall| &recall.session == session && recall.filled == text)
 }
 
 /// The binding of one key `press` in the prompt box.
@@ -63,6 +82,19 @@ pub(super) fn binding(press: text_editor::KeyPress, keys: &PromptKeys) -> Option
         )),
         keyboard::Key::Named(key::Named::ArrowDown) if alt_only => {
             Some(Binding::Custom(Message::NeighbourSession(Neighbour::Next)))
+        }
+        // In an empty or recalled box the bare arrows step through the sent prompts.
+        keyboard::Key::Named(key::Named::ArrowUp) if keys.recall && press.modifiers.is_empty() => {
+            Some(Binding::Custom(Message::Session(SessionMessage::Recall(
+                RecallStep::Older,
+            ))))
+        }
+        keyboard::Key::Named(key::Named::ArrowDown)
+            if keys.recall && press.modifiers.is_empty() =>
+        {
+            Some(Binding::Custom(Message::Session(SessionMessage::Recall(
+                RecallStep::Newer,
+            ))))
         }
         keyboard::Key::Named(key::Named::Enter) if !shift => Some(if keys.running {
             Binding::Sequence(Vec::new())
@@ -105,6 +137,9 @@ mod tests {
     use iced::widget::text_editor::{self, Binding, Motion};
 
     use super::{PromptKeys, binding};
+    use partitur_core::SessionId;
+
+    use super::{Recall, RecallStep, SessionMessage, recall_ready};
     use crate::app::{Message, Neighbour};
 
     fn key_press(key: Key, modifiers: Modifiers) -> text_editor::KeyPress {
@@ -210,6 +245,71 @@ mod tests {
             ),
             Some(Binding::Move(Motion::Down))
         );
+    }
+
+    #[test]
+    fn up_in_an_empty_or_recalled_prompt_recalls() {
+        let keys = PromptKeys {
+            recall: true,
+            ..IDLE
+        };
+        let bare = |named| key_press(Key::Named(named), Modifiers::empty());
+        assert_eq!(
+            binding(bare(key::Named::ArrowUp), &keys),
+            Some(Binding::Custom(Message::Session(SessionMessage::Recall(
+                RecallStep::Older
+            ))))
+        );
+        assert_eq!(
+            binding(bare(key::Named::ArrowDown), &keys),
+            Some(Binding::Custom(Message::Session(SessionMessage::Recall(
+                RecallStep::Newer
+            ))))
+        );
+        // Shift and an arrow still select.
+        assert_eq!(
+            binding(
+                key_press(Key::Named(key::Named::ArrowUp), Modifiers::SHIFT),
+                &keys
+            ),
+            Some(Binding::Select(Motion::Up))
+        );
+    }
+
+    #[test]
+    fn up_in_a_typed_prompt_moves_the_cursor() {
+        let bare = |named| key_press(Key::Named(named), Modifiers::empty());
+        assert_eq!(
+            binding(bare(key::Named::ArrowUp), &IDLE),
+            Some(Binding::Move(Motion::Up))
+        );
+        assert_eq!(
+            binding(bare(key::Named::ArrowDown), &IDLE),
+            Some(Binding::Move(Motion::Down))
+        );
+    }
+
+    #[test]
+    fn the_box_is_ready_to_recall_when_empty_or_showing_the_recalled_prompt() {
+        let session = SessionId::new();
+        let recall = Recall {
+            session: session.clone(),
+            depth: 1,
+            filled: "two".into(),
+        };
+        let ready = |text: &str, recall: Option<&Recall>| {
+            let content = text_editor::Content::with_text(text);
+            recall_ready(&content, recall, &session)
+        };
+        assert!(ready("", None));
+        assert!(ready("two", Some(&recall)));
+        assert!(!ready("two!", Some(&recall)));
+        assert!(!ready("draft", None));
+        let elsewhere = Recall {
+            session: SessionId::new(),
+            ..recall.clone()
+        };
+        assert!(!ready("two", Some(&elsewhere)));
     }
 
     #[test]
