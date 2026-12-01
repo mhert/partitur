@@ -107,6 +107,7 @@ use crate::markdown_cache::MarkdownCache;
 use crate::previews::Previews;
 use crate::status_pills::{in_turn, trailing};
 use crate::theme::Tokens;
+use crate::thumbnails::{THUMB_SIDE, Thumbnails};
 use crate::widgets::Widgets;
 use crate::{
     badge, breadcrumb, flow_rail, layout, link, paste, prepare, style, theme, tokens_label,
@@ -196,6 +197,8 @@ pub struct SessionState {
     pub(crate) markdown: MarkdownCache,
     /// The decoded previews of the images the prompts were sent with, by file.
     pub(crate) previews: Previews,
+    /// The thumbnails of the attached images, by file.
+    pub(crate) thumbnails: Thumbnails,
     /// The approval cards' drafts of the undecided proposals, by session and proposal.
     pub(crate) proposals: HashMap<(SessionId, ProposalId), ProposalDraft>,
     /// The answers typed into the `Other` field of the open questions' cards, by session and
@@ -233,6 +236,7 @@ impl Default for SessionState {
             expanded_tools: HashSet::new(),
             markdown: MarkdownCache::default(),
             previews: Previews::default(),
+            thumbnails: Thumbnails::default(),
             proposals: HashMap::new(),
             question_drafts: HashMap::new(),
             scroll: Id::new("transcript"),
@@ -1155,7 +1159,10 @@ fn composer<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> Elemen
     let shown = state.composer(&model.id).unwrap_or(&state.blank);
     let mut composer = keyed_column([]).spacing(8);
     if !shown.attachments.is_empty() || shown.pasting > 0 {
-        composer = composer.push("chips", attachment_chips(&shown.attachments, shown.pasting));
+        composer = composer.push(
+            "chips",
+            attachment_chips(&shown.attachments, shown.pasting, &state.thumbnails),
+        );
     }
     composer
         .push("prompt", prompt_frame(model, shown, state.recall.as_ref()))
@@ -1337,19 +1344,28 @@ fn key_hints<'a>(resume: bool) -> Element<'a, Message> {
     Row::with_children(hints).spacing(10).into()
 }
 
-/// One chip per attached file: its name and a button that removes it. While pasted images
-/// are being saved, one more chip says so.
-fn attachment_chips(attachments: &[PathBuf], pasting: usize) -> Element<'_, Message> {
+/// One chip per attached file: an image's thumbnail once `thumbnails` has it (found by
+/// `thumbnail-<index>`), its name and a button that removes it. While pasted images are being
+/// saved, one more chip says so.
+fn attachment_chips<'a>(
+    attachments: &'a [PathBuf],
+    pasting: usize,
+    thumbnails: &'a Thumbnails,
+) -> Element<'a, Message> {
     let chips = attachments.iter().enumerate().map(|(index, path)| {
         let remove = button(icon(Icon::Close, |tokens| tokens.muted))
             .padding(2)
             .style(style::row_button)
             .on_press(Message::Session(SessionMessage::RemoveAttachment(index)));
         let remove = container(remove).id(format!("remove-attachment-{index}"));
+        let mut line = row![].spacing(4).align_y(Alignment::Center);
+        if let Some(picture) = thumbnails.get(path) {
+            let picture = iced::widget::image(picture.clone()).height(f32::from(THUMB_SIDE));
+            line = line.push(container(picture).id(format!("thumbnail-{index}")));
+        }
         attachment_chip(
-            row![text(file_name(path)).size(theme::SMALL), remove]
-                .spacing(4)
-                .align_y(Alignment::Center),
+            line.push(text(file_name(path)).size(theme::SMALL))
+                .push(remove),
             Padding::from([1, 4]).left(8),
         )
     });

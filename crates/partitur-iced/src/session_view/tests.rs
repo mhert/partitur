@@ -1744,11 +1744,13 @@ fn attachments_show_as_chips_that_can_be_removed() {
     );
 }
 
-/// The first message `task` produces, driven to completion here.
+/// The first message `task` produces, driven to completion here; the thumbnails decoded
+/// alongside are skipped.
 fn first_message(task: Task<Message>) -> Message {
     let mut actions = runtime::task::into_stream(task).unwrap();
     loop {
         match futures::executor::block_on(actions.next()) {
+            Some(runtime::Action::Output(Message::Thumbnail(..))) => {}
             Some(runtime::Action::Output(message)) => return message,
             Some(_) => {}
             None => panic!("the task ended without a message"),
@@ -5001,4 +5003,48 @@ fn a_pasted_image_is_sent_from_the_attachment_folder() {
         })
         .collect();
     assert_eq!(copies.len(), 1, "{copies:?}");
+}
+
+#[test]
+fn an_image_chip_shows_its_thumbnail_and_name() {
+    let mut fixture = fixture(Vec::new());
+    let id = fixture.session.clone();
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Attached(
+            id,
+            vec![PathBuf::from("/tmp/a.png"), PathBuf::from("/tmp/b.txt")],
+        ))],
+    );
+    let picture = iced::widget::image::Handle::from_rgba(1, 1, vec![0, 0, 0, 255]);
+    apply(
+        &mut fixture.state,
+        [Message::Thumbnail(
+            PathBuf::from("/tmp/a.png"),
+            Some(picture),
+        )],
+    );
+
+    let mut ui = simulator(view(&fixture.state));
+    ui.find("a.png").unwrap();
+    ui.find(Id::new("thumbnail-0")).unwrap();
+    ui.find("b.txt").unwrap();
+    assert!(ui.find(Id::new("thumbnail-1")).is_err());
+}
+
+#[test]
+fn an_image_chip_waits_for_its_thumbnail_with_its_name_alone() {
+    let mut fixture = fixture(Vec::new());
+    let id = fixture.session.clone();
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Attached(
+            id,
+            vec![PathBuf::from("/tmp/a.png")],
+        ))],
+    );
+
+    let mut ui = simulator(view(&fixture.state));
+    ui.find("a.png").unwrap();
+    assert!(ui.find(Id::new("thumbnail-0")).is_err());
 }

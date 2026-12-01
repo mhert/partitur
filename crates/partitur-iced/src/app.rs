@@ -46,7 +46,7 @@ use crate::session_view::{self, SessionMessage, SessionState, question};
 use crate::spec_view::state::{self as flow, FlowMessage, FlowState};
 use crate::viewer::{self, Prepared, Shown, Viewer};
 use crate::widgets::{self, WidgetViewMessage, Widgets};
-use crate::{bridge, layout, notices, previews, spec_view, theme, toolbar, updates};
+use crate::{bridge, layout, notices, previews, spec_view, theme, thumbnails, toolbar, updates};
 
 /// The views the toolbar switches between.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +192,8 @@ pub enum Message {
     Shown(Shown, Result<Prepared, String>),
     /// The preview file of a sent image at the path was read and decoded, or could not be.
     Preview(PathBuf, Option<image::Handle>),
+    /// The thumbnail of an attached image was decoded, or could not be.
+    Thumbnail(PathBuf, Option<image::Handle>),
     /// The viewer is closed.
     CloseViewer,
     /// Something failed that the user should know about.
@@ -485,7 +487,8 @@ fn prompt_focus_due(before: &OnScreen, after: &OnScreen) -> bool {
 
 /// What follows every message that is not streamed, as [`update`] describes: the current
 /// session's composer exists, the Session tab's window of rows, the widgets and the previews follow the current session, whose view
-/// is built once for all three. Returns the work that loads the previews.
+/// is built once for all three, and the thumbnails follow its composer's attachments. Returns
+/// the work that loads the previews and the thumbnails.
 pub(crate) fn follow_up(state: &mut State) -> Task<Message> {
     // The view has only `&State`, so the shown session's composer is made here.
     if let Some(current) = state.app.current_session() {
@@ -502,7 +505,16 @@ pub(crate) fn follow_up(state: &mut State) -> Task<Message> {
         &state.session,
         model,
     );
-    previews::sync(&mut state.session.previews, model)
+    let previews = previews::sync(&mut state.session.previews, model);
+    let session = &mut state.session;
+    let attachments = state
+        .app
+        .current_session()
+        .and_then(|current| session.composers.get(&current))
+        .map(|composer| composer.attachments.as_slice())
+        .unwrap_or_default();
+    let thumbnails = thumbnails::sync(&mut session.thumbnails, attachments);
+    Task::batch([previews, thumbnails])
 }
 
 /// Tells the core whether the Env tab is open after a message that left `before` showing,
@@ -656,6 +668,10 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Preview(path, picture) => previews::landed(state, path, picture),
+        Message::Thumbnail(path, picture) => {
+            state.session.thumbnails.keep(path, picture);
+            Task::none()
+        }
         Message::CloseViewer => {
             viewer::close(state);
             Task::none()

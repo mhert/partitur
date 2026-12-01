@@ -44,6 +44,7 @@ pub(crate) mod spec_view;
 mod status_pills;
 pub(crate) mod style;
 pub(crate) mod theme;
+mod thumbnails;
 pub(crate) mod tokens_label;
 pub(crate) mod toolbar;
 mod updates;

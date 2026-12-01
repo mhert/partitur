@@ -250,7 +250,9 @@ Calls to these tools are allowed without asking.
   session. On Linux and macOS that folder is created for you alone, and one that other users
   can reach is refused. A paste or a file dialog that finishes after you switched to another
   session lands in the session it was started in.
-- Each attachment is a chip above the prompt box, with a button that removes it.
+- Each attachment is a chip above the prompt box, with a button that removes it. The chip of
+  an image shows a small picture of it beside its name once it is decoded, which never holds
+  up the window; until then, and for any other file, the chip shows only the name.
 - PNG, JPEG, GIF and WebP files go to the agent inline as images; any other file goes as a
   link the agent reads itself.
 - A sent prompt shows a preview of each image and the names of its other files. An image
