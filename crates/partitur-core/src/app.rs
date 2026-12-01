@@ -87,6 +87,7 @@ mod split;
 pub(crate) mod test_support;
 mod titles;
 mod tools;
+mod unread;
 mod updates;
 mod workflow;
 mod workspace;
@@ -1131,7 +1132,7 @@ impl App {
     /// [the history could not be read](SessionViewModel::load_failed) until the session is
     /// selected again, which loads it again. Selecting it withdraws its desktop notification
     /// and those of its children's permission requests, and counts what it notified for as
-    /// seen.
+    /// seen. Selecting it counts its agent messages as read.
     ///
     /// # Errors
     ///
@@ -1139,6 +1140,10 @@ impl App {
     /// unchanged then.
     pub fn select_session(&mut self, session: SessionId) -> Result<(), AppError> {
         self.start_load(&session)?;
+        if self.note_read(&session) {
+            let project = self.session(&session)?.project.clone();
+            self.save_sessions(&project);
+        }
         self.notices_opened(&session);
         self.current = Some(session);
         Ok(())
@@ -3270,8 +3275,9 @@ impl App {
     }
 
     /// Queues `record` for the history of `session`, a session of `project`, and applies it
-    /// to the session's [history marks](HistoryMarks). When they change, the session list
-    /// is saved after the record, so the stored marks say what the history holds.
+    /// to the session's [history marks](HistoryMarks) and its unread flag. When either
+    /// changes, the session list is saved once after the record, so the stored marks say what
+    /// the history holds.
     fn append(&mut self, project: &ProjectId, session: SessionId, record: TranscriptRecord) {
         let marked = self
             .sessions
@@ -3279,12 +3285,13 @@ impl App {
             .find(|marked| marked.id == session)
             .and_then(|marked| marked.history.as_mut())
             .is_some_and(|marks| marks.apply(&record));
+        let unread = self.note_unread(&session, &record);
         self.queue.send(StoreCommand::Append {
             project: project.clone(),
             session,
             record,
         });
-        if marked {
+        if marked | unread {
             self.save_sessions(project);
         }
     }
