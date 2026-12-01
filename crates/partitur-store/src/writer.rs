@@ -1519,6 +1519,24 @@ mod tests {
     }
 
     #[test]
+    fn only_sessions_whose_file_does_not_cover_the_whole_history_are_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let current = history(dir.path(), &[user("One")]);
+        let length = history_len(dir.path(), &current.0, &current.1);
+        write_search(dir.path(), &current, length, "\nU one");
+        let behind = history(dir.path(), &[user("Two")]);
+        write_search(dir.path(), &behind, 0, "");
+        let without = history(dir.path(), &[user("Three")]);
+
+        let mut found = missing(&StatePaths::under(dir.path()));
+
+        found.sort_by_key(|(_, session)| session.to_string());
+        let mut expected = vec![behind, without];
+        expected.sort_by_key(|(_, session)| session.to_string());
+        assert_eq!(found, expected);
+    }
+
+    #[test]
     fn backfill_builds_missing_files_and_reports_indexed() {
         let dir = tempfile::tempdir().unwrap();
         let first = history(dir.path(), &[user("One")]);
