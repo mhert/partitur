@@ -58,6 +58,8 @@ command key.
   [interrupted](sessions.md#interrupted-sessions) session `Enter` resumes it. `Ctrl V` (`Cmd V` on macOS)
   attaches copied files and a copied image and pastes other copied text; `Ctrl Shift V`
   always pastes the text (see [Attaching files](sessions.md#attaching-files)).
+  `Ctrl Backspace` and `Ctrl Delete` delete the word before and after the cursor (`⌥⌫` and
+  `⌥⌦` on macOS); with text selected they delete just the selection.
 - On the Session tab, while the session's [question](sessions.md#questions) card is open, `1`
   to `6` pick the option of that number when the cursor is in no field (in a field a digit is
   just a digit), `Enter` in its `Other` field sends what you typed, and `Escape` cancels the

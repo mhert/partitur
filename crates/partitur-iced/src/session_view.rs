@@ -52,6 +52,7 @@ const LOAD_FAILED: &str =
     "This session's history could not be read. Select the session again to retry.";
 
 mod entries;
+mod prompt_keys;
 mod proposal;
 pub(crate) mod question;
 mod row_cache;
@@ -74,7 +75,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use iced::keyboard::{self, key};
 use iced::widget::{
     Column, Id, Row, Space, button, column, container, keyed_column, markdown, operation,
     pick_list, row, scrollable, space, stack, text, text_editor, toggler,
@@ -998,11 +998,12 @@ fn prompt_frame<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> El
     // The box keeps its action handler while the prompt is being prepared, so it still takes
     // its keys (Enter and digits would reach the window's shortcuts otherwise); `update`
     // ignores the edits and the sending then.
+    let keys = prompt_keys::PromptKeys::of(&state.prompt, running);
     let editor = text_editor(&state.prompt)
         .id(PROMPT)
         .placeholder(placeholder(model))
         .on_action(|action| Message::Session(SessionMessage::Prompt(action)))
-        .key_binding(move |press| prompt_binding(press, running))
+        .key_binding(move |press| prompt_keys::binding(press, &keys))
         .padding(0)
         .line_height(Pixels(theme::LINE_HEIGHT))
         .max_height(PROMPT_MAX_HEIGHT)
@@ -1303,47 +1304,6 @@ fn bare_picker(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
         // The row lies on the window's background, so this fill does not show.
         background: tokens.bg.into(),
         border: Border::default(),
-    }
-}
-
-/// The prompt box's keys: Enter sends (and does nothing while a turn is `running`, keeping
-/// the text), Shift+Enter breaks the line, the tab shortcuts switch tabs instead of typing
-/// their digit, and Ctrl+F opens the search panel instead of typing its letter. Everything
-/// else edits as usual.
-///
-/// Enter stays with the box even while it does nothing: a key the box lets through goes
-/// to the window, where Enter approves a proposed split.
-fn prompt_binding(
-    press: text_editor::KeyPress,
-    running: bool,
-) -> Option<text_editor::Binding<Message>> {
-    if !matches!(press.status, text_editor::Status::Focused { .. }) {
-        return None;
-    }
-    if let Some(tab) = app::tab_shortcut(&press.key, press.physical_key, press.modifiers) {
-        return Some(text_editor::Binding::Custom(Message::SelectTab(tab)));
-    }
-    if app::jump_shortcut(&press.key, press.physical_key, press.modifiers) {
-        return Some(text_editor::Binding::Custom(Message::Jump(
-            JumpMessage::Open,
-        )));
-    }
-    let shift = press.modifiers.shift();
-    match press.key.as_ref() {
-        keyboard::Key::Named(key::Named::Enter) if !shift => Some(if running {
-            text_editor::Binding::Sequence(Vec::new())
-        } else {
-            text_editor::Binding::Custom(Message::Session(SessionMessage::Submit))
-        }),
-        _ => match text_editor::Binding::from_key_press(press) {
-            // Shift keeps the text box's own paste: plain text, even when the clipboard
-            // also holds an image, as office programs offer for copied text.
-            Some(text_editor::Binding::Paste) if shift => Some(text_editor::Binding::Paste),
-            Some(text_editor::Binding::Paste) => Some(text_editor::Binding::Custom(
-                Message::Session(SessionMessage::Paste),
-            )),
-            other => other,
-        },
     }
 }
 
