@@ -16,7 +16,9 @@
 //! the first prompt started with as a chip, the title on one line, the repository the
 //! session works in, a pill for an orchestrator and a pill when a session below waits for
 //! the user, clipped when they outgrow the cell; the title's tooltip is the first prompt,
-//! cut to its first lines so it stays under the row.
+//! cut to its first lines so it stays under the row. A session whose agent sent a message
+//! since the user last showed it has a dot before all that and its title in the medium
+//! weight, until it is opened.
 //! A spawned session sits one level deeper than its parent and leads with its repository.
 //! An orchestrator starts folded: under it a row sums up its children,
 //! `2 children · api running · web idle`. A click anywhere on a row but on its chevron opens
@@ -1128,7 +1130,13 @@ fn title_cell<'a>(
         .as_ref()
         .filter(|(renamed, _)| renamed == &session.id)
         .map_or_else(
-            || title_text(session, highlighted && !leads_with_repository, title_ink),
+            || {
+                title_text(
+                    session,
+                    (highlighted && !leads_with_repository) || session.unread,
+                    title_ink,
+                )
+            },
             |(_, typed)| rename_field(session, typed),
         );
     let repository: Option<Element<'a, Message>> = (!session.scope_label.is_empty()).then(|| {
@@ -1149,6 +1157,9 @@ fn title_cell<'a>(
     };
     // The skill chip sits closer to what follows it than the parts of the row do.
     let mut lead = Row::new().spacing(SKILL_GAP).align_y(Alignment::Center);
+    if session.unread {
+        lead = lead.push(unread_dot(format!("unread-{}", session.id)));
+    }
     if let Some(skill) = &session.skill {
         lead = lead.push(
             text(skill.clone())
@@ -1184,6 +1195,14 @@ fn title_cell<'a>(
 
 /// The title of `session`, cut to [`TITLE_BUDGET`] characters and never wrapped, with the
 /// first prompt as its tooltip. It is drawn in `ink`, in the medium weight when `strong`.
+/// The dot before the title of a session whose agent sent a message since the user last
+/// showed it, in a container with the id `id`.
+pub(crate) fn unread_dot<'a>(id: String) -> Element<'a, Message> {
+    container(badge::dot(|tokens| tokens.running.fg))
+        .id(id)
+        .into()
+}
+
 fn title_text<'a>(session: &SessionNode, strong: bool, ink: Ink) -> Element<'a, Message> {
     let font = if strong { theme::UI_MEDIUM } else { theme::UI };
     let label = text(keep_start(&session.title, TITLE_BUDGET))

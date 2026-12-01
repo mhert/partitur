@@ -25,13 +25,14 @@
 //! searched too. A shorter query that matches no title says `No session matches`.
 //!
 //! A row names the session, then its project and, for a spawned session, the session it
-//! was spawned from, and carries its status pill. One row is highlighted; the arrow keys
-//! move the highlight over both parts as one list, and it then stays on its session when a
-//! change of status or a new answer reorders the list, Enter or a click opens the session on
-//! the Session tab, and Escape or a click on the backdrop closes the panel, which forgets its
-//! query and its search. Archived sessions are left out of both parts unless the
-//! `include archived` box under the list is checked; then they follow the live ones, their
-//! titles muted and the date they were archived beside them.
+//! was spawned from, and carries its status pill; a session whose agent sent a message since
+//! the user last showed it has a dot before its title, which is in the medium weight. One row
+//! is highlighted; the arrow keys move the highlight over both parts as one list, and it then
+//! stays on its session when a change of status or a new answer reorders the list, Enter or a
+//! click opens the session on the Session tab, and Escape or a click on the backdrop closes
+//! the panel, which forgets its query and its search. Archived sessions are left out of both
+//! parts unless the `include archived` box under the list is checked; then they follow the
+//! live ones, their titles muted and the date they were archived beside them.
 
 use iced::widget::{
     Column, Row, button, checkbox, column, container, operation, space, text, text_input,
@@ -426,10 +427,24 @@ fn row<'a>(target: &JumpEntry, highlighted: bool) -> Element<'a, Message> {
         (false, None) => (|tokens| tokens.text_soft, |tokens| tokens.muted),
         (false, Some(_)) => (|tokens| tokens.muted, |tokens| tokens.muted),
     };
-    let mut line = Row::new()
-        .spacing(PART_GAP)
-        .align_y(Alignment::Center)
-        .push(text(keep_start(&target.title, TITLE_BUDGET)).style(style::ink(title_ink)))
+    let mut line = Row::new().spacing(PART_GAP).align_y(Alignment::Center);
+    if target.unread {
+        line = line.push(projects_view::unread_dot(format!(
+            "jump-unread-{}",
+            target.id
+        )));
+    }
+    let font = if target.unread {
+        theme::UI_MEDIUM
+    } else {
+        theme::UI
+    };
+    line = line
+        .push(
+            text(keep_start(&target.title, TITLE_BUDGET))
+                .font(font)
+                .style(style::ink(title_ink)),
+        )
         .push(
             text(keep_start(&context(target), CONTEXT_BUDGET))
                 .size(theme::SMALL)
@@ -539,6 +554,7 @@ mod tests {
             archived: None,
             step: None,
             review_waiting: false,
+            unread: false,
         }
     }
 
@@ -669,6 +685,28 @@ mod tests {
             )
             .is_ok();
         assert!(pill);
+    }
+
+    #[test]
+    fn a_row_of_an_unread_session_shows_a_dot() {
+        let (mut fixture, other, _dir) = open_panel();
+        fixture
+            .state
+            .app
+            .record(
+                &other,
+                &partitur_core::TranscriptRecord::AgentText("done".into()),
+            )
+            .unwrap();
+
+        let mut ui = simulator(window(&fixture.state));
+
+        ui.find(Id::from(format!("jump-unread-{other}"))).unwrap();
+        let orchestrator = fixture.orchestrator.clone();
+        assert!(
+            ui.find(Id::from(format!("jump-unread-{orchestrator}")))
+                .is_err()
+        );
     }
 
     #[test]

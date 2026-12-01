@@ -9,7 +9,8 @@
 //! running ones, then failed, interrupted and idle ones, and done ones and those waiting for
 //! their orchestrator last. Among sessions that stand alike a title match comes first, then
 //! one elsewhere in one piece, then a scattered one, and equally good ones keep the tree's
-//! order. The list holds at most [`JumpModel::ROWS`] entries, cut after the ranking.
+//! order. The list holds at most [`JumpModel::ROWS`] entries, cut after the ranking. An entry
+//! carries whether its session is unread, which does not change its place.
 //!
 //! [`SearchModel::build`] adds what the sessions' conversations hold to that list: its `titles`
 //! part is the [`JumpModel`]'s entries, each carrying the snippet of its own hit, and its
@@ -50,6 +51,8 @@ pub struct JumpEntry {
     pub background: usize,
     /// Whether the session waits for its orchestrator, not for the user.
     pub delegated: bool,
+    /// Whether the session's agent sent a message since the user last showed it.
+    pub unread: bool,
     /// When the session was archived, `None` while it is live.
     pub archived: Option<Archived>,
     /// When the session last did anything, in Unix seconds.
@@ -239,6 +242,7 @@ fn collect(
             status: session.status,
             background: session.background,
             delegated: session.delegated,
+            unread: session.unread,
             archived: session.archived,
             active_at: session.active_at,
             snippet: None,
@@ -334,6 +338,7 @@ mod tests {
             archived: None,
             step: None,
             review_waiting: false,
+            unread: false,
         }
     }
 
@@ -426,10 +431,11 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_carries_the_sessions_status_background_and_archive_mark() {
+    fn an_entry_carries_the_sessions_status_background_unread_and_archive_mark() {
         let mut waiting = with_status("asking", Status::WaitingForYou);
         waiting.background = 2;
         waiting.delegated = true;
+        waiting.unread = true;
         let id = waiting.id.clone();
         let mut tree = tree(vec![("work", vec![waiting])]);
         let mut old = with_status("old", Status::Done);
@@ -442,9 +448,11 @@ mod tests {
         assert_eq!(found[0].status, Status::WaitingForYou);
         assert_eq!(found[0].background, 2);
         assert!(found[0].delegated);
+        assert!(found[0].unread);
         assert_eq!(found[0].archived, None);
         assert_eq!(found[1].archived, Some(Archived { at: 7 }));
         assert!(!found[1].delegated);
+        assert!(!found[1].unread);
         assert_eq!(found[1].background, 0);
     }
 

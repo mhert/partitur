@@ -3387,3 +3387,38 @@ fn the_neighbouring_session_waits_while_a_sheet_or_the_jump_panel_is_open() {
     step(&mut state, Next);
     assert_eq!(state.app.current_session(), Some(rows[0].clone()));
 }
+
+/// [`state_with_project`] where the agent of the first session, which is not the selected
+/// one, sent an answer.
+fn state_with_an_unread_session(dir: &TempDir) -> (State, [SessionId; 2]) {
+    let (mut state, _backend, [first, second]) = state_with_project(dir);
+    assert_eq!(state.app.current_session(), Some(second.clone()));
+    state
+        .app
+        .record(&first, &TranscriptRecord::AgentText("done".into()))
+        .unwrap();
+    (state, [first, second])
+}
+
+#[test]
+fn an_unread_session_shows_a_dot_on_its_row() {
+    let dir = project_dir();
+    let (state, [first, second]) = state_with_an_unread_session(&dir);
+
+    let mut ui = simulator(view(&state));
+
+    ui.find(Id::from(format!("unread-{first}"))).unwrap();
+    assert!(ui.find(Id::from(format!("unread-{second}"))).is_err());
+}
+
+#[test]
+fn opening_an_unread_session_takes_its_dot_away() {
+    let dir = project_dir();
+    let (mut state, [first, _second]) = state_with_an_unread_session(&dir);
+
+    select(&mut state, first.clone());
+    let _task = update(&mut state, crate::app::Message::SelectTab(Tab::Projects));
+
+    let mut ui = simulator(view(&state));
+    assert!(ui.find(Id::from(format!("unread-{first}"))).is_err());
+}

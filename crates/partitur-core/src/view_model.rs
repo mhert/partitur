@@ -10,6 +10,9 @@
 //! with the running sessions. The permission requests of an orchestrator's children that
 //! wait for the user are part of the orchestrator's session view, so the user can answer
 //! them there.
+//!
+//! A session node says whether the session is unread: its agent sent a message since the user
+//! last showed the session.
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -184,6 +187,8 @@ pub struct SessionNode {
     /// Whether a review of the session's commits waits for your decision. It is always
     /// yours to decide, so it waits for you even in a child with an orchestrator.
     pub review_waiting: bool,
+    /// Whether the session's agent sent a message since the user last showed it.
+    pub unread: bool,
 }
 
 /// What the UI shows of a session's workflow.
@@ -1299,6 +1304,7 @@ fn session_nodes(
                 expanded: session.children == Fold::Open,
                 children,
                 archived: session.archived,
+                unread: session.unread,
                 step: session.workflow.as_ref().map(|status| {
                     let cell = workflow::step_cell(status);
                     StepCell {
@@ -1516,6 +1522,30 @@ mod tests {
 
     fn roots(project: &Project, sessions: &[Session]) -> Vec<SessionNode> {
         session_nodes(project, sessions, live(&HashMap::new()), None)
+    }
+
+    #[test]
+    fn a_tree_node_says_whether_its_session_is_unread() {
+        let project = project();
+        let read = session(&project, 1, Status::Idle, None);
+        let mut unread = session(&project, 2, Status::Idle, None);
+        unread.unread = true;
+        let mut child = session(&project, 3, Status::Idle, Some(&read));
+        child.unread = true;
+
+        let nodes = roots(&project, &[read.clone(), unread.clone(), child.clone()]);
+
+        let node = |id: &SessionId| {
+            nodes
+                .iter()
+                .flat_map(|node| std::iter::once(node).chain(&node.children))
+                .find(|node| &node.id == id)
+                .unwrap()
+                .clone()
+        };
+        assert!(!node(&read.id).unread);
+        assert!(node(&unread.id).unread);
+        assert!(node(&child.id).unread);
     }
 
     fn archived_at(mut session: Session, at: u64) -> Session {
@@ -2778,6 +2808,7 @@ mod tests {
             archived: None,
             step: None,
             review_waiting: false,
+            unread: false,
         }
     }
 

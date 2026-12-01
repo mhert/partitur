@@ -514,6 +514,15 @@ The desktop shows the notifications, so what you see depends on it:
   notification is withdrawn. Run outside `Partitur.app`, as with `cargo run`, Partitur shows
   no notifications and reports that once in the error bar.
 
+## Unread sessions
+
+A session gets a dot before its title, in the tree and in the jump panel, when its agent sent
+a message since you last opened it; its title is then a little bolder. Only the agent's
+answers count: tool calls, thoughts, plans and notices don't. Opening the session takes the
+dot away. The session you have open never gets one, also while the Projects tab shows. The
+same holds for orchestrators and their children: a child that answers while you look at its
+orchestrator gets a dot. The dot survives a restart.
+
 ## Updates
 
 Partitur looks for a newer release a minute after it starts and then once a day while it
