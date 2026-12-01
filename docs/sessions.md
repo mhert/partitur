@@ -233,6 +233,12 @@ Every session, whatever its role, has two tools to look at the sessions of its o
 
 Calls to these tools are allowed without asking.
 
+## Reading a transcript
+
+The transcript stays at its end while the agent writes. Once you scroll up to read something
+earlier, a `Latest` button shows at the transcript's bottom right; it takes you back to the
+end, and hides again there.
+
 ## Attaching files
 
 - The `+` button beside the prompt box picks files to send with the next prompt.

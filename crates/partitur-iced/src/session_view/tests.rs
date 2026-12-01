@@ -1098,6 +1098,79 @@ const AT_THE_TOP: Visible = Visible {
 };
 
 #[test]
+fn the_latest_button_shows_only_while_scrolled_away_from_the_end() {
+    let mut fixture = long_transcript();
+    assert!(
+        simulator(view(&fixture.state))
+            .find(Id::new("to-latest"))
+            .is_err()
+    );
+
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Scrolled(AT_THE_TOP))],
+    );
+    simulator(view(&fixture.state))
+        .find(Id::new("to-latest"))
+        .unwrap();
+
+    // Close to the end counts as at the end.
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Scrolled(Visible {
+            bottom: 40.0,
+            ..AT_THE_TOP
+        }))],
+    );
+    assert!(
+        simulator(view(&fixture.state))
+            .find(Id::new("to-latest"))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_click_on_latest_scrolls_to_the_end() {
+    let mut fixture = long_transcript();
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Scrolled(AT_THE_TOP))],
+    );
+    let mut ui = simulator(view(&fixture.state));
+
+    ui.click(LATEST).unwrap();
+
+    assert_eq!(
+        ui.into_messages().collect::<Vec<_>>(),
+        [session(SessionMessage::ToLatest)]
+    );
+    let task = super::update(&mut fixture.state, SessionMessage::ToLatest);
+    assert!(task.units() > 0);
+    assert!(fixture.state.session.visible.unwrap().bottom.abs() < 1e-3);
+}
+
+#[test]
+fn the_wheel_beside_the_latest_button_still_scrolls_the_transcript() {
+    let mut fixture = long_transcript();
+    apply(
+        &mut fixture.state,
+        [session(SessionMessage::Scrolled(AT_THE_TOP))],
+    );
+    let mut ui = simulator(view(&fixture.state));
+    let button = ui.find(Id::new("to-latest")).unwrap().bounds();
+
+    ui.point_at(Point::new(button.x - 60.0, button.center_y()));
+    let _ = ui.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
+        delta: mouse::ScrollDelta::Lines { x: 0.0, y: -3.0 },
+    })]);
+
+    assert!(
+        ui.into_messages()
+            .any(|message| matches!(message, Message::Session(SessionMessage::Scrolled(_))))
+    );
+}
+
+#[test]
 fn a_long_transcript_lays_out_only_its_end() {
     let fixture = long_transcript();
     let mut ui = simulator(view(&fixture.state));

@@ -12,7 +12,9 @@
 //! while a scroll keeps the viewport well inside them, and while the user selects text in
 //! the transcript the first of them stays put, so the selection holds. A row below the
 //! viewport that turns out taller or shorter than guessed scrolls the transcript along, so
-//! the view stays still. Under it sits the composer. Each session has a composer of its own
+//! the view stays still. While the transcript stands more than a few lines away from its end,
+//! a `Latest` button sits at its bottom right and scrolls it back there; only the button takes
+//! the pointer, so the wheel beside it still scrolls the transcript. Under it sits the composer. Each session has a composer of its own
 //! (see `composer`): switching sessions shows that session's prompt and attachments with the
 //! cursor where it was left, and a paste or a file dialog that finishes after a switch lands
 //! in the session it was started in. Each change of a draft is handed to the core [`App`],
@@ -146,6 +148,19 @@ const STEER: &str = "Steer the orchestrator… (it keeps going while you type)";
 
 /// The prompt box's placeholder for a session that Partitur's close interrupted.
 const RESUMES: &str = "Enter resumes, or type a prompt";
+
+/// How far from its end, in logical pixels, the transcript's viewport may stand before the
+/// button that scrolls it to its latest entry shows.
+const LATEST_SLACK: f32 = 48.0;
+
+/// The label of the button that scrolls the transcript to its latest entry.
+pub(crate) const LATEST: &str = "Latest";
+
+/// The id of the container around that button.
+const LATEST_ID: &str = "to-latest";
+
+/// How far that button sits from the transcript's bottom right corner, in logical pixels.
+const LATEST_INSET: f32 = 16.0;
 
 /// The side of the attach button, in logical pixels.
 const ATTACH_SIZE: f32 = 24.0;
@@ -432,6 +447,8 @@ pub enum SessionMessage {
     DraftTick(Instant),
     /// A file was dropped on the window.
     Dropped(PathBuf),
+    /// The user asked to scroll the transcript to its latest entry.
+    ToLatest,
 }
 
 /// The Session tab for the selected session `model`, its answers drawn in the colours of
@@ -479,7 +496,12 @@ pub fn view<'a>(
         .id(state.scroll.clone())
         .width(Length::Fill)
         .height(Length::Fill);
-        page = page.push(widget::wheel_to_widgets(transcript.into()));
+        let transcript = widget::wheel_to_widgets(transcript.into());
+        page = page.push(if away_from_the_end(state.visible) {
+            stack![transcript, latest_button()].into()
+        } else {
+            transcript
+        });
     }
     // An archived session is read-only: it takes no prompt until it is restored.
     if model.archived.is_none() {
@@ -492,6 +514,41 @@ pub fn view<'a>(
     // it is shown again instead of handing them another tab's state: the transcript then
     // always stands at its end.
     container(page).into()
+}
+
+/// Whether the transcript's viewport `visible` stands further than [`LATEST_SLACK`] from its
+/// end, so the button that scrolls there shows.
+fn away_from_the_end(visible: Option<Visible>) -> bool {
+    visible.is_some_and(|visible| visible.bottom > LATEST_SLACK)
+}
+
+/// The button at the transcript's bottom right that scrolls it to its latest entry. Only the
+/// button takes the pointer: the wheel and clicks beside it reach the transcript.
+fn latest_button<'a>() -> Element<'a, Message> {
+    let label = row![
+        text(LATEST).size(theme::SMALL),
+        icon(Icon::ChevronDown, |tokens| tokens.text_soft)
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    container(
+        container(
+            button(label)
+                .padding([3, 10])
+                .style(|theme: &Theme, status| button::Style {
+                    background: Some(theme::tokens(theme).panel.into()),
+                    ..style::outlined_button(theme, status)
+                })
+                .on_press(Message::Session(SessionMessage::ToLatest)),
+        )
+        .id(LATEST_ID),
+    )
+    .padding(LATEST_INSET)
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_right(Length::Fill)
+    .align_bottom(Length::Fill)
+    .into()
 }
 
 /// How wide the transcript's rows are in the viewport `visible`: the frame's width, or less
@@ -712,6 +769,7 @@ fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage)
         SessionMessage::StopChildren => {
             on_current_session(state, |app, session| app.stop_children(&session));
         }
+        SessionMessage::ToLatest => return to_the_end(session),
         SessionMessage::Scrolled(visible) => {
             session.heights.set_width(visible.width);
             session.visible = Some(visible);
