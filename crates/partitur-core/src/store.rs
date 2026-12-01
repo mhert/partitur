@@ -326,6 +326,7 @@ impl PartialEq for StoreEvent {
                         _ => false,
                     }
             }
+            (Self::SearchIndexed, Self::SearchIndexed) => true,
             _ => false,
         }
     }
@@ -482,5 +483,17 @@ mod tests {
         assert_ne!(loaded, other_session);
         assert_ne!(loaded, failed);
         assert_ne!(failed, loaded);
+    }
+
+    #[test]
+    fn a_search_indexed_event_equals_itself_and_no_other() {
+        let loaded = StoreEvent::Loaded {
+            request: LoadId(1),
+            session: SessionId::new(),
+            records: Ok(Vec::new()),
+        };
+        assert_eq!(StoreEvent::SearchIndexed, StoreEvent::SearchIndexed);
+        assert_ne!(StoreEvent::SearchIndexed, loaded);
+        assert_ne!(loaded, StoreEvent::SearchIndexed);
     }
 }
