@@ -7,9 +7,11 @@
 //! learns of. The `Backend` picker offers the backends the project allows. The `Model` picker
 //! offers `agent default` first, unless the project restricts the backend's models, and then
 //! the models the core knows for the backend; without them the model is a frame that shows
-//! the child's model, or `agent default`, beside the dim hint `models unknown — start a session
-//! on <backend> to list them`. The `Effort` picker offers `agent default` and the efforts the
-//! core knows for the child's model; without them it is a frame that shows the effort beside
+//! the child's model, or `agent default`, beside the dim `loading…` while the core's background
+//! agent on the backend fetches them, and else beside the hint `models unknown — start a
+//! session on <backend> to list them`. The `Effort` picker offers `agent default` and the
+//! efforts the core knows for the child's model; without them it is a frame that shows the
+//! effort beside `loading…` while the background agent can still fetch them, else beside
 //! `efforts unknown`, and while the model is the agent's default, or offers no efforts, a
 //! frame that reads `agent default`. The `Review` switch offers its three modes: a child
 //! always works in one of the project's repositories, so none is disabled. Under them, each
@@ -35,7 +37,7 @@ use partitur_core::{
     ProposalOptions, ReviewMode, SessionId, SessionViewModel,
 };
 
-use super::{Edit, ProposalMessage, dim, labelled, mark, widget};
+use super::{Edit, LOADING, ProposalMessage, dim, labelled, mark, widget};
 use crate::app::Message;
 use crate::branch_controls::{frame, switch};
 use crate::controls::BackendChoice;
@@ -283,8 +285,9 @@ fn backend_picker<'a>(
 }
 
 /// The Model picker of `child` over the models `options` offers, found by `model-<index>`;
-/// without them a frame with the model's name and the hint how to make them known, and while
-/// the card is locked a frame with the model's name.
+/// without them a frame with the model's name beside `loading…` while they are fetched, else
+/// beside the hint how to make them known, and while the card is locked a frame with the
+/// model's name.
 fn model_picker<'a>(
     edit: &Edit<'_>,
     child: &ChildChoice,
@@ -303,6 +306,9 @@ fn model_picker<'a>(
             picker(entries, current, move |picked: Pick| on_pick(picked.id))
         }
         (Some(_), None) => value_frame(name),
+        (None, _) if options.is_some_and(|options| options.models_loading) => {
+            hinted(value_frame(name), LOADING.to_owned())
+        }
         (None, _) => {
             let backend = proposer.backend_name(&child.backend);
             hinted(
@@ -317,7 +323,8 @@ fn model_picker<'a>(
 /// The Effort picker of `child` over the efforts `options` offers for its model, found by
 /// `effort-<index>`; a frame that reads `agent default` while the model is the agent's
 /// default or offers no efforts, without the efforts a frame with the effort's name beside
-/// `efforts unknown`, and while the card is locked a frame with the effort's name.
+/// `loading…` while they are fetched, else beside `efforts unknown`, and while the card is
+/// locked a frame with the effort's name.
 fn effort_picker<'a>(
     edit: &Edit<'_>,
     child: &ChildChoice,
@@ -339,6 +346,9 @@ fn effort_picker<'a>(
             picker(entries, current, move |picked: Pick| on_pick(picked.id))
         }
         (Some(_), None) => value_frame(name),
+        (None, _) if options.is_some_and(|options| options.efforts_loading) => {
+            hinted(value_frame(name), LOADING.to_owned())
+        }
         (None, _) => hinted(value_frame(name), EFFORTS_UNKNOWN.to_owned()),
     };
     container(control).id(edit.widget("effort")).into()

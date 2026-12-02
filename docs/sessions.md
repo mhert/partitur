@@ -199,11 +199,17 @@ settings of [Configuration](configuration.md)).
   for it, else from the first allowed model where the project restricts that backend's models,
   and else from the agent's default.
 - The `Model` picker offers `agent default` first and then the models the backend's agent
-  reported. Partitur starts no agent for a card: it remembers, in memory and for 24 hours, the
-  models and efforts every running session of a backend reports (the new-session sheet's
-  included), and forgets them when it quits. Without such a list the model shows in a frame
-  that cannot be opened, as what the session would start with, beside the dim hint `models
-  unknown — start a session on <backend> to list them`. Where the project restricts a backend's
+  reported. Partitur remembers, in memory and for 24 hours, the models and efforts every
+  running session of a backend reports (the new-session sheet's included), and forgets them
+  when it quits. While an undecided card has a row on a backend whose models, or whose row's
+  model's efforts, it does not remember, Partitur fetches them itself: it starts one background
+  agent on that backend (however many rows and cards want it), in the folder of the first
+  such row's repository, which never shows in the tree, and closes it once no undecided row
+  runs on that backend any more. Approving does not reuse it; the sessions start fresh. Until
+  the list arrives the model shows in a frame that cannot be opened, as what the session would
+  start with, beside the dim `loading…`; when that agent could not start or stopped, the hint
+  reads `models unknown — start a session on <backend> to list them` instead, and Partitur
+  does not try again until no card wants that backend. Where the project restricts a backend's
   models, the picker offers exactly those, with no `agent default`, since that model may not be
   allowed; an allowed model no agent reported that is the proposer's own, spelled otherwise,
   is the proposer's. The row starts on the model the agent suggested when the list offers it,
@@ -211,7 +217,9 @@ settings of [Configuration](configuration.md)).
   model, else on the first allowed model where the project restricts them, and else on `agent
   default`.
 - The `Effort` picker offers `agent default` and then the efforts the agent reported for the
-  row's model, and shows the effort beside the dim hint `efforts unknown` without them; with
+  row's model, and shows the effort beside the dim `loading…` while the background agent
+  fetches them (it switches to one wanted model at a time, each at most once) and beside the
+  dim hint `efforts unknown` when it cannot; with
   `agent default` as the model, or a model without efforts, it reads `agent default` and no
   effort is sent. The row starts on the suggested effort when the model offers it, else on the
   proposer's when the row runs the proposer's backend and model and that model is not known to

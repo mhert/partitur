@@ -1196,13 +1196,14 @@ fn the_card_says_loading_until_the_branches_arrive() {
     assert_eq!(fixture.new_sessions(), before);
     assert!(fixture.draft(&id).is_some());
     assert_eq!(fixture.state.error, None);
-    // An open form says it in its base and fetch rows.
+    // An open form says it in its base and fetch rows, and its model, whose list a
+    // background agent fetches, says it too.
     fixture.click(widget(&id, "row-0"));
-    assert_eq!(fixture.count("loading…"), 3);
+    assert_eq!(fixture.count("loading…"), 4);
 
     fixture.settle();
 
-    assert_eq!(fixture.count("loading…"), 0);
+    assert_eq!(fixture.count("loading…"), 1);
     assert!(!fixture.check(&id, 0).loading);
     assert_eq!(
         fixture.click_text("Approve split"),
@@ -2314,14 +2315,20 @@ fn a_proposed_sessions_form_offers_the_cached_models() {
     );
     fixture.settle();
     assert_eq!(fixture.state.error, None);
-    // The `api` child, the first session asked for after the orchestrator.
+    // The `api` child.
+    let child = fixture
+        .children()
+        .into_iter()
+        .find(|node| node.title == "API endpoint")
+        .unwrap()
+        .id;
     let (request, child) = fixture
         .backend
         .calls()
         .iter()
         .filter_map(Call::as_new_session)
         .map(|(request, session, _)| (request, session.clone()))
-        .find(|(_, session)| *session != fixture.session)
+        .find(|(_, session)| *session == child)
         .unwrap();
     let created = BackendEvent::SessionCreated {
         request,
@@ -2361,8 +2368,8 @@ fn a_childs_backend_can_be_changed_on_the_split_card() {
     ui.find(widget(&id, "model-0")).unwrap();
     // The model, and the effort that follows it.
     assert_eq!(shown(&mut ui, "agent default"), 2);
-    ui.find("models unknown — start a session on copilot to list them")
-        .unwrap();
+    // A background agent on copilot fetches its models.
+    ui.find("loading…").unwrap();
 }
 
 #[test]
@@ -2396,9 +2403,9 @@ fn a_restricted_project_offers_only_allowed_models() {
     fixture.click(widget(&id, "row-0"));
     let mut ui = simulator(view(&fixture.state));
     ui.find(widget(&id, "model-0")).unwrap();
-    // Only the effort, whose efforts are not known, reads `agent default`.
+    // Only the effort, whose efforts a background agent fetches, reads `agent default`.
     assert_eq!(shown(&mut ui, "agent default"), 1);
-    ui.find("efforts unknown").unwrap();
+    ui.find("loading…").unwrap();
 }
 
 #[test]
@@ -2605,20 +2612,22 @@ fn a_suggestion_is_taken_once_an_agent_reports_it() {
     fixture.settle();
     fixture.click(widget(&id, "row-0"));
     assert_eq!(fixture.count("asked for model \"sonnet\""), 1);
-    assert_eq!(
-        fixture.count("models unknown — start a session on claude to list them"),
-        1
-    );
+    let mut ui = simulator(view(&fixture.state));
+    // The model is fetched; the effort of the agent's default model is the agent's default.
+    assert_eq!(shown(&mut ui, "loading…"), 1);
+    assert_eq!(shown(&mut ui, "agent default"), 2);
+    drop(ui);
 
     fixture.report_models("opus", &["opus", "sonnet"]);
 
     let child = &fixture.draft(&id).unwrap().split.children[0];
     assert_eq!(child.model, value("sonnet"));
     assert_eq!(fixture.count("asked for model \"sonnet\""), 0);
-    assert_eq!(
-        fixture.count("models unknown — start a session on claude to list them"),
-        0
-    );
+    let mut ui = simulator(view(&fixture.state));
+    // The model is picked now, and its efforts are being fetched.
+    ui.find(widget(&id, "model-0")).unwrap();
+    assert_eq!(shown(&mut ui, "loading…"), 1);
+    assert_eq!(shown(&mut ui, "agent default"), 1);
 }
 
 #[test]
@@ -2637,4 +2646,133 @@ fn the_settings_cannot_be_picked_while_approving() {
     for picker in ["backend-0", "model-0", "effort-0", "review-0-end"] {
         assert_eq!(fixture.click(widget(&id, picker)), [], "{picker}");
     }
+}
+
+impl Fixture {
+    /// The last background agent asked for on `backend`: before any approval, every new
+    /// session but the orchestrator's.
+    fn probe_on(&self, backend: &str) -> (partitur_core::RequestId, SessionId) {
+        let backend = crate::test_support::backend_id(backend);
+        self.backend
+            .calls()
+            .iter()
+            .rev()
+            .find_map(|call| match call {
+                Call::NewSession {
+                    request,
+                    session,
+                    backend: on,
+                    ..
+                } if *on == backend && *session != self.session => {
+                    Some((*request, session.clone()))
+                }
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    /// Whether the session `session` was closed.
+    fn closed(&self, session: &SessionId) -> bool {
+        self.backend.calls().contains(&Call::CloseSession {
+            session: session.clone(),
+        })
+    }
+
+    /// The orchestrator proposes one `api` child on a backend without a remembered model list,
+    /// and its row's form is opened; returns the proposal.
+    fn propose_unlisted(&mut self) -> ProposalId {
+        let id = self.propose_suggesting(partitur_core::Suggested::default());
+        self.settle();
+        self.click(widget(&id, "row-0"));
+        id
+    }
+}
+
+#[test]
+fn a_row_without_a_list_shows_loading() {
+    let mut fixture = fixture();
+    fixture.propose_unlisted();
+
+    assert_eq!(fixture.count("loading…"), 1);
+    assert_eq!(
+        fixture.count("models unknown — start a session on claude to list them"),
+        0
+    );
+}
+
+#[test]
+fn the_probes_answer_fills_the_pickers() {
+    let mut fixture = fixture();
+    let id = fixture.propose_unlisted();
+    let (request, probe) = fixture.probe_on("claude");
+
+    let created = BackendEvent::SessionCreated {
+        request,
+        session: probe,
+        backend_session: BackendSessionId::new("b-probe"),
+        config: vec![model_option("opus", &["opus", "sonnet"])],
+    };
+    apply(&mut fixture.state, [Message::Backend(created)]);
+
+    assert_eq!(fixture.state.error, None);
+    // `agent default`, `opus`, `sonnet`.
+    let messages = fixture.pick(widget(&id, "model-0"), 3, 2);
+    assert_eq!(
+        messages,
+        [
+            Message::Picker(true),
+            proposal(&id, ProposalMessage::SetModel(0, value("sonnet")))
+        ]
+    );
+}
+
+#[test]
+fn switching_a_rows_backend_closes_the_old_probe() {
+    let mut fixture = two_backend_fixture(None);
+    let id = fixture.propose_unlisted();
+    let (_, claude) = fixture.probe_on("claude");
+
+    let copilot = crate::test_support::backend_id("copilot");
+    apply(
+        &mut fixture.state,
+        [proposal(&id, ProposalMessage::SetBackend(0, copilot))],
+    );
+
+    assert!(fixture.closed(&claude));
+    let (_, other) = fixture.probe_on("copilot");
+    assert!(!fixture.closed(&other));
+    assert_eq!(fixture.count("loading…"), 1);
+}
+
+#[test]
+fn deciding_the_card_closes_its_probe() {
+    let mut fixture = fixture();
+    let id = fixture.propose_unlisted();
+    let (_, probe) = fixture.probe_on("claude");
+    assert!(!fixture.closed(&probe));
+
+    apply(&mut fixture.state, [proposal(&id, ProposalMessage::Reject)]);
+
+    assert!(fixture.closed(&probe));
+}
+
+#[test]
+fn a_failed_probe_falls_back_to_the_hint() {
+    let mut fixture = fixture();
+    fixture.propose_unlisted();
+    let (request, probe) = fixture.probe_on("claude");
+
+    let failed = BackendEvent::RequestFailed {
+        request,
+        session: probe,
+        error: partitur_core::SessionFailure::RequestFailed("no agent".into()),
+    };
+    apply(&mut fixture.state, [Message::Backend(failed)]);
+
+    assert_eq!(fixture.state.error, None);
+    assert_eq!(fixture.count("loading…"), 0);
+    assert_eq!(
+        fixture.count("models unknown — start a session on claude to list them"),
+        1
+    );
 }

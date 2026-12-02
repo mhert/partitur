@@ -68,7 +68,9 @@ folder is the repository.
   adds a child for that repository, which starts as one proposed without suggestions. The
   pickers, the suggestions they start from, the `asked for <setting> "<value>"` notes and the
   project's `backends` and `models` restrictions work as on the one-row card of
-  [Sessions](sessions.md#sessions-an-agent-starts), with the orchestrator as the proposer, and a
+  [Sessions](sessions.md#sessions-an-agent-starts), with the orchestrator as the proposer: a
+  row whose backend's models, or whose model's efforts, Partitur does not remember shows
+  `loading…` while one background agent per backend fetches them for every undecided card. A
   dim `from orchestrator` marks a child's backend, model, effort and review while each still
   equals the orchestrator's. While the project's `backends` or `models` setting names a backend
   that is not configured, the card cannot be approved and says why. `Edit split` opens every form at

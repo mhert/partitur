@@ -37,10 +37,13 @@
 //! the orchestrator's: the backend, model, effort and review, the folder, the branch kind, the
 //! new branch's name, the base and the fetch choice, never the existing branch picked. Each
 //! time the drafts are synced, a suggested model or effort the user did not pick is taken once
-//! an agent of the child's backend reports it ([`SplitDraft::settle`]). The core checks the
-//! children in their own repositories when the draft is made, after every edit of their
-//! backend, model, effort, review or branch settings and after every git answer, never while
-//! drawing, since a check can ask git again. A row says `loading…` until git has described
+//! an agent of the child's backend reports it ([`SplitDraft::settle`]). Each time drafts are
+//! synced, edited or dropped, the core learns the backend, repository and model of every child
+//! of every draft, of any session ([`App::sync_probes`]), so that it fetches the model lists
+//! the rows lack with a background agent and closes that agent once no row needs it. The core
+//! checks the children in their own repositories when the draft is made, after every edit of
+//! their backend, model, effort, review or branch settings and after every git answer, never
+//! while drawing, since a check can ask git again. A row says `loading…` until git has described
 //! its repository, and else why the child cannot start, if it cannot, in the failure colour.
 //! `Approve split` and Enter do nothing while any child is loading or has a problem; while one
 //! has a problem, a line over the buttons names the first such child's repository and its
@@ -75,9 +78,9 @@ use iced::widget::{
 use iced::{Alignment, Border, Element, Length, Task, Theme, border};
 use partitur_core::{
     App, AppError, Approval, BackendId, Blocker, BranchChoice, BranchKind, BranchMode, ChildCheck,
-    ChildChoice, ConfigValueId, Decision, Entry, Folder, Picked, ProposalId, ProposedChild,
-    RepositoryId, RepositoryNode, ReviewMode, SessionId, SessionViewModel, SplitDraft,
-    StartSettings, Suggested, TitleSource,
+    ChildChoice, ConfigValueId, Decision, Entry, Folder, Picked, ProbeWant, ProposalId,
+    ProposedChild, RepositoryId, RepositoryNode, ReviewMode, SessionId, SessionViewModel,
+    SplitDraft, StartSettings, Suggested, TitleSource,
 };
 
 use super::entries::LINE;
@@ -129,7 +132,8 @@ const DECIDED_SIBLING_SUMMARY: &str = "1 session started";
 /// What marks a branch setting that still equals the orchestrator's.
 const FROM_ORCHESTRATOR: &str = "from orchestrator";
 
-/// What a row says while git has not described the child's repository yet.
+/// What a row says while git has not described the child's repository yet, and what the
+/// model and effort pickers say while their lists are fetched.
 const LOADING: &str = "loading…";
 
 /// The modes a child can pick: every folder with every branch kind it has.
@@ -318,11 +322,27 @@ impl ProposalDraft {
 /// its children granting permission requests without asking when the session does and
 /// starting from the session's branch settings for its children, or, for a proposed
 /// sibling, from the proposer's settings for its siblings, and from the backend, model, effort
-/// and review the core starts each with, and checks it.
+/// and review the core starts each with, and checks it. Then every draft takes the suggestions
+/// agents reported since, the core learns which model lists the drafts' children need
+/// ([`sync_probes`]), and each draft asks again what its children can pick.
 ///
 /// Called from [`sync_markdown`], which runs after every backend event, selection and new
 /// session, so the view finds a draft for every pending proposal.
 pub(crate) fn sync_drafts(state: &mut State) {
+    make_drafts(state);
+    // What agents reported since may offer a suggestion a child could not use before.
+    for ((session, _), draft) in &mut state.session.proposals {
+        draft.split.settle(&state.app, session);
+    }
+    sync_probes(state);
+    for ((session, _), draft) in &mut state.session.proposals {
+        draft.sync_settings(&state.app, session);
+    }
+}
+
+/// Creates and checks a draft for every undecided proposal of the current session that has
+/// none yet, as [`sync_drafts`] describes.
+fn make_drafts(state: &mut State) {
     let Some(model) = state.app.session_view() else {
         return;
     };
@@ -360,11 +380,26 @@ pub(crate) fn sync_drafts(state: &mut State) {
             draft.sync_picks(state.home.as_deref());
         }
     }
-    // What agents reported since may offer a suggestion a child could not use before.
-    for ((session, _), draft) in &mut state.session.proposals {
-        draft.split.settle(&state.app, session);
-        draft.sync_settings(&state.app, session);
-    }
+}
+
+/// Tells the core which backend, repository and model every child of every draft runs, so
+/// that it fetches the model lists the cards lack in the background and closes the agents no
+/// card needs any more; called whenever drafts are made, edited or dropped.
+fn sync_probes(state: &mut State) {
+    let wants: Vec<ProbeWant> = state
+        .session
+        .proposals
+        .iter()
+        .flat_map(|((session, _), draft)| {
+            draft.split.children.iter().map(|child| ProbeWant {
+                session: session.clone(),
+                backend: child.backend.clone(),
+                repository: child.repository.clone(),
+                model: child.model.clone(),
+            })
+        })
+        .collect();
+    state.app.sync_probes(&wants);
 }
 
 /// The backend, model, effort and review the core starts `child`, proposed by `session`,
@@ -395,9 +430,12 @@ pub(crate) fn refresh_checks(state: &mut State) {
     state.session.proposals.retain(|(session, id), draft| {
         let undecided = draft.split.check(app, session, id, false);
         draft.sync_picks(home);
-        draft.sync_settings(app, session);
         undecided
     });
+    sync_probes(state);
+    for ((session, _), draft) in &mut state.session.proposals {
+        draft.sync_settings(&state.app, session);
+    }
 }
 
 /// Whether the approval of the proposal `id` of the session `model` is in flight, which
@@ -1525,7 +1563,11 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: ProposalMessage
                 let _wanted = draft.split.check(&mut state.app, &current, &id, true);
                 draft.sync_picks(state.home.as_deref());
             }
-            draft.sync_settings(&state.app, &current);
+            // A child's backend or model may have changed, or a child come or gone.
+            sync_probes(state);
+            if let Some(draft) = state.session.proposals.get_mut(&key) {
+                draft.sync_settings(&state.app, &current);
+            }
             Task::none()
         }
     }
