@@ -1,6 +1,6 @@
 //! The prompt box's keys. Enter sends (and does nothing while a turn runs, keeping the
 //! text), Shift+Enter breaks the line, the tab shortcuts switch tabs instead of typing their
-//! digit, and Ctrl+K opens the jump panel instead of typing its letter. The platform's word
+//! digit, and Ctrl+F opens the search panel instead of typing its letter. The platform's word
 //! modifier (Ctrl, ⌥ on macOS) with Backspace or Delete deletes the word before or after the
 //! cursor, or only the selection when there is one. Escape is left to the window, where it
 //! stops the running turn, and the box keeps the focus. Alt+↑ and Alt+↓ open the session

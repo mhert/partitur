@@ -630,7 +630,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         {
             Task::none()
         }
-        // Stepping to another session waits for the jump panel too, which lists them itself.
+        // Stepping to another session waits for the search panel too, which lists them itself.
         Message::NeighbourSession(_) if modal_open(state) => Task::none(),
         Message::NeighbourSession(step) => projects_view::neighbour(state, step),
         Message::SelectTab(tab) if !tab_enabled(state, tab) => Task::none(),
@@ -2787,14 +2787,14 @@ mod tests {
 
     #[test]
     fn escape_closes_what_is_open_before_it_stops_a_turn() {
-        // The jump panel.
+        // The search panel.
         let mut fixture = plain();
         fixture.state.tab = Tab::Session;
         apply(&mut fixture.state, [Message::Jump(JumpMessage::Open)]);
         assert!(fixture.state.jump.is_some());
         apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
         assert!(fixture.state.jump.is_none());
-        assert_eq!(cancels(&fixture.backend), 0, "jump panel");
+        assert_eq!(cancels(&fixture.backend), 0, "search panel");
 
         // The title field.
         let mut fixture = plain();
