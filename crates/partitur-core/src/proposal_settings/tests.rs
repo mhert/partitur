@@ -383,6 +383,7 @@ fn the_cache_forgets_after_a_day() {
         100,
     );
 
+    assert_eq!(CACHE_TTL, 86_400);
     assert!(cache.models(&backend, 100 + CACHE_TTL).is_some());
     assert!(cache.efforts(&backend, &opus, 100 + CACHE_TTL).is_some());
     assert!(cache.models(&backend, 100 + CACHE_TTL + 1).is_none());
