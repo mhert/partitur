@@ -100,8 +100,8 @@ pub struct Outcome {
 /// # Errors
 ///
 /// Fails when the data folder's lock is held (Partitur is running) or cannot be taken, when the
-/// stored projects or sessions cannot be read, among them a data folder of a newer format, and
-/// when the projects cannot be saved. A session that fails to be written is no error: it is
+/// stored projects or sessions cannot be read, among them a data folder of a newer format or a
+/// file where the data folder belongs, and when the projects cannot be saved. A session that fails to be written is no error: it is
 /// counted in the outcome.
 pub fn run(
     data_dir: &Path,
@@ -126,6 +126,12 @@ fn import_into(
 ) -> anyhow::Result<Outcome> {
     let paths = StatePaths::under(data_dir);
     let _lock = if dry_run { None } else { Some(lock(&paths)?) };
+    // The store reads a missing data folder as an empty one. A file in its place reads the same
+    // on Windows, where opening a path below a file reports it missing, so it is refused here.
+    if data_dir.exists() && !data_dir.is_dir() {
+        return Err(anyhow::anyhow!("{} is not a folder", data_dir.display()))
+            .context("failed to read the projects");
+    }
     let store = FileStore::new(paths);
     let projects = store
         .load_projects()
@@ -567,7 +573,8 @@ mod tests {
 
         /// Writes the session file `id` of the account with `text`.
         fn session(&self, id: &str, text: &str) -> PathBuf {
-            let dir = self.home.join(".claude-main/projects/-w-p");
+            // Joined part by part, so the path reads as the import's folder scan prints it.
+            let dir = self.home.join(".claude-main").join("projects").join("-w-p");
             fs::create_dir_all(&dir).unwrap();
             let file = dir.join(format!("{id}.jsonl"));
             fs::write(&file, text).unwrap();
