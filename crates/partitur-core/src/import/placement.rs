@@ -14,6 +14,7 @@ use super::ClaudeSession;
 use crate::history_marks::HistoryMarks;
 use crate::ids::{BackendId, BackendSessionId, ProjectId, SessionId};
 use crate::project::Project;
+use crate::review::ReviewMode;
 use crate::session::{
     Fold, Role, Scope, Session, Status, TitleSource, Workspace, split_skill, title_from_prompt,
 };
@@ -274,8 +275,11 @@ pub fn imported_session(c: &Candidate, placement: &Placement) -> Session {
         question: None,
         wait_reported: None,
         seen_branch: None,
+        review: ReviewMode::None,
+        review_state: None,
         resolved_cwd: None,
         history: Some(HistoryMarks::of(&s.records)),
+        reported: Vec::new(),
     }
 }
 
@@ -817,6 +821,8 @@ mod tests {
         let p = placement();
         let s = imported_session(&c, &p);
         assert_eq!(s.role, Role::Plain);
+        assert_eq!(s.review, ReviewMode::None);
+        assert_eq!(s.review_state, None);
         assert_eq!(s.status, Status::Idle);
         assert!(s.instructions_injected);
         assert!(!s.auto_allow);
