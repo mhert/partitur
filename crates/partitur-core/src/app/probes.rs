@@ -7,16 +7,23 @@
 //! restricts a backend's models lists them from its settings, but their efforts still come from
 //! the agent. A probe is a new session of the backend with the plain session's tools, in the
 //! folder of the repository of the first row that wants it; a row whose folder cannot be found
-//! starts none. Once its agent answers, the probe is ready and the cache has what the agent
-//! reported. A ready probe whose agent offers a model option and that waits for no answer is
-//! switched to the first model a row wants whose efforts the cache lacks and that this probe
-//! was not switched to before, one model at a time, so it asks for each model at most once. The
-//! agent's next options end that wait and fill the cache under the model the agent reports, and
-//! the agent's rejection of a change of its model option ends it too.
+//! starts none. Once its agent answers, the cache has what the agent reported, and the probe is
+//! ready when its agent offers a model option; an agent that offers none can find nothing, so it
+//! is closed at once and the probe is failed. A ready probe that waits for no answer is switched
+//! to the first model a row wants whose efforts the cache lacks and that this probe was not
+//! switched to before, one model at a time, so it asks for each model at most once. The agent's
+//! next options end that wait and fill the cache under the model the agent reports, and the
+//! agent's rejection of a change of its model option ends it too. An agent that never answers a
+//! switch keeps that model's efforts loading as long as the probe lives.
 //!
-//! A probe is finding a backend's models while it starts, or while it is ready and its agent
-//! offers a model option; it is finding a model's efforts in the same states as long as it was
-//! not switched to that model before or waits for the answer to that switch.
+//! The cache forgets what it was told after a day, and a ready probe reports nothing unasked.
+//! So a ready probe that waits for no answer, whose agent answered its create more than a day
+//! ago and whose backend would start a probe again, is closed and a fresh one started in its
+//! place; it asks again for each model the rows want, at most once a day.
+//!
+//! A probe is finding a backend's models while it starts or is ready; it is finding a model's
+//! efforts in the same states as long as it was not switched to that model before or waits for
+//! the answer to that switch.
 //!
 //! A probe whose backend no row wants any more is closed, unless its agent never started or
 //! already stopped. A probe whose create or model switch cannot be queued, whose create fails
@@ -33,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use super::{App, AppError};
 use crate::backend::{AgentUpdate, Backend, BackendEvent, ConfigCategory, ConfigOption};
 use crate::ids::{BackendId, ConfigId, ConfigValueId, RepositoryId, SessionId};
-use crate::proposal_settings::ModelCache;
+use crate::proposal_settings::{CACHE_TTL, ModelCache};
 use crate::session::Scope;
 use crate::tool_call::ToolRole;
 
@@ -72,14 +79,17 @@ pub(super) struct Probe {
 enum Phase {
     /// Its create is on its way.
     Starting,
-    /// Its agent answered.
+    /// Its agent answered and offers a model option.
     Ready {
-        /// The agent's model option, `None` when it offers none.
-        model: Option<ConfigId>,
+        /// The agent's model option.
+        model: ConfigId,
         /// The model it was switched to and whose options it waits for.
         asking: Option<ConfigValueId>,
+        /// When its agent answered its create.
+        since: u64,
     },
-    /// It could not start, it stopped, or a model switch could not be queued.
+    /// It could not start, it stopped, its agent offers no model option, or a model switch
+    /// could not be queued.
     Failed {
         /// Whether its agent still runs, so closing it is up to the app.
         open: bool,
@@ -102,40 +112,51 @@ impl Probe {
 
     /// Whether the probe is finding its backend's models, as the module describes.
     fn finds_models(&self) -> bool {
-        matches!(
-            self.phase,
-            Phase::Starting | Phase::Ready { model: Some(_), .. }
-        )
+        matches!(self.phase, Phase::Starting | Phase::Ready { .. })
     }
 
     /// Whether the probe is finding the efforts of `wanted`, as the module describes.
     fn finds_efforts(&self, wanted: &ConfigValueId) -> bool {
         match &self.phase {
             Phase::Starting => true,
-            Phase::Ready {
-                model: Some(_),
-                asking,
-            } => !self.asked.contains(wanted) || asking.as_ref() == Some(wanted),
-            Phase::Ready { model: None, .. } | Phase::Failed { .. } => false,
+            Phase::Ready { asking, .. } => {
+                !self.asked.contains(wanted) || asking.as_ref() == Some(wanted)
+            }
+            Phase::Failed { .. } => false,
         }
     }
 
-    /// Applies `event` of the probe, as the module describes.
-    fn apply(&mut self, event: BackendEvent) {
+    /// Whether the probe is ready, waits for no answer and its agent answered its create
+    /// more than [`CACHE_TTL`] before `now`, so what it reported may have left the cache.
+    fn stale(&self, now: u64) -> bool {
+        matches!(
+            self.phase,
+            Phase::Ready { asking: None, since, .. } if now.saturating_sub(since) > CACHE_TTL
+        )
+    }
+
+    /// Applies `event` of the probe at `now`, as the module describes, and returns whether
+    /// its agent is to be closed at once: it answered its create with no model option.
+    fn apply(&mut self, event: BackendEvent, now: u64) -> bool {
         match event {
             BackendEvent::SessionCreated { config, .. } => {
+                let Some(model) = model_option(&config) else {
+                    self.phase = Phase::Failed { open: false };
+                    return true;
+                };
                 self.phase = Phase::Ready {
-                    model: model_option(&config),
+                    model,
                     asking: None,
+                    since: now,
                 };
             }
             BackendEvent::Update {
                 update: AgentUpdate::ConfigOptions(options),
                 ..
             } => {
-                if let Phase::Ready { model, asking } = &mut self.phase {
+                if let Phase::Ready { model, asking, .. } = &mut self.phase {
                     if let Some(id) = model_option(&options) {
-                        *model = Some(id);
+                        *model = id;
                     }
                     *asking = None;
                 }
@@ -144,10 +165,7 @@ impl Probe {
                 update: AgentUpdate::ConfigRejected { option, .. },
                 ..
             } => {
-                if let Phase::Ready {
-                    model: Some(model),
-                    asking,
-                } = &mut self.phase
+                if let Phase::Ready { model, asking, .. } = &mut self.phase
                     && *model == option
                 {
                     *asking = None;
@@ -158,6 +176,7 @@ impl Probe {
             }
             BackendEvent::Update { .. } | BackendEvent::SessionLoaded { .. } => {}
         }
+        false
     }
 
     /// Switches the probe of `backend`, when it is ready and waits for no answer, through
@@ -172,8 +191,9 @@ impl Probe {
         now: u64,
     ) {
         let Phase::Ready {
-            model: Some(option),
+            model: option,
             asking: asking @ None,
+            ..
         } = &mut self.phase
         else {
             return;
@@ -209,20 +229,30 @@ impl App {
             .cloned()
             .collect();
         for backend in unwanted {
-            if let Some(probe) = self.probes.remove(&backend) {
-                if probe.open() {
-                    self.backend.close_session(probe.id.clone()).ok();
-                }
-                self.deleted.insert(probe.id);
-            }
+            self.drop_probe(&backend);
         }
         let now = self.clock.now();
         for want in wants {
-            if let Some(probe) = self.probes.get_mut(&want.backend) {
+            let stale = self.probes.get(&want.backend).map(|probe| probe.stale(now));
+            if stale == Some(true) && self.needs_probe(&want.backend, wants) {
+                self.drop_probe(&want.backend);
+                self.start_probe(want);
+            } else if let Some(probe) = self.probes.get_mut(&want.backend) {
                 probe.ask(&want.backend, wants, &*self.backend, &self.model_cache, now);
             } else if self.needs_probe(&want.backend, wants) {
                 self.start_probe(want);
             }
+        }
+    }
+
+    /// Closes `backend`'s probe, unless its agent never started or already stopped, and
+    /// forgets it, remembering it as deleted.
+    fn drop_probe(&mut self, backend: &BackendId) {
+        if let Some(probe) = self.probes.remove(backend) {
+            if probe.open() {
+                self.backend.close_session(probe.id.clone()).ok();
+            }
+            self.deleted.insert(probe.id);
         }
     }
 
@@ -245,13 +275,16 @@ impl App {
     ///
     /// Returns [`AppError::UnknownSession`] when the event's session is no probe's.
     pub(super) fn probe_event(&mut self, event: BackendEvent) -> Result<(), AppError> {
+        let now = self.clock.now();
         let session = super::event_session(&event);
         let probe = self
             .probes
             .values_mut()
             .find(|probe| probe.id == *session)
             .ok_or_else(|| AppError::UnknownSession(session.clone()))?;
-        probe.apply(event);
+        if probe.apply(event, now) {
+            self.backend.close_session(probe.id.clone()).ok();
+        }
         Ok(())
     }
 

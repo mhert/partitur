@@ -21,6 +21,7 @@ use crate::backend::{
 };
 use crate::clock::Clock as _;
 use crate::ids::{BackendInfo, BackendSessionId, ConfigId, ConfigValueId, RequestId, SessionId};
+use crate::proposal_settings::CACHE_TTL;
 use crate::session::Scope;
 use crate::testing::{Call, MemoryStore};
 use crate::tool_call::ToolRole;
@@ -519,13 +520,136 @@ fn a_probe_without_a_model_option_asks_nothing() {
     let (_dir, mut fixture, session) = proposer(None);
     let wants = [want(&session, "api", Some("sonnet"))];
     fixture.app.sync_probes(&wants);
-    created(&mut fixture, Vec::new());
+    let before = creates(&fixture).len();
+    let probe = created(&mut fixture, Vec::new());
 
+    assert_eq!(closed(&fixture.backend), std::slice::from_ref(&probe));
     fixture.app.sync_probes(&wants);
 
     assert!(set_configs(&fixture).is_empty());
+    assert_eq!(creates(&fixture).len(), before);
     assert!(!models_loading(&fixture, &session));
     assert!(!efforts_loading(&fixture, &session, "sonnet"));
+    fixture.app.sync_probes(&[]);
+    assert_eq!(closed(&fixture.backend), std::slice::from_ref(&probe));
+}
+
+#[test]
+fn a_ready_probe_starts_again_once_its_lists_expired() {
+    let (_dir, mut fixture, session) = proposer(None);
+    let wants = [want(&session, "api", None)];
+    fixture.app.sync_probes(&wants);
+    let first = created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
+    fixture.app.sync_probes(&wants);
+    let before = creates(&fixture).len();
+
+    fixture.clock.advance(CACHE_TTL + 1);
+    fixture.app.sync_probes(&wants);
+
+    assert_eq!(creates(&fixture).len(), before + 1);
+    assert_eq!(closed(&fixture.backend), std::slice::from_ref(&first));
+    assert!(models_loading(&fixture, &session));
+    let late = fixture.app.apply_event(BackendEvent::SessionClosed {
+        session: first,
+        error: SessionFailure::AgentExited,
+    });
+    assert!(late.is_ok());
+    created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
+    assert!(!models_loading(&fixture, &session));
+    fixture.app.sync_probes(&wants);
+    assert_eq!(creates(&fixture).len(), before + 1);
+}
+
+#[test]
+fn an_expired_efforts_list_is_asked_again_by_a_fresh_probe() {
+    let (_dir, mut fixture, session) = proposer(None);
+    let wants = [want(&session, "api", Some("sonnet"))];
+    fixture.app.sync_probes(&wants);
+    let first = created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
+    fixture.app.sync_probes(&wants);
+    update(
+        &mut fixture,
+        &first,
+        AgentUpdate::ConfigOptions(options(&["opus", "sonnet"], "sonnet", &["high"])),
+    );
+
+    fixture.clock.advance(CACHE_TTL + 1);
+    fixture.app.sync_probes(&wants);
+    let second = created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
+    fixture.app.sync_probes(&wants);
+
+    assert_ne!(first, second);
+    assert_eq!(
+        set_configs(&fixture),
+        [
+            (first, "model".to_owned(), "sonnet".to_owned()),
+            (second, "model".to_owned(), "sonnet".to_owned())
+        ]
+    );
+    assert!(efforts_loading(&fixture, &session, "sonnet"));
+}
+
+#[test]
+fn a_probe_starts_again_at_most_once_a_day() {
+    let (_dir, mut fixture, session) = proposer(None);
+    let wants = [want(&session, "api", Some("sonnet"))];
+    fixture.app.sync_probes(&wants);
+    let probe = created(&mut fixture, options(&["opus"], "opus", &["low"]));
+    fixture.app.sync_probes(&wants);
+    update(
+        &mut fixture,
+        &probe,
+        AgentUpdate::ConfigRejected {
+            option: ConfigId::new("model"),
+            value: ConfigValueId::new("sonnet"),
+            error: "no such model".into(),
+        },
+    );
+    let before = creates(&fixture).len();
+
+    fixture.app.sync_probes(&wants);
+    fixture.clock.advance(CACHE_TTL);
+    fixture.app.sync_probes(&wants);
+
+    assert_eq!(creates(&fixture).len(), before);
+    assert!(closed(&fixture.backend).is_empty());
+    fixture.clock.advance(1);
+    fixture.app.sync_probes(&wants);
+    assert_eq!(creates(&fixture).len(), before + 1);
+    assert_eq!(closed(&fixture.backend), [probe]);
+}
+
+#[test]
+fn a_probe_waiting_for_an_answer_is_not_started_again() {
+    let (_dir, mut fixture, session) = proposer(None);
+    let wants = [want(&session, "api", Some("sonnet"))];
+    fixture.app.sync_probes(&wants);
+    created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
+    fixture.app.sync_probes(&wants);
+    let before = creates(&fixture).len();
+
+    fixture.clock.advance(CACHE_TTL + 1);
+    fixture.app.sync_probes(&wants);
+
+    assert_eq!(creates(&fixture).len(), before);
+    assert!(closed(&fixture.backend).is_empty());
+}
+
+#[test]
+fn an_old_probe_whose_lists_are_fresh_is_kept() {
+    let (_dir, mut fixture, session) = proposer(None);
+    let wants = [want(&session, "api", Some("opus"))];
+    fixture.app.sync_probes(&wants);
+    created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
+    fixture.app.sync_probes(&wants);
+    let before = creates(&fixture).len();
+
+    fixture.clock.advance(CACHE_TTL + 1);
+    cache(&mut fixture, &["opus", "sonnet"], "opus", &["low"]);
+    fixture.app.sync_probes(&wants);
+
+    assert_eq!(creates(&fixture).len(), before);
+    assert!(closed(&fixture.backend).is_empty());
 }
 
 #[test]
