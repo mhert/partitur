@@ -17,8 +17,9 @@
 //! the last day; an allowed model the agent did not report that is the proposer's own on its
 //! backend, spelled otherwise, takes the proposer's id. The efforts are always the reported
 //! ones. While the models, or the chosen model's efforts, are not known and a background agent
-//! of the backend is finding them, the options say they are loading. A project whose rules cannot be read
-//! restricts nothing here: its cards cannot be approved until the settings are fixed.
+//! of the backend is finding them, the options say they are loading. A project whose rules
+//! cannot be read restricts nothing here: its cards cannot be approved until the settings are
+//! fixed.
 
 use super::{App, AppError, ChildChoice};
 use crate::backend::{ConfigChoice, ProposedChild};
