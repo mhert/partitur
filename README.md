@@ -19,21 +19,35 @@ Copilot and opencode are supported.
   <img alt="An orchestrator's proposed split: one child session per repository, waiting for approval" src="docs/images/split-light.png" width="100%">
 </picture>
 
-- **One plan, many repositories.** Edit, approve or reject every split before anything runs.
+- **One plan, many repositories.** Edit, approve or reject every split before anything runs,
+  and give each child its own backend, model, effort and review setting. The flow rail names
+  the child at work on each task of the orchestrator's plan.
 - **Spec-driven, with you at the gates.** The design and the plan open in the Spec tab;
   approve them, or request changes, before execution starts. The flow rail shows the
   task at work and its test-driven phase, and `G` jumps to the session that has waited longest.
   A BMAD run gets the same treatment: an orchestrator leads it and runs one child per
   workflow, from the brief and PRD through sprint planning to each story's build, review and
   the retrospective, and each document and verdict waits for you at its gate.
+- **Review the agent's commits.** Choose per session whether the agent asks for a review
+  after each unit of work or at the end. The Review tab shows the commits since the last
+  review with their messages and a diff coloured by language; approve them, or request
+  changes, and the agent goes on.
 - **New or existing branches.** Start a session in the main checkout or a worktree, on the
   branch as it is, a new one, or one that already exists, including a worktree it already
   has. Split cards offer the same. Cleanup leaves branches and worktrees that other sessions
   share or that were there before, and says why.
 - **Every agent at a glance.** The main window is a session tree per project, not an editor:
-  live status and workflow step, `asks you` where a session waits for you, and `Ctrl F` to
-  search every session by title or conversation. The Env tab shows what shaped a session: instruction files, model, effort,
+  live status and workflow step, `asks you` where a session waits for you, a dot where an
+  agent answered since you last looked, and `Ctrl F` to search every session by title or
+  conversation. The Env tab shows what shaped a session: instruction files, model, effort,
   backend.
+- **Pick up where you left off.** Every session keeps its own prompt draft and attachments
+  across restarts, and `↑` in an empty prompt recalls earlier ones. Drop or paste files and screenshots onto
+  the window to attach them. Sessions that were cut off when Partitur closed resume with one
+  click, or all at once. `Escape` stops a turn, and `Alt ↑` and `Alt ↓` move between
+  sessions.
+- **Bring your Claude Code sessions.** `partitur import --claude` puts the sessions you ran in
+  Claude Code into the tree, in their projects, ready to resume.
 - **Desktop notifications** when a session needs you, with a click that opens it.
 - **Update notice** when a newer release is out, with a link to its page.
 - **Safe by default.** Partitur denies the orchestrator's edit, delete, move and execute
@@ -189,11 +203,13 @@ on stderr (default `partitur=info`).
 
 - [Configuration](docs/configuration.md): backends, accounts, worktree paths and other settings.
 - [Keyboard](docs/keyboard.md): every shortcut.
-- [Sessions](docs/sessions.md): starting, new and existing branches and worktrees, widgets
-  and drawings, archiving and deleting.
+- [Sessions](docs/sessions.md): starting, new and existing branches and worktrees, drafts,
+  widgets and drawings, reviews, notifications, archiving, deleting and importing from
+  Claude Code.
 - [Orchestration](docs/orchestration.md): how an orchestrator splits, steers and collects work.
 - [Workflow reporting](docs/workflows.md): the flow rail, the Spec tab and the gates of a
   superpowers session, and BMAD workflows and runs.
+- [Windows code signing](docs/code-signing.md): what is signed, and how to check a signature.
 
 ## Development
 
