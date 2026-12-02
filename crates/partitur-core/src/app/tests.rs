@@ -7655,7 +7655,10 @@ fn tool_notes_carry_each_sessions_project_rules() {
         .unwrap();
     store.set_settings(
         first.id.clone(),
-        crate::app::test_support::proposal_settings(Some(&["claude-work"]), None),
+        crate::app::test_support::proposal_settings(
+            Some(&["claude-work"]),
+            Some(&["claude-work/opus"]),
+        ),
     );
     store.set_settings(
         broken.id.clone(),
@@ -7677,7 +7680,7 @@ fn tool_notes_carry_each_sessions_project_rules() {
 
     assert_eq!(
         notes.note(&restricted).as_deref(),
-        Some("Backends you may suggest: claude-work.")
+        Some("Backends you may suggest: claude-work. Models you may suggest on claude-work: opus.")
     );
     assert_eq!(notes.note(&unusable), None);
     let later = fixture.app.new_session(second.id, Scope::Project).unwrap();

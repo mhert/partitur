@@ -3363,20 +3363,25 @@ impl App {
         self.refresh_tool_notes();
     }
 
-    /// Writes the note of every session's proposal tools anew: the backends and models its
-    /// project allows a proposal to suggest. A session of a project whose rules cannot be read
-    /// gets none.
+    /// Writes the note of every session's proposal tools anew, the new-session sheet's warm
+    /// session included: the backends and models its project allows a proposal to suggest. A
+    /// session of a project whose rules cannot be read gets none.
     fn refresh_tool_notes(&self) {
         let mut by_project: HashMap<&ProjectId, Option<String>> = HashMap::new();
         let mut notes = HashMap::new();
-        for session in &self.sessions {
-            let note = by_project.entry(&session.project).or_insert_with(|| {
-                self.proposal_rules(&session.project)
+        let sessions = self
+            .sessions
+            .iter()
+            .map(|session| (&session.id, &session.project))
+            .chain(self.draft_session());
+        for (session, project) in sessions {
+            let note = by_project.entry(project).or_insert_with(|| {
+                self.proposal_rules(project)
                     .ok()
                     .map(|rules| rules.note(&self.backends))
             });
             if let Some(note) = note {
-                notes.insert(session.id.clone(), note.clone());
+                notes.insert(session.clone(), note.clone());
             }
         }
         self.tool_notes.replace(notes);

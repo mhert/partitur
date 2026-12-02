@@ -213,14 +213,9 @@ impl ProposalRules {
                 Some(info) if self.allows_backend(&info.id) => &info.id,
                 None if self.backends.is_none() => default,
                 _ => {
-                    let allowed: Vec<&str> = self
-                        .allowed_backends(configured)
-                        .iter()
-                        .map(|info| info.name.as_str())
-                        .collect();
                     return Some(format!(
                         "backend \"{name}\" is not allowed in this project; allowed: {}",
-                        allowed.join(", ")
+                        self.allowed_names(configured)
                     ));
                 }
             },
@@ -247,13 +242,24 @@ impl ProposalRules {
         ))
     }
 
+    /// The names of the `configured` backends a proposal may use, joined with commas.
+    fn allowed_names(&self, configured: &[BackendInfo]) -> String {
+        let names: Vec<&str> = self
+            .allowed_backends(configured)
+            .iter()
+            .map(|info| info.name.as_str())
+            .collect();
+        names.join(", ")
+    }
+
     /// A sentence for the proposer's instructions that names what it may suggest.
     #[must_use]
     pub fn note(&self, configured: &[BackendInfo]) -> String {
-        let allowed = self.allowed_backends(configured);
-        let names: Vec<&str> = allowed.iter().map(|info| info.name.as_str()).collect();
-        let mut note = format!("Backends you may suggest: {}.", names.join(", "));
-        for info in allowed {
+        let mut note = format!(
+            "Backends you may suggest: {}.",
+            self.allowed_names(configured)
+        );
+        for info in self.allowed_backends(configured) {
             if let Some(models) = self.allowed_models(&info.id) {
                 note.push_str(" Models you may suggest on ");
                 note.push_str(&info.name);

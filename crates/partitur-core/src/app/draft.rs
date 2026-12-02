@@ -664,6 +664,14 @@ impl App {
             .and_then(|draft| draft.checked.as_ref().map(|(_, _, _, hold)| *hold))
     }
 
+    /// The warm session of the session being prepared and its project, `None` when the sheet
+    /// is closed.
+    pub(super) fn draft_session(&self) -> Option<(&SessionId, &ProjectId)> {
+        self.draft
+            .as_ref()
+            .map(|draft| (&draft.id, &draft.settings.project))
+    }
+
     /// Whether `session` is the warm session of the session being prepared.
     pub(super) fn is_draft(&self, session: &SessionId) -> bool {
         self.draft
@@ -843,6 +851,7 @@ impl App {
         let (id, project) = (session.id.clone(), session.project.clone());
         self.sessions.push(session);
         self.save_sessions(&project);
+        self.refresh_tool_notes();
         id
     }
 
@@ -1084,6 +1093,7 @@ impl App {
             checked: None,
             failure: None,
         });
+        self.refresh_tool_notes();
     }
 
     /// Takes over the created session's warm session, as

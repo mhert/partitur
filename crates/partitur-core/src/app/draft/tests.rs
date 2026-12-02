@@ -4356,3 +4356,62 @@ fn a_refused_reading_of_the_start_commit_is_reported_and_the_session_exists() {
     assert_eq!(fixture.app.session(&id).unwrap().review_state, None);
     assert_eq!(fixture.app.draft(), None);
 }
+
+/// The note every session of a project without settings gets on the single `claude` backend.
+const CLAUDE_NOTE: &str = "Backends you may suggest: claude.";
+
+/// The notes of the fixture's proposal tools, shared with its app from now on.
+fn shared_notes(fixture: &mut Fixture) -> crate::ToolNotes {
+    let notes = crate::ToolNotes::default();
+    fixture.app.set_tool_notes(notes.clone());
+    notes
+}
+
+#[test]
+fn the_warm_session_has_its_projects_note_and_a_rewarmed_one_too() {
+    let (_dir, mut fixture, project) = open_project(&["api"]);
+    let notes = shared_notes(&mut fixture);
+
+    fixture
+        .app
+        .prepare_session(project, Scope::Project)
+        .unwrap();
+    let (_, warm) = warm_up(&fixture.backend);
+    assert_eq!(notes.note(&warm).as_deref(), Some(CLAUDE_NOTE));
+
+    fixture
+        .app
+        .draft_scope(Scope::Repository(api_id()), false)
+        .unwrap();
+    let (_, rewarmed) = warm_up(&fixture.backend);
+    assert_ne!(rewarmed, warm);
+    assert_eq!(notes.note(&rewarmed).as_deref(), Some(CLAUDE_NOTE));
+}
+
+#[test]
+fn a_session_created_from_the_sheet_has_its_projects_note() {
+    let (_dir, mut fixture, project) = open_project(&[]);
+    fixture
+        .app
+        .prepare_session(project, Scope::Project)
+        .unwrap();
+    answer(&mut fixture, Vec::new());
+    let notes = shared_notes(&mut fixture);
+
+    let created = create(&mut fixture);
+
+    assert_eq!(notes.note(&created).as_deref(), Some(CLAUDE_NOTE));
+}
+
+#[test]
+fn a_fresh_worktree_session_from_the_sheet_has_its_projects_note() {
+    let (_dir, mut fixture, _api) = api_draft_in(BranchMode::Worktree);
+    let warm = create_pending(&mut fixture);
+    let notes = shared_notes(&mut fixture);
+
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+
+    let fresh = fixture.app.current_session().unwrap();
+    assert_ne!(fresh, warm);
+    assert_eq!(notes.note(&fresh).as_deref(), Some(CLAUDE_NOTE));
+}
