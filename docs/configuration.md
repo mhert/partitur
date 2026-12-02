@@ -291,6 +291,8 @@ error.
 | `worktree_path` | global, project, repository | `{repo_path}/../{repo}-wt/{branch}` |
 | `link_opener`   | global, project, repository | the system's default handler        |
 | `notify`        | global, project, repository | every event                         |
+| `backends`      | project                     | every backend                       |
+| `models`        | project                     | every model                         |
 
 `worktree_path` is the pattern of the folder a new Worktree session or child gets (also one
 that adds a worktree for an existing branch; a branch's existing worktree keeps its folder):
@@ -319,6 +321,23 @@ that adds a worktree for an existing branch; a branch's existing worktree keeps 
   opened, so an edit to `link_opener` there takes effect after a restart. The program is
   started in the background; when it cannot be started, or the settings could not be read,
   the error bar says why and nothing opens.
+
+`backends` lists the backends of `config.toml` (by id or name) that an agent may suggest for a
+proposed session and that the proposal's card offers. It restricts proposals only, not the
+new-session sheet:
+
+- Unset, every configured backend is allowed. The list's order is the order the card offers
+  them in. A name that is not a configured backend is an error.
+- It can only be set for the project.
+
+`models` lists `<backend>/<model>` entries that restrict the models an agent may suggest and
+the proposal's card offers. It restricts proposals only, not the new-session sheet:
+
+- Unset, every model of a backend is allowed. A backend named in it offers only the models
+  listed for it; the others stay unrestricted.
+- An entry that is not `<backend>/<model>`, or that names a backend that is not configured
+  or that `backends` does not allow, is an error.
+- It can only be set for the project.
 
 `notify` lists the events a desktop notification is sent for, by name. It is the one setting
 whose value is a list of strings:
@@ -355,7 +374,7 @@ All of the settings are given the same way:
 
 - The project and repository levels live in the project's `settings.toml`, in these sections:
   `[project]`, `[repository.<name>]` and `[repository.<name>.folder."<path>"]`. Every value
-  is a string, but `notify`'s, which is a list of strings. No setting can be set for a folder
+  is a string, but the lists of `notify`, `backends` and `models`, which are lists of strings. No setting can be set for a folder
   yet.
 
   ```toml
@@ -363,6 +382,8 @@ All of the settings are given the same way:
   worktree_path = "~/worktrees/{project}/{repo}/{branch}"
   link_opener = "firefox -P work"
   notify = ["permission", "question", "gate", "proposal"]
+  backends = ["claude-work"]
+  models = ["claude-work/opus", "claude-work/sonnet"]
 
   [repository.api]
   worktree_path = "{repo_path}/../api-trees/{branch}"

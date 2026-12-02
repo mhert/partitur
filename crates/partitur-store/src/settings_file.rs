@@ -1,8 +1,8 @@
 //! A project's `settings.toml`: its template and how it is read.
 //!
 //! The file has the sections `[project]`, `[repository.<name>]` and
-//! `[repository.<name>.folder."<path>"]`. Every setting value is a string, but `notify`'s, which is a
-//! list of strings. Reading reports the
+//! `[repository.<name>.folder."<path>"]`. Every setting value is a string, but the lists of `notify`, `backends` and
+//! `models`, which are lists of strings. Reading reports the
 //! first mistake with the section it is in, so the user can find it in the file.
 
 use partitur_core::{Level, ProjectSettings, RepositoryId, RepositorySettings, SettingsLayer};
@@ -36,10 +36,17 @@ pub(crate) const TEMPLATE: &str = r#"# Settings for this project. They override 
 # every event notifies. A list replaces the one of a less specific section, and []
 # turns notifications off. notify cannot be set for a folder.
 #
+# backends and models restrict what an agent may suggest for a proposed session and what its
+# proposal card offers. backends lists backends of config.toml by name; models lists
+# "<backend>/<model>" entries, and a backend named there offers only those models. When
+# unset, every backend and every model is allowed. They can only be set in [project].
+#
 # [project]
 # worktree_path = "~/worktrees/{project}/{repo}/{branch}"
 # link_opener = "firefox -P work"
 # notify = ["permission", "question", "gate", "proposal"]
+# backends = ["claude-work"]
+# models = ["claude-work/opus", "claude-work/sonnet"]
 #
 # [repository.api]
 # worktree_path = "{repo_path}/../api-trees/{branch}"
@@ -304,5 +311,14 @@ mod tests {
                 .lines()
                 .all(|line| line.is_empty() || line.starts_with('#'))
         );
+        for key in ["backends", "models"] {
+            assert!(
+                TEMPLATE
+                    .lines()
+                    .any(|line| line.starts_with(&format!("# {key} = [")))
+                    && TEMPLATE.contains(&format!("{key} ")),
+                "{key}"
+            );
+        }
     }
 }

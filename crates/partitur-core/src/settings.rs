@@ -69,6 +69,9 @@ pub enum SettingError {
     /// The value of `notify` names an event that does not exist.
     #[error(transparent)]
     Notify(#[from] NotifyEventError),
+    /// An entry of `models` is not `<backend>/<model>`.
+    #[error("models entry \"{0}\" must be <backend>/<model>")]
+    ModelEntry(String),
 }
 
 /// Stores a setting's value in a layer.
@@ -111,6 +114,30 @@ const KEYS: &[(&str, &[Level], Kind)] = &[
             Ok(())
         }),
     ),
+    (
+        "backends",
+        &[Level::Project],
+        Kind::List(|layer, values| {
+            layer.backends = Some(values.to_vec());
+            Ok(())
+        }),
+    ),
+    (
+        "models",
+        &[Level::Project],
+        Kind::List(|layer, values| {
+            for value in values {
+                let valid = value
+                    .split_once('/')
+                    .is_some_and(|(backend, model)| !backend.is_empty() && !model.is_empty());
+                if !valid {
+                    return Err(SettingError::ModelEntry(value.clone()));
+                }
+            }
+            layer.models = Some(values.to_vec());
+            Ok(())
+        }),
+    ),
 ];
 
 /// The settings one level sets; a setting it leaves unset is `None`.
@@ -119,6 +146,8 @@ pub struct SettingsLayer {
     worktree_path: Option<WorktreePattern>,
     link_opener: Option<LinkOpener>,
     notify: Option<NotifyEvents>,
+    backends: Option<Vec<String>>,
+    models: Option<Vec<String>>,
 }
 
 impl SettingsLayer {
@@ -145,7 +174,8 @@ impl SettingsLayer {
     /// Returns [`SettingError::UnknownKey`] for a key no setting has,
     /// [`SettingError::NotAtLevel`] when the setting is not allowed at `level`,
     /// [`SettingError::NotAString`] for a setting that is a single string, and
-    /// [`SettingError::Notify`] when `values` names an event that does not exist.
+    /// [`SettingError::Notify`] when `values` names an event that does not exist, and
+    /// [`SettingError::ModelEntry`] when an entry of `models` is not `<backend>/<model>`.
     pub fn set_list(
         &mut self,
         level: Level,
@@ -186,6 +216,16 @@ impl SettingsLayer {
     /// The notification events this layer switches on, if it sets any.
     pub fn notify(&self) -> Option<&NotifyEvents> {
         self.notify.as_ref()
+    }
+
+    /// The backends a proposal may name, as written, if this layer sets any.
+    pub fn backends(&self) -> Option<&[String]> {
+        self.backends.as_deref()
+    }
+
+    /// The models a proposal may name, each `<backend>/<model>`, if this layer sets any.
+    pub fn models(&self) -> Option<&[String]> {
+        self.models.as_deref()
     }
 }
 
@@ -450,6 +490,46 @@ mod tests {
         assert_eq!(
             SettingError::NotAString("link_opener".into()).to_string(),
             "link_opener must be a string"
+        );
+    }
+
+    #[test]
+    fn backends_and_models_are_project_lists() {
+        let mut layer = SettingsLayer::default();
+        assert!(layer.backends().is_none());
+        assert!(layer.models().is_none());
+        layer
+            .set_list(Level::Project, "backends", &["claude-work".into()])
+            .unwrap();
+        assert_eq!(layer.backends(), Some(&["claude-work".to_owned()][..]));
+        layer
+            .set_list(Level::Project, "models", &["claude-work/opus".into()])
+            .unwrap();
+        assert_eq!(layer.models(), Some(&["claude-work/opus".to_owned()][..]));
+        for key in ["backends", "models"] {
+            for level in [Level::Global, Level::Repository, Level::Folder] {
+                assert_eq!(
+                    layer.set_list(level, key, &[]),
+                    Err(SettingError::NotAtLevel {
+                        key: key.into(),
+                        level
+                    })
+                );
+            }
+            assert_eq!(
+                layer.set(Level::Project, key, "x"),
+                Err(SettingError::NotAList(key.into()))
+            );
+        }
+        for bad in ["opus", "claude/", "/opus"] {
+            assert_eq!(
+                layer.set_list(Level::Project, "models", &[bad.into()]),
+                Err(SettingError::ModelEntry(bad.into()))
+            );
+        }
+        assert_eq!(
+            SettingError::ModelEntry("opus".into()).to_string(),
+            "models entry \"opus\" must be <backend>/<model>"
         );
     }
 

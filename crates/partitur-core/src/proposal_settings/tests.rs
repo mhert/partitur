@@ -7,7 +7,8 @@
 
 use super::*;
 use crate::backend::ProposedChild;
-use crate::ids::ConfigValueId;
+use crate::ids::{BackendId, BackendInfo, ConfigValueId};
+use crate::settings::{Level, SettingsLayer};
 
 fn checked_out() -> BranchChoice {
     BranchChoice {
@@ -121,4 +122,131 @@ fn find_choice_matches_id_or_name_ignoring_case() {
     assert_eq!(find_choice(&choices, "Sonnet"), choices.get(1));
     assert_eq!(find_choice(&choices, "CLAUDE-opus-5-5"), choices.first());
     assert_eq!(find_choice(&choices, "haiku"), None);
+}
+
+fn info(id: &str) -> BackendInfo {
+    BackendInfo {
+        id: BackendId::try_from(id).unwrap(),
+        name: id.to_owned(),
+        command: "agent".to_owned(),
+    }
+}
+
+fn backend(id: &str) -> BackendId {
+    BackendId::try_from(id).unwrap()
+}
+
+fn layer(backends: Option<&[&str]>, models: Option<&[&str]>) -> SettingsLayer {
+    let list = |items: &[&str]| items.iter().map(|i| (*i).to_owned()).collect::<Vec<_>>();
+    let mut layer = SettingsLayer::default();
+    if let Some(items) = backends {
+        layer
+            .set_list(Level::Project, "backends", &list(items))
+            .unwrap();
+    }
+    if let Some(items) = models {
+        layer
+            .set_list(Level::Project, "models", &list(items))
+            .unwrap();
+    }
+    layer
+}
+
+fn configured() -> Vec<BackendInfo> {
+    vec![info("claude-work"), info("copilot-private")]
+}
+
+fn ids(infos: &[&BackendInfo]) -> Vec<String> {
+    infos.iter().map(|i| i.id.to_string()).collect()
+}
+
+#[test]
+fn rules_without_settings_allow_everything() {
+    let configured = configured();
+    let rules = ProposalRules::new(&SettingsLayer::default(), &configured).unwrap();
+
+    for info in &configured {
+        assert!(rules.allows_backend(&info.id));
+        assert_eq!(rules.allowed_models(&info.id), None);
+    }
+    assert_eq!(
+        ids(&rules.allowed_backends(&configured)),
+        ["claude-work", "copilot-private"]
+    );
+}
+
+#[test]
+fn rules_follow_the_settings() {
+    let configured = configured();
+    let settings = layer(
+        Some(&["copilot-private", "claude-work"]),
+        Some(&["claude-work/opus", "claude-work/sonnet"]),
+    );
+    let rules = ProposalRules::new(&settings, &configured).unwrap();
+
+    assert_eq!(
+        ids(&rules.allowed_backends(&configured)),
+        ["copilot-private", "claude-work"]
+    );
+    assert!(!rules.allows_backend(&backend("other")));
+    assert!(rules.allows_backend(&backend("claude-work")));
+    assert_eq!(
+        rules.allowed_models(&backend("claude-work")),
+        Some(&["opus".to_owned(), "sonnet".to_owned()][..])
+    );
+    assert_eq!(rules.allowed_models(&backend("copilot-private")), None);
+}
+
+#[test]
+fn rules_match_backends_by_name_ignoring_case() {
+    let mut configured = configured();
+    configured[0].name = "Claude Work".to_owned();
+    let rules = ProposalRules::new(&layer(Some(&["claude work"]), None), &configured).unwrap();
+
+    assert!(rules.allows_backend(&backend("claude-work")));
+    assert!(!rules.allows_backend(&backend("copilot-private")));
+}
+
+#[test]
+fn rules_refuse_unconfigured_or_unlisted_backends() {
+    let configured = configured();
+    assert_eq!(
+        ProposalRules::new(&layer(Some(&["nope"]), None), &configured),
+        Err("backends names nope, which is not a configured backend".to_owned())
+    );
+    assert_eq!(
+        ProposalRules::new(&layer(None, Some(&["nope/x"])), &configured),
+        Err("models entry \"nope/x\" names nope, which is not a configured backend".to_owned())
+    );
+    assert_eq!(
+        ProposalRules::new(
+            &layer(Some(&["claude-work"]), Some(&["copilot-private/x"])),
+            &configured
+        ),
+        Err(
+            "models entry \"copilot-private/x\" names copilot-private, which backends does not allow"
+                .to_owned()
+        )
+    );
+}
+
+#[test]
+fn the_note_names_what_may_be_suggested() {
+    let settings = layer(
+        Some(&["copilot-private", "claude-work"]),
+        Some(&["claude-work/opus", "claude-work/sonnet"]),
+    );
+    let configured = configured();
+    let rules = ProposalRules::new(&settings, &configured).unwrap();
+    assert_eq!(
+        rules.note(&configured),
+        "Backends you may suggest: copilot-private, claude-work. \
+         Models you may suggest on claude-work: opus, sonnet."
+    );
+
+    let rules = ProposalRules::new(&SettingsLayer::default(), &configured).unwrap();
+    assert_eq!(
+        rules.note(&configured),
+        "Backends you may suggest: claude-work, copilot-private."
+    );
 }

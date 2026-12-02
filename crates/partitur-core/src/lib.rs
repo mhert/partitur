@@ -89,7 +89,7 @@ pub use peers::SiblingDefaults;
 pub use process::{ProcessEnv, ProcessEnvSetter, canonical, no_window};
 pub use project::{Project, Repository, discover_project};
 pub use prompt_draft::PromptDraft;
-pub use proposal_settings::{Suggested, suggested_branch};
+pub use proposal_settings::{ProposalRules, Suggested, suggested_branch};
 pub use question::{Question, QuestionOption, QuestionOutcome};
 pub use record::TranscriptRecord;
 pub use review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope, ReviewState};
