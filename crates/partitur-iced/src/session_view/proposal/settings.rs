@@ -1,0 +1,408 @@
+//! The backend, model, effort and review of a child on a proposal's card: the rows of its
+//! form that pick them, the notes of the suggestions it could not use, and what its row says
+//! of them.
+//!
+//! What a child can pick depends on the app, which the view does not see, so the draft keeps
+//! it for every child ([`RowSettings`]), made anew after every edit and every change the card
+//! learns of. The `Backend` picker offers the backends the project allows. The `Model` picker
+//! offers `agent default` first, unless the project restricts the backend's models, and then
+//! the models the core knows for the backend; without them the model is a frame that shows
+//! the child's model, or `agent default`, beside the dim hint `models unknown — start a session
+//! on <backend> to list them`. The `Effort` picker offers `agent default` and the efforts the
+//! core knows for the child's model; without them it is a frame that shows the effort beside
+//! `efforts unknown`, and while the model is the agent's default, or offers no efforts, a
+//! frame that reads `agent default`. The `Review` switch offers its three modes: a child
+//! always works in one of the project's repositories, so none is disabled. Under them, each
+//! suggestion the child does not use shows as a dim note, such as `asked for model "opus-9"`.
+//!
+//! On a split's card a dim `from orchestrator` marks each of the four that still equals the
+//! orchestrator's: the backend and the review as they are, the model while the backend is the
+//! orchestrator's too, and the effort while the model is as well. The card of a proposed
+//! session marks none. A child's row names its backend and model, as `<backend> · <model>`,
+//! when either differs from the proposer's.
+//!
+//! While the card is locked by its approval each picker is a frame that shows its value, and
+//! the switch is disabled.
+
+use std::fmt;
+
+use iced::widget::{Column, container, row, text};
+use iced::{Alignment, Element};
+use partitur_core::{
+    App, BackendId, BackendInfo, ChildChoice, ChoiceView, ConfigChoice, ConfigValueId,
+    ProposalOptions, ReviewMode, SessionId, SessionViewModel,
+};
+
+use super::{Edit, ProposalMessage, dim, labelled, mark, widget};
+use crate::app::Message;
+use crate::branch_controls::{frame, switch};
+use crate::controls::BackendChoice;
+use crate::setting_controls::{framed_list, review_segments, with_frame_chevron};
+use crate::{style, theme};
+
+/// What stands for a model or effort the agent picks itself.
+pub(crate) const AGENT_DEFAULT: &str = "agent default";
+
+/// What the Effort frame says beside the effort when the model's efforts are not known.
+const EFFORTS_UNKNOWN: &str = "efforts unknown";
+
+/// What one child of a card can pick, as the app answered when the draft last asked.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct RowSettings {
+    /// The backends, models and efforts the child's row offers; `None` when the proposer is
+    /// gone.
+    pub(crate) options: Option<ProposalOptions>,
+    /// The notes of the suggestions the child does not use.
+    pub(crate) notes: Vec<String>,
+}
+
+impl RowSettings {
+    /// What `child` of a card of `session` can pick now.
+    pub(crate) fn of(app: &App, session: &SessionId, child: &ChildChoice) -> Self {
+        Self {
+            options: app
+                .proposal_options(session, &child.backend, child.model.as_ref())
+                .ok(),
+            notes: app.asked_notes(session, child),
+        }
+    }
+}
+
+/// One entry of the Model or Effort picker: a value, or the agent's default for `None`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Pick {
+    id: Option<ConfigValueId>,
+    name: String,
+}
+
+impl Pick {
+    /// The entry that leaves the choice to the agent.
+    fn agent_default() -> Self {
+        Self {
+            id: None,
+            name: AGENT_DEFAULT.to_owned(),
+        }
+    }
+}
+
+impl From<&ConfigChoice> for Pick {
+    fn from(choice: &ConfigChoice) -> Self {
+        Self {
+            id: Some(choice.id.clone()),
+            name: choice.name.clone(),
+        }
+    }
+}
+
+impl fmt::Display for Pick {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.name)
+    }
+}
+
+/// The entries of the Model picker of a row that offers `options`: `agent default` first
+/// where the project allows it, then the models; `None` when the models are not known.
+pub(crate) fn model_entries(options: &ProposalOptions) -> Option<Vec<Pick>> {
+    let models = options.models.as_ref()?;
+    let default = options.agent_default.then(Pick::agent_default);
+    Some(
+        default
+            .into_iter()
+            .chain(models.iter().map(Pick::from))
+            .collect(),
+    )
+}
+
+/// The entries of the Effort picker of a row that offers `options`: `agent default`, then the
+/// model's efforts; `None` when they are not known.
+fn effort_entries(options: &ProposalOptions) -> Option<Vec<Pick>> {
+    let efforts = options.efforts.as_ref()?;
+    Some(
+        std::iter::once(Pick::agent_default())
+            .chain(efforts.iter().map(Pick::from))
+            .collect(),
+    )
+}
+
+/// The backend, model, effort and review of the proposer of a card, which a child's values
+/// are compared with, and the backends it knows the names of.
+pub(super) struct Proposer<'m> {
+    backend: &'m BackendId,
+    model: Option<&'m ChoiceView>,
+    effort: Option<&'m ChoiceView>,
+    review: ReviewMode,
+    backends: &'m [BackendInfo],
+    /// Whether the proposer is an orchestrator, whose card marks the values that equal its own.
+    marks: bool,
+}
+
+impl<'m> Proposer<'m> {
+    /// The proposer of the cards of `model`.
+    pub(super) fn of(model: &'m SessionViewModel<'_>) -> Self {
+        Self {
+            backend: &model.backend,
+            model: model.model.as_ref(),
+            effort: model.effort.as_ref(),
+            review: model.review,
+            backends: &model.backends,
+            marks: model.siblings.is_none(),
+        }
+    }
+
+    /// Whether `child` runs the proposer's backend.
+    fn same_backend(&self, child: &ChildChoice) -> bool {
+        child.backend == *self.backend
+    }
+
+    /// Whether `child` runs the proposer's backend and model.
+    fn same_model(&self, child: &ChildChoice) -> bool {
+        self.same_backend(child) && child.model.as_ref() == self.model.map(|model| &model.current)
+    }
+
+    /// Whether `child` runs the proposer's backend, model and effort.
+    fn same_effort(&self, child: &ChildChoice) -> bool {
+        self.same_model(child) && child.effort.as_ref() == self.effort.map(|effort| &effort.current)
+    }
+
+    /// The name of `backend`, as the configuration has it, else its id.
+    fn backend_name(&self, backend: &BackendId) -> String {
+        self.backends
+            .iter()
+            .find(|info| info.id == *backend)
+            .map_or_else(|| backend.to_string(), |info| info.name.clone())
+    }
+}
+
+/// The name of `value` as the row shows it: `agent default` for none, else its name in
+/// `listed`, else the proposer's name for it in `own`, else its id.
+fn value_name(
+    value: Option<&ConfigValueId>,
+    listed: Option<&[ConfigChoice]>,
+    own: Option<&ChoiceView>,
+) -> String {
+    let Some(value) = value else {
+        return AGENT_DEFAULT.to_owned();
+    };
+    let named = |choices: &[ConfigChoice]| {
+        choices
+            .iter()
+            .find(|choice| choice.id == *value)
+            .map(|choice| choice.name.clone())
+    };
+    listed
+        .and_then(named)
+        .or_else(|| {
+            own.and_then(|own| {
+                (own.current == *value)
+                    .then(|| own.current_name.clone())
+                    .or_else(|| named(&own.choices))
+            })
+        })
+        .unwrap_or_else(|| value.to_string())
+}
+
+/// What the row of `child` says of its backend and model, `<backend> · <model>`; `None` when
+/// both are the proposer's.
+pub(super) fn summary(
+    child: &ChildChoice,
+    settings: Option<&RowSettings>,
+    proposer: &Proposer<'_>,
+) -> Option<String> {
+    if proposer.same_model(child) {
+        return None;
+    }
+    let models = settings
+        .and_then(|settings| settings.options.as_ref())
+        .and_then(|options| options.models.as_deref());
+    Some(format!(
+        "{} · {}",
+        proposer.backend_name(&child.backend),
+        value_name(child.model.as_ref(), models, proposer.model)
+    ))
+}
+
+/// The rows of the form of `child`, as `edit` describes it, that pick its backend, model,
+/// effort and review, as `settings` offers them, then the notes of the suggestions it does not
+/// use; marked where they equal the `proposer`'s.
+pub(super) fn rows<'a>(
+    edit: &Edit<'_>,
+    child: &ChildChoice,
+    settings: Option<&RowSettings>,
+    proposer: &Proposer<'_>,
+) -> Element<'a, Message> {
+    let options = settings.and_then(|settings| settings.options.as_ref());
+    let marked = |inherited: bool, name: &str| {
+        (proposer.marks && inherited).then(|| mark(Some(edit.widget(&format!("from-{name}")))))
+    };
+    let mut lines = Column::new()
+        .spacing(6)
+        .push(labelled(
+            "Backend",
+            backend_picker(edit, child, options, proposer),
+            marked(proposer.same_backend(child), "backend"),
+        ))
+        .push(labelled(
+            "Model",
+            model_picker(edit, child, options, proposer),
+            marked(proposer.same_model(child), "model"),
+        ))
+        .push(labelled(
+            "Effort",
+            effort_picker(edit, child, options, proposer),
+            marked(proposer.same_effort(child), "effort"),
+        ))
+        .push(labelled(
+            "Review",
+            review_switch(edit, child.review),
+            marked(child.review == proposer.review, "review"),
+        ));
+    for note in settings
+        .map(|settings| settings.notes.as_slice())
+        .unwrap_or_default()
+    {
+        lines = lines.push(dim(note));
+    }
+    lines.into()
+}
+
+/// The Backend picker of `child` over the backends `options` offers, found by
+/// `backend-<index>`; a frame with the backend's name while the card is locked or the
+/// proposer is gone.
+fn backend_picker<'a>(
+    edit: &Edit<'_>,
+    child: &ChildChoice,
+    options: Option<&ProposalOptions>,
+    proposer: &Proposer<'_>,
+) -> Element<'a, Message> {
+    let current = BackendChoice {
+        id: child.backend.clone(),
+        name: proposer.backend_name(&child.backend),
+    };
+    let control = match (options, edit.send(ProposalMessage::SetBackend)) {
+        (Some(options), Some(on_pick)) => {
+            let offered = options.backends.iter().map(BackendChoice::from).collect();
+            picker(offered, current, move |picked: BackendChoice| {
+                on_pick(picked.id)
+            })
+        }
+        _ => value_frame(current.name),
+    };
+    container(control).id(edit.widget("backend")).into()
+}
+
+/// The Model picker of `child` over the models `options` offers, found by `model-<index>`;
+/// without them a frame with the model's name and the hint how to make them known, and while
+/// the card is locked a frame with the model's name.
+fn model_picker<'a>(
+    edit: &Edit<'_>,
+    child: &ChildChoice,
+    options: Option<&ProposalOptions>,
+    proposer: &Proposer<'_>,
+) -> Element<'a, Message> {
+    let models = options.and_then(|options| options.models.as_deref());
+    let name = value_name(child.model.as_ref(), models, proposer.model);
+    let entries = options.and_then(model_entries);
+    let control = match (entries, edit.send(ProposalMessage::SetModel)) {
+        (Some(entries), Some(on_pick)) => {
+            let current = Pick {
+                id: child.model.clone(),
+                name,
+            };
+            picker(entries, current, move |picked: Pick| on_pick(picked.id))
+        }
+        (Some(_), None) => value_frame(name),
+        (None, _) => {
+            let backend = proposer.backend_name(&child.backend);
+            hinted(
+                value_frame(name),
+                format!("models unknown — start a session on {backend} to list them"),
+            )
+        }
+    };
+    container(control).id(edit.widget("model")).into()
+}
+
+/// The Effort picker of `child` over the efforts `options` offers for its model, found by
+/// `effort-<index>`; a frame that reads `agent default` while the model is the agent's
+/// default or offers no efforts, without the efforts a frame with the effort's name beside
+/// `efforts unknown`, and while the card is locked a frame with the effort's name.
+fn effort_picker<'a>(
+    edit: &Edit<'_>,
+    child: &ChildChoice,
+    options: Option<&ProposalOptions>,
+    proposer: &Proposer<'_>,
+) -> Element<'a, Message> {
+    let efforts = options.and_then(|options| options.efforts.as_deref());
+    let name = value_name(child.effort.as_ref(), efforts, proposer.effort);
+    let entries = options.and_then(effort_entries);
+    let control = match (entries, edit.send(ProposalMessage::SetEffort)) {
+        _ if child.model.is_none() || efforts.is_some_and(<[_]>::is_empty) => {
+            value_frame(AGENT_DEFAULT.to_owned())
+        }
+        (Some(entries), Some(on_pick)) => {
+            let current = Pick {
+                id: child.effort.clone(),
+                name,
+            };
+            picker(entries, current, move |picked: Pick| on_pick(picked.id))
+        }
+        (Some(_), None) => value_frame(name),
+        (None, _) => hinted(value_frame(name), EFFORTS_UNKNOWN.to_owned()),
+    };
+    container(control).id(edit.widget("effort")).into()
+}
+
+/// The `Review` switch of a child with `review` selected, each segment found by
+/// `review-<index>-<mode>`; disabled while the card is locked.
+fn review_switch<'a>(edit: &Edit<'_>, review: ReviewMode) -> Element<'a, Message> {
+    switch(
+        &review_segments(true),
+        review,
+        |mode| {
+            widget(
+                edit.id,
+                &format!("review-{}-{}", edit.index, review_slug(mode)),
+            )
+        },
+        edit.send(ProposalMessage::SetReview),
+    )
+}
+
+/// The name a review mode has in the ids of its segments.
+fn review_slug(mode: ReviewMode) -> &'static str {
+    match mode {
+        ReviewMode::None => "none",
+        ReviewMode::EachUnit => "each",
+        ReviewMode::AtEnd => "end",
+    }
+}
+
+/// A framed pick list of the card over `options` with `current` selected, in the card's small
+/// text; while its menu is open, Escape stops no turn.
+fn picker<'a, T>(
+    options: Vec<T>,
+    current: T,
+    on_pick: impl Fn(T) -> Message + 'a,
+) -> Element<'a, Message>
+where
+    T: ToString + PartialEq + Clone + 'a,
+{
+    let list = framed_list(options, Some(current), on_pick)
+        .on_open(Message::Picker(true))
+        .on_close(Message::Picker(false))
+        .text_size(theme::SMALL);
+    with_frame_chevron(list)
+}
+
+/// A picker's frame that shows `value`, for a picker that cannot be opened.
+fn value_frame<'a>(value: String) -> Element<'a, Message> {
+    frame(text(value).size(theme::SMALL).style(style::soft).into())
+}
+
+/// `control` with the dim `hint` beside it.
+fn hinted(control: Element<'_, Message>, hint: String) -> Element<'_, Message> {
+    row![control, text(hint).size(theme::SMALL).style(style::dim)]
+        .spacing(10)
+        .align_y(Alignment::Center)
+        .into()
+}

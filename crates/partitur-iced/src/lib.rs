@@ -39,6 +39,7 @@ mod prose;
 pub(crate) mod review_view;
 pub(crate) mod selectable;
 pub(crate) mod session_view;
+mod setting_controls;
 mod sheet;
 pub(crate) mod spec_view;
 mod status_pills;

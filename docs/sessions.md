@@ -205,9 +205,9 @@ backend whose models it restricts, the allowed models (the `backends` and `model
   agent suggested when the list offers it, else on the proposer's when it runs on the
   proposer's backend and the project allows that model, else on the first allowed model where
   the project restricts them, and else on `agent default`.
-- The `Effort` picker offers the efforts the agent reported for the row's model, and reads
-  `efforts unknown` without them; with `agent default` as the model it reads `agent default`
-  and no effort is sent. The row starts on the suggested effort when the model offers it, else
+- The `Effort` picker offers `agent default` and then the efforts the agent reported for the
+  row's model, and reads `efforts unknown` without them; with `agent default` as the model, or
+  a model without efforts, it reads `agent default` and no effort is sent. The row starts on the suggested effort when the model offers it, else
   on the proposer's when the row runs the proposer's backend and model, else on the agent's
   default. Picking another model keeps the effort where the new model offers it.
 - The `Review` picker starts on the suggested review, else on the proposer's.

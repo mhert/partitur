@@ -62,6 +62,39 @@ fn fixture_with(defaults: Option<(BranchMode, &str)>) -> Fixture {
 /// [`fixture_with`] where, when `defaults` are given, the orchestrator's sheet picked
 /// `review` for its children.
 fn fixture_reviewed(defaults: Option<(BranchMode, &str)>, review: ReviewMode) -> Fixture {
+    let (backends, default) = single_claude();
+    fixture_full(defaults, review, backends, default, None)
+}
+
+/// The orchestrator, started without the sheet on `claude`, with `claude` and `copilot`
+/// configured; with `models`, the project's `models` setting lists them.
+fn two_backend_fixture(models: Option<&[&str]>) -> Fixture {
+    let backends = vec![
+        crate::test_support::backend("claude", "claude-agent-acp"),
+        crate::test_support::backend("copilot", "copilot --acp"),
+    ];
+    let default = backends[0].id.clone();
+    let settings = models.map(|models| {
+        let mut settings = partitur_core::ProjectSettings::default();
+        let models: Vec<String> = models.iter().map(|&model| model.to_owned()).collect();
+        settings
+            .project
+            .set_list(partitur_core::Level::Project, "models", &models)
+            .unwrap();
+        settings
+    });
+    fixture_full(None, ReviewMode::None, backends, default, settings)
+}
+
+/// [`fixture_reviewed`] on `backends`, of which `default` is the default, in a project whose
+/// settings are `settings` where given.
+fn fixture_full(
+    defaults: Option<(BranchMode, &str)>,
+    review: ReviewMode,
+    backends: Vec<partitur_core::BackendInfo>,
+    default: partitur_core::BackendId,
+    settings: Option<partitur_core::ProjectSettings>,
+) -> Fixture {
     let dir = TempDir::new().unwrap();
     let root = partitur_core::canonical(dir.path()).unwrap();
     let git = MemoryGit::new();
@@ -74,8 +107,10 @@ fn fixture_reviewed(defaults: Option<(BranchMode, &str)>, review: ReviewMode) ->
         );
     }
     let backend = RecordingBackend::new();
-    let (backends, default) = single_claude();
     let memory = MemoryStore::new();
+    if let Some(settings) = settings {
+        memory.set_default_settings(settings);
+    }
     let files = partitur_core::testing::MemoryFiles::on_disk().with_settings_from(memory.clone());
     let app = App::load(
         Box::new(backend.clone()),
@@ -266,6 +301,20 @@ impl Fixture {
     /// How many texts on screen read `label`.
     fn count(&self, label: &str) -> usize {
         shown(&mut simulator(view(&self.state)), label)
+    }
+
+    /// How many values of the open forms of the proposal `id` are marked `from
+    /// orchestrator`, leaving out the backend, model, effort and review.
+    fn branch_marks(&self, id: &ProposalId) -> usize {
+        let mut ui = simulator(view(&self.state));
+        let settings = (0..3)
+            .flat_map(|index| {
+                ["backend", "model", "effort", "review"]
+                    .map(|setting| format!("from-{setting}-{index}"))
+            })
+            .filter(|name| ui.find(widget(id, name)).is_ok())
+            .count();
+        shown(&mut ui, FROM_ORCHESTRATOR) - settings
     }
 
     /// What the card checked about the child at `index`.
@@ -821,7 +870,7 @@ fn a_value_that_still_equals_the_orchestrators_is_marked() {
     fixture.click(widget(&id, "row-0"));
 
     // The folder, the branch kind, the branch name, the base and the fetch checkbox.
-    assert_eq!(fixture.count("from orchestrator"), 5);
+    assert_eq!(fixture.branch_marks(&id), 5);
     let mut ui = simulator(view(&fixture.state));
     for part in [
         "folder-0-main",
@@ -848,7 +897,7 @@ fn a_value_that_still_equals_the_orchestrators_is_marked() {
             ProposalMessage::EditBranch(0, "feat/y".into()),
         )],
     );
-    assert_eq!(fixture.count("from orchestrator"), 4);
+    assert_eq!(fixture.branch_marks(&id), 4);
     assert_eq!(
         fixture.draft(&id).unwrap().split.children[0].branch.branch,
         "feat/y"
@@ -869,7 +918,7 @@ fn a_value_that_still_equals_the_orchestrators_is_marked() {
             proposal(&id, ProposalMessage::SetBase(0, "dev".into())),
         ],
     );
-    assert_eq!(fixture.count("from orchestrator"), 2);
+    assert_eq!(fixture.branch_marks(&id), 2);
     assert_eq!(fixture.check(&id, 0).base.as_deref(), Some("dev"));
     assert!(!fixture.check(&id, 0).fetch);
 
@@ -882,13 +931,13 @@ fn a_value_that_still_equals_the_orchestrators_is_marked() {
             ProposalMessage::SetFolder(0, Folder::MainCheckout)
         )]
     );
-    assert_eq!(fixture.count("from orchestrator"), 1);
+    assert_eq!(fixture.branch_marks(&id), 1);
     let messages = fixture.click(widget(&id, "kind-0-as-is"));
     assert_eq!(
         messages,
         [proposal(&id, ProposalMessage::SetKind(0, BranchKind::AsIs))]
     );
-    assert_eq!(fixture.count("from orchestrator"), 0);
+    assert_eq!(fixture.branch_marks(&id), 0);
     assert_eq!(fixture.count("works in api as it is now"), 1);
     let mut ui = simulator(view(&fixture.state));
     assert!(ui.find(widget(&id, "branch-0")).is_err());
@@ -1317,7 +1366,7 @@ fn the_base_and_fetch_are_marked_as_they_apply() {
     let id = fixture.propose();
     fixture.settle();
     fixture.click(widget(&id, "row-0"));
-    assert_eq!(fixture.count("from orchestrator"), 5);
+    assert_eq!(fixture.branch_marks(&id), 5);
 
     // `dev` has no remote counterpart, so the fetch the child still wants does not apply.
     apply(
@@ -1327,7 +1376,7 @@ fn the_base_and_fetch_are_marked_as_they_apply() {
 
     assert!(fixture.draft(&id).unwrap().split.children[0].branch.fetch);
     assert!(!fixture.check(&id, 0).fetch);
-    assert_eq!(fixture.count("from orchestrator"), 3);
+    assert_eq!(fixture.branch_marks(&id), 3);
 }
 
 #[test]
@@ -1501,7 +1550,7 @@ fn a_child_switches_to_an_existing_branch() {
     assert_eq!(check.note.as_deref(), Some("adds a worktree for it"));
     assert_eq!(fixture.count("adds a worktree for it"), 1);
     // Only the folder still equals the orchestrator's; the branch picked is never marked.
-    assert_eq!(fixture.count(FROM_ORCHESTRATOR), 1);
+    assert_eq!(fixture.branch_marks(&id), 1);
     let worktree = check.worktree.unwrap();
     assert!(worktree.ends_with("api-wt/dev"), "{}", worktree.display());
     let written = crate::home_path::abbreviated(&worktree, std::env::home_dir().as_deref());
@@ -1526,7 +1575,7 @@ fn a_child_switches_to_an_existing_branch() {
         fixture.check(&id, 0).note.as_deref(),
         Some("switches api itself to dev")
     );
-    assert_eq!(fixture.count(FROM_ORCHESTRATOR), 0);
+    assert_eq!(fixture.branch_marks(&id), 0);
     assert_eq!(
         fixture.click_text("Approve split"),
         [proposal(&id, ProposalMessage::Approve)]
@@ -1552,7 +1601,7 @@ fn use_existing_on_a_child_row() {
 
     fixture.click(widget(&id, "row-0"));
     // The folder, the branch kind, the name, the base and the fetch checkbox.
-    assert_eq!(fixture.count(FROM_ORCHESTRATOR), 5);
+    assert_eq!(fixture.branch_marks(&id), 5);
     assert_eq!(fixture.count(problem), 1);
     assert_eq!(fixture.count("use existing"), 1);
 
@@ -1567,7 +1616,7 @@ fn use_existing_on_a_child_row() {
     assert_eq!(fixture.count("use existing"), 0);
     assert_eq!(fixture.count("Cannot approve"), 0);
     // The kind's mark is gone with the edit; the folder's stays.
-    assert_eq!(fixture.count(FROM_ORCHESTRATOR), 1);
+    assert_eq!(fixture.branch_marks(&id), 1);
     let mut ui = simulator(view(&fixture.state));
     ui.find(widget(&id, "existing-0")).unwrap();
     drop(ui);
@@ -2139,4 +2188,334 @@ fn a_child_without_review_says_nothing_about_it() {
     let mut ui = simulator(view(&fixture.state));
 
     assert_eq!(shown(&mut ui, "review: none"), 0);
+}
+
+/// The choices `ids`, each named as its id.
+fn choices(ids: &[&str]) -> Vec<partitur_core::ConfigChoice> {
+    ids.iter()
+        .map(|&id| partitur_core::ConfigChoice {
+            id: partitur_core::ConfigValueId::new(id),
+            name: id.to_owned(),
+        })
+        .collect()
+}
+
+/// The model option of an agent that runs `current` and offers `models`.
+fn model_option(current: &str, models: &[&str]) -> partitur_core::ConfigOption {
+    partitur_core::ConfigOption {
+        id: partitur_core::ConfigId::new("model"),
+        name: "Model".into(),
+        category: partitur_core::ConfigCategory::Model,
+        current: partitur_core::ConfigValueId::new(current),
+        choices: choices(models),
+    }
+}
+
+/// The value `id`, as a child holds its model or effort.
+#[allow(clippy::unnecessary_wraps)]
+fn value(id: &str) -> Option<partitur_core::ConfigValueId> {
+    Some(partitur_core::ConfigValueId::new(id))
+}
+
+impl Fixture {
+    /// The orchestrator's agent reports that it runs `current` and offers `models`, which
+    /// Partitur remembers for its backend.
+    fn report_models(&mut self, current: &str, models: &[&str]) {
+        self.report(vec![model_option(current, models)]);
+    }
+
+    /// The orchestrator's agent reports `options`.
+    fn report(&mut self, options: Vec<partitur_core::ConfigOption>) {
+        let update = BackendEvent::Update {
+            session: self.session.clone(),
+            update: partitur_core::AgentUpdate::ConfigOptions(options),
+        };
+        apply(&mut self.state, [Message::Backend(update)]);
+    }
+
+    /// The orchestrator proposes one `api` child that suggests `suggested`; returns the
+    /// proposal.
+    fn propose_suggesting(&mut self, suggested: partitur_core::Suggested) -> ProposalId {
+        let id = ProposalId::new();
+        let proposed = TranscriptRecord::ChildrenProposed {
+            id: id.clone(),
+            children: vec![ProposedChild {
+                suggested,
+                repository: repository("api"),
+                prompt: "Add the endpoint".into(),
+                title: "API endpoint".into(),
+                title_source: partitur_core::TitleSource::Given,
+                base: None,
+            }],
+        };
+        feed(&mut self.state, &self.session, proposed);
+        id
+    }
+
+    /// Opens the menu of the pick list `target`, which has `entries`, and picks the entry at
+    /// `position`, counted from 0; applies the messages that sends, which it returns.
+    fn pick(&mut self, target: Id, entries: usize, position: usize) -> Vec<Message> {
+        let mut ui = simulator(view(&self.state));
+        // A pick list keeps its text from selectors, so the menu is opened and the entry is
+        // picked where it shows, one picker height per entry: below the picker in the upper
+        // half of the window, above it in the lower half.
+        // The card scrolls with the transcript, so the picker is where it shows.
+        let picker = ui.find(target).unwrap().visible_bounds().unwrap();
+        ui.point_at(picker.center());
+        let _ = ui.simulate(simulator::click());
+        #[allow(clippy::cast_precision_loss)]
+        let (entries, position) = (entries as f32, position as f32);
+        let top = if picker.center().y < 768.0 / 2.0 {
+            picker.y + picker.height
+        } else {
+            picker.y - picker.height * entries
+        };
+        let y = top + picker.height * (position + 0.5);
+        let entry = iced::Point::new(picker.x + 12.0, y);
+        ui.point_at(entry);
+        let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: entry });
+        let _ = ui.simulate(std::iter::once(moved).chain(simulator::click()));
+        let messages: Vec<Message> = ui.into_messages().collect();
+        apply(&mut self.state, messages.clone());
+        messages
+    }
+}
+
+#[test]
+fn a_proposed_sessions_form_offers_the_cached_models() {
+    let mut fixture = fixture();
+    fixture.report_models("opus", &["opus", "sonnet"]);
+    let id = fixture.propose();
+    fixture.settle();
+    fixture.click(widget(&id, "row-0"));
+
+    // `agent default`, `opus`, `sonnet`.
+    let messages = fixture.pick(widget(&id, "model-0"), 3, 2);
+
+    let sonnet = partitur_core::ConfigValueId::new("sonnet");
+    assert_eq!(
+        messages,
+        [
+            Message::Picker(true),
+            proposal(&id, ProposalMessage::SetModel(0, Some(sonnet.clone())))
+        ]
+    );
+    let draft = fixture.draft(&id).unwrap();
+    assert_eq!(draft.split.children[0].model, Some(sonnet.clone()));
+
+    // Approving starts the child on that model, set once its agent answers.
+    apply(
+        &mut fixture.state,
+        [proposal(&id, ProposalMessage::Approve)],
+    );
+    fixture.settle();
+    assert_eq!(fixture.state.error, None);
+    // The `api` child, the first session asked for after the orchestrator.
+    let (request, child) = fixture
+        .backend
+        .calls()
+        .iter()
+        .filter_map(Call::as_new_session)
+        .map(|(request, session, _)| (request, session.clone()))
+        .find(|(_, session)| *session != fixture.session)
+        .unwrap();
+    let created = BackendEvent::SessionCreated {
+        request,
+        session: child.clone(),
+        backend_session: BackendSessionId::new("b-child"),
+        config: vec![model_option("opus", &["opus", "sonnet"])],
+    };
+    apply(&mut fixture.state, [Message::Backend(created)]);
+    assert!(fixture.backend.calls().contains(&Call::SetConfig {
+        session: child,
+        option: partitur_core::ConfigId::new("model"),
+        value: sonnet,
+    }));
+}
+
+#[test]
+fn a_childs_backend_can_be_changed_on_the_split_card() {
+    let mut fixture = two_backend_fixture(None);
+    let id = fixture.propose();
+    fixture.settle();
+    fixture.click(widget(&id, "row-0"));
+
+    let messages = fixture.pick(widget(&id, "backend-0"), 2, 1);
+
+    let copilot = crate::test_support::backend_id("copilot");
+    assert_eq!(
+        messages,
+        [
+            Message::Picker(true),
+            proposal(&id, ProposalMessage::SetBackend(0, copilot.clone()))
+        ]
+    );
+    let child = &fixture.draft(&id).unwrap().split.children[0];
+    assert_eq!(child.backend, copilot);
+    assert_eq!(child.model, None);
+    let mut ui = simulator(view(&fixture.state));
+    ui.find(widget(&id, "model-0")).unwrap();
+    // The model, and the effort that follows it.
+    assert_eq!(shown(&mut ui, "agent default"), 2);
+    ui.find("models unknown — start a session on copilot to list them")
+        .unwrap();
+}
+
+#[test]
+fn the_card_notes_a_suggestion_it_cannot_use() {
+    let mut fixture = fixture();
+    let id = fixture.propose_suggesting(partitur_core::Suggested {
+        model: Some("opus-9".into()),
+        ..partitur_core::Suggested::default()
+    });
+    fixture.settle();
+    fixture.click(widget(&id, "row-0"));
+
+    assert_eq!(fixture.count("asked for model \"opus-9\""), 1);
+}
+
+#[test]
+fn a_restricted_project_offers_only_allowed_models() {
+    let mut fixture = two_backend_fixture(Some(&["claude/sonnet"]));
+    let id = fixture.propose();
+    fixture.settle();
+
+    let draft = fixture.draft(&id).unwrap();
+    assert_eq!(draft.split.children[0].model, value("sonnet"));
+    let options = draft.settings[0].options.as_ref().unwrap();
+    let offered: Vec<String> = settings::model_entries(options)
+        .unwrap()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(offered, ["sonnet"]);
+    fixture.click(widget(&id, "row-0"));
+    let mut ui = simulator(view(&fixture.state));
+    ui.find(widget(&id, "model-0")).unwrap();
+    // Only the effort, whose efforts are not known, reads `agent default`.
+    assert_eq!(shown(&mut ui, "agent default"), 1);
+    ui.find("efforts unknown").unwrap();
+}
+
+#[test]
+fn the_split_card_marks_settings_from_the_orchestrator() {
+    let mut fixture = two_backend_fixture(None);
+    let id = fixture.propose();
+    fixture.settle();
+    fixture.click(widget(&id, "row-0"));
+    {
+        let mut ui = simulator(view(&fixture.state));
+        for setting in ["backend", "model", "effort", "review"] {
+            ui.find(widget(&id, &format!("from-{setting}-0"))).unwrap();
+        }
+    }
+
+    fixture.pick(widget(&id, "backend-0"), 2, 1);
+
+    let mut ui = simulator(view(&fixture.state));
+    assert!(ui.find(widget(&id, "from-backend-0")).is_err());
+    ui.find(widget(&id, "from-review-0")).unwrap();
+}
+
+#[test]
+fn a_childs_row_names_a_backend_and_model_that_are_not_the_orchestrators() {
+    let mut fixture = two_backend_fixture(None);
+    let id = fixture.propose();
+    fixture.settle();
+    assert_eq!(fixture.count("copilot · agent default"), 0);
+
+    let copilot = crate::test_support::backend_id("copilot");
+    apply(
+        &mut fixture.state,
+        [proposal(&id, ProposalMessage::SetBackend(0, copilot))],
+    );
+
+    assert_eq!(fixture.count("copilot · agent default"), 1);
+}
+
+#[test]
+fn the_effort_and_review_are_picked_on_the_form() {
+    let mut fixture = fixture();
+    let effort = partitur_core::ConfigOption {
+        id: partitur_core::ConfigId::new("effort"),
+        name: "Effort".into(),
+        category: partitur_core::ConfigCategory::Effort,
+        current: partitur_core::ConfigValueId::new("low"),
+        choices: choices(&["low", "high"]),
+    };
+    fixture.report(vec![model_option("opus", &["opus", "sonnet"]), effort]);
+    let id = fixture.propose();
+    fixture.settle();
+    fixture.click(widget(&id, "row-0"));
+
+    // `agent default`, `low`, `high`.
+    let messages = fixture.pick(widget(&id, "effort-0"), 3, 2);
+    assert_eq!(
+        messages,
+        [
+            Message::Picker(true),
+            proposal(&id, ProposalMessage::SetEffort(0, value("high")))
+        ]
+    );
+    let messages = fixture.click(widget(&id, "review-0-end"));
+    assert_eq!(
+        messages,
+        [proposal(
+            &id,
+            ProposalMessage::SetReview(0, ReviewMode::AtEnd)
+        )]
+    );
+
+    let child = &fixture.draft(&id).unwrap().split.children[0];
+    assert_eq!(child.effort, value("high"));
+    assert_eq!(child.review, ReviewMode::AtEnd);
+    // Neither is the orchestrator's any more.
+    let mut ui = simulator(view(&fixture.state));
+    assert!(ui.find(widget(&id, "from-effort-0")).is_err());
+    assert!(ui.find(widget(&id, "from-review-0")).is_err());
+    ui.find(widget(&id, "from-model-0")).unwrap();
+}
+
+#[test]
+fn a_suggestion_is_taken_once_an_agent_reports_it() {
+    let mut fixture = fixture();
+    let id = fixture.propose_suggesting(partitur_core::Suggested {
+        model: Some("sonnet".into()),
+        ..partitur_core::Suggested::default()
+    });
+    fixture.settle();
+    fixture.click(widget(&id, "row-0"));
+    assert_eq!(fixture.count("asked for model \"sonnet\""), 1);
+    assert_eq!(
+        fixture.count("models unknown — start a session on claude to list them"),
+        1
+    );
+
+    fixture.report_models("opus", &["opus", "sonnet"]);
+
+    let child = &fixture.draft(&id).unwrap().split.children[0];
+    assert_eq!(child.model, value("sonnet"));
+    assert_eq!(fixture.count("asked for model \"sonnet\""), 0);
+    assert_eq!(
+        fixture.count("models unknown — start a session on claude to list them"),
+        0
+    );
+}
+
+#[test]
+fn the_settings_cannot_be_picked_while_approving() {
+    let mut fixture = worktree_fixture();
+    fixture.report_models("opus", &["opus", "sonnet"]);
+    let id = fixture.propose();
+    fixture.settle();
+    fixture.click(widget(&id, "row-0"));
+    apply(
+        &mut fixture.state,
+        [proposal(&id, ProposalMessage::Approve)],
+    );
+    assert!(approving(&fixture.state.app.session_view().unwrap(), &id));
+
+    for picker in ["backend-0", "model-0", "effort-0", "review-0-end"] {
+        assert_eq!(fixture.click(widget(&id, picker)), [], "{picker}");
+    }
 }

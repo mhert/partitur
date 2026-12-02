@@ -58,8 +58,7 @@
 use std::path::Path;
 
 use iced::widget::{
-    Column, Id, button, checkbox, column, container, operation, pick_list, row, space, text,
-    text_input,
+    Column, Id, button, checkbox, column, container, operation, row, space, text, text_input,
 };
 use iced::{Alignment, Element, Padding, Task};
 use partitur_core::{
@@ -70,11 +69,12 @@ use partitur_core::{
 use crate::app::{BareKey, Message, State, report};
 use crate::branch_controls::{
     self, CHECKBOX_SIZE, CHECKBOX_SPACING, ExistingPick, PICKER_PADDING, PICKER_WIDTH, field,
-    folder_segments, frame, frame_of_width, framed_picker, kind_segments,
+    folder_segments, frame, frame_of_width, kind_segments,
 };
 use crate::confirm_sheet;
-use crate::controls::{BackendChoice, Choice, with_chevron_inset};
+use crate::controls::{BackendChoice, Choice};
 use crate::session_view;
+use crate::setting_controls::{framed_list, review_segments, with_frame_chevron};
 use crate::sheet::{self, GAP, PADDING, TITLE_SIZE, WIDTH};
 use crate::theme::Tokens;
 use crate::{badge, home_path, projects_view, style, theme};
@@ -432,15 +432,11 @@ fn offered<'a>(
         id: choice.current.clone(),
         name: choice.current_name.clone(),
     };
-    let picker = pick_list(options, Some(current), move |picked: Choice| {
-        Message::NewSession(on_select(picked.id))
-    })
-    .width(PICKER_WIDTH)
-    .padding(PICKER_PADDING)
-    .handle(pick_list::Handle::None)
-    .style(framed_picker)
-    .menu_style(style::menu);
-    with_chevron_inset(picker, PICKER_PADDING[1])
+    with_frame_chevron(framed_list(
+        options,
+        Some(current),
+        move |picked: Choice| Message::NewSession(on_select(picked.id)),
+    ))
 }
 
 /// The framed pick list over the configured backends, with the draft's own selected; while
@@ -455,15 +451,9 @@ fn backend_picker<'a>(draft: &DraftView) -> Element<'a, Message> {
         let name = current.map_or_else(|| draft.backend.to_string(), |current| current.to_string());
         frame(text(name).style(style::soft).into())
     } else {
-        let picker = pick_list(options, current, |picked: BackendChoice| {
+        with_frame_chevron(framed_list(options, current, |picked: BackendChoice| {
             Message::NewSession(NewSessionMessage::Backend(picked.id))
-        })
-        .width(PICKER_WIDTH)
-        .padding(PICKER_PADDING)
-        .handle(pick_list::Handle::None)
-        .style(framed_picker)
-        .menu_style(style::menu);
-        with_chevron_inset(picker, PICKER_PADDING[1])
+        }))
     };
     container(control).id(BACKEND).into()
 }
@@ -488,15 +478,11 @@ fn repo_picker<'a>(draft: &DraftView) -> Element<'a, Message> {
         let label = current.map_or_else(|| draft.project.clone(), |current| current.to_string());
         frame_of_width(text(label).style(style::soft).into(), REPO_WIDTH)
     } else {
-        let picker = pick_list(draft.scopes.clone(), current, |picked: ScopeChoice| {
+        let picker = framed_list(draft.scopes.clone(), current, |picked: ScopeChoice| {
             Message::NewSession(NewSessionMessage::Scope(picked))
         })
-        .width(REPO_WIDTH)
-        .padding(PICKER_PADDING)
-        .handle(pick_list::Handle::None)
-        .style(framed_picker)
-        .menu_style(style::menu);
-        with_chevron_inset(picker, PICKER_PADDING[1])
+        .width(REPO_WIDTH);
+        with_frame_chevron(picker)
     };
     container(control).id(REPO).into()
 }
@@ -539,8 +525,7 @@ fn review_id(mode: ReviewMode) -> Id {
 /// created, and under it, when the session works in a folder other sessions use too, that its
 /// folder (written with `~` under `home`) is shared.
 fn review_row<'a>(draft: &DraftView, editable: bool, home: Option<&Path>) -> Element<'a, Message> {
-    let segments = [ReviewMode::None, ReviewMode::EachUnit, ReviewMode::AtEnd]
-        .map(|mode| (mode, mode.label(), !draft.review_offered));
+    let segments = review_segments(draft.review_offered);
     let on_pick = (editable && draft.review_offered)
         .then_some(|mode| Message::NewSession(NewSessionMessage::Review(mode)));
     let mut control = Column::new().spacing(4).push(branch_controls::switch(

@@ -60,7 +60,8 @@ folder is the repository.
   the tasks it executes. Checkpoints in the plan stop a child for the orchestrator, not for
   you.
 - A proposal appears in the orchestrator's transcript as the `Proposed split` card: a table
-  with one row per child (repository, title and prompt) and a muted `skipped` row for every
+  with one row per child (repository, title and prompt, and `<backend> · <model>` when either
+  is not the orchestrator's) and a muted `skipped` row for every
   repository of the project that gets no child. A click on a child's row turns it into a
   form for its title, prompt, auto-allow toggle, `Backend`, `Model`, `Effort` and `Review`
   pickers and branch settings, with a button that removes the child; a click on a skipped row

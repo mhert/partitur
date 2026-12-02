@@ -4,10 +4,12 @@
 //! Every undecided proposal of the current session gets a [`ProposalDraft`] as soon as it
 //! shows up (see [`sync_drafts`]). The card lists the draft's children, one row each: the
 //! repository, the title over the prompt and the child's branch mode with the new branch's
-//! name or the existing branch picked, and when the child starts. The project's repositories
-//! without a child follow as muted `skipped` rows. A click on a child's row turns it into a
-//! form that edits the title, the prompt, the auto-allow switch and the child's branch
-//! settings, or removes the child; a click on a skipped row adds a child for that repository
+//! name or the existing branch picked, its review mode and, when they are not the proposer's,
+//! its backend and model, and when the child starts. The project's repositories without a
+//! child follow as muted `skipped` rows. A click on a child's row turns it into a form that
+//! edits the title, the prompt, the backend, model, effort and review (see [`settings`]), the
+//! auto-allow switch and the child's branch settings, or removes the child; a click on a
+//! skipped row adds a child for that repository
 //! and opens its form. `Edit split` opens every form at once and adds a picker that offers
 //! each of the project's repositories for a further child. Under the card, `Approve split`
 //! (or Enter) starts the draft's children, and `Reject` sends the optional rejection note to
@@ -32,10 +34,13 @@
 //! keeps for its children, with the folder, branch and branch name the orchestrator suggested
 //! for it applied, and from the backend, model, effort and review the core starts it with
 //! ([`App::proposal_start`]), and a dim `from orchestrator` marks each value that still equals
-//! the orchestrator's: the folder, the branch kind, the new branch's name, the base and the
-//! fetch choice, never the existing branch picked. The core checks the children in their own
-//! repositories when the draft is made, after every edit of their branch settings and after
-//! every git answer, never while drawing, since a check can ask git again. A row says `loading…` until git has described
+//! the orchestrator's: the backend, model, effort and review, the folder, the branch kind, the
+//! new branch's name, the base and the fetch choice, never the existing branch picked. Each
+//! time the drafts are synced, a suggested model or effort the user did not pick is taken once
+//! an agent of the child's backend reports it ([`SplitDraft::settle`]). The core checks the
+//! children in their own repositories when the draft is made, after every edit of their
+//! backend, model, effort, review or branch settings and after every git answer, never while
+//! drawing, since a check can ask git again. A row says `loading…` until git has described
 //! its repository, and else why the child cannot start, if it cannot, in the failure colour.
 //! `Approve split` and Enter do nothing while any child is loading or has a problem; while one
 //! has a problem, a line over the buttons names the first such child's repository and its
@@ -53,8 +58,10 @@
 //! the button that removes one: the user rejects it instead. Its Approve button reads
 //! `Approve`, and its row offers the same switches, picker and link. The row starts from the
 //! proposer's branch settings (its mode and fetch choice, the base the agent suggested, else
-//! the proposer's own base in the proposer's repository, and no branch name), and no value is marked `from orchestrator`. In the proposer's
-//! repository the base picker marks the branch the proposer works on `(proposer's branch)`.
+//! the proposer's own base in the proposer's repository, and no branch name) and from the
+//! backend, model, effort and review the core starts it with, and no value is marked `from
+//! orchestrator`. In the proposer's repository the base picker marks the branch the proposer
+//! works on `(proposer's branch)`.
 //! Once approved, the decision shows as the same one-row card headed `Proposed session`, whose
 //! row opens the session that started.
 
@@ -67,10 +74,10 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Element, Length, Task, Theme, border};
 use partitur_core::{
-    App, AppError, Approval, Blocker, BranchChoice, BranchKind, BranchMode, ChildCheck,
-    ChildChoice, Decision, Entry, Folder, Picked, ProposalId, ProposedChild, RepositoryId,
-    RepositoryNode, ReviewMode, SessionId, SessionViewModel, SplitDraft, StartSettings, Suggested,
-    TitleSource,
+    App, AppError, Approval, BackendId, Blocker, BranchChoice, BranchKind, BranchMode, ChildCheck,
+    ChildChoice, ConfigValueId, Decision, Entry, Folder, Picked, ProposalId, ProposedChild,
+    RepositoryId, RepositoryNode, ReviewMode, SessionId, SessionViewModel, SplitDraft,
+    StartSettings, Suggested, TitleSource,
 };
 
 use super::entries::LINE;
@@ -84,6 +91,7 @@ use crate::controls::with_chevron;
 use crate::ellipsis::keep_start;
 use crate::icon::{Icon, icon};
 use crate::{badge, home_path, style, theme};
+use settings::{Proposer, RowSettings};
 
 /// The placeholder of the picker that adds a child.
 const ADD_CHILD: &str = "add child";
@@ -170,6 +178,9 @@ pub struct ProposalDraft {
     /// The existing-branch picker of each child, index-aligned with `split.children` like
     /// `prompts`; each lists the branches the last check of its child offers.
     pub(crate) picks: Vec<ExistingPick>,
+    /// What each child can pick for its backend, model and effort, index-aligned with
+    /// `split.children` like `prompts`, as the app answered after the last edit or change.
+    pub(crate) settings: Vec<RowSettings>,
 }
 
 /// Which children of a draft show the form that edits them instead of their row.
@@ -219,6 +230,14 @@ pub enum ProposalMessage {
     SetBase(usize, String),
     /// The user switched fetching a child's base first on or off.
     SetFetch(usize, bool),
+    /// The user picked the backend a child runs on.
+    SetBackend(usize, BackendId),
+    /// The user picked the model a child runs, `None` for the agent's default.
+    SetModel(usize, Option<ConfigValueId>),
+    /// The user picked the effort a child runs at, `None` for the agent's default.
+    SetEffort(usize, Option<ConfigValueId>),
+    /// The user picked when a child's commits are shown for review.
+    SetReview(usize, ReviewMode),
     /// The user removed a child.
     Remove(usize),
     /// The user added a child in this repository.
@@ -264,7 +283,18 @@ impl ProposalDraft {
             prompts,
             editing: Editing::default(),
             picks,
+            settings: Vec::new(),
         }
+    }
+
+    /// Asks `app` again what each child of the card of `session` can pick.
+    fn sync_settings(&mut self, app: &App, session: &SessionId) {
+        self.settings = self
+            .split
+            .children
+            .iter()
+            .map(|child| RowSettings::of(app, session, child))
+            .collect();
     }
 
     /// Keeps a picker for every child and each picker's list in step with the branches the
@@ -330,6 +360,11 @@ pub(crate) fn sync_drafts(state: &mut State) {
             draft.sync_picks(state.home.as_deref());
         }
     }
+    // What agents reported since may offer a suggestion a child could not use before.
+    for ((session, _), draft) in &mut state.session.proposals {
+        draft.split.settle(&state.app, session);
+        draft.sync_settings(&state.app, session);
+    }
 }
 
 /// The backend, model, effort and review the core starts `child`, proposed by `session`,
@@ -360,6 +395,7 @@ pub(crate) fn refresh_checks(state: &mut State) {
     state.session.proposals.retain(|(session, id), draft| {
         let undecided = draft.split.check(app, session, id, false);
         draft.sync_picks(home);
+        draft.sync_settings(app, session);
         undecided
     });
 }
@@ -400,6 +436,7 @@ pub(crate) fn card<'a>(
         .saturating_add(skipped.len())
         .saturating_sub(1);
     let rounded = |position: usize| position == last && !editing_all;
+    let proposer = Proposer::of(model);
     let children = draft
         .split
         .children
@@ -409,6 +446,7 @@ pub(crate) fn card<'a>(
         .map(|(index, (child, editor))| {
             let name = repository_name(model, &child.repository);
             let check = draft.split.check_of(index);
+            let settings = draft.settings.get(index);
             if draft.editing.shows(index) {
                 let edit = Edit {
                     id,
@@ -419,17 +457,17 @@ pub(crate) fn card<'a>(
                     removable: !sibling,
                     locked,
                 };
-                form(
-                    &edit,
-                    &name,
-                    child,
+                let parts = Parts {
                     editor,
-                    draft.picks.get(index),
-                    !editing_all,
-                )
+                    pick: draft.picks.get(index),
+                    settings,
+                    proposer: &proposer,
+                };
+                form(&edit, &name, child, &parts, !editing_all)
             } else {
                 let at = UseExisting { id, index };
-                draft_row(&at, &name, child, check, locked, rounded(index))
+                let summary = settings::summary(child, settings, &proposer);
+                draft_row(&at, &name, child, check, summary, locked, rounded(index))
             }
         });
     let skipped_rows = skipped.iter().enumerate().map(|(offset, repository)| {
@@ -481,19 +519,24 @@ pub(crate) fn card<'a>(
 }
 
 /// The row of the draft's child at `at`, which works in the repository `name`, as the last
-/// `check` found it; a click opens its form unless the card is `locked`, and `rounded` as for
-/// a [`child_row`].
+/// `check` found it, with the `settings` line of its backend and model when it has one; a
+/// click opens its form unless the card is `locked`, and `rounded` as for a [`child_row`].
 fn draft_row<'a>(
     at: &UseExisting<'_>,
     name: &str,
     child: &'a ChildChoice,
     check: Option<&ChildCheck>,
+    settings: Option<String>,
     locked: bool,
     rounded: bool,
 ) -> Element<'a, Message> {
     let (id, index) = (at.id, at.index);
     let open = (!locked).then(|| message(id, ProposalMessage::OpenRow(index)));
-    let branch = branch_summary(&child.branch, child.review, check, locked, Some(at));
+    let summary = Summary {
+        review: child.review,
+        settings,
+    };
+    let branch = branch_summary(&child.branch, summary, check, locked, Some(at));
     let row = child_row(
         name,
         &child.title,
@@ -564,7 +607,13 @@ pub(super) fn decided<'a>(
             &repository_name(model, &session.repository),
             &session.title,
             &session.prompt,
-            Some(branch_summary(&branch, ReviewMode::None, None, false, None)),
+            Some(branch_summary(
+                &branch,
+                Summary::default(),
+                None,
+                false,
+                None,
+            )),
             STARTED,
             Some(open),
             index == last,
@@ -753,10 +802,11 @@ fn child_row<'a>(
 /// yet, else the problem `check` found, unless the card is `locked` by its approval, whose
 /// own repositories the check finds busy, with the `use existing` link of `use_existing`
 /// beside it when the check offers one; else what the check notes about the branch. A child
-/// that is reviewed says `review: ` and its mode after the branch.
+/// that is reviewed says `review: ` and its mode after the branch, and then what `summary`
+/// says of its backend and model.
 fn branch_summary<'a>(
     branch: &BranchChoice,
-    review: ReviewMode,
+    summary_of: Summary,
     check: Option<&ChildCheck>,
     locked: bool,
     use_existing: Option<&UseExisting<'_>>,
@@ -780,6 +830,7 @@ fn branch_summary<'a>(
                 .style(style::soft),
         );
     }
+    let review = summary_of.review;
     if !review.is_none() {
         summary = summary.push(
             text(format!("review: {}", review.label().to_lowercase()))
@@ -787,11 +838,22 @@ fn branch_summary<'a>(
                 .style(style::muted),
         );
     }
+    if let Some(settings) = summary_of.settings {
+        summary = summary.push(text(settings).size(theme::SMALL).style(style::muted));
+    }
     let mut lines = column![summary].spacing(2);
     if let Some(note) = note(check, locked, use_existing) {
         lines = lines.push(note);
     }
     lines.into()
+}
+
+/// What a child's row says besides its branch: its review mode, and its backend and model
+/// when they are not the proposer's.
+#[derive(Debug, Default)]
+struct Summary {
+    review: ReviewMode,
+    settings: Option<String>,
 }
 
 /// The line under a child's branch settings in its row, as [`branch_summary`] describes it;
@@ -934,18 +996,28 @@ impl Edit<'_> {
     }
 }
 
+/// What the form of one child shows besides the child: the editor of its prompt, its
+/// existing-branch picker, what it can pick for its backend, model and effort, and the
+/// proposer its values are compared with.
+struct Parts<'a, 'p> {
+    editor: &'a text_editor::Content,
+    pick: Option<&'a ExistingPick>,
+    settings: Option<&'p RowSettings>,
+    proposer: &'p Proposer<'p>,
+}
+
 /// The form of the child, as `edit` describes it, which works in the repository `name`: its
-/// title, its prompt, its branch settings, its auto-allow switch and, when it is removable,
-/// the button that removes it; when `closable`, also the link that turns the form back into
-/// the child's row.
+/// title, its prompt, its backend, model, effort and review, its branch settings, its
+/// auto-allow switch and, when it is removable, the button that removes it; when `closable`,
+/// also the link that turns the form back into the child's row.
 fn form<'a>(
     edit: &Edit<'_>,
     name: &str,
     child: &'a ChildChoice,
-    editor: &'a text_editor::Content,
-    pick: Option<&'a ExistingPick>,
+    parts: &Parts<'a, '_>,
     closable: bool,
 ) -> Element<'a, Message> {
+    let (editor, pick) = (parts.editor, parts.pick);
     let (id, index, editable) = (edit.id, edit.index, !edit.locked);
     let title = text_input("title", &child.title)
         .id(edit.widget("title"))
@@ -995,12 +1067,13 @@ fn form<'a>(
             .on_press_maybe(editable.then(|| message(id, ProposalMessage::CloseRow)));
         controls = controls.push(container(done).id(edit.widget("done")));
     }
+    let settings = settings::rows(edit, child, parts.settings, parts.proposer);
     let branch = branch_form(edit, &child.branch, pick, std::env::home_dir().as_deref());
     let line = row![
         container(repository_cell(name).font(theme::UI_MEDIUM))
             .width(REPOSITORY_WIDTH)
             .padding([5, 0]),
-        column![title, prompt, branch, controls].spacing(8),
+        column![title, prompt, settings, branch, controls].spacing(8),
     ]
     .spacing(COLUMN_GAP);
     container(line).padding([10, 14]).into()
@@ -1173,7 +1246,25 @@ fn setting<'a>(
     control: Element<'a, Message>,
     inherited: bool,
 ) -> Element<'a, Message> {
-    let mark = inherited.then(|| text(FROM_ORCHESTRATOR).size(theme::SMALL).style(style::dim));
+    labelled(label, control, inherited.then(|| mark(None)))
+}
+
+/// The dim mark of a value that still equals the orchestrator's, found by `id` when given.
+fn mark<'a>(id: Option<iced::widget::Id>) -> Element<'a, Message> {
+    let mark = container(text(FROM_ORCHESTRATOR).size(theme::SMALL).style(style::dim));
+    match id {
+        Some(id) => mark.id(id).into(),
+        None => mark.into(),
+    }
+}
+
+/// One setting of a child's form: the muted `label` in its column, then `control` and the
+/// `mark` when given.
+fn labelled<'a>(
+    label: &'a str,
+    control: Element<'a, Message>,
+    mark: Option<Element<'a, Message>>,
+) -> Element<'a, Message> {
     let mut line = row![
         text(label)
             .size(theme::SMALL)
@@ -1406,11 +1497,32 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: ProposalMessage
                 };
                 start_of(app, &current, review, &added)
             };
-            if edit_draft(draft, edit, auto_allow, start, defaults) {
+            let split = &mut draft.split;
+            let changed = match edit {
+                ProposalMessage::SetBackend(index, backend) => {
+                    split.set_backend(app, &current, index, backend);
+                    true
+                }
+                ProposalMessage::SetModel(index, model) => {
+                    split.set_model(app, &current, index, model);
+                    true
+                }
+                ProposalMessage::SetEffort(index, effort) => {
+                    split.set_effort(index, effort);
+                    true
+                }
+                ProposalMessage::SetReview(index, review) => {
+                    split.set_review(index, review);
+                    true
+                }
+                edit => edit_draft(draft, edit, auto_allow, start, defaults),
+            };
+            if changed {
                 // The draft was found undecided on the current session above.
                 let _wanted = draft.split.check(&mut state.app, &current, &id, true);
                 draft.sync_picks(state.home.as_deref());
             }
+            draft.sync_settings(&state.app, &current);
             Task::none()
         }
     }
@@ -1519,8 +1631,14 @@ fn edit_draft(
             draft.split.note = note;
             false
         }
-        // A decision is no edit; `update` takes it to the app.
-        ProposalMessage::Approve | ProposalMessage::Reject => false,
+        // A decision is no edit, and a pick of a backend, model, effort or review needs the
+        // app; `update` takes each to the app.
+        ProposalMessage::Approve
+        | ProposalMessage::Reject
+        | ProposalMessage::SetBackend(..)
+        | ProposalMessage::SetModel(..)
+        | ProposalMessage::SetEffort(..)
+        | ProposalMessage::SetReview(..) => false,
     }
 }
 
@@ -1666,6 +1784,8 @@ impl fmt::Display for RepositoryChoice {
         formatter.write_str(&self.name)
     }
 }
+
+mod settings;
 
 #[cfg(test)]
 mod tests;

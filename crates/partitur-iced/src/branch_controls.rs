@@ -31,7 +31,8 @@ use iced::{Border, Element, Theme};
 use partitur_core::{BranchKind, BranchMode, ExistingOption, Folder};
 
 use crate::app::Message;
-use crate::controls::{picker_border, with_chevron_inset};
+use crate::controls::picker_border;
+use crate::setting_controls::{framed_list, with_frame_chevron};
 use crate::{home_path, style, theme};
 
 /// The width of a picker.
@@ -333,19 +334,14 @@ pub(crate) fn base_picker<'a>(
                 name: base.to_owned(),
                 proposer: proposer == Some(base),
             });
-            let picker = pick_list(options, selected, move |picked: BaseOption| {
+            let picker = framed_list(options, selected, move |picked: BaseOption| {
                 on_pick(picked.name)
             })
             // While its menu is open, Escape stops no turn.
             .on_open(Message::Picker(true))
             .on_close(Message::Picker(false))
-            .width(PICKER_WIDTH)
-            .padding(PICKER_PADDING)
-            .text_size(theme::SMALL)
-            .handle(pick_list::Handle::None)
-            .style(framed_picker)
-            .menu_style(style::menu);
-            with_chevron_inset(picker, PICKER_PADDING[1])
+            .text_size(theme::SMALL);
+            with_frame_chevron(picker)
         }
     };
     container(control).id(id).into()
