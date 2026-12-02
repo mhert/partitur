@@ -137,6 +137,19 @@ pub struct Picked {
     pub effort: bool,
 }
 
+/// Which of a proposed session's settings equal the ones its proposer records: the backend
+/// as it is, the model while the backend is the proposer's too, and the effort while the model
+/// is as well.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Inherited {
+    /// The session runs the proposer's backend.
+    pub backend: bool,
+    /// The session runs the proposer's backend and model.
+    pub model: bool,
+    /// The session runs the proposer's backend, model and effort.
+    pub effort: bool,
+}
+
 /// What a proposed session's card offers for one backend and model.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProposalOptions {

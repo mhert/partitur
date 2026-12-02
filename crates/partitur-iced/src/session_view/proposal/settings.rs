@@ -19,7 +19,9 @@
 //! orchestrator's: the backend and the review as they are, the model while the backend is the
 //! orchestrator's too, and the effort while the model is as well. The card of a proposed
 //! session marks none. A child's row names its backend and model, as `<backend> · <model>`,
-//! when either differs from the proposer's.
+//! when either differs from the proposer's. The backend, model and effort are compared with
+//! the ones the proposer records, as the core says ([`Inherited`]), so a proposer whose agent
+//! is not attached, as after a restart, compares the same as one that runs.
 //!
 //! While the card is locked by its approval each picker is a frame that shows its value, and
 //! the switch is disabled.
@@ -29,7 +31,7 @@ use std::fmt;
 use iced::widget::{Column, container, row, text};
 use iced::{Alignment, Element};
 use partitur_core::{
-    App, BackendId, BackendInfo, ChildChoice, ChoiceView, ConfigChoice, ConfigValueId,
+    App, BackendId, BackendInfo, ChildChoice, ChoiceView, ConfigChoice, ConfigValueId, Inherited,
     ProposalOptions, ReviewMode, SessionId, SessionViewModel,
 };
 
@@ -54,6 +56,8 @@ pub(crate) struct RowSettings {
     pub(crate) options: Option<ProposalOptions>,
     /// The notes of the suggestions the child does not use.
     pub(crate) notes: Vec<String>,
+    /// Which of the child's backend, model and effort equal the proposer's recorded ones.
+    pub(crate) inherited: Inherited,
 }
 
 impl RowSettings {
@@ -64,6 +68,7 @@ impl RowSettings {
                 .proposal_options(session, &child.backend, child.model.as_ref())
                 .ok(),
             notes: app.asked_notes(session, child),
+            inherited: app.inherited(session, child),
         }
     }
 }
@@ -124,10 +129,9 @@ fn effort_entries(options: &ProposalOptions) -> Option<Vec<Pick>> {
     )
 }
 
-/// The backend, model, effort and review of the proposer of a card, which a child's values
-/// are compared with, and the backends it knows the names of.
+/// The proposer of a card: its review, which a child's is compared with, its model and effort
+/// pickers, which name a child's values, and the backends it knows the names of.
 pub(super) struct Proposer<'m> {
-    backend: &'m BackendId,
     model: Option<&'m ChoiceView>,
     effort: Option<&'m ChoiceView>,
     review: ReviewMode,
@@ -140,28 +144,12 @@ impl<'m> Proposer<'m> {
     /// The proposer of the cards of `model`.
     pub(super) fn of(model: &'m SessionViewModel<'_>) -> Self {
         Self {
-            backend: &model.backend,
             model: model.model.as_ref(),
             effort: model.effort.as_ref(),
             review: model.review,
             backends: &model.backends,
             marks: model.siblings.is_none(),
         }
-    }
-
-    /// Whether `child` runs the proposer's backend.
-    fn same_backend(&self, child: &ChildChoice) -> bool {
-        child.backend == *self.backend
-    }
-
-    /// Whether `child` runs the proposer's backend and model.
-    fn same_model(&self, child: &ChildChoice) -> bool {
-        self.same_backend(child) && child.model.as_ref() == self.model.map(|model| &model.current)
-    }
-
-    /// Whether `child` runs the proposer's backend, model and effort.
-    fn same_effort(&self, child: &ChildChoice) -> bool {
-        self.same_model(child) && child.effort.as_ref() == self.effort.map(|effort| &effort.current)
     }
 
     /// The name of `backend`, as the configuration has it, else its id.
@@ -202,13 +190,13 @@ fn value_name(
 }
 
 /// What the row of `child` says of its backend and model, `<backend> · <model>`; `None` when
-/// both are the proposer's.
+/// `settings` says both are the proposer's.
 pub(super) fn summary(
     child: &ChildChoice,
     settings: Option<&RowSettings>,
     proposer: &Proposer<'_>,
 ) -> Option<String> {
-    if proposer.same_model(child) {
+    if settings.is_some_and(|settings| settings.inherited.model) {
         return None;
     }
     let models = settings
@@ -223,7 +211,8 @@ pub(super) fn summary(
 
 /// The rows of the form of `child`, as `edit` describes it, that pick its backend, model,
 /// effort and review, as `settings` offers them, then the notes of the suggestions it does not
-/// use; marked where they equal the `proposer`'s.
+/// use; marked where `settings` says they equal the proposer's, the review where it equals
+/// the `proposer`'s.
 pub(super) fn rows<'a>(
     edit: &Edit<'_>,
     child: &ChildChoice,
@@ -231,6 +220,9 @@ pub(super) fn rows<'a>(
     proposer: &Proposer<'_>,
 ) -> Element<'a, Message> {
     let options = settings.and_then(|settings| settings.options.as_ref());
+    let inherited = settings
+        .map(|settings| settings.inherited)
+        .unwrap_or_default();
     let marked = |inherited: bool, name: &str| {
         (proposer.marks && inherited).then(|| mark(Some(edit.widget(&format!("from-{name}")))))
     };
@@ -239,17 +231,17 @@ pub(super) fn rows<'a>(
         .push(labelled(
             "Backend",
             backend_picker(edit, child, options, proposer),
-            marked(proposer.same_backend(child), "backend"),
+            marked(inherited.backend, "backend"),
         ))
         .push(labelled(
             "Model",
             model_picker(edit, child, options, proposer),
-            marked(proposer.same_model(child), "model"),
+            marked(inherited.model, "model"),
         ))
         .push(labelled(
             "Effort",
             effort_picker(edit, child, options, proposer),
-            marked(proposer.same_effort(child), "effort"),
+            marked(inherited.effort, "effort"),
         ))
         .push(labelled(
             "Review",

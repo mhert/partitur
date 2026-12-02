@@ -42,7 +42,7 @@ use crate::view_model::{ApprovalView, ChildCheck, ExistingOption};
 use crate::app::test_support::{proposal_settings, work_and_private};
 use crate::backend::{ConfigCategory, ConfigChoice, ConfigOption, ProposedChild};
 use crate::clock::Clock as _;
-use crate::proposal_settings::{Picked, StartSettings, Suggested};
+use crate::proposal_settings::{Inherited, Picked, StartSettings, Suggested};
 use crate::review::ReviewMode;
 use crate::session::{BranchKind, Folder};
 use crate::split_draft::SplitDraft;
@@ -4010,6 +4010,52 @@ fn a_model_is_refused_against_the_backend_the_card_starts_on() {
         )
     );
     assert!(fixture.app.no_proposals());
+}
+
+#[test]
+fn a_row_inherits_what_equals_the_proposers_recorded_settings() {
+    let (_dir, fixture, parent) = on_two_backends(None, None);
+    let mut draft = card(
+        &fixture.app,
+        &parent,
+        &[suggesting_child(Suggested::default())],
+    );
+    let inherited = |draft: &SplitDraft| fixture.app.inherited(&parent, &draft.children[0]);
+    let all = Inherited {
+        backend: true,
+        model: true,
+        effort: true,
+    };
+    assert_eq!(inherited(&draft), all);
+
+    draft.set_effort(0, value("high"));
+    assert_eq!(
+        inherited(&draft),
+        Inherited {
+            effort: false,
+            ..all
+        }
+    );
+
+    draft.set_effort(0, value("low"));
+    draft.set_model(&fixture.app, &parent, 0, value("opus"));
+    draft.children[0].effort = value("low");
+    assert_eq!(
+        inherited(&draft),
+        Inherited {
+            backend: true,
+            ..Inherited::default()
+        }
+    );
+
+    draft.set_backend(&fixture.app, &parent, 0, backend_id("copilot-private"));
+    draft.children[0].model = value("haiku");
+    draft.children[0].effort = value("low");
+    assert_eq!(inherited(&draft), Inherited::default());
+    assert_eq!(
+        fixture.app.inherited(&SessionId::new(), &draft.children[0]),
+        Inherited::default()
+    );
 }
 
 #[test]

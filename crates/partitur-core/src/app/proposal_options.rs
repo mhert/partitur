@@ -23,7 +23,8 @@ use super::{App, AppError, ChildChoice};
 use crate::backend::{ConfigChoice, ProposedChild};
 use crate::ids::{BackendId, ConfigValueId, SessionId};
 use crate::proposal_settings::{
-    ProposalOptions, ProposalRules, StartSettings, Suggested, configured_backend, find_choice,
+    Inherited, ProposalOptions, ProposalRules, StartSettings, Suggested, configured_backend,
+    find_choice,
 };
 use crate::session::Session;
 
@@ -168,6 +169,25 @@ impl App {
             }
         }
         notes
+    }
+
+    /// Which of the backend, model and effort of the row `child` of a card of `session` equal
+    /// the ones the proposer records, as [`Inherited`] describes; none for an unknown session.
+    /// The recorded values are compared, never what an attached agent offers, so a proposer
+    /// that is not attached after a restart compares the same.
+    #[must_use]
+    pub fn inherited(&self, session: &SessionId, child: &ChildChoice) -> Inherited {
+        let Ok(proposer) = self.session(session) else {
+            return Inherited::default();
+        };
+        let backend = child.backend == proposer.backend;
+        let model = backend && child.model == proposer.model;
+        let effort = model && child.effort == proposer.effort;
+        Inherited {
+            backend,
+            model,
+            effort,
+        }
     }
 
     /// The rules of the project of `session`; none when they cannot be read.

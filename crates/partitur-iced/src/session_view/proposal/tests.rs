@@ -38,6 +38,8 @@ struct Fixture {
     backend: RecordingBackend,
     git: MemoryGit,
     files: partitur_core::testing::MemoryFiles,
+    /// The store the app saves to, for loading it again.
+    memory: MemoryStore,
     session: SessionId,
     root: PathBuf,
     _dir: TempDir,
@@ -115,7 +117,7 @@ fn fixture_full(
     let app = App::load(
         Box::new(backend.clone()),
         Box::new(memory.clone()),
-        Box::new(memory),
+        Box::new(memory.clone()),
         Box::new(git.clone()),
         Box::new(files.clone()),
         backends,
@@ -165,6 +167,7 @@ fn fixture_full(
         backend,
         git,
         files,
+        memory,
         session,
         root,
         _dir: dir,
@@ -1779,7 +1782,7 @@ fn sibling_fixture() -> Fixture {
     let app = App::load(
         Box::new(backend.clone()),
         Box::new(memory.clone()),
-        Box::new(memory),
+        Box::new(memory.clone()),
         Box::new(git.clone()),
         Box::new(files.clone()),
         backends,
@@ -1818,6 +1821,7 @@ fn sibling_fixture() -> Fixture {
         backend,
         git,
         files,
+        memory,
         session,
         root,
         _dir: dir,
@@ -2415,6 +2419,89 @@ fn the_split_card_marks_settings_from_the_orchestrator() {
     let mut ui = simulator(view(&fixture.state));
     assert!(ui.find(widget(&id, "from-backend-0")).is_err());
     ui.find(widget(&id, "from-review-0")).unwrap();
+}
+
+impl Fixture {
+    /// The same store loaded again, as after a restart, with the orchestrator selected on
+    /// the Session tab: its agent is not attached, so it offers no model or effort picker.
+    fn reloaded(self) -> Fixture {
+        let Fixture {
+            backend,
+            git,
+            files,
+            memory,
+            session,
+            root,
+            _dir: dir,
+            state,
+        } = self;
+        let backends = state.app.session_view().unwrap().backends.clone();
+        drop(state);
+        let default = backends[0].id.clone();
+        let mut app = App::load(
+            Box::new(backend.clone()),
+            Box::new(memory.clone()),
+            Box::new(memory.clone()),
+            Box::new(git.clone()),
+            Box::new(files.clone()),
+            backends,
+            default,
+            GlobalSettings::default(),
+            Box::new(partitur_core::testing::FixedClock::default()),
+        )
+        .unwrap();
+        app.select_session(session.clone()).unwrap();
+        let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+        crate::test_support::settle_store(&mut state, &memory);
+        state.tab = Tab::Session;
+        crate::session_view::sync_markdown(&mut state);
+        let mut fixture = Fixture {
+            state,
+            backend,
+            git,
+            files,
+            memory,
+            session,
+            root,
+            _dir: dir,
+        };
+        fixture.settle();
+        fixture
+    }
+}
+
+#[test]
+fn a_reloaded_orchestrator_compares_its_children_with_its_recorded_settings() {
+    let mut fixture = fixture();
+    let effort = partitur_core::ConfigOption {
+        id: partitur_core::ConfigId::new("effort"),
+        name: "Effort".into(),
+        category: partitur_core::ConfigCategory::Effort,
+        current: partitur_core::ConfigValueId::new("high"),
+        choices: choices(&["low", "high"]),
+    };
+    fixture.report(vec![model_option("opus", &["opus", "sonnet"]), effort]);
+    let id = fixture.propose();
+
+    let mut fixture = fixture.reloaded();
+
+    let model = fixture.state.app.session_view().unwrap();
+    assert_eq!(
+        (model.model.is_none(), model.effort.is_none()),
+        (true, true)
+    );
+    drop(model);
+    let child = &fixture.draft(&id).unwrap().split.children[0];
+    assert_eq!(
+        (child.model.clone(), child.effort.clone()),
+        (value("opus"), value("high"))
+    );
+    assert_eq!(fixture.count("claude · opus"), 0);
+    fixture.click(widget(&id, "row-0"));
+    let mut ui = simulator(view(&fixture.state));
+    for setting in ["backend", "model", "effort", "review"] {
+        ui.find(widget(&id, &format!("from-{setting}-0"))).unwrap();
+    }
 }
 
 #[test]

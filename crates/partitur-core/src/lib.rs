@@ -91,7 +91,7 @@ pub use process::{ProcessEnv, ProcessEnvSetter, canonical, no_window};
 pub use project::{Project, Repository, discover_project};
 pub use prompt_draft::PromptDraft;
 pub use proposal_settings::{
-    Picked, ProposalOptions, ProposalRules, StartSettings, Suggested, suggested_branch,
+    Inherited, Picked, ProposalOptions, ProposalRules, StartSettings, Suggested, suggested_branch,
 };
 pub use question::{Question, QuestionOption, QuestionOutcome};
 pub use record::TranscriptRecord;
