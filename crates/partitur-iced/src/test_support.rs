@@ -375,6 +375,7 @@ fn orchestrated_with(prompt: Option<&str>, review: ReviewMode) -> Orchestrated {
     let proposed = TranscriptRecord::ChildrenProposed {
         id: id.clone(),
         children: vec![ProposedChild {
+            suggested: partitur_core::Suggested::default(),
             repository: api.clone(),
             prompt: "Add the endpoint".into(),
             title: "API endpoint".into(),

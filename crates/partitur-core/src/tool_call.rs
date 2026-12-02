@@ -7,6 +7,7 @@ use std::sync::Arc;
 use crate::backend::OrchestratorTool;
 use crate::drawing::{Drawing, DrawingKind};
 use crate::ids::{RepositoryId, SessionId};
+use crate::proposal_settings::Suggested;
 use crate::question::Question;
 use crate::tools::{ToolName, tools_block};
 use crate::workflow::{self, ModuleEvent};
@@ -70,6 +71,8 @@ pub enum PeerTool {
         prompt: String,
         /// The branch a new branch starts from, as the caller suggests it.
         base: Option<String>,
+        /// The settings the caller suggests for the session.
+        suggested: Suggested,
     },
     /// Lists the sessions of the caller's project.
     ListSessions,

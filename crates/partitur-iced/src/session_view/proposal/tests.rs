@@ -149,6 +149,7 @@ impl Fixture {
             id: id.clone(),
             children: vec![
                 ProposedChild {
+                    suggested: partitur_core::Suggested::default(),
                     repository: repository("api"),
                     prompt: "Add the endpoint".into(),
                     title: "API endpoint".into(),
@@ -156,6 +157,7 @@ impl Fixture {
                     base: None,
                 },
                 ProposedChild {
+                    suggested: partitur_core::Suggested::default(),
                     repository: repository("web"),
                     prompt: "Show the endpoint's data".into(),
                     title: "Web page".into(),
@@ -1796,6 +1798,7 @@ impl Fixture {
     /// given; returns the proposal, once git has answered.
     fn propose_sibling(&mut self, base: Option<&str>) -> ProposalId {
         let tool = partitur_core::PeerTool::ProposeSession {
+            suggested: partitur_core::Suggested::default(),
             repository: None,
             title: "Follow up".into(),
             prompt: "Do the rest".into(),

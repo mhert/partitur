@@ -867,6 +867,7 @@ mod tests {
 
     fn child(repository: &str, title: &str) -> ProposedChild {
         ProposedChild {
+            suggested: crate::Suggested::default(),
             repository: RepositoryId::try_from(repository).unwrap(),
             prompt: format!("Work on {repository}"),
             title: title.into(),

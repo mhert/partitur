@@ -1095,6 +1095,7 @@ fn closing_a_session_still_being_opened_drops_its_report() {
 /// The children the fake agent's `orchestrates` script proposes.
 fn proposed_children() -> OrchestratorTool {
     let child = |repository, prompt: &str, title: &str| ProposedChild {
+        suggested: partitur_core::Suggested::default(),
         repository: RepositoryId::try_from(repository).expect("a valid repository id"),
         prompt: prompt.to_owned(),
         title: title.to_owned(),

@@ -16,7 +16,10 @@ mod tests;
 
 use super::ToolName;
 use crate::backend::GateDecision;
+use crate::proposal_settings::Suggested;
 use crate::question::QuestionOption;
+use crate::review::ReviewMode;
+use crate::session::{BranchKind, Folder};
 use crate::tool_call::ToolRole;
 
 /// The arguments of `propose_children`, before the repositories are checked.
@@ -34,6 +37,44 @@ pub(super) struct ChildArguments {
     pub(super) prompt: String,
     /// A short title for the child session
     pub(super) title: String,
+    /// A local branch a new branch starts from
+    pub(super) base: Option<String>,
+    #[serde(flatten)]
+    pub(super) suggested: SuggestedArguments,
+}
+
+/// The settings a proposal suggests, as `propose_session` and each child of `propose_children`
+/// carry them. Left out, each follows the proposer.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub(super) struct SuggestedArguments {
+    /// A backend name from Partitur's configuration; a suggestion the user can change
+    pub(super) backend: Option<String>,
+    /// The model's name as the agent lists it
+    pub(super) model: Option<String>,
+    /// The effort's name as the agent lists it
+    pub(super) effort: Option<String>,
+    /// When the session's commits are reviewed
+    pub(super) review: Option<ReviewMode>,
+    /// The folder the session works in
+    pub(super) folder: Option<Folder>,
+    /// Which branch the session works on
+    pub(super) branch: Option<BranchKind>,
+    /// The new branch's name, or the existing branch with `branch: existing`
+    pub(super) branch_name: Option<String>,
+}
+
+impl From<SuggestedArguments> for Suggested {
+    fn from(arguments: SuggestedArguments) -> Self {
+        Self {
+            backend: arguments.backend,
+            model: arguments.model,
+            effort: arguments.effort,
+            review: arguments.review,
+            folder: arguments.folder,
+            branch: arguments.branch,
+            branch_name: arguments.branch_name,
+        }
+    }
 }
 
 /// The arguments of `send_to_child`, before the session id is parsed.
@@ -73,6 +114,8 @@ pub(super) struct ProposeSessionArguments {
     pub(super) repository: Option<String>,
     /// A local branch a new branch starts from
     pub(super) base: Option<String>,
+    #[serde(flatten)]
+    pub(super) suggested: SuggestedArguments,
 }
 
 /// The arguments of `read_session`, before the session id is parsed.

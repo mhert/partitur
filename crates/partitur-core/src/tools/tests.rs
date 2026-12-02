@@ -212,7 +212,7 @@ fn pinned_schema(name: ToolName, role: ToolRole) -> Value {
             r#"{"properties":{"session_id":{"type":"string"},"title":{"type":"string"}},"required":["title"],"type":"object"}"#
         }
         (ToolName::ProposeChildren, _) => {
-            r#"{"properties":{"children":{"items":{"properties":{"prompt":{"type":"string"},"repository":{"description":"The repository's directory name","type":"string"},"title":{"description":"A short title for the child session","type":"string"}},"required":["repository","prompt","title"],"type":"object"},"minItems":1,"type":"array"}},"required":["children"],"type":"object"}"#
+            r#"{"properties":{"children":{"items":{"properties":{"backend":{"description":"A backend name from Partitur's configuration; a suggestion the user can change","type":"string"},"base":{"description":"A local branch a new branch starts from","type":"string"},"branch":{"description":"Which branch the session works on","oneOf":[{"const":"as_is","type":"string"},{"const":"existing","type":"string"},{"const":"new","type":"string"}]},"branch_name":{"description":"The new branch's name, or the existing branch with `branch: existing`","type":"string"},"effort":{"description":"The effort's name as the agent lists it","type":"string"},"folder":{"description":"The folder the session works in","oneOf":[{"const":"main_checkout","type":"string"},{"const":"worktree","type":"string"}]},"model":{"description":"The model's name as the agent lists it","type":"string"},"prompt":{"type":"string"},"repository":{"description":"The repository's directory name","type":"string"},"review":{"description":"When the session's commits are reviewed","oneOf":[{"const":"none","type":"string"},{"const":"each_unit","type":"string"},{"const":"at_end","type":"string"}]},"title":{"description":"A short title for the child session","type":"string"}},"required":["repository","prompt","title"],"type":"object"},"minItems":1,"type":"array"}},"required":["children"],"type":"object"}"#
         }
         (ToolName::SendToChild, _) => {
             r#"{"properties":{"decision":{"enum":["approve","changes"],"type":"string"},"prompt":{"type":"string"},"session_id":{"type":"string"}},"required":["session_id"],"type":"object"}"#
@@ -224,7 +224,7 @@ fn pinned_schema(name: ToolName, role: ToolRole) -> Value {
             r#"{"properties":{"session_id":{"type":"string"}},"required":["session_id"],"type":"object"}"#
         }
         (ToolName::ProposeSession, _) => {
-            r#"{"properties":{"base":{"description":"A local branch a new branch starts from","type":"string"},"prompt":{"type":"string"},"repository":{"description":"The repository's directory name; defaults to yours","type":"string"},"title":{"description":"A short title for the new session","type":"string"}},"required":["prompt"],"type":"object"}"#
+            r#"{"properties":{"backend":{"description":"A backend name from Partitur's configuration; a suggestion the user can change","type":"string"},"base":{"description":"A local branch a new branch starts from","type":"string"},"branch":{"description":"Which branch the session works on","oneOf":[{"const":"as_is","type":"string"},{"const":"existing","type":"string"},{"const":"new","type":"string"}]},"branch_name":{"description":"The new branch's name, or the existing branch with `branch: existing`","type":"string"},"effort":{"description":"The effort's name as the agent lists it","type":"string"},"folder":{"description":"The folder the session works in","oneOf":[{"const":"main_checkout","type":"string"},{"const":"worktree","type":"string"}]},"model":{"description":"The model's name as the agent lists it","type":"string"},"prompt":{"type":"string"},"repository":{"description":"The repository's directory name; defaults to yours","type":"string"},"review":{"description":"When the session's commits are reviewed","oneOf":[{"const":"none","type":"string"},{"const":"each_unit","type":"string"},{"const":"at_end","type":"string"}]},"title":{"description":"A short title for the new session","type":"string"}},"required":["prompt"],"type":"object"}"#
         }
         (ToolName::ReadSession, _) => {
             r#"{"properties":{"page":{"minimum":1,"type":"integer"},"session_id":{"type":"string"}},"required":["session_id"],"type":"object"}"#
@@ -326,6 +326,72 @@ fn every_tool_parses_to_itself() {
 }
 
 #[test]
+fn propose_session_reads_every_suggestion() {
+    let tool = parse(
+        ToolName::ProposeSession,
+        json!({"prompt": "p", "backend": "claude-work", "model": "opus", "effort": "high",
+               "review": "at_end", "folder": "worktree", "branch": "new",
+               "branch_name": "fix-x", "base": "main"}),
+        Plain,
+    )
+    .unwrap();
+
+    let PartiturTool::Peers(PeerTool::ProposeSession {
+        suggested, base, ..
+    }) = tool
+    else {
+        panic!("not propose_session: {tool:?}");
+    };
+    assert_eq!(base.as_deref(), Some("main"));
+    assert_eq!(
+        suggested,
+        crate::Suggested {
+            backend: Some("claude-work".into()),
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            review: Some(crate::ReviewMode::AtEnd),
+            folder: Some(crate::Folder::Worktree),
+            branch: Some(crate::BranchKind::New),
+            branch_name: Some("fix-x".into()),
+        }
+    );
+}
+
+#[test]
+fn propose_children_reads_suggestions_per_child() {
+    let tool = parse(
+        ToolName::ProposeChildren,
+        json!({"children": [
+            {"repository": "api", "prompt": "a", "title": "A", "model": "sonnet", "base": "dev"},
+            {"repository": "web", "prompt": "b", "title": "B"},
+        ]}),
+        Orchestrator,
+    )
+    .unwrap();
+
+    let PartiturTool::Orchestrator(crate::backend::OrchestratorTool::ProposeChildren(children)) =
+        tool
+    else {
+        panic!("not propose_children: {tool:?}");
+    };
+    assert_eq!(children[0].suggested.model.as_deref(), Some("sonnet"));
+    assert_eq!(children[0].base.as_deref(), Some("dev"));
+    assert_eq!(children[1].suggested, crate::Suggested::default());
+    assert_eq!(children[1].base, None);
+}
+
+#[test]
+fn an_unknown_review_word_is_malformed() {
+    let result = parse(
+        ToolName::ProposeSession,
+        json!({"prompt": "p", "review": "sometimes"}),
+        Plain,
+    );
+
+    assert!(matches!(result, Err(ArgumentsError::Malformed(_))));
+}
+
+#[test]
 fn parse_reads_every_argument() {
     let id = SessionId::new();
     let parse = |name, arguments, role| parse(name, arguments, role).ok();
@@ -341,6 +407,7 @@ fn parse_reads_every_argument() {
                 title: "T".into(),
                 prompt: "Go".into(),
                 base: Some("main".into()),
+                suggested: crate::Suggested::default(),
             }
             .into()
         )

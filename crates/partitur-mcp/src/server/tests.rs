@@ -243,8 +243,8 @@ async fn tools_list_names_the_orchestration_tools_with_their_schemas() {
         r#"[
             {
                 "name": "propose_children",
-                "description": "proposes one child session per entry. The proposal is shown to the user for approval; end your turn after calling it. You are woken with the started children and their session ids, or with the rejection and the user's note.",
-                "inputSchema": {"type":"object","properties":{"children":{"type":"array","minItems":1,"items":{"type":"object","properties":{"repository":{"type":"string","description":"The repository's directory name"},"prompt":{"type":"string"},"title":{"type":"string","description":"A short title for the child session"}},"required":["repository","prompt","title"]}}},"required":["children"]}
+                "description": "proposes one child session per entry. The proposal is shown to the user for approval; end your turn after calling it. You are woken with the started children and their session ids, or with the rejection and the user's note. Settings you leave out follow your own; the user can change every one on the card.",
+                "inputSchema": {"properties":{"children":{"items":{"properties":{"backend":{"description":"A backend name from Partitur's configuration; a suggestion the user can change","type":"string"},"base":{"description":"A local branch a new branch starts from","type":"string"},"branch":{"description":"Which branch the session works on","oneOf":[{"const":"as_is","type":"string"},{"const":"existing","type":"string"},{"const":"new","type":"string"}]},"branch_name":{"description":"The new branch's name, or the existing branch with `branch: existing`","type":"string"},"effort":{"description":"The effort's name as the agent lists it","type":"string"},"folder":{"description":"The folder the session works in","oneOf":[{"const":"main_checkout","type":"string"},{"const":"worktree","type":"string"}]},"model":{"description":"The model's name as the agent lists it","type":"string"},"prompt":{"type":"string"},"repository":{"description":"The repository's directory name","type":"string"},"review":{"description":"When the session's commits are reviewed","oneOf":[{"const":"none","type":"string"},{"const":"each_unit","type":"string"},{"const":"at_end","type":"string"}]},"title":{"description":"A short title for the child session","type":"string"}},"required":["repository","prompt","title"],"type":"object"},"minItems":1,"type":"array"}},"required":["children"],"type":"object"}
             },
             {
                 "name": "send_to_child",
@@ -378,25 +378,8 @@ async fn a_plain_session_lists_the_peer_tools() {
         assert!(!tool["inputSchema"].is_null(), "{}", name.as_str());
     }
     let propose = listed(&answer, "propose_session");
-    assert_eq!(
-        propose["inputSchema"],
-        json!({
-            "type": "object",
-            "properties": {
-                "title": {"type": "string", "description": "A short title for the new session"},
-                "prompt": {"type": "string"},
-                "repository": {
-                    "type": "string",
-                    "description": "The repository's directory name; defaults to yours",
-                },
-                "base": {
-                    "type": "string",
-                    "description": "A local branch a new branch starts from",
-                },
-            },
-            "required": ["prompt"],
-        })
-    );
+    let expected: Value = serde_json::from_str(r#"{"properties":{"backend":{"description":"A backend name from Partitur's configuration; a suggestion the user can change","type":"string"},"base":{"description":"A local branch a new branch starts from","type":"string"},"branch":{"description":"Which branch the session works on","oneOf":[{"const":"as_is","type":"string"},{"const":"existing","type":"string"},{"const":"new","type":"string"}]},"branch_name":{"description":"The new branch's name, or the existing branch with `branch: existing`","type":"string"},"effort":{"description":"The effort's name as the agent lists it","type":"string"},"folder":{"description":"The folder the session works in","oneOf":[{"const":"main_checkout","type":"string"},{"const":"worktree","type":"string"}]},"model":{"description":"The model's name as the agent lists it","type":"string"},"prompt":{"type":"string"},"repository":{"description":"The repository's directory name; defaults to yours","type":"string"},"review":{"description":"When the session's commits are reviewed","oneOf":[{"const":"none","type":"string"},{"const":"each_unit","type":"string"},{"const":"at_end","type":"string"}]},"title":{"description":"A short title for the new session","type":"string"}},"required":["prompt"],"type":"object"}"#).unwrap();
+    assert_eq!(propose["inputSchema"], expected);
     assert_eq!(
         listed(&answer, "list_sessions")["inputSchema"],
         json!({"type": "object", "properties": {}})
@@ -454,6 +437,7 @@ async fn propose_session_parses_its_arguments() {
     assert_eq!(
         reported.tool,
         PartiturTool::from(PeerTool::ProposeSession {
+            suggested: partitur_core::Suggested::default(),
             repository: None,
             title: String::new(),
             prompt: "Go".into(),
@@ -477,6 +461,7 @@ async fn propose_session_parses_its_arguments() {
     assert_eq!(
         reported.tool,
         PartiturTool::from(PeerTool::ProposeSession {
+            suggested: partitur_core::Suggested::default(),
             repository: Some(RepositoryId::try_from("api").unwrap()),
             title: "T".into(),
             prompt: "Go".into(),
@@ -1225,6 +1210,7 @@ async fn a_propose_children_call_reaches_the_core_and_returns_its_answer() {
     assert_eq!(
         reported.tool,
         OrchestratorTool::ProposeChildren(vec![ProposedChild {
+            suggested: partitur_core::Suggested::default(),
             repository: RepositoryId::try_from("api").unwrap(),
             prompt: "Add the endpoint".into(),
             title: "API endpoint".into(),

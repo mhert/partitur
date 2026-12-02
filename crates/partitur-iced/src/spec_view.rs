@@ -1123,6 +1123,7 @@ mod tests {
             partitur_core::TranscriptRecord::ChildrenProposed {
                 id: id.clone(),
                 children: vec![partitur_core::ProposedChild {
+                    suggested: partitur_core::Suggested::default(),
                     repository: partitur_core::RepositoryId::try_from("web").unwrap(),
                     prompt: "Add the page".into(),
                     title: "Web page".into(),

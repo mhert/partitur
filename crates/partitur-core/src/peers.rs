@@ -441,6 +441,7 @@ mod tests {
 
     fn child(title: &str, repository: &str) -> ProposedChild {
         ProposedChild {
+            suggested: crate::Suggested::default(),
             repository: RepositoryId::try_from(repository).unwrap(),
             prompt: "p".into(),
             title: title.into(),
@@ -772,6 +773,7 @@ mod tests {
 
     fn proposed(repository: &str, base: Option<&str>) -> ProposedChild {
         ProposedChild {
+            suggested: crate::Suggested::default(),
             repository: RepositoryId::try_from(repository).unwrap(),
             prompt: "p".into(),
             title: "t".into(),

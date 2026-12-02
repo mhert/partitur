@@ -123,13 +123,16 @@ fn propose_children(arguments: ProposeChildrenArguments) -> Result<PartiturTool,
                  repository,
                  prompt,
                  title,
+                 base,
+                 suggested,
              }| {
                 Ok(ProposedChild {
                     repository: repository_named(repository)?,
                     prompt,
                     title,
                     title_source: TitleSource::Given,
-                    base: None,
+                    base,
+                    suggested: suggested.into(),
                 })
             },
         )
@@ -167,12 +170,14 @@ fn propose_session(arguments: ProposeSessionArguments) -> Result<PartiturTool, A
         prompt,
         repository,
         base,
+        suggested,
     } = arguments;
     Ok(PeerTool::ProposeSession {
         repository: repository.map(repository_named).transpose()?,
         title,
         prompt,
         base,
+        suggested: suggested.into(),
     }
     .into())
 }

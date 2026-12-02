@@ -2556,6 +2556,7 @@ mod tests {
             TranscriptRecord::ChildrenProposed {
                 id: partitur_core::ProposalId::new(),
                 children: vec![ProposedChild {
+                    suggested: partitur_core::Suggested::default(),
                     repository: RepositoryId::try_from("web").unwrap(),
                     prompt: "Add the page".into(),
                     title: "Web page".into(),
@@ -2731,6 +2732,7 @@ mod tests {
             TranscriptRecord::ChildrenProposed {
                 id: partitur_core::ProposalId::new(),
                 children: vec![ProposedChild {
+                    suggested: partitur_core::Suggested::default(),
                     repository: RepositoryId::try_from("web").unwrap(),
                     prompt: "Add the page".into(),
                     title: "Web page".into(),
@@ -2885,6 +2887,7 @@ mod tests {
         let call = ToolCall {
             session: fixture.orchestrator.clone(),
             tool: OrchestratorTool::ProposeChildren(vec![ProposedChild {
+                suggested: partitur_core::Suggested::default(),
                 repository: RepositoryId::try_from("web").unwrap(),
                 prompt: "Add the page".into(),
                 title: "Web page".into(),

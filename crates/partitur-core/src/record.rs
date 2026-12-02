@@ -462,6 +462,7 @@ mod tests {
 
     fn proposed(name: &str, title: &str) -> ProposedChild {
         ProposedChild {
+            suggested: crate::Suggested::default(),
             repository: repository(name),
             prompt: format!("Work on {name}"),
             title: title.into(),

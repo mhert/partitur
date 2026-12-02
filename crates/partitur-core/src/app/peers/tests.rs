@@ -169,6 +169,7 @@ fn propose_session_is_refused_for_an_orchestrator_and_a_child() {
         })
         .unwrap();
     let propose = || PeerTool::ProposeSession {
+        suggested: crate::Suggested::default(),
         repository: None,
         title: "t".into(),
         prompt: "p".into(),
@@ -233,6 +234,7 @@ fn propose_session(repository: Option<&str>, title: &str, prompt: &str) -> PeerT
         title: title.into(),
         prompt: prompt.into(),
         base: None,
+        suggested: crate::Suggested::default(),
     }
 }
 
@@ -318,6 +320,7 @@ fn a_plain_session_proposes_a_sibling() {
 
     let (id, children) = proposal(&fixture.app, &session);
     let expected = vec![ProposedChild {
+        suggested: crate::Suggested::default(),
         repository: RepositoryId::try_from("api").unwrap(),
         prompt: "Do the rest".into(),
         title: "Follow-up".into(),
@@ -339,6 +342,33 @@ fn a_plain_session_proposes_a_sibling() {
 }
 
 #[test]
+fn propose_session_records_the_suggestions() {
+    let dir = project_dir(&["api"]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let caller = attached(&mut fixture, &project, api(), 1);
+
+    let answer = call(
+        &mut fixture,
+        &caller,
+        PeerTool::ProposeSession {
+            repository: None,
+            title: "T".into(),
+            prompt: "Do it".into(),
+            base: None,
+            suggested: crate::Suggested {
+                model: Some("opus".into()),
+                ..crate::Suggested::default()
+            },
+        },
+    );
+
+    assert_eq!(answer, Ok(PROPOSAL_RECORDED.to_owned()));
+    let (_, children) = proposal(&fixture.app, &caller);
+    assert_eq!(children[0].suggested.model.as_deref(), Some("opus"));
+}
+
+#[test]
 fn a_proposed_sibling_keeps_its_base_and_a_cleaned_title() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
@@ -349,6 +379,7 @@ fn a_proposed_sibling_keeps_its_base_and_a_cleaned_title() {
         &mut fixture,
         &caller,
         PeerTool::ProposeSession {
+            suggested: crate::Suggested::default(),
             repository: None,
             title: "Follow\n  up".into(),
             prompt: "Do the rest".into(),

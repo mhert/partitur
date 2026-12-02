@@ -6,12 +6,13 @@
 //! Asking for changes, or a review that a newer one replaced, moves only the start of the next
 //! round, so the approval range keeps growing until something is approved.
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::ReviewId;
 
 /// When the user reviews the commits of a session, chosen when the session is created.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewMode {
     /// The session is not reviewed.

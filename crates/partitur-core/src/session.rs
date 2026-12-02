@@ -39,6 +39,7 @@
 
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::archive::Archived;
@@ -130,7 +131,8 @@ pub enum Status {
 }
 
 /// Which folder of a repository a session works in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum Folder {
     /// The repository's main checkout.
     MainCheckout,
@@ -139,7 +141,8 @@ pub enum Folder {
 }
 
 /// Which branch a session works on in its folder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum BranchKind {
     /// Whatever the main checkout has checked out now; never in a worktree.
     AsIs,

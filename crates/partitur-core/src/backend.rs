@@ -15,6 +15,7 @@ use crate::ids::{
     BackendId, BackendSessionId, ConfigId, ConfigValueId, PermissionId, PermissionOptionId,
     RepositoryId, RequestId, SessionId, ToolCallId,
 };
+use crate::proposal_settings::Suggested;
 use crate::question::Question;
 use crate::session::{BranchMode, TitleSource};
 use crate::tool_call::ToolRole;
@@ -229,6 +230,10 @@ pub struct ProposedChild {
     /// user decides. `None` when the proposer suggested none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// The settings the proposer suggests for the session; the user decides. Proposals
+    /// recorded before settings could be suggested read as none.
+    #[serde(default, flatten)]
+    pub suggested: Suggested,
 }
 
 /// One child session the user approved, as it was started.
@@ -797,6 +802,7 @@ mod tests {
 
     fn proposed(name: &str, title: &str) -> ProposedChild {
         ProposedChild {
+            suggested: Suggested::default(),
             repository: repository(name),
             prompt: format!("Work on {name}"),
             title: title.into(),

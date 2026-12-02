@@ -1403,6 +1403,7 @@ mod tests {
         let proposed = TranscriptRecord::ChildrenProposed {
             id: id.clone(),
             children: vec![ProposedChild {
+                suggested: partitur_core::Suggested::default(),
                 repository: web.clone(),
                 prompt: "Add the page".into(),
                 title: "Web page".into(),

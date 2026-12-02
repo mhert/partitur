@@ -106,6 +106,7 @@ fn propose(fixture: &mut Fixture, session: &SessionId) {
         .call_tool(ToolCall {
             session: session.clone(),
             tool: PeerTool::ProposeSession {
+                suggested: crate::Suggested::default(),
                 repository: None,
                 title: "Docs".into(),
                 prompt: "Write the docs".into(),

@@ -21,6 +21,7 @@ use crate::backend::ProposedChild;
 use crate::ids::{RepositoryId, SessionId};
 use crate::orchestrator::{PROPOSAL_RECORDED, orchestrated_repositories};
 use crate::peers::{not_in_project, pages, read_page, session_line};
+use crate::proposal_settings::Suggested;
 use crate::record::TranscriptRecord;
 use crate::session::{Scope, TitleSource};
 use crate::store::StoreError;
@@ -66,8 +67,9 @@ impl App {
                 title,
                 prompt,
                 base,
+                suggested,
             } => self
-                .propose_session(caller, repository, &title, prompt, base)
+                .propose_session(caller, repository, &title, prompt, base, suggested)
                 .map(Some),
             PeerTool::ReadSession { session, page } => {
                 self.read_session(caller, &session, page, reply)
@@ -140,7 +142,7 @@ impl App {
 
     /// `propose_session`: records one proposed session in `repository`, the caller's own when
     /// it is `None` (for a session of the whole project, the repository an orchestrator
-    /// would work on), with the cleaned `title`, `prompt` and suggested `base`, and answers at
+    /// would work on), with the cleaned `title`, `prompt`, suggested `base` and other `suggested` settings, and answers at
     /// once as `propose_children` does. A blank title is derived from the prompt.
     ///
     /// The call is refused, and nothing recorded, when the prompt is blank, the repository is
@@ -157,6 +159,7 @@ impl App {
         title: &str,
         prompt: String,
         base: Option<String>,
+        suggested: Suggested,
     ) -> Result<ToolAnswer, AppError> {
         if prompt.trim().is_empty() {
             return Ok(Err(NO_PROMPT.to_owned()));
@@ -177,6 +180,7 @@ impl App {
             title: clean_title(title),
             title_source: TitleSource::Given,
             base,
+            suggested,
         };
         let children = match checked_children(project, vec![child]) {
             Ok(children) => children,

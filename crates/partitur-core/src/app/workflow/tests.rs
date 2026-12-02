@@ -964,6 +964,7 @@ fn deciding_a_proposal_keeps_an_orchestrator_waiting_at_its_gate() {
         &mut fixture,
         &orchestrator,
         OrchestratorTool::ProposeChildren(vec![ProposedChild {
+            suggested: crate::Suggested::default(),
             repository: RepositoryId::try_from("api").unwrap(),
             prompt: "Add the endpoint".into(),
             title: "API endpoint".into(),
@@ -1047,6 +1048,7 @@ fn deciding_the_last_proposal_frees_an_orchestrator_with_no_gate_open() {
         &mut fixture,
         &orchestrator,
         OrchestratorTool::ProposeChildren(vec![ProposedChild {
+            suggested: crate::Suggested::default(),
             repository: RepositoryId::try_from("api").unwrap(),
             prompt: "Add the endpoint".into(),
             title: "API endpoint".into(),
@@ -1313,6 +1315,7 @@ fn a_rebuilt_session_still_waits_for_an_open_gate_or_an_undecided_proposal() {
     let proposal = TranscriptRecord::ChildrenProposed {
         id: crate::ids::ProposalId::new(),
         children: vec![ProposedChild {
+            suggested: crate::Suggested::default(),
             repository: RepositoryId::try_from("web").unwrap(),
             prompt: "Add the page".into(),
             title: "Web page".into(),

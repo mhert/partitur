@@ -203,6 +203,7 @@ fn split(
     let proposed = children
         .iter()
         .map(|(repository, title)| ProposedChild {
+            suggested: partitur_core::Suggested::default(),
             repository: RepositoryId::try_from(*repository).unwrap(),
             prompt: prompt.into(),
             title: (*title).into(),
@@ -483,6 +484,7 @@ fn child_session() -> (State, TempDir) {
         TranscriptRecord::ChildrenProposed {
             id: id.clone(),
             children: vec![ProposedChild {
+                suggested: partitur_core::Suggested::default(),
                 repository: repository.clone(),
                 prompt: prompt.into(),
                 title: "Gift card API".into(),
@@ -739,6 +741,7 @@ fn bmad_run() -> (State, SessionId, TempDir) {
         TranscriptRecord::ChildrenProposed {
             id: id.clone(),
             children: vec![ProposedChild {
+                suggested: partitur_core::Suggested::default(),
                 repository: repository.clone(),
                 prompt: prompt.into(),
                 title: "Story 2.3 · taxes".into(),
@@ -1204,6 +1207,7 @@ fn proposed_split() -> (
         )
         .unwrap();
     let child = |repository: &str, title: &str, prompt: &str| ProposedChild {
+        suggested: partitur_core::Suggested::default(),
         repository: RepositoryId::try_from(repository).unwrap(),
         prompt: prompt.into(),
         title: title.into(),
@@ -1298,6 +1302,7 @@ fn proposed_session() -> (State, MemoryGit, MemoryFiles, ProposalId, TempDir) {
         ),
     );
     let proposal = partitur_core::PeerTool::ProposeSession {
+        suggested: partitur_core::Suggested::default(),
         repository: Some(RepositoryId::try_from("frontend").unwrap()),
         title: "Redeem form".into(),
         prompt: "Redeem field in checkout against POST /gift-cards/redeem. Read session \

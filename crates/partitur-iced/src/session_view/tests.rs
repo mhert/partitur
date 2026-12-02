@@ -504,6 +504,7 @@ fn orchestration_entries_render_their_labels() {
                 id: proposal.clone(),
                 children: vec![
                     ProposedChild {
+                        suggested: partitur_core::Suggested::default(),
                         repository: api.clone(),
                         prompt: "Add the endpoint".into(),
                         title: "Endpoint".into(),
@@ -511,6 +512,7 @@ fn orchestration_entries_render_their_labels() {
                         base: None,
                     },
                     ProposedChild {
+                        suggested: partitur_core::Suggested::default(),
                         repository: web,
                         prompt: "Show the endpoint's data".into(),
                         title: "Page".into(),
@@ -3075,6 +3077,7 @@ fn send_is_offered_while_only_a_card_pends() {
         &mut fixture.state,
         fixture.session.clone(),
         OrchestratorTool::ProposeChildren(vec![ProposedChild {
+            suggested: partitur_core::Suggested::default(),
             repository: RepositoryId::try_from("api").unwrap(),
             prompt: "Add the endpoint".into(),
             title: "API endpoint".into(),
@@ -3396,6 +3399,7 @@ fn the_prompt_box_of_an_orchestrator_says_what_a_prompt_is_good_for() {
         TranscriptRecord::ChildrenProposed {
             id: proposal.clone(),
             children: vec![ProposedChild {
+                suggested: partitur_core::Suggested::default(),
                 repository: RepositoryId::try_from("web").unwrap(),
                 prompt: "Show the endpoint's data".into(),
                 title: "Web page".into(),
@@ -3762,6 +3766,7 @@ fn a_proposal_made_after_a_decision_keeps_its_card_in_the_timeline() {
         TranscriptRecord::ChildrenProposed {
             id: ProposalId::new(),
             children: vec![ProposedChild {
+                suggested: partitur_core::Suggested::default(),
                 repository: RepositoryId::try_from("web").unwrap(),
                 prompt: "Show the endpoint's data".into(),
                 title: "Web page".into(),
@@ -4336,6 +4341,7 @@ fn rows_are_built_again_when_an_entry_changes_in_place() {
         [TranscriptRecord::ChildrenProposed {
             id: proposal.clone(),
             children: vec![ProposedChild {
+                suggested: partitur_core::Suggested::default(),
                 repository: api,
                 prompt: "Add the endpoint".into(),
                 title: "Endpoint".into(),

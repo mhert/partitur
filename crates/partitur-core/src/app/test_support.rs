@@ -577,6 +577,7 @@ pub(crate) fn result_text(
 
 pub(crate) fn proposed(name: &str, prompt: &str, title: &str) -> ProposedChild {
     ProposedChild {
+        suggested: crate::Suggested::default(),
         repository: repository(name),
         prompt: prompt.into(),
         title: title.into(),

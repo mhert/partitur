@@ -39,6 +39,7 @@ use crate::ids::{BackendId, GitRequestId, ProposalId, RepositoryId, SessionId};
 use crate::orchestrator::{children_started_prompt, orchestrated_repositories, rejection_prompt};
 use crate::peers::{session_started_prompt, sibling_note};
 use crate::project::{Project, Repository};
+use crate::proposal_settings::Suggested;
 use crate::record::TranscriptRecord;
 use crate::review::ReviewMode;
 use crate::session::{
@@ -1027,6 +1028,7 @@ fn titled_children(
             title: child.title.clone(),
             title_source: TitleSource::Given,
             base: None,
+            suggested: Suggested::default(),
         })
         .collect();
     let checked = checked_children(project, to_check).map_err(AppError::InvalidChildren)?;
