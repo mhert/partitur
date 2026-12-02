@@ -305,6 +305,7 @@ fn a_wanted_models_efforts_are_asked_once() {
     );
     assert!(efforts_loading(&fixture, &session, "sonnet"));
     assert!(!efforts_loading(&fixture, &session, "opus"));
+    assert!(efforts_loading(&fixture, &session, "haiku"));
 
     update(
         &mut fixture,
@@ -350,7 +351,7 @@ fn a_refused_model_is_not_asked_again() {
 }
 
 #[test]
-fn a_rejection_of_another_model_ends_the_wait_and_refuses_only_that_model() {
+fn a_rejection_of_another_option_leaves_the_question_out() {
     let (_dir, mut fixture, session) = proposer(None);
     let wants = [want(&session, "api", Some("sonnet"))];
     fixture.app.sync_probes(&wants);
@@ -361,15 +362,53 @@ fn a_rejection_of_another_model_ends_the_wait_and_refuses_only_that_model() {
         &mut fixture,
         &probe,
         AgentUpdate::ConfigRejected {
-            option: ConfigId::new("model"),
-            value: ConfigValueId::new("opus"),
-            error: "busy".into(),
+            option: ConfigId::new("effort"),
+            value: ConfigValueId::new("sonnet"),
+            error: "no such effort".into(),
         },
     );
 
     assert!(efforts_loading(&fixture, &session, "sonnet"));
     fixture.app.sync_probes(&wants);
-    assert_eq!(set_configs(&fixture).len(), 2);
+    assert_eq!(set_configs(&fixture).len(), 1);
+}
+
+#[test]
+fn an_answer_under_another_spelling_settles_the_model() {
+    let (_dir, mut fixture, session) = proposer(None);
+    let wants = [want(&session, "api", Some("opus"))];
+    fixture.app.sync_probes(&wants);
+    let probe = created(&mut fixture, options(&["claude-opus"], "sonnet", &["low"]));
+    fixture.app.sync_probes(&wants);
+
+    update(
+        &mut fixture,
+        &probe,
+        AgentUpdate::ConfigOptions(options(&["claude-opus"], "claude-opus", &["high"])),
+    );
+    fixture.app.sync_probes(&wants);
+    fixture.app.sync_probes(&wants);
+
+    assert_eq!(set_configs(&fixture).len(), 1);
+    assert!(!efforts_loading(&fixture, &session, "opus"));
+}
+
+#[test]
+fn an_unprompted_answer_sends_no_second_question() {
+    let (_dir, mut fixture, session) = proposer(None);
+    let wants = [want(&session, "api", Some("sonnet"))];
+    fixture.app.sync_probes(&wants);
+    let probe = created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
+    fixture.app.sync_probes(&wants);
+
+    update(
+        &mut fixture,
+        &probe,
+        AgentUpdate::ConfigOptions(options(&["opus", "sonnet"], "opus", &["low"])),
+    );
+    fixture.app.sync_probes(&wants);
+
+    assert_eq!(set_configs(&fixture).len(), 1);
 }
 
 #[test]
@@ -425,10 +464,11 @@ fn a_failed_probe_is_not_restarted_while_wanted() {
 #[test]
 fn a_closed_probe_fails() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", None)];
+    let wants = [want(&session, "api", Some("opus"))];
     fixture.app.sync_probes(&wants);
-    let probe = created(&mut fixture, Vec::new());
+    let (_, probe) = probe(&fixture);
     assert!(models_loading(&fixture, &session));
+    assert!(efforts_loading(&fixture, &session, "opus"));
 
     fixture
         .app
@@ -439,6 +479,8 @@ fn a_closed_probe_fails() {
         .unwrap();
 
     assert!(!models_loading(&fixture, &session));
+    fixture.app.sync_probes(&[]);
+    assert!(closed(&fixture.backend).is_empty());
 }
 
 #[test]
@@ -460,7 +502,7 @@ fn a_question_that_cannot_be_queued_fails_the_probe() {
     let (_dir, mut fixture, session) = proposer(None);
     let wants = [want(&session, "api", Some("sonnet"))];
     fixture.app.sync_probes(&wants);
-    created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
+    let probe = created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
     fixture.backend.fail_next_call();
 
     fixture.app.sync_probes(&wants);
@@ -468,6 +510,8 @@ fn a_question_that_cannot_be_queued_fails_the_probe() {
 
     assert_eq!(set_configs(&fixture).len(), 1);
     assert!(!efforts_loading(&fixture, &session, "sonnet"));
+    fixture.app.sync_probes(&[]);
+    assert_eq!(closed(&fixture.backend), std::slice::from_ref(&probe));
 }
 
 #[test]
@@ -480,6 +524,8 @@ fn a_probe_without_a_model_option_asks_nothing() {
     fixture.app.sync_probes(&wants);
 
     assert!(set_configs(&fixture).is_empty());
+    assert!(!models_loading(&fixture, &session));
+    assert!(!efforts_loading(&fixture, &session, "sonnet"));
 }
 
 #[test]
@@ -523,6 +569,8 @@ fn a_probe_stays_out_of_the_sessions() {
     assert_eq!(fixture.app.tree(), tree);
     assert_eq!(fixture.app.tool_notes.note(&probe), None);
     assert!(fixture.app.session(&probe).is_err());
+    assert!(!fixture.store.has_records(&probe));
+    assert_eq!(fixture.store.project_of(&probe), None);
 }
 
 #[test]

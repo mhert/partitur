@@ -17,8 +17,7 @@
 //! the last day; an allowed model the agent did not report that is the proposer's own on its
 //! backend, spelled otherwise, takes the proposer's id. The efforts are always the reported
 //! ones. While the models, or the chosen model's efforts, are not known and a background agent
-//! of the backend is finding them (one that was not refused that model), the options say they
-//! are loading. A project whose rules cannot be read
+//! of the backend is finding them, the options say they are loading. A project whose rules cannot be read
 //! restricts nothing here: its cards cannot be approved until the settings are fixed.
 
 use super::{App, AppError, ChildChoice};
@@ -121,11 +120,9 @@ impl App {
         let efforts = model
             .and_then(|model| self.cached_efforts(backend, model))
             .map(<[ConfigChoice]>::to_vec);
-        let probing = self.probe_live(backend);
-        let models_loading = models.is_none() && probing;
+        let models_loading = models.is_none() && self.probe_finds_models(backend);
         let efforts_loading = efforts.is_none()
-            && probing
-            && model.is_some_and(|model| !self.probe_refused(backend, model));
+            && model.is_some_and(|model| self.probe_finds_efforts(backend, model));
         Ok(ProposalOptions {
             backends,
             models,

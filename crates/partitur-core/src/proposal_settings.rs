@@ -168,7 +168,7 @@ pub struct ProposalOptions {
     /// them.
     pub models_loading: bool,
     /// Whether a model is chosen whose efforts are not known and a background agent of the
-    /// backend, which was not refused that model, is finding them.
+    /// backend is finding them.
     pub efforts_loading: bool,
 }
 
