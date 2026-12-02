@@ -185,7 +185,12 @@ fn the_instructions_folder_follows_the_role() {
         env,
         [(
             INSTRUCTIONS_DIRS_VAR.to_owned(),
-            "/mine,/data/agent-instructions/child".to_owned()
+            format!(
+                "/mine,{}",
+                Path::new("/data/agent-instructions")
+                    .join("child")
+                    .display()
+            )
         )]
     );
 }

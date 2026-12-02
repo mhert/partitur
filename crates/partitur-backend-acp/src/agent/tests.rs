@@ -121,6 +121,11 @@ fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
+/// The plain role's instructions folder under `instructed`'s, joined as the platform joins it.
+fn plain_dir() -> PathBuf {
+    Path::new("/data/agent-instructions").join("plain")
+}
+
 fn instructed() -> AcpConfig {
     AcpConfig {
         env: vec![("AGENT_LOG".into(), "1".into())],
@@ -143,17 +148,14 @@ fn the_process_gets_every_profiles_variables() {
             ),
             (
                 INSTRUCTIONS_DIRS_VAR.to_owned(),
-                "/data/agent-instructions/plain".to_owned()
+                plain_dir().display().to_string()
             ),
             (
                 CONFIG_CONTENT_VAR.to_owned(),
                 config_content(
                     None,
                     ToolRole::Plain,
-                    Some(
-                        &Path::new("/data/agent-instructions/plain")
-                            .join("partitur.instructions.md")
-                    ),
+                    Some(&plain_dir().join("partitur.instructions.md")),
                     Some("http://tools")
                 )
             ),
@@ -184,7 +186,7 @@ fn a_configured_instructions_folder_is_kept_first() {
     let env = started_with(&config, Some("/inherited"));
     assert_eq!(
         value(&env, INSTRUCTIONS_DIRS_VAR),
-        Some("/mine,/data/agent-instructions/plain")
+        Some(format!("/mine,{}", plain_dir().display()).as_str())
     );
 }
 
@@ -193,7 +195,7 @@ fn an_inherited_instructions_folder_is_kept_first() {
     let env = started_with(&instructed(), Some("/inherited"));
     assert_eq!(
         value(&env, INSTRUCTIONS_DIRS_VAR),
-        Some("/inherited,/data/agent-instructions/plain")
+        Some(format!("/inherited,{}", plain_dir().display()).as_str())
     );
 }
 

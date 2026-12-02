@@ -896,7 +896,13 @@ fn the_adapter_process_names_the_instructions_folder() {
     let env = agent.config().environment();
     assert_eq!(
         env.get(INSTRUCTIONS_DIRS_VAR).map(String::as_str),
-        Some("/a,/b,/p/orchestrator")
+        Some(
+            format!(
+                "/a,/b,{}",
+                std::path::Path::new("/p").join("orchestrator").display()
+            )
+            .as_str()
+        )
     );
     // Without a configured value, the folder still goes last, after whatever Partitur
     // inherited (`agent::tests` pins the merge with a fixed inherited value).

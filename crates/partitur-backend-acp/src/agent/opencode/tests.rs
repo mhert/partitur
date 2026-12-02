@@ -571,7 +571,9 @@ fn the_process_gets_the_config_content() {
         instructions_dir: Some(PathBuf::from("/data/agent-instructions")),
         ..AcpConfig::default()
     };
-    let file = &Path::new("/data/agent-instructions/orchestrator").join("partitur.instructions.md");
+    let file = &Path::new("/data/agent-instructions")
+        .join("orchestrator")
+        .join("partitur.instructions.md");
     assert_eq!(
         process_env_of(&config, ToolRole::Orchestrator, None),
         [(
