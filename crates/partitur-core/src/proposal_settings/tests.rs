@@ -250,3 +250,143 @@ fn the_note_names_what_may_be_suggested() {
         "Backends you may suggest: claude-work, copilot-private."
     );
 }
+
+// The reported-options cache.
+
+fn reported(
+    category: crate::backend::ConfigCategory,
+    current: &str,
+    choices: &[&str],
+) -> crate::backend::ConfigOption {
+    crate::backend::ConfigOption {
+        id: crate::ids::ConfigId::new("option"),
+        name: "option".into(),
+        category,
+        current: ConfigValueId::new(current),
+        choices: choices.iter().map(|id| listed(id)).collect(),
+    }
+}
+
+fn listed(id: &str) -> ConfigChoice {
+    ConfigChoice {
+        id: ConfigValueId::new(id),
+        name: id.into(),
+    }
+}
+
+fn listing(ids: &[&str]) -> Vec<ConfigChoice> {
+    ids.iter().map(|id| listed(id)).collect()
+}
+
+#[test]
+fn the_cache_keeps_models_and_each_models_efforts() {
+    use crate::backend::ConfigCategory::{Effort, Model};
+    let backend = BackendId::trusted("claude");
+    let mut cache = ModelCache::default();
+
+    cache.record(
+        &backend,
+        &[
+            reported(Model, "opus", &["opus", "sonnet"]),
+            reported(Effort, "high", &["low", "high"]),
+        ],
+        100,
+    );
+
+    assert_eq!(
+        cache.models(&backend, 100),
+        Some(listing(&["opus", "sonnet"]).as_slice())
+    );
+    assert_eq!(
+        cache.efforts(&backend, &ConfigValueId::new("opus"), 100),
+        Some(listing(&["low", "high"]).as_slice())
+    );
+    assert_eq!(
+        cache.efforts(&backend, &ConfigValueId::new("sonnet"), 100),
+        None
+    );
+
+    cache.record(
+        &backend,
+        &[
+            reported(Model, "sonnet", &["opus", "sonnet"]),
+            reported(Effort, "medium", &["medium"]),
+        ],
+        200,
+    );
+
+    assert_eq!(
+        cache.efforts(&backend, &ConfigValueId::new("opus"), 200),
+        Some(listing(&["low", "high"]).as_slice())
+    );
+    assert_eq!(
+        cache.efforts(&backend, &ConfigValueId::new("sonnet"), 200),
+        Some(listing(&["medium"]).as_slice())
+    );
+    assert_eq!(
+        cache.models(&BackendId::trusted("other"), 200),
+        None,
+        "another backend has its own entries"
+    );
+}
+
+#[test]
+fn the_cache_forgets_after_a_day() {
+    use crate::backend::ConfigCategory::{Effort, Model};
+    let backend = BackendId::trusted("claude");
+    let opus = ConfigValueId::new("opus");
+    let mut cache = ModelCache::default();
+    cache.record(
+        &backend,
+        &[
+            reported(Model, "opus", &["opus"]),
+            reported(Effort, "high", &["high"]),
+        ],
+        100,
+    );
+
+    assert!(cache.models(&backend, 100 + CACHE_TTL).is_some());
+    assert!(cache.efforts(&backend, &opus, 100 + CACHE_TTL).is_some());
+    assert!(cache.models(&backend, 100 + CACHE_TTL + 1).is_none());
+    assert!(
+        cache
+            .efforts(&backend, &opus, 100 + CACHE_TTL + 1)
+            .is_none()
+    );
+}
+
+#[test]
+fn a_report_without_a_model_option_changes_nothing() {
+    use crate::backend::ConfigCategory::{Effort, Mode};
+    let backend = BackendId::trusted("claude");
+    let mut cache = ModelCache::default();
+
+    cache.record(
+        &backend,
+        &[
+            reported(Mode, "plan", &["plan"]),
+            reported(Effort, "high", &["high"]),
+        ],
+        100,
+    );
+
+    assert_eq!(cache.models(&backend, 100), None);
+    assert_eq!(
+        cache.efforts(&backend, &ConfigValueId::new("plan"), 100),
+        None
+    );
+}
+
+#[test]
+fn a_model_without_efforts_has_an_empty_list() {
+    use crate::backend::ConfigCategory::Model;
+    let backend = BackendId::trusted("claude");
+    let mut cache = ModelCache::default();
+
+    cache.record(&backend, &[reported(Model, "haiku", &["haiku"])], 100);
+
+    assert_eq!(
+        cache.efforts(&backend, &ConfigValueId::new("haiku"), 100),
+        Some(&[][..])
+    );
+}

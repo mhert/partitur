@@ -28,9 +28,9 @@ use thiserror::Error;
 
 use crate::archive::Archived;
 use crate::backend::{
-    AgentUpdate, Backend, BackendError, BackendEvent, ChildOutcome, ConfigCategory, ConfigOption,
-    PermissionKind, PermissionOption, PromptContent, SentAttachment, StopReason, ToolKind,
-    TurnOrigin,
+    AgentUpdate, Backend, BackendError, BackendEvent, ChildOutcome, ConfigCategory, ConfigChoice,
+    ConfigOption, PermissionKind, PermissionOption, PromptContent, SentAttachment, StopReason,
+    ToolKind, TurnOrigin,
 };
 use crate::clock::Clock;
 use crate::drawing::Drawing;
@@ -51,6 +51,7 @@ use crate::orchestrator::{
 };
 use crate::project::{Project, Repository};
 use crate::prompt_draft::PromptDraft;
+use crate::proposal_settings::ModelCache;
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
 use crate::review::{ReviewDecision, ReviewMode};
@@ -297,6 +298,8 @@ pub struct App {
     folders: folders::Folders,
     /// The time, for every stamp the app writes.
     clock: Box<dyn Clock>,
+    /// The models and efforts the agents reported while they ran.
+    model_cache: ModelCache,
     /// The `read_session` calls whose loads are queued, by load; their answers are not kept.
     reads: HashMap<LoadId, PeerRead>,
     /// Whether every session has its search file.
@@ -488,6 +491,7 @@ impl App {
             next_files: 0,
             folders: folders::Folders::default(),
             clock,
+            model_cache: ModelCache::default(),
             reads: HashMap::new(),
             search_indexed: false,
             review_requests: HashMap::new(),
@@ -2285,6 +2289,7 @@ impl App {
         if self.deleted.contains(event_session(&event)) {
             return Ok(());
         }
+        self.remember_reported_options(&event);
         if self.is_draft(event_session(&event)) {
             return self.draft_event(event);
         }
@@ -3351,6 +3356,49 @@ fn current_value(options: &[ConfigOption], category: &ConfigCategory) -> Option<
         .iter()
         .find(|option| &option.category == category)
         .map(|option| option.current.clone())
+}
+
+impl App {
+    /// The models `backend` reported while an agent of it ran, as long as that was less than a
+    /// day ago; `None` when none did, and the proposal's card then offers none.
+    #[must_use]
+    pub fn cached_models(&self, backend: &BackendId) -> Option<&[ConfigChoice]> {
+        self.model_cache.models(backend, self.clock.now())
+    }
+
+    /// The efforts `model` of `backend` reported, as long as that was less than a day ago.
+    #[must_use]
+    pub fn cached_efforts(
+        &self,
+        backend: &BackendId,
+        model: &ConfigValueId,
+    ) -> Option<&[ConfigChoice]> {
+        self.model_cache.efforts(backend, model, self.clock.now())
+    }
+
+    /// Adds the options a live `event` reports to the cache of the backend its session runs
+    /// on, the warm session of the new-session sheet included. Replayed history does not come
+    /// through here, so an old report never refreshes the cache.
+    fn remember_reported_options(&mut self, event: &BackendEvent) {
+        let options = match event {
+            BackendEvent::SessionCreated { config, .. }
+            | BackendEvent::SessionLoaded { config, .. } => config,
+            BackendEvent::Update {
+                update: AgentUpdate::ConfigOptions(options),
+                ..
+            } => options,
+            _ => return,
+        };
+        let session = event_session(event);
+        let backend = match self.draft_backend_of(session) {
+            Some(backend) => backend.clone(),
+            None => match self.session(session) {
+                Ok(session) => session.backend.clone(),
+                Err(_) => return,
+            },
+        };
+        self.model_cache.record(&backend, options, self.clock.now());
+    }
 }
 
 /// The session `event` names.

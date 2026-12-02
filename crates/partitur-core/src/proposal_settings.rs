@@ -5,20 +5,81 @@
 //! and a proposal recorded before they existed reads without any. A setting left out follows
 //! the proposer, and the user can change every one on the proposal's card. The functions here
 //! turn a suggestion into the values the card starts from, and never refuse one: a name that
-//! matches nothing is ignored.
+//! matches nothing is ignored. The models and efforts agents report while they run are
+//! remembered in a [`ModelCache`] for a day, so the proposal's card can offer them without
+//! starting an agent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use crate::backend::ConfigChoice;
-use crate::ids::{BackendId, BackendInfo};
+use crate::backend::{ConfigCategory, ConfigChoice, ConfigOption};
+use crate::ids::{BackendId, BackendInfo, ConfigValueId};
 use crate::review::ReviewMode;
 use crate::session::{BranchChoice, BranchKind, BranchMode, Folder};
 use crate::settings::SettingsLayer;
 
 #[cfg(test)]
 mod tests;
+
+/// How long, in seconds, a reported list of models or efforts is offered after it was heard.
+pub(crate) const CACHE_TTL: u64 = 24 * 60 * 60;
+
+/// The models and efforts agents reported, by backend, each with the time it was heard. What
+/// an agent reports while it runs is all that tells which models a backend offers and which
+/// efforts each model supports; this keeps the latest for [`CACHE_TTL`].
+#[derive(Debug, Default)]
+pub(crate) struct ModelCache {
+    /// The models of each backend and when they were reported.
+    models: HashMap<BackendId, (Vec<ConfigChoice>, u64)>,
+    /// The efforts of each model of each backend and when they were reported.
+    efforts: HashMap<(BackendId, ConfigValueId), (Vec<ConfigChoice>, u64)>,
+}
+
+/// The entry's list while it is no older than [`CACHE_TTL`] at `now`.
+fn fresh(entry: Option<&(Vec<ConfigChoice>, u64)>, now: u64) -> Option<&[ConfigChoice]> {
+    entry
+        .filter(|(_, stamp)| now.saturating_sub(*stamp) <= CACHE_TTL)
+        .map(|(list, _)| list.as_slice())
+}
+
+impl ModelCache {
+    /// Remembers the models `options` list and the efforts it lists for the model in use, as
+    /// heard at `now`; a model with no effort option has no efforts. A report without a model
+    /// option changes nothing.
+    pub(crate) fn record(&mut self, backend: &BackendId, options: &[ConfigOption], now: u64) {
+        let Some(model) = options
+            .iter()
+            .find(|option| option.category == ConfigCategory::Model)
+        else {
+            return;
+        };
+        let efforts = options
+            .iter()
+            .find(|option| option.category == ConfigCategory::Effort)
+            .map(|option| option.choices.clone())
+            .unwrap_or_default();
+        self.models
+            .insert(backend.clone(), (model.choices.clone(), now));
+        self.efforts
+            .insert((backend.clone(), model.current.clone()), (efforts, now));
+    }
+
+    /// The models `backend` reported, unless that is more than a day ago at `now`.
+    pub(crate) fn models(&self, backend: &BackendId, now: u64) -> Option<&[ConfigChoice]> {
+        fresh(self.models.get(backend), now)
+    }
+
+    /// The efforts `model` of `backend` reported, unless that is more than a day ago at `now`.
+    pub(crate) fn efforts(
+        &self,
+        backend: &BackendId,
+        model: &ConfigValueId,
+        now: u64,
+    ) -> Option<&[ConfigChoice]> {
+        fresh(self.efforts.get(&(backend.clone(), model.clone())), now)
+    }
+}
 
 /// The settings a proposer suggests for a proposed session; each is `None` when it suggested
 /// none, and then follows the proposer's own.

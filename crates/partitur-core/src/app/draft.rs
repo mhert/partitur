@@ -671,6 +671,14 @@ impl App {
             .is_some_and(|draft| &draft.id == session)
     }
 
+    /// The backend the warm session `session` runs on, `None` when it is not the warm session.
+    pub(super) fn draft_backend_of(&self, session: &SessionId) -> Option<&BackendId> {
+        self.draft
+            .as_ref()
+            .filter(|draft| &draft.id == session)
+            .map(|draft| &draft.settings.backend)
+    }
+
     /// Applies `event` of the warm session, as [`apply_event`](Self::apply_event) describes.
     ///
     /// # Errors

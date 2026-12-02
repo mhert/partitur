@@ -7509,3 +7509,135 @@ fn search_indexed_turns_true_with_its_store_event() {
         .unwrap();
     assert!(fixture.app.search_indexed());
 }
+
+// The cache of the models and efforts agents report.
+
+#[test]
+fn live_config_options_fill_the_cache() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let claude = backend_id("claude");
+    assert!(fixture.app.cached_models(&claude).is_none());
+
+    let session = created_session(
+        &mut fixture,
+        &project,
+        Scope::Project,
+        agent_options("opus"),
+    );
+
+    let models = fixture.app.cached_models(&claude).unwrap();
+    assert_eq!(
+        models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+        ["sonnet", "opus", "haiku"]
+    );
+    let efforts = |app: &App, model: &str| {
+        app.cached_efforts(&claude, &ConfigValueId::new(model))
+            .map(|list| list.iter().map(|c| c.id.to_string()).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        efforts(&fixture.app, "opus"),
+        Some(vec!["low".into(), "high".into(), "xhigh".into()])
+    );
+    assert_eq!(efforts(&fixture.app, "sonnet"), None);
+
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::ConfigOptions(agent_options("sonnet")),
+    );
+
+    assert_eq!(
+        efforts(&fixture.app, "sonnet"),
+        Some(vec!["low".into(), "high".into()])
+    );
+    assert!(efforts(&fixture.app, "opus").is_some());
+
+    fixture
+        .clock
+        .advance(crate::proposal_settings::CACHE_TTL + 1);
+    assert!(fixture.app.cached_models(&claude).is_none());
+    assert_eq!(efforts(&fixture.app, "sonnet"), None);
+}
+
+#[test]
+fn a_loaded_session_fills_the_cache() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let session = fixture.app.new_session(project, Scope::Project).unwrap();
+    fixture.app.sessions[0].backend_session = Some(BackendSessionId::new("kept"));
+    fixture.app.requests.pending.clear();
+    fixture
+        .app
+        .requests
+        .pending
+        .insert(RequestId(99), (session.clone(), Request::Load));
+
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionLoaded {
+            request: RequestId(99),
+            session,
+            config: agent_options("opus"),
+        })
+        .unwrap();
+
+    assert!(fixture.app.cached_models(&backend_id("claude")).is_some());
+}
+
+#[test]
+fn the_sheets_warm_session_fills_the_cache() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    fixture
+        .app
+        .prepare_session(project, Scope::Project)
+        .unwrap();
+    let (request, warm, _) = new_session_request(&fixture.backend);
+
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionCreated {
+            request,
+            session: warm,
+            backend_session: BackendSessionId::new("warm"),
+            config: agent_options("opus"),
+        })
+        .unwrap();
+
+    let models = fixture.app.cached_models(&backend_id("claude")).unwrap();
+    assert_eq!(models.len(), 3);
+}
+
+#[test]
+fn replayed_history_does_not_fill_the_cache() {
+    let dir = project_dir(&[]);
+    let store = MemoryStore::new();
+    let project = crate::testing::discovered(dir.path());
+    let old = stored_session(&project, "old", 1);
+    {
+        use crate::store::Store as _;
+        store.save_projects(std::slice::from_ref(&project)).unwrap();
+        store
+            .save_sessions(project.id.clone(), std::slice::from_ref(&old))
+            .unwrap();
+        store
+            .append_record(
+                project.id.clone(),
+                old.id.clone(),
+                &TranscriptRecord::ConfigOptions(agent_options("opus")),
+            )
+            .unwrap();
+    }
+    let mut fixture = fixture_with(store);
+
+    fixture.app.select_session(old.id.clone()).unwrap();
+    assert!(crate::testing::apply_store(&mut fixture.app, &fixture.store).is_empty());
+
+    // The history is loaded: this reads it, and does not wait on the queue.
+    let _ = fixture.app.loaded(&old.id);
+    assert!(fixture.app.cached_models(&backend_id("claude")).is_none());
+}
