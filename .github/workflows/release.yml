@@ -193,7 +193,7 @@ jobs:
   # CERTUM_OTP; until then a release goes out unsigned, and its job summary and release notes say
   # so. A dry run never signs. When signing is configured, a release signs every executable and
   # DLL of the stage that carries no vendor signature, and then the MSI built from them, with the
-  # Certum SimplySign certificate (sign-windows.yml), and checks every signature with
+  # Certum SimplySign certificate (.github/actions/sign-windows), and checks every signature with
   # scripts/check-signature.ps1 (signtool verify /pa /v, a trusted chain, an RFC 3161 timestamp
   # and the certificate's SHA-256): in the signing job, on the MSI and the zip that go into the
   # release, and on the installed copies, which are the ones the MSI carried; docs/code-signing.md
@@ -770,7 +770,7 @@ jobs:
   # for the helper, and the patched adapter with its node.exe in adapter\. The C runtime is
   # linked into both executables, so there is nothing else to bundle beside them.
   # The Windows release is five jobs, because signing runs in a job of its own that alone can read
-  # the signing secrets (sign-windows.yml, in the codesign environment), and the MSI has to be
+  # the signing secrets (the codesign environment; their steps are .github/actions/sign-windows), and the MSI has to be
   # built from signed executables and then signed itself:
   # windows-build builds and stages, windows-sign-pe signs the stage's unsigned executables and
   # DLLs, windows-package zips the stage and builds the MSI, windows-sign-msi signs the MSI, and
@@ -887,15 +887,39 @@ jobs:
           retention-days: 1
 
   windows-sign-pe:
+    # A pull request never reaches this (release.yml has no such trigger), but the guard stays
+    # so that no future trigger can change that. A fork's run has no access to the secrets
+    # anyway; refusing it outright keeps a fork's tag from even trying.
     needs: [prepare, windows-build]
-    if: needs.prepare.outputs.is_release == 'true'
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.event_name != 'pull_request_target' &&
+      !github.event.repository.fork &&
+      needs.prepare.outputs.is_release == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    # Only the signing jobs run in this environment, so only they can read its secrets.
+    environment: codesign
     permissions:
       contents: read
-    uses: ./.github/workflows/sign-windows.yml
-    with:
-      artifact: windows-pe-unsigned
-      signed-artifact: windows-pe-signed
-      ref: ${{ needs.prepare.outputs.ref || github.sha }}
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+      fingerprint: ${{ steps.sign.outputs.fingerprint }}
+      not-after: ${{ steps.sign.outputs.not-after }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: sign
+        uses: ./.github/actions/sign-windows
+        with:
+          artifact: windows-pe-unsigned
+          signed-artifact: windows-pe-signed
+          email: ${{ secrets.CERTUM_EMAIL }}
+          otp-seed: ${{ secrets.CERTUM_OTP }}
 
   windows-package:
     # Runs after windows-sign-pe, or without it on a dry run, when it is skipped.
@@ -980,16 +1004,36 @@ jobs:
     # is valid while it installs unsigned programs would claim more than it holds.
     needs: [prepare, windows-sign-pe, windows-package]
     if: >-
+      github.event_name != 'pull_request' &&
+      github.event_name != 'pull_request_target' &&
+      !github.event.repository.fork &&
       !cancelled() &&
       needs.windows-package.result == 'success' &&
       needs.windows-sign-pe.outputs.signed == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    # Only the signing jobs run in this environment, so only they can read its secrets.
+    environment: codesign
     permissions:
       contents: read
-    uses: ./.github/workflows/sign-windows.yml
-    with:
-      artifact: windows-msi-unsigned
-      signed-artifact: windows-msi-signed
-      ref: ${{ needs.prepare.outputs.ref || github.sha }}
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+      fingerprint: ${{ steps.sign.outputs.fingerprint }}
+      not-after: ${{ steps.sign.outputs.not-after }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.ref || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: sign
+        uses: ./.github/actions/sign-windows
+        with:
+          artifact: windows-msi-unsigned
+          signed-artifact: windows-msi-signed
+          email: ${{ secrets.CERTUM_EMAIL }}
+          otp-seed: ${{ secrets.CERTUM_OTP }}
 
   windows:
     needs: [prepare, windows-sign-pe, windows-package, windows-sign-msi]
@@ -1154,7 +1198,16 @@ jobs:
             partitur-*-x86_64-windows.msi
 
   checksums:
-    if: needs.prepare.outputs.is_release == 'true'
+    # windows-sign-msi is skipped on an unsigned release, and a skipped job upstream would skip
+    # this one too, so the results that matter are named instead.
+    if: >-
+      !cancelled() &&
+      needs.prepare.outputs.is_release == 'true' &&
+      needs.deb.result == 'success' &&
+      needs.arch.result == 'success' &&
+      needs.appimage.result == 'success' &&
+      needs.macos.result == 'success' &&
+      needs.windows.result == 'success'
     needs: [prepare, deb, arch, appimage, macos, windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -1177,7 +1230,10 @@ jobs:
           gh release upload "v$VERSION" SHA256SUMS --repo "${GITHUB_REPOSITORY}" --clobber
 
   publish:
-    if: needs.prepare.outputs.is_release == 'true'
+    if: >-
+      !cancelled() &&
+      needs.prepare.outputs.is_release == 'true' &&
+      needs.checksums.result == 'success'
     needs: [prepare, checksums]
     runs-on: ubuntu-24.04
     timeout-minutes: 10

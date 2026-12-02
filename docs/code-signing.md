@@ -31,7 +31,7 @@ five jobs:
    `.node`, `.sys`) that carries no signature: Partitur's two executables and CEF's DLLs. Files
    that already carry their vendor's valid signature keep it, such as `node.exe` (OpenJS
    Foundation) and Microsoft's DLLs. A broken signature fails the job.
-2. **`windows-sign-pe`** calls `.github/workflows/sign-windows.yml` to sign those files.
+2. **`windows-sign-pe`** signs those files with the steps in `.github/actions/sign-windows`.
 3. **`windows-package`** puts the signed files back into the stage and checks that every PE file
    is validly signed. It then zips the stage and builds the MSI from it, so the MSI installs
    signed programs.
@@ -44,22 +44,25 @@ five jobs:
 The `checksums` job then hashes every release asset into `SHA256SUMS`. That covers the signed
 zip and MSI, because hashing happens after signing.
 
-`sign-windows.yml` is the only job that can read the secrets:
+The two signing jobs, `windows-sign-pe` and `windows-sign-msi`, are the only jobs that can read
+the secrets:
 
-- It runs in the GitHub Environment `codesign` with `contents: read` and nothing else.
-- Only the action's own step receives the secrets. The step before it learns only whether each
-  secret is set.
-- It refuses pull request events and forks. It also refuses a commit that is not on `main`,
+- They run in the GitHub Environment `codesign` with `contents: read` and nothing else. They are
+  plain jobs rather than a reusable workflow, because a reusable workflow called without
+  `secrets:` sees none of its environment's secrets.
+- Only the third-party action's step uses the secrets. The step before it learns only whether
+  each secret is set.
+- They refuse pull request events and forks. They also refuse a commit that is not on `main`,
   because a tag can point anywhere.
-- It signs with an RFC 3161 timestamp from `http://time.certum.pl/`, so signatures stay valid
+- They sign with an RFC 3161 timestamp from `http://time.certum.pl/`, so signatures stay valid
   after the certificate expires.
-- It checks every signed file with `scripts/check-signature.ps1`. The check runs
+- They check every signed file with `scripts/check-signature.ps1`. The check runs
   `signtool verify /pa /v` and requires a trusted chain and a timestamp. The signing certificate
-  must be the one pinned by its SHA-256 in `CERTIFICATE_SHA256` at the top of
-  `sign-windows.yml`, so another certificate on the account (a second card, a renewal) cannot
-  sign a release unnoticed. Any failure fails the job.
-- With neither secret set, it signs nothing and the release goes out unsigned. With only one of
-  them set, it fails.
+  must be the one pinned by its SHA-256 in `CERTIFICATE_SHA256`, in the check step of
+  `.github/actions/sign-windows/action.yml`, so another certificate on the account (a second
+  card, a renewal) cannot sign a release unnoticed. Any failure fails the job.
+- With neither secret set, they sign nothing and the release goes out unsigned. With only one of
+  them set, they fail.
 
 ### About the action
 
@@ -77,7 +80,7 @@ pinned:
 It is a TypeScript reimplementation of the protocol of
 [`Le-Syl21/ssign`](https://github.com/Le-Syl21/ssign) (`azeitler/ssign` is a fork of that). It
 does not run `ssign`. To move to a newer version, read the diff between the two commits,
-`dist/index.cjs` included, and only then change the SHA in `sign-windows.yml`.
+`dist/index.cjs` included, and only then change the SHA in `.github/actions/sign-windows/action.yml`.
 
 ## Setting it up
 
@@ -132,7 +135,7 @@ pin is updated the signing job fails with a message that names the new fingerpri
 2. Download the new certificate (`.cer`) from Certum and print its fingerprint with
    `openssl x509 -in <file>.cer -inform DER -noout -fingerprint -sha256`. On Windows, use
    `(Get-FileHash -Algorithm SHA256 <file>.cer).Hash`, which hashes the same DER bytes.
-3. Put the new value into `CERTIFICATE_SHA256` in `.github/workflows/sign-windows.yml`, update
+3. Put the new value into `CERTIFICATE_SHA256` in `.github/actions/sign-windows/action.yml`, update
    the table at the top of this page, and commit both to `main` before the next release.
 
 Earlier releases keep verifying after the old certificate expires, thanks to their timestamps.
