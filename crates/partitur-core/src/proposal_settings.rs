@@ -164,6 +164,12 @@ pub struct ProposalOptions {
     /// The efforts the model offers as its agent reported them; `None` for the agent's
     /// default model, or when they are not known.
     pub efforts: Option<Vec<ConfigChoice>>,
+    /// Whether the models are not known and a background agent of the backend is finding
+    /// them.
+    pub models_loading: bool,
+    /// Whether a model is chosen whose efforts are not known and a background agent of the
+    /// backend, which was not refused that model, is finding them.
+    pub efforts_loading: bool,
 }
 
 /// The backends and models a project allows a proposer to suggest and the proposal's card to

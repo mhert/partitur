@@ -48,7 +48,7 @@ mod worktree_path;
 
 pub use age::age_label;
 pub use app::{
-    App, AppError, Approval, ChildChoice, Cleanup, Created, NotifierOutcome, Prepared,
+    App, AppError, Approval, ChildChoice, Cleanup, Created, NotifierOutcome, Prepared, ProbeWant,
     RESUME_PROMPT, REVIEW_APPROVED, REVIEW_CHANGES_PREFIX, image_mime,
 };
 pub use archive::{Archived, day_month};

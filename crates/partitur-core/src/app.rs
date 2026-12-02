@@ -77,6 +77,7 @@ mod live;
 mod notices;
 mod opening;
 mod peers;
+mod probes;
 mod prompt_drafts;
 pub(crate) mod proposal_options;
 mod question;
@@ -103,6 +104,7 @@ use live::{LiveSession, Permissions, Requests, TranscriptState, owned};
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
 use peers::PeerRead;
+pub use probes::ProbeWant;
 pub use resume::RESUME_PROMPT;
 pub use review::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
 use split::SplitState;
@@ -355,6 +357,9 @@ pub struct App {
     /// The session being prepared in the new-session sheet, outside `sessions` and the store
     /// until it is created.
     draft: Option<Draft>,
+    /// The background sessions that find the models and efforts proposal cards need, by
+    /// backend, outside `sessions` and the store.
+    probes: probes::Probes,
     /// Whether the UI shows the Env tab, so a turn's end reads git again for its card.
     env_open: bool,
     /// The temporary folder as the environment names it and resolved, once at load, so the
@@ -513,6 +518,7 @@ impl App {
             splits: HashMap::new(),
             deleted: HashSet::new(),
             draft: None,
+            probes: probes::Probes::new(),
             env_open: false,
             temp_dirs: env_git::both_spellings(std::env::temp_dir()),
             next_request: 0,
@@ -2272,14 +2278,15 @@ impl App {
     /// session no longer uses (it switched backends, or its connection already closed) and
     /// is ignored.
     ///
-    /// Any event for a session deleted, or a warm session discarded, in this process is
-    /// ignored. An event for the warm session of the [session being
-    /// prepared](Self::prepare_session) updates the draft instead: the answer to its create
-    /// makes it ready, and sets the wanted model on it where the agent lists that model but
-    /// runs another, or makes it failed; a close fails it, new config options replace its
-    /// options once it is ready, a rejected change to the latest model picked puts back the
-    /// model the agent runs, and any other update and the rejection are held until the session
-    /// is created.
+    /// Any event for a session deleted, or a warm session discarded or a probe closed or
+    /// forgotten, in this process is ignored. An event of a probe goes to the probe alone, as
+    /// [`sync_probes`](Self::sync_probes) describes, and never fails. An event for the warm
+    /// session of the [session being prepared](Self::prepare_session) updates the draft
+    /// instead: the answer to its create makes it ready, and sets the wanted model on it where
+    /// the agent lists that model but runs another, or makes it failed; a close fails it, new
+    /// config options replace its options once it is ready, a rejected change to the latest
+    /// model picked puts back the model the agent runs, and any other update and the rejection
+    /// are held until the session is created.
     ///
     /// An orchestrator whose turn ends while one of its proposals is undecided waits for you
     /// instead of being done.
@@ -2293,6 +2300,9 @@ impl App {
             return Ok(());
         }
         self.remember_reported_options(&event);
+        if self.is_probe(event_session(&event)) {
+            return self.probe_event(event);
+        }
         if self.is_draft(event_session(&event)) {
             return self.draft_event(event);
         }
@@ -3458,8 +3468,8 @@ impl App {
     }
 
     /// Adds the options a live `event` reports to the cache of the backend its session runs
-    /// on, the warm session of the new-session sheet included. Replayed history does not come
-    /// through here, so an old report never refreshes the cache.
+    /// on, the warm session of the new-session sheet and the probes included. Replayed history
+    /// does not come through here, so an old report never refreshes the cache.
     fn remember_reported_options(&mut self, event: &BackendEvent) {
         let options = match event {
             BackendEvent::SessionCreated { config, .. }
@@ -3471,7 +3481,10 @@ impl App {
             _ => return,
         };
         let session = event_session(event);
-        let backend = match self.draft_backend_of(session) {
+        let backend = match self
+            .probe_backend_of(session)
+            .or_else(|| self.draft_backend_of(session))
+        {
             Some(backend) => backend.clone(),
             None => match self.session(session) {
                 Ok(session) => session.backend.clone(),
