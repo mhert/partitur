@@ -2785,6 +2785,49 @@ fn a_failed_probe_falls_back_to_the_hint() {
     );
 }
 
+#[test]
+fn a_draft_dropped_by_a_finished_approval_closes_its_probe() {
+    let mut fixture = worktree_fixture();
+    let id = fixture.propose_unlisted();
+    let (_, probe) = fixture.probe_on("claude");
+    apply(
+        &mut fixture.state,
+        [proposal(&id, ProposalMessage::Approve)],
+    );
+    assert!(fixture.draft(&id).is_some());
+    assert!(!fixture.closed(&probe));
+
+    // Git makes the children's branches, and the card's draft goes with the decision.
+    fixture.settle();
+
+    assert!(fixture.draft(&id).is_none());
+    assert!(fixture.closed(&probe));
+}
+
+#[test]
+fn showing_another_session_keeps_the_probe() {
+    let mut fixture = fixture();
+    fixture.propose_unlisted();
+    let (_, probe) = fixture.probe_on("claude");
+    let project = fixture.state.app.tree().projects[0].id.clone();
+    let web = fixture
+        .state
+        .app
+        .new_session(project, Scope::Repository(repository("web")))
+        .unwrap();
+    let before = fixture.new_sessions();
+
+    apply(&mut fixture.state, [Message::SelectSession(web)]);
+    apply(
+        &mut fixture.state,
+        [Message::SelectSession(fixture.session.clone())],
+    );
+
+    assert!(!fixture.closed(&probe));
+    assert_eq!(fixture.new_sessions(), before);
+    assert_eq!(fixture.count("loading…"), 1);
+}
+
 impl Fixture {
     /// The folder of the last session started on any backend.
     fn last_folder(&self) -> PathBuf {
