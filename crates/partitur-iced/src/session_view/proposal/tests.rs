@@ -2471,6 +2471,38 @@ impl Fixture {
 }
 
 #[test]
+fn picking_a_childs_settings_reads_no_repository_again() {
+    let mut fixture = worktree_fixture();
+    fixture
+        .git
+        .fail_next(GitOp::Inspect, &fixture.root.join("api"));
+    let id = fixture.propose();
+    fixture.settle();
+    assert!(fixture.check(&id, 0).problem.is_some());
+    let asked = fixture.git_asked();
+    let claude = crate::test_support::backend_id("claude");
+
+    apply(
+        &mut fixture.state,
+        [
+            proposal(&id, ProposalMessage::SetBackend(0, claude.clone())),
+            proposal(&id, ProposalMessage::SetModel(0, value("opus"))),
+            proposal(&id, ProposalMessage::SetEffort(0, value("high"))),
+            proposal(&id, ProposalMessage::SetReview(0, ReviewMode::AtEnd)),
+        ],
+    );
+
+    // A failed reading is read again only when the branch settings change.
+    assert_eq!(fixture.git_asked(), asked);
+    assert!(fixture.check(&id, 0).problem.is_some());
+    let child = &fixture.draft(&id).unwrap().split.children[0];
+    assert_eq!(child.backend, claude);
+    assert_eq!(child.model, value("opus"));
+    assert_eq!(child.effort, value("high"));
+    assert_eq!(child.review, ReviewMode::AtEnd);
+}
+
+#[test]
 fn a_reloaded_orchestrator_compares_its_children_with_its_recorded_settings() {
     let mut fixture = fixture();
     let effort = partitur_core::ConfigOption {

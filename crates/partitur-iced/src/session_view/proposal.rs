@@ -1446,7 +1446,8 @@ fn outline(theme: &Theme, focused: bool) -> Border {
 /// Applies `message` to the draft of the current session's proposal `id` and returns the
 /// follow-up work; a message for a proposal without a draft, or one whose approval is in
 /// flight, is ignored. An edit of the children's branch settings, and adding or removing a
-/// child, lets the core check the children again.
+/// child, lets the core check the children again; a pick of a child's backend, model, effort
+/// or review does not.
 ///
 /// Approving and rejecting go through the core [`App`], which records the decision in the
 /// transcript; the draft is dropped once it succeeded, and kept with the reason in the error
@@ -1497,23 +1498,25 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: ProposalMessage
                 };
                 start_of(app, &current, review, &added)
             };
+            // A pick of a backend, model, effort or review changes no branch setting, so the
+            // children are not checked again.
             let split = &mut draft.split;
             let changed = match edit {
                 ProposalMessage::SetBackend(index, backend) => {
                     split.set_backend(app, &current, index, backend);
-                    true
+                    false
                 }
                 ProposalMessage::SetModel(index, model) => {
                     split.set_model(app, &current, index, model);
-                    true
+                    false
                 }
                 ProposalMessage::SetEffort(index, effort) => {
                     split.set_effort(index, effort);
-                    true
+                    false
                 }
                 ProposalMessage::SetReview(index, review) => {
                     split.set_review(index, review);
-                    true
+                    false
                 }
                 edit => edit_draft(draft, edit, auto_allow, start, defaults),
             };
