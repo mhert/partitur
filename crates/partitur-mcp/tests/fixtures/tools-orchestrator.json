@@ -1,6 +1,6 @@
 [
   {
-    "description": "proposes one child session per entry. The proposal is shown to the user for approval; end your turn after calling it. You are woken with the started children and their session ids, or with the rejection and the user's note. Settings you leave out follow your own; the user can change every one on the card.",
+    "description": "proposes one child session per entry. The proposal is shown to the user for approval; end your turn after calling it. You are woken with the started children and their session ids, or with the rejection and the user's note. base suggests the branch a new branch starts from. Settings you leave out follow your own; the user can change every one on the card.",
     "inputSchema": {
       "properties": {
         "children": {
