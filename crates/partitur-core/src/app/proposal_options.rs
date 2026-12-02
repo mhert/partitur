@@ -1,0 +1,257 @@
+//! The backend, model, effort and review each row of a proposal's card starts from, what the
+//! row offers to pick, and the notes of the suggestions it could not use.
+//!
+//! A row starts on the backend the proposer suggested when it names a configured backend the
+//! project allows, else on the proposer's own (an orchestrator's children on its backend, a
+//! proposed sibling on its proposer's), the default backend when that is no longer configured,
+//! and the first allowed backend when the project does not allow that one. Its model is the
+//! suggested one when the backend offers it; else the proposer's when the row runs on the
+//! proposer's backend and the project allows that model; else the backend's first allowed
+//! model when the project restricts its models; else the agent's own default. Its effort is
+//! the suggested one when the model's reported efforts offer it, else the proposer's when the
+//! row runs the proposer's backend and model, else the agent's default. Its review is the
+//! suggested one, else the proposer's.
+//!
+//! The models a backend offers are the ones the project allows when it restricts them, named
+//! as the agent reported them where it did, and otherwise the ones the agent reported within
+//! the last day; the efforts are always the reported ones. A project whose rules cannot be read
+//! restricts nothing here: its cards cannot be approved until the settings are fixed.
+
+use super::{App, AppError, ChildChoice};
+use crate::backend::{ConfigChoice, ProposedChild};
+use crate::ids::{BackendId, ConfigValueId, SessionId};
+use crate::proposal_settings::{
+    ProposalOptions, ProposalRules, StartSettings, Suggested, configured_backend, find_choice,
+};
+use crate::session::Session;
+
+/// Whether `choices` lists `wanted` as the choice `value` is.
+fn listed(choices: Option<&[ConfigChoice]>, wanted: &str, value: Option<&ConfigValueId>) -> bool {
+    choices
+        .and_then(|choices| find_choice(choices, wanted))
+        .is_some_and(|choice| Some(&choice.id) == value)
+}
+
+/// The id of the choice in `choices` that `wanted`, if given, names.
+pub(crate) fn chosen(
+    choices: Option<&[ConfigChoice]>,
+    wanted: Option<&str>,
+) -> Option<ConfigValueId> {
+    find_choice(choices?, wanted?).map(|choice| choice.id.clone())
+}
+
+impl App {
+    /// The settings the row of `child`, proposed by `session`, starts from, as the module
+    /// describes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `session` does not exist.
+    pub fn proposal_start(
+        &self,
+        session: &SessionId,
+        child: &ProposedChild,
+    ) -> Result<StartSettings, AppError> {
+        let proposer = self.session(session)?;
+        let suggested = &child.suggested;
+        let backend = self.row_backend(session, suggested)?;
+        let model = self.row_model(session, &backend, suggested, Some(proposer))?;
+        let effort = self.row_effort(&backend, model.as_ref(), suggested, Some(proposer));
+        let review = suggested.review.unwrap_or(proposer.review);
+        Ok(StartSettings {
+            backend,
+            model,
+            effort,
+            review,
+        })
+    }
+
+    /// What a row of a card of `session` offers on `backend` running `model`: the allowed
+    /// backends, the backend's models and the model's efforts, as the module describes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `session` does not exist.
+    pub fn proposal_options(
+        &self,
+        session: &SessionId,
+        backend: &BackendId,
+        model: Option<&ConfigValueId>,
+    ) -> Result<ProposalOptions, AppError> {
+        let rules = self.rules_of(session)?;
+        let backends = rules
+            .allowed_backends(&self.backends)
+            .into_iter()
+            .cloned()
+            .collect();
+        let cached = self.cached_models(backend);
+        let (models, agent_default) = match rules.allowed_models(backend) {
+            Some(allowed) => {
+                let named = allowed
+                    .iter()
+                    .map(|entry| {
+                        cached
+                            .and_then(|cached| find_choice(cached, entry))
+                            .cloned()
+                            .unwrap_or_else(|| ConfigChoice {
+                                id: ConfigValueId::new(entry.clone()),
+                                name: entry.clone(),
+                            })
+                    })
+                    .collect();
+                (Some(named), false)
+            }
+            None => (cached.map(<[ConfigChoice]>::to_vec), true),
+        };
+        let efforts = model
+            .and_then(|model| self.cached_efforts(backend, model))
+            .map(<[ConfigChoice]>::to_vec);
+        Ok(ProposalOptions {
+            backends,
+            models,
+            agent_default,
+            efforts,
+        })
+    }
+
+    /// The notes of the suggestions the row `child` of a card of `session` does not use, in
+    /// the order backend, model, effort: each suggested setting the user did not pick whose
+    /// value the row does not have, as `asked for model "opus"`. None for an unknown session.
+    #[must_use]
+    pub fn asked_notes(&self, session: &SessionId, child: &ChildChoice) -> Vec<String> {
+        let Ok(options) = self.proposal_options(session, &child.backend, child.model.as_ref())
+        else {
+            return Vec::new();
+        };
+        let mut notes = Vec::new();
+        let wanted = &child.suggested;
+        if let Some(name) = wanted.backend.as_deref().filter(|_| !child.picked.backend) {
+            let same = configured_backend(&self.backends, name)
+                .is_some_and(|info| info.id == child.backend);
+            if !same {
+                notes.push(format!("asked for backend \"{name}\""));
+            }
+        }
+        let rows = [
+            (
+                "model",
+                &wanted.model,
+                child.picked.model,
+                options.models.as_deref(),
+                child.model.as_ref(),
+            ),
+            (
+                "effort",
+                &wanted.effort,
+                child.picked.effort,
+                options.efforts.as_deref(),
+                child.effort.as_ref(),
+            ),
+        ];
+        for (setting, wanted, picked, choices, value) in rows {
+            if let Some(name) = wanted.as_deref().filter(|_| !picked)
+                && !listed(choices, name, value)
+            {
+                notes.push(format!("asked for {setting} \"{name}\""));
+            }
+        }
+        notes
+    }
+
+    /// The rules of the project of `session`; none when they cannot be read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `session` does not exist.
+    fn rules_of(&self, session: &SessionId) -> Result<ProposalRules, AppError> {
+        let project = &self.session(session)?.project;
+        Ok(self.proposal_rules(project).unwrap_or_default())
+    }
+
+    /// The backend a row of `session` that suggests `suggested` starts on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `session` does not exist.
+    fn row_backend(
+        &self,
+        session: &SessionId,
+        suggested: &Suggested,
+    ) -> Result<BackendId, AppError> {
+        let rules = self.rules_of(session)?;
+        let wanted = suggested
+            .backend
+            .as_deref()
+            .and_then(|name| configured_backend(&self.backends, name))
+            .filter(|info| rules.allows_backend(&info.id));
+        if let Some(info) = wanted {
+            return Ok(info.id.clone());
+        }
+        let default = self.child_backend(session)?;
+        if rules.allows_backend(&default) {
+            return Ok(default);
+        }
+        Ok(rules
+            .allowed_backends(&self.backends)
+            .first()
+            .map_or(default, |info| info.id.clone()))
+    }
+
+    /// The model a row of a card of `session` on `backend` that suggests `suggested` runs,
+    /// following the `proposer`'s model where given.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `session` does not exist.
+    pub(crate) fn row_model(
+        &self,
+        session: &SessionId,
+        backend: &BackendId,
+        suggested: &Suggested,
+        proposer: Option<&Session>,
+    ) -> Result<Option<ConfigValueId>, AppError> {
+        let options = self.proposal_options(session, backend, None)?;
+        let models = options.models.as_deref();
+        if let Some(model) = chosen(models, suggested.model.as_deref()) {
+            return Ok(Some(model));
+        }
+        if let Some(proposer) = proposer
+            && *backend == proposer.backend
+            && let Some(own) = &proposer.model
+        {
+            if options.agent_default {
+                return Ok(Some(own.clone()));
+            }
+            if let Some(model) = chosen(models, Some(own.as_str())) {
+                return Ok(Some(model));
+            }
+        }
+        if options.agent_default {
+            return Ok(None);
+        }
+        Ok(models
+            .and_then(<[ConfigChoice]>::first)
+            .map(|choice| choice.id.clone()))
+    }
+
+    /// The effort a row on `backend` running `model` that suggests `suggested` runs at,
+    /// following the `proposer`'s effort where given.
+    pub(crate) fn row_effort(
+        &self,
+        backend: &BackendId,
+        model: Option<&ConfigValueId>,
+        suggested: &Suggested,
+        proposer: Option<&Session>,
+    ) -> Option<ConfigValueId> {
+        let model = model?;
+        let efforts = self.cached_efforts(backend, model);
+        if let Some(effort) = chosen(efforts, suggested.effort.as_deref()) {
+            return Some(effort);
+        }
+        proposer
+            .filter(|proposer| {
+                *backend == proposer.backend && proposer.model.as_ref() == Some(model)
+            })
+            .and_then(|proposer| proposer.effort.clone())
+    }
+}

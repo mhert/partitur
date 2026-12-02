@@ -1419,6 +1419,11 @@ mod tests {
             auto_allow: false,
             review: ReviewMode::EachUnit,
             branch: BranchChoice::default(),
+            backend: fixture.state.app.default_backend().clone(),
+            model: None,
+            effort: None,
+            suggested: partitur_core::Suggested::default(),
+            picked: partitur_core::Picked::default(),
         };
         let Approval::Started(started) = fixture
             .state

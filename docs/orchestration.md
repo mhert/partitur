@@ -15,7 +15,9 @@ folder is the repository.
   place of `rename_session` and no `propose_session`, an orchestrator gets `rename_session`
   but neither `request_review` nor `report_workspace`, and the core refuses these five from a
   session that is not an orchestrator):
-  `propose_children` proposes child sessions (a repository, a prompt and a title each),
+  `propose_children` proposes child sessions (a repository, a prompt and a title each, and
+  optionally the settings `propose_session` takes: `base`, `backend`, `model`, `effort`,
+  `review`, `folder`, `branch` and `branch_name`, see [Sessions](sessions.md)),
   `send_to_child` sends a follow-up prompt to one of its children (queued while the child is
   mid-turn, unless a gate or question is open) or decides the child's gate (see below),
   `list_children` lists its children with their title, repository, session id, status and
@@ -60,8 +62,15 @@ folder is the repository.
 - A proposal appears in the orchestrator's transcript as the `Proposed split` card: a table
   with one row per child (repository, title and prompt) and a muted `skipped` row for every
   repository of the project that gets no child. A click on a child's row turns it into a
-  form for its title, prompt and auto-allow toggle, with a button that removes the child; a
-  click on a skipped row adds a child for that repository. `Edit split` opens every form at
+  form for its title, prompt, auto-allow toggle, `Backend`, `Model`, `Effort` and `Review`
+  pickers and branch settings, with a button that removes the child; a click on a skipped row
+  adds a child for that repository, which starts as one proposed without suggestions. The
+  pickers, the suggestions they start from, the `asked for <setting> "<value>"` notes and the
+  project's `backends` and `models` restrictions work as on the one-row card of
+  [Sessions](sessions.md#sessions-an-agent-starts), with the orchestrator as the proposer, and a
+  dim `from orchestrator` marks a child's backend, model, effort and review while each still
+  equals the orchestrator's. While the project's `backends` or `models` setting names a backend
+  that is not configured, the card cannot be approved and says why. `Edit split` opens every form at
   once and offers a picker that adds a further child for any repository. `Approve split`
   (or `Enter`, while the cursor is in no field) starts the children as edited; `Reject`
   sends the orchestrator the optional rejection note written next to it (approving carries
@@ -72,14 +81,16 @@ folder is the repository.
   one open reads `asks you` in the tree, never `waits for orchestrator`, and an
   orchestrator's `send_to_child` messages to it wait until you decide. `list_children` shows
   such a child as `waits for user review`. `request_review` is in the child's tools, and
-  refused with `reviews are off for this session` when its `Review` setting is `None`; the
-  children take the setting from the orchestrator's sheet. A child whose gate is delegated to
+  refused with `reviews are off for this session` when its `Review` setting is `None`; each
+  child's `Review` picker starts from the orchestrator's sheet unless the orchestrator
+  suggested another. A child whose gate is delegated to
   the orchestrator and that has a review open waits for you.
 - Every child has branch settings of its own, with the same folder and branch choices (`Main
   checkout` or `Worktree`; `As is`, `Existing` or `New`), rules and messages as the
   new-session sheet, in its form on the card; the row shows its choice and the branch name or
   existing branch. They start from the defaults of the orchestrator's sheet, which offers
-  `As is` and `New` only, and a dim `from orchestrator` marks each value that still equals
+  `As is` and `New` only, with the folder, branch choice and branch name the orchestrator
+  suggested for the child applied, and a dim `from orchestrator` marks each value that still equals
   them (never the existing branch picked). The orchestrator's branch name is only a default: a
   child making a new branch needs a name of its own, and no two children may make one branch
   name or one worktree folder in a repository (which also keeps two children from adding a
@@ -114,9 +125,12 @@ folder is the repository.
   orchestrator their session ids, and for each child its mode (`worktree`, `new branch`,
   `checked-out`, `existing branch` or `worktree on existing branch`), the branch it works on
   and the folder it works in (`<title> · <repository> · session <id> · worktree <branch> · in
-  <folder>`); rejecting tells it the note. Children run on the
-  orchestrator's backend with its model and effort, and their auto-allow toggle starts at the
-  orchestrator's.
+  <folder>`); rejecting tells it the note. Each child runs on the backend, model, effort and
+  review its row shows, which start from the orchestrator's backend with its model and effort
+  unless the orchestrator suggested others; a child whose model or effort is `agent default`
+  starts with the agent's own, and a child whose backend is no longer configured when it starts
+  runs on the default backend with the agent's own model and effort. Their auto-allow toggle
+  starts at the orchestrator's.
 - When a child's turn ends, its final message reaches the orchestrator as a prompt marked
   `child result · <repository> · <title>`, followed by the child's session id and, for a child
   that reports a workflow, its step as the tree shows it (`execute · task 4/11`). Results that

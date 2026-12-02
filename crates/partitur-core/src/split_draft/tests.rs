@@ -7,18 +7,33 @@
 
 use super::*;
 use crate::app::test_support::{
-    Family, choice, family, family_on, propose_now, proposed, two_children,
+    Family, backend_id, choice, family, family_on, propose_now, proposed, two_children,
 };
 use crate::backend::ProposedChild;
 use crate::ids::{ProposalId, SessionId};
+use crate::proposal_settings::StartSettings;
 use crate::review::ReviewMode;
 use crate::session::{BranchChoice, BranchMode};
 use crate::testing::{GitOp, MemoryStore, repo_info, settle};
 
+/// Starts every child on the `claude` backend with the agent's default model, reviewed as
+/// `review` says.
+fn start(review: ReviewMode) -> impl Fn(&ProposedChild) -> StartSettings {
+    move |_| StartSettings {
+        backend: backend_id("claude"),
+        model: None,
+        effort: None,
+        review,
+    }
+}
+
 fn draft_of(children: &[ProposedChild]) -> SplitDraft {
-    SplitDraft::from_entry(children, false, ReviewMode::None, |_| {
-        BranchChoice::default()
-    })
+    SplitDraft::from_entry(
+        children,
+        false,
+        |_| BranchChoice::default(),
+        start(ReviewMode::None),
+    )
 }
 
 fn checks(problems: &[Option<&str>]) -> Vec<ChildCheck> {
@@ -39,13 +54,18 @@ fn a_draft_starts_from_the_proposed_children_unchecked() {
         mode: BranchMode::Worktree,
         ..BranchChoice::default()
     };
-    let draft = SplitDraft::from_entry(&two_children(), true, ReviewMode::AtEnd, |child| {
-        if child.title == "API endpoint" {
-            worktree.clone()
-        } else {
-            BranchChoice::default()
-        }
-    });
+    let draft = SplitDraft::from_entry(
+        &two_children(),
+        true,
+        |child| {
+            if child.title == "API endpoint" {
+                worktree.clone()
+            } else {
+                BranchChoice::default()
+            }
+        },
+        start(ReviewMode::AtEnd),
+    );
 
     assert_eq!(draft.children.len(), 2);
     assert_eq!(

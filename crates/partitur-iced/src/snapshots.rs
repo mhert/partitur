@@ -228,6 +228,11 @@ fn split(
             auto_allow: false,
             review: partitur_core::ReviewMode::None,
             branch: BranchChoice::default(),
+            backend: state.app.default_backend().clone(),
+            model: None,
+            effort: None,
+            suggested: partitur_core::Suggested::default(),
+            picked: partitur_core::Picked::default(),
         })
         .collect();
     let Approval::Started(started) = state
@@ -500,6 +505,11 @@ fn child_session() -> (State, TempDir) {
         auto_allow: false,
         review: partitur_core::ReviewMode::None,
         branch: BranchChoice::default(),
+        backend: state.app.default_backend().clone(),
+        model: None,
+        effort: None,
+        suggested: partitur_core::Suggested::default(),
+        picked: partitur_core::Picked::default(),
     };
     let Approval::Started(started) = state
         .app
@@ -757,6 +767,11 @@ fn bmad_run() -> (State, SessionId, TempDir) {
         auto_allow: false,
         review: partitur_core::ReviewMode::None,
         branch: BranchChoice::default(),
+        backend: state.app.default_backend().clone(),
+        model: None,
+        effort: None,
+        suggested: partitur_core::Suggested::default(),
+        picked: partitur_core::Picked::default(),
     };
     let Approval::Started(started) = state
         .app

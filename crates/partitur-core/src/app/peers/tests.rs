@@ -15,8 +15,8 @@ use crate::Role;
 use crate::app::Approval;
 use crate::app::test_support::select;
 use crate::app::test_support::{
-    Fixture, answer_files, backend_id, choice, fixture, fixture_on, fixture_with, project_dir,
-    prompts, proposal_settings, send, work_and_private,
+    Fixture, answer_files, backend_id, choice, fixture, fixture_on, fixture_with, from_card,
+    project_dir, prompts, proposal_settings, send, work_and_private,
 };
 use crate::archive::Archived;
 use crate::backend::{AgentUpdate, ApprovedChild, BackendEvent, ProposedChild, StopReason};
@@ -296,14 +296,15 @@ fn proposer() -> Proposer {
 
 /// Approves the proposer's sibling as proposed and returns the session it started.
 fn approve(proposer: &mut Proposer) -> SessionId {
+    let card = from_card(
+        &proposer.fixture.app,
+        &proposer.session,
+        vec![choice("api", "Do the rest", "Follow-up", false)],
+    );
     let approval = proposer
         .fixture
         .app
-        .approve_proposal(
-            proposer.session.clone(),
-            proposer.proposal.clone(),
-            vec![choice("api", "Do the rest", "Follow-up", false)],
-        )
+        .approve_proposal(proposer.session.clone(), proposer.proposal.clone(), card)
         .unwrap();
     answer_files(&mut proposer.fixture);
     let Approval::Started(started) = approval else {

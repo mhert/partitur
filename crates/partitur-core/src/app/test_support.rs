@@ -465,7 +465,7 @@ pub(crate) fn tree_node(app: &App, session: &SessionId) -> SessionNode {
 }
 
 /// The choice of a child in the repository `name` with `prompt` and `title`, on the
-/// default branch.
+/// default branch, on the `claude` backend with its agent's default model and effort.
 pub(crate) fn choice(name: &str, prompt: &str, title: &str, auto_allow: bool) -> ChildChoice {
     ChildChoice {
         repository: RepositoryId::try_from(name).unwrap(),
@@ -474,7 +474,42 @@ pub(crate) fn choice(name: &str, prompt: &str, title: &str, auto_allow: bool) ->
         auto_allow,
         review: crate::ReviewMode::None,
         branch: BranchChoice::default(),
+        backend: backend_id("claude"),
+        model: None,
+        effort: None,
+        suggested: crate::Suggested::default(),
+        picked: crate::Picked::default(),
     }
+}
+
+/// `choices` with the backend, model, effort and review the card of `session` starts each
+/// with, as for a child in its repository that suggests nothing.
+pub(crate) fn from_card(
+    app: &App,
+    session: &SessionId,
+    choices: Vec<ChildChoice>,
+) -> Vec<ChildChoice> {
+    choices
+        .into_iter()
+        .map(|choice| {
+            let start = app
+                .proposal_start(
+                    session,
+                    &ProposedChild {
+                        repository: choice.repository.clone(),
+                        ..proposed("api", "", "")
+                    },
+                )
+                .unwrap();
+            ChildChoice {
+                backend: start.backend,
+                model: start.model,
+                effort: start.effort,
+                review: start.review,
+                ..choice
+            }
+        })
+        .collect()
 }
 
 /// The update that reports the agent refused to set `option` to `value`.

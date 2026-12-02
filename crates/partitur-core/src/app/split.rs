@@ -35,11 +35,11 @@ use super::{App, AppError, SessionChoices};
 use crate::backend::{ApprovedChild, Decision, ProposedChild};
 use crate::files::FilesRequestId;
 use crate::git::{GitAnswer, GitError, GitQuery, GitStep};
-use crate::ids::{BackendId, GitRequestId, ProposalId, RepositoryId, SessionId};
+use crate::ids::{BackendId, ConfigValueId, GitRequestId, ProposalId, RepositoryId, SessionId};
 use crate::orchestrator::{children_started_prompt, orchestrated_repositories, rejection_prompt};
 use crate::peers::{session_started_prompt, sibling_note};
 use crate::project::{Project, Repository};
-use crate::proposal_settings::Suggested;
+use crate::proposal_settings::{Picked, Suggested};
 use crate::record::TranscriptRecord;
 use crate::review::ReviewMode;
 use crate::session::{
@@ -73,6 +73,16 @@ pub struct ChildChoice {
     /// How the child uses its repository's git; the card starts it at the orchestrator's
     /// [`child_defaults`](crate::Session::child_defaults).
     pub branch: BranchChoice,
+    /// The backend the child runs on.
+    pub backend: BackendId,
+    /// The model the child runs; `None` for its agent's default.
+    pub model: Option<ConfigValueId>,
+    /// The model's effort; `None` for its agent's default.
+    pub effort: Option<ConfigValueId>,
+    /// The settings the proposer suggested, as it named them.
+    pub suggested: Suggested,
+    /// Which settings the user picked on the card.
+    pub picked: Picked,
 }
 
 /// What [`App::approve_proposal`] did.
@@ -192,8 +202,9 @@ impl App {
     ///
     /// Returns [`AppError::UnknownSession`] when no such session exists,
     /// [`AppError::UnknownProposal`] when its loaded transcript has no undecided proposal
-    /// `proposal` and [`AppError::Store`] when the project's settings cannot be read; nothing
-    /// is read then.
+    /// `proposal`, [`AppError::Store`] when the project's settings cannot be read and
+    /// [`AppError::Workspace`] with the reason when its `backends` or `models` setting cannot be
+    /// used; nothing is read then.
     pub fn check_split(
         &mut self,
         session: &SessionId,
@@ -255,10 +266,10 @@ impl App {
     /// reason.
     ///
     /// The children start one by one. Each is a new session in its repository, or in its
-    /// worktree, a child of `session` running on the orchestrator's backend (on the
-    /// [default backend](Self::default_backend) when that is no longer configured) with the
-    /// orchestrator's model and effort (with neither on the default backend, whose agent
-    /// does not know the orchestrator's ids), titled as chosen (a blank title is derived from
+    /// worktree, a child of `session` running on the backend with the model, effort and review
+    /// mode the card chose for it (on the [default backend](Self::default_backend), with neither
+    /// model nor effort, when its backend is no longer configured, since that agent does not
+    /// know the other's ids), titled as chosen (a blank title is derived from
     /// the prompt), granting permissions without asking when chosen and recording the
     /// workspace it works in; it is not selected. It is [`Running`](Status::Running) at once,
     /// and its prompt goes out, after its repository's instruction chain, as soon as its
@@ -455,6 +466,8 @@ impl App {
         self.check_proposed(session, proposal)?;
         let project = self.project(&self.session(session)?.project)?.clone();
         let settings = self.project_settings(&project.id)?.clone();
+        self.proposal_rules(&project.id)
+            .map_err(AppError::Workspace)?;
         let split = self
             .splits
             .entry(proposal.clone())
@@ -841,27 +854,32 @@ impl App {
         created: &mut usize,
     ) -> Result<Vec<ApprovedChild>, AppError> {
         let project = self.session(session)?.project.clone();
-        let backend = self.child_backend(session)?;
         let proposer = self.session(session)?;
-        let (model, effort) = if backend == proposer.backend {
-            (proposer.model.clone(), proposer.effort.clone())
-        } else {
-            (None, None)
-        };
         let sibling =
             (!proposer.role.is_orchestrator()).then(|| sibling_note(&proposer.title, session));
         let mut approved = Vec::new();
         for ((child, title_source), planned) in children.iter().zip(titles).zip(plans) {
             let workspace = planned.as_ref().map_or(Workspace::CheckedOut, workspace_of);
+            // A backend no longer configured gives way to the default, whose agent does not
+            // know the ids of the other's models and efforts.
+            let (backend, model, effort) = if self.is_configured(&child.backend) {
+                (
+                    child.backend.clone(),
+                    child.model.clone(),
+                    child.effort.clone(),
+                )
+            } else {
+                (self.default.clone(), None, None)
+            };
             let id = self.create_session(
                 project.clone(),
                 Scope::Repository(child.repository.clone()),
                 sibling.is_none().then(|| session.clone()),
                 child.title.clone(),
                 SessionChoices {
-                    backend: backend.clone(),
-                    model: model.clone(),
-                    effort: effort.clone(),
+                    backend,
+                    model,
+                    effort,
                     auto_allow: child.auto_allow,
                     review: child.review,
                     title_source: *title_source,

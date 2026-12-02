@@ -39,10 +39,18 @@ use crate::tool_call::ToolRole;
 use crate::transcript::Entry;
 use crate::view_model::{ApprovalView, ChildCheck, ExistingOption};
 
+use crate::app::test_support::{proposal_settings, work_and_private};
+use crate::backend::{ConfigCategory, ConfigChoice, ConfigOption, ProposedChild};
+use crate::clock::Clock as _;
+use crate::proposal_settings::{Picked, StartSettings, Suggested};
+use crate::review::ReviewMode;
+use crate::session::{BranchKind, Folder};
+use crate::split_draft::SplitDraft;
+
 use super::super::tests::agent_options;
 use crate::app::test_support::{
     Family, Fixture, answer_files, attached_child, attached_session, backend_id, backends_a_and_b,
-    call_propose, choice, decision, deferred, family, finish, fixture_on, fixture_with,
+    call_propose, choice, decision, deferred, family, finish, fixture_on, fixture_with, from_card,
     last_prompt, project_dir, prompts, proposal_id, propose_now, proposed, read_request, refusal,
     repository, result_text, send, status, two_children, waiting_on_the_card,
 };
@@ -695,10 +703,11 @@ fn children_run_on_their_orchestrators_backend() {
     let (request, _, _) = calls.last().unwrap().as_new_session().unwrap();
     create(&mut fixture, request, &parent);
     let id = propose_now(&mut fixture, &parent, two_children());
+    let card = from_card(&fixture.app, &parent, two_choices());
 
     let children = fixture
         .app
-        .approve_proposal(parent.clone(), id, two_choices())
+        .approve_proposal(parent.clone(), id, card)
         .map(started_ids)
         .unwrap();
     answer_files(&mut fixture);
@@ -734,6 +743,8 @@ fn children_of_an_orchestrator_on_a_removed_backend_run_on_the_default_without_i
         })
         .unwrap();
     let id = propose_now(&mut fixture, &parent, two_children());
+    let card = from_card(&fixture.app, &parent, two_choices());
+    assert_eq!(card[0].model, Some(ConfigValueId::new("opus")));
     let only_a = backends_a_and_b().into_iter().take(1).collect();
     let mut restarted = fixture_on(fixture.store.clone(), only_a, backend_id("a"));
     drop(fixture);
@@ -745,7 +756,7 @@ fn children_of_an_orchestrator_on_a_removed_backend_run_on_the_default_without_i
 
     let children = restarted
         .app
-        .approve_proposal(parent.clone(), id, two_choices())
+        .approve_proposal(parent.clone(), id, card)
         .map(started_ids)
         .unwrap();
     answer_files(&mut restarted);
@@ -778,10 +789,11 @@ fn children_inherit_their_orchestrators_model_and_effort() {
         })
         .unwrap();
     let id = propose_now(&mut fixture, &parent, two_children());
+    let card = from_card(&fixture.app, &parent, two_choices());
 
     let children = fixture
         .app
-        .approve_proposal(parent, id, two_choices())
+        .approve_proposal(parent, id, card)
         .map(started_ids)
         .unwrap();
 
@@ -856,9 +868,10 @@ fn a_child_whose_inherited_model_is_rejected_still_sends_its_first_prompt() {
         })
         .unwrap();
     let id = propose_now(&mut fixture, &parent, two_children());
+    let card = from_card(&fixture.app, &parent, two_choices());
     let children = fixture
         .app
-        .approve_proposal(parent, id, two_choices())
+        .approve_proposal(parent, id, card)
         .map(started_ids)
         .unwrap();
     let child = children.first().unwrap();
@@ -3588,4 +3601,640 @@ fn a_failed_approval_undoes_only_what_it_made() {
     assert!(web_info.has_branch("feat/s"));
     assert!(split.children().is_empty());
     assert!(split.undecided());
+}
+
+/// An open project of `api` and `web` on `claude-work` and `copilot-private`, whose settings
+/// set `backends` and `models` where given, with an attached orchestrator on `claude-work`
+/// running `haiku` at `low` effort.
+fn on_two_backends(
+    backends: Option<&[&str]>,
+    models: Option<&[&str]>,
+) -> (TempDir, Fixture, SessionId) {
+    let store = MemoryStore::new();
+    store.set_default_settings(proposal_settings(backends, models));
+    let dir = project_dir(&["api", "web"]);
+    let mut fixture = fixture_on(store, work_and_private(), backend_id("claude-work"));
+    let project = fixture.open(dir.path());
+    let parent = attached_session(&mut fixture, &project, Scope::Project);
+    fixture
+        .app
+        .change_session(parent.clone(), |orchestrator| {
+            orchestrator.model = Some(ConfigValueId::new("haiku"));
+            orchestrator.effort = Some(ConfigValueId::new("low"));
+        })
+        .unwrap();
+    (dir, fixture, parent)
+}
+
+/// Lets `backend` report the `models`, `model` in use with the `efforts` it offers.
+fn cache(fixture: &mut Fixture, backend: &str, models: &[&str], model: &str, efforts: &[&str]) {
+    let choices = |ids: &[&str]| {
+        ids.iter()
+            .map(|id| ConfigChoice {
+                id: ConfigValueId::new(*id),
+                name: (*id).into(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut options = vec![ConfigOption {
+        id: ConfigId::new("model"),
+        name: "Model".into(),
+        category: ConfigCategory::Model,
+        current: ConfigValueId::new(model),
+        choices: choices(models),
+    }];
+    if let Some(first) = efforts.first() {
+        options.push(ConfigOption {
+            id: ConfigId::new("effort"),
+            name: "Effort".into(),
+            category: ConfigCategory::Effort,
+            current: ConfigValueId::new(*first),
+            choices: choices(efforts),
+        });
+    }
+    let now = fixture.clock.now();
+    fixture
+        .app
+        .model_cache
+        .record(&backend_id(backend), &options, now);
+}
+
+/// A child in `api` that suggests `suggested`.
+fn suggesting_child(suggested: Suggested) -> ProposedChild {
+    ProposedChild {
+        suggested,
+        ..proposed("api", "Do it", "Child")
+    }
+}
+
+/// A suggestion of `backend`, `model` and `effort` where given.
+fn wish(backend: Option<&str>, model: Option<&str>, effort: Option<&str>) -> Suggested {
+    Suggested {
+        backend: backend.map(Into::into),
+        model: model.map(Into::into),
+        effort: effort.map(Into::into),
+        ..Suggested::default()
+    }
+}
+
+/// The draft of `children` as the card of `parent` starts it.
+fn card(app: &App, parent: &SessionId, children: &[ProposedChild]) -> SplitDraft {
+    let starts: Vec<StartSettings> = children
+        .iter()
+        .map(|child| app.proposal_start(parent, child).unwrap())
+        .collect();
+    let start = |child: &ProposedChild| {
+        let index = children.iter().position(|it| it == child).unwrap();
+        starts[index].clone()
+    };
+    SplitDraft::from_entry(children, false, |_| BranchChoice::default(), start)
+}
+
+/// The row value `id`, as the card holds a model or effort.
+#[allow(clippy::unnecessary_wraps)]
+fn value(id: &str) -> Option<ConfigValueId> {
+    Some(ConfigValueId::new(id))
+}
+
+#[test]
+fn a_row_starts_from_matching_suggestions() {
+    let (_dir, mut fixture, parent) = on_two_backends(None, None);
+    cache(
+        &mut fixture,
+        "claude-work",
+        &["opus", "sonnet"],
+        "opus",
+        &["low", "high"],
+    );
+    let child = suggesting_child(Suggested {
+        review: Some(ReviewMode::AtEnd),
+        ..wish(Some("Claude-Work"), Some("opus"), Some("high"))
+    });
+
+    let start = fixture.app.proposal_start(&parent, &child).unwrap();
+
+    assert_eq!(
+        start,
+        StartSettings {
+            backend: backend_id("claude-work"),
+            model: value("opus"),
+            effort: value("high"),
+            review: ReviewMode::AtEnd,
+        }
+    );
+    let draft = card(&fixture.app, &parent, &[child]);
+    assert!(
+        fixture
+            .app
+            .asked_notes(&parent, &draft.children[0])
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_suggested_backend_wins_over_the_proposers() {
+    let (_dir, fixture, parent) = on_two_backends(None, None);
+    let child = suggesting_child(wish(Some("COPILOT-PRIVATE"), None, None));
+
+    let start = fixture.app.proposal_start(&parent, &child).unwrap();
+
+    assert_eq!(start.backend, backend_id("copilot-private"));
+    assert_eq!((start.model, start.effort), (None, None));
+    let draft = card(&fixture.app, &parent, &[child]);
+    assert!(
+        fixture
+            .app
+            .asked_notes(&parent, &draft.children[0])
+            .is_empty()
+    );
+}
+
+#[test]
+fn without_a_cache_the_row_keeps_todays_defaults() {
+    let (_dir, fixture, parent) = on_two_backends(None, None);
+    let child = suggesting_child(wish(None, Some("opus"), None));
+
+    let start = fixture.app.proposal_start(&parent, &child).unwrap();
+
+    assert_eq!(
+        start,
+        StartSettings {
+            backend: backend_id("claude-work"),
+            model: value("haiku"),
+            effort: value("low"),
+            review: ReviewMode::None,
+        }
+    );
+    let draft = card(&fixture.app, &parent, &[child]);
+    assert_eq!(
+        fixture.app.asked_notes(&parent, &draft.children[0]),
+        ["asked for model \"opus\""]
+    );
+}
+
+#[test]
+fn every_unusable_suggestion_gets_a_note() {
+    let (_dir, mut fixture, parent) = on_two_backends(None, None);
+    cache(&mut fixture, "claude-work", &["haiku"], "haiku", &["low"]);
+    let child = suggesting_child(wish(Some("nope"), Some("opus-9"), Some("max")));
+
+    let draft = card(&fixture.app, &parent, &[child]);
+
+    assert_eq!(draft.children[0].model, value("haiku"));
+    assert_eq!(draft.children[0].effort, value("low"));
+    assert_eq!(
+        fixture.app.asked_notes(&parent, &draft.children[0]),
+        [
+            "asked for backend \"nope\"",
+            "asked for model \"opus-9\"",
+            "asked for effort \"max\""
+        ]
+    );
+}
+
+#[test]
+fn a_picked_setting_gets_no_note() {
+    let (_dir, fixture, parent) = on_two_backends(None, None);
+    let child = suggesting_child(wish(Some("nope"), Some("opus-9"), Some("max")));
+    let mut draft = card(&fixture.app, &parent, &[child]);
+
+    draft.set_backend(&fixture.app, &parent, 0, backend_id("claude-work"));
+    draft.set_model(&fixture.app, &parent, 0, value("haiku"));
+    draft.set_effort(0, value("low"));
+
+    assert!(
+        fixture
+            .app
+            .asked_notes(&parent, &draft.children[0])
+            .is_empty()
+    );
+    assert_eq!(
+        draft.children[0].picked,
+        Picked {
+            backend: true,
+            model: true,
+            effort: true
+        }
+    );
+}
+
+#[test]
+fn settle_takes_a_suggestion_once_the_cache_lists_it() {
+    let (_dir, mut fixture, parent) = on_two_backends(None, None);
+    let child = suggesting_child(wish(None, Some("opus"), Some("high")));
+    let mut draft = card(&fixture.app, &parent, &[child.clone(), child]);
+    draft.set_model(&fixture.app, &parent, 1, value("sonnet"));
+
+    cache(
+        &mut fixture,
+        "claude-work",
+        &["opus", "sonnet"],
+        "opus",
+        &["high"],
+    );
+    draft.settle(&fixture.app, &parent);
+
+    assert_eq!(draft.children[0].model, value("opus"));
+    assert_eq!(draft.children[0].effort, value("high"));
+    assert!(
+        fixture
+            .app
+            .asked_notes(&parent, &draft.children[0])
+            .is_empty()
+    );
+    assert_eq!(draft.children[1].model, value("sonnet"));
+}
+
+#[test]
+fn settle_drops_an_effort_the_new_model_does_not_offer() {
+    let (_dir, mut fixture, parent) = on_two_backends(None, None);
+    let child = suggesting_child(wish(None, Some("opus"), None));
+    let mut draft = card(&fixture.app, &parent, &[child]);
+    assert_eq!(draft.children[0].effort, value("low"));
+
+    cache(&mut fixture, "claude-work", &["opus"], "opus", &["high"]);
+    draft.settle(&fixture.app, &parent);
+
+    assert_eq!(draft.children[0].model, value("opus"));
+    assert_eq!(draft.children[0].effort, None);
+}
+
+#[test]
+fn settle_keeps_a_row_whose_model_is_already_the_suggested_one() {
+    let (_dir, mut fixture, parent) = on_two_backends(None, None);
+    let child = suggesting_child(wish(None, Some("haiku"), None));
+    let mut draft = card(&fixture.app, &parent, &[child]);
+    draft.set_effort(0, value("max"));
+
+    cache(&mut fixture, "claude-work", &["haiku"], "haiku", &["low"]);
+    draft.settle(&fixture.app, &parent);
+
+    assert_eq!(draft.children[0].model, value("haiku"));
+    assert_eq!(draft.children[0].effort, value("max"));
+}
+
+#[test]
+fn settle_keeps_a_picked_effort() {
+    let (_dir, mut fixture, parent) = on_two_backends(None, None);
+    let child = suggesting_child(wish(None, None, Some("high")));
+    let mut draft = card(&fixture.app, &parent, &[child.clone(), child]);
+    draft.set_effort(1, value("low"));
+
+    cache(
+        &mut fixture,
+        "claude-work",
+        &["haiku"],
+        "haiku",
+        &["low", "high"],
+    );
+    draft.settle(&fixture.app, &parent);
+
+    assert_eq!(draft.children[0].effort, value("high"));
+    assert_eq!(draft.children[1].effort, value("low"));
+}
+
+#[test]
+fn a_restricted_backend_starts_on_its_first_allowed_model() {
+    let (_dir, fixture, parent) =
+        on_two_backends(None, Some(&["claude-work/sonnet", "claude-work/opus"]));
+
+    let start = fixture
+        .app
+        .proposal_start(&parent, &suggesting_child(Suggested::default()))
+        .unwrap();
+
+    assert_eq!(start.model, value("sonnet"));
+    assert_eq!(start.effort, None);
+    let options = fixture
+        .app
+        .proposal_options(&parent, &backend_id("claude-work"), None)
+        .unwrap();
+    assert!(!options.agent_default);
+    let named = |ids: &[&str]| {
+        ids.iter()
+            .map(|id| ConfigChoice {
+                id: ConfigValueId::new(*id),
+                name: (*id).into(),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(options.models, Some(named(&["sonnet", "opus"])));
+    assert_eq!(options.efforts, None);
+    let free = fixture
+        .app
+        .proposal_options(&parent, &backend_id("copilot-private"), None)
+        .unwrap();
+    assert!(free.agent_default);
+    assert_eq!(free.models, None);
+}
+
+#[test]
+fn a_restricted_model_keeps_the_proposers_when_it_is_allowed() {
+    let (_dir, fixture, parent) =
+        on_two_backends(None, Some(&["claude-work/sonnet", "claude-work/HAIKU"]));
+
+    let start = fixture
+        .app
+        .proposal_start(&parent, &suggesting_child(Suggested::default()))
+        .unwrap();
+
+    assert_eq!(start.model, value("HAIKU"));
+}
+
+#[test]
+fn restricted_models_take_their_names_from_the_cache() {
+    let (_dir, mut fixture, parent) = on_two_backends(None, Some(&["claude-work/Opus"]));
+    let now = fixture.clock.now();
+    fixture.app.model_cache.record(
+        &backend_id("claude-work"),
+        &[ConfigOption {
+            id: ConfigId::new("model"),
+            name: "Model".into(),
+            category: ConfigCategory::Model,
+            current: ConfigValueId::new("claude-opus"),
+            choices: vec![ConfigChoice {
+                id: ConfigValueId::new("claude-opus"),
+                name: "Opus".into(),
+            }],
+        }],
+        now,
+    );
+
+    let options = fixture
+        .app
+        .proposal_options(
+            &parent,
+            &backend_id("claude-work"),
+            value("claude-opus").as_ref(),
+        )
+        .unwrap();
+
+    assert_eq!(
+        options.models,
+        Some(vec![ConfigChoice {
+            id: ConfigValueId::new("claude-opus"),
+            name: "Opus".into(),
+        }])
+    );
+    assert_eq!(options.efforts, Some(Vec::new()));
+}
+
+#[test]
+fn proposal_options_list_the_allowed_backends_in_the_rules_order() {
+    let (_dir, fixture, parent) = on_two_backends(Some(&["copilot-private", "claude-work"]), None);
+
+    let options = fixture
+        .app
+        .proposal_options(&parent, &backend_id("claude-work"), None)
+        .unwrap();
+
+    let ids: Vec<_> = options
+        .backends
+        .iter()
+        .map(|info| info.id.clone())
+        .collect();
+    assert_eq!(
+        ids,
+        [backend_id("copilot-private"), backend_id("claude-work")]
+    );
+    assert!(matches!(
+        fixture
+            .app
+            .proposal_options(&SessionId::new(), &backend_id("claude-work"), None),
+        Err(AppError::UnknownSession(_))
+    ));
+}
+
+#[test]
+fn a_disallowed_default_backend_starts_on_the_first_allowed() {
+    let (_dir, fixture, parent) = on_two_backends(Some(&["copilot-private"]), None);
+
+    let start = fixture
+        .app
+        .proposal_start(
+            &parent,
+            &suggesting_child(wish(Some("claude-work"), None, None)),
+        )
+        .unwrap();
+
+    assert_eq!(start.backend, backend_id("copilot-private"));
+    assert_eq!(start.model, None);
+    assert_eq!(start.effort, None);
+}
+
+#[test]
+fn switching_backend_drops_the_old_model() {
+    let (_dir, mut fixture, parent) = on_two_backends(None, None);
+    cache(
+        &mut fixture,
+        "claude-work",
+        &["opus"],
+        "opus",
+        &["low", "high"],
+    );
+    let child = suggesting_child(wish(None, Some("opus"), Some("high")));
+    let mut draft = card(&fixture.app, &parent, &[child]);
+    assert_eq!(draft.children[0].model, value("opus"));
+
+    draft.set_backend(&fixture.app, &parent, 0, backend_id("copilot-private"));
+
+    assert_eq!(draft.children[0].backend, backend_id("copilot-private"));
+    assert_eq!(draft.children[0].model, None);
+    assert_eq!(draft.children[0].effort, None);
+    assert!(draft.children[0].picked.backend);
+    assert!(!draft.children[0].picked.model);
+
+    draft.set_backend(&fixture.app, &parent, 0, backend_id("claude-work"));
+
+    assert_eq!(draft.children[0].model, value("opus"));
+    assert_eq!(draft.children[0].effort, value("high"));
+}
+
+#[test]
+fn switching_to_a_restricted_backend_takes_its_first_allowed_model() {
+    let (_dir, fixture, parent) = on_two_backends(None, Some(&["copilot-private/gpt-5"]));
+    let mut draft = card(
+        &fixture.app,
+        &parent,
+        &[suggesting_child(Suggested::default())],
+    );
+
+    draft.set_backend(&fixture.app, &parent, 0, backend_id("copilot-private"));
+
+    assert_eq!(draft.children[0].model, value("gpt-5"));
+    assert_eq!(draft.children[0].effort, None);
+}
+
+#[test]
+fn picking_a_model_keeps_an_effort_it_offers() {
+    let (_dir, mut fixture, parent) = on_two_backends(None, None);
+    cache(
+        &mut fixture,
+        "claude-work",
+        &["opus", "sonnet"],
+        "opus",
+        &["low", "high"],
+    );
+    cache(
+        &mut fixture,
+        "claude-work",
+        &["opus", "sonnet"],
+        "sonnet",
+        &["high"],
+    );
+    let child = suggesting_child(wish(None, Some("opus"), Some("high")));
+    let mut draft = card(&fixture.app, &parent, &[child]);
+
+    draft.set_model(&fixture.app, &parent, 0, value("sonnet"));
+
+    assert_eq!(draft.children[0].model, value("sonnet"));
+    assert_eq!(draft.children[0].effort, value("high"));
+    assert!(draft.children[0].picked.model);
+    assert!(!draft.children[0].picked.effort);
+
+    cache(
+        &mut fixture,
+        "claude-work",
+        &["opus", "sonnet"],
+        "sonnet",
+        &["medium"],
+    );
+    draft.set_model(&fixture.app, &parent, 0, value("opus"));
+    draft.set_model(&fixture.app, &parent, 0, value("sonnet"));
+    assert_eq!(draft.children[0].effort, None);
+
+    draft.set_model(&fixture.app, &parent, 0, value("opus"));
+    draft.set_effort(0, value("high"));
+    draft.set_model(&fixture.app, &parent, 0, None);
+    assert_eq!(draft.children[0].model, None);
+    assert_eq!(draft.children[0].effort, None);
+}
+
+#[test]
+fn setters_out_of_range_change_nothing() {
+    let (_dir, fixture, parent) = on_two_backends(None, None);
+    let mut draft = card(
+        &fixture.app,
+        &parent,
+        &[suggesting_child(Suggested::default())],
+    );
+    let before = draft.children.clone();
+
+    draft.set_backend(&fixture.app, &parent, 1, backend_id("copilot-private"));
+    draft.set_model(&fixture.app, &parent, 1, value("opus"));
+    draft.set_effort(1, value("high"));
+    draft.set_review(1, ReviewMode::AtEnd);
+
+    assert_eq!(draft.children, before);
+    draft.set_review(0, ReviewMode::EachUnit);
+    assert_eq!(draft.children[0].review, ReviewMode::EachUnit);
+}
+
+#[test]
+fn children_start_with_their_own_settings() {
+    let (_dir, mut fixture, parent) = on_two_backends(None, None);
+    let id = propose_now(&mut fixture, &parent, two_children());
+    let own = fixture
+        .app
+        .proposal_start(&parent, &two_children()[1])
+        .unwrap();
+    let children = vec![
+        ChildChoice {
+            backend: backend_id("copilot-private"),
+            model: value("gpt-5"),
+            effort: None,
+            review: ReviewMode::EachUnit,
+            ..choice("api", "Add the endpoint", "API endpoint", false)
+        },
+        ChildChoice {
+            backend: own.backend,
+            model: own.model,
+            effort: own.effort,
+            review: ReviewMode::AtEnd,
+            ..choice("web", "Add the page", "Web page", false)
+        },
+    ];
+
+    let started = fixture
+        .app
+        .approve_proposal(parent, id, children)
+        .map(started_ids)
+        .unwrap();
+    answer_files(&mut fixture);
+
+    assert_eq!(
+        created_on(&fixture.backend, &started),
+        [backend_id("copilot-private"), backend_id("claude-work")]
+    );
+    let first = fixture.app.session(&started[0]).unwrap();
+    assert_eq!(first.model, value("gpt-5"));
+    assert_eq!(first.effort, None);
+    assert_eq!(first.review, ReviewMode::EachUnit);
+    let second = fixture.app.session(&started[1]).unwrap();
+    assert_eq!(second.model, value("haiku"));
+    assert_eq!(second.effort, value("low"));
+    assert_eq!(second.review, ReviewMode::AtEnd);
+}
+
+#[test]
+fn invalid_rules_stop_the_card() {
+    let (_dir, mut fixture, parent) = on_two_backends(Some(&["nope"]), None);
+    let id = propose_now(&mut fixture, &parent, two_children());
+
+    let checked = fixture.app.check_split(&parent, &id, &two_choices());
+
+    match checked {
+        Err(AppError::Workspace(reason)) => {
+            assert_eq!(
+                reason,
+                "backends names nope, which is not a configured backend"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_proposed_session_applies_branch_suggestions() {
+    let (_dir, fixture, parent) = on_two_backends(None, None);
+    let child = suggesting_child(Suggested {
+        folder: Some(Folder::Worktree),
+        branch: Some(BranchKind::New),
+        branch_name: Some("fix-x".into()),
+        ..Suggested::default()
+    });
+
+    let draft = card(&fixture.app, &parent, &[child]);
+
+    assert_eq!(draft.children[0].branch.mode, BranchMode::Worktree);
+    assert_eq!(draft.children[0].branch.branch, "fix-x");
+    assert_eq!(
+        draft.children[0].suggested.branch_name.as_deref(),
+        Some("fix-x")
+    );
+}
+
+#[test]
+fn a_card_of_an_unknown_session_has_no_notes_and_settles_nothing() {
+    let (_dir, mut fixture, parent) = on_two_backends(None, None);
+    let child = suggesting_child(wish(Some("nope"), Some("opus"), None));
+    let mut draft = card(&fixture.app, &parent, &[child]);
+    cache(&mut fixture, "claude-work", &["opus"], "opus", &[]);
+    let gone = SessionId::new();
+
+    draft.settle(&fixture.app, &gone);
+
+    assert_eq!(draft.children[0].model, value("haiku"));
+    assert!(
+        fixture
+            .app
+            .asked_notes(&gone, &draft.children[0])
+            .is_empty()
+    );
+    assert!(
+        fixture
+            .app
+            .proposal_start(&gone, &proposed("api", "", ""))
+            .is_err()
+    );
 }

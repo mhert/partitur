@@ -78,6 +78,7 @@ mod notices;
 mod opening;
 mod peers;
 mod prompt_drafts;
+pub(crate) mod proposal_options;
 mod question;
 mod reported;
 mod resolution;

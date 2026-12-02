@@ -170,13 +170,56 @@ refused (`this project has no repository to start a session in`). A blank title 
 from the prompt. The call answers `proposal recorded, awaiting approval` at once, and the
 agent ends its turn.
 
+The other arguments suggest the new session's settings, each of which you can change on the
+card, and what the agent leaves out follows the proposer. `backend` names a backend of
+Partitur's configuration (by id or name, in any case), `model` and `effort` name the agent's
+model and effort (by id or name, in any case), `review` is `none`, `each_unit` or `at_end`,
+`folder` is `main_checkout` or `worktree`, `branch` is `as_is`, `existing` or `new`, and
+`branch_name` names the new branch, or with `existing` the existing branch to work on; a
+`branch_name` alone asks for a new branch. A value Partitur cannot use is not refused: the card
+starts from its default instead and says so (see below). Only a backend or model the project
+does not allow refuses the call, and records nothing, with `backend "<x>" is not allowed in this
+project; allowed: <a>, <b>` or `model "<x>" is not allowed for <backend> in this project;
+allowed: <a>, <b>`. The tool's description names the backends the project allows and, for a
+backend whose models it restricts, the allowed models (the `backends` and `models` settings of
+[Configuration](configuration.md)).
+
 - The proposal appears in the proposer's transcript as the one-row `Proposed session` card,
   headed `1 new session`. It is the card of [Orchestration](orchestration.md) with one row:
   there are no `skipped` rows, no `Edit split`, no picker that adds a row and no button that
-  removes it. You edit the row's title, prompt, folder and branch choice, branch name or
-  existing branch, base and fetch choice as on a split card, and reject the proposal instead
-  of removing the row. Its button reads `Approve` (or `Enter`).
-- The row starts from the proposer's own branch settings: its folder and branch choice
+  removes it. You edit the row's title, prompt, backend, model, effort, review, folder and
+  branch choice, branch name or existing branch, base and fetch choice as on a split card, and
+  reject the proposal instead of removing the row. Its button reads `Approve` (or `Enter`).
+- The row's `Backend` picker offers the backends the project allows. It starts on the backend
+  the agent suggested when that is one of them, else on the proposer's (the default backend
+  when the proposer's is no longer configured), and on the first allowed backend when the
+  project does not allow that one. Picking another backend starts the model and effort again
+  from the agent's suggestion for it, or else from the agent's default.
+- The `Model` picker offers `agent default` first and then the models the backend's agent
+  reported. Partitur starts no agent for a card: it remembers, in memory and for 24 hours, the
+  models and efforts every running session of a backend reports (the new-session sheet's
+  included), and forgets them when it quits. Without such a list the model reads, dimmed, as
+  what the session would start with, with `models unknown — start a session on <backend> to
+  list them`. Where the project restricts a backend's models, the picker offers exactly those,
+  with no `agent default`, since that model may not be allowed. The row starts on the model the
+  agent suggested when the list offers it, else on the proposer's when it runs on the
+  proposer's backend and the project allows that model, else on the first allowed model where
+  the project restricts them, and else on `agent default`.
+- The `Effort` picker offers the efforts the agent reported for the row's model, and reads
+  `efforts unknown` without them; with `agent default` as the model it reads `agent default`
+  and no effort is sent. The row starts on the suggested effort when the model offers it, else
+  on the proposer's when the row runs the proposer's backend and model, else on the agent's
+  default. Picking another model keeps the effort where the new model offers it.
+- The `Review` picker starts on the suggested review, else on the proposer's.
+- A suggestion the row cannot use (a backend that is not configured, a model or effort the
+  lists do not offer, or no list at all) leaves the row on its default and shows a dim note
+  under the pickers, such as `asked for model "opus-9"`. When a session reports a list that
+  offers it while the card is open, the row takes the suggestion, unless you picked that
+  setting yourself. On approval an unused suggestion is dropped. A model or effort the agent
+  refuses once the session runs (a list a day old) falls back to what the agent runs, with the
+  usual notice.
+- The row's branch settings start from the folder, branch choice and branch name the agent
+  suggested, and else from the proposer's own: its folder and branch choice
   (`Existing` as `New`) and fetch choice, no branch name, and the base the agent passed as
   `base`. Without one the proposer's base is used when the new session is in the proposer's
   repository, and the checked-out branch otherwise. A `base` that is not a branch of the

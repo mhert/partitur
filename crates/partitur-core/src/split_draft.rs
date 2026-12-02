@@ -13,9 +13,11 @@
 //! their own repositories; a child is ready once git described its repository and the check
 //! found no problem with it.
 
+use crate::app::proposal_options::chosen;
 use crate::app::{App, AppError, ChildChoice};
 use crate::backend::ProposedChild;
-use crate::ids::{ProposalId, SessionId};
+use crate::ids::{BackendId, ConfigValueId, ProposalId, SessionId};
+use crate::proposal_settings::{Picked, StartSettings, suggested_branch};
 use crate::review::ReviewMode;
 use crate::session::BranchChoice;
 use crate::view_model::ChildCheck;
@@ -45,30 +47,125 @@ pub struct Blocker<'a> {
 
 impl SplitDraft {
     /// A draft of the proposed `children` as the orchestrator proposed them, each granting
-    /// permission requests without asking when `auto_allow`, reviewed as `review` says and
-    /// starting from the branch settings `branch` gives it, without a note and not checked
-    /// yet.
+    /// permission requests without asking when `auto_allow`, starting from the branch
+    /// settings `branch` gives it with the folder and branch it suggests applied, and from the
+    /// backend, model, effort and review `start` gives it, without a note and not checked yet.
     pub fn from_entry(
         children: &[ProposedChild],
         auto_allow: bool,
-        review: ReviewMode,
         branch: impl Fn(&ProposedChild) -> BranchChoice,
+        start: impl Fn(&ProposedChild) -> StartSettings,
     ) -> Self {
         let children = children
             .iter()
-            .map(|child| ChildChoice {
-                repository: child.repository.clone(),
-                prompt: child.prompt.clone(),
-                title: child.title.clone(),
-                auto_allow,
-                review,
-                branch: branch(child),
+            .map(|child| {
+                let StartSettings {
+                    backend,
+                    model,
+                    effort,
+                    review,
+                } = start(child);
+                ChildChoice {
+                    repository: child.repository.clone(),
+                    prompt: child.prompt.clone(),
+                    title: child.title.clone(),
+                    auto_allow,
+                    review,
+                    branch: suggested_branch(branch(child), &child.suggested),
+                    backend,
+                    model,
+                    effort,
+                    suggested: child.suggested.clone(),
+                    picked: Picked::default(),
+                }
             })
             .collect();
         Self {
             children,
             note: String::new(),
             checks: Ok(Vec::new()),
+        }
+    }
+
+    /// Moves the child at `index` of a card of `session` to `backend`, as the user picked it:
+    /// its model and effort start again from what it suggested, or else from the backend's
+    /// first allowed model (where the project restricts them) and the agent's default.
+    pub fn set_backend(
+        &mut self,
+        app: &App,
+        session: &SessionId,
+        index: usize,
+        backend: BackendId,
+    ) {
+        let Some(child) = self.children.get_mut(index) else {
+            return;
+        };
+        let wanted = &child.suggested;
+        let model = app
+            .row_model(session, &backend, wanted, None)
+            .unwrap_or_default();
+        let effort = app.row_effort(&backend, model.as_ref(), wanted, None);
+        child.backend = backend;
+        child.model = model;
+        child.effort = effort;
+        child.picked.backend = true;
+    }
+
+    /// Lets the child at `index` of a card of `session` run `model`, as the user picked it;
+    /// its effort stays where the model's reported efforts offer it, else is the agent's
+    /// default.
+    pub fn set_model(
+        &mut self,
+        app: &App,
+        session: &SessionId,
+        index: usize,
+        model: Option<ConfigValueId>,
+    ) {
+        if let Some(child) = self.children.get_mut(index) {
+            take_model(app, session, child, model);
+            child.picked.model = true;
+        }
+    }
+
+    /// Lets the child at `index` run at `effort`, as the user picked it.
+    pub fn set_effort(&mut self, index: usize, effort: Option<ConfigValueId>) {
+        if let Some(child) = self.children.get_mut(index) {
+            child.effort = effort;
+            child.picked.effort = true;
+        }
+    }
+
+    /// Lets the child at `index` be reviewed as `review` says.
+    pub fn set_review(&mut self, index: usize, review: ReviewMode) {
+        if let Some(child) = self.children.get_mut(index) {
+            child.review = review;
+        }
+    }
+
+    /// Takes in what agents reported since the children of a card of `session` started: a
+    /// suggested model or effort the user did not pick is taken once its list offers it, and
+    /// a model taken so keeps the effort only where it offers it.
+    pub fn settle(&mut self, app: &App, session: &SessionId) {
+        for child in &mut self.children {
+            let Ok(options) = app.proposal_options(session, &child.backend, None) else {
+                return;
+            };
+            let model = chosen(options.models.as_deref(), child.suggested.model.as_deref());
+            if !child.picked.model
+                && let Some(model) = model
+                && child.model.as_ref() != Some(&model)
+            {
+                take_model(app, session, child, Some(model));
+            }
+            let efforts = child
+                .model
+                .as_ref()
+                .and_then(|model| app.cached_efforts(&child.backend, model));
+            if !child.picked.effort
+                && let Some(effort) = chosen(efforts, child.suggested.effort.as_deref())
+            {
+                child.effort = Some(effort);
+            }
         }
     }
 
@@ -156,6 +253,26 @@ impl SplitDraft {
         let note = self.note.trim();
         (!note.is_empty()).then(|| note.to_owned())
     }
+}
+
+/// Lets `child` of a card of `session` run `model`, keeping its effort where the model's
+/// reported efforts offer it.
+fn take_model(
+    app: &App,
+    session: &SessionId,
+    child: &mut ChildChoice,
+    model: Option<ConfigValueId>,
+) {
+    let efforts = app
+        .proposal_options(session, &child.backend, model.as_ref())
+        .ok()
+        .and_then(|options| options.efforts)
+        .unwrap_or_default();
+    child.effort = child
+        .effort
+        .take()
+        .filter(|effort| efforts.iter().any(|choice| choice.id == *effort));
+    child.model = model;
 }
 
 #[cfg(test)]

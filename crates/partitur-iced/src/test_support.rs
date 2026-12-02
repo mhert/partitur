@@ -391,6 +391,11 @@ fn orchestrated_with(prompt: Option<&str>, review: ReviewMode) -> Orchestrated {
         auto_allow: false,
         review,
         branch: BranchChoice::default(),
+        backend: state.app.default_backend().clone(),
+        model: None,
+        effort: None,
+        suggested: partitur_core::Suggested::default(),
+        picked: partitur_core::Picked::default(),
     };
     let Approval::Started(started) = state
         .app

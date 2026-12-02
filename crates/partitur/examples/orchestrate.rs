@@ -549,17 +549,7 @@ impl Run {
             }
         }
         if let Some((proposal, children)) = approve {
-            let choices = children
-                .into_iter()
-                .map(|child| ChildChoice {
-                    repository: child.repository,
-                    prompt: child.prompt,
-                    title: child.title,
-                    auto_allow: true,
-                    review: partitur_core::ReviewMode::None,
-                    branch: BranchChoice::default(),
-                })
-                .collect();
+            let choices = card(app, &self.orchestrator, children)?;
             let approval = app.approve_proposal(self.orchestrator.clone(), proposal, choices)?;
             let Approval::Started(started) = approval else {
                 return Err("checked-out children should start at once".into());
@@ -672,4 +662,32 @@ fn one_line(text: &str) -> String {
 /// Prints `text` with the seconds since `started`.
 fn say(started: Instant, text: impl Display) {
     println!("[{:6.1}s] {text}", started.elapsed().as_secs_f64());
+}
+
+/// The card's choices for the proposed `children` of `orchestrator`: each as proposed, granting
+/// permissions without asking, unreviewed, as it is in its repository, on the backend, model
+/// and effort the card starts it with.
+fn card(
+    app: &App,
+    orchestrator: &SessionId,
+    children: Vec<partitur_core::ProposedChild>,
+) -> Result<Vec<ChildChoice>, BoxError> {
+    let mut choices = Vec::new();
+    for child in children {
+        let start = app.proposal_start(orchestrator, &child)?;
+        choices.push(ChildChoice {
+            repository: child.repository,
+            prompt: child.prompt,
+            title: child.title,
+            auto_allow: true,
+            review: partitur_core::ReviewMode::None,
+            branch: BranchChoice::default(),
+            backend: start.backend,
+            model: start.model,
+            effort: start.effort,
+            suggested: child.suggested,
+            picked: partitur_core::Picked::default(),
+        });
+    }
+    Ok(choices)
 }

@@ -8,7 +8,9 @@
 //! ignored. Only a project's [`ProposalRules`] refuse a suggestion, one of a backend or model
 //! the project does not allow. The models and efforts agents report while they run are
 //! remembered in a [`ModelCache`] for a day, so the proposal's card can offer them without
-//! starting an agent.
+//! starting an agent. A card's row starts from [`StartSettings`], offers the
+//! [`ProposalOptions`] of its backend and model, and remembers in [`Picked`] which settings
+//! the user picked, so what agents report later changes only the others.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -109,6 +111,48 @@ pub struct Suggested {
     pub branch_name: Option<String>,
 }
 
+/// The backend, model, effort and review a proposed session starts with, as its card shows
+/// them; a model or effort of `None` leaves the choice to the agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartSettings {
+    /// The backend the session runs on.
+    pub backend: BackendId,
+    /// The model the session runs; `None` for the agent's default.
+    pub model: Option<ConfigValueId>,
+    /// The model's effort; `None` for the agent's default.
+    pub effort: Option<ConfigValueId>,
+    /// When the session's commits are reviewed.
+    pub review: ReviewMode,
+}
+
+/// Which of a proposed session's settings the user picked on its card; a picked setting
+/// keeps the user's value when the card takes in what agents reported since.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Picked {
+    /// The user picked the backend.
+    pub backend: bool,
+    /// The user picked the model.
+    pub model: bool,
+    /// The user picked the effort.
+    pub effort: bool,
+}
+
+/// What a proposed session's card offers for one backend and model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposalOptions {
+    /// The backends the project allows, in its setting's order.
+    pub backends: Vec<BackendInfo>,
+    /// The models the backend offers: the ones the project allows, or else the ones its agent
+    /// reported; `None` when they are not known, and the model cannot be picked.
+    pub models: Option<Vec<ConfigChoice>>,
+    /// Whether the agent's own default model may be picked; not where the project restricts
+    /// the backend's models.
+    pub agent_default: bool,
+    /// The efforts the model offers as its agent reported them; `None` for the agent's
+    /// default model, or when they are not known.
+    pub efforts: Option<Vec<ConfigChoice>>,
+}
+
 /// The backends and models a project allows a proposer to suggest and the proposal's card to
 /// offer: its `backends` and `models` settings checked against the configured backends. A
 /// setting that is not set allows every backend, or every model of a backend.
@@ -121,7 +165,10 @@ pub struct ProposalRules {
 }
 
 /// The configured backend `wanted` names, by id or by name, ignoring case.
-fn configured_backend<'a>(configured: &'a [BackendInfo], wanted: &str) -> Option<&'a BackendInfo> {
+pub(crate) fn configured_backend<'a>(
+    configured: &'a [BackendInfo],
+    wanted: &str,
+) -> Option<&'a BackendInfo> {
     configured.iter().find(|info| {
         info.id.as_str().eq_ignore_ascii_case(wanted) || info.name.eq_ignore_ascii_case(wanted)
     })

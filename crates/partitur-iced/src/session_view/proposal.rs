@@ -29,7 +29,9 @@
 //! folder.
 //!
 //! Every child, also one added on the card, starts from the branch settings the orchestrator
-//! keeps for its children, and a dim `from orchestrator` marks each value that still equals
+//! keeps for its children, with the folder, branch and branch name the orchestrator suggested
+//! for it applied, and from the backend, model, effort and review the core starts it with
+//! ([`App::proposal_start`]), and a dim `from orchestrator` marks each value that still equals
 //! the orchestrator's: the folder, the branch kind, the new branch's name, the base and the
 //! fetch choice, never the existing branch picked. The core checks the children in their own
 //! repositories when the draft is made, after every edit of their branch settings and after
@@ -65,9 +67,10 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Element, Length, Task, Theme, border};
 use partitur_core::{
-    AppError, Approval, Blocker, BranchChoice, BranchKind, BranchMode, ChildCheck, ChildChoice,
-    Decision, Entry, Folder, ProposalId, ProposedChild, RepositoryId, RepositoryNode, ReviewMode,
-    SessionId, SessionViewModel, SplitDraft,
+    App, AppError, Approval, Blocker, BranchChoice, BranchKind, BranchMode, ChildCheck,
+    ChildChoice, Decision, Entry, Folder, Picked, ProposalId, ProposedChild, RepositoryId,
+    RepositoryNode, ReviewMode, SessionId, SessionViewModel, SplitDraft, StartSettings, Suggested,
+    TitleSource,
 };
 
 use super::entries::LINE;
@@ -236,17 +239,16 @@ pub enum ProposalMessage {
 
 impl ProposalDraft {
     /// A draft of the proposed `children` as the orchestrator proposed them, each granting
-    /// permission requests without asking when `auto_allow`, reviewed as `review` says and
-    /// starting from the branch
-    /// settings `branch` gives it, without a note, with every child shown as a row and not
-    /// checked yet.
+    /// permission requests without asking when `auto_allow`, starting from the branch
+    /// settings `branch` gives it and the backend, model, effort and review `start` gives it,
+    /// without a note, with every child shown as a row and not checked yet.
     pub(crate) fn from_entry(
         children: &[ProposedChild],
         auto_allow: bool,
-        review: ReviewMode,
         branch: impl Fn(&ProposedChild) -> BranchChoice,
+        start: impl Fn(&ProposedChild) -> StartSettings,
     ) -> Self {
-        let split = SplitDraft::from_entry(children, auto_allow, review, branch);
+        let split = SplitDraft::from_entry(children, auto_allow, branch, start);
         let prompts = split
             .children
             .iter()
@@ -285,7 +287,8 @@ impl ProposalDraft {
 /// Creates a draft for every undecided proposal of the current session that has none yet,
 /// its children granting permission requests without asking when the session does and
 /// starting from the session's branch settings for its children, or, for a proposed
-/// sibling, from the proposer's settings for its siblings, and checks it.
+/// sibling, from the proposer's settings for its siblings, and from the backend, model, effort
+/// and review the core starts each with, and checks it.
 ///
 /// Called from [`sync_markdown`], which runs after every backend event, selection and new
 /// session, so the view finds a draft for every pending proposal.
@@ -308,8 +311,9 @@ pub(crate) fn sync_drafts(state: &mut State) {
         {
             let key = (model.id.clone(), id.clone());
             if !state.session.proposals.contains_key(&key) {
-                let draft =
-                    ProposalDraft::from_entry(children, model.auto_allow, model.review, branch);
+                let app = &state.app;
+                let start = |child: &ProposedChild| start_of(app, &model.id, model.review, child);
+                let draft = ProposalDraft::from_entry(children, model.auto_allow, branch, start);
                 state.session.proposals.insert(key.clone(), draft);
                 made.push(key);
             }
@@ -326,6 +330,24 @@ pub(crate) fn sync_drafts(state: &mut State) {
             draft.sync_picks(state.home.as_deref());
         }
     }
+}
+
+/// The backend, model, effort and review the core starts `child`, proposed by `session`,
+/// with; for a session that is gone, which has no card to show, its default backend and the
+/// `review` given.
+fn start_of(
+    app: &App,
+    session: &SessionId,
+    review: ReviewMode,
+    child: &ProposedChild,
+) -> StartSettings {
+    app.proposal_start(session, child)
+        .unwrap_or_else(|_| StartSettings {
+            backend: app.default_backend().clone(),
+            model: None,
+            effort: None,
+            review,
+        })
 }
 
 /// Lets the core check the children of every draft again, which takes in what git answered
@@ -1370,7 +1392,21 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: ProposalMessage
             decided_by(state, &key, decided)
         }
         edit => {
-            if edit_draft(draft, edit, auto_allow, review, defaults) {
+            // A child added on the card starts as one proposed in its repository without
+            // suggestions.
+            let app = &state.app;
+            let start = |repository: &RepositoryId| {
+                let added = ProposedChild {
+                    repository: repository.clone(),
+                    prompt: String::new(),
+                    title: String::new(),
+                    title_source: TitleSource::Given,
+                    base: None,
+                    suggested: Suggested::default(),
+                };
+                start_of(app, &current, review, &added)
+            };
+            if edit_draft(draft, edit, auto_allow, start, defaults) {
                 // The draft was found undecided on the current session above.
                 let _wanted = draft.split.check(&mut state.app, &current, &id, true);
                 draft.sync_picks(state.home.as_deref());
@@ -1381,15 +1417,14 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: ProposalMessage
 }
 
 /// Applies the edit `message` to `draft`; a child it adds grants permission requests without
-/// asking when `auto_allow`, reviews as `review` says and starts from the branch settings
-/// `branch`. Returns whether the
-/// children's branch settings changed, or children were added or removed, so the core checks
-/// them again.
+/// asking when `auto_allow`, starts from the backend, model, effort and review `start` and
+/// from the branch settings `branch`. Returns whether the children's branch settings changed,
+/// or children were added or removed, so the core checks them again.
 fn edit_draft(
     draft: &mut ProposalDraft,
     message: ProposalMessage,
     auto_allow: bool,
-    review: ReviewMode,
+    start: impl FnOnce(&RepositoryId) -> StartSettings,
     branch: BranchChoice,
 ) -> bool {
     match message {
@@ -1439,6 +1474,7 @@ fn edit_draft(
             removed
         }
         ProposalMessage::Add(repository) => {
+            let start = start(&repository);
             // The new child has nothing to show in a row yet, so its form opens.
             if draft.editing != Editing::All {
                 draft.editing = Editing::Row(draft.split.children.len());
@@ -1448,8 +1484,13 @@ fn edit_draft(
                 title: String::new(),
                 prompt: String::new(),
                 auto_allow,
-                review,
+                review: start.review,
                 branch,
+                backend: start.backend,
+                model: start.model,
+                effort: start.effort,
+                suggested: Suggested::default(),
+                picked: Picked::default(),
             });
             draft.prompts.push(text_editor::Content::new());
             true
