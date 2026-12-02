@@ -246,6 +246,28 @@ fn rules_match_backends_by_name_ignoring_case() {
 }
 
 #[test]
+fn rules_list_a_backend_named_twice_once() {
+    let mut configured = configured();
+    configured[0].name = "Claude Work".to_owned();
+    let settings = layer(
+        Some(&["claude-work", "copilot-private", "CLAUDE WORK"]),
+        None,
+    );
+    let rules = ProposalRules::new(&settings, &configured).unwrap();
+
+    let ids: Vec<&BackendId> = rules
+        .allowed_backends(&configured)
+        .iter()
+        .map(|info| &info.id)
+        .collect();
+    assert_eq!(ids, [&backend("claude-work"), &backend("copilot-private")]);
+    assert_eq!(
+        rules.note(&configured),
+        "Backends you may suggest: Claude Work, copilot-private."
+    );
+}
+
+#[test]
 fn rules_refuse_unconfigured_or_unlisted_backends() {
     let configured = configured();
     assert_eq!(

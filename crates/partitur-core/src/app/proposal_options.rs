@@ -9,12 +9,14 @@
 //! proposer's backend and the project allows that model; else the backend's first allowed
 //! model when the project restricts its models; else the agent's own default. Its effort is
 //! the suggested one when the model's reported efforts offer it, else the proposer's when the
-//! row runs the proposer's backend and model, else the agent's default. Its review is the
-//! suggested one, else the proposer's.
+//! row runs the proposer's backend and model and the model is not reported to offer no
+//! efforts, else the agent's default. Its review is the suggested one, else the proposer's.
 //!
 //! The models a backend offers are the ones the project allows when it restricts them, named
 //! as the agent reported them where it did, and otherwise the ones the agent reported within
-//! the last day; the efforts are always the reported ones. A project whose rules cannot be read
+//! the last day; an allowed model the agent did not report that is the proposer's own on its
+//! backend, spelled otherwise, takes the proposer's id. The efforts are always the reported
+//! ones. A project whose rules cannot be read
 //! restricts nothing here: its cards cannot be approved until the settings are fixed.
 
 use super::{App, AppError, ChildChoice};
@@ -84,6 +86,11 @@ impl App {
             .into_iter()
             .cloned()
             .collect();
+        let proposer = self.session(session)?;
+        let own = proposer
+            .model
+            .as_ref()
+            .filter(|_| proposer.backend == *backend);
         let cached = self.cached_models(backend);
         let (models, agent_default) = match rules.allowed_models(backend) {
             Some(allowed) => {
@@ -94,7 +101,12 @@ impl App {
                             .and_then(|cached| find_choice(cached, entry))
                             .cloned()
                             .unwrap_or_else(|| ConfigChoice {
-                                id: ConfigValueId::new(entry.clone()),
+                                id: own
+                                    .filter(|own| own.as_str().eq_ignore_ascii_case(entry))
+                                    .map_or_else(
+                                        || ConfigValueId::new(entry.clone()),
+                                        Clone::clone,
+                                    ),
                                 name: entry.clone(),
                             })
                     })
@@ -163,7 +175,7 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when `session` does not exist.
-    fn rules_of(&self, session: &SessionId) -> Result<ProposalRules, AppError> {
+    pub(crate) fn rules_of(&self, session: &SessionId) -> Result<ProposalRules, AppError> {
         let project = &self.session(session)?.project;
         Ok(self.proposal_rules(project).unwrap_or_default())
     }
@@ -187,6 +199,21 @@ impl App {
         if let Some(info) = wanted {
             return Ok(info.id.clone());
         }
+        self.default_row_backend(session, &rules)
+    }
+
+    /// The backend a row of `session` starts on when it suggests none the project `rules`
+    /// allow: the proposer's own backend for the session's proposals, or the first allowed
+    /// backend when the rules do not allow that one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `session` does not exist.
+    pub(crate) fn default_row_backend(
+        &self,
+        session: &SessionId,
+        rules: &ProposalRules,
+    ) -> Result<BackendId, AppError> {
         let default = self.child_backend(session)?;
         if rules.allows_backend(&default) {
             return Ok(default);
@@ -235,7 +262,8 @@ impl App {
     }
 
     /// The effort a row on `backend` running `model` that suggests `suggested` runs at,
-    /// following the `proposer`'s effort where given.
+    /// following the `proposer`'s effort where given; the agent's default when the model is
+    /// reported to offer no efforts.
     pub(crate) fn row_effort(
         &self,
         backend: &BackendId,
@@ -247,6 +275,9 @@ impl App {
         let efforts = self.cached_efforts(backend, model);
         if let Some(effort) = chosen(efforts, suggested.effort.as_deref()) {
             return Some(effort);
+        }
+        if efforts.is_some_and(<[ConfigChoice]>::is_empty) {
+            return None;
         }
         proposer
             .filter(|proposer| {

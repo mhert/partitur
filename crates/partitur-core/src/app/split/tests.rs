@@ -3929,7 +3929,7 @@ fn a_restricted_backend_starts_on_its_first_allowed_model() {
 }
 
 #[test]
-fn a_restricted_model_keeps_the_proposers_when_it_is_allowed() {
+fn a_restricted_model_keeps_the_proposers_id_and_effort_when_it_is_allowed() {
     let (_dir, fixture, parent) =
         on_two_backends(None, Some(&["claude-work/sonnet", "claude-work/HAIKU"]));
 
@@ -3938,7 +3938,78 @@ fn a_restricted_model_keeps_the_proposers_when_it_is_allowed() {
         .proposal_start(&parent, &suggesting_child(Suggested::default()))
         .unwrap();
 
-    assert_eq!(start.model, value("HAIKU"));
+    assert_eq!(start.model, value("haiku"));
+    assert_eq!(start.effort, value("low"));
+    let options = fixture
+        .app
+        .proposal_options(&parent, &backend_id("claude-work"), None)
+        .unwrap();
+    assert_eq!(
+        options.models,
+        Some(vec![
+            ConfigChoice {
+                id: ConfigValueId::new("sonnet"),
+                name: "sonnet".into(),
+            },
+            ConfigChoice {
+                id: ConfigValueId::new("haiku"),
+                name: "HAIKU".into(),
+            },
+        ])
+    );
+}
+
+#[test]
+fn a_restricted_model_of_another_backend_keeps_the_settings_spelling() {
+    let (_dir, fixture, parent) = on_two_backends(None, Some(&["copilot-private/HAIKU"]));
+
+    let options = fixture
+        .app
+        .proposal_options(&parent, &backend_id("copilot-private"), None)
+        .unwrap();
+
+    assert_eq!(
+        options.models,
+        Some(vec![ConfigChoice {
+            id: ConfigValueId::new("HAIKU"),
+            name: "HAIKU".into(),
+        }])
+    );
+}
+
+#[test]
+fn a_model_without_efforts_starts_at_the_agents_default_effort() {
+    let (_dir, mut fixture, parent) = on_two_backends(None, None);
+    cache(&mut fixture, "claude-work", &["haiku"], "haiku", &[]);
+
+    let start = fixture
+        .app
+        .proposal_start(&parent, &suggesting_child(Suggested::default()))
+        .unwrap();
+
+    assert_eq!(start.model, value("haiku"));
+    assert_eq!(start.effort, None);
+}
+
+#[test]
+fn a_model_is_refused_against_the_backend_the_card_starts_on() {
+    let (_dir, mut fixture, parent) =
+        on_two_backends(Some(&["copilot-private"]), Some(&["copilot-private/gpt-5"]));
+
+    let answer = call_propose(
+        &mut fixture,
+        &parent,
+        vec![suggesting_child(wish(None, Some("haiku"), None))],
+    );
+
+    assert_eq!(
+        answer,
+        Err(
+            "model \"haiku\" is not allowed for copilot-private in this project; allowed: gpt-5"
+                .to_owned()
+        )
+    );
+    assert!(fixture.app.no_proposals());
 }
 
 #[test]

@@ -3422,8 +3422,8 @@ impl App {
     }
 
     /// Why `proposer` may not propose `children`: the first refusal of a child's suggestions
-    /// by the rules of its project, the model checked against the backend the children run on
-    /// unless a child suggests another; `None` when every child may be proposed.
+    /// by the rules of its project, the model checked against the backend a card's row starts
+    /// on unless a child suggests another; `None` when every child may be proposed.
     ///
     /// # Errors
     ///
@@ -3434,7 +3434,7 @@ impl App {
         children: &[ProposedChild],
     ) -> Result<Option<String>, AppError> {
         let project = &self.session(proposer)?.project;
-        let default = self.child_backend(proposer)?;
+        let default = self.default_row_backend(proposer, &self.rules_of(proposer)?)?;
         Ok(children
             .iter()
             .find_map(|child| self.refused_suggestion(project, &default, &child.suggested)))

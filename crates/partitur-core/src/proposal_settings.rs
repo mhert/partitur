@@ -176,6 +176,7 @@ pub(crate) fn configured_backend<'a>(
 
 impl ProposalRules {
     /// The rules `project` sets, over the `configured` backends.
+    /// A backend `backends` names twice, by id or by name, is allowed once, at its first place.
     ///
     /// # Errors
     ///
@@ -190,7 +191,9 @@ impl ProposalRules {
                     let info = configured_backend(configured, name).ok_or_else(|| {
                         format!("backends names {name}, which is not a configured backend")
                     })?;
-                    ids.push(info.id.clone());
+                    if !ids.contains(&info.id) {
+                        ids.push(info.id.clone());
+                    }
                 }
                 Some(ids)
             }
