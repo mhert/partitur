@@ -142,8 +142,9 @@ impl App {
 
     /// `propose_session`: records one proposed session in `repository`, the caller's own when
     /// it is `None` (for a session of the whole project, the repository an orchestrator
-    /// would work on), with the cleaned `title`, `prompt`, suggested `base` and other `suggested` settings, and answers at
-    /// once as `propose_children` does. A blank title is derived from the prompt.
+    /// would work on), with the cleaned `title`, `prompt`, suggested `base` and other
+    /// `suggested` settings, and answers at once as `propose_children` does. A blank title is
+    /// derived from the prompt.
     ///
     /// The call is refused, and nothing recorded, when the prompt is blank, the repository is
     /// not one of the project's, the caller names none and the project has none, or it

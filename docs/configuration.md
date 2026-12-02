@@ -374,8 +374,8 @@ All of the settings are given the same way:
 
 - The project and repository levels live in the project's `settings.toml`, in these sections:
   `[project]`, `[repository.<name>]` and `[repository.<name>.folder."<path>"]`. Every value
-  is a string, but the lists of `notify`, `backends` and `models`, which are lists of strings. No setting can be set for a folder
-  yet.
+  is a string, but the lists of `notify`, `backends` and `models`, which are lists of strings.
+  No setting can be set for a folder yet.
 
   ```toml
   [project]

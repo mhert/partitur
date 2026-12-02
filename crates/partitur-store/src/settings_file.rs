@@ -1,9 +1,9 @@
 //! A project's `settings.toml`: its template and how it is read.
 //!
 //! The file has the sections `[project]`, `[repository.<name>]` and
-//! `[repository.<name>.folder."<path>"]`. Every setting value is a string, but the lists of `notify`, `backends` and
-//! `models`, which are lists of strings. Reading reports the
-//! first mistake with the section it is in, so the user can find it in the file.
+//! `[repository.<name>.folder."<path>"]`. Every setting value is a string, but the lists of
+//! `notify`, `backends` and `models`, which are lists of strings. Reading reports the first
+//! mistake with the section it is in, so the user can find it in the file.
 
 use partitur_core::{Level, ProjectSettings, RepositoryId, RepositorySettings, SettingsLayer};
 use toml::{Table, Value};

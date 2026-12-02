@@ -162,13 +162,13 @@ sheet`. The sheet picks the session's settings before it exists.
 A plain session (neither an orchestrator nor a child) may propose a new session of its
 project with Partitur's
 `propose_session(title, prompt, repository?, base?, backend?, model?, effort?, review?, folder?, branch?, branch_name?)`
-tool, for work that should run on its own, such as a hand-off. The tool is not offered to an orchestrator or
-a child. A blank prompt is refused (`propose_session needs a prompt`), as is a repository that
-is not one of the project's. `repository` defaults to the session's own, or the repository an
-orchestrator would work on for a session of the whole project; a project without any is
-refused (`this project has no repository to start a session in`). A blank title is derived
-from the prompt. The call answers `proposal recorded, awaiting approval` at once, and the
-agent ends its turn.
+tool, for work that should run on its own, such as a hand-off. The tool is not offered to an
+orchestrator or a child. A blank prompt is refused (`propose_session needs a prompt`), as is a
+repository that is not one of the project's. `repository` defaults to the session's own, or
+the repository an orchestrator would work on for a session of the whole project; a project
+without any is refused (`this project has no repository to start a session in`). A blank
+title is derived from the prompt. The call answers `proposal recorded, awaiting approval` at
+once, and the agent ends its turn.
 
 The other arguments suggest the new session's settings, each of which you can change on the
 card, and what the agent leaves out follows the proposer. `backend` names a backend of
@@ -180,9 +180,10 @@ model and effort (by id or name, in any case), `review` is `none`, `each_unit` o
 starts from its default instead and says so (see below). Only a backend or model the project
 does not allow refuses the call, and records nothing, with `backend "<x>" is not allowed in this
 project; allowed: <a>, <b>` or `model "<x>" is not allowed for <backend> in this project;
-allowed: <a>, <b>`. The tool's description names the backends the project allows and, for a
-backend whose models it restricts, the allowed models (the `backends` and `models` settings of
-[Configuration](configuration.md)).
+allowed: <a>, <b>`; a model is checked against the suggested backend, else the one the card's
+row would start on (see below). The tool's description names the backends the project allows
+and, for a backend whose models it restricts, the allowed models (the `backends` and `models`
+settings of [Configuration](configuration.md)).
 
 - The proposal appears in the proposer's transcript as the one-row `Proposed session` card,
   headed `1 new session`. It is the card of [Orchestration](orchestration.md) with one row:
@@ -193,24 +194,30 @@ backend whose models it restricts, the allowed models (the `backends` and `model
 - The row's `Backend` picker offers the backends the project allows. It starts on the backend
   the agent suggested when that is one of them, else on the proposer's (the default backend
   when the proposer's is no longer configured), and on the first allowed backend when the
-  project does not allow that one. Picking another backend starts the model and effort again
-  from the agent's suggestion for it, or else from the agent's default.
+  project does not allow that one. The project's `backends` setting lists a backend named twice
+  once. Picking another backend starts the model and effort again from the agent's suggestion
+  for it, else from the first allowed model where the project restricts that backend's models,
+  and else from the agent's default.
 - The `Model` picker offers `agent default` first and then the models the backend's agent
   reported. Partitur starts no agent for a card: it remembers, in memory and for 24 hours, the
   models and efforts every running session of a backend reports (the new-session sheet's
-  included), and forgets them when it quits. Without such a list the model reads, dimmed, as
-  what the session would start with, with `models unknown — start a session on <backend> to
-  list them`. Where the project restricts a backend's models, the picker offers exactly those,
-  with no `agent default`, since that model may not be allowed. The row starts on the model the
-  agent suggested when the list offers it, else on the proposer's when it runs on the
-  proposer's backend and the project allows that model, else on the first allowed model where
-  the project restricts them, and else on `agent default`.
+  included), and forgets them when it quits. Without such a list the model shows in a frame
+  that cannot be opened, as what the session would start with, beside the dim hint `models
+  unknown — start a session on <backend> to list them`. Where the project restricts a backend's
+  models, the picker offers exactly those, with no `agent default`, since that model may not be
+  allowed; an allowed model no agent reported that is the proposer's own, spelled otherwise,
+  is the proposer's. The row starts on the model the agent suggested when the list offers it,
+  else on the proposer's when it runs on the proposer's backend and the project allows that
+  model, else on the first allowed model where the project restricts them, and else on `agent
+  default`.
 - The `Effort` picker offers `agent default` and then the efforts the agent reported for the
-  row's model, and reads `efforts unknown` without them; with `agent default` as the model, or
-  a model without efforts, it reads `agent default` and no effort is sent. The row starts on the suggested effort when the model offers it, else
-  on the proposer's when the row runs the proposer's backend and model, else on the agent's
-  default. Picking another model keeps the effort where the new model offers it.
-- The `Review` picker starts on the suggested review, else on the proposer's.
+  row's model, and shows the effort beside the dim hint `efforts unknown` without them; with
+  `agent default` as the model, or a model without efforts, it reads `agent default` and no
+  effort is sent. The row starts on the suggested effort when the model offers it, else on the
+  proposer's when the row runs the proposer's backend and model and that model is not known to
+  offer no efforts, else on the agent's default. Picking another model keeps the effort where
+  the new model offers it.
+- The `Review` switch starts on the suggested review, else on the proposer's.
 - A suggestion the row cannot use (a backend that is not configured, a model or effort the
   lists do not offer, or no list at all) leaves the row on its default and shows a dim note
   under the pickers, such as `asked for model "opus-9"`. When a session reports a list that
