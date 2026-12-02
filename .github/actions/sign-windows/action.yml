@@ -86,6 +86,31 @@ runs:
       with:
         name: ${{ inputs.artifact }}
         path: to-sign
+    - name: Pad compound files to whole sectors
+      # An MSI is a compound file. WiX writes large ones with 4096-byte sectors and ends the file
+      # wherever the last sector's data ends, which the spec allows: a short last sector reads
+      # as if padded with zeros. super-simply-sign 0.1.1 refuses that ("sector N lies beyond the
+      # end of the file"), so the file is padded with those zeros first. That changes neither a
+      # stream nor what the signature covers, and the action writes the whole file anew anyway.
+      if: steps.mode.outputs.signed == 'true'
+      shell: pwsh
+      run: |
+        foreach ($file in Get-ChildItem -LiteralPath to-sign -Recurse -File) {
+          $stream = [IO.File]::Open($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite)
+          try {
+            $header = [byte[]]::new(0x20)
+            if ($stream.Read($header, 0, $header.Length) -lt $header.Length) { continue }
+            # The compound file signature D0 CF 11 E0 A1 B1 1A E1, then the sector shift at 0x1E.
+            $magic = [Convert]::ToHexString($header, 0, 8)
+            if ($magic -ne 'D0CF11E0A1B11AE1') { continue }
+            $sectorSize = [int64]1 -shl [BitConverter]::ToUInt16($header, 0x1E)
+            $rest = $stream.Length % $sectorSize
+            if ($rest -ne 0) {
+              $stream.SetLength($stream.Length + $sectorSize - $rest)
+              Write-Output "padded $($file.Name) by $($sectorSize - $rest) bytes to whole $sectorSize-byte sectors"
+            }
+          } finally { $stream.Dispose() }
+        }
     - name: Sign
       # The action reads only the inputs below, all documented in its action.yml at this commit.
       # It masks the seed and every one-time code it derives, talks to cloudsign.webnotarius.pl
