@@ -215,6 +215,11 @@ pub enum AppError {
     /// The branch settings picked in the new-session sheet cannot be used.
     #[error("cannot use these branch settings: {0}")]
     Workspace(String),
+    /// The project's `backends` or `models` setting cannot be used: it names a backend that is
+    /// not configured or not allowed, or a model entry without its backend. The text is the
+    /// reason alone.
+    #[error("{0}")]
+    ProjectRules(String),
     /// What a create made could not be undone, so a worktree or branch it made may be left
     /// in the repository.
     #[error("could not undo the branch work in {repository}: {error}")]

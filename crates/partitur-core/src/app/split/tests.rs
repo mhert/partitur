@@ -4183,15 +4183,11 @@ fn invalid_rules_stop_the_card() {
 
     let checked = fixture.app.check_split(&parent, &id, &two_choices());
 
-    match checked {
-        Err(AppError::Workspace(reason)) => {
-            assert_eq!(
-                reason,
-                "backends names nope, which is not a configured backend"
-            );
-        }
-        other => panic!("{other:?}"),
-    }
+    // The card shows the error as it is, so its text is the reason alone.
+    assert_eq!(
+        checked.unwrap_err().to_string(),
+        "backends names nope, which is not a configured backend"
+    );
 }
 
 #[test]

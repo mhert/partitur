@@ -203,8 +203,8 @@ impl App {
     /// Returns [`AppError::UnknownSession`] when no such session exists,
     /// [`AppError::UnknownProposal`] when its loaded transcript has no undecided proposal
     /// `proposal`, [`AppError::Store`] when the project's settings cannot be read and
-    /// [`AppError::Workspace`] with the reason when its `backends` or `models` setting cannot be
-    /// used; nothing is read then.
+    /// [`AppError::ProjectRules`] with the reason when its `backends` or `models` setting cannot
+    /// be used; nothing is read then.
     pub fn check_split(
         &mut self,
         session: &SessionId,
@@ -467,7 +467,7 @@ impl App {
         let project = self.project(&self.session(session)?.project)?.clone();
         let settings = self.project_settings(&project.id)?.clone();
         self.proposal_rules(&project.id)
-            .map_err(AppError::Workspace)?;
+            .map_err(AppError::ProjectRules)?;
         let split = self
             .splits
             .entry(proposal.clone())
