@@ -40,6 +40,8 @@ struct Fixture {
     files: partitur_core::testing::MemoryFiles,
     /// The store the app saves to, for loading it again.
     memory: MemoryStore,
+    /// The app's clock.
+    clock: partitur_core::testing::FixedClock,
     session: SessionId,
     root: PathBuf,
     _dir: TempDir,
@@ -114,6 +116,7 @@ fn fixture_full(
         memory.set_default_settings(settings);
     }
     let files = partitur_core::testing::MemoryFiles::on_disk().with_settings_from(memory.clone());
+    let clock = partitur_core::testing::FixedClock::default();
     let app = App::load(
         Box::new(backend.clone()),
         Box::new(memory.clone()),
@@ -123,7 +126,7 @@ fn fixture_full(
         backends,
         default,
         GlobalSettings::default(),
-        Box::new(partitur_core::testing::FixedClock::default()),
+        Box::new(clock.clone()),
     )
     .unwrap();
     let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
@@ -168,6 +171,7 @@ fn fixture_full(
         git,
         files,
         memory,
+        clock,
         session,
         root,
         _dir: dir,
@@ -1780,6 +1784,7 @@ fn sibling_fixture() -> Fixture {
     let (backends, default) = single_claude();
     let memory = MemoryStore::new();
     let files = partitur_core::testing::MemoryFiles::on_disk().with_settings_from(memory.clone());
+    let clock = partitur_core::testing::FixedClock::default();
     let app = App::load(
         Box::new(backend.clone()),
         Box::new(memory.clone()),
@@ -1789,7 +1794,7 @@ fn sibling_fixture() -> Fixture {
         backends,
         default,
         GlobalSettings::default(),
-        Box::new(partitur_core::testing::FixedClock::default()),
+        Box::new(clock.clone()),
     )
     .unwrap();
     let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
@@ -1823,6 +1828,7 @@ fn sibling_fixture() -> Fixture {
         git,
         files,
         memory,
+        clock,
         session,
         root,
         _dir: dir,
@@ -2437,6 +2443,7 @@ impl Fixture {
             git,
             files,
             memory,
+            clock,
             session,
             root,
             _dir: dir,
@@ -2454,7 +2461,7 @@ impl Fixture {
             backends,
             default,
             GlobalSettings::default(),
-            Box::new(partitur_core::testing::FixedClock::default()),
+            Box::new(clock.clone()),
         )
         .unwrap();
         app.select_session(session.clone()).unwrap();
@@ -2468,6 +2475,7 @@ impl Fixture {
             git,
             files,
             memory,
+            clock,
             session,
             root,
             _dir: dir,
@@ -2775,4 +2783,78 @@ fn a_failed_probe_falls_back_to_the_hint() {
         fixture.count("models unknown — start a session on claude to list them"),
         1
     );
+}
+
+impl Fixture {
+    /// The folder of the last session started on any backend.
+    fn last_folder(&self) -> PathBuf {
+        self.backend
+            .calls()
+            .iter()
+            .rev()
+            .find_map(|call| match call {
+                Call::NewSession { cwd, .. } => Some(cwd.clone()),
+                _ => None,
+            })
+            .unwrap()
+    }
+}
+
+/// The folder the probe starts in when the orchestrator's card has an `api` row and a second
+/// orchestrator's card a `web` row, both on `claude`, once the model lists they started from
+/// expired; with the second orchestrator shown when `second`, else the first.
+fn probe_folder_showing(second: bool) -> PathBuf {
+    let mut fixture = fixture();
+    let effort = partitur_core::ConfigOption {
+        id: partitur_core::ConfigId::new("effort"),
+        name: "Effort".into(),
+        category: partitur_core::ConfigCategory::Effort,
+        current: partitur_core::ConfigValueId::new("low"),
+        choices: choices(&["low"]),
+    };
+    fixture.report(vec![model_option("opus", &["opus"]), effort]);
+    fixture.propose_suggesting(partitur_core::Suggested::default());
+    fixture.settle();
+    let project = fixture.state.app.tree().projects[0].id.clone();
+    let other = fixture
+        .state
+        .app
+        .new_session(project, Scope::Project)
+        .unwrap();
+    apply(&mut fixture.state, [Message::SelectSession(other.clone())]);
+    let proposed = TranscriptRecord::ChildrenProposed {
+        id: ProposalId::new(),
+        children: vec![ProposedChild {
+            suggested: partitur_core::Suggested::default(),
+            repository: repository("web"),
+            prompt: "Show the endpoint's data".into(),
+            title: "Web page".into(),
+            title_source: partitur_core::TitleSource::Given,
+            base: None,
+        }],
+    };
+    feed(&mut fixture.state, &other, proposed);
+    fixture.settle();
+    assert_eq!(fixture.state.session.proposals.len(), 2);
+    let before = fixture.new_sessions();
+
+    fixture.clock.advance(24 * 60 * 60 + 1);
+    let shown = if second {
+        other
+    } else {
+        fixture.session.clone()
+    };
+    apply(&mut fixture.state, [Message::SelectSession(shown)]);
+
+    assert_eq!(fixture.new_sessions(), before + 1);
+    fixture.last_folder()
+}
+
+#[test]
+fn the_shown_sessions_cards_pick_the_probes_folder() {
+    // Each fixture holds its drafts in a map of its own, so several cover their orders.
+    for _ in 0..4 {
+        assert!(probe_folder_showing(false).ends_with("api"));
+        assert!(probe_folder_showing(true).ends_with("web"));
+    }
 }

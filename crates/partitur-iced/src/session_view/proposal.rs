@@ -39,12 +39,13 @@
 //! time the drafts are synced, a suggested model or effort the user did not pick is taken once
 //! an agent of the child's backend reports it ([`SplitDraft::settle`]). Each time drafts are
 //! synced, edited or dropped, the core learns the backend, repository and model of every child
-//! of every draft, of any session ([`App::sync_probes`]), so that it fetches the model lists
-//! the rows lack with a background agent and closes that agent once no row needs it. The core
-//! checks the children in their own repositories when the draft is made, after every edit of
-//! their backend, model, effort, review or branch settings and after every git answer, never
-//! while drawing, since a check can ask git again. A row says `loading…` until git has described
-//! its repository, and else why the child cannot start, if it cannot, in the failure colour.
+//! of every draft, of any session, the shown session's first ([`App::sync_probes`]), so that it
+//! fetches the model lists the rows lack with a background agent and closes that agent once no
+//! row needs it. The core checks the children in their own repositories when the draft is made,
+//! after every edit of their backend, model, effort, review or branch settings and after every
+//! git answer, never while drawing, since a check can ask git again. A row says `loading…` until
+//! git has described its repository, and else why the child cannot start, if it cannot, in the
+//! failure colour.
 //! `Approve split` and Enter do nothing while any child is loading or has a problem; while one
 //! has a problem, a line over the buttons names the first such child's repository and its
 //! problem, and how many more children have one, so the reason shows even when that row is
@@ -384,12 +385,22 @@ fn make_drafts(state: &mut State) {
 
 /// Tells the core which backend, repository and model every child of every draft runs, so
 /// that it fetches the model lists the cards lack in the background and closes the agents no
-/// card needs any more; called whenever drafts are made, edited or dropped.
+/// card needs any more; called whenever drafts are made, edited or dropped. The shown
+/// session's drafts come first and the others after them in a fixed order (by proposer, then
+/// proposal), so that an agent several rows want starts in the folder of the same one every
+/// time.
 fn sync_probes(state: &mut State) {
-    let wants: Vec<ProbeWant> = state
-        .session
-        .proposals
-        .iter()
+    let shown = state.app.current_session();
+    let mut drafts: Vec<_> = state.session.proposals.iter().collect();
+    drafts.sort_by_cached_key(|((session, id), _)| {
+        (
+            Some(session) != shown.as_ref(),
+            session.to_string(),
+            id.to_string(),
+        )
+    });
+    let wants: Vec<ProbeWant> = drafts
+        .into_iter()
         .flat_map(|((session, _), draft)| {
             draft.split.children.iter().map(|child| ProbeWant {
                 session: session.clone(),
