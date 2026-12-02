@@ -428,3 +428,17 @@ fn a_model_without_efforts_has_an_empty_list() {
         Some(&[][..])
     );
 }
+
+#[test]
+fn suggested_branch_ignores_a_name_for_an_as_is_checkout() {
+    let kept = suggested_branch(
+        checked_out(),
+        &Suggested {
+            branch: Some(BranchKind::AsIs),
+            branch_name: Some("fix-x".into()),
+            ..Suggested::default()
+        },
+    );
+
+    assert_eq!(kept, checked_out());
+}
