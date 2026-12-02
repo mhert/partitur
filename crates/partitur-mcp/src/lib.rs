@@ -4,7 +4,8 @@
 //! hands every call it receives on as a [`ToolCall`]. Answering the call's reply answers
 //! the agent; a call that is not answered within [`ANSWER_TIMEOUT`] fails. The `show_html` tool
 //! is offered only after [`HtmlOffer::enable`], which the application calls once a widget
-//! engine runs; `show_svg` is always offered.
+//! engine runs; `show_svg` is always offered. The descriptions of a session's proposal tools
+//! end with its note from [`ToolServer::tool_notes`], which the application writes.
 
 mod reply;
 mod server;
@@ -18,7 +19,7 @@ use std::time::Duration;
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use futures::channel::oneshot;
-use partitur_core::{SessionId, ToolCall, ToolRole};
+use partitur_core::{SessionId, ToolCall, ToolNotes, ToolRole};
 use thiserror::Error;
 use tokio::net::TcpListener;
 
@@ -85,6 +86,7 @@ impl HtmlOffer {
 pub struct ToolServer {
     urls: SessionUrls,
     html: HtmlOffer,
+    notes: ToolNotes,
     /// Dropping it tells the server to stop.
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
@@ -107,7 +109,8 @@ impl ToolServer {
         let (calls, receiver) = unbounded();
         let (stop, stopped) = oneshot::channel::<()>();
         let html = HtmlOffer::default();
-        let router = server::router(calls, ANSWER_TIMEOUT, html.clone());
+        let notes = ToolNotes::default();
+        let router = server::router(calls, ANSWER_TIMEOUT, html.clone(), notes.clone());
         let thread = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())
             .spawn(move || {
@@ -126,6 +129,7 @@ impl ToolServer {
             Self {
                 urls: SessionUrls { base },
                 html,
+                notes,
                 stop: Some(stop),
                 thread: Some(thread),
             },
@@ -136,6 +140,12 @@ impl ToolServer {
     /// The switch that makes the server offer `show_html`, shared with the server.
     pub fn html_offer(&self) -> HtmlOffer {
         self.html.clone()
+    }
+
+    /// The notes of the sessions' proposal tools, shared with the server, which the
+    /// application writes.
+    pub fn tool_notes(&self) -> ToolNotes {
+        self.notes.clone()
     }
 
     /// Where each session reaches the server.
@@ -238,6 +248,24 @@ mod tests {
         assert!(!offered(&exchange(&url, &body).unwrap()));
         server.html_offer().enable();
         assert!(offered(&exchange(&url, &body).unwrap()));
+    }
+
+    #[test]
+    fn the_server_lists_the_notes_written_to_its_tool_notes() {
+        let (server, _calls) = ToolServer::start().unwrap();
+        let session = SessionId::new();
+        let url = server.urls().session_url(&session, ToolRole::Plain);
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
+        let noted = |response: &str| response.contains("Backends you may suggest: a.");
+
+        assert!(!noted(&exchange(&url, &body).unwrap()));
+        server
+            .tool_notes()
+            .replace(std::collections::HashMap::from([(
+                session,
+                "Backends you may suggest: a.".to_owned(),
+            )]));
+        assert!(noted(&exchange(&url, &body).unwrap()));
     }
 
     #[tokio::test]

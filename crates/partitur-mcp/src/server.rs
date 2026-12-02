@@ -12,7 +12,10 @@
 //! `show_svg` and `show_html` drawing tools and the `ask_user` tool last. `show_html` is
 //! listed and served only once the server's [`HtmlOffer`] is enabled, that is, while a widget
 //! engine runs; before that a call of it is an error result, `HTML cannot be shown here`. Only the orchestrator URL also lists and serves
-//! the orchestration tools, before the workflow tools, and the run-level workflow tools. A call of a tool the
+//! the orchestration tools, before the workflow tools, and the run-level workflow tools. The
+//! descriptions of `propose_session` and `propose_children` end with the session's note from
+//! the server's [`ToolNotes`], which names the backends and models its project allows a
+//! proposal to suggest, when it has one. A call of a tool the
 //! URL does not list is an unknown tool. The server holds no tool of its own: every listed
 //! schema is core's `ToolName::input_schema` and every call is read by core's `tools::parse` or
 //! `workflow::parse`. A call is parsed, sent on as a [`ToolCall`] and
@@ -32,7 +35,8 @@ use futures::channel::mpsc::UnboundedSender;
 use partitur_core::tools as catalog;
 use partitur_core::workflow;
 use partitur_core::{
-    MAX_DRAWING_BYTES, PartiturTool, SessionId, TOOL_SERVER, ToolCall, ToolName, ToolRole,
+    MAX_DRAWING_BYTES, PartiturTool, SessionId, TOOL_SERVER, ToolCall, ToolName, ToolNotes,
+    ToolRole,
 };
 use serde_json::{Value, json};
 
@@ -65,6 +69,7 @@ struct Server {
     calls: UnboundedSender<ToolCall>,
     answer_timeout: Duration,
     html: HtmlOffer,
+    notes: ToolNotes,
 }
 
 /// Builds the tool server: `POST /{session}` takes the JSON-RPC messages of one plain
@@ -72,11 +77,13 @@ struct Server {
 /// `POST /{session}/child` those of a child, `GET` on any of them is
 /// refused with `405` and every other path is `404`. A tool call is sent on `calls` and
 /// waits `answer_timeout` for its answer. `show_html` is listed and served only once `html` is
-/// enabled. A body over [`MAX_BODY_BYTES`] is refused with `413`.
+/// enabled. A session's note in `notes` follows the descriptions of its proposal tools. A body
+/// over [`MAX_BODY_BYTES`] is refused with `413`.
 pub(crate) fn router(
     calls: UnboundedSender<ToolCall>,
     answer_timeout: Duration,
     html: HtmlOffer,
+    notes: ToolNotes,
 ) -> Router {
     Router::new()
         .route("/{session}", post(handle_plain))
@@ -87,6 +94,7 @@ pub(crate) fn router(
             calls,
             answer_timeout,
             html,
+            notes,
         })
 }
 
@@ -135,7 +143,10 @@ async fn handle(server: &Server, session: &str, message: &Value, role: ToolRole)
     let outcome = match method {
         "initialize" => Ok(initialize(params)),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({ "tools": tools(role, server.html.enabled()) })),
+        "tools/list" => {
+            let note = server.notes.note(&session);
+            Ok(json!({ "tools": tools(role, server.html.enabled(), note.as_deref()) }))
+        }
         "tools/call" => {
             let name = params
                 .get("name")
@@ -172,13 +183,22 @@ fn initialize(params: &Value) -> Value {
 /// The tools the server offers a session in `role`, as `tools/list` describes them: the
 /// orchestration tools of [`catalog::offered`] for an orchestrator, then the workflow
 /// tools, then the other tools of [`catalog::offered`] for the role in the order of
-/// [`ToolName::ALL`], without `show_html` unless `html` is set.
-fn tools(role: ToolRole, html: bool) -> Value {
+/// [`ToolName::ALL`], without `show_html` unless `html` is set. The session's `note`, when it
+/// has one, follows the descriptions of `propose_session` and `propose_children` after a blank
+/// line.
+fn tools(role: ToolRole, html: bool, note: Option<&str>) -> Value {
     let orchestrator = role == ToolRole::Orchestrator;
     let listed = |tool: ToolName| {
+        let description = tool.spec().description_for(role);
+        let description = match note {
+            Some(note) if matches!(tool, ToolName::ProposeSession | ToolName::ProposeChildren) => {
+                format!("{description}\n\n{note}")
+            }
+            _ => description.to_owned(),
+        };
         json!({
             "name": tool.as_str(),
-            "description": tool.spec().description_for(role),
+            "description": description,
             "inputSchema": tool.input_schema(role),
         })
     };

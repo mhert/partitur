@@ -308,6 +308,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
     let (tool_server, tool_calls) = ToolServer::start()?;
     let urls = tool_server.urls();
     let html_offer = tool_server.html_offer();
+    let tool_notes = tool_server.tool_notes();
     let tool_url = move |session: &_, role| urls.session_url(session, role);
     // Without the shell, and off Windows, the backends resolve now, so a missing command
     // stops the start as before; when the shell is asked, and always on Windows, they resolve
@@ -363,6 +364,8 @@ fn start(command: &Command) -> anyhow::Result<()> {
         global,
         Box::new(partitur_core::process::SystemClock),
     )?;
+    // The tool server reads the note of each session's proposal tools, which the app writes.
+    app.set_tool_notes(tool_notes);
     backfill.start();
     if let Some(folder) = project_to_open(command, env::var_os("PARTITUR_OPEN")) {
         // Scanned in the background like a picked folder: the project shows once the scan

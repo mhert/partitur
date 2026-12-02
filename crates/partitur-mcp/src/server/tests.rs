@@ -5,6 +5,8 @@
     clippy::indexing_slicing
 )]
 
+use std::collections::HashMap;
+
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use futures::StreamExt;
@@ -13,7 +15,7 @@ use http_body_util::BodyExt;
 use partitur_core::{
     Drawing, DrawingKind, GateDecision, ModuleEvent, OrchestratorTool, PeerTool, ProposedChild,
     Question, QuestionOption, RepositoryId, SessionId, SessionTool, SuperpowersV7Event, TOO_LARGE,
-    TitleSource,
+    TitleSource, ToolNotes,
 };
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -26,16 +28,19 @@ struct Harness {
     calls: UnboundedReceiver<ToolCall>,
     session: SessionId,
     html: HtmlOffer,
+    notes: ToolNotes,
 }
 
 fn harness_with(answer_timeout: Duration) -> Harness {
     let (sender, calls) = unbounded();
     let html = HtmlOffer::default();
+    let notes = ToolNotes::default();
     Harness {
-        router: router(sender, answer_timeout, html.clone()),
+        router: router(sender, answer_timeout, html.clone(), notes.clone()),
         calls,
         session: SessionId::new(),
         html,
+        notes,
     }
 }
 
@@ -1471,7 +1476,7 @@ async fn a_call_nobody_receives_fails_at_once() {
         router,
         calls,
         session,
-        html: _,
+        ..
     } = harness;
     drop(calls);
     let body = call("propose_children", &propose_api()).to_string();
@@ -1617,9 +1622,9 @@ fn tools_list_matches_its_snapshot_for_every_role() {
         ),
     ] {
         let without: Value = serde_json::from_str(without).unwrap();
-        assert_eq!(tools(role, false), without, "{role:?}");
+        assert_eq!(tools(role, false, None), without, "{role:?}");
         let with: Value = serde_json::from_str(with).unwrap();
-        assert_eq!(tools(role, true), with, "{role:?} with HTML");
+        assert_eq!(tools(role, true, None), with, "{role:?} with HTML");
     }
 }
 
@@ -1814,4 +1819,48 @@ async fn a_body_over_the_body_limit_is_refused_with_413() {
 
     assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
     assert!(next_call(&mut harness).await.is_none());
+}
+
+#[tokio::test]
+async fn a_sessions_note_follows_the_proposal_tools_description() {
+    let harness = harness();
+    harness
+        .notes
+        .replace(HashMap::from([(harness.session.clone(), "N".to_owned())]));
+    let description = |tool: ToolName, role| tool.spec().description_for(role).to_owned();
+
+    let plain = post_plain(&harness, &list()).await;
+    let orchestrator = post(&harness, &list()).await;
+    let other = Harness {
+        session: SessionId::new(),
+        ..harness
+    };
+    let another = post_plain(&other, &list()).await;
+
+    assert_eq!(
+        listed(&plain, "propose_session")["description"],
+        format!(
+            "{}\n\nN",
+            description(ToolName::ProposeSession, ToolRole::Plain)
+        )
+    );
+    assert_eq!(
+        listed(&orchestrator, "propose_children")["description"],
+        format!(
+            "{}\n\nN",
+            description(ToolName::ProposeChildren, ToolRole::Orchestrator)
+        )
+    );
+    assert_eq!(
+        listed(&plain, "list_sessions")["description"],
+        description(ToolName::ListSessions, ToolRole::Plain)
+    );
+    assert_eq!(
+        listed(&orchestrator, "send_to_child")["description"],
+        description(ToolName::SendToChild, ToolRole::Orchestrator)
+    );
+    assert_eq!(
+        listed(&another, "propose_session")["description"],
+        description(ToolName::ProposeSession, ToolRole::Plain)
+    );
 }
