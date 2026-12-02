@@ -4,8 +4,9 @@
 //! suggestions travel with the stored [`ProposedChild`](crate::ProposedChild) as [`Suggested`],
 //! and a proposal recorded before they existed reads without any. A setting left out follows
 //! the proposer, and the user can change every one on the proposal's card. The functions here
-//! turn a suggestion into the values the card starts from, and never refuse one: a name that
-//! matches nothing is ignored. The models and efforts agents report while they run are
+//! turn a suggestion into the values the card starts from: a name that matches nothing is
+//! ignored. Only a project's [`ProposalRules`] refuse a suggestion, one of a backend or model
+//! the project does not allow. The models and efforts agents report while they run are
 //! remembered in a [`ModelCache`] for a day, so the proposal's card can offer them without
 //! starting an agent.
 
@@ -193,6 +194,59 @@ impl ProposalRules {
         self.models.get(backend).map(Vec::as_slice)
     }
 
+    /// Why a proposal may not suggest `suggested`, or `None` when it may. A `backend` the
+    /// rules do not allow is refused, and so is one that is not `configured` while only some
+    /// are allowed. A `model` is checked against the allowed models of the backend suggested,
+    /// or else of `default`: it fits an entry it equals ignoring case, or one that names the
+    /// same model among the models `cached` lists for that backend. What no rule covers is not
+    /// refused.
+    pub fn refusal<'a>(
+        &self,
+        configured: &[BackendInfo],
+        default: &BackendId,
+        suggested: &Suggested,
+        cached: impl Fn(&BackendId) -> Option<&'a [ConfigChoice]>,
+    ) -> Option<String> {
+        let backend = match suggested.backend.as_deref() {
+            None => default,
+            Some(name) => match configured_backend(configured, name) {
+                Some(info) if self.allows_backend(&info.id) => &info.id,
+                None if self.backends.is_none() => default,
+                _ => {
+                    let allowed: Vec<&str> = self
+                        .allowed_backends(configured)
+                        .iter()
+                        .map(|info| info.name.as_str())
+                        .collect();
+                    return Some(format!(
+                        "backend \"{name}\" is not allowed in this project; allowed: {}",
+                        allowed.join(", ")
+                    ));
+                }
+            },
+        };
+        let model = suggested.model.as_deref()?;
+        let allowed = self.allowed_models(backend)?;
+        let choices = cached(backend);
+        let same = |name: &str| choices.and_then(|choices| find_choice(choices, name));
+        let wanted = same(model);
+        let fits = allowed.iter().any(|entry| {
+            entry.eq_ignore_ascii_case(model)
+                || wanted.is_some_and(|wanted| same(entry).is_some_and(|it| it.id == wanted.id))
+        });
+        if fits {
+            return None;
+        }
+        let name = configured
+            .iter()
+            .find(|info| info.id == *backend)
+            .map_or(backend.as_str(), |info| info.name.as_str());
+        Some(format!(
+            "model \"{model}\" is not allowed for {name} in this project; allowed: {}",
+            allowed.join(", ")
+        ))
+    }
+
     /// A sentence for the proposer's instructions that names what it may suggest.
     #[must_use]
     pub fn note(&self, configured: &[BackendInfo]) -> String {
@@ -214,12 +268,18 @@ impl ProposalRules {
 
 /// `choice` with the folder, branch kind and branch name `suggested` names applied. A kind
 /// that does not fit the folder (as-is in a worktree) leaves the mode as it is, and a folder
-/// alone moves the choice as the card's folder switch does. The base and the fetch flag stay.
+/// alone moves the choice as the card's folder switch does. A branch name without a kind asks
+/// for a new branch of that name, in the folder suggested or else the current one. The base and
+/// the fetch flag stay.
 #[must_use]
 pub fn suggested_branch(mut choice: BranchChoice, suggested: &Suggested) -> BranchChoice {
     let folder = suggested.folder.unwrap_or_else(|| choice.mode.folder());
-    let kind = suggested.branch.unwrap_or_else(|| choice.mode.kind());
-    if suggested.folder.is_some() && suggested.branch.is_none() {
+    let kind = match (suggested.branch, &suggested.branch_name) {
+        (Some(kind), _) => kind,
+        (None, Some(_)) => BranchKind::New,
+        (None, None) => choice.mode.kind(),
+    };
+    if suggested.folder.is_some() && suggested.branch.is_none() && suggested.branch_name.is_none() {
         choice.set_folder(folder);
     } else if let Some(mode) = BranchMode::from_parts(folder, kind) {
         choice.mode = mode;
@@ -235,7 +295,6 @@ pub fn suggested_branch(mut choice: BranchChoice, suggested: &Suggested) -> Bran
 }
 
 /// The choice whose id, or else whose name, is `wanted`, ignoring case.
-#[cfg_attr(not(test), expect(dead_code, reason = "the card's pickers use it"))]
 pub(crate) fn find_choice<'a>(
     choices: &'a [ConfigChoice],
     wanted: &str,

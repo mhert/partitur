@@ -39,10 +39,10 @@ use crate::app::test_support::{
     CHECKPOINT, Family, Fixture, answer_files, api_proposal, ask_merge_or_pr, at_task_four,
     attached_child, attached_session, call_decide, call_propose, call_propose_title, call_report,
     call_send_to_child, call_session_tool, call_tool, checkpoint_wait, deferred, end_with,
-    ended_at_checkpoint, ended_with_question, family, finish, fixture_with, last_prompt,
-    orchestrate, project_dir, prompts, proposal_id, proposal_text, proposed, queued_waits,
-    reach_checkpoint, read_request, repository, result_text, send, status, superpowers,
-    turn_at_build_plan, two_children, unattached_child,
+    ended_at_checkpoint, ended_with_question, family, family_on, finish, fixture_with, last_prompt,
+    orchestrate, project_dir, prompts, proposal_id, proposal_settings, proposal_text, proposed,
+    queued_waits, reach_checkpoint, read_request, repository, result_text, send, status,
+    superpowers, turn_at_build_plan, two_children, unattached_child,
 };
 
 #[test]
@@ -211,6 +211,32 @@ fn an_empty_proposal_and_a_blank_prompt_are_refused() {
         Err("propose_children needs at least one child".to_owned())
     );
     assert_eq!(blank, Err("child 2 has an empty prompt".to_owned()));
+    assert!(fixture.app.loaded(&parent).entries().is_empty());
+    assert!(fixture.app.no_proposals());
+}
+
+#[test]
+fn propose_children_refuses_a_disallowed_child() {
+    let store = MemoryStore::new();
+    store.set_default_settings(proposal_settings(Some(&["claude"]), None));
+    let Family {
+        mut fixture,
+        parent,
+        ..
+    } = family_on(store);
+    let mut second = proposed("web", "Add the page", "Web page");
+    second.suggested.backend = Some("copilot".into());
+
+    let answer = call_propose(
+        &mut fixture,
+        &parent,
+        vec![proposed("api", "Add the endpoint", "API endpoint"), second],
+    );
+
+    assert_eq!(
+        answer,
+        Err("backend \"copilot\" is not allowed in this project; allowed: claude".to_owned())
+    );
     assert!(fixture.app.loaded(&parent).entries().is_empty());
     assert!(fixture.app.no_proposals());
 }

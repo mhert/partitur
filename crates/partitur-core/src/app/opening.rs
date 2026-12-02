@@ -174,6 +174,7 @@ impl App {
                 self.settings.insert(id.clone(), settings);
                 self.projects.push(project);
                 self.save_projects();
+                self.refresh_tool_notes();
                 Ok(Some(id))
             }
         }

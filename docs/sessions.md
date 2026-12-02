@@ -160,8 +160,9 @@ sheet`. The sheet picks the session's settings before it exists.
 ## Sessions an agent starts
 
 A plain session (neither an orchestrator nor a child) may propose a new session of its
-project with Partitur's `propose_session(title, prompt, repository?, base?)` tool, for work
-that should run on its own, such as a hand-off. The tool is not offered to an orchestrator or
+project with Partitur's
+`propose_session(title, prompt, repository?, base?, backend?, model?, effort?, review?, folder?, branch?, branch_name?)`
+tool, for work that should run on its own, such as a hand-off. The tool is not offered to an orchestrator or
 a child. A blank prompt is refused (`propose_session needs a prompt`), as is a repository that
 is not one of the project's. `repository` defaults to the session's own, or the repository an
 orchestrator would work on for a session of the whole project; a project without any is

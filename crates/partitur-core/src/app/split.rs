@@ -371,13 +371,14 @@ impl App {
         self.decide(session, proposal, Decision::Rejected { note }, wake)
     }
 
-    /// The backend the children of the orchestrator `session` run on: its own when it is
-    /// configured, else the default.
+    /// The backend the children of the orchestrator `session` run on, and the one a session
+    /// `session` proposes runs on unless it suggests another: its own when it is configured,
+    /// else the default.
     ///
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when no such session exists.
-    fn child_backend(&self, session: &SessionId) -> Result<BackendId, AppError> {
+    pub(super) fn child_backend(&self, session: &SessionId) -> Result<BackendId, AppError> {
         let backend = &self.session(session)?.backend;
         if self.is_configured(backend) {
             Ok(backend.clone())

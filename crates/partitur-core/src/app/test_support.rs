@@ -254,6 +254,41 @@ pub(crate) fn backends_a_and_b() -> Vec<BackendInfo> {
         .collect()
 }
 
+/// Two configured backends, `claude-work` and `copilot-private`.
+pub(crate) fn work_and_private() -> Vec<BackendInfo> {
+    ["claude-work", "copilot-private"]
+        .into_iter()
+        .map(|name| BackendInfo {
+            id: backend_id(name),
+            name: name.into(),
+            command: format!("agent-{name}"),
+        })
+        .collect()
+}
+
+/// Project settings whose `[project]` sets `backends` and `models` where given.
+pub(crate) fn proposal_settings(
+    backends: Option<&[&str]>,
+    models: Option<&[&str]>,
+) -> crate::settings::ProjectSettings {
+    let list = |items: &[&str]| {
+        items
+            .iter()
+            .map(|&item| item.to_owned())
+            .collect::<Vec<_>>()
+    };
+    let mut settings = crate::settings::ProjectSettings::default();
+    for (key, items) in [("backends", backends), ("models", models)] {
+        if let Some(items) = items {
+            settings
+                .project
+                .set_list(crate::settings::Level::Project, key, &list(items))
+                .unwrap();
+        }
+    }
+    settings
+}
+
 /// An empty temporary folder whose path is already canonical, so a test can compare it with
 /// the canonical paths the app stores: macOS resolves the temp folder through `/private`, and
 /// Windows may name it by its short `RUNNER~1` form.

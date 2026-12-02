@@ -152,7 +152,7 @@ impl ToolName {
     fn descriptions(self) -> (&'static str, &'static str, Option<&'static str>) {
         match self {
             Self::ProposeChildren => (
-                "propose_children(children: [{repository, prompt, title}])",
+                "propose_children(children: [{repository, prompt, title, backend?, model?, effort?, review?, folder?, branch?, branch_name?}])",
                 "proposes one child session per entry. The proposal is shown to the user for approval; end your turn after calling it. You are woken with the started children and their session ids, or with the rejection and the user's note. Settings you leave out follow your own; the user can change every one on the card.",
                 None,
             ),
@@ -177,7 +177,7 @@ impl ToolName {
                 None,
             ),
             Self::ProposeSession => (
-                "propose_session(title, prompt, repository?, base?)",
+                "propose_session(title, prompt, repository?, base?, backend?, model?, effort?, review?, folder?, branch?, branch_name?)",
                 "proposes one new session in this project for work that should run on its own, such as a hand-off. The user approves it on a card before it starts; end your turn after calling it. You are woken with its session id, or with the rejection and the user's note. repository defaults to yours; base suggests the branch a new branch starts from. Settings you leave out follow your own; the user can change every one on the card.",
                 None,
             ),

@@ -9,10 +9,26 @@
 //! after typing keeps the draft. A deleted session's draft is forgotten with the session, so
 //! nothing is saved for it afterwards.
 
+use std::collections::HashMap;
+
 use crate::app::{App, AppError};
 use crate::ids::SessionId;
 use crate::prompt_draft::PromptDraft;
-use crate::store::StoreCommand;
+use crate::session::Session;
+use crate::store::{Store, StoreCommand};
+
+/// The saved drafts of `sessions` that are not empty; one that cannot be read is left out.
+pub(super) fn saved(store: &dyn Store, sessions: &[Session]) -> HashMap<SessionId, PromptDraft> {
+    sessions
+        .iter()
+        .filter_map(|session| {
+            let draft = store
+                .load_prompt_draft(session.project.clone(), session.id.clone())
+                .ok()?;
+            (!draft.is_empty()).then(|| (session.id.clone(), draft))
+        })
+        .collect()
+}
 
 impl App {
     /// The unsent prompt of `session`; `None` when it has none or no such session exists.

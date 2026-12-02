@@ -29,8 +29,8 @@ use thiserror::Error;
 use crate::archive::Archived;
 use crate::backend::{
     AgentUpdate, Backend, BackendError, BackendEvent, ChildOutcome, ConfigCategory, ConfigChoice,
-    ConfigOption, PermissionKind, PermissionOption, PromptContent, SentAttachment, StopReason,
-    ToolKind, TurnOrigin,
+    ConfigOption, PermissionKind, PermissionOption, PromptContent, ProposedChild, SentAttachment,
+    StopReason, ToolKind, TurnOrigin,
 };
 use crate::clock::Clock;
 use crate::drawing::Drawing;
@@ -51,7 +51,7 @@ use crate::orchestrator::{
 };
 use crate::project::{Project, Repository};
 use crate::prompt_draft::PromptDraft;
-use crate::proposal_settings::ModelCache;
+use crate::proposal_settings::{ModelCache, ProposalRules, Suggested};
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
 use crate::review::{ReviewDecision, ReviewMode};
@@ -59,6 +59,7 @@ use crate::session::{Role, Scope, Session, Status, TitleSource, Workspace, split
 use crate::settings::{GlobalSettings, ProjectSettings};
 use crate::store::{LoadId, Store, StoreCommand, StoreError, StoreEvent, StoreQueue};
 use crate::tool_call::ToolCall;
+use crate::tool_notes::ToolNotes;
 use crate::transcript::Transcript;
 use crate::view_model::{
     ChildPermission, EnvViewModel, Live, SessionSummary, SessionViewModel, TreeModel, at_work,
@@ -300,6 +301,8 @@ pub struct App {
     clock: Box<dyn Clock>,
     /// The models and efforts the agents reported while they ran.
     model_cache: ModelCache,
+    /// The note of each session's proposal tools, shared with the tool server.
+    tool_notes: ToolNotes,
     /// The `read_session` calls whose loads are queued, by load; their answers are not kept.
     reads: HashMap<LoadId, PeerRead>,
     /// Whether every session has its search file.
@@ -472,15 +475,7 @@ impl App {
             .map(|project| (project.id.clone(), read_settings(&*store, &project.id)))
             .collect();
         let updates = UpdateCheck::load(store.as_ref());
-        let prompt_drafts = sessions
-            .iter()
-            .filter_map(|session| {
-                let draft = store
-                    .load_prompt_draft(session.project.clone(), session.id.clone())
-                    .ok()?;
-                (!draft.is_empty()).then(|| (session.id.clone(), draft))
-            })
-            .collect();
+        let prompt_drafts = prompt_drafts::saved(store.as_ref(), &sessions);
         Ok(Self {
             queue,
             backend,
@@ -492,6 +487,7 @@ impl App {
             folders: folders::Folders::default(),
             clock,
             model_cache: ModelCache::default(),
+            tool_notes: ToolNotes::default(),
             reads: HashMap::new(),
             search_indexed: false,
             review_requests: HashMap::new(),
@@ -1125,6 +1121,7 @@ impl App {
         self.live_entry(&id).transcript = TranscriptState::Loaded(Transcript::default());
         self.sessions.push(session);
         self.save_sessions(&project);
+        self.refresh_tool_notes();
         Ok(id)
     }
 
@@ -3359,6 +3356,79 @@ fn current_value(options: &[ConfigOption], category: &ConfigCategory) -> Option<
 }
 
 impl App {
+    /// Shares `notes` with the app, which writes the note of every session's proposal tools
+    /// there from now on, starting at once.
+    pub fn set_tool_notes(&mut self, notes: ToolNotes) {
+        self.tool_notes = notes;
+        self.refresh_tool_notes();
+    }
+
+    /// Writes the note of every session's proposal tools anew: the backends and models its
+    /// project allows a proposal to suggest. A session of a project whose rules cannot be read
+    /// gets none.
+    fn refresh_tool_notes(&self) {
+        let mut by_project: HashMap<&ProjectId, Option<String>> = HashMap::new();
+        let mut notes = HashMap::new();
+        for session in &self.sessions {
+            let note = by_project.entry(&session.project).or_insert_with(|| {
+                self.proposal_rules(&session.project)
+                    .ok()
+                    .map(|rules| rules.note(&self.backends))
+            });
+            if let Some(note) = note {
+                notes.insert(session.id.clone(), note.clone());
+            }
+        }
+        self.tool_notes.replace(notes);
+    }
+
+    /// The backends and models `project` allows a proposal to suggest.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the project's settings cannot be read or name a backend that is
+    /// not configured.
+    pub(crate) fn proposal_rules(&self, project: &ProjectId) -> Result<ProposalRules, String> {
+        let settings = self
+            .project_settings(project)
+            .map_err(|error| error.to_string())?;
+        ProposalRules::new(&settings.project, &self.backends)
+    }
+
+    /// Why a proposal in `project` may not suggest `suggested`, whose model is meant for
+    /// `default` unless it names an allowed backend; `None` when it may, or when the project's
+    /// rules cannot be read (the proposal's card then shows why).
+    fn refused_suggestion(
+        &self,
+        project: &ProjectId,
+        default: &BackendId,
+        suggested: &Suggested,
+    ) -> Option<String> {
+        let rules = self.proposal_rules(project).ok()?;
+        rules.refusal(&self.backends, default, suggested, |backend| {
+            self.cached_models(backend)
+        })
+    }
+
+    /// Why `proposer` may not propose `children`: the first refusal of a child's suggestions
+    /// by the rules of its project, the model checked against the backend the children run on
+    /// unless a child suggests another; `None` when every child may be proposed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `proposer` does not exist.
+    fn refused_children(
+        &self,
+        proposer: &SessionId,
+        children: &[ProposedChild],
+    ) -> Result<Option<String>, AppError> {
+        let project = &self.session(proposer)?.project;
+        let default = self.child_backend(proposer)?;
+        Ok(children
+            .iter()
+            .find_map(|child| self.refused_suggestion(project, &default, &child.suggested)))
+    }
+
     /// The models `backend` reported while an agent of it ran, as long as that was less than a
     /// day ago; `None` when none did, and the proposal's card then offers none.
     #[must_use]

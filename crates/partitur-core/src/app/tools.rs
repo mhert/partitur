@@ -194,8 +194,8 @@ impl App {
     /// derived from the child's prompt.
     ///
     /// The call is refused, and nothing recorded, when it proposes no child, names a
-    /// repository that is not one of the project's (the project root is none) or gives a
-    /// child a blank prompt.
+    /// repository that is not one of the project's (the project root is none), gives a
+    /// child a blank prompt or suggests a backend or model the project does not allow.
     ///
     /// # Errors
     ///
@@ -211,6 +211,9 @@ impl App {
             Ok(children) => children,
             Err(refusal) => return Ok(Err(refusal)),
         };
+        if let Some(refusal) = self.refused_children(session, &children)? {
+            return Ok(Err(refusal));
+        }
         self.record_proposal(session, children)?;
         Ok(Ok(PROPOSAL_RECORDED.to_owned()))
     }

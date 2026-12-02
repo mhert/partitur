@@ -36,6 +36,7 @@ mod store;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 mod tool_call;
+mod tool_notes;
 pub mod tools;
 mod transcript;
 mod updates;
@@ -110,6 +111,7 @@ pub use tool_call::{
     PartiturTool, PeerTool, SessionTool, ToolAnswer, ToolCall, ToolReply, ToolRole,
     tool_instructions,
 };
+pub use tool_notes::ToolNotes;
 pub use tools::{Access, Guidance, ToolName, ToolSpec};
 pub use transcript::{Entry, ReviewEvent, Transcript};
 pub use updates::{NoUpdates, Release, UpdateNotice, Updates, UpdatesEvent};

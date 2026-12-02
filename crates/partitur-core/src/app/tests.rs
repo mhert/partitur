@@ -7641,3 +7641,48 @@ fn replayed_history_does_not_fill_the_cache() {
     let _ = fixture.app.loaded(&old.id);
     assert!(fixture.app.cached_models(&backend_id("claude")).is_none());
 }
+
+#[test]
+fn tool_notes_carry_each_sessions_project_rules() {
+    let (first_dir, second_dir, broken_dir) =
+        (project_dir(&[]), project_dir(&[]), project_dir(&[]));
+    let first = discovered(first_dir.path());
+    let second = discovered(second_dir.path());
+    let broken = discovered(broken_dir.path());
+    let store = MemoryStore::new();
+    store
+        .save_projects(&[first.clone(), second.clone(), broken.clone()])
+        .unwrap();
+    store.set_settings(
+        first.id.clone(),
+        crate::app::test_support::proposal_settings(Some(&["claude-work"]), None),
+    );
+    store.set_settings(
+        broken.id.clone(),
+        crate::app::test_support::proposal_settings(Some(&["nope"]), None),
+    );
+    let mut fixture = fixture_on(
+        store,
+        crate::app::test_support::work_and_private(),
+        backend_id("claude-work"),
+    );
+    let restricted = fixture
+        .app
+        .new_session(first.id.clone(), Scope::Project)
+        .unwrap();
+    let unusable = fixture.app.new_session(broken.id, Scope::Project).unwrap();
+    let notes = ToolNotes::default();
+
+    fixture.app.set_tool_notes(notes.clone());
+
+    assert_eq!(
+        notes.note(&restricted).as_deref(),
+        Some("Backends you may suggest: claude-work.")
+    );
+    assert_eq!(notes.note(&unusable), None);
+    let later = fixture.app.new_session(second.id, Scope::Project).unwrap();
+    assert_eq!(
+        notes.note(&later).as_deref(),
+        Some("Backends you may suggest: claude-work, copilot-private.")
+    );
+}

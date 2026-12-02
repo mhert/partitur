@@ -15,7 +15,8 @@ use crate::Role;
 use crate::app::Approval;
 use crate::app::test_support::select;
 use crate::app::test_support::{
-    Fixture, answer_files, choice, fixture, fixture_with, project_dir, prompts, send,
+    Fixture, answer_files, backend_id, choice, fixture, fixture_on, fixture_with, project_dir,
+    prompts, proposal_settings, send, work_and_private,
 };
 use crate::archive::Archived;
 use crate::backend::{AgentUpdate, ApprovedChild, BackendEvent, ProposedChild, StopReason};
@@ -366,6 +367,184 @@ fn propose_session_records_the_suggestions() {
     assert_eq!(answer, Ok(PROPOSAL_RECORDED.to_owned()));
     let (_, children) = proposal(&fixture.app, &caller);
     assert_eq!(children[0].suggested.model.as_deref(), Some("opus"));
+}
+
+/// A plain session in `api` on `claude-work`, of a project whose settings set `backends` and
+/// `models` where given, with the project folder and the fixture.
+fn restricted(backends: Option<&[&str]>, models: Option<&[&str]>) -> (TempDir, Fixture, SessionId) {
+    let store = MemoryStore::new();
+    store.set_default_settings(proposal_settings(backends, models));
+    let dir = project_dir(&["api"]);
+    let mut fixture = fixture_on(store, work_and_private(), backend_id("claude-work"));
+    let project = fixture.open(dir.path());
+    let caller = attached(&mut fixture, &project, api(), 1);
+    (dir, fixture, caller)
+}
+
+/// A `propose_session` call in the caller's repository that suggests `suggested`.
+fn suggesting(suggested: crate::Suggested) -> PeerTool {
+    PeerTool::ProposeSession {
+        repository: None,
+        title: "T".into(),
+        prompt: "Do it".into(),
+        base: None,
+        suggested,
+    }
+}
+
+/// A suggestion of `backend` and `model` where given.
+fn settings_of(backend: Option<&str>, model: Option<&str>) -> crate::Suggested {
+    crate::Suggested {
+        backend: backend.map(Into::into),
+        model: model.map(Into::into),
+        ..crate::Suggested::default()
+    }
+}
+
+/// How many undecided proposals `session` has.
+fn proposals(app: &App, session: &SessionId) -> usize {
+    app.live.get(session).map_or(0, |live| live.proposals.len())
+}
+
+#[test]
+fn a_backend_the_project_does_not_allow_is_refused() {
+    let (_dir, mut fixture, caller) = restricted(Some(&["claude-work"]), None);
+
+    let other = call(
+        &mut fixture,
+        &caller,
+        suggesting(settings_of(Some("copilot-private"), None)),
+    );
+    let unknown = call(
+        &mut fixture,
+        &caller,
+        suggesting(settings_of(Some("nope"), None)),
+    );
+
+    assert_eq!(
+        other,
+        Err(
+            "backend \"copilot-private\" is not allowed in this project; allowed: claude-work"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        unknown,
+        Err("backend \"nope\" is not allowed in this project; allowed: claude-work".to_owned())
+    );
+    assert_eq!(proposals(&fixture.app, &caller), 0);
+    let allowed = call(
+        &mut fixture,
+        &caller,
+        suggesting(settings_of(Some("CLAUDE-WORK"), None)),
+    );
+    assert_eq!(allowed, Ok(PROPOSAL_RECORDED.to_owned()));
+}
+
+#[test]
+fn a_model_the_project_does_not_allow_is_refused() {
+    let (_dir, mut fixture, caller) = restricted(None, Some(&["claude-work/opus"]));
+
+    let refused = call(
+        &mut fixture,
+        &caller,
+        suggesting(settings_of(None, Some("haiku"))),
+    );
+
+    assert_eq!(
+        refused,
+        Err(
+            "model \"haiku\" is not allowed for claude-work in this project; allowed: opus"
+                .to_owned()
+        )
+    );
+    assert_eq!(proposals(&fixture.app, &caller), 0);
+    let on_the_named_backend = call(
+        &mut fixture,
+        &caller,
+        suggesting(settings_of(Some("claude-work"), Some("haiku"))),
+    );
+    assert_eq!(on_the_named_backend, refused);
+    let in_another_case = call(
+        &mut fixture,
+        &caller,
+        suggesting(settings_of(None, Some("OPUS"))),
+    );
+    assert_eq!(in_another_case, Ok(PROPOSAL_RECORDED.to_owned()));
+    assert_eq!(proposals(&fixture.app, &caller), 1);
+}
+
+#[test]
+fn a_model_of_a_backend_without_a_restriction_is_recorded() {
+    let (_dir, mut fixture, caller) = restricted(None, Some(&["claude-work/opus"]));
+
+    let answer = call(
+        &mut fixture,
+        &caller,
+        suggesting(settings_of(Some("copilot-private"), Some("haiku"))),
+    );
+
+    assert_eq!(answer, Ok(PROPOSAL_RECORDED.to_owned()));
+}
+
+#[test]
+fn a_model_the_agent_lists_under_an_allowed_name_is_recorded() {
+    let (_dir, mut fixture, caller) = restricted(None, Some(&["claude-work/opus"]));
+    let models = ["claude-opus-5-5", "haiku"].map(|id| crate::backend::ConfigChoice {
+        id: ConfigValueId::new(id),
+        name: if id == "haiku" { "Haiku" } else { "Opus" }.into(),
+    });
+    send(
+        &mut fixture,
+        &caller,
+        AgentUpdate::ConfigOptions(vec![crate::backend::ConfigOption {
+            id: crate::ids::ConfigId::new("model"),
+            name: "Model".into(),
+            category: crate::backend::ConfigCategory::Model,
+            current: ConfigValueId::new("haiku"),
+            choices: models.to_vec(),
+        }]),
+    );
+
+    let unknown = call(
+        &mut fixture,
+        &caller,
+        suggesting(settings_of(None, Some("sonnet"))),
+    );
+    let listed = call(
+        &mut fixture,
+        &caller,
+        suggesting(settings_of(None, Some("claude-opus-5-5"))),
+    );
+
+    assert!(unknown.is_err(), "{unknown:?}");
+    assert_eq!(listed, Ok(PROPOSAL_RECORDED.to_owned()));
+}
+
+#[test]
+fn without_settings_any_suggestion_is_recorded() {
+    let (_dir, mut fixture, caller) = restricted(None, None);
+
+    let answer = call(
+        &mut fixture,
+        &caller,
+        suggesting(settings_of(Some("nope"), Some("x"))),
+    );
+
+    assert_eq!(answer, Ok(PROPOSAL_RECORDED.to_owned()));
+}
+
+#[test]
+fn with_unusable_rules_any_suggestion_is_recorded() {
+    let (_dir, mut fixture, caller) = restricted(Some(&["nope"]), None);
+
+    let answer = call(
+        &mut fixture,
+        &caller,
+        suggesting(settings_of(Some("copilot-private"), Some("x"))),
+    );
+
+    assert_eq!(answer, Ok(PROPOSAL_RECORDED.to_owned()));
 }
 
 #[test]

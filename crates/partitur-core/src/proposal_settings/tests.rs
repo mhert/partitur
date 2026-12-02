@@ -103,6 +103,44 @@ fn suggested_branch_applies_folder_kind_and_name() {
 }
 
 #[test]
+fn suggested_branch_treats_a_lone_name_as_a_new_branch() {
+    let named = |folder| Suggested {
+        folder,
+        branch_name: Some("fix-x".into()),
+        ..Suggested::default()
+    };
+
+    let in_place = suggested_branch(checked_out(), &named(None));
+    assert_eq!(in_place.mode, BranchMode::NewBranch);
+    assert_eq!(in_place.branch, "fix-x");
+    assert_eq!(in_place.existing, None);
+
+    let in_worktree = suggested_branch(checked_out(), &named(Some(Folder::Worktree)));
+    assert_eq!(in_worktree.mode, BranchMode::Worktree);
+    assert_eq!(in_worktree.branch, "fix-x");
+
+    let from_a_worktree = suggested_branch(
+        BranchChoice {
+            mode: BranchMode::Worktree,
+            ..checked_out()
+        },
+        &named(None),
+    );
+    assert_eq!(from_a_worktree.mode, BranchMode::Worktree);
+    assert_eq!(from_a_worktree.branch, "fix-x");
+
+    let from_an_existing_branch = suggested_branch(
+        BranchChoice {
+            mode: BranchMode::ExistingBranch,
+            ..checked_out()
+        },
+        &named(None),
+    );
+    assert_eq!(from_an_existing_branch.mode, BranchMode::NewBranch);
+    assert_eq!(from_an_existing_branch.branch, "fix-x");
+}
+
+#[test]
 fn suggested_branch_without_suggestions_changes_nothing() {
     assert_eq!(
         suggested_branch(checked_out(), &Suggested::default()),

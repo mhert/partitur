@@ -146,7 +146,8 @@ impl App {
     /// once as `propose_children` does. A blank title is derived from the prompt.
     ///
     /// The call is refused, and nothing recorded, when the prompt is blank, the repository is
-    /// not one of the project's, or the caller names none and the project has none.
+    /// not one of the project's, the caller names none and the project has none, or it
+    /// suggests a backend or model the project does not allow.
     ///
     /// # Errors
     ///
@@ -186,6 +187,9 @@ impl App {
             Ok(children) => children,
             Err(refusal) => return Ok(Err(refusal)),
         };
+        if let Some(refusal) = self.refused_children(caller, &children)? {
+            return Ok(Err(refusal));
+        }
         self.record_proposal(caller, children)?;
         Ok(Ok(PROPOSAL_RECORDED.to_owned()))
     }
