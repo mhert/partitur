@@ -7,6 +7,16 @@ cloud. CI signs over plain HTTPS through the community action
 [`IvanHanloth/super-simply-sign`](https://github.com/IvanHanloth/super-simply-sign). It needs no
 SimplySign Desktop and no PKCS#11 module.
 
+The certificate in use:
+
+| | |
+| --- | --- |
+| Subject | `CN=Open Source Developer Mathias Hertlein, O=Open Source Developer, C=DE` |
+| Issuer | `CN=Certum Code Signing 2021 CA, O=Asseco Data Systems S.A., C=PL` |
+| Serial | `05F1D19ED417B76F82357E6BBC99DBD3` |
+| Valid | 2026-12-02 to 2027-12-02 |
+| SHA-256 | `4D96BCEB08C9C7371206BE15C5916169A73CCAEC3A75A630B8F2616E0DE32489` |
+
 Until the signing secrets exist, releases go out **unsigned**. The run's job summary and the
 release notes then say so, and nothing fails.
 
@@ -44,8 +54,10 @@ zip and MSI, because hashing happens after signing.
 - It signs with an RFC 3161 timestamp from `http://time.certum.pl/`, so signatures stay valid
   after the certificate expires.
 - It checks every signed file with `scripts/check-signature.ps1`. The check runs
-  `signtool verify /pa /v`, requires a trusted chain and a timestamp, and pins the signing
-  certificate by its SHA-256. Any failure fails the job.
+  `signtool verify /pa /v` and requires a trusted chain and a timestamp. The signing certificate
+  must be the one pinned by its SHA-256 in `CERTIFICATE_SHA256` at the top of
+  `sign-windows.yml`, so another certificate on the account (a second card, a renewal) cannot
+  sign a release unnoticed. Any failure fails the job.
 - With neither secret set, it signs nothing and the release goes out unsigned. With only one of
   them set, it fails.
 
@@ -109,9 +121,21 @@ Rotate it once a year, whenever someone else may have seen it, and after any sus
    cannot show this.
 5. If the e-mail address of the account changes, update `CERTUM_EMAIL` too.
 
-When the certificate itself is renewed, its SHA-256 changes. Nothing needs to change in the
-repository, because the workflow pins the certificate the cloud hands it for each run. Earlier
-releases keep verifying thanks to their timestamps.
+## Renewing the certificate
+
+The certificate expires on 2027-12-02. A renewed certificate has a new SHA-256, and until the
+pin is updated the signing job fails with a message that names the new fingerprint. To renew:
+
+1. Renew the certificate in the Certum shop and activate it in SimplySign. If the account then
+   holds two certificates, remove the old card or make sure the new one comes first: the action
+   signs with the account's first card.
+2. Download the new certificate (`.cer`) from Certum and print its fingerprint with
+   `openssl x509 -in <file>.cer -inform DER -noout -fingerprint -sha256`. On Windows, use
+   `(Get-FileHash -Algorithm SHA256 <file>.cer).Hash`, which hashes the same DER bytes.
+3. Put the new value into `CERTIFICATE_SHA256` in `.github/workflows/sign-windows.yml`, update
+   the table at the top of this page, and commit both to `main` before the next release.
+
+Earlier releases keep verifying after the old certificate expires, thanks to their timestamps.
 
 ## Verifying a signed build locally
 
@@ -123,11 +147,11 @@ signtool verify /pa /v partitur-<version>-x86_64-windows.msi
 Get-AuthenticodeSignature partitur.exe | Format-List Status, SignerCertificate, TimeStamperCertificate
 ```
 
-`signtool` must report "Successfully verified" and a timestamp. The repository's own check also
-pins the certificate (its SHA-256 is printed in the release job's summary):
+`signtool` must report "Successfully verified" and a timestamp, and the signer must be
+"Open Source Developer Mathias Hertlein". The repository's own check also pins the certificate:
 
 ```powershell
-.\scripts\check-signature.ps1 -Path partitur.exe -Sha256 <fingerprint> -RequireTrusted -RequireTimestamp
+.\scripts\check-signature.ps1 -Path partitur.exe -Sha256 4D96BCEB08C9C7371206BE15C5916169A73CCAEC3A75A630B8F2616E0DE32489 -RequireTrusted -RequireTimestamp
 ```
 
 On Linux or macOS, `osslsigncode verify partitur.exe` checks the signature and the timestamp.

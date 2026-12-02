@@ -12,7 +12,8 @@ name: Sign Windows files
 # not on main. Signing goes through IvanHanloth/super-simply-sign, an unofficial client of
 # Certum's cloud API: it is pinned to a reviewed commit, and only its step sees the secrets. Every
 # file it signed is then checked with scripts\check-signature.ps1 (signtool verify /pa /v, a
-# trusted chain, a timestamp, and the signing certificate's SHA-256).
+# trusted chain, a timestamp, and the signing certificate's SHA-256, which must be the one pinned
+# in CERTIFICATE_SHA256 below).
 #
 # The artifact named by `artifact` holds the files to sign, every file in it at any depth. The
 # signed files are uploaded under `signed-artifact` with the same relative paths.
@@ -44,6 +45,14 @@ on:
         value: ${{ jobs.sign.outputs.not-after }}
 
 permissions: {}
+
+env:
+  # The SHA-256 of the one certificate releases are signed with, and the only one this workflow
+  # accepts: Certum Code Signing 2021 CA's "Open Source Developer Mathias Hertlein", serial
+  # 05F1D19ED417B76F82357E6BBC99DBD3, valid from 2026-12-02 to 2027-12-02. A file signed by any
+  # other certificate the account may hold (a second card, a renewal) fails the job. Renewing
+  # the certificate means changing this line (docs/code-signing.md).
+  CERTIFICATE_SHA256: 4D96BCEB08C9C7371206BE15C5916169A73CCAEC3A75A630B8F2616E0DE32489
 
 jobs:
   sign:
@@ -125,9 +134,9 @@ jobs:
           description: Partitur
           url: ${{ github.server_url }}/${{ github.repository }}
       - name: Check every signed file
-        # The fingerprint the action reports is the certificate it was handed by the cloud; each
-        # file must be signed by exactly that one, chain trusted, timestamped, and accepted by
-        # signtool verify /pa /v.
+        # The fingerprint the action reports is the certificate it was handed by the cloud. It
+        # must be the pinned one, and each file must be signed by exactly that certificate, chain
+        # trusted, timestamped, and accepted by signtool verify /pa /v.
         if: steps.mode.outputs.signed == 'true'
         id: check
         env:
@@ -137,6 +146,9 @@ jobs:
         run: |
           $fp = ($env:FINGERPRINT -replace '[:\s]', '').ToUpperInvariant()
           if ($fp -notmatch '^[0-9A-F]{64}$') { throw "the action reported no certificate fingerprint" }
+          if ($fp -ne $env:CERTIFICATE_SHA256) {
+            throw "the cloud signed with the certificate SHA-256 $fp, not the pinned $env:CERTIFICATE_SHA256; if the certificate was renewed, update CERTIFICATE_SHA256 in sign-windows.yml"
+          }
           $files = @(Get-ChildItem -LiteralPath $env:DIR -Recurse -File)
           if ($files.Count -eq 0 -or $files.Count -ne [int]$env:COUNT) {
             throw "the artifact holds $($files.Count) file(s), the action signed $env:COUNT"
