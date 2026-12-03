@@ -93,12 +93,21 @@
 //! Backends are resolved on top of a process environment, such as the login shell's, each
 //! one's command looked up on its `PATH` and its `env` winning over it.
 //!
-//! The work is split in five parts: `file` holds the format, its loading and validation and
+//! The work is split in six parts: `file` holds the format, its loading and validation and
 //! the errors; `settings` the global settings layer the file sets; `lookup` where a bare
 //! command is looked up; `resolve` the resolution of the backends into adapter
-//! configurations; and `bundle` the layout of the adapter bundle a release ships.
+//! configurations; `edit` the editing of the file in place, keeping the user's comments and
+//! formatting; and `bundle` the layout of the adapter bundle a release ships.
 
 mod bundle;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the config file adapter applies edits from the next task on"
+    )
+)]
+mod edit;
 mod file;
 mod lookup;
 mod resolve;
