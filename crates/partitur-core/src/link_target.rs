@@ -14,7 +14,8 @@ pub enum LinkTarget {
     Web(String),
     /// A file or folder.
     File(FileTarget),
-    /// A fragment inside the same document, which opens nothing.
+    /// A fragment inside the same document, or a `file:` link that names no local file (a
+    /// remote host, a bad percent escape); a click opens nothing.
     Anchor,
 }
 
@@ -62,7 +63,8 @@ impl FileTarget {
 ///
 /// `home` replaces a leading `~` in a path. Text with a scheme other than `file:` is a web
 /// link unless the "scheme" is a Windows drive letter or is followed only by a line
-/// (`a.rs:12`). An empty target is an [`LinkTarget::Anchor`], which opens nothing.
+/// (`a.rs:12`). A `file:` link, in any letter case, is never a web link: one that names no
+/// local file is an [`LinkTarget::Anchor`]. An empty target is an [`LinkTarget::Anchor`], which opens nothing.
 #[must_use]
 pub fn classify(target: &str, home: Option<&Path>) -> LinkTarget {
     let target = target.trim();
@@ -72,8 +74,8 @@ pub fn classify(target: &str, home: Option<&Path>) -> LinkTarget {
     if target.starts_with("www.") {
         return LinkTarget::Web(format!("https://{target}"));
     }
-    if target.starts_with("file://") {
-        return file_uri(target);
+    if let Some(rest) = file_scheme_rest(target) {
+        return file_link(rest, home);
     }
     if let Some(rest) = scheme_remainder(target)
         && !is_line_suffix(rest)
@@ -83,19 +85,29 @@ pub fn classify(target: &str, home: Option<&Path>) -> LinkTarget {
     FileTarget::parse(target, home).map_or(LinkTarget::Anchor, LinkTarget::File)
 }
 
-/// A `file://` URL as a file, with a `#L<n>` fragment as its line; a URL that names no local
-/// file is left to the link opener.
-fn file_uri(url: &str) -> LinkTarget {
-    let (uri, fragment) = url.split_once('#').unwrap_or((url, ""));
-    file_uri_path(uri).map_or_else(
-        || LinkTarget::Web(url.to_owned()),
-        |path| {
-            LinkTarget::File(FileTarget {
-                path,
-                line: fragment_line(fragment),
-            })
-        },
-    )
+/// What follows `file:` in `target`, when its scheme is `file` in any letter case.
+fn file_scheme_rest(target: &str) -> Option<&str> {
+    let (scheme, rest) = target.split_at_checked(5)?;
+    scheme.eq_ignore_ascii_case("file:").then_some(rest)
+}
+
+/// The file a `file:` link names, with a `#L<n>` fragment as its line. After `//` it is a URL
+/// that must name a local file; otherwise the rest is a path as written. A link that names no
+/// local file is an anchor, never a web link.
+fn file_link(rest: &str, home: Option<&Path>) -> LinkTarget {
+    let (body, fragment) = rest.split_once('#').unwrap_or((rest, ""));
+    let fragment_line = fragment_line(fragment);
+    let found = if body.starts_with("//") {
+        file_uri_path(&format!("file:{body}")).map(|path| FileTarget { path, line: None })
+    } else {
+        FileTarget::parse(body, home)
+    };
+    found.map_or(LinkTarget::Anchor, |target| {
+        LinkTarget::File(FileTarget {
+            line: fragment_line.or(target.line),
+            ..target
+        })
+    })
 }
 
 /// The line of a `L<n>` fragment (`L12`, `L12-L15`, `L12C3`).
@@ -301,10 +313,22 @@ mod tests {
         assert_eq!(classify("file:///w/a.rs#top", None), file("/w/a.rs", None));
         assert_eq!(classify("file:///w/a.rs#L", None), file("/w/a.rs", None));
         assert_eq!(classify("file:///w/a.rs", None), file("/w/a.rs", None));
+        assert_eq!(classify("file://host/a", None), LinkTarget::Anchor);
+        assert_eq!(classify("file:///a%zz", None), LinkTarget::Anchor);
+    }
+
+    #[test]
+    fn file_links_never_become_web_links() {
+        assert_eq!(classify("file:/abs/a.rs", None), file("/abs/a.rs", None));
+        assert_eq!(classify("file:rel.rs", None), file("rel.rs", None));
+        assert_eq!(classify("file:rel.rs#L3", None), file("rel.rs", Some(3)));
+        assert_eq!(classify("file:rel.rs:4", None), file("rel.rs", Some(4)));
+        assert_eq!(classify("FILE:///w/a.rs", None), file("/w/a.rs", None));
         assert_eq!(
-            classify("file://host/a", None),
-            LinkTarget::Web("file://host/a".into())
+            classify("File:///w/a.rs#L2", None),
+            file("/w/a.rs", Some(2))
         );
+        assert_eq!(classify("file:", None), LinkTarget::Anchor);
     }
 
     #[test]
