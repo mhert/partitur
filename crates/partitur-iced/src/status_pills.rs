@@ -35,6 +35,7 @@ pub(crate) fn trailing<'a>(
             shown_status(model),
             model.background,
             model.delegated,
+            model.awaits_review,
         )),
         model
             .attention

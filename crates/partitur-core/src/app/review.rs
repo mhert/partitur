@@ -39,6 +39,7 @@
 //! as approved, a prompt that starts with the change prefix closes it as changes, and any
 //! other user prompt as superseded. Each closes only once the backend has taken the prompt.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::git_work::Work;
@@ -48,6 +49,7 @@ use crate::git::{Diff, GitAnswer, GitError, GitQuery};
 use crate::ids::{GitRequestId, ReviewId, SessionId};
 use crate::record::TranscriptRecord;
 use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope, ReviewState};
+use crate::session::Status;
 use crate::tool_call::{ToolAnswer, ToolReply};
 use crate::tools::REVIEWS_OFF;
 use crate::transcript::{ReviewEvent, Transcript};
@@ -432,6 +434,30 @@ impl App {
                     .as_ref()
                     .is_some_and(|state| state.open.is_some())
         })
+    }
+
+    /// Whether the review of its commits is all `session` waits for you for: it waits for
+    /// you with a review open, and no gate, question, undecided proposal or permission
+    /// request of it waits as well. `false` for a session that does not exist.
+    #[must_use]
+    pub fn awaits_review(&self, session: &SessionId) -> bool {
+        self.session(session)
+            .is_ok_and(|found| found.status == Status::WaitingForYou)
+            && self.review_open(session).is_some()
+            && self.gate_open(session).is_none()
+            && !self.question_open(session)
+            && !self.awaits_decision(session)
+            && !self.has_waiting_permission(session)
+    }
+
+    /// The sessions that [wait only at a review](Self::awaits_review).
+    pub(super) fn reviewing(&self) -> HashSet<SessionId> {
+        self.sessions
+            .iter()
+            .map(|session| &session.id)
+            .filter(|session| self.awaits_review(session))
+            .cloned()
+            .collect()
     }
 
     /// The review `session` waits for, `None` when none is open or the session does not

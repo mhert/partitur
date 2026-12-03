@@ -301,6 +301,7 @@ fn model<'a>(id: &SessionId, transcript: &'a Transcript) -> SessionViewModel<'a>
         background: 0,
         attention: false,
         delegated: false,
+        awaits_review: false,
         orchestrator: false,
         children: Vec::new(),
         repositories: Vec::new(),

@@ -462,6 +462,7 @@ fn row<'a>(target: &JumpEntry, highlighted: bool) -> Element<'a, Message> {
             target.status,
             target.background,
             target.delegated,
+            target.awaits_review,
         ));
     }
     let look = if highlighted {
@@ -554,6 +555,7 @@ mod tests {
             archived: None,
             step: None,
             review_waiting: false,
+            awaits_review: false,
             unread: false,
         }
     }

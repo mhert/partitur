@@ -51,6 +51,8 @@ pub struct JumpEntry {
     pub background: usize,
     /// Whether the session waits for its orchestrator, not for the user.
     pub delegated: bool,
+    /// Whether the session waits for the user only at the review of its commits.
+    pub awaits_review: bool,
     /// Whether the session's agent sent a message since the user last showed it.
     pub unread: bool,
     /// When the session was archived, `None` while it is live.
@@ -242,6 +244,7 @@ fn collect(
             status: session.status,
             background: session.background,
             delegated: session.delegated,
+            awaits_review: session.awaits_review,
             unread: session.unread,
             archived: session.archived,
             active_at: session.active_at,
@@ -338,6 +341,7 @@ mod tests {
             archived: None,
             step: None,
             review_waiting: false,
+            awaits_review: false,
             unread: false,
         }
     }

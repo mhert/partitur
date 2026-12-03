@@ -1064,7 +1064,8 @@ fn session_row<'a>(
         container(badge::session(
             session.status,
             session.background,
-            session.delegated
+            session.delegated,
+            session.awaits_review
         ))
         .width(STATUS_COLUMN),
         container(step_cell(session, highlighted)).width(STEP_COLUMN),
@@ -1273,7 +1274,12 @@ fn children_summary_text(session: &SessionNode) -> String {
         format!(
             "{} {}",
             child.scope_label,
-            badge::session_word(child.status, child.background, child.delegated)
+            badge::session_word(
+                child.status,
+                child.background,
+                child.delegated,
+                child.awaits_review
+            )
         )
         .trim()
         .to_owned()
@@ -1611,20 +1617,25 @@ fn status_line<'a>(tree: &TreeModel) -> Element<'a, Message> {
         }),
         (Status::Failed, "failed", |tokens| tokens.failed.fg),
     ];
-    let gates = tree.gates_waiting();
+    let waiting = [
+        (tree.gates_waiting(), "gate", "gates"),
+        (tree.reviews_waiting(), "review", "reviews"),
+    ];
     let mut line = Row::new().spacing(18).align_y(Alignment::Center);
     for (status, label, dot) in dotted {
         let mut count = count(status);
         if status == Status::WaitingForYou {
-            // A gate is told on its own, so `asks you` counts only the rest.
-            count -= gates;
-            if gates > 0 {
-                let noun = if gates == 1 { "gate" } else { "gates" };
-                line = line.push(
-                    row![badge::dot(dot), small(format!("{gates} {noun} waiting"))]
-                        .spacing(6)
-                        .align_y(Alignment::Center),
-                );
+            // Gates and reviews are told on their own, so `asks you` counts only the rest.
+            for (waits, one, many) in waiting {
+                count = count.saturating_sub(waits);
+                if waits > 0 {
+                    let noun = if waits == 1 { one } else { many };
+                    line = line.push(
+                        row![badge::dot(dot), small(format!("{waits} {noun} waiting"))]
+                            .spacing(6)
+                            .align_y(Alignment::Center),
+                    );
+                }
             }
         }
         if count > 0 {

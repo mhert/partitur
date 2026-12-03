@@ -455,7 +455,7 @@ fn with_notes(
 /// `orchestrator session · 2 child sessions · done`, or `session · done`.
 fn subline(summary: &SessionSummary) -> String {
     // A top-level session has no orchestrator to wait for.
-    let status = badge::session_word(summary.status, summary.background, false);
+    let status = badge::session_word(summary.status, summary.background, false, false);
     if !summary.orchestrator {
         return format!("session · {status}");
     }

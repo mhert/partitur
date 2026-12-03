@@ -1119,6 +1119,43 @@ mod deciding {
     }
 
     #[test]
+    fn a_session_waiting_only_on_its_review_awaits_review() {
+        let mut family = family();
+        let session = waiting(&mut family);
+
+        assert!(tree_node(&family.fixture.app, &session).awaits_review);
+        family.fixture.app.select_session(session.clone()).unwrap();
+        assert!(family.fixture.app.session_view().unwrap().awaits_review);
+
+        family
+            .fixture
+            .app
+            .change_session(session.clone(), |asking| {
+                asking.question = Some(crate::ids::QuestionId::new());
+            })
+            .unwrap();
+
+        let node = tree_node(&family.fixture.app, &session);
+        assert!(node.review_waiting);
+        assert!(!node.awaits_review);
+        assert!(!family.fixture.app.session_view().unwrap().awaits_review);
+        assert_eq!(family.fixture.app.tree().reviews_waiting(), 0);
+    }
+
+    #[test]
+    fn a_review_is_counted_apart_from_the_gates() {
+        let mut family = family();
+        assert_eq!(family.fixture.app.tree().reviews_waiting(), 0);
+
+        waiting(&mut family);
+
+        let tree = family.fixture.app.tree();
+
+        assert_eq!(tree.reviews_waiting(), 1);
+        assert_eq!(tree.gates_waiting(), 0);
+    }
+
+    #[test]
     fn open_review_survives_a_restart() {
         let mut family = family();
         let session = waiting(&mut family);
@@ -1514,16 +1551,6 @@ mod deciding {
         let listed =
             call_tool(&mut family.fixture, &parent, OrchestratorTool::ListChildren).unwrap();
         assert!(!listed.contains("waits for user review"), "{listed}");
-    }
-
-    #[test]
-    fn gates_waiting_counts_open_reviews() {
-        let mut family = family();
-        assert_eq!(family.fixture.app.tree().gates_waiting(), 0);
-
-        waiting(&mut family);
-
-        assert_eq!(family.fixture.app.tree().gates_waiting(), 1);
     }
 
     #[test]

@@ -104,14 +104,16 @@ pub(crate) trait LiveState {
 }
 
 /// What `App` knows of its sessions beyond what is stored: the transcripts loaded so far,
-/// how many background tasks each session's agent runs, and which sessions wait
-/// for their orchestrator.
+/// how many background tasks each session's agent runs, which sessions wait
+/// for their orchestrator and which wait for the user only at a review.
 #[derive(Clone, Copy)]
 pub(crate) struct Live<'a> {
     /// The transcripts loaded so far and the background tasks running.
     pub(crate) state: &'a dyn LiveState,
     /// The sessions that wait for their orchestrator, not for the user.
     pub(crate) delegated: &'a HashSet<SessionId>,
+    /// The sessions that wait for the user only at the review of their commits.
+    pub(crate) reviewing: &'a HashSet<SessionId>,
 }
 
 impl Live<'_> {
@@ -187,6 +189,10 @@ pub struct SessionNode {
     /// Whether a review of the session's commits waits for your decision. It is always
     /// yours to decide, so it waits for you even in a child with an orchestrator.
     pub review_waiting: bool,
+    /// Whether the review is all the session waits for you for: no gate, question,
+    /// proposal or permission request of it waits as well. Its status is still
+    /// `WaitingForYou`.
+    pub awaits_review: bool,
     /// Whether the session's agent sent a message since the user last showed it.
     pub unread: bool,
 }
@@ -365,6 +371,9 @@ pub struct SessionViewModel<'a> {
     /// Whether the session waits at a gate or with a question for its orchestrator rather
     /// than for you, as [`SessionNode::delegated`] says.
     pub delegated: bool,
+    /// Whether the session waits for you only at the review of its commits, as
+    /// [`SessionNode::awaits_review`] says.
+    pub awaits_review: bool,
     /// Whether the session is an orchestrator, which can propose children.
     pub orchestrator: bool,
     /// The sessions spawned from this one, newest first, each with its context usage when
@@ -924,12 +933,20 @@ impl TreeModel {
             .sum()
     }
 
-    /// How many live sessions of every project, at any depth, wait for the user at a gate or
-    /// with a review open; a session with both counts once.
+    /// How many live sessions of every project, at any depth, wait for the user at a gate.
     pub fn gates_waiting(&self) -> usize {
         self.projects
             .iter()
             .map(|project| gates_waiting(&project.sessions))
+            .sum()
+    }
+
+    /// How many live sessions of every project, at any depth, wait for the user only at a
+    /// review; none of them is among the [gates waiting](Self::gates_waiting).
+    pub fn reviews_waiting(&self) -> usize {
+        self.projects
+            .iter()
+            .map(|project| reviews_waiting(&project.sessions))
             .sum()
     }
 }
@@ -998,17 +1015,26 @@ fn sessions_showing(sessions: &[SessionNode], status: Status) -> usize {
         .sum()
 }
 
-/// How many of `sessions` and the sessions below them wait for the user at a gate or with a
-/// review open.
+/// How many of `sessions` and the sessions below them wait for the user at a gate.
 fn gates_waiting(sessions: &[SessionNode]) -> usize {
     sessions
         .iter()
         .map(|session| {
             usize::from(
                 session.status == Status::WaitingForYou
-                    && (session.step.as_ref().is_some_and(|step| step.gate_waiting)
-                        || session.review_waiting),
+                    && session.step.as_ref().is_some_and(|step| step.gate_waiting),
             ) + gates_waiting(&session.children)
+        })
+        .sum()
+}
+
+/// How many of `sessions` and the sessions below them wait for the user only at a review.
+fn reviews_waiting(sessions: &[SessionNode]) -> usize {
+    sessions
+        .iter()
+        .map(|session| {
+            usize::from(session.status == Status::WaitingForYou && session.awaits_review)
+                + reviews_waiting(&session.children)
         })
         .sum()
 }
@@ -1052,6 +1078,7 @@ impl<'a> SessionViewModel<'a> {
             background: live.background(&session.id),
             attention: children.iter().any(|child| child.attention),
             delegated: live.delegated.contains(&session.id),
+            awaits_review: live.reviewing.contains(&session.id),
             orchestrator: session.role.is_orchestrator(),
             children,
             repositories: if session.role.is_orchestrator() {
@@ -1316,6 +1343,7 @@ fn session_nodes(
                     .review_state
                     .as_ref()
                     .is_some_and(|state| state.open.is_some()),
+                awaits_review: live.reviewing.contains(&session.id),
             };
             (session.created_at, node)
         })
@@ -1517,6 +1545,7 @@ mod tests {
         Live {
             state: transcripts,
             delegated: &NO_DELEGATED,
+            reviewing: &NO_DELEGATED,
         }
     }
 
@@ -2449,6 +2478,7 @@ mod tests {
                 Live {
                     state: &HashMap::<SessionId, Transcript>::new(),
                     delegated: &marked,
+                    reviewing: &HashSet::new(),
                 },
                 None,
             )
@@ -2808,6 +2838,7 @@ mod tests {
             archived: None,
             step: None,
             review_waiting: false,
+            awaits_review: false,
             unread: false,
         }
     }
@@ -3111,29 +3142,30 @@ mod tests {
     }
 
     #[test]
-    fn gates_waiting_counts_open_reviews_once() {
-        let review = |status, gate| SessionNode {
+    fn reviews_waiting_counts_sessions_waiting_only_at_a_review() {
+        let review = |status, only| SessionNode {
             review_waiting: true,
-            ..stepped(status, gate, Vec::new())
+            awaits_review: only,
+            ..node(status, false, Vec::new())
         };
         let tree = TreeModel {
             opening: Vec::new(),
             projects: vec![project_node(
-                vec![
-                    review(Status::WaitingForYou, false),
-                    // A gate and a review: counted once.
-                    review(Status::WaitingForYou, true),
-                    // A review, but not waiting for you: not counted.
-                    review(Status::Running, false),
-                    SessionNode {
-                        review_waiting: true,
-                        ..node(Status::WaitingForYou, false, Vec::new())
-                    },
-                ],
+                vec![SessionNode {
+                    children: vec![
+                        review(Status::WaitingForYou, true),
+                        // A review beside another wait: asks you, not counted.
+                        review(Status::WaitingForYou, false),
+                        // A review, but not waiting for you: not counted.
+                        review(Status::Running, true),
+                    ],
+                    ..review(Status::WaitingForYou, true)
+                }],
                 Vec::new(),
             )],
         };
 
-        assert_eq!(tree.gates_waiting(), 3);
+        assert_eq!(tree.reviews_waiting(), 2);
+        assert_eq!(tree.gates_waiting(), 0);
     }
 }

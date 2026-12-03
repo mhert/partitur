@@ -2,6 +2,8 @@
 //! the dots of the status line. A child session that waits for its orchestrator at a gate or
 //! with a question carries `waits for orchestrator` in the muted text colour on the neutral
 //! surface, in both themes, instead of the amber `asks you`: it does not wait for the user.
+//! A session that waits for you only at the review of its commits carries `awaits review`
+//! in the same amber as `asks you`: it needs you as much, but has no question.
 
 use iced::widget::{Space, container, text};
 use iced::{Border, Color, Element, Pixels, Theme};
@@ -25,6 +27,9 @@ pub const ORCHESTRATOR: &str = "orchestrator";
 
 /// The word of a child session that waits for its orchestrator, not for the user.
 pub const WAITS_FOR_ORCHESTRATOR: &str = "waits for orchestrator";
+
+/// The word of a session that waits for the user only at the review of its commits.
+pub const AWAITS_REVIEW: &str = "awaits review";
 
 /// How much of the window's colour the letters of a key cap on the primary button keep.
 const ON_PRIMARY_TEXT: f32 = 0.7;
@@ -80,17 +85,21 @@ pub fn status<'a, Message: 'a>(status: Status) -> Element<'a, Message> {
 }
 
 /// The pill of a session at `status` whose agent runs `background` in the background:
-/// [`WAITS_FOR_ORCHESTRATOR`] in the [`delegated_tint`] when it is `delegated`, the running
+/// [`WAITS_FOR_ORCHESTRATOR`] in the [`delegated_tint`] when it is `delegated`,
+/// [`AWAITS_REVIEW`] in the asking tint when it waits only at a `review`, the running
 /// background tasks in the running tint once its turn is over, else its status pill.
 pub fn session<'a, Message: 'a>(
     status: Status,
     background: usize,
     delegated: bool,
+    review: bool,
 ) -> Element<'a, Message> {
     if delegated {
         pill(WAITS_FOR_ORCHESTRATOR, delegated_tint)
+    } else if review {
+        pill(AWAITS_REVIEW, |tokens| tokens.asks_you)
     } else if background_shown(status, background) {
-        pill(session_word(status, background, false), |tokens| {
+        pill(session_word(status, background, false, false), |tokens| {
             tokens.running
         })
     } else {
@@ -108,11 +117,13 @@ fn delegated_tint(tokens: &Tokens) -> Tint {
 }
 
 /// What the pill of a session at `status` running `background` says:
-/// [`WAITS_FOR_ORCHESTRATOR`] when it is `delegated`, `1 background task`, `N background tasks` once its
-/// turn is over and any run, else the word of its status.
-pub fn session_word(status: Status, background: usize, delegated: bool) -> String {
+/// [`WAITS_FOR_ORCHESTRATOR`] when it is `delegated`, [`AWAITS_REVIEW`] when it waits only at
+/// a `review`, `1 background task`, `N background tasks` once its turn is over and any run,
+/// else the word of its status.
+pub fn session_word(status: Status, background: usize, delegated: bool, review: bool) -> String {
     match background {
         _ if delegated => WAITS_FOR_ORCHESTRATOR.to_owned(),
+        _ if review => AWAITS_REVIEW.to_owned(),
         _ if !background_shown(status, background) => status_word(status).to_owned(),
         1 => "1 background task".to_owned(),
         count => format!("{count} background tasks"),
@@ -267,22 +278,46 @@ mod tests {
 
     #[test]
     fn a_session_whose_turn_is_over_names_its_running_background_tasks() {
-        assert_eq!(session_word(Status::Done, 1, false), "1 background task");
-        assert_eq!(session_word(Status::Done, 2, false), "2 background tasks");
-        assert_eq!(session_word(Status::Idle, 3, false), "3 background tasks");
-        assert_eq!(session_word(Status::Done, 0, false), "done");
-        assert_eq!(session_word(Status::Running, 2, false), "running");
-        assert_eq!(session_word(Status::WaitingForYou, 2, false), "asks you");
+        assert_eq!(
+            session_word(Status::Done, 1, false, false),
+            "1 background task"
+        );
+        assert_eq!(
+            session_word(Status::Done, 2, false, false),
+            "2 background tasks"
+        );
+        assert_eq!(
+            session_word(Status::Idle, 3, false, false),
+            "3 background tasks"
+        );
+        assert_eq!(session_word(Status::Done, 0, false, false), "done");
+        assert_eq!(session_word(Status::Running, 2, false, false), "running");
+        assert_eq!(
+            session_word(Status::WaitingForYou, 2, false, false),
+            "asks you"
+        );
+    }
+
+    #[test]
+    fn a_session_waiting_only_at_a_review_awaits_review() {
+        assert_eq!(
+            session_word(Status::WaitingForYou, 0, false, true),
+            "awaits review"
+        );
+        assert_eq!(
+            session_word(Status::WaitingForYou, 2, false, true),
+            "awaits review"
+        );
     }
 
     #[test]
     fn a_delegated_session_waits_for_its_orchestrator_in_the_muted_colour() {
         assert_eq!(
-            session_word(Status::WaitingForYou, 0, true),
+            session_word(Status::WaitingForYou, 0, true, false),
             "waits for orchestrator"
         );
         assert_eq!(
-            session_word(Status::Done, 2, true),
+            session_word(Status::Done, 2, true, false),
             "waits for orchestrator"
         );
         for tokens in [&theme::LIGHT, &theme::DARK] {

@@ -965,11 +965,16 @@ impl App {
 
     /// What this process knows of its sessions beyond what is stored, for the view-models,
     /// with the sessions that [wait for their orchestrator](Self::waits_for_orchestrator) in
-    /// `delegated`.
-    fn live_view<'a>(&'a self, delegated: &'a HashSet<SessionId>) -> Live<'a> {
+    /// `delegated` and those that [wait only at a review](Self::awaits_review) in `reviewing`.
+    fn live_view<'a>(
+        &'a self,
+        delegated: &'a HashSet<SessionId>,
+        reviewing: &'a HashSet<SessionId>,
+    ) -> Live<'a> {
         Live {
             state: &self.live,
             delegated,
+            reviewing,
         }
     }
 
@@ -1258,8 +1263,12 @@ impl App {
     /// [`delegated`](crate::SessionNode::delegated). The folders being
     /// [opened](Self::open_project) follow as [`opening`](TreeModel::opening).
     pub fn tree(&self) -> TreeModel {
-        let delegated = self.delegated();
-        let mut tree = TreeModel::build(&self.projects, &self.sessions, self.live_view(&delegated));
+        let (delegated, reviewing) = (self.delegated(), self.reviewing());
+        let mut tree = TreeModel::build(
+            &self.projects,
+            &self.sessions,
+            self.live_view(&delegated, &reviewing),
+        );
         for project in &mut tree.projects {
             project.cleaning = self.git_work.cleaning(&project.id);
         }
@@ -1982,11 +1991,11 @@ impl App {
         let session = self.session(self.current.as_ref()?).ok()?;
         let project = self.project(&session.project).ok()?;
         let transcript = self.shown_transcript(&session.id)?;
-        let delegated = self.delegated();
+        let (delegated, reviewing) = (self.delegated(), self.reviewing());
         let mut view = SessionViewModel::build(
             project,
             &self.sessions,
-            self.live_view(&delegated),
+            self.live_view(&delegated, &reviewing),
             session,
             transcript,
             self.config_of(&session.id),

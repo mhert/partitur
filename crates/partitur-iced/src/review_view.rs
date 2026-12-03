@@ -2604,6 +2604,19 @@ mod tests {
     }
 
     #[test]
+    fn a_session_waiting_only_at_its_review_awaits_review() {
+        let mut fixture = reviewed();
+        apply(&mut fixture.state, [Message::SelectTab(Tab::Projects)]);
+
+        let mut ui = simulator(window(&fixture.state));
+
+        assert_eq!(shown(&mut ui, "awaits review"), 1);
+        ui.find("1 review waiting").unwrap();
+        assert!(ui.find("1 asks you").is_err());
+        assert!(ui.find("1 gate waiting").is_err());
+    }
+
+    #[test]
     fn tree_row_reads_review_while_one_is_open() {
         let mut fixture = reviewed();
         apply(&mut fixture.state, [Message::SelectTab(Tab::Projects)]);

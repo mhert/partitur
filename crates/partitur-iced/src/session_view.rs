@@ -622,6 +622,7 @@ fn child_card<'a>(child: &SessionNode, per_line: usize) -> Element<'a, Message> 
         child.status,
         child.background,
         child.delegated,
+        child.awaits_review,
     ));
     if let Some((used, _)) = child.usage {
         line = line.push(
