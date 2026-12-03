@@ -311,9 +311,9 @@ impl<'a> Map<'a> {
         let Self::Table(table) = self else {
             return None;
         };
-        if let Item::Table(child) = &item
-            && has_header(child)
-        {
+        // A table keeps the comments above it in its own decor; only one with a `[header]`
+        // has any there.
+        if let Item::Table(child) = &item {
             return Some(Kept {
                 comment: detached_comment(child.decor())?,
                 after: child.position(),
@@ -479,15 +479,14 @@ fn next_table(root: &mut Table, position: Option<isize>) -> Option<&mut Table> {
     table_at(root, first)
 }
 
-/// The smallest position after `after` of a table with a header under `table`.
+/// The smallest position after `after` of a table under `table`; only tables with a
+/// `[header]` have a position.
 fn first_position(table: &Table, after: isize) -> Option<isize> {
     table
         .iter()
         .filter_map(|(_, item)| item.as_table())
         .filter_map(|child| {
-            let own = child
-                .position()
-                .filter(|position| *position > after && has_header(child));
+            let own = child.position().filter(|position| *position > after);
             own.into_iter().chain(first_position(child, after)).min()
         })
         .min()
@@ -497,7 +496,7 @@ fn first_position(table: &Table, after: isize) -> Option<isize> {
 fn table_at(table: &mut Table, position: isize) -> Option<&mut Table> {
     for (_, item) in table.iter_mut() {
         if let Item::Table(child) = item {
-            if has_header(child) && child.position() == Some(position) {
+            if child.position() == Some(position) {
                 return Some(child);
             }
             if let Some(found) = table_at(child, position) {
@@ -506,11 +505,6 @@ fn table_at(table: &mut Table, position: isize) -> Option<&mut Table> {
         }
     }
     None
-}
-
-/// Whether `table` is written with a `[header]`.
-fn has_header(table: &Table) -> bool {
-    !table.is_implicit() && !table.is_dotted()
 }
 
 #[cfg(test)]
