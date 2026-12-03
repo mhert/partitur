@@ -280,17 +280,23 @@ impl Linker<'_> {
     }
 
     /// Writes `label` as a link to `candidate` when that is an existing path, and as it is
-    /// otherwise. A `!` right before the link is escaped so the link does not become an
-    /// image.
+    /// otherwise. A `!` right before the link that is not escaped yet is escaped so the link
+    /// does not become an image, and a backslash ending the label is escaped so it does not
+    /// escape the closing `]`.
     fn write_path(&mut self, candidate: &str, label: &str) {
         match self.path_target(candidate) {
             Some(target) => {
-                if self.out.ends_with('!') {
+                if let Some(before) = self.out.strip_suffix('!')
+                    && trailing_backslashes(before).is_multiple_of(2)
+                {
                     self.out.pop();
                     self.out.push_str("\\!");
                 }
                 self.out.push('[');
                 self.out.push_str(label);
+                if !trailing_backslashes(label).is_multiple_of(2) {
+                    self.out.push('\\');
+                }
                 self.out.push_str("](<");
                 self.out.push_str(&target);
                 self.out.push_str(">)");
@@ -300,9 +306,13 @@ impl Linker<'_> {
     }
 
     /// The link destination for `candidate`, with its backslashes escaped, when it looks
-    /// like a path, reads as a file and exists.
+    /// like a path, reads as a file and exists. Slashes and dots alone (`/`, `../`) name no
+    /// path worth a link.
     fn path_target(&mut self, candidate: &str) -> Option<String> {
-        if candidate.contains("://") || candidate.contains(['<', '>']) {
+        if candidate.contains("://")
+            || candidate.contains(['<', '>'])
+            || !candidate.chars().any(char::is_alphanumeric)
+        {
             return None;
         }
         let LinkTarget::File(target) = classify(candidate, self.home) else {
@@ -315,6 +325,11 @@ impl Linker<'_> {
         }
         Some(candidate.replace('\\', "\\\\"))
     }
+}
+
+/// How many backslashes `text` ends with.
+fn trailing_backslashes(text: &str) -> usize {
+    text.chars().rev().take_while(|&c| c == '\\').count()
 }
 
 /// The length of the `<…>` autolink or HTML tag `tail` starts with, or 1 to copy only the
@@ -610,6 +625,31 @@ mod tests {
     #[test]
     fn a_link_after_an_exclamation_mark_does_not_become_an_image() {
         assert_eq!(all("wow!`a.rs`"), r"wow\![`a.rs`](<a.rs>)");
+        assert_eq!(all(r"\!`Cargo.toml`"), r"\![`Cargo.toml`](<Cargo.toml>)");
+        assert_eq!(all(r"\\!`a.rs`"), r"\\\![`a.rs`](<a.rs>)");
+    }
+
+    #[test]
+    fn slashes_and_dots_alone_are_not_paths() {
+        for text in [
+            "and / or",
+            "km // h",
+            "see ../ and ./",
+            r"a \ b",
+            "`..`",
+            "`/`",
+        ] {
+            assert_eq!(all(text), text);
+        }
+    }
+
+    #[test]
+    fn a_trailing_backslash_in_a_label_is_escaped() {
+        assert_eq!(
+            all(r"folder C:\work\ here"),
+            r"folder [C:\work\\](<C:\\work\\>) here"
+        );
+        assert_eq!(all(r"see a\\ x"), r"see [a\\](<a\\\\>) x");
     }
 
     #[test]
