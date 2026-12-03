@@ -20,6 +20,9 @@
 //! [`MemoryFiles`] queues each request the same way until [`MemoryFiles::answer`], and answers
 //! from an in-memory tree or the real disk; [`open_project`] opens a folder and answers at once.
 //!
+//! [`ScriptedConfigFile`] records each call made through the [`ConfigFile`](crate::ConfigFile)
+//! port and answers none.
+//!
 //! [`MemorySearch`] records each query it is asked and answers none.
 //!
 //! [`premultiplied`] makes the [`Picture`] a widget engine would paint for pixels given in RGBA.
@@ -51,11 +54,13 @@ use crate::tool_call::{ToolAnswer, ToolReply, ToolRole};
 use crate::widget_bridge::WidgetTheme;
 use crate::widget_host::{Picture, ViewId, WidgetHost, WidgetHostError, WidgetInput, WidgetPage};
 
+mod config_file;
 mod files;
 mod notifier;
 mod search;
 mod updates;
 
+pub use config_file::{ConfigCall, ScriptedConfigFile};
 #[cfg(test)]
 pub(crate) use files::discovered;
 pub use files::{MemoryFiles, apply_files, open_project};

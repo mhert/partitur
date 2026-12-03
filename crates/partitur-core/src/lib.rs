@@ -5,6 +5,7 @@ mod app;
 mod archive;
 mod backend;
 mod clock;
+pub mod config_file;
 mod context;
 mod drawing;
 mod file_opener;
@@ -63,6 +64,11 @@ pub use backend::{
     TurnOrigin, Widget, WidgetSlot,
 };
 pub use clock::Clock;
+pub use config_file::{
+    AppliedConfig, BackendEntry, ConfigEdit, ConfigEvent, ConfigFile, ConfigFileError,
+    ConfigProblem, ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, NoConfigFile,
+    ProblemAt, Thinking, WriteRefusal,
+};
 pub use drawing::{
     Drawing, DrawingKind, EMPTY, KEPT, MAX_DRAWING_BYTES, PAGE_POLICY, SHOWN, TOO_LARGE,
 };
