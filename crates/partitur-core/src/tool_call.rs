@@ -154,11 +154,21 @@ impl PartiturTool {
     }
 }
 
+/// The instruction to write links, appended to every session's system prompt.
+const LINKS: &str = "<partitur-links>
+Write every URL, file and folder you mention as a Markdown link so the user can click it: [label](target). For a file or folder the target is its path, relative to your working folder or absolute, with :line appended when you point at a line, for example [`src/app.rs:42`](src/app.rs:42). This applies to file references in the file_path:line_number form too: wrap them in a link. Do not put links inside code blocks.
+</partitur-links>";
+
 /// The block appended to the system prompt of a session in `role`: the `<partitur-tools>`
-/// block for the role, then the workflow instructions, joined by a line break.
+/// block for the role, the `<partitur-links>` block, then the workflow instructions, joined
+/// by line breaks.
 #[must_use]
 pub fn tool_instructions(role: ToolRole) -> String {
-    format!("{}\n{}", tools_block(role), workflow::instructions())
+    format!(
+        "{}\n{LINKS}\n{}",
+        tools_block(role),
+        workflow::instructions()
+    )
 }
 
 impl From<OrchestratorTool> for PartiturTool {
@@ -227,6 +237,19 @@ mod tests {
         assert!(instructions.contains("report_workspace"));
         assert!(!tool_instructions(ToolRole::Orchestrator).contains("report_workspace"));
         assert!(instructions.contains(&workflow::instructions()));
+    }
+
+    #[test]
+    fn tool_instructions_ask_for_clickable_links() {
+        for role in [ToolRole::Plain, ToolRole::Child, ToolRole::Orchestrator] {
+            let instructions = tool_instructions(role);
+
+            assert!(instructions.contains("<partitur-links>"), "{role:?}");
+            assert!(
+                instructions.contains("[`src/app.rs:42`](src/app.rs:42)"),
+                "{role:?}"
+            );
+        }
     }
 
     #[test]
