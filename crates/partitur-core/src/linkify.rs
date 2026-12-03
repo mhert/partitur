@@ -86,8 +86,12 @@ struct Fence {
     mark: char,
     /// How many fence characters opened it; a closing fence has at least as many.
     len: usize,
-    /// The columns the opening fence was indented by.
+    /// The columns the opening fence was indented by, within its blockquote and counting
+    /// the list marker it followed.
     indent: usize,
+    /// How many blockquote markers the opening fence was inside; a line with fewer ends
+    /// the blockquote and the fence with it.
+    quotes: usize,
 }
 
 impl Blocks {
@@ -104,16 +108,23 @@ impl Blocks {
     ///
     /// Fence lines and lines inside a fence, indented code lines and link reference
     /// definitions are not prose. A line indented by four columns or more is code only
-    /// after a blank line or other code, and not within a list item.
+    /// after a blank line or other code, and not within a list item. Blockquote markers
+    /// are looked past, and a fence may follow a list marker on the line that opens it.
     fn is_prose(&mut self, line: &str) -> bool {
-        let indent = indent_width(line);
-        let body = line.trim_start();
+        let limit = self.fence.as_ref().map_or(usize::MAX, |fence| fence.quotes);
+        let (quotes, inner) = strip_quotes(line, limit);
+        let indent = indent_width(inner);
+        let body = inner.trim_start();
         if let Some(fence) = &self.fence {
-            if indent < fence.indent + 4 && fence.closes(body) {
-                self.fence = None;
-                self.code_may_start = true;
+            if quotes == fence.quotes {
+                if indent < fence.indent + 4 && fence.closes(body) {
+                    self.fence = None;
+                    self.code_may_start = true;
+                }
+                return false;
             }
-            return false;
+            self.fence = None;
+            self.code_may_start = true;
         }
         if body.is_empty() {
             self.code_may_start = true;
@@ -126,7 +137,10 @@ impl Blocks {
         if indent < 4 {
             self.in_list = is_list_item(body);
         }
-        if let Some(fence) = Fence::open(body, indent) {
+        let (fence_body, fence_indent) = list_content(body).map_or((body, indent), |rest| {
+            (rest, indent + body.len() - rest.len())
+        });
+        if let Some(fence) = Fence::open(fence_body, fence_indent, quotes) {
             self.fence = Some(fence);
             return false;
         }
@@ -137,11 +151,16 @@ impl Blocks {
 impl Fence {
     /// The fence `body` opens: three or more backticks or tildes, where a backtick fence's
     /// info string holds no backtick.
-    fn open(body: &str, indent: usize) -> Option<Self> {
+    fn open(body: &str, indent: usize, quotes: usize) -> Option<Self> {
         let mark = body.chars().next().filter(|c| matches!(c, '`' | '~'))?;
         let rest = body.trim_start_matches(mark);
         let len = body.len() - rest.len();
-        (len >= 3 && !(mark == '`' && rest.contains('`'))).then_some(Self { mark, len, indent })
+        (len >= 3 && !(mark == '`' && rest.contains('`'))).then_some(Self {
+            mark,
+            len,
+            indent,
+            quotes,
+        })
     }
 
     /// Whether `body` closes this fence: as many fence characters or more, then only
@@ -150,6 +169,44 @@ impl Fence {
         let rest = body.trim_start_matches(self.mark);
         body.len() - rest.len() >= self.len && rest.trim().is_empty()
     }
+}
+
+/// How many blockquote markers `line` starts with, up to `limit`, and the rest of it.
+fn strip_quotes(line: &str, limit: usize) -> (usize, &str) {
+    let mut quotes = 0;
+    let mut rest = line;
+    // Each marker takes a byte at least, so the line bounds how many it can hold.
+    for _ in 0..limit.min(line.len()) {
+        let Some(inner) = strip_quote(rest) else {
+            break;
+        };
+        quotes += 1;
+        rest = inner;
+    }
+    (quotes, rest)
+}
+
+/// `line` after the blockquote marker it starts with: up to three spaces, `>` and one
+/// optional space.
+fn strip_quote(line: &str) -> Option<&str> {
+    let body = line.trim_start_matches(' ');
+    if line.len() - body.len() > 3 {
+        return None;
+    }
+    let rest = body.strip_prefix('>')?;
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
+}
+
+/// What follows the list marker `body` starts with and the whitespace after it, when
+/// `body` starts a list item.
+fn list_content(body: &str) -> Option<&str> {
+    if !is_list_item(body) {
+        return None;
+    }
+    let marker = body
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .get(1..)?;
+    Some(marker.trim_start_matches([' ', '\t']))
 }
 
 /// The columns of whitespace `line` starts with, a tab reaching the next multiple of four.
@@ -739,6 +796,48 @@ mod tests {
             "- a\n\n    ```\n   \t```\n[src/a.rs](<src/a.rs>)"
         );
         let text = "- a\n\n    ```\n    \t```\nsrc/a.rs";
+        assert_eq!(all(text), text);
+    }
+
+    #[test]
+    fn a_fence_in_a_blockquote_or_on_a_list_marker_line_is_a_fence() {
+        for text in [
+            "> ```\n> src/a.rs https://x.com\n> ```",
+            "> > ~~~\n> > src/a.rs\n> > ~~~",
+            ">```\n>src/a.rs\n>```",
+            "- ```bash\n  src/a.rs https://x.com\n  ```",
+            "1. ```\n   src/a.rs\n   ```",
+            "> - ```\n>   src/a.rs\n>   ```",
+            "   > ```\n   > src/a.rs\n   > ```",
+            "- ```\n          ```\n  src/a.rs\n  ```",
+        ] {
+            assert_eq!(all(text), text, "{text}");
+        }
+        assert_eq!(
+            all("> ```\n> src/a.rs\n> ```\n> see src/a.rs"),
+            "> ```\n> src/a.rs\n> ```\n> see [src/a.rs](<src/a.rs>)"
+        );
+        assert_eq!(
+            all("    > ```\n> src/a.rs"),
+            "    > ```\n> [src/a.rs](<src/a.rs>)"
+        );
+        assert_eq!(
+            all("- ```\n     ```\nsrc/a.rs"),
+            "- ```\n     ```\n[src/a.rs](<src/a.rs>)"
+        );
+        assert_eq!(
+            all("- ```\n  src/a.rs\n  ```\n- src/a.rs"),
+            "- ```\n  src/a.rs\n  ```\n- [src/a.rs](<src/a.rs>)"
+        );
+    }
+
+    #[test]
+    fn a_fence_in_a_blockquote_ends_with_the_blockquote() {
+        assert_eq!(
+            all("> ```\n> src/a.rs\nsee src/a.rs"),
+            "> ```\n> src/a.rs\nsee [src/a.rs](<src/a.rs>)"
+        );
+        let text = "> ```\n> > src/a.rs\n> > ```\n> src/a.rs\n> ```";
         assert_eq!(all(text), text);
     }
 
