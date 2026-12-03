@@ -15,15 +15,14 @@ use directories::BaseDirs;
 use partitur_backend_acp::{ADAPTER_COMMAND, AcpConfig, ThinkingDisplay};
 use partitur_core::{
     BackendId, BackendInfo, LinkOpenerError, NotifyEvent, NotifyEventError, PatternError,
-    ProcessEnv, SessionFailure, SettingError,
+    SessionFailure, SettingError,
 };
 use partitur_store::StatePaths;
 use tempfile::TempDir;
 
 use super::lookup::env_name_eq;
-use super::resolve::{
-    Resolved, resolve_backends, resolve_backends_with, resolve_each, with_launcher,
-};
+use super::lookup::process_lookup;
+use super::resolve::{resolve_each, with_launcher};
 use super::*;
 
 const TWO_BACKENDS: &str = r#"
@@ -152,7 +151,41 @@ fn only_windows_runs_adapters_through_the_launcher() {
     assert_eq!(launcher(true, None), None);
 }
 
-/// Resolves `config` as the start does, with no launcher and no instructions folder.
+/// Every backend of a configuration resolved, with the listing the window shows.
+#[derive(Debug)]
+struct Resolved {
+    backends: HashMap<BackendId, AcpConfig>,
+    infos: Vec<BackendInfo>,
+    default: BackendId,
+}
+
+/// Resolves `config` with [`resolve_each`] and takes the first error in id order, as a
+/// resolution all of whose backends must work.
+fn resolve_with(
+    config: &Config,
+    lookup: &Lookup,
+    home: &Path,
+    base: &[(String, String)],
+    bundle: Option<&BundledAdapter>,
+    launch: &Launch,
+) -> Result<Resolved, ConfigError> {
+    let (infos, default) = listing(config)?;
+    let mut each: Vec<_> = resolve_each(config, lookup, home, base, bundle, launch)
+        .into_iter()
+        .collect();
+    each.sort_by(|a, b| a.0.cmp(&b.0));
+    let backends = each
+        .into_iter()
+        .map(|(id, result)| result.map(|acp| (id, acp)))
+        .collect::<Result<_, _>>()?;
+    Ok(Resolved {
+        backends,
+        infos,
+        default,
+    })
+}
+
+/// Resolves `config` with no launcher and no instructions folder.
 fn resolve_plain(
     config: &Config,
     lookup: &Lookup,
@@ -160,7 +193,41 @@ fn resolve_plain(
     base: &[(String, String)],
     bundle: Option<&BundledAdapter>,
 ) -> Result<Resolved, ConfigError> {
-    resolve_backends_with(config, lookup, home, base, bundle, &Launch::default())
+    resolve_with(config, lookup, home, base, bundle, &Launch::default())
+}
+
+/// Resolves `config` against the process environment `base`, as `launch` says.
+fn resolve_backends(
+    config: &Config,
+    base: &[(String, String)],
+    bundle: Option<&BundledAdapter>,
+    launch: &Launch,
+) -> Result<Resolved, ConfigError> {
+    resolve_with(config, &process_lookup(base), &home(), base, bundle, launch)
+}
+
+#[test]
+fn a_missing_command_fails_only_its_backend() {
+    let config = config_of(&[
+        ("gone", entry("partitur-no-such-adapter", &[])),
+        ("ok", entry("/bin/sh", &[])),
+    ]);
+    let base = pairs(&[("PATH", "/nonexistent")]);
+
+    let resolution = resolution(&config, &base, None, &Launch::default());
+
+    assert_eq!(resolution.len(), 2);
+    assert_eq!(
+        resolution[&id("gone")].as_ref().err(),
+        Some(&SessionFailure::Unresolved(
+            "the adapter command partitur-no-such-adapter of backend gone is not on PATH"
+                .to_owned()
+        ))
+    );
+    assert_eq!(
+        resolution[&id("ok")].as_ref().unwrap().command,
+        PathBuf::from("/bin/sh")
+    );
 }
 
 /// A backend `a` and a backend `b` whose commands have a folder, so both are found, and,
@@ -1282,51 +1349,6 @@ fn the_deferred_resolution_looks_commands_up_on_the_base_path() {
     assert_eq!(acp.env, pairs(&[("PATH", &path), ("A_HOME", &home)]));
 }
 
-#[test]
-fn asking_the_shell_always_defers_the_resolution() {
-    let missing = config_of(&[("a", entry("partitur-no-such-adapter", &[]))]);
-    let known = ProcessEnv::ready(Vec::new());
-
-    // Even with the environment known already, a start that asks the shell resolves
-    // nothing yet, so a missing command cannot stop it.
-    assert!(
-        resolve_at_start(&missing, true, &known, None, &Launch::default())
-            .unwrap()
-            .is_none()
-    );
-    let (pending, _setter) = ProcessEnv::pending();
-    assert!(
-        resolve_at_start(&missing, true, &pending, None, &Launch::default())
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[test]
-fn the_resolution_is_deferred_when_the_shell_is_asked_or_on_windows() {
-    assert!(!defers_resolution(false, false));
-    assert!(defers_resolution(true, false));
-    assert!(defers_resolution(false, true));
-    assert!(defers_resolution(true, true));
-}
-
-#[test]
-fn without_the_shell_the_backends_resolve_at_the_start() {
-    let base = ProcessEnv::ready(pairs(&[("X", "y")]));
-    let found = config_of(&[("a", entry("/opt/agent", &[]))]);
-
-    let resolved = resolve_at_start(&found, false, &base, None, &Launch::default())
-        .unwrap()
-        .unwrap();
-    assert_eq!(resolved.backends[&id("a")].env, pairs(&[("X", "y")]));
-
-    let missing = config_of(&[("a", entry("partitur-no-such-adapter", &[]))]);
-    assert!(matches!(
-        resolve_at_start(&missing, false, &base, None, &Launch::default()),
-        Err(ConfigError::CommandNotFound { .. })
-    ));
-}
-
 const ENTRY_FILE: &str = "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js";
 
 /// Writes the empty files `names` under `root`, with their folders.
@@ -1612,21 +1634,6 @@ fn the_deferred_resolution_uses_the_bundle_too() {
     let acp = deferred[&id("main")].as_ref().unwrap();
     assert_eq!(acp.command, tmp.path().join("own-node"));
     assert_eq!(acp.args, [bundle.entry.display().to_string()]);
-
-    let start = ProcessEnv::ready(base);
-    let resolved = resolve_at_start(
-        &default_adapter(&[]),
-        false,
-        &start,
-        Some(&bundle),
-        &Launch::default(),
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(
-        resolved.backends[&id("main")].command,
-        tmp.path().join("own-node")
-    );
 }
 
 #[test]
@@ -1673,129 +1680,4 @@ fn resolving_against_this_process_keeps_a_command_with_a_folder() {
         PathBuf::from("/opt/missing/agent")
     );
     assert_eq!(resolved.default, id("a"));
-}
-
-/// Everything `acp` starts its adapter with.
-type Started = (
-    PathBuf,
-    Vec<String>,
-    Vec<(String, String)>,
-    ThinkingDisplay,
-    Option<PathBuf>,
-);
-
-fn started(acp: &AcpConfig) -> Started {
-    (
-        acp.command.clone(),
-        acp.args.clone(),
-        acp.env.clone(),
-        acp.thinking_display,
-        acp.instructions_dir.clone(),
-    )
-}
-
-/// Every backend of `backends` with what it starts, in id order.
-fn started_in_order(backends: &HashMap<BackendId, AcpConfig>) -> Vec<(BackendId, Started)> {
-    let mut started: Vec<_> = backends
-        .iter()
-        .map(|(id, acp)| (id.clone(), self::started(acp)))
-        .collect();
-    started.sort_by(|a, b| a.0.cmp(&b.0));
-    started
-}
-
-/// The configurations the tests above resolve, each with a missing command or a default
-/// they lack in some of them.
-fn config_fixtures() -> Vec<Config> {
-    let two = parse(TWO_BACKENDS);
-    let copilot = parse(
-        r#"
-default = "claude-main"
-
-[backends.claude-main]
-command = "claude-agent-acp"
-
-[backends.copilot-main]
-command = "copilot"
-args = ["--acp"]
-env = { COPILOT_HOME = "~/.copilot-main" }
-"#,
-    );
-    let mut found_and_missing = config_of(&[
-        ("found", entry("/opt/agent", &[])),
-        ("missing", entry("partitur-no-such-adapter", &[])),
-    ]);
-    found_and_missing.default = Some(id("found"));
-    let mut two_missing = config_of(&[
-        ("a", entry("partitur-no-such-a", &[])),
-        ("b", entry("partitur-no-such-b", &[])),
-    ]);
-    two_missing.default = Some(id("b"));
-    let mut unknown_default = config_of(&[("a", entry("/opt/a", &[]))]);
-    unknown_default.default = Some(id("gone"));
-    vec![
-        two,
-        copilot,
-        found_and_missing,
-        two_missing,
-        unknown_default,
-        config_of(&[]),
-        config_of(&[("a", entry("/opt/a", &[])), ("b", entry("/opt/b", &[]))]),
-        config_of(&[("a", entry("/opt/missing/agent", &["-x"]))]),
-        default_adapter(&["-v"]),
-        Config::builtin(),
-    ]
-}
-
-#[test]
-fn eager_and_deferred_resolution_agree() {
-    let bin = TempDir::new().unwrap();
-    touch(
-        &bin,
-        &if cfg!(windows) {
-            ["copilot.exe", "claude.exe"]
-        } else {
-            ["copilot", "claude"]
-        },
-    );
-    let bundle_root = TempDir::new().unwrap();
-    let bundle = bundle_in(bundle_root.path(), Some("own-node"));
-    let path = bin.path().display().to_string();
-    let base = pairs(&[("PATH", &path), ("X", "y")]);
-
-    let launches = [
-        Launch::default(),
-        Launch {
-            launcher: Some(PathBuf::from("/l/partitur.exe")),
-            instructions: Some(PathBuf::from("/data/agent-instructions")),
-        },
-    ];
-    for (bundle, launch) in [None, Some(&bundle)]
-        .into_iter()
-        .flat_map(|bundle| launches.iter().map(move |launch| (bundle, launch)))
-    {
-        for config in config_fixtures() {
-            let eager = resolve_backends(&config, &base, bundle, launch)
-                .map(|resolved| started_in_order(&resolved.backends))
-                .map_err(|error| error.to_string());
-            let mut deferred: Vec<_> = resolution(&config, &base, bundle, launch)
-                .into_iter()
-                .collect();
-            deferred.sort_by(|a, b| a.0.cmp(&b.0));
-            let deferred = listing(&config)
-                .map_err(|error| error.to_string())
-                .and_then(|_| {
-                    deferred
-                        .into_iter()
-                        .map(|(id, result)| {
-                            result
-                                .map(|acp| (id, started(&acp)))
-                                .map_err(|failure| failure.to_string())
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                });
-
-            assert_eq!(eager, deferred, "{config:?} {launch:?}");
-        }
-    }
 }

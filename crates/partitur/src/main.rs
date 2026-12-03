@@ -9,9 +9,8 @@
 //!   Without the file one backend, `claude`, runs the Claude Code adapter `claude-agent-acp`. A
 //!   backend whose command is `claude-agent-acp` runs it through `npx` (pinned to the version
 //!   Partitur was tested with) when it is not installed. Any other configured command must be
-//!   installed. Started on Linux, or on macOS from a terminal, a missing one stops the start
-//!   with an error naming its backend; on Windows, and on macOS from the Finder (see below),
-//!   it fails the opening of each session on its backend instead.
+//!   installed; a missing one never stops the start but fails the opening of each session on
+//!   its backend, on every platform.
 //! - Projects, sessions and transcripts are kept in the platform's data folder (on Linux
 //!   `~/.local/share/partitur`, on macOS the same folder as the configuration, on Windows
 //!   `%APPDATA%\mhert\partitur\data`). Its `agent-instructions` folder holds Partitur's tool
@@ -22,7 +21,7 @@
 //!   shell's environment in the background ([`shell_env`]) while the window opens. Adapters,
 //!   git and link openers wait for it on their own threads; the backends are resolved once it
 //!   is known, so a configured command that is missing then fails the opening of each session
-//!   on that backend with the "not on PATH" message instead of stopping the start. Closing the
+//!   on that backend with the "not on PATH" message. Closing the
 //!   window never waits for the lookup.
 //! - `--version` prints the version and exits. `--smoke` opens the window on throwaway
 //!   configuration and data folders in a temporary directory, which it removes again, and
@@ -106,8 +105,7 @@ use crate::cli::{
     version_line, waits_for_process_env,
 };
 use crate::config::{
-    Config, Launch, bundled_adapter, defers_resolution, global_settings, launcher, listing,
-    resolution, resolve_at_start,
+    Config, Launch, bundled_adapter, global_settings, launcher, listing, resolution,
 };
 use crate::folders::Folders;
 use crate::import::{Ending, lock_for_start};
@@ -261,10 +259,6 @@ fn updates(
 }
 
 /// Starts the application for `command` and returns when its window has closed.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the start wires every port in order, and splitting it would hide that order"
-)]
 fn start(command: &Command) -> anyhow::Result<()> {
     let started = Instant::now();
     tracing_subscriber::fmt()
@@ -309,10 +303,9 @@ fn start(command: &Command) -> anyhow::Result<()> {
     let html_offer = tool_server.html_offer();
     let tool_notes = tool_server.tool_notes();
     let tool_url = move |session: &_, role| urls.session_url(session, role);
-    // Without the shell, and off Windows, the backends resolve now, so a missing command
-    // stops the start as before; when the shell is asked, and always on Windows, they resolve
-    // on the runtime's thread once the environment is known, and a missing command then fails
-    // only the sessions opened on its backend.
+    // The backends resolve on the runtime's thread once the process environment is known,
+    // on every platform, so a missing command fails only the sessions opened on its backend
+    // and never the start.
     let launch = Launch {
         // On Windows every adapter runs under this binary's `--job-run` launcher.
         launcher: launcher(cfg!(windows), env::current_exe().ok()),
@@ -323,25 +316,10 @@ fn start(command: &Command) -> anyhow::Result<()> {
     let bundle = env::current_exe()
         .ok()
         .and_then(|exe| bundled_adapter(&exe, cfg!(windows), cfg!(target_os = "macos")));
-    let ((backend, events), infos, default) = if let Some(resolved) = resolve_at_start(
-        &config,
-        defers_resolution(shell_asked, cfg!(windows)),
-        &process_env,
-        bundle.as_ref(),
-        &launch,
-    )? {
-        let started = AcpBackend::start(resolved.backends, tool_url, tool_server)?;
-        (started, resolved.infos, resolved.default)
-    } else {
-        let (infos, default) = listing(&config)?;
-        let pending = process_env.clone();
-        let resolve = move || resolution(&config, &pending.wait(), bundle.as_ref(), &launch);
-        (
-            AcpBackend::start_deferred(resolve, tool_url, tool_server)?,
-            infos,
-            default,
-        )
-    };
+    let (infos, default) = listing(&config)?;
+    let pending = process_env.clone();
+    let resolve = move || resolution(&config, &pending.wait(), bundle.as_ref(), &launch);
+    let (backend, events) = AcpBackend::start_deferred(resolve, tool_url, tool_server)?;
     let (git, git_events) = GitCli::start();
     let git = git.with_process_env(process_env.clone());
     // Every later read of the file system, such as the scan of a folder opened as a project,

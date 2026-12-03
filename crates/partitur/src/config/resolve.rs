@@ -6,101 +6,30 @@
 //!
 //! Backends are resolved on top of a process environment, such as the login shell's: its
 //! variables come before a backend's `env`, which wins over them, and a bare command is looked
-//! up on its `PATH` (else this process's). There is one pipeline, which resolves each backend
-//! on its own in id order: [`resolution`] keeps every backend's outcome, so a missing command
-//! fails only the sessions of its backend, while [`resolve_backends`] takes its first error
-//! and stops the start with it. [`resolve_at_start`] picks between them as
-//! [`defers_resolution`] decides: whenever the login shell is asked for the environment,
-//! resolution waits for its answer, even if it came at once, and on Windows, where a start
-//! that stopped could tell nobody, it is always deferred. Both paths take the adapter bundle
-//! of the release ([`bundled_adapter`](super::bundled_adapter)), which the default adapter command prefers over `PATH`
-//! and `npx` when Claude Code is installed. Every backend is then given Partitur's
+//! up on its `PATH` (else this process's). [`resolution`] is the one pipeline, resolving each
+//! backend on its own: a missing command fails only the sessions of its backend and never
+//! the start. It takes the adapter bundle of the release
+//! ([`bundled_adapter`](super::bundled_adapter)), which the default adapter command prefers
+//! over `PATH` and `npx` when Claude Code is installed. Every backend is then given Partitur's
 //! instructions folder in the data folder (`StatePaths::instructions_dir`), from whose
 //! per-role `partitur.instructions.md` files agents such as GitHub Copilot CLI read Partitur's
 //! tool instructions. On Windows every adapter is started through the binary's own
 //! `--job-run` launcher ([`launcher`]). Both are applied in the pipeline, as its [`Launch`]
-//! says, so the two paths start an adapter the same way.
+//! says.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
 use partitur_backend_acp::{ADAPTER_COMMAND, ADAPTER_PACKAGE, AcpConfig, Resolution};
-use partitur_core::{BackendId, BackendInfo, ProcessEnv, SessionFailure};
+use partitur_core::{BackendId, SessionFailure};
 
 use super::bundle::bundled_launch;
 use super::lookup::process_lookup;
-use super::{BackendConfig, BundledAdapter, Config, ConfigError, Lookup, listing};
-
-/// The configured backends, ready to start.
-#[derive(Debug, Clone)]
-pub struct Resolved {
-    /// How to start each backend's adapter.
-    pub backends: HashMap<BackendId, AcpConfig>,
-    /// The backends as the core and the UI show them, sorted by id.
-    pub infos: Vec<BackendInfo>,
-    /// The backend new sessions run on; one of the keys of `backends`.
-    pub default: BackendId,
-}
-
-/// Resolves every backend `config` names on top of the process environment `base`, looking
-/// commands up on its `PATH` (else this process's) and expanding `~` to the user's home folder,
-/// each adapter started as `launch` says.
-///
-/// See [`resolve_backends_with`].
-///
-/// # Errors
-///
-/// Returns the errors [`resolve_backends_with`] does.
-pub fn resolve_backends(
-    config: &Config,
-    base: &[(String, String)],
-    bundle: Option<&BundledAdapter>,
-    launch: &Launch,
-) -> Result<Resolved, ConfigError> {
-    resolve_backends_with(
-        config,
-        &process_lookup(base),
-        &home_folder(),
-        base,
-        bundle,
-        launch,
-    )
-}
-
-/// Whether the backends are resolved only after the start, with [`resolution`], so a missing
-/// command fails only the sessions of its backend: when `shell_asked`, as the login shell's
-/// environment comes later, and always when `windows`. There the program has no console, so
-/// an error that stopped the start would reach nobody.
-#[must_use]
-pub fn defers_resolution(shell_asked: bool, windows: bool) -> bool {
-    shell_asked || windows
-}
-
-/// The backends resolved at the start, or `None` when `deferred` (see [`defers_resolution`]):
-/// then the backends are resolved with [`resolution`] once the process environment is known,
-/// so a missing command fails only the sessions of its backend instead of the start. That
-/// holds even when `env` is known already, as after a shell lookup that failed at once or
-/// on Windows. Otherwise `env` is known from the start and this does not wait.
-///
-/// # Errors
-///
-/// Returns the errors [`resolve_backends`] does when the resolution is not deferred.
-pub fn resolve_at_start(
-    config: &Config,
-    deferred: bool,
-    env: &ProcessEnv,
-    bundle: Option<&BundledAdapter>,
-    launch: &Launch,
-) -> Result<Option<Resolved>, ConfigError> {
-    if deferred {
-        return Ok(None);
-    }
-    resolve_backends(config, &env.wait(), bundle, launch).map(Some)
-}
+use super::{BackendConfig, BundledAdapter, Config, ConfigError, Lookup};
 
 /// What the adapter runtime starts sessions with once the process environment `base` is known:
-/// every backend `config` names, resolved as [`resolve_backends`] does, a backend whose command
+/// every backend `config` names, resolved as [`resolve_each`] does, a backend whose command
 /// is missing carrying that error's message as [`SessionFailure::Unresolved`] instead. Opening a
 /// session on such a backend then fails with the message while every other backend works.
 pub fn resolution(
@@ -133,8 +62,7 @@ pub fn launcher(windows: bool, current_exe: Option<PathBuf>) -> Option<PathBuf> 
     current_exe.filter(|_| windows)
 }
 
-/// How every resolved backend's adapter is started, on the start's path and the deferred one
-/// alike: through the `launcher`, if there is one, and given the `instructions` folder, if
+/// How every resolved backend's adapter is started: through the `launcher`, if there is one, and given the `instructions` folder, if
 /// there is one. The backend list keeps showing the configured commands, and a backend that
 /// failed keeps its error.
 #[derive(Debug, Clone, Default)]
@@ -183,40 +111,8 @@ fn with_instructions(acp: AcpConfig, dir: &Path) -> AcpConfig {
     }
 }
 
-/// Resolves each backend `config` names on its own, as [`resolve_backends_with`] does, so a
-/// backend whose command is missing has its [`ConfigError::CommandNotFound`] and leaves the
-/// others resolved.
-pub fn resolve_each(
-    config: &Config,
-    lookup: &Lookup,
-    home: &Path,
-    base: &[(String, String)],
-    bundle: Option<&BundledAdapter>,
-    launch: &Launch,
-) -> HashMap<BackendId, Result<AcpConfig, ConfigError>> {
-    resolve_in_order(config, lookup, home, base, bundle, launch).collect()
-}
-
-/// Every backend `config` names with its resolution, in id order, each resolved adapter
-/// started as `launch` says: the one pipeline both paths take.
-fn resolve_in_order<'a>(
-    config: &'a Config,
-    lookup: &'a Lookup,
-    home: &'a Path,
-    base: &'a [(String, String)],
-    bundle: Option<&'a BundledAdapter>,
-    launch: &'a Launch,
-) -> impl Iterator<Item = (BackendId, Result<AcpConfig, ConfigError>)> + 'a {
-    config.backends.iter().map(move |(id, entry)| {
-        (
-            id.clone(),
-            resolve_entry(id, entry, lookup, home, base, bundle).map(|acp| launch.apply(acp)),
-        )
-    })
-}
-
-/// Resolves every backend `config` names, looking commands up with
-/// `lookup`, expanding `~` to `home` and starting each adapter as `launch` says.
+/// Resolves every backend `config` names on its own, looking commands up with `lookup`,
+/// expanding `~` to `home` and starting each adapter as `launch` says.
 ///
 /// A command with a folder in it runs as configured, as does a bare name found as a file in
 /// one of the folders. The default adapter command found nowhere falls back to running the
@@ -232,32 +128,25 @@ fn resolve_in_order<'a>(
 /// `CLAUDE_CODE_EXECUTABLE` variable naming the found `claude` after its environment. Without
 /// either, the resolution goes on as above with the `PATH` and then `npx`.
 ///
-/// The backend list is [`listing`]'s. The backends are the ones [`resolve_each`] resolves, up
-/// to the first that fails.
-///
-/// # Errors
-///
-/// Returns [`ConfigError::CommandNotFound`] for the first backend, in id order, whose command
-/// is a bare name other than the default adapter command found nowhere, and
-/// [`ConfigError::NoDefault`] when `config` names no default it configures (which a loaded
-/// configuration always does).
-pub fn resolve_backends_with(
+/// A backend whose command is a bare name other than the default adapter command, found
+/// nowhere, has its [`ConfigError::CommandNotFound`] and leaves the others resolved.
+pub fn resolve_each(
     config: &Config,
     lookup: &Lookup,
     home: &Path,
     base: &[(String, String)],
     bundle: Option<&BundledAdapter>,
     launch: &Launch,
-) -> Result<Resolved, ConfigError> {
-    let (infos, default) = listing(config)?;
-    let backends = resolve_in_order(config, lookup, home, base, bundle, launch)
-        .map(|(id, result)| result.map(|acp| (id, acp)))
-        .collect::<Result<_, _>>()?;
-    Ok(Resolved {
-        backends,
-        infos,
-        default,
-    })
+) -> HashMap<BackendId, Result<AcpConfig, ConfigError>> {
+    config
+        .backends
+        .iter()
+        .map(|(id, entry)| {
+            let resolved =
+                resolve_entry(id, entry, lookup, home, base, bundle).map(|acp| launch.apply(acp));
+            (id.clone(), resolved)
+        })
+        .collect()
 }
 
 /// How to start the adapter of the backend `id`, configured as `entry`.

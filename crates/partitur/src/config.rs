@@ -108,7 +108,7 @@ pub use bundle::{BundledAdapter, bundled_adapter};
 pub use file::{BackendConfig, Config, ConfigError, listing, update_check};
 pub use lookup::Lookup;
 pub(crate) use resolve::expand_home;
-pub use resolve::{Launch, defers_resolution, launcher, resolution, resolve_at_start};
+pub use resolve::{Launch, launcher, resolution};
 pub use settings::global_settings;
 
 #[cfg(test)]

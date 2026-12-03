@@ -91,11 +91,10 @@ thinking = "summarized"
 - A backend whose command is `claude-agent-acp` runs, in this order: the adapter bundled with
   the release (beside the executable), when Claude Code is installed (on `PATH`, and on macOS
   in the login shell's), with the bundled Node.js or else the `node` on `PATH`; then the
-  installed `claude-agent-acp` on `PATH`; then the adapter through `npx`. Any other missing command stops the start with an error naming its
-  backend, except on Windows and on a start from the Finder or the Dock (see below). On
-  Windows the backends are resolved once the window opens, so opening a session on that
-  backend fails with the message that the command is not on `PATH`, and every other backend
-  works.
+  installed `claude-agent-acp` on `PATH`; then the adapter through `npx`. Any other missing command
+  fails only the sessions opened on its backend, on every platform: the backends are resolved
+  once the window opens, and opening a session on that backend fails with the message that
+  the command is not on `PATH`, while every other backend works.
 - A top-level `worktree_path` sets where new worktrees go, a top-level `link_opener` what
   a clicked link opens with, a top-level `file_opener` what a clicked file or folder opens with and a top-level `notify` which events send a desktop notification; see [Settings](#settings).
 - A `window_frame` left in the file by an older version is ignored with a warning; the window
@@ -265,8 +264,7 @@ the background while the window opens:
 - The shell must accept `-l -i -c`, as sh-compatible shells and fish do. Others, such as csh
   and tcsh, do not, and Partitur takes the fallback folders above.
 - The backends are resolved once the environment is known, on that `PATH`. A configured
-  command that is missing then does not stop the start: opening a session on that backend
-  fails with the message that the command is not on `PATH`, and every other backend works.
+  command that is missing is handled as above.
 - Started from a terminal, Partitur already has the shell's environment and asks for nothing.
   On Linux it never asks.
 
