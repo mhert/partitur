@@ -101,7 +101,9 @@ thinking = "summarized"
   always uses Partitur's own frame.
 - A top-level `update_check` is `true` (the default) or `false`; any other value is an error.
   With `false` Partitur never contacts GitHub to look for a newer release; see
-  [Updates](sessions.md#updates):
+  [Updates](sessions.md#updates). A change made in the settings dialog applies at once:
+  switching it on starts the first check a minute later, switching it off hides a notice
+  already shown:
 
   ```toml
   update_check = false

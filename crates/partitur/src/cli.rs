@@ -185,11 +185,11 @@ pub fn waits_for_process_env(command: &Command) -> bool {
     }
 }
 
-/// Whether `command` looks for a newer release, given whether the configuration's
-/// `update_check` allows it: never in the smoke check, which must not contact GitHub.
+/// Whether `command` starts the checker for a newer release: never in the smoke check, which
+/// must not contact GitHub. Whether the checker asks is the configuration's `update_check`.
 #[must_use]
-pub fn checks_for_updates(command: &Command, enabled: bool) -> bool {
-    enabled && !matches!(command, Command::Smoke)
+pub fn checks_for_updates(command: &Command) -> bool {
+    !matches!(command, Command::Smoke)
 }
 
 /// Whether an error that stops the start of `command` is also shown in a message dialog where
@@ -429,11 +429,9 @@ mod tests {
     }
 
     #[test]
-    fn the_update_check_runs_only_when_allowed_and_outside_the_smoke_check() {
-        assert!(checks_for_updates(&Command::Run, true));
-        assert!(!checks_for_updates(&Command::Run, false));
-        assert!(!checks_for_updates(&Command::Smoke, true));
-        assert!(!checks_for_updates(&Command::Smoke, false));
+    fn the_update_checker_starts_outside_the_smoke_check() {
+        assert!(checks_for_updates(&Command::Run));
+        assert!(!checks_for_updates(&Command::Smoke));
     }
 
     #[test]

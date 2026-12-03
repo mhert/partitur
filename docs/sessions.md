@@ -606,7 +606,8 @@ runs. It asks GitHub's API for the latest release of the Partitur repository
 (`GET /repos/mhert/partitur/releases/latest`). The request carries no more than a
 `User-Agent` naming Partitur's version: nothing about you, your projects or your sessions is
 sent. Set [`update_check = false`](configuration.md#settings) and Partitur never contacts
-GitHub; a `--smoke` run does not either.
+GitHub; a `--smoke` run does not either. Changing `update_check` in the settings dialog
+applies at once, without a restart.
 
 - A release counts when its version is higher than the running one and is no pre-release.
   The toolbar then shows a pill, `0.7.0 is available`, left of the `Search sessions` button; in a narrow

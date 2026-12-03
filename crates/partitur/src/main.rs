@@ -52,8 +52,8 @@
 //!   started before the window opens, in both ways the backends start; on Windows that also
 //!   sets the process's application id. `--smoke` starts none: its sessions notify nobody.
 //! - The check for a newer release (`partitur_update`) starts with the window, unless the
-//!   configuration sets `update_check = false` or the run is `--smoke`: then nothing is started
-//!   and GitHub is never contacted.
+//!   run is `--smoke`, which starts none and never contacts GitHub. The checker contacts
+//!   GitHub only when asked to check, which `update_check = false` prevents.
 //! - `RUST_LOG` filters the log written to stderr; the default is `partitur=info`.
 //! - `PARTITUR_OPEN=<folder>` opens that folder as a project at startup, as if it had been
 //!   picked in the folder dialog: it is scanned in the background, and a folder that cannot be
@@ -240,21 +240,23 @@ fn notifier(
     partitur_notify::start()
 }
 
-/// Switches the check for a newer release on, as `update_check` (`enabled`) and `command`
-/// allow, and returns the receiver of what the checker reports. Without the check, which `update_check = false` and
-/// `--smoke` both mean, nothing is started and nothing ever contacts GitHub: the receiver has
-/// no sender left.
+/// Provides the app with the check for a newer release, switched as `update_check`
+/// (`enabled`) says, and returns the receiver of what the checker reports. Starting the
+/// checker contacts nothing: only a check does, and the app asks for none while the check is
+/// off. The settings dialog can switch it on later. In `--smoke` nothing is started and
+/// nothing ever contacts GitHub: the receiver has no sender left.
 fn updates(
     app: &mut App,
     enabled: bool,
     command: &Command,
 ) -> futures::channel::mpsc::UnboundedReceiver<UpdatesEvent> {
     let version = env!("CARGO_PKG_VERSION");
-    if checks_for_updates(command, enabled) {
+    if checks_for_updates(command) {
         match Version::parse(version) {
             Ok(running) => {
                 let (updates, events) = partitur_update::start(version);
                 app.set_updates(updates, running);
+                app.set_update_check(enabled);
                 return events;
             }
             Err(error) => {

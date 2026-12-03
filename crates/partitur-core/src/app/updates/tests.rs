@@ -433,3 +433,71 @@ fn a_dismissal_that_is_no_version_counts_as_none() {
         Some(version("0.7.0"))
     );
 }
+
+#[test]
+fn a_check_switched_off_never_checks() {
+    let mut fixture = fixture();
+    let updates = started(&mut fixture, "0.6.0");
+    fixture.app.set_update_check(false);
+    fixture.clock.advance(FIRST_CHECK_AFTER + 2 * CHECK_EVERY);
+    fixture.app.tick();
+    assert_eq!(updates.checks(), 0);
+
+    fixture.app.apply_updates_event(latest("0.7.0"));
+
+    assert_eq!(fixture.app.update_notice(), None);
+}
+
+#[test]
+fn switching_on_checks_after_the_first_delay() {
+    let mut fixture = fixture();
+    let updates = started(&mut fixture, "0.6.0");
+    fixture.app.set_update_check(false);
+    fixture.clock.advance(5_000);
+    fixture.app.set_update_check(true);
+    fixture.clock.advance(FIRST_CHECK_AFTER - 1);
+    fixture.app.tick();
+    assert_eq!(updates.checks(), 0);
+    fixture.clock.advance(1);
+    fixture.app.tick();
+    assert_eq!(updates.checks(), 1);
+}
+
+#[test]
+fn switching_on_while_on_keeps_the_schedule() {
+    let mut fixture = fixture();
+    let updates = started(&mut fixture, "0.6.0");
+    fixture.clock.advance(FIRST_CHECK_AFTER);
+    fixture.app.set_update_check(true);
+    fixture.app.tick();
+    assert_eq!(updates.checks(), 1);
+}
+
+#[test]
+fn switching_off_hides_the_notice() {
+    let mut fixture = fixture();
+    let notifier = watched(&mut fixture);
+    let _updates = after_first_check(&mut fixture);
+    fixture.app.apply_updates_event(latest("0.7.0"));
+    assert!(fixture.app.update_notice().is_some());
+    let posted = notifier.calls().len();
+
+    fixture.app.set_update_check(false);
+
+    assert_eq!(fixture.app.update_notice(), None);
+    assert!(
+        notifier.calls().len() > posted,
+        "the notification is withdrawn"
+    );
+}
+
+#[test]
+fn switching_off_during_a_check_lets_the_next_one_start_after_switching_on() {
+    let mut fixture = fixture();
+    let updates = after_first_check(&mut fixture);
+    fixture.app.set_update_check(false);
+    fixture.app.set_update_check(true);
+    fixture.clock.advance(FIRST_CHECK_AFTER);
+    fixture.app.tick();
+    assert_eq!(updates.checks(), 2);
+}

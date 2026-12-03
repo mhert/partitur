@@ -1,10 +1,11 @@
 //! The check for a newer release of Partitur.
 //!
-//! Once [`App::set_updates`] switches the check on with the running version, the first check
+//! Once [`App::set_updates`] provides the check with the running version, the first check
 //! is due a minute after that and each later one a day after the previous one finished,
-//! whether it answered or failed. [`App::tick`] starts a due check, and never while another is
-//! in flight, so an overdue check starts once. While the check is off nothing starts and
-//! every answer is ignored.
+//! whether it answered or failed. [`App::set_update_check`] switches it on and off while the
+//! app runs; switching on starts the minute again. [`App::tick`] starts a due check, and never while another is
+//! in flight, so an overdue check starts once. While the check is off nothing starts, every
+//! answer is ignored and no release is known.
 //!
 //! A release counts as newer only when its version is strictly greater than the running one
 //! and has no pre-release part. An answer that counts replaces the release the app knows; any
@@ -39,8 +40,10 @@ pub const CHECK_EVERY: u64 = 86_400;
 pub(super) struct UpdateCheck {
     /// Where checks go.
     port: Box<dyn Updates>,
-    /// The running version, or `None` while the check is off.
+    /// The running version, or `None` while there is no way to check.
     running: Option<Version>,
+    /// Whether the user wants the check. It starts on, so [`App::set_updates`] alone checks.
+    enabled: bool,
     /// When the next check is due, in Unix seconds.
     due: u64,
     /// Whether a check was started and not answered yet.
@@ -59,6 +62,7 @@ impl UpdateCheck {
         Self {
             port: Box::new(NoUpdates),
             running: None,
+            enabled: true,
             due: 0,
             in_flight: false,
             known: None,
@@ -99,7 +103,7 @@ impl UpdateCheck {
 }
 
 impl App {
-    /// Switches the check for a newer release on, for the running `running` version. The
+    /// Provides the check for a newer release, for the running `running` version. The
     /// first check is due [`FIRST_CHECK_AFTER`] seconds from now.
     pub fn set_updates(&mut self, updates: Box<dyn Updates>, running: Version) {
         self.updates.port = updates;
@@ -108,9 +112,28 @@ impl App {
         self.updates.in_flight = false;
     }
 
+    /// Switches the check on or off while the app runs, as `update_check` says. Switching it
+    /// on from off makes the first check due [`FIRST_CHECK_AFTER`] seconds from now. Switching
+    /// it off forgets the known release, so no notice shows, withdraws the notification and
+    /// gives up on a check in flight. Setting the state it already has changes nothing.
+    pub fn set_update_check(&mut self, enabled: bool) {
+        if enabled == self.updates.enabled {
+            return;
+        }
+        self.updates.enabled = enabled;
+        if enabled {
+            self.updates.due = self.clock.now() + FIRST_CHECK_AFTER;
+        } else {
+            self.updates.known = None;
+            self.updates.in_flight = false;
+            self.notifications.withdraw(&NoticeKey::Update);
+        }
+    }
+
     /// Starts the check when one is due and none is in flight. The UI calls it on a timer.
     pub fn tick(&mut self) {
         if self.updates.running.is_none()
+            || !self.updates.enabled
             || self.updates.in_flight
             || self.clock.now() < self.updates.due
         {
@@ -125,6 +148,9 @@ impl App {
         let Some(running) = self.updates.running.clone() else {
             return;
         };
+        if !self.updates.enabled {
+            return;
+        }
         self.updates.in_flight = false;
         self.updates.due = self.clock.now() + CHECK_EVERY;
         let UpdatesEvent::Latest(release) = event else {
