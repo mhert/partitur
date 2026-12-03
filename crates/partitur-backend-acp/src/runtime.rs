@@ -17,6 +17,11 @@
 //! that failed to resolve fails each open on it with the reason it failed for, and a resolver
 //! that panics leaves every backend unconfigured.
 //!
+//! While it runs, the runtime takes newly resolved backends through a [`Reconfigurer`]: every
+//! session opened afterwards starts from them, as does an open still held for a pending
+//! resolution, which is then ignored. A session already opened keeps the adapter and config it
+//! started with.
+//!
 //! Every session is opened with the URL of its tools, which the backend looks up with the
 //! function handed to [`AcpBackend::start`]; the backend serves no tools itself, but it holds the
 //! guard of whoever does and drops it only after every adapter was told to stop and the runtime
@@ -418,8 +423,33 @@ pub(crate) enum Command {
         /// The session to close.
         session: SessionId,
     },
+    /// Replaces the backends later opens start their adapters from; sessions already opened
+    /// keep theirs.
+    Reconfigure(Resolution),
     /// Closes every session and stops the runtime.
     Shutdown,
+}
+
+/// Hands an [`AcpBackend`]'s runtime newly resolved backends while it runs.
+///
+/// Every session opened after a reconfigure starts its adapter from the new backends, and one
+/// held for a still-pending resolution of [`AcpBackend::start_deferred`] does too, that
+/// resolution then being ignored. A session already opened keeps the adapter and config it
+/// started with.
+#[derive(Debug, Clone)]
+pub struct Reconfigurer {
+    commands: mpsc::UnboundedSender<Command>,
+}
+
+impl Reconfigurer {
+    /// Replaces the backends sessions opened from now on are started from with `resolution`,
+    /// and writes their instructions folders before any of them opens. A backend `resolution`
+    /// lacks is no longer configured; one that resolved to `Err(reason)` fails each later open
+    /// on it with `reason`. Does nothing once the runtime stopped.
+    pub fn reconfigure(&self, resolution: Resolution) {
+        // A stopped runtime has no later sessions to start.
+        let _ = self.commands.send(Command::Reconfigure(resolution));
+    }
 }
 
 /// The ACP [`Backend`]: one adapter process per session, driven from a runtime thread.
@@ -584,6 +614,15 @@ impl AcpBackend {
             },
             event_receiver,
         ))
+    }
+
+    /// A handle that replaces the backends later sessions are started from, which may be kept
+    /// apart from the backend.
+    #[must_use]
+    pub fn reconfigurer(&self) -> Reconfigurer {
+        Reconfigurer {
+            commands: self.commands.clone(),
+        }
     }
 
     /// Cancels every session's turn, ends every adapter process and waits for the runtime
@@ -818,9 +857,10 @@ struct Held {
 /// backend. The backends' instructions folders are written as soon as they are known, on a
 /// blocking thread so a slow data folder holds up none of the runtime's other tasks, and a
 /// session on a backend whose folder could not be written is opened to tell the user so.
-/// After [`Command::Shutdown`] (or once the backend is gone) it closes every session and
-/// waits up to [`SHUTDOWN_GRACE`] for their tasks; no task runs before the backends are
-/// resolved, so a shutdown before then ends the loop at once and drops the held opens.
+/// [`Command::Reconfigure`] replaces the backends, and their folders, for every later open; it
+/// also ends the wait for a pending resolution, which is then ignored. After
+/// [`Command::Shutdown`] (or once the backend is gone) it closes every session and waits up to
+/// [`SHUTDOWN_GRACE`] for their tasks; no task runs before the backends are resolved, so a shutdown before then ends the loop at once and drops the held opens.
 async fn run(
     mut commands: mpsc::UnboundedReceiver<Command>,
     mut resolution: oneshot::Receiver<Resolution>,
@@ -877,20 +917,19 @@ async fn run(
                     tracing::error!("resolving the ACP backends failed, none is configured");
                     Resolution::new()
                 });
-                let resolved: Backends = resolved
-                    .into_iter()
-                    .map(|(id, config)| (id, config.map(Arc::new)))
-                    .collect();
-                let written = resolved.clone();
-                // The writes cannot panic, so the blocking task always returns its folders.
-                unwritten = tokio::task::spawn_blocking(move || write_every_instructions(&written))
-                    .await
-                    .unwrap_or_default();
+                let (resolved, failed) = take_backends(resolved).await;
+                unwritten = failed;
                 backends = Some(resolved);
             }
             command = commands.recv(), if deadline.is_none() => match command {
                 Some(Command::Open { backend, start, tools_url }) => {
                     held.push_back(Held { backend, start, tools_url });
+                }
+                Some(Command::Reconfigure(resolution)) => {
+                    // Known backends end the wait for a pending resolution, which is ignored.
+                    let (resolved, failed) = take_backends(resolution).await;
+                    unwritten = failed;
+                    backends = Some(resolved);
                 }
                 Some(Command::Session { session, command }) => {
                     route(&mut sessions.routes, &session, command);
@@ -910,6 +949,22 @@ async fn run(
             }
         }
     }
+}
+
+/// Turns `resolution` into the backends the runtime keeps and writes their instructions
+/// folders, on a blocking thread so a slow data folder holds up none of the runtime's other
+/// tasks; returns the backends and the folders that could not be written.
+async fn take_backends(resolution: Resolution) -> (Backends, HashSet<PathBuf>) {
+    let backends: Backends = resolution
+        .into_iter()
+        .map(|(id, config)| (id, config.map(Arc::new)))
+        .collect();
+    let written = backends.clone();
+    // The writes cannot panic, so the blocking task always returns its folders.
+    let unwritten = tokio::task::spawn_blocking(move || write_every_instructions(&written))
+        .await
+        .unwrap_or_default();
+    (backends, unwritten)
 }
 
 /// The event failing `start`, whose backend could not be resolved for `reason`.

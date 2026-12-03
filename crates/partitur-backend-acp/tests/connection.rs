@@ -959,6 +959,108 @@ fn two_backends_spawn_with_their_own_environments() {
     fake.create_on(RequestId(2), &SessionId::new(), &backend("b"), "fake-b");
 }
 
+/// The event failing `request` for `session`, opened on `backend`, which is not configured.
+fn not_configured(request: RequestId, session: &SessionId, backend: &str) -> BackendEvent {
+    BackendEvent::RequestFailed {
+        request,
+        session: session.clone(),
+        error: SessionFailure::Unresolved(format!("backend {backend} is not configured")),
+    }
+}
+
+/// A resolution of the backends in `configs`, each resolved.
+fn resolved(configs: impl IntoIterator<Item = (&'static str, AcpConfig)>) -> Resolution {
+    configs
+        .into_iter()
+        .map(|(id, config)| (backend(id), Ok(config)))
+        .collect()
+}
+
+#[test]
+fn a_session_opened_after_a_reconfigure_uses_the_new_config() {
+    let mut fake = Fake::with(HashMap::from([(backend("a"), marked("old"))]));
+    fake.create_on(RequestId(1), &SessionId::new(), &backend("a"), "fake-old");
+    fake.backend
+        .reconfigurer()
+        .reconfigure(resolved([("a", marked("new"))]));
+    fake.create_on(RequestId(2), &SessionId::new(), &backend("a"), "fake-new");
+}
+
+#[test]
+fn a_running_session_keeps_its_adapter_across_a_reconfigure() {
+    let mut fake = Fake::with(HashMap::from([(backend("a"), marked("a"))]));
+    let running = SessionId::new();
+    fake.create_on(RequestId(1), &running, &backend("a"), "fake-a");
+    fake.backend
+        .reconfigurer()
+        .reconfigure(resolved([("b", marked("b"))]));
+    fake.prompt(&running);
+    let expected = whole_turn(&running);
+    assert_eq!(fake.take(expected.len()), expected);
+
+    let later = SessionId::new();
+    fake.backend
+        .new_session(
+            RequestId(2),
+            later.clone(),
+            &backend("a"),
+            cwd(),
+            ToolRole::Plain,
+        )
+        .expect("the create is queued");
+    assert_eq!(fake.next(), not_configured(RequestId(2), &later, "a"));
+    fake.create_on(RequestId(3), &later, &backend("b"), "fake-b");
+}
+
+#[test]
+fn a_reconfigure_before_the_deferred_resolution_wins() {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let mut fake = Fake::resolving(move || {
+        released.recv().expect("the test releases the resolution");
+        resolved([("a", marked("a"))])
+    });
+    fake.backend
+        .reconfigurer()
+        .reconfigure(resolved([("b", marked("b"))]));
+    fake.create_on(RequestId(1), &SessionId::new(), &backend("b"), "fake-b");
+
+    release.send(()).expect("the resolver waits");
+    // Gives the late resolution time to reach the runtime, which must ignore it.
+    std::thread::sleep(Duration::from_millis(200));
+    let session = SessionId::new();
+    fake.backend
+        .new_session(
+            RequestId(2),
+            session.clone(),
+            &backend("a"),
+            cwd(),
+            ToolRole::Plain,
+        )
+        .expect("the create is queued");
+    assert_eq!(fake.next(), not_configured(RequestId(2), &session, "a"));
+    fake.create_on(RequestId(3), &SessionId::new(), &backend("b"), "fake-b");
+}
+
+#[test]
+fn an_instructions_folder_a_reconfigure_cannot_write_is_noticed() {
+    let (dir, blocker) = unwritable_dir();
+    let mut fake = Fake::start("happy");
+    let mut agent = fake_agent("happy", Vec::new());
+    agent.instructions_dir = Some(dir);
+    fake.backend
+        .reconfigurer()
+        .reconfigure(resolved([("claude", agent)]));
+    let session = fake.create();
+    assert_eq!(
+        fake.next(),
+        update(
+            &session,
+            AgentUpdate::Notice(UNINSTRUCTED_NOTICE.to_owned())
+        )
+    );
+    std::fs::remove_file(blocker).expect("the blocker is removed");
+}
+
 #[test]
 fn an_unknown_backend_id_fails_the_request() {
     let mut fake = Fake::start("env");

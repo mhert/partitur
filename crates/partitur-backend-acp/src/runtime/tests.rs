@@ -987,6 +987,43 @@ fn a_backend_the_resolution_lacks_is_not_configured() {
 }
 
 #[test]
+fn a_reconfigure_after_the_runtime_stopped_does_nothing() {
+    let (backend, mut events) =
+        AcpBackend::start(missing_agent(), |_, _| String::new(), ()).unwrap();
+    let reconfigurer = backend.reconfigurer();
+    let copy = reconfigurer.clone();
+    backend.shutdown();
+    reconfigurer.reconfigure(claude_not_on_path());
+    copy.reconfigure(Resolution::new());
+    assert_eq!(next_event(&mut events), None);
+}
+
+#[test]
+fn a_reconfigure_writes_the_new_instructions_folders_before_later_opens() {
+    let dir = fresh_dir();
+    let (backend, mut events) =
+        AcpBackend::start(missing_agent(), |_, _| String::new(), ()).unwrap();
+    let mut config = missing_agent().remove(&claude()).unwrap();
+    config.instructions_dir = Some(dir.clone());
+    backend
+        .reconfigurer()
+        .reconfigure(HashMap::from([(claude(), Ok(config))]));
+    let session = SessionId::new();
+    create(&backend, 1, &session);
+    // The adapter cannot start, so the open fails; the folder was written before it ran.
+    assert!(matches!(
+        next_event(&mut events),
+        Some(BackendEvent::RequestFailed {
+            request: RequestId(1),
+            ..
+        })
+    ));
+    assert!(dir.join("plain").join(INSTRUCTIONS_FILE).is_file());
+    backend.shutdown();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_poisoned_lock_still_yields_its_data() {
     let mutex = Arc::new(Mutex::new(1));
     let poisoner = Arc::clone(&mutex);
