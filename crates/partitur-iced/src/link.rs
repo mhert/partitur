@@ -317,25 +317,28 @@ mod tests {
 
     /// A file opener that writes its `{path}` and `{line}` into `out`, so a test can read what
     /// the placeholders became.
+    ///
+    /// The placeholders sit inside the script argument, which is filled like any other: the
+    /// words powershell finds after `-Command` are joined into its script and never reach
+    /// `$args`, so they cannot be passed as arguments of their own.
     fn write_placeholders(out: &Path) -> FileOpener {
-        let (program, script) = if cfg!(windows) {
+        let out = out.display();
+        let (program, args) = if cfg!(windows) {
             let script =
-                "Set-Content -NoNewline -LiteralPath $args[0] -Value \"$($args[1]) $($args[2])\"";
-            ("powershell", script)
+                format!("Set-Content -NoNewline -LiteralPath '{out}' -Value '{{path}} {{line}}'");
+            (
+                "powershell",
+                vec![
+                    "-NoProfile".into(),
+                    "-NonInteractive".into(),
+                    "-Command".into(),
+                    script,
+                ],
+            )
         } else {
-            ("sh", "printf '%s %s' \"$2\" \"$3\" > \"$1\"")
+            let script = format!("printf '%s' '{{path}} {{line}}' > '{out}'");
+            ("sh", vec!["-c".into(), script])
         };
-        let flags: &[&str] = if cfg!(windows) {
-            &["-NoProfile", "-NonInteractive", "-Command"]
-        } else {
-            &["-c"]
-        };
-        let mut args: Vec<String> = flags.iter().map(ToString::to_string).collect();
-        args.push(script.into());
-        if !cfg!(windows) {
-            args.push("_".into());
-        }
-        args.extend([out.display().to_string(), "{path}".into(), "{line}".into()]);
         FileOpener::Command {
             program: program.into(),
             args,
