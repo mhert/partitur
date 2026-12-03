@@ -95,55 +95,9 @@ pub(crate) fn file_urls(text: &str) -> Option<Vec<PathBuf>> {
         .lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(file_url)
+        .map(partitur_core::file_uri_path)
         .collect::<Option<Vec<_>>>()?;
     (!paths.is_empty()).then_some(paths)
-}
-
-/// The path of one `file://` URL.
-fn file_url(url: &str) -> Option<PathBuf> {
-    let rest = url.strip_prefix("file://")?;
-    let slash = rest.find('/')?;
-    let (host, path) = rest.split_at(slash);
-    if !(host.is_empty() || host == "localhost") {
-        return None;
-    }
-    let path = percent_decode(path)?;
-    Some(PathBuf::from(drive_path(&path)))
-}
-
-/// `path` without the slash before a Windows drive letter (`/C:/work` is `C:/work`).
-#[cfg(windows)]
-fn drive_path(path: &str) -> &str {
-    let bytes = path.as_bytes();
-    match (bytes.get(1), bytes.get(2)) {
-        (Some(letter), Some(b':')) if letter.is_ascii_alphabetic() => path.get(1..).unwrap_or(path),
-        _ => path,
-    }
-}
-
-/// `path` as it is: only Windows paths start with a drive letter.
-#[cfg(not(windows))]
-fn drive_path(path: &str) -> &str {
-    path
-}
-
-/// `text` with its `%XX` escapes decoded, when they are all well formed and spell UTF-8.
-fn percent_decode(text: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(text.len());
-    let mut rest = text.as_bytes();
-    while let Some((&byte, tail)) = rest.split_first() {
-        if byte == b'%' {
-            let hex = tail.get(..2)?;
-            let hex = std::str::from_utf8(hex).ok()?;
-            bytes.push(u8::from_str_radix(hex, 16).ok()?);
-            rest = tail.get(2..)?;
-        } else {
-            bytes.push(byte);
-            rest = tail;
-        }
-    }
-    String::from_utf8(bytes).ok()
 }
 
 /// Saves `image` as a PNG of its own in `dir`, which it creates, and returns its path.

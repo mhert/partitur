@@ -17,6 +17,7 @@ pub mod import;
 mod instructions;
 mod jump;
 mod link_opener;
+mod link_target;
 mod notifications;
 mod notifier;
 mod notify_event;
@@ -84,6 +85,7 @@ pub use ids::{
 pub use instructions::{InstructionFile, InstructionScope, SkippedInstruction};
 pub use jump::{JumpEntry, JumpModel, SearchModel, search_scopes, searches_content};
 pub use link_opener::{LinkOpener, LinkOpenerError};
+pub use link_target::{FileTarget, LinkTarget, classify, file_uri_path};
 pub use notifications::{FocusRule, Notifications};
 pub use notifier::{NoNotifier, Notice, NoticeKey, Notifier, NotifierEvent};
 pub use notify_event::{NotifyEvent, NotifyEventError, NotifyEvents};

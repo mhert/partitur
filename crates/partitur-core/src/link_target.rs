@@ -1,0 +1,375 @@
+//! Telling apart what a clicked link or path in an agent's answer points at.
+//!
+//! A target is a web link (handed to the link opener), a file or folder with an optional line
+//! (handed to the file opener), or a fragment inside the same document (which opens nothing).
+//! [`classify`] is a pure function of the text, so it never touches the file system; whether a
+//! relative path exists is decided later, from the [`FileTarget::candidates`] it yields.
+
+use std::path::{Path, PathBuf};
+
+/// What a clicked target points at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkTarget {
+    /// A web link, with `https://` prepended to one that starts with `www.`.
+    Web(String),
+    /// A file or folder.
+    File(FileTarget),
+    /// A fragment inside the same document, which opens nothing.
+    Anchor,
+}
+
+/// A file or folder named by a clicked target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileTarget {
+    /// The path as written: a relative path stays relative, and a leading `~` is the home
+    /// folder when one is known.
+    pub path: PathBuf,
+    /// The line to open it at, when the target names one.
+    pub line: Option<u32>,
+}
+
+impl FileTarget {
+    /// Reads `text` as `path[:line[:col]]`, without looking for a scheme.
+    ///
+    /// The last one or two `:`-separated all-digit parts are split off while something
+    /// non-empty remains; the first of them is the line and the column is dropped. A leading
+    /// `~`, `~/` or `~\` becomes `home` when it is given. Empty text names nothing.
+    #[must_use]
+    pub fn parse(text: &str, home: Option<&Path>) -> Option<Self> {
+        if text.is_empty() {
+            return None;
+        }
+        let (path, line) = split_line(text);
+        Some(Self {
+            path: expand_home(path, home),
+            line,
+        })
+    }
+
+    /// The places the file may be, in the order to try them: an absolute path alone,
+    /// otherwise the path joined to each of `bases`.
+    #[must_use]
+    pub fn candidates(&self, bases: &[&Path]) -> Vec<PathBuf> {
+        if self.path.is_absolute() {
+            vec![self.path.clone()]
+        } else {
+            bases.iter().map(|base| base.join(&self.path)).collect()
+        }
+    }
+}
+
+/// Classifies `target`, the text of a link or of a path in an answer.
+///
+/// `home` replaces a leading `~` in a path. Text with a scheme other than `file:` is a web
+/// link unless the "scheme" is a Windows drive letter or is followed only by a line
+/// (`a.rs:12`). An empty target is an [`LinkTarget::Anchor`], which opens nothing.
+#[must_use]
+pub fn classify(target: &str, home: Option<&Path>) -> LinkTarget {
+    let target = target.trim();
+    if target.is_empty() || target.starts_with('#') {
+        return LinkTarget::Anchor;
+    }
+    if target.starts_with("www.") {
+        return LinkTarget::Web(format!("https://{target}"));
+    }
+    if target.starts_with("file://") {
+        return file_uri(target);
+    }
+    if let Some(rest) = scheme_remainder(target)
+        && !is_line_suffix(rest)
+    {
+        return LinkTarget::Web(target.to_owned());
+    }
+    FileTarget::parse(target, home).map_or(LinkTarget::Anchor, LinkTarget::File)
+}
+
+/// A `file://` URL as a file, with a `#L<n>` fragment as its line; a URL that names no local
+/// file is left to the link opener.
+fn file_uri(url: &str) -> LinkTarget {
+    let (uri, fragment) = url.split_once('#').unwrap_or((url, ""));
+    file_uri_path(uri).map_or_else(
+        || LinkTarget::Web(url.to_owned()),
+        |path| {
+            LinkTarget::File(FileTarget {
+                path,
+                line: fragment_line(fragment),
+            })
+        },
+    )
+}
+
+/// The line of a `L<n>` fragment (`L12`, `L12-L15`, `L12C3`).
+fn fragment_line(fragment: &str) -> Option<u32> {
+    let digits = fragment.strip_prefix('L')?;
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    digits.get(..end)?.parse().ok()
+}
+
+/// What follows the scheme of `target`, when it starts with one: a letter, then letters,
+/// digits, `+`, `.` or `-`, at least two characters in all, and a colon. A single letter is a
+/// Windows drive, not a scheme.
+fn scheme_remainder(target: &str) -> Option<&str> {
+    let (scheme, rest) = target.split_once(':')?;
+    let mut chars = scheme.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme.len() >= 2
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'));
+    valid.then_some(rest)
+}
+
+/// Whether `text` is `<digits>` or `<digits>:<digits>`, what follows a file name in
+/// `a.rs:12:7`.
+fn is_line_suffix(text: &str) -> bool {
+    let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    match text.split_once(':') {
+        Some((line, column)) => all_digits(line) && all_digits(column),
+        None => all_digits(text),
+    }
+}
+
+/// `text` without its trailing `:line[:col]`, and the line.
+fn split_line(text: &str) -> (&str, Option<u32>) {
+    let Some((rest, last)) = split_number(text) else {
+        return (text, None);
+    };
+    match split_number(rest) {
+        Some((path, line)) => (path, Some(line)),
+        None => (rest, Some(last)),
+    }
+}
+
+/// `text` split at its last colon when what follows is a number and something remains before.
+fn split_number(text: &str) -> Option<(&str, u32)> {
+    let (rest, number) = text.rsplit_once(':')?;
+    if rest.is_empty() || number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((rest, number.parse().ok()?))
+}
+
+/// `path` with a leading `~`, `~/` or `~\` replaced by `home`; as written without one.
+fn expand_home(path: &str, home: Option<&Path>) -> PathBuf {
+    let Some(home) = home else {
+        return PathBuf::from(path);
+    };
+    match path.strip_prefix('~') {
+        Some("") => home.to_path_buf(),
+        Some(rest) => match rest.strip_prefix(['/', '\\']) {
+            Some(below) => home.join(below),
+            None => PathBuf::from(path),
+        },
+        None => PathBuf::from(path),
+    }
+}
+
+/// The path of one `file://` URL.
+///
+/// The URL names no host or `localhost`, its percent escapes are decoded as UTF-8, and the
+/// slash before a Windows drive letter is dropped on Windows. Anything else names no path.
+#[must_use]
+pub fn file_uri_path(url: &str) -> Option<PathBuf> {
+    let rest = url.strip_prefix("file://")?;
+    let slash = rest.find('/')?;
+    let (host, path) = rest.split_at(slash);
+    if !(host.is_empty() || host == "localhost") {
+        return None;
+    }
+    let path = percent_decode(path)?;
+    Some(PathBuf::from(drive_path(&path)))
+}
+
+/// `path` without the slash before a Windows drive letter (`/C:/work` is `C:/work`).
+#[cfg(windows)]
+fn drive_path(path: &str) -> &str {
+    let bytes = path.as_bytes();
+    match (bytes.get(1), bytes.get(2)) {
+        (Some(letter), Some(b':')) if letter.is_ascii_alphabetic() => path.get(1..).unwrap_or(path),
+        _ => path,
+    }
+}
+
+/// `path` as it is: only Windows paths start with a drive letter.
+#[cfg(not(windows))]
+fn drive_path(path: &str) -> &str {
+    path
+}
+
+/// `text` with its `%XX` escapes decoded, when they are all well formed and spell UTF-8.
+fn percent_decode(text: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, tail)) = rest.split_first() {
+        if byte == b'%' {
+            let hex = tail.get(..2)?;
+            let hex = std::str::from_utf8(hex).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+            rest = tail.get(2..)?;
+        } else {
+            bytes.push(byte);
+            rest = tail;
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )]
+
+    use super::*;
+
+    fn file(path: &str, line: Option<u32>) -> LinkTarget {
+        LinkTarget::File(FileTarget {
+            path: path.into(),
+            line,
+        })
+    }
+
+    #[test]
+    fn schemes_other_than_file_are_web_links() {
+        assert_eq!(
+            classify("https://x.com/a", None),
+            LinkTarget::Web("https://x.com/a".into())
+        );
+        assert_eq!(
+            classify("mailto:a@b.c", None),
+            LinkTarget::Web("mailto:a@b.c".into())
+        );
+        assert_eq!(
+            classify("www.x.com", None),
+            LinkTarget::Web("https://www.x.com".into())
+        );
+    }
+
+    #[test]
+    fn fragments_are_anchors() {
+        assert_eq!(classify("#design", None), LinkTarget::Anchor);
+        assert_eq!(classify("  ", None), LinkTarget::Anchor);
+    }
+
+    #[test]
+    fn paths_carry_their_line() {
+        assert_eq!(classify("src/a.rs:42", None), file("src/a.rs", Some(42)));
+        assert_eq!(classify("src/a.rs:42:7", None), file("src/a.rs", Some(42)));
+        assert_eq!(classify(" a.rs ", None), file("a.rs", None));
+        assert_eq!(classify("a.rs", None), file("a.rs", None));
+        assert_eq!(classify("/abs/dir", None), file("/abs/dir", None));
+        assert_eq!(classify("v1.2:3", None), file("v1.2", Some(3)));
+        assert_eq!(classify("a:1:2:3", None), file("a:1", Some(2)));
+        assert_eq!(classify("a.rs:x", None), LinkTarget::Web("a.rs:x".into()));
+        assert_eq!(classify("a.rs:1:", None), LinkTarget::Web("a.rs:1:".into()));
+        assert_eq!(
+            classify("a.rs:1:b", None),
+            LinkTarget::Web("a.rs:1:b".into())
+        );
+    }
+
+    #[test]
+    fn a_line_needs_a_path_before_it() {
+        assert_eq!(
+            FileTarget::parse(":42", None).unwrap().path,
+            PathBuf::from(":42")
+        );
+        assert_eq!(
+            FileTarget::parse("a::5", None).unwrap().path,
+            PathBuf::from("a:")
+        );
+        assert_eq!(FileTarget::parse("", None), None);
+        assert_eq!(
+            FileTarget::parse("a.rs:99999999999", None).unwrap().line,
+            None
+        );
+    }
+
+    #[test]
+    fn file_uris_are_decoded_with_an_l_fragment_as_line() {
+        assert_eq!(
+            classify("file:///w/My%20a.rs#L12", None),
+            file("/w/My a.rs", Some(12))
+        );
+        assert_eq!(
+            classify("file:///w/a.rs#L12-L15", None),
+            file("/w/a.rs", Some(12))
+        );
+        assert_eq!(classify("file:///w/a.rs#top", None), file("/w/a.rs", None));
+        assert_eq!(classify("file:///w/a.rs#L", None), file("/w/a.rs", None));
+        assert_eq!(classify("file:///w/a.rs", None), file("/w/a.rs", None));
+        assert_eq!(
+            classify("file://host/a", None),
+            LinkTarget::Web("file://host/a".into())
+        );
+    }
+
+    #[test]
+    fn windows_drive_paths_are_files() {
+        assert_eq!(
+            classify(r"C:\work\a.rs:12", None),
+            file(r"C:\work\a.rs", Some(12))
+        );
+        assert_eq!(classify("C:/work/a.rs", None), file("C:/work/a.rs", None));
+    }
+
+    #[test]
+    fn a_leading_tilde_is_the_home_folder() {
+        let home = Some(Path::new("/home/u"));
+        assert_eq!(classify("~/x/a.rs", home), file("/home/u/x/a.rs", None));
+        assert_eq!(classify("~", home), file("/home/u", None));
+        assert_eq!(classify(r"~\x", home), file("/home/u/x", None));
+        assert_eq!(classify("~user/x", home), file("~user/x", None));
+        assert_eq!(classify("~/x", None), file("~/x", None));
+    }
+
+    #[test]
+    fn candidates_join_relative_paths_to_each_base_in_order() {
+        let t = FileTarget {
+            path: "a.rs".into(),
+            line: None,
+        };
+        assert_eq!(
+            t.candidates(&[Path::new("/doc"), Path::new("/w")]),
+            [PathBuf::from("/doc/a.rs"), PathBuf::from("/w/a.rs")]
+        );
+        let t = FileTarget {
+            path: "/abs/a.rs".into(),
+            line: None,
+        };
+        assert_eq!(
+            t.candidates(&[Path::new("/doc"), Path::new("/w")]),
+            [PathBuf::from("/abs/a.rs")]
+        );
+    }
+
+    #[test]
+    fn file_uri_path_decodes_the_path_of_a_local_url() {
+        assert_eq!(
+            file_uri_path("file:///a/b%20c"),
+            Some(PathBuf::from("/a/b c"))
+        );
+        assert_eq!(
+            file_uri_path("file://localhost/a"),
+            Some(PathBuf::from("/a"))
+        );
+        assert_eq!(file_uri_path("file://elsewhere/a"), None);
+        assert_eq!(file_uri_path("file://nohostpath"), None);
+        assert_eq!(file_uri_path("https://x/a"), None);
+        assert_eq!(file_uri_path("file:///a%zz"), None);
+        assert_eq!(file_uri_path("file:///a%f"), None);
+        assert_eq!(file_uri_path("file:///a%ff"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_uri_path_drops_the_slash_before_a_drive() {
+        assert_eq!(
+            file_uri_path("file:///C:/work/a.png"),
+            Some(PathBuf::from("C:/work/a.png"))
+        );
+    }
+}
