@@ -6,8 +6,9 @@
 //! after it. A setting or field that goes back to its default loses its key, together with
 //! the comment lines right above it; a comment set off from the key by a blank line stays in
 //! the file. A renamed backend keeps its place and its comments, a new one goes after the
-//! last backend in the form its siblings have (table, dotted keys or inline table), and an
-//! existing `env` is edited in the form it has. A `window_frame` left from an older version
+//! last backend (as a `[backends.<id>]` table, or as dotted keys or an inline table when
+//! `backends` itself is written that way), and an existing `env` is edited in the form it
+//! has. A `window_frame` left from an older version
 //! is dropped on every edit.
 
 use std::collections::BTreeMap;
@@ -77,7 +78,7 @@ fn set_top(doc: &mut DocumentMut, key: &str, value: Option<Value>) {
         }
         None => {
             if let Some(kept) = Map::Table(root).remove(key) {
-                give_after(doc, None, &kept);
+                kept.give(doc);
             }
         }
     }
@@ -104,41 +105,47 @@ fn put_backend(
         table.set_implicit(true);
         Item::Table(table)
     });
+    let mut kept = Vec::new();
     if let Some(mut backends) = Map::of(backends) {
         if !backends.contains(id.as_str()) {
             backends.insert_entry(id.as_str());
         }
         if let Some(mut backend) = backends.child(id.as_str()) {
-            write_entry(&mut backend, entry);
+            write_entry(&mut backend, entry, &mut kept);
         }
+    }
+    for kept in kept {
+        kept.give(doc);
     }
 }
 
 /// Writes `entry` into an existing backend: its command, its arguments and environment when
-/// it has any, and its thinking when that is not the default.
-fn write_entry(backend: &mut Map<'_>, entry: &BackendEntry) {
+/// it has any, and its thinking when that is not the default. The comments of removed keys
+/// that are to be kept are added to `kept`.
+fn write_entry(backend: &mut Map<'_>, entry: &BackendEntry, kept: &mut Vec<Kept>) {
     backend.set("command", Value::from(entry.command.as_str()));
     match entry.args.as_slice() {
-        [] => drop(backend.remove("args")),
+        [] => kept.extend(backend.remove("args")),
         args => backend.set("args", strings(args)),
     }
-    write_env(backend, &entry.env);
+    write_env(backend, &entry.env, kept);
     match entry.thinking {
-        Thinking::Summarized => drop(backend.remove("thinking")),
+        Thinking::Summarized => kept.extend(backend.remove("thinking")),
         Thinking::Omitted => backend.set("thinking", Value::from("omitted")),
     }
 }
 
-/// Writes the environment of a backend, editing an existing `env` in the form it has.
-fn write_env(backend: &mut Map<'_>, env: &BTreeMap<String, String>) {
+/// Writes the environment of a backend, editing an existing `env` in the form it has. The
+/// comments of removed keys that are to be kept are added to `kept`.
+fn write_env(backend: &mut Map<'_>, env: &BTreeMap<String, String>, kept: &mut Vec<Kept>) {
     if env.is_empty() {
-        drop(backend.remove("env"));
+        kept.extend(backend.remove("env"));
         return;
     }
     if let Some(mut existing) = backend.child("env") {
         for name in existing.keys() {
             if !env.contains_key(&name) {
-                drop(existing.remove(&name));
+                kept.extend(existing.remove(&name));
             }
         }
         for (name, value) in env {
@@ -156,13 +163,28 @@ fn write_env(backend: &mut Map<'_>, env: &BTreeMap<String, String>) {
 /// Removes a backend; a comment set off above its table by a blank line is kept for the
 /// table that follows.
 fn remove_backend(doc: &mut DocumentMut, id: &BackendId) {
-    let Some(mut backends) = doc.as_table_mut().get_mut("backends").and_then(Map::of) else {
-        return;
-    };
-    if let Some((_, Item::Table(table))) = backends.remove_entry(id.as_str())
-        && let Some(comment) = detached_comment(table.decor())
-    {
-        give_after(doc, table.position(), &comment);
+    let kept = doc
+        .as_table_mut()
+        .get_mut("backends")
+        .and_then(Map::of)
+        .and_then(|mut backends| backends.remove(id.as_str()));
+    if let Some(kept) = kept {
+        kept.give(doc);
+    }
+}
+
+/// A comment set off by a blank line above a removed key, kept for what follows.
+struct Kept {
+    /// The comment, ending with the blank line.
+    comment: String,
+    /// The position of a table it goes after; `None` for the first table.
+    after: Option<isize>,
+}
+
+impl Kept {
+    /// Puts the comment before the first table after its position, or at the end of the file.
+    fn give(self, doc: &mut DocumentMut) {
+        give_after(doc, self.after, &self.comment);
     }
 }
 
@@ -248,8 +270,8 @@ impl<'a> Map<'a> {
         }
     }
 
-    /// Adds an empty table under `key` after the other entries, in the form the entries of
-    /// this table have: a `[header]` table, dotted keys or an inline table.
+    /// Adds an empty table under `key` after the other entries: dotted keys in a dotted
+    /// table, an inline table in an inline table, and a `[header]` table otherwise.
     fn insert_entry(&mut self, key: &str) {
         match self {
             Self::Table(table) => {
@@ -281,13 +303,22 @@ impl<'a> Map<'a> {
     }
 
     /// Removes `key` and the comment lines right above it. A comment set off from it by a
-    /// blank line goes to the next value; it is returned when there is none.
-    fn remove(&mut self, key: &str) -> Option<String> {
+    /// blank line goes to the next value; it is returned when there is none, or when `key`
+    /// is a `[header]` table, for the table that follows.
+    fn remove(&mut self, key: &str) -> Option<Kept> {
         let keys = self.keys();
-        let (removed, _) = self.remove_entry(key)?;
+        let (removed, item) = self.remove_entry(key)?;
         let Self::Table(table) = self else {
             return None;
         };
+        if let Item::Table(child) = &item
+            && has_header(child)
+        {
+            return Some(Kept {
+                comment: detached_comment(child.decor())?,
+                after: child.position(),
+            });
+        }
         let detached = detached_comment(removed.leaf_decor())?;
         let next = keys
             .iter()
@@ -300,7 +331,10 @@ impl<'a> Map<'a> {
                 decor.set_prefix(prepend(&detached, &prefix(decor)));
                 None
             }
-            None => Some(detached),
+            None => Some(Kept {
+                comment: detached,
+                after: table.position(),
+            }),
         }
     }
 
@@ -394,10 +428,13 @@ fn prepend(block: &str, text: &str) -> String {
     if block.is_empty() {
         return text.to_owned();
     }
-    format!(
-        "{block}{}",
-        text.trim_start_matches(['\n', '\r', ' ', '\t'])
-    )
+    let mut rest = text;
+    while let Some((line, after)) = rest.split_once('\n')
+        && line.trim().is_empty()
+    {
+        rest = after;
+    }
+    format!("{block}{rest}")
 }
 
 /// Takes the comment heading the file from where it sits while the file has no settings: the

@@ -109,6 +109,43 @@ fn a_comment_before_a_blank_line_survives_the_removal_of_the_last_setting() {
 }
 
 #[test]
+fn a_kept_comment_keeps_the_indentation_of_what_follows() {
+    let text = "# top\n\nworktree_path = \"x\"\n  link_opener = \"y\"\n";
+    assert_eq!(
+        edit(text, &ConfigEdit::WorktreePath(None)),
+        "# top\n\n  link_opener = \"y\"\n"
+    );
+    let text = "# top\n\nworktree_path = \"x\"\n\n \n# lo\nlink_opener = \"y\"\n";
+    assert_eq!(
+        edit(text, &ConfigEdit::WorktreePath(None)),
+        "# top\n\n# lo\nlink_opener = \"y\"\n"
+    );
+}
+
+#[test]
+fn a_comment_before_a_blank_line_survives_the_removal_of_an_env_table() {
+    let text = "[backends.x]\ncommand=\"c\"\n\n# ---- notes ----\n\n[backends.x.env]\nA=\"1\"\n";
+    assert_eq!(
+        edit(text, &put(Some("x"), "x", "c")),
+        "[backends.x]\ncommand=\"c\"\n\n# ---- notes ----\n\n"
+    );
+    let text = "[backends.x]\ncommand=\"c\"\n\n[backends.x.env]\nA=\"1\"\n";
+    assert_eq!(
+        edit(text, &put(Some("x"), "x", "c")),
+        "[backends.x]\ncommand=\"c\"\n"
+    );
+}
+
+#[test]
+fn a_comment_before_a_blank_line_survives_the_removal_of_the_last_field() {
+    let text = "[backends.x]\ncommand = \"c\"\n\n# notes\n\nthinking = \"omitted\"\n\n[z]\nk = 1\n";
+    assert_eq!(
+        edit(text, &put(Some("x"), "x", "c")),
+        "[backends.x]\ncommand = \"c\"\n\n# notes\n\n[z]\nk = 1\n"
+    );
+}
+
+#[test]
 fn a_comment_heading_the_file_stays_above_the_first_setting() {
     let text = "# top\n\n[backends.a]\ncommand = \"c\"\n";
     let out = edit(text, &ConfigEdit::SetDefault(id("a")));
