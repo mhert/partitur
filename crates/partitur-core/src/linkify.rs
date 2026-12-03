@@ -34,8 +34,12 @@ const TRAILING_PUNCTUATION: [char; 11] = ['.', ',', ';', ':', '!', '?', '"', '\'
 /// `exists` is asked about the path without its line, `~` expanded and a relative path left
 /// relative; only `Some(true)` makes a link, so a path that does not exist or is not known
 /// yet stays text. Code blocks, link reference definitions, existing links and images, `<…>`
-/// autolinks and HTML tags are never touched. While `complete` is false, a word or code span
-/// that reaches the very end of `text` is left as it is, since more of it may still come.
+/// autolinks and HTML tags are never touched.
+///
+/// While `complete` is false, the result stops before a word, code span or unclosed backtick
+/// run that reaches the very end of `text`, since more of it may still come: what is
+/// returned for a growing text only ever grows, so a streaming answer's Markdown can be fed
+/// the difference instead of being parsed afresh when a link completes.
 #[must_use]
 pub fn linkify(
     text: &str,
@@ -297,16 +301,21 @@ impl Linker<'_> {
         self.copy(tail.get(..len).unwrap_or_default())
     }
 
-    /// Writes the code span `tail` starts with, which starts at byte `start` of the text, as
-    /// a link when it holds one existing path; a backtick run that is never closed is copied.
+    /// Writes the code span `tail`, the rest of a line, starts with, which starts at byte
+    /// `start` of the text, as a link when it holds one existing path; a backtick run that
+    /// is never closed is copied. A span, or an unclosed run, that may still grow is held
+    /// back with the rest of the line.
     fn code_span(&mut self, tail: &str, start: usize) -> usize {
         let run = tail.len() - tail.trim_start_matches('`').len();
         let Some((content, len)) = span_content(tail, run) else {
+            if self.unfinished(start + tail.len()) {
+                return tail.len();
+            }
             return self.copy(tail.get(..run).unwrap_or_default());
         };
         let span = tail.get(..len).unwrap_or_default();
         if self.unfinished(start + len) {
-            return self.copy(span);
+            return len;
         }
         self.write_path(content.trim(), span);
         len
@@ -314,11 +323,11 @@ impl Linker<'_> {
 
     /// Writes the word `tail` starts with, which starts at byte `start` of the text, as an
     /// autolink when it is a URL and as a link when it is an existing path, its surrounding
-    /// punctuation kept outside.
+    /// punctuation kept outside. A word that may still grow is held back.
     fn word(&mut self, tail: &str, start: usize) -> usize {
         let word = tail.get(..word_len(tail)).unwrap_or_default();
         if self.unfinished(start + word.len()) {
-            return self.copy(word);
+            return word.len();
         }
         let (opening_punctuation, candidate, closing_punctuation) = trim_word(word);
         self.out.push_str(opening_punctuation);
@@ -881,10 +890,10 @@ mod tests {
     }
 
     #[test]
-    fn an_unfinished_tail_is_not_linked_until_complete() {
+    fn an_unfinished_tail_is_held_back_until_complete() {
         assert_eq!(
             linkify("see https://x.co", false, None, &mut |_| Some(true)),
-            "see https://x.co"
+            "see "
         );
         assert_eq!(
             linkify("see https://x.co", true, None, &mut |_| Some(true)),
@@ -896,18 +905,28 @@ mod tests {
         );
         assert_eq!(
             linkify("see https://x.co.", false, None, &mut |_| Some(true)),
-            "see https://x.co."
+            "see "
+        );
+        assert_eq!(linkify("`src/a.rs`", false, None, &mut |_| Some(true)), "");
+        assert_eq!(
+            linkify("a `src/a src/b.rs", false, None, &mut |_| Some(true)),
+            "a "
         );
         assert_eq!(
-            linkify("`src/a.rs`", false, None, &mut |_| Some(true)),
-            "`src/a.rs`"
+            linkify("a `x\nsrc/b.rs ", false, None, &mut |_| Some(true)),
+            "a `x\n[src/b.rs](<src/b.rs>) "
         );
         assert_eq!(
             linkify("`src/a.rs` ", false, None, &mut |_| Some(true)),
             "[`src/a.rs`](<src/a.rs>) "
         );
-        for text in ["a\nsee src/a.rs", "a\n`src/a.rs`"] {
-            assert_eq!(linkify(text, false, None, &mut |_| Some(true)), text);
-        }
+        assert_eq!(
+            linkify("a\nsee src/a.rs", false, None, &mut |_| Some(true)),
+            "a\nsee "
+        );
+        assert_eq!(
+            linkify("a\n`src/a.rs`", false, None, &mut |_| Some(true)),
+            "a\n"
+        );
     }
 }

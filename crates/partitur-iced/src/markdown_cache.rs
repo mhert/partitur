@@ -62,9 +62,9 @@ impl MarkdownCache {
     /// Brings the session's answers up to date with `model`'s entries, `home` standing in
     /// for a leading `~` in the paths they name.
     ///
-    /// An answer is complete unless it is the last entry of a running session; an incomplete
-    /// one leaves a URL or path that reaches its end as text, since more of it may still
-    /// come. An answer is linked again only when its length, its completeness or what is
+    /// An answer is complete unless it is the last entry of a running session; of an
+    /// incomplete one, the word or code span that reaches its end is held back until more
+    /// follows, so a link completing never changes text already pushed. An answer is linked again only when its length, its completeness or what is
     /// known about the session's paths changed. When the linked text extends what was
     /// pushed into its Markdown, only the difference is pushed; otherwise it is parsed
     /// afresh. A path whose existence is not known yet stays text and is remembered for
@@ -338,16 +338,17 @@ mod tests {
             &model(&session, &[Entry::user("hi"), Entry::Agent("Hel".into())]),
             None,
         );
-        assert_eq!(cache.pushed_len(&session, 1), Some(3));
+        // A word that may still grow is held back.
+        assert_eq!(cache.pushed_len(&session, 1), Some(0));
 
         cache.sync(
             &model(
                 &session,
-                &[Entry::user("hi"), Entry::Agent("Hello **w**".into())],
+                &[Entry::user("hi"), Entry::Agent("Hello **w**\n".into())],
             ),
             None,
         );
-        assert_eq!(cache.pushed_len(&session, 1), Some(11));
+        assert_eq!(cache.pushed_len(&session, 1), Some(12));
         assert_eq!(cache.restarts(&session, 1), Some(0));
         assert_eq!(paragraph(cache.items(&session, 1).unwrap()), "Hello w");
         assert!(cache.items(&session, 0).is_none());
@@ -362,9 +363,9 @@ mod tests {
             None,
         );
 
-        cache.sync(&model(&session, &[Entry::Agent("Bye".into())]), None);
+        cache.sync(&model(&session, &[Entry::Agent("Bye\n".into())]), None);
 
-        assert_eq!(cache.pushed_len(&session, 0), Some(3));
+        assert_eq!(cache.pushed_len(&session, 0), Some(4));
         assert_eq!(cache.restarts(&session, 0), Some(1));
         assert_eq!(paragraph(cache.items(&session, 0).unwrap()), "Bye");
     }
@@ -388,8 +389,8 @@ mod tests {
     fn forget_drops_only_that_sessions_entries() {
         let (one, two) = (SessionId::new(), SessionId::new());
         let mut cache = MarkdownCache::default();
-        cache.sync(&model(&one, &[Entry::Agent("one".into())]), None);
-        cache.sync(&model(&two, &[Entry::Agent("two".into())]), None);
+        cache.sync(&model(&one, &[Entry::Agent("one\n".into())]), None);
+        cache.sync(&model(&two, &[Entry::Agent("two\n".into())]), None);
 
         cache.forget(&one);
 
@@ -492,7 +493,7 @@ mod tests {
             None,
         );
         cache.take_checks();
-        let grown = [Entry::Agent("edit src/a.rs now\n\nmore".into())];
+        let grown = [Entry::Agent("edit src/a.rs now\n\nmore\n".into())];
         cache.sync(&model(&session, &grown), None);
 
         cache.record(&session, PathBuf::from("src/a.rs"), true);
@@ -522,6 +523,47 @@ mod tests {
             link_targets(cache.items(&session, 0).unwrap()),
             ["https://x.co"]
         );
+    }
+
+    #[test]
+    fn links_appearing_while_an_answer_streams_never_reparse_it() {
+        let session = SessionId::new();
+        let mut cache = MarkdownCache::default();
+        cache.sync(&model(&session, &[Entry::Agent(String::new())]), None);
+        cache.record(&session, PathBuf::from("src/a.rs"), true);
+        let chunks = [
+            "se",
+            "e htt",
+            "ps://x.c",
+            "om/a an",
+            "d src/a",
+            ".r",
+            "s or `src/",
+            "a.rs:4",
+            "` no",
+            "w.",
+        ];
+
+        let mut text = String::new();
+        for chunk in chunks {
+            text.push_str(chunk);
+            cache.sync(&model(&session, &[Entry::Agent(text.clone())]), None);
+        }
+        let entries = [Entry::Agent(text)];
+        let mut idle = model(&session, &entries);
+        idle.status = Status::Idle;
+        cache.sync(&idle, None);
+
+        let items = cache.items(&session, 0).unwrap();
+        assert_eq!(
+            texts(items),
+            ["see https://x.com/a and src/a.rs or src/a.rs:4 now."]
+        );
+        assert_eq!(
+            link_targets(items),
+            ["https://x.com/a", "src/a.rs", "src/a.rs:4"]
+        );
+        assert_eq!(cache.restarts(&session, 0), Some(0));
     }
 
     #[test]
