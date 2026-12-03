@@ -35,7 +35,7 @@ use partitur_core::{
 };
 
 use crate::branch_controls::ExistingPick;
-use crate::chrome::{Chrome, Platform, WindowAction, WindowFrame, chrome, resize_edges};
+use crate::chrome::{Chrome, Platform, WindowAction, chrome, resize_edges};
 use crate::confirm_sheet::{self, ConfirmMessage, ConfirmSheet};
 use crate::env_view::{self, EnvMessage};
 use crate::jump::{self, JumpMessage, JumpState};
@@ -335,7 +335,7 @@ pub fn boot(
         viewer: None,
         now: unix_seconds(),
         process_env: ProcessEnv::ready(Vec::new()),
-        chrome: chrome(WindowFrame::default(), Platform::current()),
+        chrome: chrome(Platform::current()),
         maximized: false,
         bar_pressed: false,
         widget_host: Box::new(NoWidgetHost),
@@ -1547,7 +1547,7 @@ mod tests {
     #[test]
     fn the_tabs_stay_where_they_are_when_the_pill_shows() {
         for width in [1200.0, 960.0] {
-            let mut state = framed(WindowFrame::Partitur);
+            let mut state = framed();
             let _updates = updating(&mut state, "0.6.0");
             let without = bounds_at(&state, width, &[], "Session");
 
@@ -1560,7 +1560,7 @@ mod tests {
 
     #[test]
     fn the_pill_names_the_release_in_full_where_there_is_room() {
-        let mut state = framed(WindowFrame::Partitur);
+        let mut state = framed();
         let _updates = updating(&mut state, "0.6.0");
         found(&mut state, "0.7.0");
 
@@ -1606,7 +1606,7 @@ mod tests {
     )]
     fn hovering_the_label_shows_the_tooltip_in_both_forms() {
         for width in [1200.0, 960.0] {
-            let mut state = framed(WindowFrame::Partitur);
+            let mut state = framed();
             let _updates = updating(&mut state, "0.6.0");
             found(&mut state, "0.7.0");
 
@@ -1626,7 +1626,7 @@ mod tests {
 
     #[test]
     fn a_narrow_window_shows_the_version_alone_and_can_still_dismiss() {
-        let mut state = framed(WindowFrame::Partitur);
+        let mut state = framed();
         let _updates = updating(&mut state, "0.6.0");
         found(&mut state, "0.7.0");
 
@@ -1650,7 +1650,7 @@ mod tests {
     fn a_pill_wider_than_its_room_is_cut_before_the_search_button() {
         let ids = ["window-close", "window-minimize"];
         for width in [640.0, 1200.0] {
-            let mut state = framed(WindowFrame::Partitur);
+            let mut state = framed();
             let _updates = updating(&mut state, "0.6.0");
             let without = bounds_at(&state, width, &ids, "Search sessions");
 
@@ -1679,7 +1679,7 @@ mod tests {
 
     #[test]
     fn the_pill_leaves_the_window_buttons_in_a_narrow_window() {
-        let mut state = framed(WindowFrame::Partitur);
+        let mut state = framed();
         let _updates = updating(&mut state, "0.6.0");
         found(&mut state, "0.7.0");
         let mut ui = iced_test::Simulator::with_size(
@@ -1957,9 +1957,9 @@ mod tests {
         ui.find("Partitur").unwrap();
     }
 
-    fn framed(frame: WindowFrame) -> State {
+    fn framed() -> State {
         let mut state = state();
-        state.chrome = chrome(frame, Platform::Other);
+        state.chrome = chrome(Platform::Other);
         state
     }
 
@@ -1970,7 +1970,7 @@ mod tests {
             ("window-maximize", WindowAction::ToggleMaximize),
             ("window-close", WindowAction::Close),
         ] {
-            let state = framed(WindowFrame::Partitur);
+            let state = framed();
             let mut ui = simulator(view(&state));
             ui.click(Id::new(id)).unwrap();
             assert_eq!(
@@ -1983,7 +1983,7 @@ mod tests {
 
     #[test]
     fn pressing_the_wordmark_presses_the_bar_without_dragging() {
-        let state = framed(WindowFrame::Partitur);
+        let state = framed();
         let mut ui = simulator(view(&state));
         ui.click("Partitur").unwrap();
         assert_eq!(
@@ -1994,7 +1994,7 @@ mod tests {
 
     #[test]
     fn the_pressed_bar_reports_a_move_and_the_release() {
-        let mut state = framed(WindowFrame::Partitur);
+        let mut state = framed();
         apply(&mut state, [Message::BarPressed]);
         let mut ui = simulator(view(&state));
         let wordmark = ui.find("Partitur").unwrap().bounds().center();
@@ -2012,7 +2012,7 @@ mod tests {
 
     #[test]
     fn the_first_move_while_the_bar_is_pressed_drags_the_window() {
-        let mut state = framed(WindowFrame::Partitur);
+        let mut state = framed();
         assert_eq!(update(&mut state, Message::BarMoved).units(), 0);
         assert_eq!(update(&mut state, Message::BarPressed).units(), 0);
         assert!(state.bar_pressed);
@@ -2023,7 +2023,7 @@ mod tests {
 
     #[test]
     fn a_press_released_without_a_move_does_not_drag() {
-        let mut state = framed(WindowFrame::Partitur);
+        let mut state = framed();
         apply(&mut state, [Message::BarPressed, Message::BarReleased]);
         assert!(!state.bar_pressed);
         assert_eq!(update(&mut state, Message::BarMoved).units(), 0);
@@ -2031,7 +2031,7 @@ mod tests {
 
     #[test]
     fn a_double_click_on_the_wordmark_maximizes_without_dragging() {
-        let mut state = framed(WindowFrame::Partitur);
+        let mut state = framed();
         let mut ui = simulator(view(&state));
         ui.click("Partitur").unwrap();
         ui.click("Partitur").unwrap();
@@ -2062,7 +2062,7 @@ mod tests {
     #[test]
     fn pressing_a_tab_selects_it_without_dragging() {
         let mut fixture = plain();
-        fixture.state.chrome = chrome(WindowFrame::Partitur, Platform::Other);
+        fixture.state.chrome = chrome(Platform::Other);
         let mut ui = simulator(view(&fixture.state));
         ui.click("Session").unwrap();
         ui.click("Session").unwrap(); // a double click
@@ -2079,7 +2079,7 @@ mod tests {
     #[test]
     fn the_window_buttons_work_while_the_search_panel_or_a_sheet_is_open() {
         let mut fixture = plain();
-        fixture.state.chrome = chrome(WindowFrame::Partitur, Platform::Other);
+        fixture.state.chrome = chrome(Platform::Other);
         fixture.state.jump = Some(JumpState::default());
         let mut ui = simulator(view(&fixture.state));
         ui.click(Id::new("window-close")).unwrap();
@@ -2107,7 +2107,7 @@ mod tests {
     #[test]
     fn the_tabs_and_the_search_button_do_nothing_while_the_search_panel_is_open() {
         let mut fixture = plain();
-        fixture.state.chrome = chrome(WindowFrame::Partitur, Platform::Other);
+        fixture.state.chrome = chrome(Platform::Other);
         fixture.state.tab = Tab::Projects;
         fixture.state.jump = Some(JumpState::default());
         let mut ui = simulator(view(&fixture.state));
@@ -2115,26 +2115,6 @@ mod tests {
         ui.click("Search sessions").unwrap();
         let messages: Vec<Message> = ui.into_messages().collect();
         assert_eq!(messages, []);
-    }
-
-    #[test]
-    fn the_system_frame_centers_the_tabs_in_the_window() {
-        let state = framed(WindowFrame::System);
-        let mut ui = simulator(view(&state));
-        let first = ui.find("Projects").unwrap().bounds();
-        let last = ui.find("Review").unwrap().bounds();
-        let middle = f32::midpoint(first.x, last.x + last.width);
-        // The simulated window is 1024 wide.
-        assert!((middle - 512.0).abs() < 1.0, "{middle}");
-    }
-
-    #[test]
-    fn the_system_frame_draws_no_window_buttons_and_does_not_drag() {
-        let state = framed(WindowFrame::System);
-        let mut ui = simulator(view(&state));
-        assert!(ui.find(Id::new("window-close")).is_err());
-        ui.click("Partitur").unwrap();
-        assert_eq!(ui.into_messages().count(), 0);
     }
 
     #[test]
@@ -3087,7 +3067,7 @@ mod tests {
     #[test]
     fn pressing_the_bottom_right_corner_resizes_the_window() {
         let mut state = state();
-        state.chrome = chrome(WindowFrame::Partitur, Platform::Other);
+        state.chrome = chrome(Platform::Other);
         let mut ui = simulator(view(&state));
         ui.click(Id::new("resize-south-east")).unwrap();
         assert_eq!(
@@ -3101,19 +3081,8 @@ mod tests {
     #[test]
     fn a_maximized_window_has_no_resize_edges() {
         let mut state = state();
-        state.chrome = chrome(WindowFrame::Partitur, Platform::Other);
+        state.chrome = chrome(Platform::Other);
         apply(&mut state, [Message::Maximized(true)]);
-        assert!(
-            simulator(view(&state))
-                .find(Id::new("resize-north"))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn the_system_frame_has_no_resize_edges() {
-        let mut state = state();
-        state.chrome = chrome(WindowFrame::System, Platform::Other);
         assert!(
             simulator(view(&state))
                 .find(Id::new("resize-north"))

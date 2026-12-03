@@ -427,7 +427,6 @@ mod tests {
 
     use super::*;
     use crate::app::{BareKey, Message, State, Tab, update as app_update, view as app_view};
-    use crate::chrome::{Platform, WindowFrame, chrome};
     use crate::test_support::{first_output, plain, temp_dir};
     use partitur_core::testing::{RecordingWidgetHost, WidgetCall};
     use partitur_core::widget_host::{ViewId, WidgetHostError};
@@ -613,22 +612,20 @@ mod tests {
     fn a_large_svg_is_scaled_down_inside_the_margin() {
         let mut fixture = plain();
         let state = &mut fixture.state;
-        state.chrome = chrome(WindowFrame::System, Platform::Other);
         let markup = "<svg xmlns='http://www.w3.org/2000/svg' width='4000' height='3000'/>";
         viewer_with(state, Shown::Svg(markup.into()));
 
         let mut ui = simulator(app_view(state));
         let canvas = ui.find(Id::new("viewer-canvas")).unwrap().bounds();
-        assert!((canvas.height - 704.0).abs() < 4.0, "{canvas:?}");
-        assert!((canvas.width - 704.0 * 4.0 / 3.0).abs() < 4.0, "{canvas:?}");
+        assert!((canvas.height - 659.0).abs() < 4.0, "{canvas:?}");
+        assert!((canvas.width - 659.0 * 4.0 / 3.0).abs() < 4.0, "{canvas:?}");
     }
 
-    /// The bounds of the canvas of a drawing of `markup` in a window whose frame is the
-    /// system's, so the viewer covers the whole 1024×768 window.
+    /// The bounds of the canvas of a drawing of `markup` in the 1024×768 window, where the
+    /// viewer covers what the 45 pixels of the toolbar leave.
     fn canvas_of(markup: &str) -> iced::Rectangle {
         let mut fixture = plain();
         let state = &mut fixture.state;
-        state.chrome = chrome(WindowFrame::System, Platform::Other);
         viewer_with(state, Shown::Svg(markup.into()));
         let mut ui = simulator(app_view(state));
         ui.find(Id::new("viewer-canvas")).unwrap().bounds()
@@ -636,17 +633,17 @@ mod tests {
 
     #[test]
     fn an_svg_without_a_size_fills_the_viewer_at_its_ratio() {
-        // Inside the margin there is 960×704; a 2:1 drawing fills its width.
+        // Inside the margin there is 960×659; a 2:1 drawing fills its width.
         let wide = canvas_of("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 2'/>");
         assert!((wide.width - 960.0).abs() < 1.0, "{wide:?}");
         assert!((wide.height - 480.0).abs() < 1.0, "{wide:?}");
         assert!((wide.x - MARGIN).abs() < 1.0, "{wide:?}");
-        assert!((wide.center_y() - 384.0).abs() < 1.0, "{wide:?}");
+        assert!((wide.center_y() - 406.5).abs() < 1.0, "{wide:?}");
 
         // A 1:2 drawing fills its height.
         let tall = canvas_of("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 2 4'/>");
-        assert!((tall.height - 704.0).abs() < 1.0, "{tall:?}");
-        assert!((tall.width - 352.0).abs() < 1.0, "{tall:?}");
+        assert!((tall.height - 659.0).abs() < 1.0, "{tall:?}");
+        assert!((tall.width - 329.5).abs() < 1.0, "{tall:?}");
         assert!((tall.center_x() - 512.0).abs() < 1.0, "{tall:?}");
 
         // A width alone is no size of its own either.
@@ -666,7 +663,6 @@ mod tests {
     fn a_click_beside_a_filled_drawing_closes_the_viewer_and_one_on_it_does_not() {
         let mut fixture = plain();
         let state = &mut fixture.state;
-        state.chrome = chrome(WindowFrame::System, Platform::Other);
         viewer_with(
             state,
             Shown::Svg("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 2'/>".into()),
@@ -945,8 +941,6 @@ mod tests {
     fn a_large_picture_is_scaled_down_inside_the_margin() {
         let mut fixture = plain();
         let state = &mut fixture.state;
-        // Under the system's frame the viewer covers the whole window, toolbar and all.
-        state.chrome = chrome(WindowFrame::System, Platform::Other);
         let (width, height) = (4000, 3000);
         state.viewer = Some(Viewer::Image(Handle::from_rgba(
             width,
@@ -956,9 +950,9 @@ mod tests {
 
         let mut ui = simulator(app_view(state));
         let frame = ui.find(Id::new("viewer-frame")).unwrap().bounds();
-        // The simulated window is 1024×768, so the picture fits in 960×704 at its own ratio.
-        assert!((frame.height - 704.0).abs() < 4.0, "{frame:?}");
-        assert!((frame.width - 704.0 * 4.0 / 3.0).abs() < 4.0, "{frame:?}");
+        // The simulated window is 1024×768, so the picture fits in 960×659 at its own ratio.
+        assert!((frame.height - 659.0).abs() < 4.0, "{frame:?}");
+        assert!((frame.width - 659.0 * 4.0 / 3.0).abs() < 4.0, "{frame:?}");
         assert!(frame.x >= MARGIN && frame.y >= MARGIN, "{frame:?}");
     }
 

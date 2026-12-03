@@ -1,7 +1,6 @@
 //! The iced graphical user interface for navigating sessions and writing prompts.
 //!
-//! [`run`] opens the Partitur window: a toolbar, which is the window's title bar unless the
-//! [`WindowFrame`] leaves that to the system, with the wordmark at its left, the button that
+//! [`run`] opens the Partitur window: a toolbar, which is the window's title bar, with the wordmark at its left, the button that
 //! opens the search panel at its right and the Projects, Session, Spec and Env tabs centered
 //! between them, and the active tab's content below. A link opener started from the window
 //! runs in the process environment [`run`] is given. The MCP App widgets of tool calls are
@@ -72,8 +71,6 @@ use partitur_core::{
 use crate::app::Message;
 use crate::chrome::{Platform, chrome, window_settings};
 
-pub use crate::chrome::WindowFrame;
-
 /// The items the `transcript_bench` example measures; not part of the supported interface.
 #[doc(hidden)]
 pub mod bench {
@@ -119,8 +116,7 @@ pub enum Run {
 /// receiver whose senders are gone reports nothing. A configured link
 /// opener runs in `env`, added to the inherited environment; its thread waits while `env` is
 /// still pending, the window never does.
-/// `frame` says who draws the window's title bar, and the window's colors follow the
-/// desktop's light or dark preference.
+/// The window's colors follow the desktop's light or dark preference.
 ///
 /// # Errors
 ///
@@ -177,7 +173,6 @@ pub enum Run {
 ///     updates_events,
 ///     partitur_iced::Run::UntilClosed,
 ///     env,
-///     partitur_iced::WindowFrame::default(),
 /// )?;
 /// # Ok(())
 /// # }
@@ -201,9 +196,8 @@ pub fn run(
     updates_events: UnboundedReceiver<UpdatesEvent>,
     run: Run,
     env: ProcessEnv,
-    frame: WindowFrame,
 ) -> iced::Result {
-    let chrome = chrome(frame, Platform::current());
+    let chrome = chrome(Platform::current());
     // iced takes the boot logic as an `Fn`, yet `app` and the receivers can be handed over
     // only once, so the closure moves them out of a cell.
     let widgets = (widget_host, widget_events, search, search_events);

@@ -17,7 +17,6 @@ use partitur_core::{
     BackendId, BackendInfo, LinkOpenerError, NotifyEvent, NotifyEventError, PatternError,
     ProcessEnv, SessionFailure, SettingError,
 };
-use partitur_iced::WindowFrame;
 use partitur_store::StatePaths;
 use tempfile::TempDir;
 
@@ -46,25 +45,16 @@ fn parse(content: &str) -> Config {
 }
 
 #[test]
-fn the_window_frame_defaults_to_partiturs_own() {
-    assert_eq!(window_frame(&parse("")), WindowFrame::Partitur);
+fn an_old_window_frame_is_accepted_and_ignored() {
+    let (_dir, path) = config_file("window_frame = \"system\"\n[backends.a]\ncommand = \"x\"\n");
+    let config = Config::load(&path).unwrap();
+    assert_eq!(config.backends.len(), 1);
 }
 
 #[test]
-fn the_window_frame_can_be_the_systems() {
-    assert_eq!(
-        window_frame(&parse(r#"window_frame = "system""#)),
-        WindowFrame::System
-    );
-    assert_eq!(
-        window_frame(&parse(r#"window_frame = "partitur""#)),
-        WindowFrame::Partitur
-    );
-}
-
-#[test]
-fn an_unknown_window_frame_is_an_error() {
-    assert!(toml::from_str::<Config>(r#"window_frame = "fancy""#).is_err());
+fn a_window_frame_of_any_kind_is_accepted() {
+    assert!(parse("window_frame = \"fancy\"").window_frame.is_some());
+    assert!(parse("").window_frame.is_none());
 }
 
 #[test]

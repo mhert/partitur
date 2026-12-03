@@ -9,13 +9,12 @@
 //! that, shows the version alone in a narrower one, and is cut at the slot's edges where even
 //! that does not fit. The search button and the window's buttons keep their place.
 //!
-//! When Partitur draws the window's frame itself, the window's minimize, maximize and close
+//! Partitur draws the window's frame itself: the window's minimize, maximize and close
 //! buttons follow the search button in the right corner, and dragging the bar anywhere outside
 //! its buttons moves the window, a double click maximizes or restores it and a right click
 //! opens the system's window menu. The move starts with the mouse's first move after the
 //! press, so the presses of a double click never start one. On macOS the bar keeps room at its
-//! left for the traffic lights. When the system draws the frame, the toolbar sits under the
-//! system's title bar and does none of that.
+//! left for the traffic lights and the window has no buttons of its own.
 
 use iced::widget::svg;
 use iced::widget::{Id, Space, button, column, container, mouse_area, opaque, row, text};

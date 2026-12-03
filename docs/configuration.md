@@ -98,17 +98,8 @@ thinking = "summarized"
   works.
 - A top-level `worktree_path` sets where new worktrees go, a top-level `link_opener` what
   a clicked link opens with, a top-level `file_opener` what a clicked file or folder opens with and a top-level `notify` which events send a desktop notification; see [Settings](#settings).
-- A top-level `window_frame` is `"partitur"` (the default) or `"system"`; any other value is
-  an error. With `"partitur"` the toolbar is the window's title bar: drag its empty area to
-  move the window, double-click it to maximize or restore it and right-click it for the
-  window menu. On Linux and Windows it has its own minimize, maximize and close buttons and
-  the window resizes from its edges; on macOS it keeps the native traffic lights at its left.
-  The bar keeps working while a sheet or the search panel is open. `"system"` keeps the
-  desktop's own title bar above the toolbar, for example on a tiling window manager:
-
-  ```toml
-  window_frame = "system"
-  ```
+- A `window_frame` left in the file by an older version is ignored with a warning; the window
+  always uses Partitur's own frame.
 - A top-level `update_check` is `true` (the default) or `false`; any other value is an error.
   With `false` Partitur never contacts GitHub to look for a newer release; see
   [Updates](sessions.md#updates):

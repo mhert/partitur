@@ -29,7 +29,6 @@ use serde_json::Value;
 
 use super::*;
 use crate::app::{Message, State, Tab, boot, update, view};
-use crate::chrome::{Platform, WindowFrame, chrome};
 use crate::session_view::{SessionMessage, Visible};
 use crate::test_support::{Plain, deliver_widget, feed, first_output, plain_on, shown};
 use crate::viewer::{Shown, Viewer};
@@ -1923,16 +1922,15 @@ fn an_html_drawing_opens_a_page_view() {
 #[test]
 fn the_page_view_fills_the_viewer() {
     let mut fixture = plain_on(MemoryStore::new());
-    fixture.state.chrome = chrome(WindowFrame::System, Platform::Other);
     let _task = update(&mut fixture.state, Message::Rescaled(2.0));
     let view_id = page_shown(&mut fixture, "<p>hi</p>");
     let mut renderer = renderer();
 
     let mut cache = user_interface::Cache::default();
     for (size, (width, height)) in [
-        (Size::new(1024.0, 768.0), (960, 704)),
+        (Size::new(1024.0, 768.0), (960, 659)),
         // The window was resized.
-        (Size::new(800.0, 600.0), (736, 536)),
+        (Size::new(800.0, 600.0), (736, 491)),
     ] {
         let (messages, next) = one_frame_at(&fixture.state, size, &mut renderer, cache);
         cache = next;
@@ -1957,7 +1955,7 @@ fn the_page_view_fills_the_viewer() {
         Some(&WidgetCall::Resize {
             view: view_id,
             width: 736,
-            height: 536,
+            height: 491,
             scale: 1.0,
         })
     );

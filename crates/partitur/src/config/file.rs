@@ -1,11 +1,11 @@
 //! The configuration file's format and its loading: the [`Config`] the TOML file deserializes
-//! into, with its backends ([`BackendConfig`]) and the window frame ([`FrameConfig`]), and the
-//! [`ConfigError`] every step of the configuration reports.
+//! into, with its backends ([`BackendConfig`]), and the [`ConfigError`] every step of the
+//! configuration reports.
 //!
 //! [`Config::load`] reads and validates the file, so a loaded configuration always names a
 //! default backend it configures; without a file it is [`Config::builtin`]. [`listing`] turns a
-//! configuration into the backend list the core and the UI show, [`window_frame`] into the
-//! frame the window is drawn with and [`update_check`] into whether a newer release is looked for.
+//! configuration into the backend list the core and the UI show and [`update_check`] into
+//! whether a newer release is looked for.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -13,14 +13,13 @@ use std::{fs, io};
 
 use partitur_backend_acp::{ADAPTER_COMMAND, ThinkingDisplay};
 use partitur_core::{BackendId, BackendInfo, SettingError};
-use partitur_iced::WindowFrame;
 use serde::Deserialize;
 
 /// The name of the one backend there is without a configuration file.
 const BUILTIN_BACKEND: &str = "claude";
 
 /// Everything the configuration file sets.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// The backend new sessions run on; may be left out when only one is configured.
@@ -44,32 +43,13 @@ pub struct Config {
     /// [`global_settings`](super::global_settings).
     #[serde(default)]
     pub notify: Option<Vec<String>>,
-    /// Who draws the window's title bar; Partitur's own by default.
+    /// The removed `window_frame` setting, kept only so a file that still has it loads; its
+    /// value is ignored.
     #[serde(default)]
-    pub window_frame: Option<FrameConfig>,
+    pub window_frame: Option<toml::Value>,
     /// Whether Partitur asks GitHub for a newer release; on by default.
     #[serde(default)]
     pub update_check: Option<bool>,
-}
-
-/// The file's spelling of [`WindowFrame`]: `"partitur"` or `"system"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FrameConfig {
-    /// Partitur's toolbar is the title bar.
-    Partitur,
-    /// The desktop's own title bar sits above the toolbar.
-    System,
-}
-
-/// The window frame `config` asks for: `system` keeps the desktop's title bar, anything else
-/// (also nothing) is Partitur's own.
-#[must_use]
-pub fn window_frame(config: &Config) -> WindowFrame {
-    match config.window_frame {
-        Some(FrameConfig::System) => WindowFrame::System,
-        Some(FrameConfig::Partitur) | None => WindowFrame::Partitur,
-    }
 }
 
 /// Whether `config` lets Partitur check for a newer release: on unless `update_check` is
@@ -222,6 +202,12 @@ impl Config {
             path: path.to_path_buf(),
             source,
         })?;
+        if config.window_frame.is_some() {
+            tracing::warn!(
+                path = %path.display(),
+                "window_frame is no longer supported and is ignored"
+            );
+        }
         if config.effective_default().is_some() {
             return Ok(config);
         }

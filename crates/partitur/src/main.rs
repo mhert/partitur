@@ -294,7 +294,6 @@ fn start(command: &Command) -> anyhow::Result<()> {
     let config_file = folders.config_file();
     tracing::info!(config = %config_file.display(), data = %folders.data_dir().display(), "starting");
     let config = Config::load(&config_file)?;
-    let frame = config::window_frame(&config);
     let update_check = config::update_check(&config);
     let global = GlobalSettings {
         layer: global_settings(&config, &config_file)?,
@@ -401,7 +400,6 @@ fn start(command: &Command) -> anyhow::Result<()> {
         updates_events,
         run_mode(command),
         process_env.clone(),
-        frame,
     )?;
     // Outside the smoke check nothing waits for the shell lookup: the process exits with it
     // still running.

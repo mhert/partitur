@@ -77,13 +77,8 @@
 //! notify = ["permission", "question", "gate", "proposal"]
 //! ```
 //!
-//! A top-level `window_frame` says who draws the window's title bar: `"partitur"` (the
-//! default) makes Partitur's toolbar the title bar, `"system"` keeps the desktop's own above
-//! it; any other value stops the start:
-//!
-//! ```toml
-//! window_frame = "system"
-//! ```
+//! A top-level `window_frame` from an older version is ignored with a warning; the window
+//! always uses Partitur's own frame.
 //!
 //! A top-level `update_check` switches the check for a newer release on (the default) or off;
 //! `false` means Partitur never contacts GitHub, and any other value stops the start:
@@ -110,7 +105,7 @@ mod resolve;
 mod settings;
 
 pub use bundle::{BundledAdapter, bundled_adapter};
-pub use file::{BackendConfig, Config, ConfigError, listing, update_check, window_frame};
+pub use file::{BackendConfig, Config, ConfigError, listing, update_check};
 pub use lookup::Lookup;
 pub(crate) use resolve::expand_home;
 pub use resolve::{Launch, defers_resolution, launcher, resolution, resolve_at_start};
