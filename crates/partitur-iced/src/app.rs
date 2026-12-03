@@ -645,6 +645,10 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::Key(key) => press(state, key),
+        // Path checks come back on their own, not from a pick, so an open menu stays open.
+        Message::Session(message @ SessionMessage::PathsChecked(..)) => {
+            session_view::update(state, message)
+        }
         // A pick closes a picker's menu without its `on_close`, and every pick is one of
         // these.
         Message::Session(_) | Message::NewSession(_) if state.session.picker_open => {
@@ -2668,6 +2672,26 @@ mod tests {
             [Message::Picker(false), Message::Key(BareKey::Escape)],
         );
         assert_eq!(cancels(&fixture.backend), 1);
+    }
+
+    #[test]
+    fn path_checks_coming_back_keep_the_picker_open() {
+        let mut fixture = plain();
+        fixture.state.tab = Tab::Session;
+        let session = fixture.state.app.current_session().unwrap();
+        apply(&mut fixture.state, [Message::Picker(true)]);
+
+        apply(
+            &mut fixture.state,
+            [Message::Session(SessionMessage::PathsChecked(
+                session,
+                vec![(PathBuf::from("src/a.rs"), true)],
+            ))],
+        );
+
+        assert!(fixture.state.session.picker_open);
+        apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+        assert_eq!(cancels(&fixture.backend), 0);
     }
 
     #[test]
