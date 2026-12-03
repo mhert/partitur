@@ -78,8 +78,11 @@ folder is the repository.
   (or `Enter`, while the cursor is in no field) starts the children as edited; `Reject`
   sends the orchestrator the optional rejection note written next to it (approving carries
   no note). An orchestrator whose turn ends with its split undecided waits for you (`asks
-  you` in the tree) until you decide; it still takes your prompts and child results
-  meanwhile, and each turn they start ends waiting for you again.
+  you` in the tree) until you decide; child results still reach it meanwhile, and each turn
+  they start ends waiting for you again. A prompt you type instead of deciding supersedes
+  the split, as does a newer split the orchestrator proposes: the card closes with `The
+  split was superseded before you decided.` and no longer holds the orchestrator. A split
+  whose approval is in flight is not superseded.
 - A child's [review](sessions.md#reviews) goes to you, not to the orchestrator: a child with
   one open reads `asks you` in the tree, never `waits for orchestrator`, and an
   orchestrator's `send_to_child` messages to it wait until you decide. `list_children` shows

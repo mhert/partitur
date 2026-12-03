@@ -248,7 +248,8 @@ settings of [Configuration](configuration.md)).
   branch)`. `Main checkout` always means the repository's main checkout, never the proposer's
   worktree. Nothing on the card says `from orchestrator`.
 - While the proposal is undecided the proposer asks you, as an orchestrator does for a split,
-  and shows that in the tree.
+  and shows that in the tree. A prompt you type, or a newer proposal of the same session,
+  supersedes it, as it does a split.
 - Approving starts the session at the top level of the tree, not as a child of the proposer,
   and its first prompt starts with a note naming the proposer, then a blank line and the
   prompt:
@@ -286,7 +287,7 @@ Every session, whatever its role, has two tools to look at the sessions of its o
 - The entries are separated by a blank line, each in one kind of line: `user: <text>` (with
   `[attachments: <names>]` after files), `agent: <text>`, `tool: <title> · <status>`,
   `permission: <title> · <outcome>` (`open` while undecided, `cancelled` when dismissed, otherwise the name of the option chosen), `notice: <text>`, `turn failed: <text>`,
-  `proposed: <title> (<repo>), … · undecided`, `approved` or `rejected`,
+  `proposed: <title> (<repo>), … · undecided`, `approved`, `rejected` or `superseded`,
   `question: <text>`, `orchestrator: <text>`, `partitur: <text>`,
   `child result · <repo> · <title>: <text>`, `sent to child <id>: <prompt>`,
   `title proposal: <new> (was <old>)` and `workflow: <event>`, where the event is written as JSON. Thoughts, turn markers, tool
