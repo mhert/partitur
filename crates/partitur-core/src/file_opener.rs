@@ -54,6 +54,29 @@ fn validate(word: &str) -> Result<(), FileOpenerError> {
     Ok(())
 }
 
+/// `arg` with each `{path}` and `{line}` replaced in one left-to-right scan, so text inserted
+/// for one placeholder is never scanned for another.
+fn fill(arg: &str, path: &str, line: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + path.len());
+    let mut rest = arg;
+    while let Some(open) = rest.find('{') {
+        out.push_str(rest.get(..open).unwrap_or_default());
+        let tail = rest.get(open..).unwrap_or_default();
+        if let Some(after) = tail.strip_prefix("{path}") {
+            out.push_str(path);
+            rest = after;
+        } else if let Some(after) = tail.strip_prefix("{line}") {
+            out.push_str(line);
+            rest = after;
+        } else {
+            out.push('{');
+            rest = tail.get(1..).unwrap_or_default();
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 impl FileOpener {
     /// Splits `value` on whitespace into a program and its arguments.
     ///
@@ -95,9 +118,7 @@ impl FileOpener {
             return args;
         }
         let line = line.unwrap_or(1).to_string();
-        args.iter()
-            .map(|arg| arg.replace("{path}", &path).replace("{line}", &line))
-            .collect()
+        args.iter().map(|arg| fill(arg, &path, &line)).collect()
     }
 }
 
@@ -142,6 +163,15 @@ mod tests {
         assert_eq!(
             opener.args_for(Path::new("/w/a.rs"), None),
             ["-g", "/w/a.rs:1"]
+        );
+    }
+
+    #[test]
+    fn a_placeholder_inside_the_path_is_not_filled_again() {
+        let opener = FileOpener::parse("code -g {path}:{line}").unwrap();
+        assert_eq!(
+            opener.args_for(Path::new("/w/{line}/a.rs"), Some(4)),
+            ["-g", "/w/{line}/a.rs:4"]
         );
     }
 
