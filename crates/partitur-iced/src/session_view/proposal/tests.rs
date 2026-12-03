@@ -2064,6 +2064,27 @@ fn approving_a_sibling_starts_it_and_shows_the_decided_card() {
 }
 
 #[test]
+fn a_superseded_split_says_so_and_offers_no_decision() {
+    let mut fixture = fixture();
+    let id = fixture.propose();
+
+    feed(
+        &mut fixture.state,
+        &fixture.session,
+        TranscriptRecord::ProposalDecided {
+            id,
+            decision: Decision::Superseded,
+        },
+    );
+
+    let mut ui = simulator(view(&fixture.state));
+    ui.find("The split was superseded before you decided.")
+        .unwrap();
+    assert!(ui.find("Approve").is_err());
+    assert!(ui.find("Reject").is_err());
+}
+
+#[test]
 fn a_rejected_sibling_keeps_the_rejection_line() {
     let mut fixture = sibling_fixture();
     let id = fixture.propose_sibling(None);

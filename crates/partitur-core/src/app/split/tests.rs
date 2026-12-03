@@ -56,6 +56,32 @@ use crate::app::test_support::{
 };
 use crate::app::test_support::{select, settle_store};
 
+/// Records an undecided proposal of `children` beside the session's others, as a history
+/// from before newer proposals superseded older ones holds it; returns its id.
+fn left_undecided(
+    fixture: &mut Fixture,
+    session: &SessionId,
+    children: Vec<ProposedChild>,
+) -> ProposalId {
+    let id = ProposalId::new();
+    fixture
+        .app
+        .apply_update(
+            session,
+            &TranscriptRecord::ChildrenProposed {
+                id: id.clone(),
+                children: children.clone(),
+            },
+        )
+        .unwrap();
+    fixture
+        .app
+        .live_entry(session)
+        .proposals
+        .insert(id.clone(), children);
+    id
+}
+
 #[test]
 fn a_proposed_child_with_a_title_keeps_it_fixed() {
     let Family {
@@ -298,7 +324,7 @@ fn an_orchestrator_with_an_undecided_proposal_waits_for_you_when_its_turn_ends()
 }
 
 #[test]
-fn an_orchestrator_waiting_only_on_its_card_takes_a_prompt() {
+fn an_orchestrator_waiting_only_on_its_card_takes_a_prompt_that_supersedes_it() {
     let Family {
         mut fixture,
         parent,
@@ -318,6 +344,11 @@ fn an_orchestrator_waiting_only_on_its_card_takes_a_prompt() {
         })
     );
     assert_eq!(status(&fixture.app, &parent), Status::Running);
+    assert_eq!(
+        decision(&fixture.app, &parent, &id),
+        Some(Decision::Superseded)
+    );
+    assert!(fixture.app.no_proposals());
 
     send(
         &mut fixture,
@@ -325,28 +356,15 @@ fn an_orchestrator_waiting_only_on_its_card_takes_a_prompt() {
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
 
-    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
-
-    fixture
-        .app
-        .approve_proposal(
+    assert_eq!(status(&fixture.app, &parent), Status::Done);
+    assert!(matches!(
+        fixture.app.approve_proposal(
             parent.clone(),
-            id.clone(),
+            id,
             vec![choice("api", "Add the endpoint", "API endpoint", false)],
-        )
-        .map(started_ids)
-        .unwrap();
-    answer_files(&mut fixture);
-
-    assert_eq!(status(&fixture.app, &parent), Status::Running);
-    assert_eq!(
-        prompts(&fixture.backend, &parent),
-        [
-            "Plan it".to_owned(),
-            "Go on".to_owned(),
-            children_started_prompt(&approved(&fixture.app, &parent, &id))
-        ]
-    );
+        ),
+        Err(AppError::UnknownProposal(_))
+    ));
 }
 
 #[test]
@@ -1246,7 +1264,7 @@ fn a_pending_proposal_survives_a_restart() {
 }
 
 #[test]
-fn undecided_proposals_from_before_a_restart_still_hold_the_orchestrator() {
+fn a_prompt_after_a_restart_supersedes_the_proposals_from_before_it() {
     let Family {
         dir: _dir,
         mut fixture,
@@ -1257,7 +1275,14 @@ fn undecided_proposals_from_before_a_restart_still_hold_the_orchestrator() {
     let mut restarted = fixture_with(fixture.store.clone());
     drop(fixture);
     select(&mut restarted.app, &restarted.store, parent.clone());
+    assert!(restarted.app.awaits_decision(&parent));
+
     restarted.app.submit_prompt("Plan it").unwrap();
+
+    assert_eq!(
+        decision(&restarted.app, &parent, &older),
+        Some(Decision::Superseded)
+    );
     answer_files(&mut restarted);
     assert!(matches!(
         restarted.backend.calls().last(),
@@ -1274,66 +1299,38 @@ fn undecided_proposals_from_before_a_restart_still_hold_the_orchestrator() {
             config: Vec::new(),
         })
         .unwrap();
-    call_propose(
+    let newer = propose_now(
         &mut restarted,
         &parent,
         vec![proposed("web", "Add the page", "Web page")],
-    )
-    .unwrap();
-    let newer = restarted
-        .app
-        .live
-        .values()
-        .flat_map(|live| live.proposals.keys().cloned())
-        .find(|id| *id != older)
-        .unwrap();
+    );
     send(
         &mut restarted,
         &parent,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
     assert_eq!(status(&restarted.app, &parent), Status::WaitingForYou);
-    let card = vec![choice("web", "Add the page", "Web page", false)];
 
     restarted
         .app
-        .approve_proposal(parent.clone(), newer.clone(), card.clone())
+        .approve_proposal(
+            parent.clone(),
+            newer.clone(),
+            vec![choice("web", "Add the page", "Web page", false)],
+        )
         .map(started_ids)
         .unwrap();
     answer_files(&mut restarted);
-
-    assert_eq!(status(&restarted.app, &parent), Status::Running);
     assert_eq!(
         last_prompt(&restarted.backend, &parent),
         children_started_prompt(&approved(&restarted.app, &parent, &newer))
     );
-
-    // The proposal from before the restart is still undecided, so the turn the wake started
-    // ends waiting for you instead of done.
     send(
         &mut restarted,
         &parent,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
 
-    assert_eq!(status(&restarted.app, &parent), Status::WaitingForYou);
-
-    restarted
-        .app
-        .approve_proposal(parent.clone(), older.clone(), card)
-        .map(started_ids)
-        .unwrap();
-    answer_files(&mut restarted);
-    send(
-        &mut restarted,
-        &parent,
-        AgentUpdate::TurnEnded(StopReason::EndTurn),
-    );
-
-    assert_eq!(
-        last_prompt(&restarted.backend, &parent),
-        children_started_prompt(&approved(&restarted.app, &parent, &older))
-    );
     assert_eq!(status(&restarted.app, &parent), Status::Done);
     assert_eq!(deferred(&restarted.app, &parent), 0);
 }
@@ -1451,9 +1448,10 @@ fn a_decision_starts_the_deferred_results_before_the_wake() {
         ..
     } = family();
     let web = attached_child(&mut fixture, &project, &parent, "web", "Web page");
-    let id = waiting_on_the_card(&mut fixture, &parent, two_children());
-    fixture.app.submit_prompt("Go on").unwrap();
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    fixture.app.submit_prompt("Plan it").unwrap();
     answer_files(&mut fixture);
+    let id = propose_now(&mut fixture, &parent, two_children());
     finish(&mut fixture, &child, "api done");
     finish(&mut fixture, &web, "web done");
     // A stopped turn sends nothing deferred, so the results wait for the decision.
@@ -1508,12 +1506,11 @@ fn another_undecided_proposal_keeps_the_orchestrator_waiting() {
     select(&mut fixture.app, &fixture.store, parent.clone());
     fixture.app.submit_prompt("Plan it").unwrap();
     let first = propose_now(&mut fixture, &parent, two_children());
-    call_propose(
+    left_undecided(
         &mut fixture,
         &parent,
         vec![proposed("web", "Add the page", "Web page")],
-    )
-    .unwrap();
+    );
     send(
         &mut fixture,
         &parent,
@@ -2994,15 +2991,7 @@ fn the_approval_in_flight_shows_before_a_failed_one() {
     split.approve(&children).unwrap();
     assert!(split.settle().is_empty());
     let parent = split.parent.clone();
-    call_propose(&mut split.fixture, &parent, two_children()).unwrap();
-    split.id = split
-        .fixture
-        .app
-        .live
-        .values()
-        .flat_map(|live| live.proposals.keys().cloned())
-        .find(|id| *id != failing)
-        .unwrap();
+    split.id = left_undecided(&mut split.fixture, &parent, two_children());
     let web = [worktree_in("web", "feat/y")];
     split.checked(&web);
 
@@ -3103,15 +3092,7 @@ fn a_failed_reading_is_read_again_by_the_next_check() {
 fn failed_readings_of_two_proposals_stay_until_the_user_checks_again() {
     let mut split = git_split(&["api", "web"]);
     let parent = split.parent.clone();
-    call_propose(&mut split.fixture, &parent, two_children()).unwrap();
-    let second = split
-        .fixture
-        .app
-        .live
-        .values()
-        .flat_map(|live| live.proposals.keys().cloned())
-        .find(|id| *id != split.id)
-        .unwrap();
+    let second = left_undecided(&mut split.fixture, &parent, two_children());
     let (api, web) = (split.path("api"), split.path("web"));
     for _ in 0..10 {
         split.fixture.git.fail_next(GitOp::Inspect, &api);
@@ -4350,4 +4331,53 @@ fn a_card_of_an_unknown_session_has_no_notes_and_settles_nothing() {
             .proposal_start(&gone, &proposed("api", "", ""))
             .is_err()
     );
+}
+
+#[test]
+fn a_newer_proposal_supersedes_the_undecided_ones() {
+    let Family {
+        mut fixture,
+        parent,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    fixture.app.submit_prompt("Plan it").unwrap();
+    answer_files(&mut fixture);
+    let older = propose_now(&mut fixture, &parent, two_children());
+
+    let newer = propose_now(
+        &mut fixture,
+        &parent,
+        vec![proposed("api", "Add the endpoint and its docs", "API")],
+    );
+
+    assert_ne!(older, newer);
+    assert_eq!(
+        decision(&fixture.app, &parent, &older),
+        Some(Decision::Superseded)
+    );
+    assert_eq!(decision(&fixture.app, &parent, &newer), None);
+}
+
+#[test]
+fn a_user_prompt_leaves_a_proposal_being_approved() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x")];
+    split.checked(&children);
+    assert!(matches!(split.approve(&children), Ok(Approval::Pending)));
+    let (parent, id) = (split.parent.clone(), split.id.clone());
+
+    select(&mut split.fixture.app, &split.fixture.store, parent.clone());
+    split
+        .fixture
+        .app
+        .submit_prompt("Meanwhile, explain the plan")
+        .unwrap();
+
+    assert_eq!(decision(&split.fixture.app, &parent, &id), None);
+    assert!(split.settle().is_empty());
+    assert!(matches!(
+        decision(&split.fixture.app, &parent, &id),
+        Some(Decision::Approved(_))
+    ));
 }

@@ -1480,7 +1480,9 @@ impl App {
     ///
     /// With `closing` set, the session's open gate is closed by the user that way, and its open
     /// review as `closing` says, recorded before `records` and only after the backend has
-    /// taken the command, so a command that cannot be queued leaves both open.
+    /// taken the command, so a command that cannot be queued leaves both open. When the user
+    /// closes them, the session's undecided proposals are
+    /// [superseded](Self::supersede_proposals) as well.
     ///
     /// The prompt goes to the attached backend session (with the instructions and an
     /// orchestrator's preamble as [`submit_prompt`](Self::submit_prompt) describes), or waits
@@ -1533,6 +1535,9 @@ impl App {
             self.close_gate(id, by, decider)?;
             if let Some(decision) = review {
                 self.close_review(id, decision, decider)?;
+            }
+            if decider == Decider::User {
+                self.supersede_proposals(id)?;
             }
         }
         let live = self.live_entry(id);

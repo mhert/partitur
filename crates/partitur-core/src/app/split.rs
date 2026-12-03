@@ -1,6 +1,8 @@
 //! The approval card of a proposed split and the git work of approving it. A proposal is
 //! recorded in the proposer's transcript and among the undecided proposals until the user
-//! approves or rejects it, and the decision wakes the proposer.
+//! approves or rejects it, and the decision wakes the proposer. A prompt of the user, or a
+//! newer proposal of the same session, supersedes it instead, without waking the proposer;
+//! one whose approval is in flight is left to finish.
 //!
 //! Before it is recorded, a proposal is checked, whether an orchestrator made it with
 //! `propose_children` or a session with `propose_session`: one without children is refused,
@@ -974,8 +976,43 @@ impl App {
         Ok(())
     }
 
+    /// Closes the undecided proposals of `session` as [superseded](Decision::Superseded),
+    /// oldest first, without waking it: a prompt of the user or a newer proposal replaced
+    /// them. A proposal whose approval is in flight is left to finish.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the session does not exist.
+    pub(super) fn supersede_proposals(&mut self, session: &SessionId) -> Result<(), AppError> {
+        let Some(live) = self.live(session) else {
+            return Ok(());
+        };
+        let mut undecided: Vec<ProposalId> = live.proposals.keys().cloned().collect();
+        if let Some(transcript) = self.transcript(session) {
+            let order: Vec<&ProposalId> =
+                transcript.pending_proposals().map(|(id, _)| id).collect();
+            undecided.sort_by_key(|id| order.iter().position(|pending| *pending == id));
+        }
+        for proposal in undecided {
+            if self.check_not_approving(&proposal).is_err() {
+                continue;
+            }
+            let superseded = TranscriptRecord::ProposalDecided {
+                id: proposal.clone(),
+                decision: Decision::Superseded,
+            };
+            self.apply_update(session, &superseded)?;
+            self.splits.remove(&proposal);
+            self.folders.hide(&Owner::Proposal(proposal.clone()));
+            if let Some(live) = self.live_mut(session) {
+                live.proposals.remove(&proposal);
+            }
+        }
+        Ok(())
+    }
+
     /// Records the proposal of the checked `children` in `session`'s transcript and among the
-    /// undecided proposals.
+    /// undecided proposals; it supersedes the session's older undecided ones.
     ///
     /// # Errors
     ///
@@ -985,6 +1022,7 @@ impl App {
         session: &SessionId,
         children: Vec<ProposedChild>,
     ) -> Result<(), AppError> {
+        self.supersede_proposals(session)?;
         let id = ProposalId::new();
         let proposal = TranscriptRecord::ChildrenProposed {
             id: id.clone(),

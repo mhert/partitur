@@ -114,16 +114,16 @@ enum Piece {
     And,
 }
 
-/// Where the timeline starts in `entries`: at the first proposal the user decided on.
-/// `None` while there is none.
+/// Where the timeline starts in `entries`: at the first proposal the user decided on, not
+/// counting one that was superseded before a decision. `None` while there is none.
 pub(super) fn start(entries: &[Entry]) -> Option<usize> {
     entries.iter().position(|entry| {
         matches!(
             entry,
             Entry::Proposal {
-                decision: Some(_),
+                decision: Some(decision),
                 ..
-            }
+            } if *decision != Decision::Superseded
         )
     })
 }
@@ -354,8 +354,8 @@ fn push_list(
 }
 
 /// The user's decision on a proposal: that the split was approved and in which
-/// repositories children started, or that it was rejected, with the note when there is
-/// one.
+/// repositories children started, that it was rejected, with the note when there is
+/// one, or that it was superseded before the user decided.
 pub(super) fn decided<'a>(
     model: &SessionViewModel<'_>,
     decision: &'a Decision,
@@ -384,6 +384,14 @@ pub(super) fn decided<'a>(
             }
             lines.into()
         }
+        Decision::Superseded => words(
+            if model.siblings.is_some() {
+                "The proposed session was superseded before you decided."
+            } else {
+                "The split was superseded before you decided."
+            },
+            SAID,
+        ),
     }
 }
 
@@ -752,6 +760,13 @@ mod tests {
                 proposal(Some(rejected)),
             ]),
             Some(2)
+        );
+        assert_eq!(
+            start(&[
+                proposal(Some(Decision::Superseded)),
+                proposal(Some(Decision::Rejected { note: None })),
+            ]),
+            Some(1)
         );
     }
 }

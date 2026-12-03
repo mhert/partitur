@@ -189,6 +189,7 @@ pub(crate) fn entry_text(entry: &Entry) -> Option<String> {
                 None => "undecided",
                 Some(Decision::Approved(_)) => "approved",
                 Some(Decision::Rejected { .. }) => "rejected",
+                Some(Decision::Superseded) => "superseded",
             };
             format!("proposed: {} · {decision}", children.join(", "))
         }
@@ -479,6 +480,17 @@ mod tests {
 
     fn text(entry: &Entry) -> String {
         entry_text(entry).unwrap()
+    }
+
+    #[test]
+    fn a_superseded_proposal_renders_as_superseded() {
+        assert_eq!(
+            text(&proposal(
+                vec![child("Fix", "api")],
+                Some(Decision::Superseded)
+            )),
+            "proposed: Fix (api) · superseded"
+        );
     }
 
     #[test]

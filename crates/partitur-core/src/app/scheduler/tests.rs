@@ -31,9 +31,9 @@ use crate::app::test_support::{
     attached_child, attached_session, build_plan_gate, call_decide, call_propose_title,
     call_send_to_child, call_tool, checkpoint_wait, closed, deferred, end_with,
     ended_at_checkpoint, ended_with_question, family, finish, fixture_with, last_prompt,
-    merge_or_pr, orchestrate, prompts, proposal_id, proposal_text, queued_waits, reach_checkpoint,
-    read_request, repository, result_text, send, status, tree_node, turn_at_build_plan,
-    two_children, unattached_child, waiting_on_the_card,
+    merge_or_pr, orchestrate, prompts, proposal_id, proposal_text, propose_now, queued_waits,
+    reach_checkpoint, read_request, repository, result_text, send, status, tree_node,
+    turn_at_build_plan, two_children, unattached_child,
 };
 use crate::app::test_support::{select, settle_store};
 
@@ -1375,11 +1375,13 @@ fn held_results_and_proposals_go_with_the_orchestrator_and_spare_others() {
     } = family();
     let other = attached_session(&mut fixture, &project, Scope::Project);
     let other_child = attached_child(&mut fixture, &project, &other, "web", "Web page");
-    let other_proposal = waiting_on_the_card(&mut fixture, &other, two_children());
+    fixture.app.select_session(other.clone()).unwrap();
     fixture.app.submit_prompt("Again").unwrap();
+    let other_proposal = propose_now(&mut fixture, &other, two_children());
     finish(&mut fixture, &other_child, "web done");
-    waiting_on_the_card(&mut fixture, &parent, two_children());
+    fixture.app.select_session(parent.clone()).unwrap();
     fixture.app.submit_prompt("Plan more").unwrap();
+    propose_now(&mut fixture, &parent, two_children());
     finish(&mut fixture, &child, "api done");
     assert_eq!(deferred(&fixture.app, &parent), 1);
     assert_eq!(deferred(&fixture.app, &other), 1);

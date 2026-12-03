@@ -272,6 +272,9 @@ pub enum Decision {
         /// What the user told the orchestrator about the rejection, if anything.
         note: Option<String>,
     },
+    /// A prompt of the user, or a newer proposal of the same session, replaced the proposal
+    /// before the user decided it.
+    Superseded,
 }
 
 /// Who started a session's turn. Every turn records it; only a child session's turn
