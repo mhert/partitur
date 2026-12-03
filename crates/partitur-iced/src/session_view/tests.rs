@@ -4041,6 +4041,43 @@ fn a_clicked_link_is_opened_in_the_background() {
 }
 
 #[test]
+fn a_clicked_path_uses_the_file_opener_and_a_url_the_link_opener() {
+    let global =
+        crate::test_support::global_openers("partitur-no-such-link", "partitur-no-such-file");
+    let mut fixture = crate::test_support::plain_with(MemoryStore::new(), global);
+    let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
+    let mut click = |target: &str| {
+        update(
+            &mut fixture.state,
+            session(SessionMessage::LinkClicked(target.into())),
+        )
+    };
+
+    let Message::Error(error) = crate::test_support::first_output(click("src/a.rs:3")) else {
+        panic!("the file opener cannot start");
+    };
+    let path = cwd.join("src/a.rs");
+    assert!(
+        error.starts_with(&format!(
+            "cannot open {} with partitur-no-such-file: ",
+            path.display()
+        )),
+        "{error}"
+    );
+
+    let Message::Error(error) = crate::test_support::first_output(click("https://x.com")) else {
+        panic!("the link opener cannot start");
+    };
+    assert!(
+        error.starts_with("cannot open https://x.com with partitur-no-such-link: "),
+        "{error}"
+    );
+
+    assert_eq!(click("#top").units(), 0);
+    assert_eq!(fixture.state.error, None);
+}
+
+#[test]
 fn a_link_clicked_without_a_current_session_opens_nothing() {
     let mut fixture = fixture(Vec::new());
     fixture

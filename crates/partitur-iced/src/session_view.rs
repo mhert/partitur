@@ -678,8 +678,9 @@ fn repository_name(model: &SessionViewModel<'_>, repository: &RepositoryId) -> S
 ///
 /// Prompts, permission answers and settings go to the current session through the core
 /// [`App`], an answer to a child's permission request to that child; when it refuses, the
-/// error bar shows why. A clicked link is opened with the session's `link_opener` in the
-/// background, in the application's process environment (see [`link`]).
+/// error bar shows why. A clicked link is opened in the background, in the application's
+/// process environment (see [`link`]): a web link with the session's `link_opener`, a file or
+/// folder with its `file_opener`.
 pub fn update(state: &mut State, message: SessionMessage) -> Task<Message> {
     let current = state.app.current_session();
     let target = match &message {
@@ -769,7 +770,7 @@ fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage)
         SessionMessage::SetEffort(value) => {
             on_current_session(state, |app, session| app.set_effort(session, value));
         }
-        SessionMessage::LinkClicked(uri) => return open_link(state, uri),
+        SessionMessage::LinkClicked(uri) => return open_link(state, &uri),
         SessionMessage::Proposal(id, message) => return proposal::update(state, id, message),
         SessionMessage::Question(id, message) => return question::update(state, id, message),
         SessionMessage::StopChildren => {
@@ -1171,17 +1172,17 @@ pub(crate) fn laid_out_entries(
     })
 }
 
-/// Opens `uri`, clicked in an answer, with the current session's `link_opener` in the
-/// background; without a current session or opener the error bar says why.
-fn open_link(state: &mut State, uri: markdown::Uri) -> Task<Message> {
-    let opener = state
+/// Opens `uri`, clicked in an answer, in the background: a web link with the current
+/// session's `link_opener`, a file or folder, a relative one taken from the session's working
+/// folder, with its `file_opener`; without a current session or opener the error bar says why.
+fn open_link(state: &mut State, uri: &str) -> Task<Message> {
+    let bases: Vec<PathBuf> = state
         .app
-        .current_session()
-        .ok_or(AppError::NoCurrentSession)
-        .and_then(|session| state.app.link_opener(&session));
-    app::report(&mut state.error, opener).map_or_else(Task::none, |opener| {
-        link::open(opener, uri, state.process_env.clone())
-    })
+        .session_view()
+        .map(|model| model.cwd.clone())
+        .into_iter()
+        .collect();
+    link::open_clicked(state, uri, &bases)
 }
 
 /// Writes `text` to the clipboard and notes it as copied now, so its button reads `Copied`.

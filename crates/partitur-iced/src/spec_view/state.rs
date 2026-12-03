@@ -19,8 +19,9 @@
 //! path is taken relative to the session's working folder unless it is absolute. A text that
 //! arrives for a revision or a path the session no longer reports is dropped. Opening a
 //! document in the editor hands it to the desktop's opener, in the background as well, and a
-//! link clicked in a document opens with the session's `link_opener` in the application's
-//! process environment.
+//! link clicked in a document opens in the application's process environment: a web link
+//! with the session's `link_opener`, a file or folder with its `file_opener`, a relative path
+//! looked for in the document's folder before the working folder.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ use std::{fs, io};
 
 use iced::Task;
 use iced::widget::markdown;
-use partitur_core::{AppError, LinkOpener, ReportedDoc, SessionId, SessionViewModel, WorkflowView};
+use partitur_core::{LinkOpener, ReportedDoc, SessionId, SessionViewModel, WorkflowView};
 
 use crate::app::{self, Message, State, Tab};
 use crate::background::off_loop;
@@ -248,17 +249,24 @@ pub fn update(state: &mut State, message: FlowMessage) -> Task<Message> {
             Task::none()
         }
         FlowMessage::LinkClicked(uri) => {
-            let opener = state
-                .app
-                .current_session()
-                .ok_or(AppError::NoCurrentSession)
-                .and_then(|session| state.app.link_opener(&session));
-            match app::report(&mut state.error, opener) {
-                Some(opener) => link::open(opener, uri, state.process_env.clone()),
-                None => Task::none(),
-            }
+            let bases = link_bases(state);
+            link::open_clicked(state, &uri, &bases)
         }
     }
+}
+
+/// Where a relative path clicked in the shown document is looked for: the document's own
+/// folder first, then the session's working folder.
+fn link_bases(state: &State) -> Vec<PathBuf> {
+    let Some(model) = state.app.session_view() else {
+        return Vec::new();
+    };
+    let document = model.workflow.as_ref().and_then(|workflow| {
+        let key = state.flow.selected(&model.id, workflow)?;
+        let reported = workflow.document(&key)?.reported.as_ref()?;
+        absolute(&model, reported).parent().map(Path::to_path_buf)
+    });
+    document.into_iter().chain([model.cwd.clone()]).collect()
 }
 
 /// Starts reading, for the current session, every document it reported whose path and
@@ -510,7 +518,7 @@ mod tests {
     use std::path::PathBuf;
 
     use iced_test::simulator;
-    use partitur_core::testing::{Call, RecordingBackend};
+    use partitur_core::testing::{Call, MemoryStore, RecordingBackend};
     use partitur_core::workflow::bmad_v6_12::{
         EpicPlan, Event as BmadEvent, RunPath, StoryRef, WorkflowKind,
     };
@@ -522,8 +530,8 @@ mod tests {
     use super::*;
     use crate::app::{BareKey, update as apply, view};
     use crate::test_support::{
-        Orchestrated, Plain, composer_of, deliver_tool, end_turn, feed, orchestrated, plain,
-        read_message, shown_composer,
+        Orchestrated, Plain, composer_of, deliver_tool, end_turn, feed, first_output, orchestrated,
+        plain, read_message, shown_composer,
     };
     use iced::widget::text_editor;
 
@@ -1364,6 +1372,41 @@ mod tests {
 
         assert!(task.units() > 0);
         assert_eq!(fixture.state.error, None);
+    }
+
+    #[test]
+    fn a_path_in_a_document_prefers_the_document_folder() {
+        let global =
+            crate::test_support::global_openers("partitur-no-such-link", "partitur-no-such-file");
+        let mut fixture = crate::test_support::plain_with(MemoryStore::new(), global);
+        let session = fixture.session.clone();
+        report(
+            &mut fixture.state,
+            &session,
+            SuperpowersV7Event::RequestPlanApproval {
+                path: PathBuf::from("docs/a.md"),
+                tasks: tasks(2),
+                checkpoints: Vec::new(),
+            },
+        );
+        let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
+        std::fs::create_dir_all(cwd.join("docs")).unwrap();
+        std::fs::write(cwd.join("docs/b.rs"), "").unwrap();
+
+        for (clicked, reported) in [("b.rs", "docs/b.rs"), ("src/x.rs", "src/x.rs")] {
+            let task = update(&mut fixture.state, FlowMessage::LinkClicked(clicked.into()));
+            let Message::Error(error) = first_output(task) else {
+                panic!("the file opener cannot start");
+            };
+            let path = cwd.join(reported);
+            assert!(
+                error.starts_with(&format!(
+                    "cannot open {} with partitur-no-such-file: ",
+                    path.display()
+                )),
+                "{error}"
+            );
+        }
     }
 
     #[test]

@@ -18,7 +18,7 @@
 //! number, its title and its files, a finished task with a `done` pill and the current task
 //! on the selection colour, then what the workflow adds, such as after which tasks it stops
 //! for the user. Then comes the document's text as Markdown; its
-//! links open with the session's `link_opener`. While the file is read the document says
+//! links open with the session's `link_opener`, and its paths with the `file_opener`. While the file is read the document says
 //! `reading…`, and it tells when the file is not there or cannot be read. A document without
 //! a file that lists tasks, such as a list of stories, shows its name as the title and its
 //! rows, with no revision, no refresh link and no text. Any other document the agent has not

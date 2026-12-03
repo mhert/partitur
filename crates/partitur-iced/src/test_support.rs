@@ -483,6 +483,18 @@ pub(crate) fn plain() -> Plain {
     plain_on(MemoryStore::new())
 }
 
+/// Global settings whose `link_opener` and `file_opener` are the commands `link` and `file`.
+pub(crate) fn global_openers(link: &str, file: &str) -> GlobalSettings {
+    let mut layer = partitur_core::SettingsLayer::default();
+    layer
+        .set(partitur_core::Level::Global, "link_opener", link)
+        .unwrap();
+    layer
+        .set(partitur_core::Level::Global, "file_opener", file)
+        .unwrap();
+    GlobalSettings { layer, home: None }
+}
+
 /// [`plain`] over `store`, which the app reads each project's settings from once, when the
 /// project is opened.
 pub(crate) fn plain_on(store: MemoryStore) -> Plain {

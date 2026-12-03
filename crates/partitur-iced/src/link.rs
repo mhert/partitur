@@ -1,4 +1,5 @@
-//! Opening a link clicked in a transcript with the session's `link_opener`.
+//! Opening a link clicked in a transcript or a document: a web link with the session's
+//! `link_opener`, a file or folder with its `file_opener`.
 //!
 //! The opener runs on its own thread (`link-opener`), so a slow start holds up nothing: the
 //! update loop only waits, as a task, for the process to be spawned. Another thread
@@ -11,16 +12,22 @@
 //! A configured command runs with the process environment added to the inherited one. That
 //! environment may still be read from the login shell; the `link-opener` thread waits for it,
 //! never the update loop. The system's handler ignores it.
+//!
+//! A path is looked for in the folders its click offers, in order, and the first that exists
+//! is opened; when none does, the last is, so the error names where the file was expected.
 
 use std::io;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use iced::Task;
-use partitur_core::{LinkOpener, ProcessEnv, no_window};
+use partitur_core::{
+    AppError, FileOpener, LinkOpener, LinkTarget, ProcessEnv, classify, no_window,
+};
 
-use crate::app::Message;
+use crate::app::{self, Message, State};
 use crate::background::off_loop;
 
 /// Opens `link` with `opener` in the background, a configured command running in `env`; a
@@ -36,28 +43,130 @@ pub fn open(opener: LinkOpener, link: String, env: ProcessEnv) -> Task<Message> 
 /// and with it, and resolves once the process is spawned, with why it could not be when it
 /// was not.
 async fn spawn(opener: LinkOpener, link: String, env: ProcessEnv) -> Result<(), String> {
-    let started = off_loop("link-opener", {
-        let opener = opener.clone();
-        let link = link.clone();
-        move || match &opener {
+    let shown = opener.to_string();
+    run(link.clone(), &shown, move || {
+        let started = match &opener {
             LinkOpener::System => open::that_detached(&link),
-            LinkOpener::Command { program, args } => no_window(&mut Command::new(program))
-                .args(args)
-                .arg(&link)
-                .envs(env.wait().iter().map(|(name, value)| (name, value)))
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map(reap),
-        }
+            LinkOpener::Command { program, args } => start_command(
+                program,
+                args.iter().map(String::as_str).chain([&*link]),
+                &env,
+            ),
+        };
+        (link, started)
     })
-    .await;
-    match started {
-        Some(Ok(())) => Ok(()),
-        Some(Err(error)) => Err(format!("cannot open {link} with {opener}: {error}")),
+    .await
+}
+
+/// Opens the file or folder named by `candidates` with `opener` in the background, a
+/// configured command running in `env` with `line` where it asks for one; a failure ends as a
+/// [`Message::Error`]. The first candidate that exists is opened, else the last.
+pub fn open_file(
+    opener: FileOpener,
+    candidates: Vec<PathBuf>,
+    line: Option<u32>,
+    env: ProcessEnv,
+) -> Task<Message> {
+    Task::future(spawn_file(opener, candidates, line, env)).then(|result| match result {
+        Ok(()) => Task::none(),
+        Err(error) => Task::done(Message::Error(error)),
+    })
+}
+
+/// Starts `opener` on the file among `candidates` on a thread of its own, and resolves once
+/// the process is spawned, with why it could not be when it was not.
+async fn spawn_file(
+    opener: FileOpener,
+    candidates: Vec<PathBuf>,
+    line: Option<u32>,
+    env: ProcessEnv,
+) -> Result<(), String> {
+    let shown = opener.to_string();
+    let fallback = candidates
+        .last()
+        .map_or_else(String::new, |path| path.display().to_string());
+    run(fallback, &shown, move || {
+        // Looking for the file touches the disk, which is why it happens on this thread.
+        let path = candidates
+            .iter()
+            .find(|path| path.exists())
+            .or(candidates.last())
+            .cloned()
+            .unwrap_or_default();
+        let started = match &opener {
+            FileOpener::System => open::that_detached(&path),
+            FileOpener::Command { program, .. } => {
+                let args = opener.args_for(&path, line);
+                start_command(program, args.iter().map(String::as_str), &env)
+            }
+        };
+        (path.display().to_string(), started)
+    })
+    .await
+}
+
+/// Runs `work` on the `link-opener` thread, which resolves with what was opened and whether it
+/// started, and turns a failure into the message for the error bar. `fallback` names what was
+/// to be opened when the thread did not answer, and `opener` says what was to open it.
+async fn run(
+    fallback: String,
+    opener: &str,
+    work: impl FnOnce() -> (String, io::Result<()>) + Send + 'static,
+) -> Result<(), String> {
+    match off_loop("link-opener", work).await {
+        Some((_, Ok(()))) => Ok(()),
+        Some((what, Err(error))) => Err(format!("cannot open {what} with {opener}: {error}")),
         // The thread could not start or did not end with an answer.
-        None => Err(format!("cannot open {link} with {opener}")),
+        None => Err(format!("cannot open {fallback} with {opener}")),
+    }
+}
+
+/// Spawns `program` with `args` in `env`, its input and output closed, and hands it to a
+/// thread that waits for it.
+fn start_command<'a>(
+    program: &str,
+    args: impl Iterator<Item = &'a str>,
+    env: &ProcessEnv,
+) -> io::Result<()> {
+    no_window(&mut Command::new(program))
+        .args(args)
+        .envs(env.wait().iter().map(|(name, value)| (name, value)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(reap)
+}
+
+/// Opens `uri`, clicked in an answer or a document, as the current session's openers say: a
+/// web link with its `link_opener`, a file or folder with its `file_opener`. A relative path
+/// is looked for in each of `bases` in turn. A target that opens nothing, such as an anchor,
+/// does nothing. Without a current session or opener the error bar says why.
+pub fn open_clicked(state: &mut State, uri: &str, bases: &[PathBuf]) -> Task<Message> {
+    let session = state
+        .app
+        .current_session()
+        .ok_or(AppError::NoCurrentSession);
+    match classify(uri, state.home.as_deref()) {
+        LinkTarget::Anchor => Task::none(),
+        LinkTarget::Web(link) => {
+            let opener = session.and_then(|session| state.app.link_opener(&session));
+            app::report(&mut state.error, opener).map_or_else(Task::none, |opener| {
+                open(opener, link, state.process_env.clone())
+            })
+        }
+        LinkTarget::File(target) => {
+            let opener = session.and_then(|session| state.app.file_opener(&session));
+            app::report(&mut state.error, opener).map_or_else(Task::none, |opener| {
+                let bases: Vec<&Path> = bases.iter().map(PathBuf::as_path).collect();
+                open_file(
+                    opener,
+                    target.candidates(&bases),
+                    target.line,
+                    state.process_env.clone(),
+                )
+            })
+        }
     }
 }
 
@@ -204,6 +313,78 @@ mod tests {
             error.starts_with("cannot open https://example.com with partitur-no-such-opener -x: "),
             "{error}"
         );
+    }
+
+    /// A file opener that writes its `{path}` and `{line}` into `out`, so a test can read what
+    /// the placeholders became.
+    fn write_placeholders(out: &Path) -> FileOpener {
+        let (program, script) = if cfg!(windows) {
+            let script =
+                "Set-Content -NoNewline -LiteralPath $args[0] -Value \"$($args[1]) $($args[2])\"";
+            ("powershell", script)
+        } else {
+            ("sh", "printf '%s %s' \"$2\" \"$3\" > \"$1\"")
+        };
+        let flags: &[&str] = if cfg!(windows) {
+            &["-NoProfile", "-NonInteractive", "-Command"]
+        } else {
+            &["-c"]
+        };
+        let mut args: Vec<String> = flags.iter().map(ToString::to_string).collect();
+        args.push(script.into());
+        if !cfg!(windows) {
+            args.push("_".into());
+        }
+        args.extend([out.display().to_string(), "{path}".into(), "{line}".into()]);
+        FileOpener::Command {
+            program: program.into(),
+            args,
+        }
+    }
+
+    #[test]
+    fn a_file_opener_gets_its_placeholders() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let existing = dir.path().join("a.rs");
+        std::fs::write(&existing, "").unwrap();
+        let missing = dir.path().join("missing").join("a.rs");
+        let written = dir.path().join("out");
+        let opener = write_placeholders(&written);
+
+        let result = block_on(spawn_file(
+            opener,
+            vec![missing, existing.clone()],
+            Some(7),
+            no_env(),
+        ));
+        assert_eq!(result, Ok(()));
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut content = String::new();
+        while content.is_empty() && Instant::now() < deadline {
+            content = std::fs::read_to_string(&written).unwrap_or_default();
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(content, format!("{} 7", existing.display()));
+    }
+
+    #[test]
+    fn a_missing_file_program_is_reported_with_the_path_and_the_command() {
+        let opener = FileOpener::parse("partitur-no-such-opener -x").unwrap();
+        let error =
+            block_on(spawn_file(opener, vec!["/x/a.rs".into()], None, no_env())).unwrap_err();
+        assert!(
+            error.starts_with("cannot open /x/a.rs with partitur-no-such-opener -x: "),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_last_candidate_is_opened_when_none_exists() {
+        let opener = FileOpener::parse("partitur-no-such-opener").unwrap();
+        let candidates = vec!["/x/first.rs".into(), "/x/last.rs".into()];
+        let error = block_on(spawn_file(opener, candidates, None, no_env())).unwrap_err();
+        assert!(error.starts_with("cannot open /x/last.rs with "), "{error}");
     }
 
     #[test]
