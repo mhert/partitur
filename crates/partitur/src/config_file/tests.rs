@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::channel::mpsc::UnboundedReceiver;
@@ -491,10 +492,42 @@ fn a_port_without_its_thread_answers_at_once() {
     );
 }
 
+/// A log writer that keeps what is written to it.
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[test]
 fn a_thread_that_did_not_start_is_logged_and_one_that_did_is_not() {
-    log_unstarted(Err(std::io::Error::other("no threads left")));
-    log_unstarted(Ok(()));
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(move || writer.clone())
+        .with_ansi(false)
+        .finish();
+
+    tracing::subscriber::with_default(subscriber, || {
+        log_unstarted(Err(std::io::Error::other("no threads left")));
+        log_unstarted(Ok(()));
+    });
+
+    let log = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(
+        log.contains("the config file's thread did not start"),
+        "{log}"
+    );
+    assert!(log.contains("no threads left"), "{log}");
 }
 
 /// The failure of opening a session on `backend` of `acp`.
