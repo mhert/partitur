@@ -1503,6 +1503,21 @@ mod tests {
     }
 
     #[test]
+    fn without_a_shown_document_only_the_working_folder_is_looked_in() {
+        let fixture = plain();
+        let cwd = fixture.state.app.session_view().unwrap().cwd;
+        assert_eq!(link_bases(&fixture.state), [cwd]);
+    }
+
+    #[test]
+    fn a_document_is_looked_for_paths_in_its_folder_then_the_working_folder() {
+        assert_eq!(
+            document_bases(Path::new("/w/docs/a.md"), Path::new("/w")),
+            [PathBuf::from("/w/docs"), PathBuf::from("/w")]
+        );
+    }
+
+    #[test]
     fn a_rail_step_opens_its_document() {
         let mut fixture = waiting_at_the_plan();
         let session = fixture.session.clone();
