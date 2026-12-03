@@ -115,7 +115,7 @@ impl Lookup {
 }
 
 /// The lookup for `base` with this process's `PATH` and `PATHEXT` as the fallback.
-pub(super) fn process_lookup(base: &[(String, String)]) -> Lookup {
+pub(crate) fn process_lookup(base: &[(String, String)]) -> Lookup {
     Lookup::from_env(
         base,
         env::var_os("PATH"),

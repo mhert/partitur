@@ -158,7 +158,8 @@ pub enum ConfigError {
 
 impl Config {
     /// Reads the configuration at `path`; a file that does not exist yields
-    /// [`Config::builtin`].
+    /// [`Config::builtin`]. A `window_frame` left from an older version is logged as ignored,
+    /// here only, so that the settings dialog's reads of the file do not repeat the warning.
     ///
     /// # Errors
     ///
@@ -198,7 +199,14 @@ impl Config {
                 });
             }
         };
-        parse(&text, path)
+        let config = parse(&text, path)?;
+        if config.window_frame.is_some() {
+            tracing::warn!(
+                path = %path.display(),
+                "window_frame is no longer supported and is ignored"
+            );
+        }
+        Ok(config)
     }
 
     /// The configuration without a file: one backend named `claude` running the Claude Code
@@ -254,12 +262,6 @@ pub fn parse(text: &str, path: &Path) -> Result<Config, ConfigError> {
         path: path.to_path_buf(),
         source,
     })?;
-    if config.window_frame.is_some() {
-        tracing::warn!(
-            path = %path.display(),
-            "window_frame is no longer supported and is ignored"
-        );
-    }
     if config.effective_default().is_some() {
         return Ok(config);
     }

@@ -101,33 +101,22 @@
 //! of it; and `bundle` the layout of the adapter bundle a release ships.
 
 mod bundle;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the config file adapter applies edits from the next task on"
-    )
-)]
 mod edit;
 mod file;
 mod lookup;
 mod resolve;
 mod settings;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the config file adapter reads snapshots from the next task on"
-    )
-)]
 mod snapshot;
 
 pub use bundle::{BundledAdapter, bundled_adapter};
-pub use file::{BackendConfig, Config, ConfigError, listing, update_check};
+pub(crate) use edit::apply_edit;
+pub use file::{BackendConfig, Config, ConfigError, listing, parse, update_check};
 pub use lookup::Lookup;
-pub(crate) use resolve::expand_home;
+pub(crate) use lookup::process_lookup;
 pub use resolve::{Launch, launcher, resolution};
+pub(crate) use resolve::{command_found, expand_home};
 pub use settings::global_settings;
+pub(crate) use snapshot::{fingerprint, snapshot};
 
 #[cfg(test)]
 mod tests;

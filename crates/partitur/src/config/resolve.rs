@@ -152,13 +152,6 @@ pub fn resolve_each(
 /// Whether the adapter command of `entry` can be started, as [`resolve_each`] would resolve
 /// it with `lookup` and `bundle`: a command with a folder in it, a bare name `lookup` finds and
 /// the default adapter command (which falls back to `npx`) can; any other bare name cannot.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the config file adapter checks commands from the next task on"
-    )
-)]
 pub(crate) fn command_found(
     entry: &BackendConfig,
     lookup: &Lookup,

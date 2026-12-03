@@ -73,6 +73,14 @@
 
 mod cli;
 mod config;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the app hands the config file port to the core from a later task on"
+    )
+)]
+mod config_file;
 mod folders;
 mod import;
 mod job_run;

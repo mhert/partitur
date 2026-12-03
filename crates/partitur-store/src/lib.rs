@@ -11,7 +11,7 @@ mod search_text;
 mod settings_file;
 pub mod writer;
 
-pub use file_store::FileStore;
+pub use file_store::{FileStore, write_durably};
 pub use files::DiskFiles;
 pub use lock::{DataLock, LockError};
 pub use paths::StatePaths;

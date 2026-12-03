@@ -527,6 +527,16 @@ pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// Replaces the file at `path` with `bytes` durably, creating its folder when it is missing:
+/// a crash leaves either the old file or the new one, as for the store's own files.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Io`] when the folder, the temporary file or the rename fails.
+pub fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    write_bytes(path, bytes)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -538,6 +548,16 @@ mod tests {
 
     use std::fs;
     use std::path::Path;
+
+    #[test]
+    fn write_durably_creates_the_folder_and_replaces_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config").join("config.toml");
+        write_durably(&path, b"old").unwrap();
+        write_durably(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert!(!path.with_added_extension("tmp").exists());
+    }
 
     use partitur_core::{BackendId, Scope, Status, Workspace, WorktreePattern};
 
