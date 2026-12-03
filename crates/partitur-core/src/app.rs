@@ -34,6 +34,7 @@ use crate::backend::{
 };
 use crate::clock::Clock;
 use crate::drawing::Drawing;
+use crate::file_opener::FileOpener;
 use crate::files::{Files, FilesError};
 use crate::git::{Git, GitError, GitEvent, GitStep, Head};
 use crate::git_card::{Boundary, outside_paths};
@@ -1824,6 +1825,25 @@ impl App {
             Scope::Repository(repository) => Some(repository),
         };
         Ok(settings.link_opener(&self.global.layer, repository))
+    }
+
+    /// The command a file or folder clicked in the session's transcript is opened with.
+    ///
+    /// Resolved like [`App::link_opener`], from `file_opener`: the session's repository, then
+    /// the project, then the global settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no such session exists and
+    /// [`AppError::Store`] when the project's settings cannot be read or are invalid.
+    pub fn file_opener(&self, session: &SessionId) -> Result<FileOpener, AppError> {
+        let session = self.session(session)?;
+        let settings = self.project_settings(&session.project)?;
+        let repository = match &session.scope {
+            Scope::Project => None,
+            Scope::Repository(repository) => Some(repository),
+        };
+        Ok(settings.file_opener(&self.global.layer, repository))
     }
 
     /// The settings read for `project` when it was loaded or opened.

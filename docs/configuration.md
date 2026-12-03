@@ -97,7 +97,7 @@ thinking = "summarized"
   backend fails with the message that the command is not on `PATH`, and every other backend
   works.
 - A top-level `worktree_path` sets where new worktrees go, a top-level `link_opener` what
-  a clicked link opens with and a top-level `notify` which events send a desktop notification; see [Settings](#settings).
+  a clicked link opens with, a top-level `file_opener` what a clicked file or folder opens with and a top-level `notify` which events send a desktop notification; see [Settings](#settings).
 - A top-level `window_frame` is `"partitur"` (the default) or `"system"`; any other value is
   an error. With `"partitur"` the toolbar is the window's title bar: drag its empty area to
   move the window, double-click it to maximize or restore it and right-click it for the
@@ -290,6 +290,7 @@ error.
 | --------------- | --------------------------- | ----------------------------------- |
 | `worktree_path` | global, project, repository | `{repo_path}/../{repo}-wt/{branch}` |
 | `link_opener`   | global, project, repository | the system's default handler        |
+| `file_opener`   | global, project, repository | the system's default handler        |
 | `notify`        | global, project, repository | every event                         |
 | `backends`      | project                     | every backend                       |
 | `models`        | project                     | every model                         |
@@ -321,6 +322,19 @@ that adds a worktree for an existing branch; a branch's existing worktree keeps 
   opened, so an edit to `link_opener` there takes effect after a restart. The program is
   started in the background; when it cannot be started, or the settings could not be read,
   the error bar says why and nothing opens.
+
+`file_opener` is the command a file or folder clicked in a transcript is opened with:
+
+- Unset, it goes to the system's default handler, which gets the absolute path only.
+- The value is split on whitespace into a program and its arguments. `{path}` and `{line}` in
+  an argument are replaced by the absolute path and the line the link points at (`1` when it
+  names none), and then nothing is added; without them the path is added as the last
+  argument. No shell is involved and there is no quoting. Examples: `code -g {path}:{line}`,
+  `zed {path}:{line}`, `kitty nvim +{line} {path}`.
+- A value without a program, a `{name}` other than `{path}` and `{line}`, and a `{` that is
+  never closed are errors.
+- It is resolved like `link_opener`: repository, then project, then `config.toml`, read when
+  Partitur started or the project was first opened.
 
 `backends` lists the backends of `config.toml` (by id or name) that an agent may suggest for a
 proposed session and that the proposal's card offers. It restricts proposals only, not the

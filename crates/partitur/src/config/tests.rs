@@ -104,6 +104,7 @@ fn config_of(entries: &[(&str, BackendConfig)]) -> Config {
         default: None,
         worktree_path: None,
         link_opener: None,
+        file_opener: None,
         notify: None,
         window_frame: None,
         update_check: None,
@@ -352,6 +353,7 @@ fn without_the_key_the_global_layer_is_empty() {
 
     assert_eq!(layer.worktree_path(), None);
     assert_eq!(layer.link_opener(), None);
+    assert_eq!(layer.file_opener(), None);
 }
 
 #[test]
@@ -369,6 +371,26 @@ fn a_top_level_link_opener_becomes_the_global_layer() {
 
     assert_eq!(layer.link_opener().unwrap().to_string(), "firefox -P work");
     assert_eq!(layer.worktree_path(), None);
+}
+
+#[test]
+fn a_top_level_file_opener_becomes_the_global_layer() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        "file_opener = \"code -g {path}:{line}\"\n[backends.a]\ncommand=\"x\"",
+    )
+    .unwrap();
+    let config = Config::load(&path).unwrap();
+
+    let layer = global_settings(&config, &path).unwrap();
+
+    assert_eq!(
+        layer.file_opener().unwrap().to_string(),
+        "code -g {path}:{line}"
+    );
+    assert_eq!(layer.link_opener(), None);
 }
 
 #[test]

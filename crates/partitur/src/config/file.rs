@@ -36,6 +36,10 @@ pub struct Config {
     /// [`global_settings`](super::global_settings).
     #[serde(default)]
     pub link_opener: Option<String>,
+    /// The global command clicked files and folders are opened with; see
+    /// [`global_settings`](super::global_settings).
+    #[serde(default)]
+    pub file_opener: Option<String>,
     /// The events a desktop notification is sent for, by name; see
     /// [`global_settings`](super::global_settings).
     #[serde(default)]
@@ -146,7 +150,7 @@ pub enum ConfigError {
         /// The named default.
         default: BackendId,
     },
-    /// A setting of the file, `worktree_path`, `link_opener` or `notify`, has an invalid value.
+    /// A setting of the file, `worktree_path`, `link_opener`, `file_opener` or `notify`, has an invalid value.
     #[error("invalid {key} in the config file {}", path.display())]
     Setting {
         /// The file.
@@ -249,6 +253,7 @@ impl Config {
             default: claude,
             worktree_path: None,
             link_opener: None,
+            file_opener: None,
             notify: None,
             window_frame: None,
             update_check: None,

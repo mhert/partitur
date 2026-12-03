@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::file_opener::{FileOpener, FileOpenerError};
 use crate::ids::RepositoryId;
 use crate::link_opener::{LinkOpener, LinkOpenerError};
 use crate::notify_event::{NotifyEventError, NotifyEvents};
@@ -60,6 +61,9 @@ pub enum SettingError {
     /// The value of `link_opener` is not a usable command.
     #[error(transparent)]
     LinkOpener(#[from] LinkOpenerError),
+    /// The value of `file_opener` is not a usable command.
+    #[error(transparent)]
+    FileOpener(#[from] FileOpenerError),
     /// The setting is a list of strings and was given a single string.
     #[error("{0} must be a list of strings")]
     NotAList(String),
@@ -107,6 +111,14 @@ const KEYS: &[(&str, &[Level], Kind)] = &[
         }),
     ),
     (
+        "file_opener",
+        &[Level::Global, Level::Project, Level::Repository],
+        Kind::Text(|layer, value| {
+            layer.file_opener = Some(FileOpener::parse(value)?);
+            Ok(())
+        }),
+    ),
+    (
         "notify",
         &[Level::Global, Level::Project, Level::Repository],
         Kind::List(|layer, values| {
@@ -145,6 +157,7 @@ const KEYS: &[(&str, &[Level], Kind)] = &[
 pub struct SettingsLayer {
     worktree_path: Option<WorktreePattern>,
     link_opener: Option<LinkOpener>,
+    file_opener: Option<FileOpener>,
     notify: Option<NotifyEvents>,
     backends: Option<Vec<String>>,
     models: Option<Vec<String>>,
@@ -158,7 +171,7 @@ impl SettingsLayer {
     /// Returns [`SettingError::UnknownKey`] for a key no setting has,
     /// [`SettingError::NotAtLevel`] when the setting is not allowed at `level`,
     /// [`SettingError::NotAList`] for a setting that is a list, and
-    /// [`SettingError::Pattern`] or [`SettingError::LinkOpener`] when `value` is not valid for
+    /// [`SettingError::Pattern`], [`SettingError::LinkOpener`] or [`SettingError::FileOpener`] when `value` is not valid for
     /// the setting.
     pub fn set(&mut self, level: Level, key: &str, value: &str) -> Result<(), SettingError> {
         match Self::kind(level, key)? {
@@ -211,6 +224,11 @@ impl SettingsLayer {
     /// The command links are opened with that this layer sets, if any.
     pub fn link_opener(&self) -> Option<&LinkOpener> {
         self.link_opener.as_ref()
+    }
+
+    /// The command files and folders are opened with that this layer sets, if any.
+    pub fn file_opener(&self) -> Option<&FileOpener> {
+        self.file_opener.as_ref()
     }
 
     /// The notification events this layer switches on, if it sets any.
@@ -308,6 +326,27 @@ impl ProjectSettings {
         .into_iter()
         .flatten()
         .find_map(SettingsLayer::link_opener)
+        .cloned()
+        .unwrap_or_default()
+    }
+
+    /// The command files and folders are opened with for a session at `repository`'s level, or
+    /// at the project's when `repository` is `None`, falling back to `global` and then to the
+    /// default.
+    pub fn file_opener(
+        &self,
+        global: &SettingsLayer,
+        repository: Option<&RepositoryId>,
+    ) -> FileOpener {
+        let repository = repository.and_then(|id| self.repositories.get(id));
+        [
+            repository.map(|settings| &settings.layer),
+            Some(&self.project),
+            Some(global),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(SettingsLayer::file_opener)
         .cloned()
         .unwrap_or_default()
     }
@@ -433,6 +472,70 @@ mod tests {
             let repository = repository.map(id);
             settings
                 .link_opener(global, repository.as_ref())
+                .to_string()
+        };
+
+        assert_eq!(opener(&settings, &global, Some("api")), "r");
+        assert_eq!(opener(&settings, &global, Some("web")), "p");
+        assert_eq!(opener(&settings, &global, Some("docs")), "p");
+        assert_eq!(opener(&settings, &global, None), "p");
+        let unset = ProjectSettings::default();
+        assert_eq!(opener(&unset, &global, Some("api")), "g");
+        assert_eq!(
+            opener(&unset, &SettingsLayer::default(), None),
+            "the system's default handler"
+        );
+    }
+
+    fn file_opener_with(value: &str) -> SettingsLayer {
+        let mut layer = SettingsLayer::default();
+        layer.set(Level::Project, "file_opener", value).unwrap();
+        layer
+    }
+
+    #[test]
+    fn file_opener_is_allowed_everywhere_but_in_a_folder() {
+        let mut layer = SettingsLayer::default();
+        for level in [Level::Global, Level::Project, Level::Repository] {
+            assert!(layer.set(level, "file_opener", "code").is_ok());
+        }
+        assert_eq!(
+            layer.set(Level::Folder, "file_opener", "code"),
+            Err(SettingError::NotAtLevel {
+                key: "file_opener".into(),
+                level: Level::Folder
+            })
+        );
+        assert_eq!(
+            layer.set(Level::Project, "file_opener", " "),
+            Err(SettingError::FileOpener(FileOpenerError::Empty))
+        );
+        assert_eq!(layer.file_opener().unwrap().to_string(), "code");
+        assert!(layer.link_opener().is_none());
+        assert!(SettingsLayer::default().file_opener().is_none());
+    }
+
+    #[test]
+    fn file_opener_resolves_repository_then_project_then_global() {
+        let global = file_opener_with("g");
+        let mut settings = ProjectSettings {
+            project: file_opener_with("p"),
+            ..ProjectSettings::default()
+        };
+        settings.repositories.insert(
+            id("api"),
+            RepositorySettings {
+                layer: file_opener_with("r"),
+                folders: BTreeMap::new(),
+            },
+        );
+        settings
+            .repositories
+            .insert(id("web"), RepositorySettings::default());
+        let opener = |settings: &ProjectSettings, global, repository: Option<&str>| {
+            let repository = repository.map(id);
+            settings
+                .file_opener(global, repository.as_ref())
                 .to_string()
         };
 

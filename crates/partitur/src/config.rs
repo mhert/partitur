@@ -58,6 +58,17 @@
 //! link_opener = "firefox -P work"
 //! ```
 //!
+//! A top-level `file_opener` sets the global command a clicked file or folder is opened with;
+//! it is split on whitespace, `{path}` and `{line}` in it are replaced by the absolute path and
+//! the line the link points at (`1` when it names none), and without them the path is appended
+//! as the last argument. Left out, files and folders open with the system's default handler; a
+//! value without a program, with another `{placeholder}` or with an unclosed `{` stops the
+//! start the same way:
+//!
+//! ```toml
+//! file_opener = "code -g {path}:{line}"
+//! ```
+//!
 //! A top-level `notify` lists the events a desktop notification is sent for, by name; left
 //! out, every event notifies, `[]` turns notifications off, and a name no event has stops the
 //! start the same way:

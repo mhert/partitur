@@ -7,6 +7,7 @@ mod backend;
 mod clock;
 mod context;
 mod drawing;
+mod file_opener;
 pub mod files;
 mod git;
 mod git_card;
@@ -63,6 +64,7 @@ pub use clock::Clock;
 pub use drawing::{
     Drawing, DrawingKind, EMPTY, KEPT, MAX_DRAWING_BYTES, PAGE_POLICY, SHOWN, TOO_LARGE,
 };
+pub use file_opener::{FileOpener, FileOpenerError};
 pub use files::{
     Files, FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId, FolderListing,
     ProjectListing, ResolvedPath,

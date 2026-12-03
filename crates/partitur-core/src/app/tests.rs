@@ -6219,6 +6219,64 @@ fn a_link_opener_needs_a_known_session_and_readable_settings() {
 }
 
 #[test]
+fn a_session_opens_files_with_the_file_opener_of_its_scope() {
+    let dir = project_dir(&["api"]);
+    let api = RepositoryId::try_from("api").unwrap();
+    let layer = |value: &str| {
+        let mut layer = SettingsLayer::default();
+        layer.set(Level::Project, "file_opener", value).unwrap();
+        layer
+    };
+    let mut settings = ProjectSettings {
+        project: layer("project-open {path}"),
+        ..ProjectSettings::default()
+    };
+    settings.repositories.insert(
+        api.clone(),
+        RepositorySettings {
+            layer: layer("api-open +{line} {path}"),
+            ..RepositorySettings::default()
+        },
+    );
+    let store = MemoryStore::new();
+    store.set_default_settings(settings);
+    let mut fixture = fixture_with(store);
+    let project = fixture.open(dir.path());
+    let in_project = fixture
+        .app
+        .new_session(project.clone(), Scope::Project)
+        .unwrap();
+    let in_api = fixture
+        .app
+        .new_session(project, Scope::Repository(api))
+        .unwrap();
+
+    let opener = |session| fixture.app.file_opener(session).unwrap().to_string();
+
+    assert_eq!(opener(&in_project), "project-open {path}");
+    assert_eq!(opener(&in_api), "api-open +{line} {path}");
+    let unknown = SessionId::new();
+    assert!(matches!(
+        fixture.app.file_opener(&unknown),
+        Err(AppError::UnknownSession(id)) if id == unknown
+    ));
+}
+
+#[test]
+fn a_file_opener_needs_readable_settings() {
+    let dir = project_dir(&[]);
+    let store = MemoryStore::new();
+    store.fail_next_settings_load();
+    let mut fixture = fixture_with(store);
+    let project = fixture.open(dir.path());
+    let session = fixture.app.new_session(project, Scope::Project).unwrap();
+
+    let error = fixture.app.file_opener(&session).unwrap_err();
+
+    assert!(matches!(error, AppError::Store(_)), "{error:?}");
+}
+
+#[test]
 fn a_project_reads_its_settings_when_loaded_or_first_opened_and_never_again() {
     let dir = project_dir(&[]);
     let project = discovered(dir.path());

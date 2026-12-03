@@ -29,6 +29,12 @@ pub(crate) const TEMPLATE: &str = r#"# Settings for this project. They override 
 # with the system's default handler (open on macOS, xdg-open on Linux). link_opener
 # cannot be set for a folder.
 #
+# file_opener is the command a clicked file or folder is opened with. It is split on
+# spaces. When it contains {path} and {line}, they are replaced by the absolute path and
+# the line the link points at (1 when it names none); otherwise the path is added as the
+# last argument. When no section sets it, files and folders open with the system's
+# default handler. file_opener cannot be set for a folder.
+#
 # notify lists the events a desktop notification is sent for: permission, question,
 # gate, proposal, running, done, idle, failed and interrupted, and, for the children
 # of an orchestrator, child_permission, child_question, child_gate, child_running,
@@ -44,6 +50,7 @@ pub(crate) const TEMPLATE: &str = r#"# Settings for this project. They override 
 # [project]
 # worktree_path = "~/worktrees/{project}/{repo}/{branch}"
 # link_opener = "firefox -P work"
+# file_opener = "code -g {path}:{line}"
 # notify = ["permission", "question", "gate", "proposal"]
 # backends = ["claude-work"]
 # models = ["claude-work/opus", "claude-work/sonnet"]
@@ -181,6 +188,40 @@ mod tests {
             Some("/trees/{branch}")
         );
         assert!(web.folders.is_empty());
+    }
+
+    #[test]
+    fn file_opener_is_read_for_the_project_and_a_repository() {
+        let s = parse(
+            "[project]\nfile_opener = \"code -g {path}:{line}\"\n\
+             [repository.api]\nfile_opener = \"zed\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            s.project.file_opener().map(ToString::to_string).as_deref(),
+            Some("code -g {path}:{line}")
+        );
+        let api = &s.repositories[&RepositoryId::try_from("api").unwrap()];
+        assert_eq!(
+            api.layer.file_opener().map(ToString::to_string).as_deref(),
+            Some("zed")
+        );
+        for (text, detail) in [
+            (
+                "[project]\nfile_opener = \"\"\n",
+                "[project] file_opener names no program",
+            ),
+            (
+                "[project]\nfile_opener = \"x {nope}\"\n",
+                "[project] unknown placeholder {nope} in file_opener; use {path} or {line}",
+            ),
+            (
+                "[repository.api.folder.\"a\"]\nfile_opener = \"x\"\n",
+                "[repository.api.folder.\"a\"] file_opener cannot be set for a folder",
+            ),
+        ] {
+            assert_eq!(parse(text).unwrap_err(), detail);
+        }
     }
 
     #[test]
