@@ -42,14 +42,12 @@ pub enum FileOpenerError {
 /// Checks that every `{...}` in `word` is `{path}` or `{line}`.
 fn validate(word: &str) -> Result<(), FileOpenerError> {
     let mut rest = word;
-    while let Some(open) = rest.find('{') {
-        let after = rest.get(open + 1..).unwrap_or_default();
-        let close = after.find('}').ok_or(FileOpenerError::Unclosed)?;
-        let name = after.get(..close).unwrap_or_default();
+    while let Some((_, after)) = rest.split_once('{') {
+        let (name, tail) = after.split_once('}').ok_or(FileOpenerError::Unclosed)?;
         if name != "path" && name != "line" {
             return Err(FileOpenerError::UnknownPlaceholder(name.to_owned()));
         }
-        rest = after.get(close + 1..).unwrap_or_default();
+        rest = tail;
     }
     Ok(())
 }
@@ -57,7 +55,7 @@ fn validate(word: &str) -> Result<(), FileOpenerError> {
 /// `arg` with each `{path}` and `{line}` replaced in one left-to-right scan, so text inserted
 /// for one placeholder is never scanned for another.
 fn fill(arg: &str, path: &str, line: &str) -> String {
-    let mut out = String::with_capacity(arg.len() + path.len());
+    let mut out = String::with_capacity(arg.len());
     let mut rest = arg;
     while let Some(open) = rest.find('{') {
         out.push_str(rest.get(..open).unwrap_or_default());

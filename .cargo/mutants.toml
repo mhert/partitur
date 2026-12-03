@@ -54,6 +54,9 @@ exclude_globs = [
 #   only on Windows/macOS; checked by hand on that platform. The Linux run cannot build them, so
 #   any mutant of theirs would survive; their rules live in `shown.rs` and `toast.rs`, which are
 #   built and mutated everywhere.
+# - `drive_path` (any mutant) in partitur-core's `link_target.rs`: compiled only on Windows,
+#   where a `file:///C:/…` URL names a drive; the Linux run cannot build it, so its mutants
+#   would survive. Proven by file_uri_path_drops_the_slash_before_a_drive on the Windows lane.
 exclude_re = [
   'agent\.rs:.*replace AgentProfile::process_env -> Vec<\(String, String\)> with vec!\[\]$',
   'folders\.rs:.*replace < with <= in App::folder_answered',
@@ -80,4 +83,5 @@ exclude_re = [
   'notify/src/macos\.rs:.*replace report with \(\)',
   'notify/src/macos\.rs:.*replace deliver with \(\)',
   'notify/src/macos\.rs:.*replace send -> ',
+  'core/src/link_target\.rs:.*(replace drive_path -> |in drive_path$)',
 ]

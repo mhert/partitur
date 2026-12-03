@@ -155,7 +155,7 @@ fn split_line(text: &str) -> (&str, Option<u32>) {
 /// `text` split at its last colon when what follows is a number and something remains before.
 fn split_number(text: &str) -> Option<(&str, u32)> {
     let (rest, number) = text.rsplit_once(':')?;
-    if rest.is_empty() || number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+    if rest.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     Some((rest, number.parse().ok()?))
@@ -189,7 +189,9 @@ pub fn file_uri_path(url: &str) -> Option<PathBuf> {
         return None;
     }
     let path = percent_decode(path)?;
-    Some(PathBuf::from(drive_path(&path)))
+    #[cfg(windows)]
+    let path = drive_path(&path).to_owned();
+    Some(PathBuf::from(path))
 }
 
 /// `path` without the slash before a Windows drive letter (`/C:/work` is `C:/work`).
@@ -200,12 +202,6 @@ fn drive_path(path: &str) -> &str {
         (Some(letter), Some(b':')) if letter.is_ascii_alphabetic() => path.get(1..).unwrap_or(path),
         _ => path,
     }
-}
-
-/// `path` as it is: only Windows paths start with a drive letter.
-#[cfg(not(windows))]
-fn drive_path(path: &str) -> &str {
-    path
 }
 
 /// `text` with its `%XX` escapes decoded, when they are all well formed and spell UTF-8.

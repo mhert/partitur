@@ -393,7 +393,7 @@ fn span_content(tail: &str, run: usize) -> Option<(&str, usize)> {
 fn word_len(tail: &str) -> usize {
     let mut chars = tail.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
-        if i > 0 && (c.is_whitespace() || matches!(c, '`' | '[' | '<')) {
+        if c.is_whitespace() || matches!(c, '`' | '[' | '<') {
             return i;
         }
         if c == '\\' {
