@@ -14,14 +14,18 @@ use crate::link_target::{LinkTarget, classify};
 /// The characters stripped from the front of a word before it is read as a URL or path.
 const LEADING_PUNCTUATION: [char; 4] = ['(', '[', '"', '\''];
 
+/// The emphasis markers stripped from the end of a word, and from its front when its end
+/// had one, so `**src/a.rs**` is read as `src/a.rs` but `__init__.py` stays as it is.
+const EMPHASIS: [char; 3] = ['*', '_', '~'];
+
 /// The characters stripped from the end of a word; a `)` is stripped too while it has no
 /// matching `(` in the word.
-const TRAILING_PUNCTUATION: [char; 8] = ['.', ',', ';', ':', '!', '?', '"', '\''];
+const TRAILING_PUNCTUATION: [char; 11] = ['.', ',', ';', ':', '!', '?', '"', '\'', '*', '_', '~'];
 
 /// `text` with its bare URLs and existing paths turned into Markdown links.
 ///
-/// A bare `http://` or `https://` URL becomes `<url>`, without trailing sentence punctuation
-/// or an unmatched `)`. A path, either a word in prose that contains `/` or `\` or ends in a
+/// A bare `http://` or `https://` URL becomes `<url>`, without surrounding emphasis
+/// markers, trailing sentence punctuation or an unmatched `)`. A path, either a word in prose that contains `/` or `\` or ends in a
 /// file extension, or a code span that holds nothing but one path, becomes
 /// `[label](<target>)`: the label is the text as written (a code span keeps its backticks)
 /// and the target the path as written, `:line` included. Only targets that [`classify`]
@@ -389,11 +393,15 @@ fn span_content(tail: &str, run: usize) -> Option<(&str, usize)> {
 }
 
 /// The length of the word `tail` starts with: up to whitespace, a backtick, `[` or `<`,
-/// a backslash taking the punctuation after it along.
+/// a backslash taking the punctuation after it along. A URL's `[` (`?q[]=1`) does not end
+/// it.
 fn word_len(tail: &str) -> usize {
+    let start =
+        tail.trim_start_matches(|c| LEADING_PUNCTUATION.contains(&c) || EMPHASIS.contains(&c));
+    let url = start.starts_with("https://") || start.starts_with("http://");
     let mut chars = tail.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
-        if c.is_whitespace() || matches!(c, '`' | '[' | '<') {
+        if c.is_whitespace() || matches!(c, '`' | '<') || (c == '[' && !url) {
             return i;
         }
         if c == '\\' {
@@ -404,8 +412,24 @@ fn word_len(tail: &str) -> usize {
 }
 
 /// `word` split into its leading punctuation, the candidate, and its trailing punctuation.
+///
+/// Emphasis markers count as leading punctuation only when the trailing punctuation holds
+/// one too, so a path that starts with `_` keeps it.
 fn trim_word(word: &str) -> (&str, &str, &str) {
-    let rest = word.trim_start_matches(LEADING_PUNCTUATION);
+    let split = trim_word_with(word, |c| {
+        LEADING_PUNCTUATION.contains(&c) || EMPHASIS.contains(&c)
+    });
+    if split.2.contains(EMPHASIS) {
+        split
+    } else {
+        trim_word_with(word, |c| LEADING_PUNCTUATION.contains(&c))
+    }
+}
+
+/// `word` split into the leading characters `leading` accepts, the candidate, and its
+/// trailing punctuation.
+fn trim_word_with(word: &str, leading: impl Fn(char) -> bool) -> (&str, &str, &str) {
+    let rest = word.trim_start_matches(leading);
     let lead = word.get(..word.len() - rest.len()).unwrap_or_default();
     let mut core = rest;
     loop {
@@ -479,6 +503,34 @@ mod tests {
         );
         assert_eq!(all("at http://x.com, then"), "at <http://x.com>, then");
         assert_eq!(all("\"https://x.com\""), "\"<https://x.com>\"");
+    }
+
+    #[test]
+    fn a_url_keeps_its_brackets_and_leaves_emphasis_outside() {
+        assert_eq!(
+            all("see https://x.com/?q[]=1 now"),
+            "see <https://x.com/?q[]=1> now"
+        );
+        assert_eq!(
+            all("**Repo: https://x.com/y**"),
+            "**Repo: <https://x.com/y>**"
+        );
+        assert_eq!(all("_https://x.com/y_."), "_<https://x.com/y>_.");
+        assert_eq!(all("~~https://x.com~~"), "~~<https://x.com>~~");
+        assert_eq!(all("x[https://x.com"), "x[<https://x.com>");
+        assert_eq!(all("(https://x.com/?q[]=1)"), "(<https://x.com/?q[]=1>)");
+        assert_eq!(
+            all("**https://x.com/?q[]=1**"),
+            "**<https://x.com/?q[]=1>**"
+        );
+    }
+
+    #[test]
+    fn emphasis_around_a_path_stays_outside_the_link() {
+        assert_eq!(all("**src/a.rs**"), "**[src/a.rs](<src/a.rs>)**");
+        assert_eq!(all("(*src/a.rs*)."), "(*[src/a.rs](<src/a.rs>)*).");
+        assert_eq!(asked("__init__.py"), [PathBuf::from("__init__.py")]);
+        assert_eq!(asked("_private/a.rs"), [PathBuf::from("_private/a.rs")]);
     }
 
     #[test]
