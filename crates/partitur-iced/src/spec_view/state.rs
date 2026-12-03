@@ -14,7 +14,8 @@
 //!
 //! The documents the session reported are read and parsed for the Spec tab on a thread of
 //! their own (`document-reader`), so neither a slow disk nor a long document holds up the
-//! window. A document is read again whenever the agent reports a new revision of it, or the
+//! window. Bare URLs and paths that exist, looked for as a click would, become links there.
+//! A document is read again whenever the agent reports a new revision of it, or the
 //! user asks to refresh it; until the text arrives the document is shown as being read. A
 //! path is taken relative to the session's working folder unless it is absolute. A text that
 //! arrives for a revision or a path the session no longer reports is dropped. Opening a
@@ -29,7 +30,7 @@ use std::{fs, io};
 
 use iced::Task;
 use iced::widget::markdown;
-use partitur_core::{LinkOpener, ReportedDoc, SessionId, SessionViewModel, WorkflowView};
+use partitur_core::{LinkOpener, ReportedDoc, SessionId, SessionViewModel, WorkflowView, linkify};
 
 use crate::app::{self, Message, State, Tab};
 use crate::background::off_loop;
@@ -47,12 +48,15 @@ pub struct Parsed {
 }
 
 impl Parsed {
-    /// Parses `text`, read from `path`, taking its title out of the Markdown.
-    pub(crate) fn new(text: String, path: &Path) -> Self {
+    /// Parses `text`, read from `path`, taking its title out of the Markdown. Bare URLs, and
+    /// paths that exist under one of `bases` (written from `home` with `~`), become links.
+    /// This looks at the disk, so it runs on the reader's thread.
+    pub(crate) fn new(text: String, path: &Path, bases: &[PathBuf], home: Option<&Path>) -> Self {
         let title = document_title(&text, path);
-        let items = markdown::Content::parse(&without_title(&text))
-            .items()
-            .to_vec();
+        let linked = linkify(&without_title(&text), true, home, &mut |candidate| {
+            Some(bases.iter().any(|base| base.join(candidate).exists()))
+        });
+        let items = markdown::Content::parse(&linked).items().to_vec();
         Self { text, title, items }
     }
 }
@@ -264,9 +268,21 @@ fn link_bases(state: &State) -> Vec<PathBuf> {
     let document = model.workflow.as_ref().and_then(|workflow| {
         let key = state.flow.selected(&model.id, workflow)?;
         let reported = workflow.document(&key)?.reported.as_ref()?;
-        absolute(&model, reported).parent().map(Path::to_path_buf)
+        Some(absolute(&model, reported))
     });
-    document.into_iter().chain([model.cwd.clone()]).collect()
+    match document {
+        Some(path) => document_bases(&path, &model.cwd),
+        None => vec![model.cwd.clone()],
+    }
+}
+
+/// Where a relative path in the document at `path` is looked for: its folder, then `cwd`.
+fn document_bases(path: &Path, cwd: &Path) -> Vec<PathBuf> {
+    path.parent()
+        .map(Path::to_path_buf)
+        .into_iter()
+        .chain([cwd.to_path_buf()])
+        .collect()
 }
 
 /// Starts reading, for the current session, every document it reported whose path and
@@ -297,7 +313,16 @@ pub(crate) fn sync(state: &mut State) -> Task<Message> {
                 path.clone(),
                 reported.rev,
             );
-            reads.push(read(model.id.clone(), doc.key.clone(), path, reported.rev));
+            let bases = document_bases(&path, &model.cwd);
+            let home = state.home.clone();
+            reads.push(read(
+                model.id.clone(),
+                doc.key.clone(),
+                path,
+                reported.rev,
+                bases,
+                home,
+            ));
         }
     }
     Task::batch(reads)
@@ -353,23 +378,37 @@ fn without_title(text: &str) -> String {
 
 /// Reads the document keyed `doc` of `session` from `path` for `rev` in the background; the
 /// outcome arrives as [`FlowMessage::Read`].
-fn read(session: SessionId, doc: String, path: PathBuf, rev: u32) -> Task<Message> {
-    Task::perform(read_in_background(path.clone()), move |result| {
-        Message::Flow(FlowMessage::Read {
-            session,
-            doc,
-            path,
-            rev,
-            result,
-        })
-    })
+fn read(
+    session: SessionId,
+    doc: String,
+    path: PathBuf,
+    rev: u32,
+    bases: Vec<PathBuf>,
+    home: Option<PathBuf>,
+) -> Task<Message> {
+    Task::perform(
+        read_in_background(path.clone(), bases, home),
+        move |result| {
+            Message::Flow(FlowMessage::Read {
+                session,
+                doc,
+                path,
+                rev,
+                result,
+            })
+        },
+    )
 }
 
 /// Reads and parses the file at `path` on a thread of its own and resolves with the parsed
 /// document, or why it could not be read.
-async fn read_in_background(path: PathBuf) -> Result<Parsed, ReadFailure> {
+async fn read_in_background(
+    path: PathBuf,
+    bases: Vec<PathBuf>,
+    home: Option<PathBuf>,
+) -> Result<Parsed, ReadFailure> {
     off_loop("document-reader", move || {
-        read_file(&path).map(|text| Parsed::new(text, &path))
+        read_file(&path).map(|text| Parsed::new(text, &path, &bases, home.as_deref()))
     })
     .await
     .unwrap_or_else(|| Err(ReadFailure::Other("the reader stopped".into())))
@@ -411,7 +450,15 @@ fn refresh(state: &mut State) -> Task<Message> {
     state
         .flow
         .start(model.id.clone(), doc.clone(), path.clone(), reported.rev);
-    read(model.id.clone(), doc, path, reported.rev)
+    let bases = document_bases(&path, &model.cwd);
+    read(
+        model.id.clone(),
+        doc,
+        path,
+        reported.rev,
+        bases,
+        state.home.clone(),
+    )
 }
 
 /// Opens the document the current session's gate offers with the desktop's opener, in the
@@ -1206,18 +1253,62 @@ mod tests {
     }
 
     #[test]
+    fn paths_in_a_document_are_linked_against_its_folder_then_the_working_folder() {
+        let cwd = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(cwd.path().join("docs")).unwrap();
+        std::fs::create_dir_all(cwd.path().join("src")).unwrap();
+        std::fs::write(cwd.path().join("docs/a.md"), "").unwrap();
+        std::fs::write(cwd.path().join("docs/b.rs"), "").unwrap();
+        std::fs::write(cwd.path().join("src/c.rs"), "").unwrap();
+        let file = cwd.path().join("docs/a.md");
+        let bases = [cwd.path().join("docs"), cwd.path().to_path_buf()];
+
+        let parsed = Parsed::new(
+            "# T\n\n`b.rs` `src/c.rs` `nope.rs` https://x.com".to_owned(),
+            &file,
+            &bases,
+            None,
+        );
+
+        let targets: Vec<String> = parsed
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                markdown::Item::Paragraph(text) => Some(text),
+                _ => None,
+            })
+            .flat_map(|text| {
+                text.spans(crate::style::markdown(&crate::theme::DARK).style)
+                    .iter()
+                    .filter_map(|span| span.link.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert_eq!(targets, ["b.rs", "src/c.rs", "https://x.com"]);
+    }
+
+    #[test]
     fn a_file_is_read_and_parsed_on_a_thread_of_its_own() {
         let dir = tempfile::TempDir::new().unwrap();
         let file = dir.path().join("design.md");
         std::fs::write(&file, "# Design\nBody").unwrap();
 
-        let parsed = futures::executor::block_on(read_in_background(file.clone())).unwrap();
-        assert_eq!(parsed, Parsed::new("# Design\nBody".to_owned(), &file));
+        let parsed =
+            futures::executor::block_on(read_in_background(file.clone(), Vec::new(), None))
+                .unwrap();
+        assert_eq!(
+            parsed,
+            Parsed::new("# Design\nBody".to_owned(), &file, &[], None)
+        );
         // The thread hands the document over parsed, its title taken out of the Markdown.
         assert_eq!(parsed.title, "Design");
         assert_eq!(parsed.items.len(), 1);
         assert_eq!(
-            futures::executor::block_on(read_in_background(dir.path().join("gone"))),
+            futures::executor::block_on(read_in_background(
+                dir.path().join("gone"),
+                Vec::new(),
+                None
+            )),
             Err(ReadFailure::NotFound)
         );
     }
@@ -1271,6 +1362,8 @@ mod tests {
             result: Ok(Parsed::new(
                 "# Elsewhere\n".into(),
                 Path::new("/elsewhere.md"),
+                &[],
+                None,
             )),
         });
         let _task = apply(state, elsewhere);
@@ -1294,7 +1387,7 @@ mod tests {
                 doc: "plan".into(),
                 path: PathBuf::from("/p.md"),
                 rev: 1,
-                result: Ok(Parsed::new("# P\n".into(), Path::new("/p.md"))),
+                result: Ok(Parsed::new("# P\n".into(), Path::new("/p.md"), &[], None)),
             },
         );
 

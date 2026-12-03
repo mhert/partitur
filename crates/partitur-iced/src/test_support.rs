@@ -577,7 +577,7 @@ pub(crate) fn read_message(
     let workflow = model.workflow.as_ref().unwrap();
     let reported = workflow.document(doc).unwrap().reported.clone().unwrap();
     let path = flow::absolute(&model, &reported);
-    let result = result.map(|text| flow::Parsed::new(text, &path));
+    let result = result.map(|text| flow::Parsed::new(text, &path, &[], None));
     Message::Flow(FlowMessage::Read {
         session: model.id.clone(),
         doc: doc.to_owned(),
