@@ -734,9 +734,13 @@ with `reviews are off for this session`.
   at all (a rebase whose old commits were collected), the review covers just the last commit
   (`HEAD^..HEAD`) with the same note; when even that fails, as in a repository of one commit,
   the request is refused with git's error.
-- An open review makes the session wait for you: it reads `asks you` in the tree, which also
-  shows `review` in its row, and it survives a restart. It counts for `G` and in `N gates
-  waiting` as a [workflow gate](workflows.md#gates) does, though it is not one. `G` jumps to
+- An open review makes the session wait for you, and it survives a restart. When the review
+  is all it waits for, it reads `awaits review` in the tree, its session view and the search
+  panel, in the same amber as `asks you`, and the line at the bottom of the tree counts it in
+  `N reviews waiting` rather than `asks you`; with a gate, question, proposal or permission
+  request waiting as well, it reads `asks you`. Its row also shows `review` in the step
+  column. It counts for `G` as a [workflow gate](workflows.md#gates) does, though it is not
+  one. `G` jumps to
   the session that has waited longest, whether at a gate or at a review, and opens its Review
   tab for a review (its Spec tab when a gate is open too).
 - `Approve` (or `Enter` on the Review tab, while it shows the open review) closes the review
@@ -753,8 +757,8 @@ with `reviews are off for this session`.
 - After a request for changes, the next review's range starts after the last commit reviewed,
   and the Review tab offers `This round` and `Since last approval`, the range from the last
   approved commit. Approving moves both starts to the end of the approved review.
-- A child's review waits for you, not for its orchestrator: it reads `asks you`, not `waits
-  for orchestrator`, and the orchestrator's `send_to_child` messages to it wait until you
+- A child's review waits for you, not for its orchestrator: it reads `awaits review`, not
+  `waits for orchestrator`, and the orchestrator's `send_to_child` messages to it wait until you
   decide. `list_children` shows `waits for user review`. A child whose gate is delegated to
   its orchestrator and that has a review open is still yours to decide.
 

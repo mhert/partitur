@@ -84,7 +84,7 @@ folder is the repository.
   split was superseded before you decided.` and no longer holds the orchestrator. A split
   whose approval is in flight is not superseded.
 - A child's [review](sessions.md#reviews) goes to you, not to the orchestrator: a child with
-  one open reads `asks you` in the tree, never `waits for orchestrator`, and an
+  one open reads `awaits review` in the tree, never `waits for orchestrator`, and an
   orchestrator's `send_to_child` messages to it wait until you decide. `list_children` shows
   such a child as `waits for user review`. `request_review` is in the child's tools, and
   refused with `reviews are off for this session` when its `Review` setting is `None`; each
