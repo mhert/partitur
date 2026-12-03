@@ -265,19 +265,21 @@ struct Linker<'a> {
 
 impl Linker<'_> {
     /// Writes the prose `line`, which starts at byte `offset` of the text, with its links.
+    ///
+    /// Each step moves on by one byte at least, so the scan always ends: a step of nothing
+    /// would read the same character forever, and a byte inside a character ends the line.
     fn line(&mut self, line: &str, offset: usize) {
-        let mut pos = 0;
-        while let Some(tail) = line.get(pos..) {
-            let Some(c) = tail.chars().next() else {
-                break;
-            };
-            pos += match c {
-                '`' => self.code_span(tail, offset + pos),
+        let mut tail = line;
+        while let Some(c) = tail.chars().next() {
+            let start = offset + line.len() - tail.len();
+            let step = match c {
+                '`' => self.code_span(tail, start),
                 '[' => self.copy_bracket(tail),
                 '<' => self.copy(tail.get(..angle_len(tail)).unwrap_or_default()),
                 c if c.is_whitespace() => self.copy(tail.get(..c.len_utf8()).unwrap_or_default()),
-                _ => self.word(tail, offset + pos),
+                _ => self.word(tail, start),
             };
+            tail = tail.get(step.max(1)..).unwrap_or_default();
         }
     }
 
@@ -443,17 +445,19 @@ fn closing(text: &str, open: char, close: char) -> Option<usize> {
 
 /// The content of the code span `tail` starts with, opened by `run` backticks, and the
 /// span's whole length, when a run of exactly as many backticks closes it.
+///
+/// The search goes from one backtick run to the text after it, so it always moves on.
 fn span_content(tail: &str, run: usize) -> Option<(&str, usize)> {
     let after = tail.get(run..)?;
-    let mut from = 0;
-    while let Some(found) = after.get(from..)?.find('`') {
-        let start = from + found;
-        let rest = after.get(start..)?;
-        let len = rest.len() - rest.trim_start_matches('`').len();
-        if len == run {
-            return Some((after.get(..start)?, run + start + len));
+    let mut rest = after;
+    while let Some(found) = rest.find('`') {
+        let backticks = rest.get(found..)?;
+        let beyond = backticks.trim_start_matches('`');
+        if backticks.len() - beyond.len() == run {
+            let content = after.get(..after.len() - backticks.len())?;
+            return Some((content, tail.len() - beyond.len()));
         }
-        from = start + len;
+        rest = beyond;
     }
     None
 }
