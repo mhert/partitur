@@ -2,7 +2,7 @@
 //! into, with its backends ([`BackendConfig`]), and the [`ConfigError`] every step of the
 //! configuration reports.
 //!
-//! [`Config::load`] reads and validates the file, so a loaded configuration always names a
+//! [`Config::load`] reads and validates the file ([`parse`] validates its text), so a loaded configuration always names a
 //! default backend it configures; without a file it is [`Config::builtin`]. [`listing`] turns a
 //! configuration into the backend list the core and the UI show and [`update_check`] into
 //! whether a newer release is looked for.
@@ -198,25 +198,7 @@ impl Config {
                 });
             }
         };
-        let config: Self = toml::from_str(&text).map_err(|source| ConfigError::Parse {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        if config.window_frame.is_some() {
-            tracing::warn!(
-                path = %path.display(),
-                "window_frame is no longer supported and is ignored"
-            );
-        }
-        if config.effective_default().is_some() {
-            return Ok(config);
-        }
-        let path = path.to_path_buf();
-        Err(match config.default {
-            _ if config.backends.is_empty() => ConfigError::NoBackends { path },
-            Some(default) => ConfigError::UnknownDefault { path, default },
-            None => ConfigError::MissingDefault { path },
-        })
+        parse(&text, path)
     }
 
     /// The configuration without a file: one backend named `claude` running the Claude Code
@@ -255,6 +237,38 @@ impl Config {
             None => None,
         }
     }
+}
+
+/// The configuration the text `text` of the file at `path` sets, validated as
+/// [`Config::load`] validates a read file; `path` is named in the errors.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::Parse`] when `text` is not valid TOML, has a key Partitur does not
+/// know, a value of the wrong kind, an invalid backend name or a backend without a `command`,
+/// [`ConfigError::NoBackends`] when it configures no backend, [`ConfigError::UnknownDefault`]
+/// when its `default` names no configured backend and [`ConfigError::MissingDefault`] when it
+/// configures several backends without a `default`.
+pub fn parse(text: &str, path: &Path) -> Result<Config, ConfigError> {
+    let config: Config = toml::from_str(text).map_err(|source| ConfigError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if config.window_frame.is_some() {
+        tracing::warn!(
+            path = %path.display(),
+            "window_frame is no longer supported and is ignored"
+        );
+    }
+    if config.effective_default().is_some() {
+        return Ok(config);
+    }
+    let path = path.to_path_buf();
+    Err(match config.default {
+        _ if config.backends.is_empty() => ConfigError::NoBackends { path },
+        Some(default) => ConfigError::UnknownDefault { path, default },
+        None => ConfigError::MissingDefault { path },
+    })
 }
 
 /// The backends `config` names, as the core and the UI show them sorted by id, and the one new

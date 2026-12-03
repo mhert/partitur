@@ -93,11 +93,12 @@
 //! Backends are resolved on top of a process environment, such as the login shell's, each
 //! one's command looked up on its `PATH` and its `env` winning over it.
 //!
-//! The work is split in six parts: `file` holds the format, its loading and validation and
+//! The work is split in seven parts: `file` holds the format, its loading and validation and
 //! the errors; `settings` the global settings layer the file sets; `lookup` where a bare
 //! command is looked up; `resolve` the resolution of the backends into adapter
 //! configurations; `edit` the editing of the file in place, keeping the user's comments and
-//! formatting; and `bundle` the layout of the adapter bundle a release ships.
+//! formatting; `snapshot` what the settings dialog shows of the file and what the app applies
+//! of it; and `bundle` the layout of the adapter bundle a release ships.
 
 mod bundle;
 #[cfg_attr(
@@ -112,6 +113,14 @@ mod file;
 mod lookup;
 mod resolve;
 mod settings;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the config file adapter reads snapshots from the next task on"
+    )
+)]
+mod snapshot;
 
 pub use bundle::{BundledAdapter, bundled_adapter};
 pub use file::{BackendConfig, Config, ConfigError, listing, update_check};

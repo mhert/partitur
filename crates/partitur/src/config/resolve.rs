@@ -24,7 +24,7 @@ use directories::BaseDirs;
 use partitur_backend_acp::{ADAPTER_COMMAND, ADAPTER_PACKAGE, AcpConfig, Resolution};
 use partitur_core::{BackendId, SessionFailure};
 
-use super::bundle::bundled_launch;
+use super::bundle::{BundledLaunch, bundled_launch};
 use super::lookup::process_lookup;
 use super::{BackendConfig, BundledAdapter, Config, ConfigError, Lookup};
 
@@ -149,15 +149,30 @@ pub fn resolve_each(
         .collect()
 }
 
-/// How to start the adapter of the backend `id`, configured as `entry`.
-fn resolve_entry(
-    id: &BackendId,
+/// Whether the adapter command of `entry` can be started, as [`resolve_each`] would resolve
+/// it with `lookup` and `bundle`: a command with a folder in it, a bare name `lookup` finds and
+/// the default adapter command (which falls back to `npx`) can; any other bare name cannot.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the config file adapter checks commands from the next task on"
+    )
+)]
+pub(crate) fn command_found(
     entry: &BackendConfig,
     lookup: &Lookup,
-    home: &Path,
-    base: &[(String, String)],
     bundle: Option<&BundledAdapter>,
-) -> Result<AcpConfig, ConfigError> {
+) -> bool {
+    start_of(entry, lookup, bundle).is_some()
+}
+
+/// How the adapter configured as `entry` starts, as [`resolve_each`] describes; `None` for a bare name other than the default adapter command found nowhere.
+fn start_of(
+    entry: &BackendConfig,
+    lookup: &Lookup,
+    bundle: Option<&BundledAdapter>,
+) -> Option<Start> {
     let bundled = bundle
         .filter(|_| entry.command == Path::new(ADAPTER_COMMAND))
         .and_then(|bundle| bundled_launch(bundle, lookup));
@@ -194,6 +209,44 @@ fn resolve_entry(
             .unwrap_or_else(|| PathBuf::from("npx"));
         (command, args)
     } else {
+        return None;
+    };
+    Some(Start {
+        command,
+        args,
+        npx,
+        bundled,
+    })
+}
+
+/// How an adapter starts, as [`start_of`] works it out.
+struct Start {
+    /// The program run.
+    command: PathBuf,
+    /// Its arguments.
+    args: Vec<String>,
+    /// Whether it runs the adapter package through `npx`.
+    npx: bool,
+    /// The bundled adapter's launch, when it is used.
+    bundled: Option<BundledLaunch>,
+}
+
+/// How to start the adapter of the backend `id`, configured as `entry`.
+fn resolve_entry(
+    id: &BackendId,
+    entry: &BackendConfig,
+    lookup: &Lookup,
+    home: &Path,
+    base: &[(String, String)],
+    bundle: Option<&BundledAdapter>,
+) -> Result<AcpConfig, ConfigError> {
+    let Some(Start {
+        command,
+        args,
+        npx,
+        bundled,
+    }) = start_of(entry, lookup, bundle)
+    else {
         return Err(ConfigError::CommandNotFound {
             backend: id.clone(),
             command: entry.command.clone(),

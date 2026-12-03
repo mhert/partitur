@@ -22,7 +22,7 @@ use tempfile::TempDir;
 
 use super::lookup::env_name_eq;
 use super::lookup::process_lookup;
-use super::resolve::{resolve_each, with_launcher};
+use super::resolve::{command_found, resolve_each, with_launcher};
 use super::*;
 
 const TWO_BACKENDS: &str = r#"
@@ -1680,4 +1680,26 @@ fn resolving_against_this_process_keeps_a_command_with_a_folder() {
         PathBuf::from("/opt/missing/agent")
     );
     assert_eq!(resolved.default, id("a"));
+}
+
+#[test]
+fn a_command_on_the_lookup_is_found() {
+    let dir = TempDir::new().unwrap();
+    touch(&dir, &["agent"]);
+    let lookup = plain(&[dir.path().to_path_buf()]);
+
+    assert!(command_found(&entry("agent", &[]), &lookup, None));
+    assert!(!command_found(&entry("gone", &[]), &lookup, None));
+}
+
+#[test]
+fn a_command_with_a_folder_or_the_default_adapter_is_always_found() {
+    let lookup = plain(&[]);
+
+    assert!(command_found(
+        &entry("/opt/missing/agent", &[]),
+        &lookup,
+        None
+    ));
+    assert!(command_found(&entry(ADAPTER_COMMAND, &[]), &lookup, None));
 }
