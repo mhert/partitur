@@ -389,7 +389,7 @@ fn benchmark() -> Result<(), Box<dyn Error>> {
         (0..RUNS)
             .map(|_| {
                 let mut cache = MarkdownCache::default();
-                time(|| cache.sync(&model(&id, &transcript)))
+                time(|| cache.sync(&model(&id, &transcript), None))
             })
             .collect(),
     );
@@ -398,14 +398,14 @@ fn benchmark() -> Result<(), Box<dyn Error>> {
         return Err("the fixture must end with agent text".into());
     }
     let mut cache = MarkdownCache::default();
-    cache.sync(&model(&id, &transcript));
+    cache.sync(&model(&id, &transcript), None);
     let (mut apply, mut sync) = (Vec::new(), Vec::new());
     for run in 0..RUNS {
         let chunk = TranscriptRecord::AgentText(format!(
             "one more chunk with **bold** text, number {run} "
         ));
         apply.push(time(|| transcript.apply(&chunk)));
-        sync.push(time(|| cache.sync(&model(&id, &transcript))));
+        sync.push(time(|| cache.sync(&model(&id, &transcript), None)));
     }
     let total = apply.iter().zip(&sync).map(|(a, s)| *a + *s).collect();
     report("incremental_step", total);

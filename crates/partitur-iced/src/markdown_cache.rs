@@ -2,32 +2,73 @@
 //!
 //! Parsing happens when the transcript changes, never while drawing: the update logic calls
 //! [`MarkdownCache::sync`] after every backend event and session switch, and the view only
-//! reads [`MarkdownCache::items`].
+//! reads [`MarkdownCache::items`]. Before parsing, an answer's bare URLs and existing paths
+//! become links ([`linkify`]); whether a path exists is asked off the update loop, through
+//! [`MarkdownCache::take_checks`] and [`MarkdownCache::record`], and answered once per
+//! session.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use iced::widget::markdown;
-use partitur_core::{Entry, SessionId, SessionViewModel};
+use partitur_core::{Entry, SessionId, SessionViewModel, Status, linkify};
 
 /// The parsed Markdown of every agent answer seen so far, by session and entry index.
 #[derive(Debug, Default)]
 pub struct MarkdownCache {
-    sessions: HashMap<SessionId, HashMap<usize, Parsed>>,
+    sessions: HashMap<SessionId, Session>,
 }
 
-/// One answer's Markdown and how many bytes of its text went into it.
+/// One session's parsed answers and what is known about the paths they name.
+#[derive(Debug, Default)]
+struct Session {
+    /// The folder relative paths in the answers are read from.
+    cwd: PathBuf,
+    /// The parsed answers by entry index.
+    answers: HashMap<usize, Parsed>,
+    /// Every path an answer named, as written, with whether it exists once known.
+    checks: HashMap<PathBuf, Check>,
+    /// The paths seen but not yet handed out by [`MarkdownCache::take_checks`].
+    asks: Vec<PathBuf>,
+    /// Counts the existence answers recorded, so an answer linked before the latest one is
+    /// linked again.
+    generation: u64,
+}
+
+/// Whether a path exists, as far as the cache knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Check {
+    /// The question is out; the path stays text until it is answered.
+    Pending,
+    /// The answer: whether the path exists.
+    Known(bool),
+}
+
+/// One answer's Markdown and what it was made from.
 #[derive(Debug, Default)]
 struct Parsed {
-    bytes: usize,
+    /// The answer's length, whether it was complete and the session's generation when it was
+    /// last linked, or none before the first time.
+    seen: Option<(usize, bool, u64)>,
+    /// The linked text pushed into `content` so far.
+    pushed: String,
     content: markdown::Content,
+    /// How often the answer was parsed afresh.
+    #[cfg(test)]
+    restarts: usize,
 }
 
 impl MarkdownCache {
-    /// Brings the session's answers up to date with `model`'s entries.
+    /// Brings the session's answers up to date with `model`'s entries, `home` standing in
+    /// for a leading `~` in the paths they name.
     ///
-    /// An answer only grows while it streams, so only the text after the bytes already parsed
-    /// is pushed into its Markdown; the parsed prefix is never read again. An answer whose
-    /// text got shorter, or no longer continues at the parsed length, is parsed afresh.
+    /// An answer is complete unless it is the last entry of a running session; an incomplete
+    /// one leaves a URL or path that reaches its end as text, since more of it may still
+    /// come. An answer is linked again only when its length, its completeness or what is
+    /// known about the session's paths changed. When the linked text extends what was
+    /// pushed into its Markdown, only the difference is pushed; otherwise it is parsed
+    /// afresh. A path whose existence is not known yet stays text and is remembered for
+    /// [`MarkdownCache::take_checks`].
     ///
     /// # Examples
     ///
@@ -74,46 +115,117 @@ impl MarkdownCache {
     /// };
     ///
     /// let mut cache = MarkdownCache::default();
-    /// cache.sync(&model);
+    /// cache.sync(&model, None);
     /// assert_eq!(cache.items(&session, 0).map(<[_]>::len), Some(1));
     /// ```
-    pub fn sync(&mut self, model: &SessionViewModel<'_>) {
-        let answers = self.sessions.entry(model.id.clone()).or_default();
+    pub fn sync(&mut self, model: &SessionViewModel<'_>, home: Option<&Path>) {
+        let session = self.sessions.entry(model.id.clone()).or_default();
+        session.cwd.clone_from(&model.cwd);
+        let Session {
+            answers,
+            checks,
+            asks,
+            generation,
+            ..
+        } = session;
+        let last = model.entries.len().saturating_sub(1);
         for (index, entry) in model.entries.iter().enumerate() {
-            if let Entry::Agent(text) = entry {
-                answers.entry(index).or_default().catch_up(text);
+            let Entry::Agent(text) = entry else {
+                continue;
+            };
+            let complete = index != last || model.status != Status::Running;
+            let seen = Some((text.len(), complete, *generation));
+            let parsed = answers.entry(index).or_default();
+            if parsed.seen == seen {
+                continue;
             }
+            parsed.seen = seen;
+            let linked = linkify(text, complete, home, &mut |path| match checks.get(path) {
+                Some(Check::Known(exists)) => Some(*exists),
+                Some(Check::Pending) => None,
+                None => {
+                    checks.insert(path.to_path_buf(), Check::Pending);
+                    asks.push(path.to_path_buf());
+                    None
+                }
+            });
+            parsed.catch_up(linked);
+        }
+    }
+
+    /// The paths answers named whose existence nobody was asked about yet, each with its
+    /// session and the places to look for it: the path read from the session's folder.
+    pub fn take_checks(&mut self) -> Vec<(SessionId, PathBuf, Vec<PathBuf>)> {
+        self.sessions
+            .iter_mut()
+            .flat_map(|(id, session)| {
+                let cwd = &session.cwd;
+                session.asks.drain(..).map(move |path| {
+                    let candidate = cwd.join(&path);
+                    (id.clone(), path, vec![candidate])
+                })
+            })
+            .collect()
+    }
+
+    /// Records whether `path`, as an answer of `session` wrote it, exists, so the session's
+    /// answers are linked again on the next [`MarkdownCache::sync`]. An answer for a session
+    /// that was forgotten meanwhile is dropped.
+    pub fn record(&mut self, session: &SessionId, path: PathBuf, exists: bool) {
+        if let Some(session) = self.sessions.get_mut(session) {
+            session.checks.insert(path, Check::Known(exists));
+            session.generation += 1;
         }
     }
 
     /// The parsed answer at `index` in the session's entries, if it was synced.
     pub fn items(&self, session: &SessionId, index: usize) -> Option<&[markdown::Item]> {
-        let parsed = self.sessions.get(session)?.get(&index)?;
+        let parsed = self.sessions.get(session)?.answers.get(&index)?;
         Some(parsed.content.items())
     }
 
-    /// Drops everything parsed for `session`, for a session that no longer exists.
+    /// Drops everything parsed and known about paths for `session`, for a session that no
+    /// longer exists or whose paths are to be checked anew.
     pub fn forget(&mut self, session: &SessionId) {
         self.sessions.remove(session);
     }
 
-    /// How many bytes of the answer at `index` have been parsed.
+    /// How many bytes of linked text the answer at `index` has pushed into its Markdown.
     #[cfg(test)]
-    fn parsed_bytes(&self, session: &SessionId, index: usize) -> Option<usize> {
-        Some(self.sessions.get(session)?.get(&index)?.bytes)
+    fn pushed_len(&self, session: &SessionId, index: usize) -> Option<usize> {
+        Some(
+            self.sessions
+                .get(session)?
+                .answers
+                .get(&index)?
+                .pushed
+                .len(),
+        )
+    }
+
+    /// How often the answer at `index` was parsed afresh.
+    #[cfg(test)]
+    fn restarts(&self, session: &SessionId, index: usize) -> Option<usize> {
+        Some(self.sessions.get(session)?.answers.get(&index)?.restarts)
     }
 }
 
 impl Parsed {
-    /// Pushes the part of `text` after the parsed bytes, or starts over when `text` does not
-    /// extend what was parsed.
-    fn catch_up(&mut self, text: &str) {
-        if text.get(self.bytes..).is_none() {
-            *self = Self::default();
+    /// Pushes the part of `linked` after the text already pushed, or starts over when
+    /// `linked` does not extend it.
+    fn catch_up(&mut self, linked: String) {
+        if let Some(rest) = linked.strip_prefix(self.pushed.as_str()) {
+            if !rest.is_empty() {
+                self.content.push_str(rest);
+                self.pushed = linked;
+            }
+            return;
         }
-        if let Some(rest) = text.get(self.bytes..).filter(|rest| !rest.is_empty()) {
-            self.content.push_str(rest);
-            self.bytes = text.len();
+        self.content = markdown::Content::parse(&linked);
+        self.pushed = linked;
+        #[cfg(test)]
+        {
+            self.restarts += 1;
         }
     }
 }
@@ -127,7 +239,7 @@ mod tests {
         clippy::indexing_slicing
     )]
 
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use iced::widget::markdown;
     use partitur_core::testing::single_claude;
@@ -184,24 +296,59 @@ mod tests {
             .collect()
     }
 
+    /// The link targets of every paragraph in `items`, in order.
+    fn link_targets(items: &[markdown::Item]) -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                markdown::Item::Paragraph(text) => Some(text),
+                _ => None,
+            })
+            .flat_map(|text| {
+                text.spans(style::markdown(&theme::DARK).style)
+                    .iter()
+                    .filter_map(|span| span.link.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// The text of every paragraph in `items`, in order.
+    fn texts(items: &[markdown::Item]) -> Vec<String> {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                markdown::Item::Paragraph(text) => Some(
+                    text.spans(style::markdown(&theme::DARK).style)
+                        .iter()
+                        .map(|span| span.text.as_ref())
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn sync_parses_incrementally_and_never_reparses_the_prefix() {
         let session = SessionId::new();
         let mut cache = MarkdownCache::default();
 
-        cache.sync(&model(
-            &session,
-            &[Entry::user("hi"), Entry::Agent("Hel".into())],
-        ));
-        assert_eq!(cache.parsed_bytes(&session, 1), Some(3));
+        cache.sync(
+            &model(&session, &[Entry::user("hi"), Entry::Agent("Hel".into())]),
+            None,
+        );
+        assert_eq!(cache.pushed_len(&session, 1), Some(3));
 
-        // Only the bytes after the parsed prefix are read, so a changed prefix stays as it
-        // was parsed: the cache shows "Hel", not "HEL".
-        cache.sync(&model(
-            &session,
-            &[Entry::user("hi"), Entry::Agent("HELlo **w**".into())],
-        ));
-        assert_eq!(cache.parsed_bytes(&session, 1), Some(11));
+        cache.sync(
+            &model(
+                &session,
+                &[Entry::user("hi"), Entry::Agent("Hello **w**".into())],
+            ),
+            None,
+        );
+        assert_eq!(cache.pushed_len(&session, 1), Some(11));
+        assert_eq!(cache.restarts(&session, 1), Some(0));
         assert_eq!(paragraph(cache.items(&session, 1).unwrap()), "Hello w");
         assert!(cache.items(&session, 0).is_none());
     }
@@ -210,24 +357,213 @@ mod tests {
     fn sync_with_a_shorter_text_restarts_the_entry() {
         let session = SessionId::new();
         let mut cache = MarkdownCache::default();
-        cache.sync(&model(&session, &[Entry::Agent("Hello world".into())]));
+        cache.sync(
+            &model(&session, &[Entry::Agent("Hello world".into())]),
+            None,
+        );
 
-        cache.sync(&model(&session, &[Entry::Agent("Bye".into())]));
+        cache.sync(&model(&session, &[Entry::Agent("Bye".into())]), None);
 
-        assert_eq!(cache.parsed_bytes(&session, 0), Some(3));
+        assert_eq!(cache.pushed_len(&session, 0), Some(3));
+        assert_eq!(cache.restarts(&session, 0), Some(1));
         assert_eq!(paragraph(cache.items(&session, 0).unwrap()), "Bye");
+    }
+
+    #[test]
+    fn an_unchanged_answer_is_not_linked_again() {
+        let session = SessionId::new();
+        let mut cache = MarkdownCache::default();
+        let entries = [Entry::Agent("edit src/a.rs now".into())];
+        cache.sync(&model(&session, &entries), None);
+        cache.take_checks();
+        // Linking the answer again would ask for the path anew once its pending mark is gone.
+        cache.sessions.get_mut(&session).unwrap().checks.clear();
+
+        cache.sync(&model(&session, &entries), None);
+
+        assert!(cache.take_checks().is_empty());
     }
 
     #[test]
     fn forget_drops_only_that_sessions_entries() {
         let (one, two) = (SessionId::new(), SessionId::new());
         let mut cache = MarkdownCache::default();
-        cache.sync(&model(&one, &[Entry::Agent("one".into())]));
-        cache.sync(&model(&two, &[Entry::Agent("two".into())]));
+        cache.sync(&model(&one, &[Entry::Agent("one".into())]), None);
+        cache.sync(&model(&two, &[Entry::Agent("two".into())]), None);
 
         cache.forget(&one);
 
         assert!(cache.items(&one, 0).is_none());
         assert_eq!(paragraph(cache.items(&two, 0).unwrap()), "two");
+    }
+
+    #[test]
+    fn forget_drops_the_sessions_existence_answers() {
+        let session = SessionId::new();
+        let mut cache = MarkdownCache::default();
+        let entries = [Entry::Agent("edit src/a.rs now".into())];
+        cache.sync(&model(&session, &entries), None);
+        cache.take_checks();
+        cache.record(&session, PathBuf::from("src/a.rs"), true);
+
+        cache.forget(&session);
+        cache.sync(&model(&session, &entries), None);
+
+        assert_eq!(cache.take_checks().len(), 1);
+        assert!(link_targets(cache.items(&session, 0).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_bare_url_in_an_answer_is_a_link() {
+        let session = SessionId::new();
+        let mut cache = MarkdownCache::default();
+
+        cache.sync(
+            &model(&session, &[Entry::Agent("see https://x.com now".into())]),
+            None,
+        );
+
+        assert_eq!(
+            link_targets(cache.items(&session, 0).unwrap()),
+            ["https://x.com"]
+        );
+    }
+
+    #[test]
+    fn an_unknown_path_is_asked_for_once_and_linked_when_it_exists() {
+        let session = SessionId::new();
+        let mut cache = MarkdownCache::default();
+        let entries = [Entry::Agent("edit src/a.rs now".into())];
+
+        cache.sync(&model(&session, &entries), None);
+
+        assert_eq!(
+            cache.take_checks(),
+            [(
+                session.clone(),
+                PathBuf::from("src/a.rs"),
+                vec![PathBuf::from("/work/src/a.rs")]
+            )]
+        );
+        assert!(cache.take_checks().is_empty());
+        assert!(link_targets(cache.items(&session, 0).unwrap()).is_empty());
+
+        cache.record(&session, PathBuf::from("src/a.rs"), true);
+        cache.sync(&model(&session, &entries), None);
+
+        assert_eq!(
+            link_targets(cache.items(&session, 0).unwrap()),
+            ["src/a.rs"]
+        );
+        assert!(cache.take_checks().is_empty());
+    }
+
+    #[test]
+    fn a_path_that_does_not_exist_stays_text() {
+        let session = SessionId::new();
+        let mut cache = MarkdownCache::default();
+        let entries = [Entry::Agent("edit src/a.rs now".into())];
+        cache.sync(&model(&session, &entries), None);
+        cache.take_checks();
+
+        cache.record(&session, PathBuf::from("src/a.rs"), false);
+        cache.sync(&model(&session, &entries), None);
+
+        assert!(link_targets(cache.items(&session, 0).unwrap()).is_empty());
+        assert!(cache.take_checks().is_empty());
+    }
+
+    #[test]
+    fn an_answer_for_a_forgotten_session_is_dropped() {
+        let session = SessionId::new();
+        let mut cache = MarkdownCache::default();
+
+        cache.record(&session, PathBuf::from("src/a.rs"), true);
+
+        assert!(cache.sessions.is_empty());
+    }
+
+    #[test]
+    fn a_check_landing_after_more_text_reparses_once() {
+        let session = SessionId::new();
+        let mut cache = MarkdownCache::default();
+        cache.sync(
+            &model(&session, &[Entry::Agent("edit src/a.rs now".into())]),
+            None,
+        );
+        cache.take_checks();
+        let grown = [Entry::Agent("edit src/a.rs now\n\nmore".into())];
+        cache.sync(&model(&session, &grown), None);
+
+        cache.record(&session, PathBuf::from("src/a.rs"), true);
+        cache.sync(&model(&session, &grown), None);
+
+        let items = cache.items(&session, 0).unwrap();
+        assert_eq!(texts(items), ["edit src/a.rs now", "more"]);
+        assert_eq!(link_targets(items), ["src/a.rs"]);
+        assert_eq!(cache.restarts(&session, 0), Some(1));
+    }
+
+    #[test]
+    fn a_url_at_the_end_of_a_running_answer_waits() {
+        let session = SessionId::new();
+        let mut cache = MarkdownCache::default();
+        let entries = [Entry::Agent("see https://x.co".into())];
+        let mut running = model(&session, &entries);
+        running.status = Status::Running;
+
+        cache.sync(&running, None);
+        assert!(link_targets(cache.items(&session, 0).unwrap()).is_empty());
+
+        let mut idle = model(&session, &entries);
+        idle.status = Status::Idle;
+        cache.sync(&idle, None);
+        assert_eq!(
+            link_targets(cache.items(&session, 0).unwrap()),
+            ["https://x.co"]
+        );
+    }
+
+    #[test]
+    fn only_the_last_answer_of_a_running_session_is_incomplete() {
+        let session = SessionId::new();
+        let mut cache = MarkdownCache::default();
+
+        cache.sync(
+            &model(
+                &session,
+                &[
+                    Entry::Agent("see https://x.co".into()),
+                    Entry::Agent("see https://y.co".into()),
+                ],
+            ),
+            None,
+        );
+
+        assert_eq!(
+            link_targets(cache.items(&session, 0).unwrap()),
+            ["https://x.co"]
+        );
+        assert!(link_targets(cache.items(&session, 1).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_home_path_is_asked_for_expanded() {
+        let session = SessionId::new();
+        let mut cache = MarkdownCache::default();
+
+        cache.sync(
+            &model(&session, &[Entry::Agent("see ~/notes.md now".into())]),
+            Some(Path::new("/home/me")),
+        );
+
+        assert_eq!(
+            cache.take_checks(),
+            [(
+                session.clone(),
+                PathBuf::from("/home/me/notes.md"),
+                vec![PathBuf::from("/home/me/notes.md")]
+            )]
+        );
     }
 }

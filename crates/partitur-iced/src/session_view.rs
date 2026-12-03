@@ -106,6 +106,7 @@ use partitur_core::{
 };
 
 use crate::app::{self, Message, State};
+use crate::background::off_loop;
 use crate::controls::{BackendChoice, Choice, usage_fill, with_chevron};
 use crate::ellipsis::keep_start;
 use crate::icon::{Icon, icon};
@@ -439,6 +440,9 @@ pub enum SessionMessage {
     SetEffort(ConfigValueId),
     /// The user clicked a link in an answer.
     LinkClicked(markdown::Uri),
+    /// The background answered whether paths the session's answers name exist, each path as
+    /// an answer wrote it.
+    PathsChecked(SessionId, Vec<(PathBuf, bool)>),
     /// An interaction on the approval card of the current session's proposal.
     Proposal(ProposalId, ProposalMessage),
     /// An interaction on the card of a question the current session asked.
@@ -771,6 +775,12 @@ fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage)
             on_current_session(state, |app, session| app.set_effort(session, value));
         }
         SessionMessage::LinkClicked(uri) => return open_link(state, &uri),
+        SessionMessage::PathsChecked(id, answers) => {
+            for (path, exists) in answers {
+                session.markdown.record(&id, path, exists);
+            }
+            sync_markdown(state);
+        }
         SessionMessage::Proposal(id, message) => return proposal::update(state, id, message),
         SessionMessage::Question(id, message) => return question::update(state, id, message),
         SessionMessage::StopChildren => {
@@ -900,9 +910,45 @@ fn toggle(expanded: &mut HashSet<(SessionId, usize)>, entry: (SessionId, usize))
 /// the view only reads parsed Markdown and existing drafts.
 pub(crate) fn sync_markdown(state: &mut State) {
     if let Some(model) = state.app.session_view() {
-        state.session.markdown.sync(&model);
+        state.session.markdown.sync(&model, state.home.as_deref());
     }
     proposal::sync_drafts(state);
+}
+
+/// A path as an answer wrote it, with the places to look for it.
+type PathCheck = (PathBuf, Vec<PathBuf>);
+
+/// Asks, on a thread of its own per session, whether the paths the answers named since the
+/// last call exist; the answers come back as [`SessionMessage::PathsChecked`].
+///
+/// A path exists when one of the places to look for it does. Runs after every update that
+/// is not part of a stream of frames, so the update loop never touches the filesystem.
+pub(crate) fn check_paths(state: &mut State) -> Task<Message> {
+    let mut batches: Vec<(SessionId, Vec<PathCheck>)> = Vec::new();
+    for (session, path, candidates) in state.session.markdown.take_checks() {
+        match batches.iter_mut().find(|(id, _)| *id == session) {
+            Some((_, paths)) => paths.push((path, candidates)),
+            None => batches.push((session, vec![(path, candidates)])),
+        }
+    }
+    Task::batch(batches.into_iter().map(|(session, paths)| {
+        Task::future(off_loop("path-checker", move || {
+            paths
+                .into_iter()
+                .map(|(path, candidates)| {
+                    let exists = candidates.iter().any(|candidate| candidate.exists());
+                    (path, exists)
+                })
+                .collect::<Vec<_>>()
+        }))
+        // When the thread could not start or broke down, the paths stay text.
+        .and_then(move |answers| {
+            Task::done(Message::Session(SessionMessage::PathsChecked(
+                session.clone(),
+                answers,
+            )))
+        })
+    }))
 }
 
 /// Applies `message`, which starts new input, to the composer of the current session `id`;

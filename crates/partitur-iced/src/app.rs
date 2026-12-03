@@ -373,7 +373,9 @@ pub fn boot(
 ///
 /// After every message that is not streamed (those named below), the new-session sheet's
 /// existing-branch picker is kept in step with the branches the sheet offers, and the
-/// sessions' desktop notices are brought up to date (see [`notices::sync`]).
+/// sessions' desktop notices are brought up to date (see [`notices::sync`]), and whether
+/// the paths the answers newly named exist is asked off the loop (see
+/// [`session_view::check_paths`]).
 ///
 /// After every message the Session tab brings the window of rows its transcript lays out up
 /// to date, then the shown session's widgets follow (see [`widgets::sync`]), and the previews
@@ -444,14 +446,15 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     if tab != Tab::Session && state.tab == Tab::Session {
         session_view::shows_the_end(&mut state.session);
     }
-    let (previews, notices, review) = if streaming {
-        (Task::none(), Task::none(), Task::none())
+    let (previews, notices, review, paths) = if streaming {
+        (Task::none(), Task::none(), Task::none(), Task::none())
     } else {
         new_session_sheet::sync(state);
         (
             follow_up(state),
             notices::sync(state),
             review_view::follow(state, &reviewed),
+            session_view::check_paths(state),
         )
     };
     env_git(state, tab);
@@ -462,7 +465,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     } else {
         Task::none()
     };
-    Task::batch([task, previews, notices, review, focus])
+    Task::batch([task, previews, notices, review, paths, focus])
 }
 
 /// What the window shows, as far as the prompt box's focus goes: the tab, the current session

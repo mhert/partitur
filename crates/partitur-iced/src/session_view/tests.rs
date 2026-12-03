@@ -5571,3 +5571,65 @@ fn a_send_that_lands_while_another_session_is_shown_ends_its_recall() {
     assert!(sent(&fixture));
     assert_eq!(fixture.state.session.recall, None);
 }
+
+/// The link targets of the answer at `index` of the shown session.
+fn answer_links(fixture: &Fixture, index: usize) -> Vec<String> {
+    let items = fixture
+        .state
+        .session
+        .markdown
+        .items(&fixture.session, index)
+        .unwrap();
+    items
+        .iter()
+        .filter_map(|item| match item {
+            iced::widget::markdown::Item::Paragraph(text) => Some(text),
+            _ => None,
+        })
+        .flat_map(|text| {
+            text.spans(style::markdown(&theme::DARK).style)
+                .iter()
+                .filter_map(|span| span.link.clone())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn an_update_asks_off_the_loop_whether_the_paths_an_answer_names_exist() {
+    let fixture = fixture([TranscriptRecord::AgentText("edit src/a.rs now".into())]);
+    let mut state = fixture.state;
+
+    // The backend event's update handed the path to the checker already.
+    assert!(state.session.markdown.take_checks().is_empty());
+    assert_eq!(check_paths(&mut state).units(), 0);
+}
+
+#[test]
+fn a_path_found_on_disk_becomes_a_link_in_the_answer() {
+    let mut fixture = fixture([TranscriptRecord::AgentText(
+        "edit src/a.rs and src/b.rs now".into(),
+    )]);
+    let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
+    std::fs::create_dir_all(cwd.join("src")).unwrap();
+    std::fs::write(cwd.join("src/a.rs"), "").unwrap();
+    // Forgetting the session's answers asks for its paths anew.
+    fixture.state.session.markdown.forget(&fixture.session);
+    sync_markdown(&mut fixture.state);
+
+    let checked = crate::test_support::first_output(check_paths(&mut fixture.state));
+
+    assert_eq!(
+        checked,
+        session(SessionMessage::PathsChecked(
+            fixture.session.clone(),
+            vec![
+                (PathBuf::from("src/a.rs"), true),
+                (PathBuf::from("src/b.rs"), false)
+            ]
+        ))
+    );
+    assert!(answer_links(&fixture, 0).is_empty());
+    let _task = update(&mut fixture.state, checked);
+    assert_eq!(answer_links(&fixture, 0), ["src/a.rs"]);
+}
