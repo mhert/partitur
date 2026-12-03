@@ -33,6 +33,7 @@ use crate::backend::{
     StopReason, ToolKind, TurnOrigin,
 };
 use crate::clock::Clock;
+use crate::config_file::{ConfigFile, NoConfigFile};
 use crate::drawing::Drawing;
 use crate::file_opener::FileOpener;
 use crate::files::{Files, FilesError};
@@ -87,6 +88,7 @@ mod resolution;
 mod resume;
 mod review;
 mod scheduler;
+pub(crate) mod settings_dialog;
 mod split;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -380,6 +382,15 @@ pub struct App {
     prompt_drafts: HashMap<SessionId, PromptDraft>,
     /// The sessions whose draft changed since it was last queued for saving.
     unsaved_drafts: HashSet<SessionId>,
+    /// Where `config.toml` is read and written; [`NoConfigFile`] until
+    /// [`set_config_file`](Self::set_config_file).
+    config: Box<dyn ConfigFile>,
+    /// The number of the latest request to `config`.
+    next_config: u64,
+    /// The settings dialog, while it shows or its writes are still out.
+    settings_dialog: Option<settings_dialog::SettingsDialog>,
+    /// The error bar text of a configuration that could not be read, until the UI takes it.
+    config_error: Option<String>,
 }
 
 impl App {
@@ -530,6 +541,10 @@ impl App {
             updates,
             prompt_drafts,
             unsaved_drafts: HashSet::new(),
+            config: Box::new(NoConfigFile),
+            next_config: 0,
+            settings_dialog: None,
+            config_error: None,
         })
     }
 

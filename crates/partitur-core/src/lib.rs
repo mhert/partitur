@@ -51,6 +51,9 @@ pub mod workflow;
 mod worktree_path;
 
 pub use age::age_label;
+pub use app::settings_dialog::{
+    BackendDraft, BackendPart, Draft, EditTarget, SettingField, SettingsDialog,
+};
 pub use app::{
     App, AppError, Approval, ChildChoice, Cleanup, Created, NotifierOutcome, Prepared, ProbeWant,
     RESUME_PROMPT, REVIEW_APPROVED, REVIEW_CHANGES_PREFIX, image_mime,
