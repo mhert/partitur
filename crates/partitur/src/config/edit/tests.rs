@@ -579,3 +579,23 @@ fn a_default_is_added_only_beside_a_single_backend_without_one() {
         "[backends]\n\n[backends.x]\ncommand = \"d\"\n"
     );
 }
+
+#[test]
+fn a_configured_backend_is_spelled_as_the_file_has_it() {
+    let config = crate::config::BackendConfig {
+        command: "agent".into(),
+        args: vec!["--acp".into()],
+        env: env(&[("A", "1")]),
+        thinking: partitur_backend_acp::ThinkingDisplay::Omitted,
+    };
+
+    assert_eq!(
+        super::entry_of(&config),
+        BackendEntry {
+            command: "agent".into(),
+            args: vec!["--acp".into()],
+            env: env(&[("A", "1")]),
+            thinking: Thinking::Omitted,
+        }
+    );
+}
