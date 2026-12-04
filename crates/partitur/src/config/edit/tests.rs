@@ -282,7 +282,7 @@ fn renaming_a_backend_that_is_not_there_adds_it() {
 
 #[test]
 fn a_new_backend_goes_after_the_last_backend_table() {
-    let text = "[backends.a]\ncommand = \"c\"\n\n[other]\nk = 1\n";
+    let text = "default = \"a\"\n[backends.a]\ncommand = \"c\"\n\n[other]\nk = 1\n";
     let entry = BackendEntry {
         command: "d".into(),
         args: vec!["--acp".into()],
@@ -291,11 +291,7 @@ fn a_new_backend_goes_after_the_last_backend_table() {
     };
     assert_eq!(
         edit(text, &put_entry(None, "b", entry)),
-        "[backends.a]\ncommand = \"c\"\n\n[backends.b]\ncommand = \"d\"\nargs = [\"--acp\"]\nenv = { A = \"1\", B = \"2\" }\nthinking = \"omitted\"\n\n[other]\nk = 1\n"
-    );
-    assert_eq!(
-        edit("", &put(None, "b", "d")),
-        "[backends.b]\ncommand = \"d\"\n"
+        "default = \"a\"\n[backends.a]\ncommand = \"c\"\n\n[backends.b]\ncommand = \"d\"\nargs = [\"--acp\"]\nenv = { A = \"1\", B = \"2\" }\nthinking = \"omitted\"\n\n[other]\nk = 1\n"
     );
 }
 
@@ -307,17 +303,17 @@ fn a_new_backend_takes_the_form_of_its_siblings() {
     };
     assert_eq!(
         edit(
-            "backends.a.command = \"c\"\n",
+            "default = \"a\"\nbackends.a.command = \"c\"\n",
             &put_entry(None, "b", entry.clone())
         ),
-        "backends.a.command = \"c\"\nbackends.b.command = \"d\"\nbackends.b.env = { A = \"1\" }\n"
+        "default = \"a\"\nbackends.a.command = \"c\"\nbackends.b.command = \"d\"\nbackends.b.env = { A = \"1\" }\n"
     );
     assert_eq!(
         edit(
-            "backends = { a = { command = \"c\" } }\n",
+            "default = \"a\"\nbackends = { a = { command = \"c\" } }\n",
             &put_entry(None, "b", entry)
         ),
-        "backends = { a = { command = \"c\" }, b = { command = \"d\", env = { A = \"1\" } } }\n"
+        "default = \"a\"\nbackends = { a = { command = \"c\" }, b = { command = \"d\", env = { A = \"1\" } } }\n"
     );
 }
 
@@ -474,4 +470,112 @@ fn a_syntax_error_is_reported() {
         apply_edit("a = ", &ConfigEdit::UpdateCheck(false)),
         Err(EditError::Syntax(_))
     ));
+}
+
+/// The backends `text` configures, sorted, and its default, as Partitur loads them.
+fn loaded(text: &str) -> (Vec<String>, String) {
+    let config = crate::config::parse(text, std::path::Path::new("config.toml")).unwrap();
+    let (infos, default) = crate::config::listing(&config).unwrap();
+    let ids = infos.into_iter().map(|info| info.id.to_string()).collect();
+    (ids, default.to_string())
+}
+
+#[test]
+fn the_first_backend_keeps_the_built_in_one_as_the_default() {
+    let builtin = crate::config::Config::builtin();
+    let (claude, adapter) = builtin.backends.iter().next().unwrap();
+
+    let out = edit(
+        "# mine\nlink_opener = \"f\"\n",
+        &put(None, "codex", "codex-acp"),
+    );
+
+    assert_eq!(
+        out,
+        format!(
+            "# mine\nlink_opener = \"f\"\ndefault = \"{claude}\"\n\n[backends.{claude}]\ncommand = \"{}\"\n\n[backends.codex]\ncommand = \"codex-acp\"\n",
+            adapter.command.display()
+        )
+    );
+    assert_eq!(
+        loaded(&out),
+        (
+            vec![claude.to_string(), "codex".to_owned()],
+            claude.to_string()
+        )
+    );
+    assert_eq!(builtin.default.as_ref(), Some(claude));
+}
+
+#[test]
+fn a_first_backend_named_like_the_built_in_one_replaces_it() {
+    let out = edit("", &put(None, "claude", "mine"));
+
+    assert_eq!(
+        out,
+        "default = \"claude\"\n\n[backends.claude]\ncommand = \"mine\"\n"
+    );
+    assert_eq!(
+        loaded(&out),
+        (vec!["claude".to_owned()], "claude".to_owned())
+    );
+}
+
+#[test]
+fn a_second_backend_makes_the_only_one_the_default() {
+    for (text, expected) in [
+        (
+            "[backends.main]\ncommand = \"c\"\n",
+            "default = \"main\"\n[backends.main]\ncommand = \"c\"\n\n[backends.other]\ncommand = \"d\"\n",
+        ),
+        (
+            "backends.main.command = \"c\"\n",
+            "backends.main.command = \"c\"\nbackends.other.command = \"d\"\ndefault = \"main\"\n",
+        ),
+        (
+            "backends = { main = { command = \"c\" } }\n",
+            "backends = { main = { command = \"c\" }, other = { command = \"d\" } }\ndefault = \"main\"\n",
+        ),
+    ] {
+        let out = edit(text, &put(None, "other", "d"));
+
+        assert_eq!(out, expected);
+        assert_eq!(
+            loaded(&out),
+            (
+                vec!["main".to_owned(), "other".to_owned()],
+                "main".to_owned()
+            )
+        );
+    }
+}
+
+#[test]
+fn a_default_is_added_only_beside_a_single_backend_without_one() {
+    // A rename or an edit of the only backend keeps it the only one.
+    let single = "[backends.main]\ncommand = \"c\"\n";
+    assert_eq!(
+        edit(single, &put(Some("main"), "work", "c")),
+        "[backends.work]\ncommand = \"c\"\n"
+    );
+    assert_eq!(
+        edit(single, &put(Some("main"), "main", "d")),
+        "[backends.main]\ncommand = \"d\"\n"
+    );
+    // A file that names its default, or already has several backends, keeps what it says.
+    let named = "default = \"main\"\n\n[backends.main]\ncommand = \"c\"\n";
+    assert_eq!(
+        edit(named, &put(None, "other", "d")),
+        format!("{named}\n[backends.other]\ncommand = \"d\"\n")
+    );
+    let several = "[backends.a]\ncommand = \"c\"\n\n[backends.b]\ncommand = \"c\"\n";
+    assert_eq!(
+        edit(several, &put(None, "x", "d")),
+        format!("{several}\n[backends.x]\ncommand = \"d\"\n")
+    );
+    // An empty backends table is left as broken as it is.
+    assert_eq!(
+        edit("[backends]\n", &put(None, "x", "d")),
+        "[backends]\n\n[backends.x]\ncommand = \"d\"\n"
+    );
 }

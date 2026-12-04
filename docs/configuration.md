@@ -98,8 +98,11 @@ thinking = "summarized"
   these variables, which win over the login shell's on macOS (see below).
 - `default` is required when more than one backend is configured; with one it may be left
   out. It is the backend of a project's first session; later ones start from the project's
-  newest session.
-- Without a configuration file there is one backend, `claude`, running `claude-agent-acp`.
+  newest session. A backend added in the settings dialog beside the only one of a file
+  without `default` makes that one the default.
+- Without a configuration file, or without `backends` in it, there is one backend, `claude`,
+  running `claude-agent-acp`. The first backend added in the settings dialog then goes into
+  the file beside `[backends.claude]`, which is written as it ran, and `default = "claude"`.
 - A backend whose command is `claude-agent-acp` runs, in this order: the adapter bundled with
   the release (beside the executable), when Claude Code is installed (on `PATH`, and on macOS
   in the login shell's), with the bundled Node.js or else the `node` on `PATH`; then the

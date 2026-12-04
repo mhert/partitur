@@ -426,6 +426,35 @@ fn refuses_an_edit_of_a_file_with_a_syntax_error() {
 }
 
 #[test]
+fn a_second_backend_is_written_beside_one_without_a_default() {
+    let folder = Folder::new();
+    folder.write(VALID);
+    let (port, mut events) = folder.port();
+
+    let snapshot = write(
+        &port,
+        &mut events,
+        ConfigEdit::PutBackend {
+            previous: None,
+            id: id("other"),
+            entry: entry("agent"),
+        },
+        fingerprint(Some(VALID.as_bytes())),
+    )
+    .unwrap();
+
+    let applied = snapshot.applied.unwrap();
+    assert_eq!(applied.default, id("main"));
+    let ids: Vec<_> = applied
+        .backends
+        .iter()
+        .map(|info| info.id.as_str())
+        .collect();
+    assert_eq!(ids, ["main", "other"]);
+    assert!(folder.text().contains("default = \"main\""));
+}
+
+#[test]
 fn writes_into_a_missing_config_folder() {
     let folder = Folder::new();
     let path = folder.dir.path().join("partitur").join("config.toml");
@@ -443,10 +472,21 @@ fn writes_into_a_missing_config_folder() {
     )
     .unwrap();
 
+    // The built-in backend the missing file ran on stays, and stays the default.
     let text = fs::read_to_string(&path).unwrap();
-    assert_eq!(text, "[backends.main]\ncommand = \"agent\"\n");
+    assert_eq!(
+        text,
+        "default = \"claude\"\n\n[backends.claude]\ncommand = \"claude-agent-acp\"\n\n[backends.main]\ncommand = \"agent\"\n"
+    );
     assert_eq!(snapshot.path, path);
-    assert_eq!(snapshot.applied.unwrap().default, id("main"));
+    let applied = snapshot.applied.unwrap();
+    assert_eq!(applied.default, id("claude"));
+    let ids: Vec<_> = applied
+        .backends
+        .iter()
+        .map(|info| info.id.as_str())
+        .collect();
+    assert_eq!(ids, ["claude", "main"]);
 }
 
 #[cfg(unix)]

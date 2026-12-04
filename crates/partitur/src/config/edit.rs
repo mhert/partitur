@@ -8,13 +8,18 @@
 //! the file. A renamed backend keeps its place and its comments, a new one goes after the
 //! last backend (as a `[backends.<id>]` table, or as dotted keys or an inline table when
 //! `backends` itself is written that way), and an existing `env` is edited in the form it
-//! has. A `window_frame` left from an older version
-//! is dropped on every edit.
+//! has. A file without `backends` ran on the built-in backend, so the first backend added
+//! there goes beside it, and it becomes the default; a backend added beside the only one of a
+//! file that names no default makes that one the default. A `window_frame` left from an older
+//! version is dropped on every edit.
 
 use std::collections::BTreeMap;
 
+use partitur_backend_acp::ThinkingDisplay;
 use partitur_core::{BackendEntry, BackendId, ConfigEdit, Thinking};
 use toml_edit::{Array, Decor, DocumentMut, InlineTable, Item, Key, RawString, Table, Value};
+
+use super::{BackendConfig, Config};
 
 /// Why an edit could not be applied.
 #[derive(Debug, thiserror::Error)]
@@ -85,7 +90,68 @@ fn set_top(doc: &mut DocumentMut, key: &str, value: Option<Value>) {
 }
 
 /// Adds or replaces a backend, renaming it from `previous` first.
+///
+/// A file without `backends` runs on the built-in backend, so the first backend added there
+/// goes beside the built-in one, which becomes the default. A backend added beside the only
+/// one of a file that names no default makes that one the default, so the file stays valid.
 fn put_backend(
+    doc: &mut DocumentMut,
+    previous: Option<&BackendId>,
+    id: &BackendId,
+    entry: &BackendEntry,
+) {
+    if !doc.as_table().contains_key("backends") {
+        let builtin = Config::builtin();
+        for (builtin_id, config) in &builtin.backends {
+            put_one(doc, None, builtin_id, &entry_of(config));
+        }
+        let default = builtin
+            .default
+            .as_ref()
+            .map(|default| default.as_str().into());
+        set_top(doc, "default", default);
+    }
+    if let Some(sole) = sole_undefaulted(doc, previous, id) {
+        set_top(doc, "default", Some(Value::from(sole)));
+    }
+    put_one(doc, previous, id, entry);
+}
+
+/// The only backend of a file that names no default, when the backend `id`, renamed from
+/// `previous`, is added beside it.
+fn sole_undefaulted(
+    doc: &DocumentMut,
+    previous: Option<&BackendId>,
+    id: &BackendId,
+) -> Option<String> {
+    let root = doc.as_table();
+    if root.contains_key("default") {
+        return None;
+    }
+    let backends = root.get("backends")?.as_table_like()?;
+    let mut keys = backends.iter().map(|(key, _)| key);
+    let (Some(sole), None) = (keys.next(), keys.next()) else {
+        return None;
+    };
+    let added = sole != id.as_str() && previous.is_none_or(|old| old.as_str() != sole);
+    added.then(|| sole.to_owned())
+}
+
+/// A backend of the configuration as the file spells it.
+fn entry_of(config: &BackendConfig) -> BackendEntry {
+    BackendEntry {
+        command: config.command.display().to_string(),
+        args: config.args.clone(),
+        env: config.env.clone(),
+        thinking: match config.thinking {
+            ThinkingDisplay::Summarized => Thinking::Summarized,
+            ThinkingDisplay::Omitted => Thinking::Omitted,
+        },
+    }
+}
+
+/// Adds or replaces the backend `id`, renaming it from `previous` first.
+fn put_one(
     doc: &mut DocumentMut,
     previous: Option<&BackendId>,
     id: &BackendId,

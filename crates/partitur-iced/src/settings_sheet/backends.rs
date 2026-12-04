@@ -255,9 +255,11 @@ pub(super) fn view<'a>(
     }
     if dialog.backend_drafts().is_empty() && dialog.values().is_some() {
         rows = rows.push(
-            text("The file defines no backend; the built-in one is used.")
-                .size(theme::SMALL)
-                .style(style::muted),
+            text(
+                "The file defines no backend; the built-in one is used and kept when you add one.",
+            )
+            .size(theme::SMALL)
+            .style(style::muted),
         );
     }
     let add = container(
@@ -1349,8 +1351,10 @@ mod tests {
         open.send(SettingsMessage::Section(Section::Backends));
         let mut ui = simulator(app_view(&open.plain.state));
         assert!(
-            ui.find("The file defines no backend; the built-in one is used.")
-                .is_ok()
+            ui.find(
+                "The file defines no backend; the built-in one is used and kept when you add one."
+            )
+            .is_ok()
         );
         assert!(ui.find("+ Add backend").is_ok());
     }
