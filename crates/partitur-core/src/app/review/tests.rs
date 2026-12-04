@@ -1314,7 +1314,8 @@ mod deciding {
         assert_eq!(family.fixture.app.approvable_review(), None);
         end_with(&mut family.fixture, &session, "Committed.");
         assert!(family.fixture.app.approvable_review().is_some());
-        // A backend no longer configured takes no prompt: nothing to approve with.
+        // The attached session keeps the agent it runs on when its backend is no longer
+        // configured, so the review can still be approved.
         let backend = family
             .fixture
             .app
@@ -1329,7 +1330,7 @@ mod deciding {
                 gone.backend = crate::app::test_support::backend_id("gone");
             })
             .unwrap();
-        assert_eq!(family.fixture.app.approvable_review(), None);
+        assert!(family.fixture.app.approvable_review().is_some());
         family
             .fixture
             .app

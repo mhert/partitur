@@ -1486,12 +1486,14 @@ impl App {
     /// Returns [`AppError::UnknownSession`] when no such session exists,
     /// [`AppError::Archived`] when it is archived, [`AppError::UnknownBackend`] when its
     /// backend is no longer configured and [`AppError::TurnInProgress`] when it is in a turn.
+    /// An attached session keeps the backend it runs on even when that is no longer
+    /// configured, since its agent still runs with the configuration it started with.
     fn check_promptable(&self, id: &SessionId) -> Result<(), AppError> {
         let session = self.session(id)?;
         if session.archived.is_some() {
             return Err(AppError::Archived(id.clone()));
         }
-        if !self.is_configured(&session.backend) {
+        if !self.attached(id) && !self.is_configured(&session.backend) {
             return Err(AppError::UnknownBackend(session.backend.clone()));
         }
         if self.in_turn(id)? {

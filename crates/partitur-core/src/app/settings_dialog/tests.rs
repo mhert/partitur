@@ -1504,3 +1504,45 @@ fn a_new_backend_edited_on_while_written_stays_one_backend() {
         ]
     );
 }
+
+#[test]
+fn a_running_session_keeps_its_backend_after_a_rename() {
+    let dir = crate::app::test_support::project_dir(&[]);
+    let project = crate::testing::discovered(dir.path());
+    let stored = crate::app::test_support::stored_session(&project, "old", 1);
+    let store = crate::app::test_support::store_with(&project, std::slice::from_ref(&stored));
+    let mut dialog = dialog_on(fixture_with(store));
+    let opened = dialog.fixture.open(dir.path());
+    let running =
+        crate::app::test_support::attached_session(&mut dialog.fixture, &opened, Scope::Project);
+    dialog
+        .app()
+        .submit_prepared(&running, "one", Vec::new())
+        .unwrap();
+    crate::app::test_support::send(
+        &mut dialog.fixture,
+        &running,
+        crate::backend::AgentUpdate::TurnEnded(crate::backend::StopReason::EndTurn),
+    );
+
+    dialog.open_on(snapshot(
+        1,
+        ConfigValues {
+            backends: vec![(backend_id("work"), entry("claude-agent-acp"))],
+            ..values()
+        },
+    ));
+
+    dialog
+        .app()
+        .submit_prepared(&running, "two", Vec::new())
+        .unwrap();
+    assert_eq!(
+        crate::app::test_support::prompts(&dialog.fixture.backend, &running),
+        ["one", "two"]
+    );
+    let refused = dialog.app().submit_prepared(&stored.id, "hi", Vec::new());
+    assert!(
+        matches!(refused, Err(crate::app::AppError::UnknownBackend(id)) if id == backend_id("claude"))
+    );
+}
