@@ -115,10 +115,21 @@ pub(crate) fn update(state: &mut State, message: SettingsMessage) -> Task<Messag
     match message {
         SettingsMessage::Open => {
             state.app.open_settings();
-            state.settings_ui = SettingsUi::default();
+            // The generation goes on counting, so a commit scheduled before the dialog was
+            // closed never matches an edit of this opening.
+            state.settings_ui = SettingsUi {
+                generation: state.settings_ui.generation,
+                ..SettingsUi::default()
+            };
         }
-        SettingsMessage::Close => state.app.close_settings(),
-        SettingsMessage::Section(section) => state.settings_ui.section = section,
+        SettingsMessage::Close => {
+            settle(state);
+            state.app.close_settings();
+        }
+        SettingsMessage::Section(section) => {
+            settle(state);
+            state.settings_ui.section = section;
+        }
         SettingsMessage::Edit(field, value) => {
             let ui = &mut state.settings_ui;
             // The commit scheduled for the field edited before would be stale from now on.
@@ -138,10 +149,26 @@ pub(crate) fn update(state: &mut State, message: SettingsMessage) -> Task<Messag
                 ui.editing = None;
             }
         }
-        SettingsMessage::ToggleUpdateCheck => state.app.toggle_update_check(),
-        SettingsMessage::Reload => state.app.reload_settings(),
+        SettingsMessage::ToggleUpdateCheck => {
+            settle(state);
+            state.app.toggle_update_check();
+        }
+        SettingsMessage::Reload => {
+            settle(state);
+            state.app.reload_settings();
+        }
     }
     Task::none()
+}
+
+/// Commits the field edited last, if its commit is still waiting: the user left it for
+/// something else. Its scheduled commit is stale from now on.
+fn settle(state: &mut State) {
+    let ui = &mut state.settings_ui;
+    if let Some(field) = ui.editing.take() {
+        state.app.commit_setting(field);
+        ui.generation = ui.generation.saturating_add(1);
+    }
 }
 
 /// The task that commits `field` for `generation` after [`COMMIT_AFTER`], on a thread of its
@@ -717,6 +744,59 @@ mod tests {
             ui.into_messages().collect::<Vec<_>>(),
             [Message::Settings(SettingsMessage::ToggleUpdateCheck)]
         );
+    }
+
+    #[test]
+    fn leaving_a_field_commits_its_draft() {
+        let leave: [SettingsMessage; 4] = [
+            SettingsMessage::Close,
+            SettingsMessage::Section(Section::Backends),
+            SettingsMessage::ToggleUpdateCheck,
+            SettingsMessage::Reload,
+        ];
+        for message in leave {
+            let mut open = opened();
+            open.send(SettingsMessage::Edit(
+                worktree(),
+                "../trees/{branch}".into(),
+            ));
+            assert_eq!(open.writes(), []);
+
+            open.send(message.clone());
+
+            assert_eq!(
+                open.writes().first(),
+                Some(&ConfigEdit::WorktreePath(Some("../trees/{branch}".into()))),
+                "{message:?}"
+            );
+            // The timer of that typing finds its generation spent.
+            let generation = open.plain.state.settings_ui.generation;
+            open.send(SettingsMessage::Commit(worktree(), generation - 1));
+            assert!(open.writes().len() <= 2, "{message:?}");
+        }
+    }
+
+    #[test]
+    fn a_timer_of_an_earlier_opening_commits_nothing() {
+        let mut open = opened();
+        open.send(SettingsMessage::Edit(worktree(), "../a/{branch}".into()));
+        let old = open.plain.state.settings_ui.generation;
+        open.send(SettingsMessage::Close);
+        let writes = open.writes().len();
+        open.send(SettingsMessage::Open);
+        assert!(open.plain.state.settings_ui.generation > old);
+
+        // Closed and reopened, the first edit of the new opening is not the old timer's.
+        open.send(SettingsMessage::Edit(worktree(), "../b/{branch}".into()));
+        open.send(SettingsMessage::Commit(worktree(), old));
+        assert_eq!(open.writes().len(), writes);
+        // A commit that arrives while the dialog is closed is harmless: the core only
+        // commits for a dialog that shows.
+        open.send(SettingsMessage::Close);
+        let queued = open.writes().len();
+        let generation = open.plain.state.settings_ui.generation;
+        open.send(SettingsMessage::Commit(worktree(), generation));
+        assert_eq!(open.writes().len(), queued);
     }
 
     #[test]
