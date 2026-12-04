@@ -66,6 +66,9 @@ pub struct BackendDraft {
     pub error: Option<String>,
     /// The command check in flight for the row.
     pub(super) check: Option<ConfigRequestId>,
+    /// The id the row's latest queued write gives the backend, so the row follows it once
+    /// the write is answered, even when the user typed on meanwhile.
+    pub(super) written_as: Option<BackendId>,
 }
 
 impl BackendDraft {
@@ -80,6 +83,7 @@ impl BackendDraft {
             thinking: Thinking::Summarized,
             error: None,
             check: None,
+            written_as: None,
         }
     }
 
@@ -357,7 +361,12 @@ impl App {
             return;
         }
         match row.put(values) {
-            Ok(edit) => dialog.queue.push_back(edit),
+            Ok(edit) => {
+                if let ConfigEdit::PutBackend { id, .. } = &edit {
+                    row.written_as = Some(id.clone());
+                }
+                dialog.queue.push_back(edit);
+            }
             Err(reason) => row.error = Some(reason),
         }
     }

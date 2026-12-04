@@ -26,9 +26,11 @@ use std::path::Path;
 
 use super::App;
 use crate::config_file::{
-    AppliedConfig, ConfigEdit, ConfigEvent, ConfigFile, ConfigFileError, ConfigProblem,
-    ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, ProblemAt, WriteRefusal,
+    AppliedConfig, BackendEntry, ConfigEdit, ConfigEvent, ConfigFile, ConfigFileError,
+    ConfigProblem, ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, ProblemAt,
+    WriteRefusal,
 };
+use crate::ids::BackendId;
 use crate::link_opener::LinkOpener;
 use crate::notify_event::NotifyEvent;
 use crate::worktree_path::WorktreePattern;
@@ -386,6 +388,17 @@ impl SettingsDialog {
         }
     }
 
+    /// Makes the row that wrote the backend `id` a row of that backend, so a row renamed or
+    /// added, and edited further while its write was out, stays one backend of the file.
+    fn written_backend(&mut self, id: &BackendId, entry: &BackendEntry) {
+        for row in &mut self.backends {
+            if row.written_as.as_ref() == Some(id) {
+                row.written_as = None;
+                row.original = Some((id.clone(), entry.clone()));
+            }
+        }
+    }
+
     /// The edit of the write in flight, when `request` is that write, which is then no
     /// longer in flight.
     fn answered(&mut self, request: ConfigRequestId) -> Option<ConfigEdit> {
@@ -597,19 +610,19 @@ impl App {
 
     /// Takes up a written file: it applies and becomes the dialog's.
     fn config_written(&mut self, request: ConfigRequestId, snapshot: ConfigSnapshot) {
-        if self
-            .settings_dialog
-            .as_mut()
-            .and_then(|dialog| dialog.answered(request))
-            .is_none()
-        {
+        let Some(dialog) = &mut self.settings_dialog else {
             return;
+        };
+        let Some(edit) = dialog.answered(request) else {
+            return;
+        };
+        if let ConfigEdit::PutBackend { id, entry, .. } = edit {
+            dialog.written_backend(&id, &entry);
         }
-        if let Ok(applied) = &snapshot.applied {
-            self.apply_config(applied.clone());
-        }
-        if let Some(dialog) = &mut self.settings_dialog {
-            dialog.take(snapshot);
+        let applied = snapshot.applied.clone().ok();
+        dialog.take(snapshot);
+        if let Some(applied) = applied {
+            self.apply_config(applied);
         }
     }
 

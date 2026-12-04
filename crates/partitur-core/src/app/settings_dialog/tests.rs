@@ -16,7 +16,7 @@ use crate::config_file::{
     AppliedConfig, BackendEntry, ConfigEdit, ConfigEvent, ConfigFileError, ConfigProblem,
     ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, ProblemAt, Thinking, WriteRefusal,
 };
-use crate::ids::BackendInfo;
+use crate::ids::{BackendId, BackendInfo};
 use crate::notify_event::NotifyEvent;
 use crate::session::Scope;
 use crate::settings::{Level, SettingsLayer};
@@ -1413,4 +1413,94 @@ fn a_fix_of_the_problem_setting_is_written() {
 
         assert_eq!(dialog.writes().len(), 1, "{field:?}");
     }
+}
+
+/// The rows as `(original, name)`.
+fn row_names(dialog: &Dialog) -> Vec<(Option<BackendId>, String)> {
+    dialog
+        .shown()
+        .backend_drafts()
+        .iter()
+        .map(|row| (row.original().cloned(), row.name.clone()))
+        .collect()
+}
+
+#[test]
+fn a_rename_edited_on_while_written_stays_one_backend() {
+    let mut dialog = opened(snapshot(1, values()));
+    dialog.app().edit_backend(0, BackendPart::Name, "ab".into());
+    dialog.app().commit_backend(0);
+    dialog.answer_check(true);
+    assert_eq!(
+        dialog.written().1,
+        ConfigEdit::PutBackend {
+            previous: Some(backend_id("claude")),
+            id: backend_id("ab"),
+            entry: entry("claude-agent-acp"),
+        }
+    );
+
+    dialog
+        .app()
+        .edit_backend(0, BackendPart::Name, "abc".into());
+    dialog.answer_written(snapshot(
+        2,
+        ConfigValues {
+            backends: vec![(backend_id("ab"), entry("claude-agent-acp"))],
+            ..values()
+        },
+    ));
+
+    assert_eq!(
+        row_names(&dialog),
+        vec![(Some(backend_id("ab")), "abc".to_owned())]
+    );
+    dialog.app().commit_backend(0);
+    dialog.answer_check(true);
+    let (_, edit, expected) = dialog.written();
+    assert_eq!(
+        edit,
+        ConfigEdit::PutBackend {
+            previous: Some(backend_id("ab")),
+            id: backend_id("abc"),
+            entry: entry("claude-agent-acp"),
+        }
+    );
+    assert_eq!(expected, Fingerprint(2));
+}
+
+#[test]
+fn a_new_backend_edited_on_while_written_stays_one_backend() {
+    let mut dialog = opened(snapshot(1, values()));
+    dialog.app().add_backend();
+    dialog
+        .app()
+        .edit_backend(1, BackendPart::Name, "work".into());
+    dialog
+        .app()
+        .edit_backend(1, BackendPart::Command, "agent".into());
+    dialog.app().commit_backend(1);
+    dialog.answer_check(true);
+
+    dialog
+        .app()
+        .edit_backend(1, BackendPart::Name, "workx".into());
+    dialog.answer_written(snapshot(
+        2,
+        ConfigValues {
+            backends: vec![
+                (backend_id("claude"), entry("claude-agent-acp")),
+                (backend_id("work"), entry("agent")),
+            ],
+            ..values()
+        },
+    ));
+
+    assert_eq!(
+        row_names(&dialog),
+        vec![
+            (Some(backend_id("claude")), "claude".to_owned()),
+            (Some(backend_id("work")), "workx".to_owned()),
+        ]
+    );
 }
