@@ -1289,3 +1289,111 @@ fn backends_and_models_include_waiting_rules() {
     assert_eq!(pages.page().models(), Some(names(&["claude/opus"])));
     assert_eq!(pages.page().unsaved(), 2);
 }
+
+/// The failure of a waiting edit the file no longer lets be made.
+const NOT_EDITABLE: &str =
+    "settings.toml changed and no longer lets this change be made — not saved";
+
+#[test]
+fn a_reload_onto_a_broken_file_drops_the_waiting_edits_it_locks() {
+    let mut pages = opened_on(ProjectValues::default());
+    let project = pages.project.clone();
+    let before = pages.kept();
+    pages.set(&api(), SettingField::LinkOpener, "firefox");
+    pages.choose(&Scope::Project, false);
+    pages.refuse(WriteRefusal::Conflict);
+
+    pages.app().reload_project_settings(&project);
+    let at = ProjectProblemAt::Setting {
+        scope: api(),
+        key: ProjectKey::FileOpener,
+    };
+    pages.answer_read(broken(&project, 2, ProjectValues::default(), at));
+
+    assert_eq!(pages.writes().len(), 1);
+    assert_eq!(pages.kept(), before);
+    assert!(pages.kept().unwrap().is_ok());
+    assert_eq!(pages.page().failure(), Some(NOT_EDITABLE));
+    assert!(pages.notify(&Scope::Project).inherited);
+    assert_eq!(pages.page().unsaved(), 1);
+}
+
+#[test]
+fn a_dialog_opened_again_onto_a_broken_file_drops_the_waiting_edits_it_locks() {
+    let mut pages = opened_on(ProjectValues::default());
+    let project = pages.project.clone();
+    let before = pages.kept();
+    pages.set(&api(), SettingField::LinkOpener, "firefox");
+    let request = pages.write_request();
+    pages.choose(&Scope::Project, false);
+    pages.app().close_settings();
+    pages.app().open_settings();
+    let at = ProjectProblemAt::Setting {
+        scope: api(),
+        key: ProjectKey::FileOpener,
+    };
+    pages.answer_read(broken(&project, 2, ProjectValues::default(), at));
+
+    pages
+        .app()
+        .apply_project_settings_event(ProjectSettingsEvent::Refused {
+            request,
+            project: project.clone(),
+            reason: WriteRefusal::Invalid("no good".into()),
+        });
+
+    assert_eq!(pages.writes().len(), 1);
+    assert_eq!(pages.kept(), before);
+    assert_eq!(pages.page().failure(), Some(NOT_EDITABLE));
+    // The edits of a closed dialog still go out while the file lets them be made.
+    let mut pages = opened_on(ProjectValues::default());
+    pages.set(&api(), SettingField::LinkOpener, "firefox");
+    pages.choose(&Scope::Project, false);
+    pages.app().close_settings();
+    let written = snapshot(&pages.project.clone(), 2, ProjectValues::default());
+    pages.answer_written(written);
+    assert_eq!(pages.writes().len(), 2);
+}
+
+#[test]
+fn a_rules_edit_goes_out_only_while_both_its_keys_can_be_edited() {
+    let rules = || ProjectEdit::Rules {
+        backends: Some(names(&["claude"])),
+        models: None,
+    };
+    let queue = |pages: &mut Pages| {
+        let project = pages.project.clone();
+        let page = pages
+            .fixture
+            .app
+            .settings_dialog
+            .as_mut()
+            .unwrap()
+            .projects
+            .get_mut(&project)
+            .unwrap();
+        page.writes.push(ProjectWaiting::new(rules()));
+        pages.app().pump_project(&project);
+    };
+    let mut pages = opened_on(ProjectValues::default());
+    queue(&mut pages);
+    assert_eq!(pages.writes(), [(rules(), Fingerprint(1))]);
+
+    let mut pages = pages_on_broken(ProjectKey::Backends);
+    queue(&mut pages);
+    assert!(pages.writes().is_empty());
+    assert_eq!(pages.page().failure(), Some(NOT_EDITABLE));
+}
+
+/// The dialog opened on a file whose problem lies at `key` of the project's section.
+fn pages_on_broken(key: ProjectKey) -> Pages {
+    let mut pages = pages();
+    let project = pages.project.clone();
+    pages.app().open_settings();
+    let at = ProjectProblemAt::Setting {
+        scope: Scope::Project,
+        key,
+    };
+    pages.answer_read(broken(&project, 1, ProjectValues::default(), at));
+    pages
+}

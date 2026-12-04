@@ -17,8 +17,12 @@
 //! edited, and a file that cannot be read, or whose problem lies in the file as a whole or in
 //! a repository the project does not have, none.
 //!
-//! Closing a project drops its page's drafts and waiting edits; the page goes at once, or
-//! once its write in flight is answered. Closing the dialog drops every page's drafts; a page
+//! A waiting edit that the file, as read or written meanwhile, no longer lets be made is
+//! dropped instead of written, and the page's failure says so.
+//!
+//! Closing a project drops its page's drafts and waiting edits, even a `notify` change the
+//! page already showed as made; the page goes at once, or once its write in flight is
+//! answered. Closing the dialog drops every page's drafts; a page
 //! whose write is in flight stays until it and the edits behind it are answered.
 
 use std::path::Path;
@@ -30,6 +34,7 @@ use crate::file_opener::FileOpener;
 use crate::ids::{ProjectId, RepositoryId};
 use crate::link_opener::LinkOpener;
 use crate::notify_event::NotifyEvent;
+use crate::project::Project;
 use crate::project_settings_file::{
     LayerValues, ProjectEdit, ProjectKey, ProjectProblem, ProjectProblemAt, ProjectSettingsEvent,
     ProjectSettingsFile, ProjectSnapshot, ProjectValues,
@@ -38,6 +43,9 @@ use crate::session::Scope;
 use crate::worktree_path::WorktreePattern;
 
 use super::writes::WriteQueue;
+
+/// Why a waiting edit was dropped: the file as last read or written no longer lets it be made.
+const NOT_EDITABLE: &str = "settings.toml changed and no longer lets this change be made";
 
 /// One open project in the dialog's sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -358,25 +366,7 @@ impl App {
     /// does not have lies in the file as a whole, as no page shows that repository.
     #[must_use]
     pub fn project_problem(&self, project: &ProjectId) -> Option<ProjectProblem> {
-        let problem = self
-            .project_page(project)?
-            .snapshot
-            .as_ref()?
-            .applied
-            .as_ref()
-            .err()?;
-        let shown = match &problem.at {
-            ProjectProblemAt::Setting { scope, .. } => self.has_scope(project, scope),
-            ProjectProblemAt::File => true,
-        };
-        Some(if shown {
-            problem.clone()
-        } else {
-            ProjectProblem {
-                at: ProjectProblemAt::File,
-                ..problem.clone()
-            }
-        })
+        problem_in(&self.projects, project, self.project_page(project)?)
     }
 
     /// Whether `key` of `scope`'s section of `project`'s file can be edited now: everything
@@ -385,18 +375,8 @@ impl App {
     /// problem lies in the file as a whole.
     #[must_use]
     pub fn project_editable(&self, project: &ProjectId, scope: &Scope, key: ProjectKey) -> bool {
-        let read = self
-            .project_page(project)
-            .is_some_and(|page| page.snapshot.is_some());
-        let allowed = *scope == Scope::Project || key.at_repository();
-        if !read || !allowed || !self.has_scope(project, scope) {
-            return false;
-        }
-        match self.project_problem(project).map(|problem| problem.at) {
-            None => true,
-            Some(ProjectProblemAt::Setting { scope: at, key: of }) => at == *scope && of == key,
-            Some(ProjectProblemAt::File) => false,
-        }
+        self.project_page(project)
+            .is_some_and(|page| editable_in(&self.projects, project, page, scope, key))
     }
 
     /// What `field` of `scope`'s section falls back to while it is unset: on a repository
@@ -625,20 +605,6 @@ impl App {
         self.settings().and_then(|dialog| dialog.project(project))
     }
 
-    /// Whether `project` has a section for `scope`: the project's own, or one of its
-    /// repositories'.
-    fn has_scope(&self, project: &ProjectId, scope: &Scope) -> bool {
-        match scope {
-            Scope::Project => true,
-            Scope::Repository(id) => self
-                .projects
-                .iter()
-                .filter(|known| known.id == *project)
-                .flat_map(|known| &known.repositories)
-                .any(|repository| repository.id == *id),
-        }
-    }
-
     /// Gives `project` a page that shows, keeping the write in flight of one it had, and reads
     /// its file.
     fn read_page(&mut self, project: &ProjectId) {
@@ -667,7 +633,9 @@ impl App {
         self.pump_project(project);
     }
 
-    /// Sends the next waiting edit of `project`'s page, when it can go out.
+    /// Sends the next waiting edit of `project`'s page, when it can go out. An edit the file
+    /// as the page has it no longer lets be made, as it waited across a read or a write that
+    /// found the file broken, is dropped with the page's failure saying so.
     fn pump_project(&mut self, project: &ProjectId) {
         let Some(page) = self
             .settings_dialog
@@ -677,13 +645,20 @@ impl App {
             return;
         };
         let fingerprint = page.snapshot.as_ref().map(|snapshot| snapshot.fingerprint);
-        let Some((waiting, fingerprint)) = page.writes.next(fingerprint) else {
-            return;
-        };
-        let request = next_request(&mut self.next_config);
-        self.project_files
-            .write(request, project.clone(), waiting.edit.clone(), fingerprint);
-        page.writes.sent(request, waiting);
+        while let Some((waiting, fingerprint)) = page.writes.next(fingerprint) {
+            if edit_allowed(&self.projects, project, page, &waiting.edit) {
+                let request = next_request(&mut self.next_config);
+                self.project_files.write(
+                    request,
+                    project.clone(),
+                    waiting.edit.clone(),
+                    fingerprint,
+                );
+                page.writes.sent(request, waiting);
+                return;
+            }
+            page.failure = Some(format!("{NOT_EDITABLE}{NOT_SAVED}"));
+        }
     }
 
     /// Takes up a read: a file that applies replaces the project's settings, the file becomes
@@ -787,6 +762,79 @@ impl App {
             WriteRefusal::Invalid(reason) | WriteRefusal::Io(reason) => {
                 page.refuse(&waiting.edit, format!("{reason}{NOT_SAVED}"));
             }
+        }
+    }
+}
+
+/// Whether `project`, among `projects`, has a section for `scope`: the project's own, or one
+/// of its repositories'.
+fn has_scope(projects: &[Project], project: &ProjectId, scope: &Scope) -> bool {
+    match scope {
+        Scope::Project => true,
+        Scope::Repository(id) => projects
+            .iter()
+            .filter(|known| known.id == *project)
+            .flat_map(|known| &known.repositories)
+            .any(|repository| repository.id == *id),
+    }
+}
+
+/// Why the file of `project`'s `page` does not apply, a problem at a repository the project
+/// does not have counting as one of the file as a whole.
+fn problem_in(
+    projects: &[Project],
+    project: &ProjectId,
+    page: &ProjectPage,
+) -> Option<ProjectProblem> {
+    let problem = page.snapshot.as_ref()?.applied.as_ref().err()?;
+    let shown = match &problem.at {
+        ProjectProblemAt::Setting { scope, .. } => has_scope(projects, project, scope),
+        ProjectProblemAt::File => true,
+    };
+    Some(if shown {
+        problem.clone()
+    } else {
+        ProjectProblem {
+            at: ProjectProblemAt::File,
+            ..problem.clone()
+        }
+    })
+}
+
+/// Whether `key` of `scope`'s section can be edited in the file of `project`'s `page`, as
+/// [`App::project_editable`] describes.
+fn editable_in(
+    projects: &[Project],
+    project: &ProjectId,
+    page: &ProjectPage,
+    scope: &Scope,
+    key: ProjectKey,
+) -> bool {
+    let allowed = *scope == Scope::Project || key.at_repository();
+    if page.snapshot.is_none() || !allowed || !has_scope(projects, project, scope) {
+        return false;
+    }
+    match problem_in(projects, project, page).map(|problem| problem.at) {
+        None => true,
+        Some(ProjectProblemAt::Setting { scope: at, key: of }) => at == *scope && of == key,
+        Some(ProjectProblemAt::File) => false,
+    }
+}
+
+/// Whether the file of `project`'s `page` lets `edit` be made.
+fn edit_allowed(
+    projects: &[Project],
+    project: &ProjectId,
+    page: &ProjectPage,
+    edit: &ProjectEdit,
+) -> bool {
+    let editable = |scope: &Scope, key| editable_in(projects, project, page, scope, key);
+    match edit {
+        ProjectEdit::Text { scope, field, .. } => editable(scope, ProjectKey::of(*field)),
+        ProjectEdit::Notify { scope, .. } => editable(scope, ProjectKey::Notify),
+        ProjectEdit::Rules { .. } => {
+            editable(&Scope::Project, ProjectKey::Backends)
+                && editable(&Scope::Project, ProjectKey::Models)
         }
     }
 }
