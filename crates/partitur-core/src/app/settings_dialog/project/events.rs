@@ -53,7 +53,7 @@ impl App {
         };
         let fingerprint = page.snapshot.as_ref().map(|snapshot| snapshot.fingerprint);
         while let Some((waiting, fingerprint)) = page.writes.next(fingerprint) {
-            if edit_allowed(&self.projects, project, page, &waiting.edit) {
+            if edit_allowed(&self.projects, &self.backends, project, page, &waiting.edit) {
                 let request = next_request(&mut self.next_config);
                 self.project_files.write(
                     request,

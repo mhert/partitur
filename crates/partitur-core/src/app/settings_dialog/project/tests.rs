@@ -1356,7 +1356,7 @@ fn a_dialog_opened_again_onto_a_broken_file_drops_the_waiting_edits_it_locks() {
 }
 
 #[test]
-fn a_rules_edit_goes_out_only_while_both_its_keys_can_be_edited() {
+fn a_waiting_rules_edit_goes_out_while_the_file_lets_its_keys_be_edited() {
     let rules = || ProjectEdit::Rules {
         backends: Some(names(&["claude"])),
         models: None,
@@ -1379,7 +1379,14 @@ fn a_rules_edit_goes_out_only_while_both_its_keys_can_be_edited() {
     queue(&mut pages);
     assert_eq!(pages.writes(), [(rules(), Fingerprint(1))]);
 
-    let mut pages = pages_on_broken(ProjectKey::Backends);
+    // A problem at either key lets the edit that writes both go out, as it may fix it.
+    for key in [ProjectKey::Backends, ProjectKey::Models] {
+        let mut pages = pages_on_broken(key);
+        queue(&mut pages);
+        assert_eq!(pages.writes(), [(rules(), Fingerprint(1))]);
+    }
+
+    let mut pages = pages_on_broken(ProjectKey::LinkOpener);
     queue(&mut pages);
     assert!(pages.writes().is_empty());
     assert_eq!(pages.page().failure(), Some(NOT_EDITABLE));

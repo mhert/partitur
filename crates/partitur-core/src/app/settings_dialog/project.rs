@@ -31,7 +31,7 @@ use super::{Draft, SettingField, SettingsDialog, next_request, shown, typed};
 use crate::app::App;
 use crate::config_file::{ConfigFileError, ConfigRequestId};
 use crate::file_opener::FileOpener;
-use crate::ids::{ProjectId, RepositoryId};
+use crate::ids::{BackendInfo, ProjectId, RepositoryId};
 use crate::link_opener::LinkOpener;
 use crate::notify_event::NotifyEvent;
 use crate::project::Project;
@@ -42,6 +42,7 @@ use crate::project_settings_file::{
 use crate::session::Scope;
 use crate::worktree_path::WorktreePattern;
 
+use super::rules::rules_problem;
 use super::writes::WriteQueue;
 
 /// Why a waiting edit was dropped: the file as last read or written no longer lets it be made.
@@ -124,7 +125,7 @@ pub struct ProjectPage {
     /// The write in flight and the edits waiting for it.
     pub(super) writes: WriteQueue<ProjectWaiting>,
     /// Why the last write of a change without a draft was not saved.
-    failure: Option<String>,
+    pub(super) failure: Option<String>,
 }
 
 impl ProjectPage {
@@ -177,7 +178,7 @@ impl ProjectPage {
         self.writes.conflict()
     }
 
-    /// Why the last write of a `notify` change was not saved.
+    /// Why the last change without a draft, of `notify`, `backends` or `models`, was not saved.
     #[must_use]
     pub fn failure(&self) -> Option<&str> {
         self.failure.as_deref()
@@ -362,21 +363,31 @@ impl App {
             .collect()
     }
 
-    /// Why the file of `project`'s page does not apply. A problem at a repository the project
-    /// does not have lies in the file as a whole, as no page shows that repository.
+    /// Why the file of `project`'s page does not apply: the problem its reading found, else
+    /// why its `backends` and `models` do not fit the configured backends, which is checked
+    /// anew on every call so a change of `config.toml` shows at once. A problem at a
+    /// repository the project does not have lies in the file as a whole, as no page shows
+    /// that repository.
     #[must_use]
     pub fn project_problem(&self, project: &ProjectId) -> Option<ProjectProblem> {
-        problem_in(&self.projects, project, self.project_page(project)?)
+        problem_in(
+            &self.projects,
+            &self.backends,
+            project,
+            self.project_page(project)?,
+        )
     }
 
     /// Whether `key` of `scope`'s section of `project`'s file can be edited now: everything
     /// the section may set while the file applies, only the setting its problem lies in while
     /// it does not, and nothing before it was read, while it cannot be read or while its
-    /// problem lies in the file as a whole.
+    /// problem lies in the file as a whole. A problem at `backends` or `models` lets both be
+    /// edited, as one edit writes them together.
     #[must_use]
     pub fn project_editable(&self, project: &ProjectId, scope: &Scope, key: ProjectKey) -> bool {
-        self.project_page(project)
-            .is_some_and(|page| editable_in(&self.projects, project, page, scope, key))
+        self.project_page(project).is_some_and(|page| {
+            editable_in(&self.projects, &self.backends, project, page, scope, key)
+        })
     }
 
     /// What `field` of `scope`'s section falls back to while it is unset: on a repository
@@ -571,7 +582,7 @@ impl App {
     }
 
     /// The page of `project`, while it shows.
-    fn project_page(&self, project: &ProjectId) -> Option<&ProjectPage> {
+    pub(super) fn project_page(&self, project: &ProjectId) -> Option<&ProjectPage> {
         self.settings().and_then(|dialog| dialog.project(project))
     }
 
@@ -617,14 +628,18 @@ fn has_scope(projects: &[Project], project: &ProjectId, scope: &Scope) -> bool {
     }
 }
 
-/// Why the file of `project`'s `page` does not apply, a problem at a repository the project
-/// does not have counting as one of the file as a whole.
+/// Why the file of `project`'s `page` does not apply, over the `configured` backends, as
+/// [`App::project_problem`] describes.
 fn problem_in(
     projects: &[Project],
+    configured: &[BackendInfo],
     project: &ProjectId,
     page: &ProjectPage,
 ) -> Option<ProjectProblem> {
-    let problem = page.snapshot.as_ref()?.applied.as_ref().err()?;
+    let problem = match &page.snapshot.as_ref()?.applied {
+        Ok(settings) => return rules_problem(settings, configured),
+        Err(problem) => problem,
+    };
     let shown = match &problem.at {
         ProjectProblemAt::Setting { scope, .. } => has_scope(projects, project, scope),
         ProjectProblemAt::File => true,
@@ -643,6 +658,7 @@ fn problem_in(
 /// [`App::project_editable`] describes.
 fn editable_in(
     projects: &[Project],
+    configured: &[BackendInfo],
     project: &ProjectId,
     page: &ProjectPage,
     scope: &Scope,
@@ -652,33 +668,40 @@ fn editable_in(
     if page.snapshot.is_none() || !allowed || !has_scope(projects, project, scope) {
         return false;
     }
-    match problem_in(projects, project, page).map(|problem| problem.at) {
+    match problem_in(projects, configured, project, page).map(|problem| problem.at) {
         None => true,
-        Some(ProjectProblemAt::Setting { scope: at, key: of }) => at == *scope && of == key,
+        Some(ProjectProblemAt::Setting { scope: at, key: of }) => {
+            at == *scope && (of == key || (is_rules(of) && is_rules(key)))
+        }
         Some(ProjectProblemAt::File) => false,
     }
 }
 
-/// Whether the file of `project`'s `page` lets `edit` be made.
+/// Whether `key` is one of the two a [`ProjectEdit::Rules`] writes.
+fn is_rules(key: ProjectKey) -> bool {
+    matches!(key, ProjectKey::Backends | ProjectKey::Models)
+}
+
+/// Whether the file of `project`'s `page` lets `edit` be made, over the `configured`
+/// backends.
 fn edit_allowed(
     projects: &[Project],
+    configured: &[BackendInfo],
     project: &ProjectId,
     page: &ProjectPage,
     edit: &ProjectEdit,
 ) -> bool {
-    let editable = |scope: &Scope, key| editable_in(projects, project, page, scope, key);
+    let editable =
+        |scope: &Scope, key| editable_in(projects, configured, project, page, scope, key);
     match edit {
         ProjectEdit::Text { scope, field, .. } => editable(scope, ProjectKey::of(*field)),
         ProjectEdit::Notify { scope, .. } => editable(scope, ProjectKey::Notify),
-        ProjectEdit::Rules { .. } => {
-            editable(&Scope::Project, ProjectKey::Backends)
-                && editable(&Scope::Project, ProjectKey::Models)
-        }
+        ProjectEdit::Rules { .. } => editable(&Scope::Project, ProjectKey::Backends),
     }
 }
 
 /// The page of `project` in the dialog in `slot`, while both show.
-fn shown_page<'a>(
+pub(super) fn shown_page<'a>(
     slot: &'a mut Option<SettingsDialog>,
     project: &ProjectId,
 ) -> Option<&'a mut ProjectPage> {

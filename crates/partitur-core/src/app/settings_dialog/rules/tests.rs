@@ -1,0 +1,743 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use tempfile::TempDir;
+
+use super::{BackendRow, ModelBlock, ModelRow, Shift};
+use crate::app::test_support::{
+    Fixture, attached_session, backend_id, fixture_on, project_dir, proposal_settings, repository,
+    send,
+};
+use crate::backend::{AgentUpdate, ConfigCategory, ConfigChoice, ConfigOption};
+use crate::config_file::{AppliedConfig, ConfigEvent, ConfigSnapshot, ConfigValues, Fingerprint};
+use crate::ids::{BackendId, BackendInfo, ConfigId, ConfigValueId, ProjectId};
+use crate::project_settings_file::{
+    LayerValues, ProjectEdit, ProjectKey, ProjectProblem, ProjectProblemAt, ProjectSettingsEvent,
+    ProjectSnapshot, ProjectValues,
+};
+use crate::session::Scope;
+use crate::settings::SettingsLayer;
+use crate::testing::{
+    ConfigCall, ProjectSettingsCall, ScriptedConfigFile, ScriptedProjectSettingsFile,
+};
+
+const PATH: &str = "/work/shop/.partitur/settings.toml";
+
+/// Configured backends of the given ids, each named as its id.
+fn configured(ids: &[&str]) -> Vec<BackendInfo> {
+    ids.iter()
+        .map(|&id| BackendInfo {
+            id: backend_id(id),
+            name: id.into(),
+            command: format!("agent-{id}"),
+        })
+        .collect()
+}
+
+/// The two configured backends, `work` and `private`, in that order.
+fn work_and_private() -> Vec<BackendInfo> {
+    configured(&["work", "private"])
+}
+
+fn work() -> BackendId {
+    backend_id("work")
+}
+
+fn private() -> BackendId {
+    backend_id("private")
+}
+
+fn list(items: &[&str]) -> Vec<String> {
+    items.iter().map(|&item| item.to_owned()).collect()
+}
+
+/// The items of `list`, borrowed.
+fn strs(list: Option<&Vec<String>>) -> Option<Vec<&str>> {
+    list.map(|items| items.iter().map(String::as_str).collect())
+}
+
+/// A valid read of the project's file with `fingerprint` whose `[project]` sets `backends`
+/// and `models` where given.
+fn snapshot(
+    project: &ProjectId,
+    fingerprint: u64,
+    backends: Option<Vec<String>>,
+    models: Option<Vec<String>>,
+) -> ProjectSnapshot {
+    let (b, m) = (strs(backends.as_ref()), strs(models.as_ref()));
+    let applied = Ok(proposal_settings(b.as_deref(), m.as_deref()));
+    ProjectSnapshot {
+        project: project.clone(),
+        path: PathBuf::from(PATH),
+        fingerprint: Fingerprint(fingerprint),
+        values: ProjectValues {
+            project: LayerValues {
+                backends,
+                models,
+                ..LayerValues::default()
+            },
+            ..ProjectValues::default()
+        },
+        applied,
+    }
+}
+
+/// An app on the `work` and `private` backends with the project `api` open, the dialog
+/// open on its page and both ports recording their calls.
+struct Page {
+    fixture: Fixture,
+    port: ScriptedProjectSettingsFile,
+    config: ScriptedConfigFile,
+    project: ProjectId,
+    _dir: TempDir,
+}
+
+/// The page opened on a file whose `[project]` sets `backends` and `models` where given.
+fn opened(backends: Option<&[&str]>, models: Option<&[&str]>) -> Page {
+    let mut page = unread();
+    let read = snapshot(&page.project, 1, backends.map(list), models.map(list));
+    page.answer_read(read);
+    page
+}
+
+/// The page opened, its file not read yet.
+fn unread() -> Page {
+    let mut fixture = fixture_on(
+        crate::testing::MemoryStore::new(),
+        work_and_private(),
+        work(),
+    );
+    let port = ScriptedProjectSettingsFile::new();
+    fixture
+        .app
+        .set_project_settings_file(Box::new(port.clone()));
+    let config = ScriptedConfigFile::new();
+    fixture.app.set_config_file(Box::new(config.clone()));
+    let dir = project_dir(&["api"]);
+    let project = fixture.open(dir.path());
+    fixture.app.open_settings();
+    Page {
+        fixture,
+        port,
+        config,
+        project,
+        _dir: dir,
+    }
+}
+
+impl Page {
+    fn rows(&self) -> Vec<BackendRow> {
+        self.fixture.app.project_backend_rows(&self.project)
+    }
+
+    fn blocks(&self) -> Vec<ModelBlock> {
+        self.fixture.app.project_model_blocks(&self.project)
+    }
+
+    fn toggle(&mut self, entry: &str) {
+        let project = self.project.clone();
+        self.fixture.app.toggle_project_backend(&project, entry);
+    }
+
+    fn shift(&mut self, entry: &str, shift: Shift) {
+        let project = self.project.clone();
+        self.fixture
+            .app
+            .move_project_backend(&project, entry, shift);
+    }
+
+    fn toggle_model(&mut self, backend: &BackendId, model: &str) {
+        let project = self.project.clone();
+        self.fixture
+            .app
+            .toggle_project_model(&project, backend, model);
+    }
+
+    fn add_model(&mut self, backend: &BackendId, model: &str) {
+        let project = self.project.clone();
+        self.fixture.app.add_project_model(&project, backend, model);
+    }
+
+    fn problem(&self) -> Option<ProjectProblem> {
+        self.fixture.app.project_problem(&self.project)
+    }
+
+    fn editable(&self, scope: &Scope, key: ProjectKey) -> bool {
+        self.fixture.app.project_editable(&self.project, scope, key)
+    }
+
+    fn failure(&self) -> Option<String> {
+        self.fixture
+            .app
+            .settings()
+            .unwrap()
+            .project(&self.project)
+            .unwrap()
+            .failure()
+            .map(str::to_owned)
+    }
+
+    fn writes(&self) -> Vec<ProjectEdit> {
+        self.port
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                ProjectSettingsCall::Write(_, _, edit, _) => Some(edit),
+                ProjectSettingsCall::Read(..) => None,
+            })
+            .collect()
+    }
+
+    /// Answers the last read of the project with `snapshot`.
+    fn answer_read(&mut self, snapshot: ProjectSnapshot) {
+        let request = self
+            .port
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|call| match call {
+                ProjectSettingsCall::Read(request, _) => Some(request),
+                ProjectSettingsCall::Write(..) => None,
+            })
+            .unwrap();
+        self.fixture
+            .app
+            .apply_project_settings_event(ProjectSettingsEvent::Read {
+                request,
+                project: self.project.clone(),
+                outcome: Ok(snapshot),
+            });
+    }
+
+    /// Answers the last write with the file it makes, a valid one.
+    fn answer_write(&mut self) {
+        let (request, edit, Fingerprint(before)) = self
+            .port
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|call| match call {
+                ProjectSettingsCall::Write(request, _, edit, expected) => {
+                    Some((request, edit, expected))
+                }
+                ProjectSettingsCall::Read(..) => None,
+            })
+            .unwrap();
+        let ProjectEdit::Rules { backends, models } = edit else {
+            panic!("not a rules edit: {edit:?}");
+        };
+        let snapshot = snapshot(&self.project, before + 1, backends, models);
+        self.fixture
+            .app
+            .apply_project_settings_event(ProjectSettingsEvent::Written { request, snapshot });
+    }
+
+    /// Makes the `work` backend report the models `choices`, as `(id, name)`.
+    fn cache_work_models(&mut self, choices: &[(&str, &str)]) {
+        let project = self.project.clone();
+        let session = attached_session(&mut self.fixture, &project, Scope::Project);
+        send(
+            &mut self.fixture,
+            &session,
+            AgentUpdate::ConfigOptions(vec![ConfigOption {
+                id: ConfigId::new("model"),
+                name: "Model".into(),
+                category: ConfigCategory::Model,
+                current: ConfigValueId::new(choices[0].0),
+                choices: choices
+                    .iter()
+                    .map(|&(id, name)| ConfigChoice {
+                        id: ConfigValueId::new(id),
+                        name: name.into(),
+                    })
+                    .collect(),
+            }]),
+        );
+    }
+}
+
+fn rules(backends: Option<&[&str]>, models: Option<&[&str]>) -> ProjectEdit {
+    ProjectEdit::Rules {
+        backends: backends.map(list),
+        models: models.map(list),
+    }
+}
+
+fn checked(entry: &str, name: &str) -> BackendRow {
+    BackendRow {
+        entry: entry.into(),
+        name: name.into(),
+        checked: true,
+        configured: true,
+    }
+}
+
+fn unchecked(id: &str) -> BackendRow {
+    BackendRow {
+        entry: id.into(),
+        name: id.into(),
+        checked: false,
+        configured: true,
+    }
+}
+
+fn row(model: &str, label: &str, checked: bool) -> ModelRow {
+    ModelRow {
+        model: model.into(),
+        label: label.into(),
+        checked,
+    }
+}
+
+/// The backends of the blocks, in order.
+fn block_backends(blocks: &[ModelBlock]) -> Vec<BackendId> {
+    blocks.iter().map(|block| block.backend.clone()).collect()
+}
+
+#[test]
+fn rows_list_checked_backends_in_order_then_the_rest() {
+    let unset = opened(None, None);
+    assert_eq!(unset.rows(), vec![unchecked("work"), unchecked("private")]);
+
+    let one = opened(Some(&["PRIVATE"]), None);
+    assert_eq!(
+        one.rows(),
+        vec![checked("PRIVATE", "private"), unchecked("work")]
+    );
+
+    let both = opened(Some(&["private", "Work", "private"]), None);
+    assert_eq!(
+        both.rows(),
+        vec![checked("private", "private"), checked("Work", "work")]
+    );
+}
+
+#[test]
+fn an_unconfigured_backend_shows_checked_with_a_warning() {
+    let mut page = opened(Some(&["ghost", "work"]), None);
+
+    assert_eq!(
+        page.rows(),
+        vec![
+            BackendRow {
+                entry: "ghost".into(),
+                name: "ghost".into(),
+                checked: true,
+                configured: false,
+            },
+            checked("work", "work"),
+            unchecked("private"),
+        ]
+    );
+    assert_eq!(
+        page.problem().map(|problem| problem.at),
+        Some(ProjectProblemAt::Setting {
+            scope: Scope::Project,
+            key: ProjectKey::Backends,
+        })
+    );
+
+    // Still not valid, but a step towards the fix.
+    page.toggle("work");
+    assert_eq!(page.writes(), vec![rules(Some(&["ghost"]), None)]);
+    page.answer_write();
+    page.toggle("GHOST");
+    assert_eq!(page.writes()[1], rules(None, None));
+    assert_eq!(page.failure(), None);
+}
+
+#[test]
+fn checking_appends_and_unchecking_the_last_removes_the_key() {
+    let mut page = opened(Some(&["work"]), None);
+
+    page.toggle("private");
+    assert_eq!(page.writes(), vec![rules(Some(&["work", "private"]), None)]);
+    assert_eq!(
+        page.rows(),
+        vec![checked("work", "work"), checked("private", "private")]
+    );
+    page.answer_write();
+    page.toggle("work");
+    page.answer_write();
+    page.toggle("private");
+
+    assert_eq!(
+        page.writes(),
+        vec![
+            rules(Some(&["work", "private"]), None),
+            rules(Some(&["private"]), None),
+            rules(None, None),
+        ]
+    );
+}
+
+#[test]
+fn moving_reorders_the_checked_backends() {
+    let mut page = opened(Some(&["work", "private"]), None);
+
+    page.shift("work", Shift::Up);
+    page.shift("private", Shift::Down);
+    page.shift("ghost", Shift::Up);
+    assert_eq!(page.writes(), vec![]);
+
+    page.shift("private", Shift::Up);
+    assert_eq!(page.writes(), vec![rules(Some(&["private", "work"]), None)]);
+    assert_eq!(
+        page.rows(),
+        vec![checked("private", "private"), checked("work", "work")]
+    );
+    page.answer_write();
+    page.shift("PRIVATE", Shift::Down);
+    assert_eq!(page.writes()[1], rules(Some(&["work", "private"]), None));
+}
+
+#[test]
+fn unchecking_a_backend_removes_its_models_in_the_same_write() {
+    let mut page = opened(
+        Some(&["work", "private"]),
+        Some(&["work/a", "WORK/b", "private/x"]),
+    );
+
+    page.toggle("work");
+
+    assert_eq!(
+        page.writes(),
+        vec![rules(Some(&["private"]), Some(&["private/x"]))]
+    );
+    page.answer_write();
+    page.toggle("work");
+    assert_eq!(
+        page.writes()[1],
+        rules(Some(&["private", "work"]), Some(&["private/x"]))
+    );
+}
+
+#[test]
+fn restricting_backends_drops_models_of_backends_no_longer_allowed() {
+    let mut page = opened(None, Some(&["work/a", "private/b"]));
+
+    page.toggle("work");
+
+    assert_eq!(
+        page.writes(),
+        vec![rules(Some(&["work"]), Some(&["work/a"]))]
+    );
+}
+
+#[test]
+fn model_blocks_follow_the_allowed_backends() {
+    let unset = opened(None, None);
+    assert_eq!(block_backends(&unset.blocks()), vec![work(), private()]);
+    assert_eq!(
+        unset.blocks()[1],
+        ModelBlock {
+            backend: private(),
+            name: "private".into(),
+            rows: Vec::new(),
+            cached: false,
+        }
+    );
+
+    let one = opened(Some(&["private"]), None);
+    assert_eq!(block_backends(&one.blocks()), vec![private()]);
+
+    let ordered = opened(Some(&["Private", "ghost", "work"]), None);
+    assert_eq!(block_backends(&ordered.blocks()), vec![private(), work()]);
+
+    let none = opened(Some(&[]), None);
+    assert_eq!(none.blocks(), vec![]);
+}
+
+#[test]
+fn a_cached_model_is_written_by_its_id() {
+    let mut page = opened(None, None);
+    page.cache_work_models(&[("opus-id", "Opus"), ("sonnet-id", "Sonnet")]);
+
+    assert_eq!(
+        page.blocks()[0],
+        ModelBlock {
+            backend: work(),
+            name: "work".into(),
+            rows: vec![
+                row("opus-id", "Opus", false),
+                row("sonnet-id", "Sonnet", false),
+            ],
+            cached: true,
+        }
+    );
+    page.toggle_model(&work(), "opus-id");
+
+    assert_eq!(page.writes(), vec![rules(None, Some(&["work/opus-id"]))]);
+    assert_eq!(
+        page.blocks()[0].rows,
+        vec![
+            row("opus-id", "Opus", true),
+            row("sonnet-id", "Sonnet", false)
+        ]
+    );
+}
+
+#[test]
+fn an_existing_entry_keeps_its_spelling() {
+    let mut page = opened(None, Some(&["Work/opus"]));
+    page.cache_work_models(&[("opus-id", "Opus"), ("sonnet-id", "Sonnet")]);
+    assert_eq!(
+        page.blocks()[0].rows,
+        vec![
+            row("opus-id", "Opus", true),
+            row("sonnet-id", "Sonnet", false)
+        ]
+    );
+
+    page.toggle_model(&work(), "sonnet-id");
+    page.answer_write();
+    page.toggle_model(&work(), "opus-id");
+
+    assert_eq!(
+        page.writes(),
+        vec![
+            rules(None, Some(&["Work/opus", "work/sonnet-id"])),
+            rules(None, Some(&["work/sonnet-id"])),
+        ]
+    );
+}
+
+#[test]
+fn an_uncached_entry_stays_a_checked_row() {
+    let mut page = opened(None, Some(&["work/legacy", "private/legacy"]));
+    page.cache_work_models(&[("opus-id", "Opus")]);
+
+    assert_eq!(
+        page.blocks()[0].rows,
+        vec![row("opus-id", "Opus", false), row("legacy", "legacy", true)]
+    );
+    assert_eq!(
+        page.blocks()[1],
+        ModelBlock {
+            backend: private(),
+            name: "private".into(),
+            rows: vec![row("legacy", "legacy", true)],
+            cached: false,
+        }
+    );
+    page.toggle_model(&work(), "LEGACY");
+    assert_eq!(page.writes(), vec![rules(None, Some(&["private/legacy"]))]);
+}
+
+#[test]
+fn nothing_cached_offers_only_add_model() {
+    let mut page = opened(None, None);
+
+    let block = &page.blocks()[1];
+    assert!(!block.cached);
+    assert_eq!(block.rows, vec![]);
+
+    page.add_model(&private(), " gpt-5 ");
+    assert_eq!(page.writes(), vec![rules(None, Some(&["private/gpt-5"]))]);
+}
+
+#[test]
+fn adding_a_blank_model_writes_nothing() {
+    let mut page = opened(None, Some(&["work/opus-id"]));
+    page.cache_work_models(&[("opus-id", "Opus")]);
+
+    page.add_model(&work(), "  ");
+    page.add_model(&work(), "OPUS");
+    page.add_model(&work(), "opus-id");
+    assert_eq!(page.writes(), vec![]);
+
+    page.add_model(&work(), "haiku");
+    assert_eq!(
+        page.writes(),
+        vec![rules(None, Some(&["work/opus-id", "work/haiku"]))]
+    );
+}
+
+/// A `config.toml` snapshot whose backends are `ids`, the first the default.
+fn config_with(fingerprint: u64, ids: &[&str]) -> ConfigSnapshot {
+    let backends = configured(ids);
+    ConfigSnapshot {
+        path: PathBuf::from("/home/me/.config/partitur/config.toml"),
+        fingerprint: Fingerprint(fingerprint),
+        values: ConfigValues {
+            worktree_path: None,
+            link_opener: None,
+            file_opener: None,
+            notify: None,
+            update_check: true,
+            default: None,
+            backends: Vec::new(),
+            unresolved: BTreeSet::new(),
+        },
+        applied: Ok(AppliedConfig {
+            global: SettingsLayer::default(),
+            default: backends[0].id.clone(),
+            backends,
+            update_check: true,
+        }),
+    }
+}
+
+#[test]
+fn a_config_change_revalidates_project_rules() {
+    let mut page = opened(Some(&["work"]), None);
+    let read = page
+        .config
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            ConfigCall::Read(request) => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    page.fixture.app.apply_config_event(ConfigEvent::Read {
+        request: read,
+        outcome: Ok(config_with(1, &["work", "private"])),
+    });
+    assert_eq!(page.problem(), None);
+    assert!(page.editable(&Scope::Project, ProjectKey::LinkOpener));
+
+    page.fixture.app.toggle_update_check();
+    let written = page
+        .config
+        .calls()
+        .into_iter()
+        .find_map(|call| match call {
+            ConfigCall::Write(request, ..) => Some(request),
+            _ => None,
+        })
+        .unwrap();
+    page.fixture.app.apply_config_event(ConfigEvent::Written {
+        request: written,
+        snapshot: config_with(2, &["job", "private"]),
+    });
+
+    let message = "backends names work, which is not a configured backend";
+    assert_eq!(
+        page.problem(),
+        Some(ProjectProblem {
+            at: ProjectProblemAt::Setting {
+                scope: Scope::Project,
+                key: ProjectKey::Backends,
+            },
+            message: message.into(),
+            reason: message.into(),
+        })
+    );
+    assert!(!page.editable(&Scope::Project, ProjectKey::LinkOpener));
+    assert!(page.editable(&Scope::Project, ProjectKey::Backends));
+    assert!(page.editable(&Scope::Project, ProjectKey::Models));
+    assert_eq!(
+        page.rows(),
+        vec![
+            BackendRow {
+                entry: "work".into(),
+                name: "work".into(),
+                checked: true,
+                configured: false,
+            },
+            unchecked("job"),
+            unchecked("private"),
+        ]
+    );
+}
+
+#[test]
+fn a_models_problem_is_found_too() {
+    let page = opened(Some(&["work"]), Some(&["private/x"]));
+
+    assert_eq!(
+        page.problem().map(|problem| problem.at),
+        Some(ProjectProblemAt::Setting {
+            scope: Scope::Project,
+            key: ProjectKey::Models,
+        })
+    );
+    assert!(page.editable(&Scope::Project, ProjectKey::Backends));
+    assert!(!page.editable(&Scope::Project, ProjectKey::Notify));
+}
+
+#[test]
+fn an_invalid_rules_edit_is_not_written() {
+    let mut page = opened(None, None);
+
+    page.add_model(&backend_id("ghost"), "x");
+    assert_eq!(page.writes(), vec![]);
+    assert_eq!(
+        page.failure().as_deref(),
+        Some("models entry \"ghost/x\" names ghost, which is not a configured backend — not saved")
+    );
+
+    page.toggle("nope");
+    assert_eq!(page.writes(), vec![]);
+    assert_eq!(
+        page.failure().as_deref(),
+        Some("backends names nope, which is not a configured backend — not saved")
+    );
+}
+
+#[test]
+fn a_problem_at_one_rules_key_lets_the_rules_edit_be_written() {
+    let mut page = unread();
+    let mut broken = snapshot(&page.project, 1, Some(list(&["work"])), None);
+    broken.applied = Err(ProjectProblem {
+        at: ProjectProblemAt::Setting {
+            scope: Scope::Project,
+            key: ProjectKey::Models,
+        },
+        message: "it is broken".into(),
+        reason: "it is broken".into(),
+    });
+    page.answer_read(broken);
+
+    assert!(page.editable(&Scope::Project, ProjectKey::Models));
+    assert!(page.editable(&Scope::Project, ProjectKey::Backends));
+    assert!(!page.editable(&Scope::Project, ProjectKey::LinkOpener));
+    page.toggle("private");
+    assert_eq!(page.writes(), vec![rules(Some(&["work", "private"]), None)]);
+}
+
+#[test]
+fn rules_are_not_edited_where_the_file_does_not_let_them() {
+    let mut page = unread();
+    let mut broken = snapshot(&page.project, 1, None, None);
+    broken.applied = Err(ProjectProblem {
+        at: ProjectProblemAt::Setting {
+            scope: Scope::Project,
+            key: ProjectKey::LinkOpener,
+        },
+        message: "it is broken".into(),
+        reason: "it is broken".into(),
+    });
+    page.answer_read(broken);
+    let api = Scope::Repository(repository("api"));
+
+    page.toggle("work");
+    page.add_model(&work(), "opus");
+    assert_eq!(page.writes(), vec![]);
+    assert!(!page.editable(&Scope::Project, ProjectKey::Backends));
+
+    let valid = opened(None, None);
+    assert!(valid.editable(&Scope::Project, ProjectKey::Backends));
+    assert!(!valid.editable(&api, ProjectKey::Backends));
+    assert!(!valid.editable(&api, ProjectKey::Models));
+}
+
+#[test]
+fn a_closed_page_has_no_rows_and_takes_no_edit() {
+    let mut page = opened(Some(&["work"]), None);
+    page.fixture.app.close_settings();
+
+    page.toggle("private");
+    page.add_model(&work(), "opus");
+    assert_eq!(page.writes(), vec![]);
+    assert_eq!(page.rows(), vec![unchecked("work"), unchecked("private")]);
+    assert_eq!(block_backends(&page.blocks()), vec![work(), private()]);
+}

@@ -39,10 +39,12 @@ use crate::worktree_path::WorktreePattern;
 
 mod backends;
 mod project;
+mod rules;
 mod writes;
 
 pub use backends::{BackendDraft, BackendPart};
 pub use project::{Fallback, FallbackFrom, NotifyChoice, ProjectPage, SettingsGroup};
+pub use rules::{BackendRow, ModelBlock, ModelRow, Shift};
 use writes::WriteQueue;
 
 /// What follows the reason of a refused write on the draft it came from.
