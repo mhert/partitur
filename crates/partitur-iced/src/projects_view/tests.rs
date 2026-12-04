@@ -288,6 +288,62 @@ fn the_close_button_shows_only_while_the_header_is_hovered() {
 }
 
 #[test]
+fn the_gear_shows_only_on_hover() {
+    let dir = project_dir();
+    let (mut state, _backend, _) = state_with_project(&dir);
+    let project = state.app.tree().projects[0].id.clone();
+    let gear = Id::from(format!("settings-{project}"));
+    assert!(simulator(view(&state)).find(gear.clone()).is_err());
+
+    apply(&mut state, [ProjectsMessage::HoverProject(project.clone())]);
+    let mut ui = simulator(view(&state));
+    let gear_at = ui.find(gear.clone()).unwrap().bounds();
+    let close_at = bounds_of(&mut ui, format!("close-{project}"));
+    drop(ui);
+    // The gear sits left of the ✕ and is as large.
+    assert!(
+        gear_at.x + gear_at.width <= close_at.x,
+        "{gear_at:?} {close_at:?}"
+    );
+    assert!((gear_at.width - close_at.width).abs() < f32::EPSILON);
+    assert!((gear_at.height - close_at.height).abs() < f32::EPSILON);
+
+    apply(&mut state, [ProjectsMessage::UnhoverProject(project)]);
+    assert!(simulator(view(&state)).find(gear).is_err());
+}
+
+#[test]
+fn the_rows_gear_opens_the_projects_page() {
+    let dir = project_dir();
+    let (mut state, _backend, _) = state_with_project(&dir);
+    let port = partitur_core::testing::ScriptedProjectSettingsFile::new();
+    state.app.set_project_settings_file(Box::new(port.clone()));
+    let project = state.app.tree().projects[0].id.clone();
+    apply(&mut state, [ProjectsMessage::HoverProject(project.clone())]);
+
+    let messages = click(&state, format!("settings-{project}"));
+    assert_eq!(
+        messages,
+        [crate::app::Message::Settings(
+            crate::settings_sheet::SettingsMessage::OpenProject(project.clone())
+        )]
+    );
+    for message in messages {
+        let _task = update(&mut state, message);
+    }
+
+    assert_eq!(
+        state.settings_ui.page,
+        crate::settings_sheet::Page::Project(project.clone())
+    );
+    assert!(state.app.settings().is_some());
+    assert!(port.calls().iter().any(|call| matches!(
+        call,
+        partitur_core::testing::ProjectSettingsCall::Read(_, read) if *read == project
+    )));
+}
+
+#[test]
 fn moving_the_pointer_onto_a_project_header_hovers_it() {
     let dir = project_dir();
     let (state, _backend, _) = state_with_project(&dir);

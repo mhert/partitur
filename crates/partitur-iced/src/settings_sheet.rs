@@ -1,11 +1,16 @@
-//! The settings dialog: a sheet over the window with the sections of `config.toml` the user
-//! can change, opened with the gear at the toolbar's left end or Ctrl+, (⌘, on macOS).
+//! The settings dialog: a sheet over the window with the sections of `config.toml` and of
+//! each open project's `settings.toml` the user can change, opened on Application › General
+//! with the gear at the toolbar's left end or Ctrl+, (⌘, on macOS), and on a project's
+//! Project page with the gear of its row in the sidebar.
 //!
-//! The title row names the dialog and the file it edits, in the mono font, with a ✕ that
-//! closes it. Below it a sidebar lists the sections, General, Backends and Notifications,
-//! and the selected one shows to its right; a section whose controls hold an invalid draft,
-//! or that the file's problem lies in, carries a red dot. The footer says that changes apply
-//! as they are made and running sessions keep theirs, and how many changes are not saved.
+//! The title row names the dialog and the file the shown page edits, in the mono font, with a
+//! ✕ that closes it. Below it a sidebar lists the pages, see [`pages`]: the Application group
+//! with General, Backends and Notifications, then a group per open project with its Project
+//! page and one page per repository. The selected page shows to its right; a page whose
+//! controls hold an invalid draft, or that its file's problem lies in, carries a red dot. A
+//! page of a project that closed shows General instead. The footer says that changes apply
+//! as they are made and running sessions keep theirs, and how many changes are not saved on
+//! every page.
 //!
 //! General shows the worktree path, the link opener and the file opener as text fields and the check for
 //! updates as a switch. A text field keeps what was typed as a draft and is committed once
@@ -21,16 +26,25 @@
 //! Notifications lists the events as a grid of checkboxes for sessions and for their children,
 //! see [`notifications`]; a click writes the list at once.
 //!
+//! The project and repository pages, see [`project`], edit a section of the project's
+//! `settings.toml` with the text fields of General, which debounce the same way, and the
+//! events it notifies; their banners speak of that file and reload it.
+//!
 //! Escape, the ✕ and a click on the backdrop close the dialog and drop its drafts; the core
 //! owns everything else (see [`partitur_core::App::open_settings`]).
 
+use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use iced::widget::{Id, Space, button, column, container, row, text, text_input, toggler};
+use iced::widget::operation::{self, AbsoluteOffset};
+use iced::widget::{
+    Id, Space, TextInput, button, column, container, row, text, text_input, toggler,
+};
 use iced::{Alignment, Border, Element, Length, Padding, Task, Theme};
 use partitur_core::{
-    App, BackendId, EditTarget, NotifyEvent, ProblemAt, SettingField, SettingsDialog,
+    App, BackendId, EditTarget, NotifyEvent, ProblemAt, ProjectId, ProjectPage, Scope,
+    SettingField, SettingsDialog,
 };
 
 use crate::app::{BareKey, Message, State};
@@ -43,9 +57,14 @@ use crate::{home_path, style, theme};
 
 mod backends;
 mod notifications;
+mod pages;
+mod project;
 
 pub use backends::BackendMessage;
 use backends::{RowKey, resolve};
+pub use pages::Page;
+use pages::{shown_page, sidebar, sidebar_offset};
+pub use project::ProjectMessage;
 
 /// The width of the dialog, in logical pixels.
 pub(crate) const WIDTH: f32 = 760.0;
@@ -96,8 +115,11 @@ pub enum SettingsMessage {
     Open,
     /// The user closed the dialog.
     Close,
-    /// The user picked a section in the sidebar.
-    Section(Section),
+    /// The user asked to open the dialog on the Project page of this project, with the gear
+    /// of its row.
+    OpenProject(ProjectId),
+    /// The user picked a page in the sidebar.
+    Page(Page),
     /// The user typed into the text field of the setting; the draft is now the text.
     Edit(SettingField, String),
     /// The typing in the field has rested, or the user pressed Enter in it: the draft is
@@ -111,13 +133,15 @@ pub enum SettingsMessage {
     Reload,
     /// The user did something in the Backends section.
     Backend(BackendMessage),
+    /// The user did something on a project or repository page.
+    Project(ProjectMessage),
 }
 
 /// What the dialog remembers besides the core's drafts.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SettingsUi {
-    /// The section shown.
-    pub section: Section,
+    /// The page shown, unless it belongs to a project the dialog no longer lists.
+    pub page: Page,
     /// The backend row that is unfolded, if any, by the backend it edits and not by its
     /// position, which a write or a reload can change.
     pub expanded: Option<RowKey>,
@@ -138,29 +162,29 @@ enum Editing {
     Field(SettingField),
     /// The backend row this key finds.
     Backend(RowKey),
+    /// A text field of a project's section, or one of its repositories'.
+    ProjectField(ProjectId, Scope, SettingField),
 }
 
 /// Applies `message`: opening reads the file afresh, closing drops the drafts, and an edit
 /// stores the draft and schedules its commit after [`COMMIT_AFTER`].
 pub(crate) fn update(state: &mut State, message: SettingsMessage) -> Task<Message> {
     match message {
-        SettingsMessage::Open => {
-            state.app.open_settings();
-            // The generation goes on counting, so a commit scheduled before the dialog was
-            // closed never matches an edit of this opening.
-            state.settings_ui = SettingsUi {
-                generation: state.settings_ui.generation,
-                ..SettingsUi::default()
-            };
+        SettingsMessage::Open => open(state, Page::default()),
+        SettingsMessage::OpenProject(project) => {
+            let page = Page::Project(project);
+            let y = sidebar_offset(&state.app.settings_groups(), &page);
+            open(state, page);
+            return operation::scroll_to(Id::new(pages::SIDEBAR_ID), AbsoluteOffset { x: 0.0, y });
         }
         SettingsMessage::Close => {
             settle(state);
             state.app.close_settings();
         }
-        SettingsMessage::Section(section) => {
+        SettingsMessage::Page(page) => {
             settle(state);
             state.settings_ui.confirming = None;
-            state.settings_ui.section = section;
+            state.settings_ui.page = page;
         }
         SettingsMessage::Edit(field, value) => {
             return begin_edit(
@@ -186,8 +210,21 @@ pub(crate) fn update(state: &mut State, message: SettingsMessage) -> Task<Messag
             state.app.reload_settings();
         }
         SettingsMessage::Backend(message) => return backends::update(state, message),
+        SettingsMessage::Project(message) => return project::update(state, message),
     }
     Task::none()
+}
+
+/// Opens the dialog on `page`, reading the files afresh.
+fn open(state: &mut State, page: Page) {
+    state.app.open_settings();
+    // The generation goes on counting, so a commit scheduled before the dialog was closed
+    // never matches an edit of this opening.
+    state.settings_ui = SettingsUi {
+        generation: state.settings_ui.generation,
+        page,
+        ..SettingsUi::default()
+    };
 }
 
 /// Commits the field edited last, if its commit is still waiting: the user left it for
@@ -204,6 +241,9 @@ fn settle(state: &mut State) {
 fn commit_pending(app: &mut App, editing: Editing) {
     match editing {
         Editing::Field(field) => app.commit_setting(field),
+        Editing::ProjectField(project, scope, field) => {
+            app.commit_project_setting(&project, &scope, field);
+        }
         Editing::Backend(key) => {
             if let Some(index) = app.settings().and_then(|dialog| resolve(dialog, &key)) {
                 app.commit_backend(index);
@@ -216,6 +256,7 @@ fn commit_pending(app: &mut App, editing: Editing) {
 fn same_target(app: &App, a: &Editing, b: &Editing) -> bool {
     match (a, b) {
         (Editing::Field(a), Editing::Field(b)) => a == b,
+        (Editing::ProjectField(..), Editing::ProjectField(..)) => a == b,
         (Editing::Backend(a), Editing::Backend(b)) => {
             let row = |key| app.settings().and_then(|dialog| resolve(dialog, key));
             row(a).is_some() && row(a) == row(b)
@@ -287,9 +328,24 @@ pub(crate) fn press(state: &mut State, key: BareKey) -> Task<Message> {
     }
 }
 
-/// Whether `section` holds an invalid draft or the file's problem, which the sidebar marks
-/// with a red dot.
-pub(crate) fn flagged(dialog: &SettingsDialog, section: Section) -> bool {
+/// Whether `page` holds an invalid draft or its file's problem, which the sidebar marks with
+/// a red dot.
+pub(crate) fn flagged(app: &App, page: &Page) -> bool {
+    let Some(dialog) = app.settings() else {
+        return false;
+    };
+    match page {
+        Page::App(section) => section_flagged(dialog, *section),
+        Page::Project(project) => project::flagged(app, dialog, project, &Scope::Project),
+        Page::Repository(project, repository) => {
+            project::flagged(app, dialog, project, &Scope::Repository(repository.clone()))
+        }
+    }
+}
+
+/// Whether the Application section `section` holds an invalid draft or the problem of
+/// `config.toml`.
+fn section_flagged(dialog: &SettingsDialog, section: Section) -> bool {
     let problem = dialog.problem().map(|problem| problem.at);
     match section {
         Section::General => {
@@ -355,19 +411,44 @@ pub(crate) fn view<'a>(
     let Some(dialog) = app.settings() else {
         return page;
     };
-    let mut content = column![title(dialog)].spacing(GAP);
-    for banner in banners(dialog, tokens) {
+    let groups = app.settings_groups();
+    let shown_at = shown_page(&ui.page, &groups);
+    let path = match &shown_at {
+        Page::App(_) => dialog.path(),
+        Page::Project(project) | Page::Repository(project, _) => {
+            dialog.project(project).and_then(ProjectPage::path)
+        }
+    };
+    let mut content = column![title(path)].spacing(GAP);
+    let shown_banners = match &shown_at {
+        Page::App(_) => banners(dialog, tokens),
+        Page::Project(project) | Page::Repository(project, _) => {
+            project::banners(app, dialog, project, tokens)
+        }
+    };
+    for banner in shown_banners {
         content = content.push(banner);
     }
-    let shown: Element<'a, Message> = match ui.section {
-        Section::General => general(dialog, ui, tokens),
-        Section::Backends => backends::view(dialog, app, ui, tokens),
-        Section::Notifications => notifications::view(dialog),
+    let shown: Element<'a, Message> = match &shown_at {
+        Page::App(Section::General) => general(dialog, ui, tokens),
+        Page::App(Section::Backends) => backends::view(dialog, app, ui, tokens),
+        Page::App(Section::Notifications) => notifications::view(dialog),
+        Page::Project(project) => {
+            project::view(app, dialog, project.clone(), Scope::Project, ui, tokens)
+        }
+        Page::Repository(project, repository) => project::view(
+            app,
+            dialog,
+            project.clone(),
+            Scope::Repository(repository.clone()),
+            ui,
+            tokens,
+        ),
     };
     content = content
         .push(
             row![
-                sidebar(dialog, ui.section, tokens),
+                sidebar(app, &groups, &shown_at, tokens),
                 container(shown).width(Length::Fill).height(PANE_HEIGHT)
             ]
             .spacing(GAP),
@@ -387,11 +468,11 @@ pub(crate) fn view<'a>(
     )
 }
 
-/// The title row: the dialog's name, the file's path in the mono font and the ✕.
-fn title(dialog: &SettingsDialog) -> Element<'_, Message> {
+/// The title row: the dialog's name, the path of the file the shown page edits in the mono
+/// font, and the ✕.
+fn title<'a>(path: Option<&Path>) -> Element<'a, Message> {
     let home = std::env::home_dir();
-    let path = dialog
-        .path()
+    let path = path
         .map(|path| home_path::abbreviated(path, home.as_deref()))
         .unwrap_or_default();
     let close = button(icon::centered(Icon::Close, |theme, status| {
@@ -427,25 +508,28 @@ fn banners<'a>(dialog: &'a SettingsDialog, tokens: &Tokens) -> Vec<Element<'a, M
     if dialog.conflict() {
         banners.push(banner(
             "config.toml changed outside Partitur".to_owned(),
-            true,
+            Some(RELOAD),
             tokens,
         ));
     }
     if let Some(error) = dialog.file_error() {
-        banners.push(banner(error.to_string(), true, tokens));
+        banners.push(banner(error.to_string(), Some(RELOAD), tokens));
     }
     if let Some(problem) = dialog.problem() {
-        banners.push(banner(problem.message.clone(), true, tokens));
+        banners.push(banner(problem.message.clone(), Some(RELOAD), tokens));
     }
     if let Some(failure) = dialog.failure() {
-        banners.push(banner(failure.to_owned(), false, tokens));
+        banners.push(banner(failure.to_owned(), None, tokens));
     }
     banners
 }
 
-/// A banner in the colour of failures that says `message`, with a `Reload` button when
-/// `reload` holds.
-fn banner<'a>(message: String, reload: bool, tokens: &Tokens) -> Element<'a, Message> {
+/// What the `Reload` button of an Application page sends.
+const RELOAD: Message = Message::Settings(SettingsMessage::Reload);
+
+/// A banner in the colour of failures that says `message`, with a `Reload` button that sends
+/// `reload`, if any.
+fn banner<'a>(message: String, reload: Option<Message>, tokens: &Tokens) -> Element<'a, Message> {
     let tint = tokens.failed;
     let mut line = row![
         text(message)
@@ -455,12 +539,12 @@ fn banner<'a>(message: String, reload: bool, tokens: &Tokens) -> Element<'a, Mes
     ]
     .spacing(12)
     .align_y(Alignment::Center);
-    if reload {
+    if let Some(reload) = reload {
         line = line.push(
             button(text("Reload").size(theme::SMALL))
                 .padding([2, 10])
                 .style(style::outlined_button)
-                .on_press(Message::Settings(SettingsMessage::Reload)),
+                .on_press(reload),
         );
     }
     container(line)
@@ -472,43 +556,6 @@ fn banner<'a>(message: String, reload: bool, tokens: &Tokens) -> Element<'a, Mes
             ..container::Style::default()
         })
         .into()
-}
-
-/// The sidebar: one button per section, the selected one marked, with a red dot on those
-/// that [`flagged`] names.
-fn sidebar<'a>(
-    dialog: &SettingsDialog,
-    selected: Section,
-    tokens: &Tokens,
-) -> Element<'a, Message> {
-    let red = tokens.failed.fg;
-    let entries = Section::ALL.into_iter().map(|section| {
-        let mut label = row![
-            text(section.label()).size(theme::SMALL),
-            Space::new().width(Length::Fill)
-        ]
-        .align_y(Alignment::Center);
-        if flagged(dialog, section) {
-            label = label.push(container(Space::new()).width(DOT).height(DOT).style(
-                move |_: &Theme| container::Style {
-                    background: Some(red.into()),
-                    border: Border::default().rounded(DOT / 2.0),
-                    ..container::Style::default()
-                },
-            ));
-        }
-        button(label)
-            .width(Length::Fill)
-            .padding([6, 10])
-            .style(if section == selected {
-                style::selected_row_button
-            } else {
-                style::row_button
-            })
-            .on_press(Message::Settings(SettingsMessage::Section(section)))
-            .into()
-    });
-    column(entries).spacing(2).width(SIDEBAR).into()
 }
 
 /// The General section: the two text settings and the check for updates.
@@ -531,8 +578,6 @@ fn general<'a>(
         text_setting(
             dialog,
             SettingField::WorktreePath,
-            "Worktree path",
-            "Where a new worktree goes; {repo_path}, {repo}, {project} and {branch} stand for what they name.",
             "{repo_path}/../{repo}-wt/{branch}",
             ui.generation,
             tokens,
@@ -540,8 +585,6 @@ fn general<'a>(
         text_setting(
             dialog,
             SettingField::LinkOpener,
-            "Open links with",
-            "The command a clicked link is added to; empty uses the system's handler.",
             "the system's default handler",
             ui.generation,
             tokens,
@@ -549,8 +592,6 @@ fn general<'a>(
         text_setting(
             dialog,
             SettingField::FileOpener,
-            "Open files and folders with",
-            "The command a clicked file or folder opens with; {path} and {line} stand for the file and its line (1 if none), and without them the path is appended. Empty uses the system's handler.",
             "the system's default handler",
             ui.generation,
             tokens,
@@ -561,14 +602,39 @@ fn general<'a>(
     .into()
 }
 
-/// The control of the text setting `field`: its `label` and `help`, then the field with the
+/// The label and the help line of the text setting `field`, which the General section and
+/// the project pages share; on a project page, where `falls_back`, an empty field falls back
+/// instead of using the system's handler.
+fn described(field: SettingField, falls_back: bool) -> (&'static str, &'static str) {
+    match (field, falls_back) {
+        (SettingField::WorktreePath, _) => (
+            "Worktree path",
+            "Where a new worktree goes; {repo_path}, {repo}, {project} and {branch} stand for what they name.",
+        ),
+        (SettingField::LinkOpener, false) => (
+            "Open links with",
+            "The command a clicked link is added to; empty uses the system's handler.",
+        ),
+        (SettingField::LinkOpener, true) => {
+            ("Open links with", "The command a clicked link is added to.")
+        }
+        (SettingField::FileOpener, false) => (
+            "Open files and folders with",
+            "The command a clicked file or folder opens with; {path} and {line} stand for the file and its line (1 if none), and without them the path is appended. Empty uses the system's handler.",
+        ),
+        (SettingField::FileOpener, true) => (
+            "Open files and folders with",
+            "The command a clicked file or folder opens with; {path} and {line} stand for the file and its line (1 if none), and without them the path is appended.",
+        ),
+    }
+}
+
+/// The control of the text setting `field`: its label and help, then the field with the
 /// draft or what the file holds, and below it the draft's error. The field is disabled
 /// unless the core lets it be edited; Enter commits at once, for `generation`.
 fn text_setting<'a>(
     dialog: &'a SettingsDialog,
     field: SettingField,
-    label: &'static str,
-    help: &'static str,
     placeholder: &'static str,
     generation: u64,
     tokens: &Tokens,
@@ -580,9 +646,12 @@ fn text_setting<'a>(
         SettingField::FileOpener => values.file_opener.as_deref(),
     });
     let value = draft.map_or_else(|| filed.unwrap_or_default(), |draft| draft.value.as_str());
-    let error = draft.and_then(|draft| draft.error.as_deref());
+    let errors = draft
+        .and_then(|draft| draft.error.as_deref())
+        .map(not_saved)
+        .into_iter()
+        .collect();
     let editable = dialog.editable(EditTarget::Setting(field.key()));
-    let red = tokens.failed.fg;
     let input = text_input(placeholder, value)
         .id(Id::new(field.key()))
         .on_input_maybe(
@@ -592,14 +661,28 @@ fn text_setting<'a>(
             editable.then_some(Message::Settings(SettingsMessage::Commit(
                 field, generation,
             ))),
-        )
+        );
+    text_control(described(field, false), input, errors, tokens)
+}
+
+/// The control of a text setting around `input`: its label and help, the field in the
+/// dialog's look, and below it `errors` in red, which also redden the field's border.
+fn text_control<'a>(
+    (label, help): (&'static str, &'static str),
+    input: TextInput<'a, Message>,
+    errors: Vec<String>,
+    tokens: &Tokens,
+) -> Element<'a, Message> {
+    let red = tokens.failed.fg;
+    let failing = !errors.is_empty();
+    let input = input
         .width(Length::Fill)
         .padding(PICKER_PADDING)
         .size(theme::SMALL)
         .font(theme::MONO)
         .style(move |theme: &Theme, status| {
             let mut look = input_style(theme, status);
-            if error.is_some() {
+            if failing {
                 look.border.color = red;
             }
             look
@@ -610,9 +693,9 @@ fn text_setting<'a>(
         input
     ]
     .spacing(4);
-    if let Some(error) = error {
+    for error in errors {
         setting = setting.push(
-            text(not_saved(error))
+            text(error)
                 .size(theme::SMALL)
                 .style(style::ink(|tokens| tokens.failed.fg)),
         );
@@ -713,7 +796,14 @@ mod tests {
     }
 
     pub(super) fn opened_with(outcome: Result<ConfigSnapshot, ConfigFileError>) -> Opened {
-        let mut plain = plain();
+        opened_on(plain(), outcome)
+    }
+
+    /// The dialog opened over `plain`, whose read of `config.toml` answers `outcome`.
+    pub(super) fn opened_on(
+        mut plain: Plain,
+        outcome: Result<ConfigSnapshot, ConfigFileError>,
+    ) -> Opened {
         let port = ScriptedConfigFile::new();
         plain.state.app.set_config_file(Box::new(port.clone()));
         send(&mut plain.state, SettingsMessage::Open);
@@ -750,6 +840,11 @@ mod tests {
 
         pub(super) fn dialog(&self) -> &SettingsDialog {
             self.plain.state.app.settings().unwrap()
+        }
+
+        /// Whether the sidebar flags the Application section `section`.
+        pub(super) fn flags(&self, section: Section) -> bool {
+            flagged(&self.plain.state.app, &Page::App(section))
         }
     }
 
@@ -823,8 +918,11 @@ mod tests {
         open.send(SettingsMessage::ToggleUpdateCheck);
         assert_eq!(open.writes(), [ConfigEdit::UpdateCheck(false)]);
 
-        open.send(SettingsMessage::Section(Section::Backends));
-        assert_eq!(open.plain.state.settings_ui.section, Section::Backends);
+        open.send(SettingsMessage::Page(Page::App(Section::Backends)));
+        assert_eq!(
+            open.plain.state.settings_ui.page,
+            Page::App(Section::Backends)
+        );
 
         let reads = |open: &Opened| {
             open.port
@@ -856,7 +954,7 @@ mod tests {
     fn leaving_a_field_commits_its_draft() {
         let leave: [SettingsMessage; 5] = [
             SettingsMessage::Close,
-            SettingsMessage::Section(Section::Backends),
+            SettingsMessage::Page(Page::App(Section::Backends)),
             SettingsMessage::ToggleUpdateCheck,
             SettingsMessage::Notify(NotifyEvent::Done),
             SettingsMessage::Reload,
@@ -909,10 +1007,13 @@ mod tests {
     #[test]
     fn opening_again_starts_on_general() {
         let mut open = opened();
-        open.send(SettingsMessage::Section(Section::Notifications));
+        open.send(SettingsMessage::Page(Page::App(Section::Notifications)));
         open.send(SettingsMessage::Close);
         open.send(SettingsMessage::Open);
-        assert_eq!(open.plain.state.settings_ui.section, Section::General);
+        assert_eq!(
+            open.plain.state.settings_ui.page,
+            Page::App(Section::General)
+        );
     }
 
     #[test]
@@ -946,7 +1047,7 @@ mod tests {
     #[test]
     fn an_invalid_draft_shows_its_reason_with_not_saved_and_flags_general() {
         let mut open = opened();
-        assert!(!flagged(open.dialog(), Section::General));
+        assert!(!open.flags(Section::General));
         open.send(SettingsMessage::Edit(worktree(), "{nope}".into()));
         open.send(SettingsMessage::Commit(worktree(), 1));
 
@@ -959,9 +1060,9 @@ mod tests {
             .unwrap();
         let mut ui = simulator(app_view(&open.plain.state));
         assert!(ui.find(not_saved(&reason)).is_ok());
-        assert!(flagged(open.dialog(), Section::General));
-        assert!(!flagged(open.dialog(), Section::Backends));
-        assert!(!flagged(open.dialog(), Section::Notifications));
+        assert!(open.flags(Section::General));
+        assert!(!open.flags(Section::Backends));
+        assert!(!open.flags(Section::Notifications));
     }
 
     #[test]
@@ -1027,7 +1128,7 @@ mod tests {
         let mut ui = simulator(app_view(&open.plain.state));
         assert!(ui.find(not_saved(&reason)).is_ok());
         drop(ui);
-        assert!(flagged(open.dialog(), Section::General));
+        assert!(open.flags(Section::General));
     }
 
     #[test]
@@ -1082,18 +1183,13 @@ mod tests {
             (ProblemAt::File, true, false, false),
         ] {
             let open = opened_with(Ok(broken(at)));
-            let dialog = open.dialog();
-            assert_eq!(flagged(dialog, Section::General), general, "{at:?}");
-            assert_eq!(flagged(dialog, Section::Backends), backends, "{at:?}");
-            assert_eq!(
-                flagged(dialog, Section::Notifications),
-                notifications,
-                "{at:?}"
-            );
+            assert_eq!(open.flags(Section::General), general, "{at:?}");
+            assert_eq!(open.flags(Section::Backends), backends, "{at:?}");
+            assert_eq!(open.flags(Section::Notifications), notifications, "{at:?}");
         }
         // An unreadable file marks the Backends section, whose rows it hides.
         let open = opened_with(Err(ConfigFileError::Io("denied".into())));
-        assert!(flagged(open.dialog(), Section::Backends));
+        assert!(open.flags(Section::Backends));
     }
 
     #[test]
@@ -1181,7 +1277,7 @@ mod tests {
                 reason: WriteRefusal::Io("disk full".into()),
             })),
         );
-        assert!(flagged(open.dialog(), Section::General));
+        assert!(open.flags(Section::General));
         let mut ui = simulator(app_view(&open.plain.state));
         assert!(ui.find("disk full — not saved").is_ok());
     }
@@ -1198,9 +1294,9 @@ mod tests {
         ui.click("Notifications").unwrap();
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
-            [Message::Settings(SettingsMessage::Section(
+            [Message::Settings(SettingsMessage::Page(Page::App(
                 Section::Notifications
-            ))]
+            )))]
         );
     }
 

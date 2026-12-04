@@ -725,7 +725,7 @@ mod tests {
     use super::super::tests::{Opened, opened_with, valid};
     use super::*;
     use crate::app::{update as app_update, view as app_view};
-    use crate::settings_sheet::{COMMIT_AFTER, Section};
+    use crate::settings_sheet::{COMMIT_AFTER, Page, Section};
     use crate::test_support::{backend_id, plain_on};
 
     fn entry(command: &str) -> BackendEntry {
@@ -756,7 +756,7 @@ mod tests {
     /// The dialog on [`file`], the Backends section shown and the row at `row` unfolded.
     fn on_backends(row: Option<usize>) -> Opened {
         let mut open = opened_with(Ok(file(1)));
-        open.send(SettingsMessage::Section(Section::Backends));
+        open.send(SettingsMessage::Page(Page::App(Section::Backends)));
         open.send(SettingsMessage::Backend(BackendMessage::Expand(row)));
         open
     }
@@ -1034,10 +1034,7 @@ mod tests {
         let mut ui = simulator(app_view(&open.plain.state));
         assert!(ui.find("not found on PATH — not saved").is_ok());
         assert!(open.writes().is_empty());
-        assert!(crate::settings_sheet::flagged(
-            open.dialog(),
-            Section::Backends
-        ));
+        assert!(open.flags(Section::Backends));
     }
 
     #[test]
@@ -1056,7 +1053,7 @@ mod tests {
     fn closing_inside_the_debounce_window_commits_a_pending_backend_edit() {
         for leave in [
             SettingsMessage::Close,
-            SettingsMessage::Section(Section::General),
+            SettingsMessage::Page(Page::App(Section::General)),
             SettingsMessage::Reload,
             SettingsMessage::Backend(BackendMessage::Expand(Some(0))),
             SettingsMessage::Backend(BackendMessage::Add),
@@ -1191,7 +1188,7 @@ mod tests {
                 outcome: Ok(file(1)),
             })),
         );
-        open.send(SettingsMessage::Section(Section::Backends));
+        open.send(SettingsMessage::Page(Page::App(Section::Backends)));
         backend_send(&mut open, BackendMessage::Expand(Some(1)));
         open
     }
@@ -1260,7 +1257,7 @@ mod tests {
 
         backend_send(&mut open, BackendMessage::Expand(Some(1)));
         backend_send(&mut open, BackendMessage::Remove(backend_id("claude-work")));
-        open.send(SettingsMessage::Section(Section::General));
+        open.send(SettingsMessage::Page(Page::App(Section::General)));
         assert_eq!(open.plain.state.settings_ui.confirming, None);
     }
 
@@ -1340,7 +1337,7 @@ mod tests {
         let mut snapshot = file(1);
         snapshot.values.unresolved.insert(backend_id("claude-work"));
         let mut open = opened_with(Ok(snapshot));
-        open.send(SettingsMessage::Section(Section::Backends));
+        open.send(SettingsMessage::Page(Page::App(Section::Backends)));
         let mut ui = simulator(app_view(&open.plain.state));
         assert!(ui.find("⚠ not found").is_ok());
     }
@@ -1348,7 +1345,7 @@ mod tests {
     #[test]
     fn a_file_without_backends_says_the_built_in_one_is_used() {
         let mut open = opened_with(Ok(valid(1)));
-        open.send(SettingsMessage::Section(Section::Backends));
+        open.send(SettingsMessage::Page(Page::App(Section::Backends)));
         let mut ui = simulator(app_view(&open.plain.state));
         assert!(
             ui.find(
@@ -1367,7 +1364,7 @@ mod tests {
             message: "it is broken".into(),
         });
         let mut open = opened_with(Ok(snapshot));
-        open.send(SettingsMessage::Section(Section::Backends));
+        open.send(SettingsMessage::Page(Page::App(Section::Backends)));
         backend_send(&mut open, BackendMessage::Expand(Some(0)));
         let mut ui = simulator(app_view(&open.plain.state));
         ui.click(Id::new("backend-claude-main-command")).unwrap();

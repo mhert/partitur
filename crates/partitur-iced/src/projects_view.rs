@@ -7,7 +7,8 @@
 //! how many repositories it has, its folder, the instruction files (`AGENTS.md`,
 //! `CLAUDE.md`) its folder holds and a dim `cleaning up…` while a worktree or branch a delete
 //! checked for removal is being removed in it. While the pointer is over the header it takes
-//! the panel colour and shows the close button on the right. Under an open header come its
+//! the panel colour and shows, on the right, a gear that opens the settings dialog on the
+//! project's page and the close button. Under an open header come its
 //! sessions as rows in fixed columns, their titles under the project's name: a chevron when
 //! sessions were spawned from the session (it hides and shows them, and the core remembers
 //! which), the title cell, the status pill (an outlined `idle` while idle), the context
@@ -82,6 +83,7 @@ use crate::app::{self, Message, Neighbour, State, Tab, report};
 use crate::confirm_sheet::{self, Action};
 use crate::ellipsis::{keep_end, keep_head, keep_start};
 use crate::icon::{self, Icon, icon};
+use crate::settings_sheet::SettingsMessage;
 use crate::status_pills::CHILD_ASKS_YOU;
 use crate::theme::Tokens;
 use crate::{
@@ -874,7 +876,8 @@ fn project_section<'a>(
 /// project (found by `project-toggle-<id>`), its name, how many repositories it has, its
 /// folder, the instruction files (`AGENTS.md`, `CLAUDE.md`) its folder holds and, while a
 /// removal runs in it, `cleaning up…`. While `hovered`, the header takes the panel colour
-/// and ends in the close button at the right edge, found by `close-<id>`.
+/// and ends in the gear that opens the project's settings, found by `settings-<id>`, and the
+/// close button at the right edge, found by `close-<id>`.
 fn project_header<'a>(
     project: &ProjectNode,
     hovered: bool,
@@ -915,6 +918,15 @@ fn project_header<'a>(
     .height(Length::Fill)
     .align_y(Alignment::Center);
     if hovered {
+        let gear = button(icon(Icon::Gear, |tokens| tokens.muted))
+            .padding(CLOSE_PADDING)
+            .width(CLOSE_SIZE)
+            .height(CLOSE_SIZE)
+            .style(style::row_button)
+            .on_press(Message::Settings(SettingsMessage::OpenProject(
+                project.id.clone(),
+            )));
+        line = line.push(container(gear).id(format!("settings-{}", project.id)));
         let close = button(icon(Icon::Close, |tokens| tokens.muted))
             .padding(CLOSE_PADDING)
             .width(CLOSE_SIZE)

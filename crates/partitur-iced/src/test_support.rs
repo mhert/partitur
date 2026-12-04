@@ -503,7 +503,21 @@ pub(crate) fn plain_on(store: MemoryStore) -> Plain {
 
 /// [`plain_on`] with the global settings `global`.
 pub(crate) fn plain_with(store: MemoryStore, global: GlobalSettings) -> Plain {
+    plain_of(store, global, &[])
+}
+
+/// A [`plain`] session in a project folder that holds the repositories `repositories`, each a
+/// folder `<name>/.git` made before the project is opened.
+pub(crate) fn plain_in(repositories: &[&str]) -> Plain {
+    plain_of(MemoryStore::new(), GlobalSettings::default(), repositories)
+}
+
+/// [`plain_with`] in a project folder that holds the repositories `repositories`.
+fn plain_of(store: MemoryStore, global: GlobalSettings, repositories: &[&str]) -> Plain {
     let dir = temp_dir();
+    for name in repositories {
+        std::fs::create_dir_all(dir.path().join(name).join(".git")).unwrap();
+    }
     let backend = RecordingBackend::new();
     let (backends, default) = single_claude();
     let files = MemoryFiles::on_disk().with_settings_from(store.clone());

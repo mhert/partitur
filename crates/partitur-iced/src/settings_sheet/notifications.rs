@@ -6,6 +6,8 @@
 //! event and writes the list at once; the boxes are disabled while the core does not let
 //! `notify` be edited.
 
+use std::rc::Rc;
+
 use iced::widget::{Id, Space, checkbox, column, container, row, text};
 use iced::{Alignment, Element, Length};
 use partitur_core::{EditTarget, NotifyEvent, SettingsDialog};
@@ -67,12 +69,34 @@ pub(super) fn box_id(event: NotifyEvent) -> Id {
 /// The section: a help line and the grid.
 pub(super) fn view(dialog: &SettingsDialog) -> Element<'_, Message> {
     let editable = dialog.editable(EditTarget::Setting("notify"));
-    let notified = dialog.notified();
-    let cell = |event: NotifyEvent| -> Element<'_, Message> {
-        let toggle = checkbox(notified.contains(&event))
-            .on_toggle_maybe(
-                editable.then_some(move |_| Message::Settings(SettingsMessage::Notify(event))),
-            )
+    column![
+        text("Notify me when")
+            .size(theme::SMALL)
+            .font(theme::UI_SEMIBOLD),
+        text("Unchecked events raise no desktop notice; with every box unchecked there are none.")
+            .size(theme::SMALL)
+            .style(style::muted)
+            .width(Length::Fill),
+        grid(
+            &dialog.notified(),
+            editable.then_some(|event| Message::Settings(SettingsMessage::Notify(event))),
+        ),
+    ]
+    .spacing(8)
+    .into()
+}
+
+/// The grid of the events, with the boxes of `events` checked; a click on a box sends
+/// `on_toggle` with its event, and every box is disabled without it.
+pub(super) fn grid<'a>(
+    events: &[NotifyEvent],
+    on_toggle: Option<impl Fn(NotifyEvent) -> Message + 'a>,
+) -> Element<'a, Message> {
+    // Every box sends through the one closure.
+    let on_toggle = on_toggle.map(Rc::new);
+    let cell = |event: NotifyEvent| -> Element<'a, Message> {
+        let toggle = checkbox(events.contains(&event))
+            .on_toggle_maybe(on_toggle.clone().map(|on_toggle| move |_| on_toggle(event)))
             .size(CHECKBOX_SIZE)
             .spacing(CHECKBOX_SPACING);
         // The id sits on the box alone, so a click on it lands on the box.
@@ -102,22 +126,11 @@ pub(super) fn view(dialog: &SettingsDialog) -> Element<'_, Message> {
             .align_y(Alignment::Center),
         );
     }
-    column![
-        text("Notify me when")
-            .size(theme::SMALL)
-            .font(theme::UI_SEMIBOLD),
-        text("Unchecked events raise no desktop notice; with every box unchecked there are none.")
-            .size(theme::SMALL)
-            .style(style::muted)
-            .width(Length::Fill),
-        grid,
-    ]
-    .spacing(8)
-    .into()
+    grid.into()
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use iced_test::simulator;
@@ -125,23 +138,30 @@ mod tests {
 
     use super::*;
     use crate::app::view as app_view;
-    use crate::settings_sheet::Section;
     use crate::settings_sheet::tests::{Opened, opened_with, valid};
+    use crate::settings_sheet::{Page, Section};
 
     /// A dialog on the Notifications section, over a file that applies and sets `notify`.
     fn on_notifications(notify: Option<Vec<String>>) -> Opened {
         let mut snapshot = valid(1);
         snapshot.values.notify = notify;
         let mut open = opened_with(Ok(snapshot));
-        open.send(SettingsMessage::Section(Section::Notifications));
+        open.send(SettingsMessage::Page(Page::App(Section::Notifications)));
         open
     }
 
-    /// Whether the view draws the box of `event` checked: its centre carries the check
-    /// mark, unlike the plain fill near its corner, which an unchecked box lacks.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    /// Whether the view draws the box of `event` checked.
     fn drawn_checked(open: &Opened, event: NotifyEvent) -> bool {
-        let mut ui = simulator(app_view(&open.plain.state));
+        drawn_checked_in(simulator(app_view(&open.plain.state)), event)
+    }
+
+    /// Whether `ui` draws the box of `event` checked: its centre carries the check mark,
+    /// unlike the plain fill near its corner, which an unchecked box lacks.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub(in crate::settings_sheet) fn drawn_checked_in(
+        mut ui: iced_test::Simulator<'_, Message>,
+        event: NotifyEvent,
+    ) -> bool {
         let bounds = ui.find(box_id(event)).unwrap().bounds();
         let snapshot = ui.snapshot(&iced::Theme::Dark).unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -241,7 +261,7 @@ mod tests {
     #[test]
     fn the_boxes_are_disabled_while_the_file_cannot_be_used() {
         let mut open = opened_with(Err(partitur_core::ConfigFileError::Io("denied".into())));
-        open.send(SettingsMessage::Section(Section::Notifications));
+        open.send(SettingsMessage::Page(Page::App(Section::Notifications)));
         assert_eq!(click(&open, NotifyEvent::Done), []);
     }
 
