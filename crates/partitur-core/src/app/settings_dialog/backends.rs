@@ -286,8 +286,8 @@ impl App {
             return;
         };
         dialog
-            .queue
-            .push_back(Waiting::new(ConfigEdit::SetDefault(id.clone())));
+            .writes
+            .push(Waiting::new(ConfigEdit::SetDefault(id.clone())));
         self.pump();
     }
 
@@ -313,8 +313,8 @@ impl App {
             row.error = Some(REMOVE_LAST.to_owned());
         } else {
             dialog
-                .queue
-                .push_back(Waiting::new(ConfigEdit::RemoveBackend(id.clone())));
+                .writes
+                .push(Waiting::new(ConfigEdit::RemoveBackend(id.clone())));
         }
         self.pump();
     }
@@ -359,7 +359,7 @@ impl App {
             let row = dialog.checking.remove(at);
             let values = dialog.snapshot.as_ref().map(|snapshot| &snapshot.values);
             if let (true, Ok(edit)) = (found, row.put(values)) {
-                dialog.queue.push_back(Waiting {
+                dialog.writes.push(Waiting {
                     edit,
                     redone: false,
                 });
@@ -380,7 +380,7 @@ impl App {
                 if let ConfigEdit::PutBackend { id, .. } = &edit {
                     row.written_as.push(id.clone());
                 }
-                dialog.queue.push_back(Waiting::new(edit));
+                dialog.writes.push(Waiting::new(edit));
             }
             Err(reason) => row.error = Some(reason),
         }

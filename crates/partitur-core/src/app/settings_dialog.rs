@@ -22,7 +22,6 @@
 //! out and apply, and so does a backend whose command check is out once its command is found;
 //! a dialog opened again meanwhile keeps them.
 
-use std::collections::VecDeque;
 use std::path::Path;
 
 use super::App;
@@ -38,8 +37,10 @@ use crate::notify_event::NotifyEvent;
 use crate::worktree_path::WorktreePattern;
 
 mod backends;
+mod writes;
 
 pub use backends::{BackendDraft, BackendPart};
+use writes::WriteQueue;
 
 /// What follows the reason of a refused write on the draft it came from.
 const NOT_SAVED: &str = " — not saved";
@@ -157,12 +158,8 @@ pub struct SettingsDialog {
     /// The rows of a closed dialog whose command check is out; each is written once its
     /// command is found.
     checking: Vec<BackendDraft>,
-    /// The write in flight and the edit it carries.
-    writing: Option<(ConfigRequestId, Waiting)>,
-    /// The edits waiting for the write in flight, oldest first.
-    queue: VecDeque<Waiting>,
-    /// Whether a write was refused because the file changed outside Partitur.
-    conflict: bool,
+    /// The write in flight and the edits waiting for it.
+    writes: WriteQueue<Waiting>,
     /// Why the last write of a change without a draft was not saved.
     failure: Option<String>,
 }
@@ -180,9 +177,7 @@ impl SettingsDialog {
             file_opener: None,
             backends: Vec::new(),
             checking: Vec::new(),
-            writing: None,
-            queue: VecDeque::new(),
-            conflict: false,
+            writes: WriteQueue::new(),
             failure: None,
         }
     }
@@ -235,7 +230,7 @@ impl SettingsDialog {
     /// written until [`App::reload_settings`].
     #[must_use]
     pub fn conflict(&self) -> bool {
-        self.conflict
+        self.writes.conflict()
     }
 
     /// Why the last write of a toggle or checkbox was not saved.
@@ -252,7 +247,11 @@ impl SettingsDialog {
             + usize::from(self.link_opener.is_some())
             + usize::from(self.file_opener.is_some());
         let rows = self.backends.iter().filter(|row| row.changed()).count();
-        let waiting = self.queue.iter().filter(|waiting| !waiting.redone).count();
+        let waiting = self
+            .writes
+            .waiting()
+            .filter(|waiting| !waiting.redone)
+            .count();
         texts + rows + waiting
     }
 
@@ -293,10 +292,8 @@ impl SettingsDialog {
 
     /// The newest waiting or written value an edit `pick` finds.
     fn pending<T>(&self, pick: impl Fn(&ConfigEdit) -> Option<T>) -> Option<T> {
-        self.queue
-            .iter()
-            .rev()
-            .chain(self.writing.iter().map(|(_, waiting)| waiting))
+        self.writes
+            .newest_first()
             .find_map(|waiting| pick(&waiting.edit))
     }
 
@@ -397,11 +394,8 @@ impl SettingsDialog {
     /// The next edit to write and the fingerprint to write it with, unless a write is in
     /// flight, a conflict waits for reload or the file is not known.
     fn next_write(&mut self) -> Option<(Waiting, Fingerprint)> {
-        if self.writing.is_some() || self.conflict {
-            return None;
-        }
-        let fingerprint = self.snapshot.as_ref()?.fingerprint;
-        self.queue.pop_front().map(|waiting| (waiting, fingerprint))
+        let fingerprint = self.snapshot.as_ref().map(|snapshot| snapshot.fingerprint);
+        self.writes.next(fingerprint)
     }
 
     /// Marks what `edit` came from with `message`: its text draft or backend row, else the
@@ -457,21 +451,13 @@ impl SettingsDialog {
             return;
         };
         self.unwritten_backend(id);
-        for waiting in &mut self.queue {
+        for waiting in self.writes.all_mut() {
             if let ConfigEdit::PutBackend { previous: from, .. } = &mut waiting.edit
                 && from.as_ref() == Some(id)
             {
                 from.clone_from(previous);
             }
         }
-    }
-
-    /// The edit of the write in flight, when `request` is that write, which is then no
-    /// longer in flight.
-    fn answered(&mut self, request: ConfigRequestId) -> Option<Waiting> {
-        self.writing
-            .take_if(|(writing, _)| *writing == request)
-            .map(|(_, waiting)| waiting)
     }
 
     /// Drops what the closed dialog showed: its drafts, rows and failure. Its waiting edits
@@ -485,11 +471,7 @@ impl SettingsDialog {
             .into_iter()
             .filter(BackendDraft::checking);
         self.checking.extend(checking);
-        for waiting in self
-            .queue
-            .iter_mut()
-            .chain(self.writing.as_mut().map(|(_, waiting)| waiting))
-        {
+        for waiting in self.writes.all_mut() {
             waiting.redone = false;
         }
         self.failure = None;
@@ -551,7 +533,7 @@ impl App {
             return;
         };
         if let Some(edit) = dialog.commit_text(field) {
-            dialog.queue.push_back(Waiting::new(edit));
+            dialog.writes.push(Waiting::new(edit));
         }
         self.pump();
     }
@@ -563,8 +545,8 @@ impl App {
         };
         let on = !dialog.update_check();
         dialog
-            .queue
-            .push_back(Waiting::new(ConfigEdit::UpdateCheck(on)));
+            .writes
+            .push(Waiting::new(ConfigEdit::UpdateCheck(on)));
         self.pump();
     }
 
@@ -582,9 +564,7 @@ impl App {
             .map(|each| each.name().to_owned())
             .collect();
         let edit = (names.len() < NotifyEvent::ALL.len()).then_some(names);
-        dialog
-            .queue
-            .push_back(Waiting::new(ConfigEdit::Notify(edit)));
+        dialog.writes.push(Waiting::new(ConfigEdit::Notify(edit)));
         self.pump();
     }
 
@@ -630,14 +610,14 @@ impl App {
         self.config
             .write(request, waiting.edit.clone(), fingerprint);
         if let Some(dialog) = &mut self.settings_dialog {
-            dialog.writing = Some((request, waiting));
+            dialog.writes.sent(request, waiting);
         }
     }
 
     /// Forgets a closed dialog once nothing it wrote or checked is in flight.
     fn forget_closed_dialog(&mut self) {
         if self.settings_dialog.as_ref().is_some_and(|dialog| {
-            !dialog.open && dialog.writing.is_none() && dialog.checking.is_empty()
+            !dialog.open && dialog.writes.idle() && dialog.checking.is_empty()
         }) {
             self.settings_dialog = None;
         }
@@ -668,12 +648,14 @@ impl App {
             self.apply_config(applied.clone());
         }
         dialog.reading = None;
-        dialog.conflict = false;
+        dialog.writes.resolve();
         dialog.failure = None;
-        let (redone, kept) = std::mem::take(&mut dialog.queue)
+        let (redone, kept) = dialog
+            .writes
+            .take_waiting()
             .into_iter()
             .partition(|waiting| waiting.redone);
-        dialog.queue = kept;
+        dialog.writes.set_waiting(kept);
         for waiting in redone {
             if let ConfigEdit::PutBackend { id, .. } = &waiting.edit {
                 dialog.unwritten_backend(id);
@@ -704,7 +686,7 @@ impl App {
         let Some(dialog) = &mut self.settings_dialog else {
             return;
         };
-        let Some(waiting) = dialog.answered(request) else {
+        let Some(waiting) = dialog.writes.answered(request) else {
             return;
         };
         if let ConfigEdit::PutBackend { id, entry, .. } = &waiting.edit {
@@ -723,13 +705,12 @@ impl App {
         let Some(dialog) = &mut self.settings_dialog else {
             return;
         };
-        let Some(waiting) = dialog.answered(request) else {
+        let Some(waiting) = dialog.writes.answered(request) else {
             return;
         };
         match reason {
             WriteRefusal::Conflict => {
-                dialog.conflict = true;
-                dialog.queue.push_front(waiting);
+                dialog.writes.conflicted(waiting);
             }
             WriteRefusal::Invalid(reason) | WriteRefusal::Io(reason) => {
                 dialog.refuse(&waiting.edit, format!("{reason}{NOT_SAVED}"));
