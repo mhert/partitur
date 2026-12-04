@@ -7,7 +7,7 @@
 //! or that the file's problem lies in, carries a red dot. The footer says that changes apply
 //! as they are made and running sessions keep theirs, and how many changes are not saved.
 //!
-//! General shows the worktree path and the link opener as text fields and the check for
+//! General shows the worktree path, the link opener and the file opener as text fields and the check for
 //! updates as a switch. A text field keeps what was typed as a draft and is committed once
 //! its typing has rested for [`COMMIT_AFTER`], or at once on Enter; a draft that is invalid
 //! or was refused shows its reason in red with `not saved`. A file that changed outside
@@ -66,7 +66,7 @@ const DOT: f32 = 6.0;
 /// A section of the dialog.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Section {
-    /// The worktree path, the link opener and the check for updates.
+    /// The worktree path, the link opener, the file opener and the check for updates.
     #[default]
     General,
     /// The backends sessions can start with.
@@ -550,7 +550,7 @@ fn general<'a>(
             dialog,
             SettingField::FileOpener,
             "Open files and folders with",
-            "The command a clicked file or folder is added to; {path} and {line} stand for the file and its line. Empty uses the system's handler.",
+            "The command a clicked file or folder opens with; {path} and {line} stand for the file and its line (1 if none), and without them the path is appended. Empty uses the system's handler.",
             "the system's default handler",
             ui.generation,
             tokens,

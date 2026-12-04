@@ -525,9 +525,15 @@ fn a_bad_file_opener_stays_a_draft_and_is_never_written() {
     );
     assert!(dialog.writes().is_empty());
 
-    // Unlike a link opener, a placeholder is fine here.
-    dialog.type_in(SettingField::LinkOpener, "firefox {path}");
-    assert_eq!(dialog.writes().len(), 1);
+    // A valid command with its placeholders is written.
+    dialog.type_in(SettingField::FileOpener, "code -g {path}:{line}");
+    assert_eq!(
+        dialog.writes(),
+        vec![(
+            ConfigEdit::FileOpener(Some("code -g {path}:{line}".into())),
+            Fingerprint(1)
+        )]
+    );
 }
 
 #[test]
@@ -570,8 +576,11 @@ fn closing_the_dialog_drops_a_file_opener_draft() {
     assert_eq!(dialog.shown().unsaved(), 1);
 
     dialog.app().close_settings();
-
     assert!(dialog.fixture.app.settings().is_none());
+    dialog.app().open_settings();
+
+    assert_eq!(dialog.shown().draft(SettingField::FileOpener), None);
+    assert_eq!(dialog.shown().unsaved(), 0);
 }
 
 #[test]

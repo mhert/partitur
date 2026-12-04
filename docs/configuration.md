@@ -60,13 +60,13 @@
 
 Every application-wide setting can be changed in the settings dialog: click the gear at the
 top left of the toolbar or press `Ctrl ,` (`⌘,` on macOS). Its sections are General (the
-worktree path, the link opener, the file opener and the check for updates), Backends and Notifications. Changes
-apply as you make them and only valid values are written to the file; sessions that are
-already running keep the backend and settings they started with. The file stays editable by
-hand, with comments and formatting kept when the dialog writes to it, and the dialog reads it
-again each time it opens. If the file is broken, the dialog shows why; see
-[Command line](#command-line). An invalid `worktree_path`, `link_opener`, `file_opener` or `notify`, and a
-`default` that is missing or names no backend of the file, can be corrected in the dialog.
+worktree path, the link opener, the file opener and the check for updates), Backends and
+Notifications. Changes apply as you make them and only valid values are written to the file;
+sessions that are already running keep the backend and settings they started with. The file
+stays editable by hand, with comments and formatting kept when the dialog writes to it, and
+the dialog reads it again each time it opens. If the file is broken, the dialog shows why; see
+[Command line](#command-line). An invalid `worktree_path`, `link_opener`, `file_opener` or
+`notify`, and a `default` that is missing or names no backend of the file, can be corrected in the dialog.
 Anything else, such as a syntax error, an unknown key, a value of the wrong type or an
 `update_check` or `thinking` value that is not one of the allowed ones, has to be corrected in
 the file by hand; the dialog's Reload then reads it again.
@@ -115,7 +115,9 @@ thinking = "summarized"
   once the window opens, and opening a session on that backend fails with the message that
   the command is not on `PATH`, while every other backend works.
 - A top-level `worktree_path` sets where new worktrees go, a top-level `link_opener` what
-  a clicked link opens with, a top-level `file_opener` what a clicked file or folder opens with and a top-level `notify` which events send a desktop notification; see [Settings](#settings).
+  a clicked link opens with, a top-level `file_opener` what a clicked file or folder opens
+  with and a top-level `notify` which events send a desktop notification; see
+  [Settings](#settings).
 - A `window_frame` left in the file by an older version is ignored with a warning; the window
   always uses Partitur's own frame.
 - A top-level `update_check` is `true` (the default) or `false`; any other value makes the
