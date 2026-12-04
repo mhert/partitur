@@ -273,6 +273,37 @@ fn writes_an_edit_and_answers_the_new_snapshot() {
     assert!(!folder.path().with_added_extension("tmp").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn a_write_keeps_a_symlinked_file_and_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = Folder::new();
+    let real = folder.dir.path().join("dotfiles.toml");
+    fs::write(&real, VALID).unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+    std::os::unix::fs::symlink(&real, folder.path()).unwrap();
+    let (port, mut events) = folder.port();
+    let edit = ConfigEdit::LinkOpener(Some("firefox".to_owned()));
+
+    write(
+        &port,
+        &mut events,
+        edit.clone(),
+        fingerprint(Some(VALID.as_bytes())),
+    )
+    .unwrap();
+
+    let link = fs::symlink_metadata(folder.path()).unwrap();
+    assert!(link.file_type().is_symlink());
+    assert_eq!(
+        fs::read_to_string(&real).unwrap(),
+        apply_edit(VALID, &edit).unwrap()
+    );
+    let mode = fs::metadata(&real).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
 #[test]
 fn refuses_a_write_when_the_file_changed() {
     let folder = Folder::new();

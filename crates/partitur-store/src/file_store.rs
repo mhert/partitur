@@ -509,6 +509,16 @@ fn write_list<T: Serialize>(path: &Path, items: &[T]) -> Result<(), StoreError> 
 /// power cut. Writes run one at a time, so two threads writing one file share its `.tmp` file
 /// in turn: both succeed, and the later one's content stays.
 pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    replace(path, bytes, None)
+}
+
+/// Replaces `path` with `bytes` as [`write_bytes`] describes, giving the new file
+/// `permissions` before it takes the old one's place, when there are any.
+fn replace(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+) -> Result<(), StoreError> {
     static WRITING: Mutex<()> = Mutex::new(());
     let _one_at_a_time = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let tmp = path.with_added_extension("tmp");
@@ -517,6 +527,9 @@ pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     file.write_all(bytes).map_err(io_error(&tmp))?;
     file.sync_all().map_err(io_error(&tmp))?;
     drop(file);
+    if let Some(permissions) = permissions {
+        fs::set_permissions(&tmp, permissions).map_err(io_error(&tmp))?;
+    }
     fs::rename(&tmp, path).map_err(io_error(path))?;
     #[cfg(unix)]
     if let Some(parent) = path.parent() {
@@ -527,14 +540,47 @@ pub(crate) fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     Ok(())
 }
 
+/// How many symbolic links [`write_durably`] follows before it gives up, as the system does
+/// for a loop.
+const MAX_LINKS: usize = 40;
+
 /// Replaces the file at `path` with `bytes` durably, creating its folder when it is missing:
 /// a crash leaves either the old file or the new one, as for the store's own files.
 ///
+/// A `path` that is a symbolic link stays one: the file it points to is replaced, even when
+/// that does not exist yet. The new file keeps the permissions of the one it replaces, such
+/// as a mode that keeps a secret from other users on Unix; a new file gets the default ones.
+///
 /// # Errors
 ///
-/// Returns [`StoreError::Io`] when the folder, the temporary file or the rename fails.
+/// Returns [`StoreError::Io`] when a link cannot be read, when the links form a loop, or when
+/// the folder, the temporary file, its permissions or the rename fails.
 pub fn write_durably(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
-    write_bytes(path, bytes)
+    let (target, permissions) = link_target(path)?;
+    replace(&target, bytes, permissions)
+}
+
+/// The path the symbolic links starting at `path` lead to, `path` itself when it is no link,
+/// and the permissions of the file there, `None` when there is none. A relative link is taken
+/// from the folder of the link.
+fn link_target(path: &Path) -> Result<(PathBuf, Option<fs::Permissions>), StoreError> {
+    let mut current = path.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let next = fs::read_link(&current).map_err(io_error(&current))?;
+                current = current
+                    .parent()
+                    .map_or_else(|| next.clone(), |folder| folder.join(&next));
+            }
+            Ok(metadata) => return Ok((current, Some(metadata.permissions()))),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((current, None)),
+            Err(error) => return Err(io_error(&current)(error)),
+        }
+    }
+    Err(io_error(path)(io::Error::other(
+        "too many levels of symbolic links",
+    )))
 }
 
 #[cfg(test)]
@@ -557,6 +603,100 @@ mod tests {
         write_durably(&path, b"new").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"new");
         assert!(!path.with_added_extension("tmp").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_durably_writes_through_a_symlink_and_keeps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles").join("config.toml");
+        fs::create_dir_all(real.parent().unwrap()).unwrap();
+        fs::write(&real, b"old").unwrap();
+        let link = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        write_durably(&link, b"new").unwrap();
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), real);
+        assert_eq!(fs::read(&real).unwrap(), b"new");
+        assert!(!link.with_added_extension("tmp").exists());
+        assert!(!real.with_added_extension("tmp").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_durably_follows_a_relative_and_a_dangling_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("dotfiles")).unwrap();
+        let link = dir.path().join("config.toml");
+        std::os::unix::fs::symlink("dotfiles/config.toml", &link).unwrap();
+
+        write_durably(&link, b"new").unwrap();
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read(dir.path().join("dotfiles").join("config.toml")).unwrap(),
+            b"new"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_durably_refuses_a_symlink_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        std::os::unix::fs::symlink(&two, &one).unwrap();
+        std::os::unix::fs::symlink(&one, &two).unwrap();
+
+        let error = write_durably(&one, b"new").unwrap_err();
+
+        assert!(
+            error
+                .to_string()
+                .contains("too many levels of symbolic links"),
+            "{error}"
+        );
+        assert!(fs::symlink_metadata(&one).unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn write_durably_fails_below_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, b"not a folder").unwrap();
+
+        let error = write_durably(&file.join("config.toml"), b"new");
+
+        assert!(matches!(error, Err(StoreError::Io { .. })), "{error:?}");
+        assert_eq!(fs::read(&file).unwrap(), b"not a folder");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_durably_keeps_the_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, b"old").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        write_durably(&path, b"new").unwrap();
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert_eq!(fs::read(&path).unwrap(), b"new");
     }
 
     use partitur_core::{BackendId, Scope, Status, Workspace, WorktreePattern};

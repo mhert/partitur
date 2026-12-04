@@ -10,7 +10,9 @@
 //! the fingerprint the caller expected, keeping the user's comments and formatting, and is
 //! refused when the edit would turn a valid file invalid or leave text that is not TOML; an
 //! invalid file may be written while it stays invalid, so that it can be fixed one value at a
-//! time. The new text replaces the file durably, creating its folder when it is missing.
+//! time. The new text replaces the file durably, creating its folder when it is missing; a
+//! file that is a symbolic link stays one, the file it points to is replaced, and the file
+//! keeps its permissions.
 //! Whenever a read or a write finds a file that applies, the adapter runtime is handed the
 //! backends it resolves to, so sessions started from then on run them; running sessions keep
 //! theirs.
