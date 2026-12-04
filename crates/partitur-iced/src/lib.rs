@@ -65,8 +65,8 @@ use iced::widget::space;
 use iced::{Element, Pixels, Settings, Subscription, Task, Theme, window};
 use partitur_core::widget_host::{WidgetHost, WidgetHostEvent};
 use partitur_core::{
-    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent, ProcessEnv, Search,
-    SearchEvent, StoreEvent, ToolCall, UpdatesEvent,
+    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent, ProcessEnv,
+    ProjectSettingsEvent, Search, SearchEvent, StoreEvent, ToolCall, UpdatesEvent,
 };
 
 use crate::app::Message;
@@ -114,7 +114,8 @@ pub enum Run {
 /// conversations through `search`, which answers through `search_events`. The sessions' desktop notices go to the notifier
 /// `app` holds ([`App::set_notifier`]), which reports clicks and failures through
 /// `notifier_events`, the update checker's answers arrive through `updates_events` and the
-/// config file's through `config_events`; a receiver whose senders are gone reports nothing. A configured link
+/// config file's through `config_events` and the project settings files' through
+/// `project_settings_events`; a receiver whose senders are gone reports nothing. A configured link
 /// opener runs in `env`, added to the inherited environment; its thread waits while `env` is
 /// still pending, the window never does.
 /// The window's colors follow the desktop's light or dark preference.
@@ -159,6 +160,7 @@ pub enum Run {
 /// let (_notifier, notifier_events) = futures::channel::mpsc::unbounded();
 /// let (_checker, updates_events) = futures::channel::mpsc::unbounded();
 /// let (_config, config_events) = futures::channel::mpsc::unbounded();
+/// let (_project_settings, project_settings_events) = futures::channel::mpsc::unbounded();
 /// let env = partitur_core::ProcessEnv::ready(Vec::new());
 /// partitur_iced::run(
 ///     app,
@@ -174,6 +176,7 @@ pub enum Run {
 ///     notifier_events,
 ///     updates_events,
 ///     config_events,
+///     project_settings_events,
 ///     partitur_iced::Run::UntilClosed,
 ///     env,
 /// )?;
@@ -198,6 +201,7 @@ pub fn run(
     notifier_events: UnboundedReceiver<NotifierEvent>,
     updates_events: UnboundedReceiver<UpdatesEvent>,
     config_events: UnboundedReceiver<ConfigEvent>,
+    project_settings_events: UnboundedReceiver<ProjectSettingsEvent>,
     run: Run,
     env: ProcessEnv,
 ) -> iced::Result {
@@ -212,6 +216,7 @@ pub fn run(
         notifier_events,
         updates_events,
         config_events,
+        project_settings_events,
     );
     let seed = Cell::new(Some((app, events, ports, tool_calls, widgets, env)));
     let boot = move || match seed.take() {
@@ -223,6 +228,7 @@ pub fn run(
                 notifier_events,
                 updates_events,
                 config_events,
+                project_settings_events,
             ) = ports;
             let (widget_host, widget_events, search, search_events) = widgets;
             let (mut state, task) = app::boot(app, events, tool_calls);
@@ -238,10 +244,20 @@ pub fn run(
             let notifier = bridge::notifier_events(notifier_events);
             let updates = bridge::updates_events(updates_events);
             let config = bridge::config_events(config_events);
+            let project_settings = bridge::project_settings_events(project_settings_events);
             (
                 Shell(Some(state), run),
                 Task::batch([
-                    task, git, store, files, widgets, searches, notifier, updates, config,
+                    task,
+                    git,
+                    store,
+                    files,
+                    widgets,
+                    searches,
+                    notifier,
+                    updates,
+                    config,
+                    project_settings,
                 ]),
             )
         }

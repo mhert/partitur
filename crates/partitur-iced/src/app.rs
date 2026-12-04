@@ -31,7 +31,8 @@ use iced::{Element, Event, Subscription, Task, event, keyboard, system, time, wi
 use partitur_core::widget_host::{NoWidgetHost, ViewId, WidgetHost, WidgetHostEvent};
 use partitur_core::{
     App, AppError, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NoSearch, NotifierEvent,
-    ProcessEnv, Search, SearchEvent, SessionId, StoreEvent, ToolCall, TreeModel, UpdatesEvent,
+    ProcessEnv, ProjectSettingsEvent, Search, SearchEvent, SessionId, StoreEvent, ToolCall,
+    TreeModel, UpdatesEvent,
 };
 
 use crate::branch_controls::ExistingPick;
@@ -239,6 +240,8 @@ pub enum Message {
     Updates(UpdatesEvent),
     /// The config file port answered a request.
     Config(Box<ConfigEvent>),
+    /// The project settings port answered a request.
+    ProjectSettings(Box<ProjectSettingsEvent>),
     /// The user asked to open the page of the release the toolbar names.
     OpenUpdate,
     /// The user dismissed the release the toolbar names.
@@ -748,6 +751,10 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         message @ (Message::Notifier(_) | Message::Focus(_)) => notices::update(state, message),
         Message::Config(event) => {
             state.app.apply_config_event(*event);
+            Task::none()
+        }
+        Message::ProjectSettings(event) => {
+            state.app.apply_project_settings_event(*event);
             Task::none()
         }
         message @ (Message::Updates(_) | Message::OpenUpdate | Message::DismissUpdate) => {
@@ -1331,15 +1338,16 @@ mod tests {
     use iced::{Point, Rectangle, Size};
     use iced_test::simulator;
     use partitur_core::testing::{
-        Call, FixedClock, MemoryGit, MemoryStore, NotifierCall, RecordingBackend,
-        RecordingNotifier, RecordingReply, RecordingUpdates, ScriptedConfigFile, single_claude,
+        Call, FixedClock, MemoryGit, MemoryStore, NotifierCall, ProjectSettingsCall,
+        RecordingBackend, RecordingNotifier, RecordingReply, RecordingUpdates, ScriptedConfigFile,
+        ScriptedProjectSettingsFile, single_claude,
     };
     use partitur_core::{
         AgentUpdate, App, BackendEvent, ConfigEvent, ConfigProblem, ConfigRequestId,
         ConfigSnapshot, ConfigValues, Drawing, DrawingKind, Fingerprint, GitRequestId,
         GlobalSettings, NoticeKey, NotifierEvent, OrchestratorTool, PROPOSAL_RECORDED,
-        PartiturTool, ProblemAt, ProposedChild, QuestionId, Release, RepositoryId, SessionId,
-        TranscriptRecord, UpdatesEvent, Version,
+        PartiturTool, ProblemAt, ProjectSettings, ProjectSnapshot, ProjectValues, ProposedChild,
+        QuestionId, Release, RepositoryId, SessionId, TranscriptRecord, UpdatesEvent, Version,
     };
 
     use std::collections::BTreeSet;
@@ -1552,6 +1560,72 @@ mod tests {
         );
 
         assert_eq!(state.app.settings().unwrap().values(), Some(&values));
+    }
+
+    #[test]
+    fn a_project_settings_event_reaches_the_app() {
+        let mut plain = plain();
+        let port = ScriptedProjectSettingsFile::new();
+        plain
+            .state
+            .app
+            .set_project_settings_file(Box::new(port.clone()));
+        let project = plain
+            .state
+            .app
+            .tree()
+            .project_of(&plain.session)
+            .unwrap()
+            .clone();
+        plain.state.app.open_settings();
+        let request = port
+            .calls()
+            .into_iter()
+            .find_map(|call| match call {
+                ProjectSettingsCall::Read(request, read) if read == project => Some(request),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            plain
+                .state
+                .app
+                .settings()
+                .unwrap()
+                .project(&project)
+                .unwrap()
+                .path(),
+            None
+        );
+
+        apply(
+            &mut plain.state,
+            [Message::ProjectSettings(Box::new(
+                ProjectSettingsEvent::Read {
+                    request,
+                    project: project.clone(),
+                    outcome: Ok(ProjectSnapshot {
+                        project: project.clone(),
+                        path: "/work/.partitur/settings.toml".into(),
+                        fingerprint: Fingerprint(5),
+                        values: ProjectValues::default(),
+                        applied: Ok(ProjectSettings::default()),
+                    }),
+                },
+            ))],
+        );
+
+        let page = plain
+            .state
+            .app
+            .settings()
+            .unwrap()
+            .project(&project)
+            .unwrap();
+        assert_eq!(
+            page.path(),
+            Some(std::path::Path::new("/work/.partitur/settings.toml"))
+        );
     }
 
     #[test]

@@ -76,6 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // No release is looked for here.
     let (_checker, updates_events) = futures::channel::mpsc::unbounded();
     let (_config, config_events) = futures::channel::mpsc::unbounded();
+    let (_project_settings, project_settings_events) = futures::channel::mpsc::unbounded();
     partitur_iced::run(
         app,
         events,
@@ -90,6 +91,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         notifier_events,
         updates_events,
         config_events,
+        project_settings_events,
         partitur_iced::Run::UntilClosed,
         ProcessEnv::ready(Vec::new()),
     )?;

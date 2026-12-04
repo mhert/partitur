@@ -7,8 +7,8 @@ use futures::channel::mpsc::UnboundedReceiver;
 use iced::Task;
 use partitur_core::widget_host::WidgetHostEvent;
 use partitur_core::{
-    BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent, SearchEvent, StoreEvent,
-    ToolCall, UpdatesEvent,
+    BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent, ProjectSettingsEvent,
+    SearchEvent, StoreEvent, ToolCall, UpdatesEvent,
 };
 
 use crate::app::Message;
@@ -67,6 +67,12 @@ pub fn config_events(receiver: UnboundedReceiver<ConfigEvent>) -> Task<Message> 
     Task::stream(receiver.map(|event| Message::Config(Box::new(event))))
 }
 
+/// A task that turns every event `receiver` yields into a [`Message::ProjectSettings`], in
+/// order, until every sender is gone; a receiver whose senders are already gone ends it at once.
+pub fn project_settings_events(receiver: UnboundedReceiver<ProjectSettingsEvent>) -> Task<Message> {
+    Task::stream(receiver.map(|event| Message::ProjectSettings(Box::new(event))))
+}
+
 /// A task that turns every call `receiver` yields into a [`Message::Tool`], in order, until
 /// every sender is gone.
 pub fn tool_calls(receiver: UnboundedReceiver<ToolCall>) -> Task<Message> {
@@ -88,7 +94,9 @@ mod tests {
     use iced_test::runtime::Action;
     use iced_test::runtime::task::into_stream;
     use partitur_core::testing::RecordingReply;
-    use partitur_core::{AgentUpdate, GitEvent, GitRequestId, OrchestratorTool, SessionId};
+    use partitur_core::{
+        AgentUpdate, ConfigRequestId, GitEvent, GitRequestId, OrchestratorTool, SessionId,
+    };
 
     use super::*;
 
@@ -265,6 +273,30 @@ mod tests {
         assert_eq!(
             messages,
             [Message::Updates(first), Message::Updates(second)]
+        );
+    }
+
+    #[test]
+    fn project_settings_events_become_messages() {
+        let (sender, receiver) = mpsc::unbounded();
+        let refused = |request| ProjectSettingsEvent::Refused {
+            request: ConfigRequestId(request),
+            project: partitur_core::ProjectId::new(),
+            reason: partitur_core::WriteRefusal::Conflict,
+        };
+        let (first, second) = (refused(1), refused(2));
+        sender.unbounded_send(first.clone()).unwrap();
+        sender.unbounded_send(second.clone()).unwrap();
+        drop(sender);
+
+        let messages = outputs(project_settings_events(receiver));
+
+        assert_eq!(
+            messages,
+            [
+                Message::ProjectSettings(Box::new(first)),
+                Message::ProjectSettings(Box::new(second))
+            ]
         );
     }
 

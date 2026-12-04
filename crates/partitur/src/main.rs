@@ -80,13 +80,6 @@ mod config_file;
 mod folders;
 mod import;
 mod job_run;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the settings dialog wires the port in a later step"
-    )
-)]
 mod project_file;
 mod shell_env;
 #[cfg(test)]
@@ -123,6 +116,7 @@ use crate::config::{
 use crate::config_file::{ConfigSetup, DiskConfigFile};
 use crate::folders::Folders;
 use crate::import::{Ending, lock_for_start};
+use crate::project_file::DiskProjectSettingsFile;
 use crate::widget_engine::{Events as WidgetEvents, Starting};
 
 fn main() -> ExitCode {
@@ -319,6 +313,26 @@ fn config_port(
     events
 }
 
+/// Hands `app` the port each project's `settings.toml` is read and written through, started
+/// on `paths`, and returns the receiver of its answers.
+fn project_settings_port(
+    app: &mut App,
+    paths: StatePaths,
+) -> futures::channel::mpsc::UnboundedReceiver<partitur_core::ProjectSettingsEvent> {
+    let (port, events) = DiskProjectSettingsFile::start(paths);
+    app.set_project_settings_file(Box::new(port));
+    events
+}
+
+/// Opens the folder `command` or `PARTITUR_OPEN` asks for as a project, if any. It is scanned
+/// in the background like a picked folder: the project shows once the scan arrives, and a
+/// folder that cannot be opened is reported in the window.
+fn open_requested_project(app: &mut App, command: &Command) {
+    if let Some(folder) = project_to_open(command, env::var_os("PARTITUR_OPEN")) {
+        app.open_project(&folder);
+    }
+}
+
 /// Writes the log to stderr, filtered by `RUST_LOG`, `partitur=info` by default.
 fn init_log() {
     tracing_subscriber::fmt()
@@ -430,12 +444,9 @@ fn start(command: &Command) -> anyhow::Result<()> {
         },
         config_error.as_ref(),
     );
+    let project_settings_events = project_settings_port(&mut app, paths);
     backfill.start();
-    if let Some(folder) = project_to_open(command, env::var_os("PARTITUR_OPEN")) {
-        // Scanned in the background like a picked folder: the project shows once the scan
-        // arrives, and a folder that cannot be opened is reported in the window.
-        app.open_project(&folder);
-    }
+    open_requested_project(&mut app, command);
 
     let (widget_host, widget_events) = widget_host(widget_engine, command, &html_offer)?;
     let (notifier, notifier_events) = notifier(command);
@@ -464,6 +475,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
         notifier_events,
         updates_events,
         config_events,
+        project_settings_events,
         run_mode(command),
         process_env.clone(),
     )?;
