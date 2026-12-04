@@ -137,6 +137,32 @@ mod tests {
         open
     }
 
+    /// Whether the view draws the box of `event` checked: its centre carries the check
+    /// mark, unlike the plain fill near its corner, which an unchecked box lacks.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn drawn_checked(open: &Opened, event: NotifyEvent) -> bool {
+        let mut ui = simulator(app_view(&open.plain.state));
+        let bounds = ui.find(box_id(event)).unwrap().bounds();
+        let snapshot = ui.snapshot(&iced::Theme::Dark).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        assert!(
+            snapshot
+                .matches_image(directory.path().join("view"))
+                .unwrap()
+        );
+        let file = std::fs::read_dir(directory.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let image = image::open(file).unwrap().to_rgba8();
+        // The snapshot is taken at twice the logical size.
+        let pixel = |x: f32, y: f32| *image.get_pixel((x * 2.0) as u32, (y * 2.0) as u32);
+        let middle = bounds.center();
+        pixel(middle.x, middle.y) != pixel(bounds.x + 3.0, bounds.y + 3.0)
+    }
+
     fn click(open: &Opened, event: NotifyEvent) -> Vec<Message> {
         let mut ui = simulator(app_view(&open.plain.state));
         ui.click(box_id(event)).unwrap();
@@ -152,14 +178,17 @@ mod tests {
             assert!(ui.find(label).is_ok(), "{label}");
         }
         assert!(ui.find("Sessions").is_ok() && ui.find("Children").is_ok());
-        // A click unchecks one box and writes every other event.
         drop(ui);
+        for event in NotifyEvent::ALL {
+            assert!(drawn_checked(&open, event), "{event:?}");
+        }
+        // A click unchecks one box and writes every other event.
         open.send(SettingsMessage::Notify(NotifyEvent::Done));
         let writes = open.writes();
         let [ConfigEdit::Notify(Some(names))] = writes.as_slice() else {
             unreachable!("a list was written: {writes:?}");
         };
-        assert_eq!(names.len(), 16);
+        assert_eq!(names.len(), NotifyEvent::ALL.len() - 1);
         assert!(!names.contains(&"done".to_owned()));
     }
 
@@ -181,6 +210,13 @@ mod tests {
     #[test]
     fn a_click_toggles_the_event() {
         let open = on_notifications(Some(vec!["done".into()]));
+        for (event, checked) in [
+            (NotifyEvent::Done, true),
+            (NotifyEvent::Idle, false),
+            (NotifyEvent::ChildDone, false),
+        ] {
+            assert_eq!(drawn_checked(&open, event), checked, "{event:?}");
+        }
         assert_eq!(
             click(&open, NotifyEvent::Done),
             [Message::Settings(SettingsMessage::Notify(
