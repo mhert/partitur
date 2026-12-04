@@ -80,6 +80,13 @@ mod config_file;
 mod folders;
 mod import;
 mod job_run;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "the settings dialog wires the port in a later step"
+    )
+)]
 mod project_file;
 mod shell_env;
 #[cfg(test)]

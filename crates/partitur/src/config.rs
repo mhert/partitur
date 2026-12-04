@@ -125,7 +125,7 @@ pub(crate) use lookup::process_lookup;
 pub use resolve::{Launch, launcher, resolution};
 pub(crate) use resolve::{command_found, expand_home};
 pub use settings::global_settings;
-pub(crate) use snapshot::{fingerprint, snapshot};
+pub(crate) use snapshot::{fingerprint, snapshot, syntax};
 
 #[cfg(test)]
 mod tests;

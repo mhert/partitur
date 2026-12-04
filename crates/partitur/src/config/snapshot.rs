@@ -125,7 +125,7 @@ fn apply(config: &Config, path: &Path) -> Result<AppliedConfig, ConfigError> {
 }
 
 /// The syntax error `error` of `text`, at the line and column its span starts at.
-fn syntax(text: &str, error: &toml_edit::TomlError) -> ConfigFileError {
+pub(crate) fn syntax(text: &str, error: &toml_edit::TomlError) -> ConfigFileError {
     let start = error.span().map_or(0, |span| span.start);
     let before = text.get(..start).unwrap_or(text);
     let line_start = before.rfind('\n').map_or(0, |at| at + 1);

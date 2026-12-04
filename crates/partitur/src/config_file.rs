@@ -262,7 +262,7 @@ impl Worker {
 
 /// The text of the file at `path`, `None` when it does not exist; a file that is not UTF-8
 /// fails with the conversion's own message.
-fn read_text(path: &Path) -> io::Result<Option<String>> {
+pub(crate) fn read_text(path: &Path) -> io::Result<Option<String>> {
     match std::fs::read(path) {
         Ok(bytes) => String::from_utf8(bytes)
             .map(Some)
