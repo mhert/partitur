@@ -1546,3 +1546,213 @@ fn a_running_session_keeps_its_backend_after_a_rename() {
         matches!(refused, Err(crate::app::AppError::UnknownBackend(id)) if id == backend_id("claude"))
     );
 }
+
+#[test]
+fn a_backend_checked_after_the_dialog_closed_is_still_written() {
+    let mut dialog = opened(snapshot(1, values()));
+    dialog
+        .app()
+        .edit_backend(0, BackendPart::Command, "other-agent".into());
+    dialog.app().commit_backend(0);
+
+    dialog.app().close_settings();
+    dialog.answer_check(true);
+
+    assert!(dialog.fixture.app.settings().is_none());
+    let (_, edit, expected) = dialog.written();
+    assert_eq!(
+        edit,
+        ConfigEdit::PutBackend {
+            previous: Some(backend_id("claude")),
+            id: backend_id("claude"),
+            entry: entry("other-agent"),
+        }
+    );
+    assert_eq!(expected, Fingerprint(1));
+    dialog.answer_written(snapshot(
+        2,
+        ConfigValues {
+            backends: vec![(backend_id("claude"), entry("other-agent"))],
+            ..values()
+        },
+    ));
+    assert!(dialog.fixture.app.settings_dialog.is_none());
+}
+
+#[test]
+fn a_closed_dialog_waits_for_its_checks_and_drops_what_was_not_found() {
+    let mut dialog = opened(snapshot(1, values()));
+    dialog
+        .app()
+        .edit_backend(0, BackendPart::Command, "missing".into());
+    dialog.app().commit_backend(0);
+    dialog.app().close_settings();
+    assert!(dialog.fixture.app.settings_dialog.is_some());
+
+    dialog.answer_check(false);
+
+    assert!(dialog.writes().is_empty());
+    assert!(dialog.fixture.app.settings_dialog.is_none());
+}
+
+#[test]
+fn a_check_of_a_closed_dialog_answered_after_reopening_is_written() {
+    let mut dialog = opened(snapshot(1, values()));
+    dialog
+        .app()
+        .edit_backend(0, BackendPart::Command, "other-agent".into());
+    dialog.app().commit_backend(0);
+    let (request, command) = dialog.checked();
+    dialog.app().close_settings();
+    dialog.open_on(snapshot(1, values()));
+    assert_eq!(dialog.backend(0).command, "claude-agent-acp");
+
+    dialog
+        .app()
+        .apply_config_event(ConfigEvent::CommandChecked {
+            request,
+            command,
+            found: true,
+        });
+
+    let (_, edit, _) = dialog.written();
+    assert!(
+        matches!(edit, ConfigEdit::PutBackend { entry, .. } if entry == entry_of("other-agent"))
+    );
+    assert_eq!(dialog.shown().unsaved(), 0);
+}
+
+/// [`entry`] under another name, for patterns that bind `entry`.
+fn entry_of(command: &str) -> BackendEntry {
+    entry(command)
+}
+
+#[test]
+fn reopening_while_a_write_is_out_keeps_the_queued_draft_edits() {
+    let mut dialog = opened(snapshot(1, values()));
+    dialog.app().toggle_update_check();
+    dialog.type_in(SettingField::WorktreePath, "~/w/{branch}");
+    dialog.app().close_settings();
+
+    dialog.open_on(snapshot(1, values()));
+    assert_eq!(dialog.shown().unsaved(), 1, "the queued worktree path");
+    dialog.answer_written(snapshot(
+        2,
+        ConfigValues {
+            update_check: false,
+            ..values()
+        },
+    ));
+
+    let (_, edit, expected) = dialog.written();
+    assert_eq!(edit, ConfigEdit::WorktreePath(Some("~/w/{branch}".into())));
+    assert_eq!(expected, Fingerprint(2));
+}
+
+/// A dialog on `values()` whose `claude` row was renamed to `a1` and then to `a2` while an
+/// update check toggle was written, each rename's command found.
+fn renamed_twice() -> Dialog {
+    let mut dialog = opened(snapshot(1, values()));
+    dialog.app().toggle_update_check();
+    for name in ["a1", "a2"] {
+        dialog.app().edit_backend(0, BackendPart::Name, name.into());
+        dialog.app().commit_backend(0);
+        dialog.answer_check(true);
+    }
+    dialog.answer_written(snapshot(
+        2,
+        ConfigValues {
+            update_check: false,
+            ..values()
+        },
+    ));
+    dialog
+}
+
+/// What `values()` holds with its only backend named `name`.
+fn named(name: &str) -> ConfigValues {
+    ConfigValues {
+        update_check: false,
+        backends: vec![(backend_id(name), entry("claude-agent-acp"))],
+        ..values()
+    }
+}
+
+#[test]
+fn a_second_rename_before_the_first_is_answered_follows_it() {
+    let mut dialog = renamed_twice();
+    let (_, first, _) = dialog.written();
+    assert_eq!(
+        first,
+        ConfigEdit::PutBackend {
+            previous: Some(backend_id("claude")),
+            id: backend_id("a1"),
+            entry: entry("claude-agent-acp"),
+        }
+    );
+
+    dialog.answer_written(snapshot(3, named("a1")));
+
+    let (_, second, expected) = dialog.written();
+    assert_eq!(
+        second,
+        ConfigEdit::PutBackend {
+            previous: Some(backend_id("a1")),
+            id: backend_id("a2"),
+            entry: entry("claude-agent-acp"),
+        }
+    );
+    assert_eq!(expected, Fingerprint(3));
+    dialog.answer_written(snapshot(4, named("a2")));
+    assert_eq!(
+        row_names(&dialog),
+        vec![(Some(backend_id("a2")), "a2".to_owned())]
+    );
+    assert_eq!(dialog.shown().unsaved(), 0);
+}
+
+#[test]
+fn a_refused_rename_hands_its_backend_on_to_the_next_one() {
+    let mut dialog = renamed_twice();
+
+    dialog.answer_refused(WriteRefusal::Io("disk full".into()));
+
+    let (_, second, _) = dialog.written();
+    assert_eq!(
+        second,
+        ConfigEdit::PutBackend {
+            previous: Some(backend_id("claude")),
+            id: backend_id("a2"),
+            entry: entry("claude-agent-acp"),
+        }
+    );
+    dialog.answer_written(snapshot(3, named("a2")));
+    assert_eq!(
+        row_names(&dialog),
+        vec![(Some(backend_id("a2")), "a2".to_owned())]
+    );
+}
+
+#[test]
+fn a_reload_after_a_conflict_renames_from_the_file_again() {
+    let mut dialog = opened(snapshot(1, values()));
+    dialog.app().edit_backend(0, BackendPart::Name, "a1".into());
+    dialog.app().commit_backend(0);
+    dialog.answer_check(true);
+    dialog.answer_refused(WriteRefusal::Conflict);
+
+    dialog.app().reload_settings();
+    dialog.answer_read(snapshot(2, values()));
+    dialog.answer_check(true);
+
+    let (_, edit, expected) = dialog.written();
+    assert_eq!(
+        edit,
+        ConfigEdit::PutBackend {
+            previous: Some(backend_id("claude")),
+            id: backend_id("a1"),
+            entry: entry("claude-agent-acp"),
+        }
+    );
+    assert_eq!(expected, Fingerprint(2));
+}

@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{EditTarget, editable, next_request, shown};
+use super::{EditTarget, Waiting, editable, next_request, shown};
 use crate::app::App;
 use crate::config_file::{BackendEntry, ConfigEdit, ConfigRequestId, ConfigValues, Thinking};
 use crate::ids::BackendId;
@@ -66,9 +66,9 @@ pub struct BackendDraft {
     pub error: Option<String>,
     /// The command check in flight for the row.
     pub(super) check: Option<ConfigRequestId>,
-    /// The id the row's latest queued write gives the backend, so the row follows it once
-    /// the write is answered, even when the user typed on meanwhile.
-    pub(super) written_as: Option<BackendId>,
+    /// The ids the row's queued writes give the backend, oldest first, so the row follows
+    /// each once its write is answered, even when the user typed on meanwhile.
+    pub(super) written_as: Vec<BackendId>,
 }
 
 impl BackendDraft {
@@ -83,7 +83,7 @@ impl BackendDraft {
             thinking: Thinking::Summarized,
             error: None,
             check: None,
-            written_as: None,
+            written_as: Vec::new(),
         }
     }
 
@@ -184,15 +184,18 @@ impl BackendDraft {
 
     /// The edit that writes the row, or why it cannot be written: its name must be a valid id
     /// that no other backend of `values` has, its command must not be empty, and each variable
-    /// needs a name of its own.
+    /// needs a name of its own. The edit renames the backend from the id the row's latest
+    /// queued write gives it, else from the backend the row edits.
     pub(super) fn put(&self, values: Option<&ConfigValues>) -> Result<ConfigEdit, String> {
         let id = BackendId::try_from(self.name.as_str()).map_err(|error| error.to_string())?;
-        let previous = self.original().cloned();
+        let previous = self.written_as.last().or(self.original()).cloned();
+        let own =
+            |other: &BackendId| Some(other) == self.original() || self.written_as.contains(other);
         let taken = values.is_some_and(|values| {
             values
                 .backends
                 .iter()
-                .any(|(other, _)| *other == id && Some(other) != previous.as_ref())
+                .any(|(other, _)| *other == id && !own(other))
         });
         if taken {
             return Err(format!("a backend named {id} already exists"));
@@ -282,7 +285,9 @@ impl App {
         let Some(dialog) = editable(&mut self.settings_dialog, EditTarget::Backends) else {
             return;
         };
-        dialog.queue.push_back(ConfigEdit::SetDefault(id.clone()));
+        dialog
+            .queue
+            .push_back(Waiting::new(ConfigEdit::SetDefault(id.clone())));
         self.pump();
     }
 
@@ -309,7 +314,7 @@ impl App {
         } else {
             dialog
                 .queue
-                .push_back(ConfigEdit::RemoveBackend(id.clone()));
+                .push_back(Waiting::new(ConfigEdit::RemoveBackend(id.clone())));
         }
         self.pump();
     }
@@ -342,17 +347,27 @@ impl App {
     }
 
     /// Takes up a command check: a found command queues the row's write, a missing one marks
-    /// the row. An answer for a command the row no longer has is stale.
+    /// the row. An answer for a command the row no longer has is stale. The row of a closed
+    /// dialog is dropped with the answer: its write is queued as it is, and a missing command
+    /// or an invalid row has nowhere left to be shown.
     pub(super) fn command_checked(&mut self, request: ConfigRequestId, command: &str, found: bool) {
         let Some(dialog) = &mut self.settings_dialog else {
             return;
         };
+        let asked = |row: &BackendDraft| row.check == Some(request) && row.command == command;
+        if let Some(at) = dialog.checking.iter().position(asked) {
+            let row = dialog.checking.remove(at);
+            let values = dialog.snapshot.as_ref().map(|snapshot| &snapshot.values);
+            if let (true, Ok(edit)) = (found, row.put(values)) {
+                dialog.queue.push_back(Waiting {
+                    edit,
+                    redone: false,
+                });
+            }
+            return;
+        }
         let values = dialog.snapshot.as_ref().map(|snapshot| &snapshot.values);
-        let Some(row) = dialog
-            .backends
-            .iter_mut()
-            .find(|row| row.check == Some(request) && row.command == command)
-        else {
+        let Some(row) = dialog.backends.iter_mut().find(|row| asked(row)) else {
             return;
         };
         row.check = None;
@@ -363,9 +378,9 @@ impl App {
         match row.put(values) {
             Ok(edit) => {
                 if let ConfigEdit::PutBackend { id, .. } = &edit {
-                    row.written_as = Some(id.clone());
+                    row.written_as.push(id.clone());
                 }
-                dialog.queue.push_back(edit);
+                dialog.queue.push_back(Waiting::new(edit));
             }
             Err(reason) => row.error = Some(reason),
         }

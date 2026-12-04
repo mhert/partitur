@@ -19,7 +19,8 @@
 //! layer, the backends, the default backend and the update check. A file that does not apply
 //! lets only the setting its problem lies in be edited, and a file that cannot be read none.
 //! Closing the dialog drops its drafts, but a write in flight and the edits behind it still go
-//! out and apply.
+//! out and apply, and so does a backend whose command check is out once its command is found;
+//! a dialog opened again meanwhile keeps them.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -97,6 +98,24 @@ pub struct Draft {
     pub error: Option<String>,
 }
 
+/// An edit waiting to be written, or being written.
+#[derive(Debug, Clone)]
+struct Waiting {
+    /// The edit.
+    edit: ConfigEdit,
+    /// Whether a reload makes the edit afresh from the draft or row it came from, which the
+    /// dialog still shows; a closed dialog's edits stay as they are.
+    redone: bool,
+}
+
+impl Waiting {
+    /// `edit`, queued from the dialog that shows.
+    fn new(edit: ConfigEdit) -> Self {
+        let redone = from_draft(&edit);
+        Self { edit, redone }
+    }
+}
+
 /// What a control of the dialog edits, to ask whether it can be edited now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditTarget {
@@ -126,10 +145,13 @@ pub struct SettingsDialog {
     link_opener: Option<Draft>,
     /// One row per backend of the file, in its order, then the new ones.
     backends: Vec<BackendDraft>,
+    /// The rows of a closed dialog whose command check is out; each is written once its
+    /// command is found.
+    checking: Vec<BackendDraft>,
     /// The write in flight and the edit it carries.
-    writing: Option<(ConfigRequestId, ConfigEdit)>,
+    writing: Option<(ConfigRequestId, Waiting)>,
     /// The edits waiting for the write in flight, oldest first.
-    queue: VecDeque<ConfigEdit>,
+    queue: VecDeque<Waiting>,
     /// Whether a write was refused because the file changed outside Partitur.
     conflict: bool,
     /// Why the last write of a change without a draft was not saved.
@@ -147,6 +169,7 @@ impl SettingsDialog {
             worktree_path: None,
             link_opener: None,
             backends: Vec::new(),
+            checking: Vec::new(),
             writing: None,
             queue: VecDeque::new(),
             conflict: false,
@@ -217,7 +240,7 @@ impl SettingsDialog {
         let texts =
             usize::from(self.worktree_path.is_some()) + usize::from(self.link_opener.is_some());
         let rows = self.backends.iter().filter(|row| row.changed()).count();
-        let waiting = self.queue.iter().filter(|edit| !from_draft(edit)).count();
+        let waiting = self.queue.iter().filter(|waiting| !waiting.redone).count();
         texts + rows + waiting
     }
 
@@ -261,8 +284,8 @@ impl SettingsDialog {
         self.queue
             .iter()
             .rev()
-            .chain(self.writing.iter().map(|(_, edit)| edit))
-            .find_map(pick)
+            .chain(self.writing.iter().map(|(_, waiting)| waiting))
+            .find_map(|waiting| pick(&waiting.edit))
     }
 
     /// The events notified, the waiting checkboxes included, in [`NotifyEvent::ALL`] order;
@@ -356,12 +379,12 @@ impl SettingsDialog {
 
     /// The next edit to write and the fingerprint to write it with, unless a write is in
     /// flight, a conflict waits for reload or the file is not known.
-    fn next_write(&mut self) -> Option<(ConfigEdit, Fingerprint)> {
+    fn next_write(&mut self) -> Option<(Waiting, Fingerprint)> {
         if self.writing.is_some() || self.conflict {
             return None;
         }
         let fingerprint = self.snapshot.as_ref()?.fingerprint;
-        self.queue.pop_front().map(|edit| (edit, fingerprint))
+        self.queue.pop_front().map(|waiting| (waiting, fingerprint))
     }
 
     /// Marks what `edit` came from with `message`: its text draft or backend row, else the
@@ -394,27 +417,62 @@ impl SettingsDialog {
     /// added, and edited further while its write was out, stays one backend of the file.
     fn written_backend(&mut self, id: &BackendId, entry: &BackendEntry) {
         for row in &mut self.backends {
-            if row.written_as.as_ref() == Some(id) {
-                row.written_as = None;
+            if let Some(at) = row.written_as.iter().position(|written| written == id) {
+                row.written_as.drain(..=at);
                 row.original = Some((id.clone(), entry.clone()));
+            }
+        }
+    }
+
+    /// Forgets that a row's write gives its backend the id `id`, as that write will not be
+    /// made.
+    fn unwritten_backend(&mut self, id: &BackendId) {
+        for row in &mut self.backends {
+            row.written_as.retain(|written| written != id);
+        }
+    }
+
+    /// Takes up the refusal of `edit`, a backend's write: the write that waits to rename the
+    /// backend from the id `edit` would have given it renames it from the one it had instead.
+    fn refused_backend(&mut self, edit: &ConfigEdit) {
+        let ConfigEdit::PutBackend { previous, id, .. } = edit else {
+            return;
+        };
+        self.unwritten_backend(id);
+        for waiting in &mut self.queue {
+            if let ConfigEdit::PutBackend { previous: from, .. } = &mut waiting.edit
+                && from.as_ref() == Some(id)
+            {
+                from.clone_from(previous);
             }
         }
     }
 
     /// The edit of the write in flight, when `request` is that write, which is then no
     /// longer in flight.
-    fn answered(&mut self, request: ConfigRequestId) -> Option<ConfigEdit> {
+    fn answered(&mut self, request: ConfigRequestId) -> Option<Waiting> {
         self.writing
             .take_if(|(writing, _)| *writing == request)
-            .map(|(_, edit)| edit)
+            .map(|(_, waiting)| waiting)
     }
 
-    /// Drops what the closed dialog showed: its drafts, rows and failure.
+    /// Drops what the closed dialog showed: its drafts, rows and failure. Its waiting edits
+    /// and the rows whose command check is out are kept as they are.
     fn close(&mut self) {
         self.open = false;
         self.worktree_path = None;
         self.link_opener = None;
-        self.backends.clear();
+        let checking = std::mem::take(&mut self.backends)
+            .into_iter()
+            .filter(BackendDraft::checking);
+        self.checking.extend(checking);
+        for waiting in self
+            .queue
+            .iter_mut()
+            .chain(self.writing.as_mut().map(|(_, waiting)| waiting))
+        {
+            waiting.redone = false;
+        }
         self.failure = None;
     }
 }
@@ -474,7 +532,7 @@ impl App {
             return;
         };
         if let Some(edit) = dialog.commit_text(field) {
-            dialog.queue.push_back(edit);
+            dialog.queue.push_back(Waiting::new(edit));
         }
         self.pump();
     }
@@ -485,7 +543,9 @@ impl App {
             return;
         };
         let on = !dialog.update_check();
-        dialog.queue.push_back(ConfigEdit::UpdateCheck(on));
+        dialog
+            .queue
+            .push_back(Waiting::new(ConfigEdit::UpdateCheck(on)));
         self.pump();
     }
 
@@ -503,7 +563,9 @@ impl App {
             .map(|each| each.name().to_owned())
             .collect();
         let edit = (names.len() < NotifyEvent::ALL.len()).then_some(names);
-        dialog.queue.push_back(ConfigEdit::Notify(edit));
+        dialog
+            .queue
+            .push_back(Waiting::new(ConfigEdit::Notify(edit)));
         self.pump();
     }
 
@@ -538,7 +600,7 @@ impl App {
 
     /// Sends the next waiting edit, when it can go out.
     fn pump(&mut self) {
-        let Some((edit, fingerprint)) = self
+        let Some((waiting, fingerprint)) = self
             .settings_dialog
             .as_mut()
             .and_then(SettingsDialog::next_write)
@@ -546,19 +608,18 @@ impl App {
             return;
         };
         let request = next_request(&mut self.next_config);
-        self.config.write(request, edit.clone(), fingerprint);
+        self.config
+            .write(request, waiting.edit.clone(), fingerprint);
         if let Some(dialog) = &mut self.settings_dialog {
-            dialog.writing = Some((request, edit));
+            dialog.writing = Some((request, waiting));
         }
     }
 
-    /// Forgets a closed dialog once nothing it wrote is in flight.
+    /// Forgets a closed dialog once nothing it wrote or checked is in flight.
     fn forget_closed_dialog(&mut self) {
-        if self
-            .settings_dialog
-            .as_ref()
-            .is_some_and(|dialog| !dialog.open && dialog.writing.is_none())
-        {
+        if self.settings_dialog.as_ref().is_some_and(|dialog| {
+            !dialog.open && dialog.writing.is_none() && dialog.checking.is_empty()
+        }) {
             self.settings_dialog = None;
         }
     }
@@ -590,7 +651,15 @@ impl App {
         dialog.reading = None;
         dialog.conflict = false;
         dialog.failure = None;
-        dialog.queue.retain(|edit| !from_draft(edit));
+        let (redone, kept) = std::mem::take(&mut dialog.queue)
+            .into_iter()
+            .partition(|waiting| waiting.redone);
+        dialog.queue = kept;
+        for waiting in redone {
+            if let ConfigEdit::PutBackend { id, .. } = &waiting.edit {
+                dialog.unwritten_backend(id);
+            }
+        }
         match outcome {
             Ok(snapshot) => {
                 dialog.file_error = None;
@@ -615,11 +684,11 @@ impl App {
         let Some(dialog) = &mut self.settings_dialog else {
             return;
         };
-        let Some(edit) = dialog.answered(request) else {
+        let Some(waiting) = dialog.answered(request) else {
             return;
         };
-        if let ConfigEdit::PutBackend { id, entry, .. } = edit {
-            dialog.written_backend(&id, &entry);
+        if let ConfigEdit::PutBackend { id, entry, .. } = &waiting.edit {
+            dialog.written_backend(id, entry);
         }
         let applied = snapshot.applied.clone().ok();
         dialog.take(snapshot);
@@ -634,16 +703,17 @@ impl App {
         let Some(dialog) = &mut self.settings_dialog else {
             return;
         };
-        let Some(edit) = dialog.answered(request) else {
+        let Some(waiting) = dialog.answered(request) else {
             return;
         };
         match reason {
             WriteRefusal::Conflict => {
                 dialog.conflict = true;
-                dialog.queue.push_front(edit);
+                dialog.queue.push_front(waiting);
             }
             WriteRefusal::Invalid(reason) | WriteRefusal::Io(reason) => {
-                dialog.refuse(&edit, format!("{reason}{NOT_SAVED}"));
+                dialog.refuse(&waiting.edit, format!("{reason}{NOT_SAVED}"));
+                dialog.refused_backend(&waiting.edit);
             }
         }
     }
