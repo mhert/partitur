@@ -15,6 +15,9 @@
 //! with the reason and a `Reload` button. Controls the core does not let be edited now are
 //! drawn disabled.
 //!
+//! Backends lists the backends of the file as rows, see [`backends`]; its text parts debounce
+//! like the text fields of General and commit the whole backend.
+//!
 //! Escape, the ✕ and a click on the backdrop close the dialog and drop its drafts; the core
 //! owns everything else (see [`partitur_core::App::open_settings`]).
 
@@ -23,7 +26,7 @@ use std::time::Duration;
 
 use iced::widget::{Id, Space, button, column, container, row, text, text_input, toggler};
 use iced::{Alignment, Border, Element, Length, Padding, Task, Theme};
-use partitur_core::{App, EditTarget, ProblemAt, SettingField, SettingsDialog};
+use partitur_core::{App, BackendId, EditTarget, ProblemAt, SettingField, SettingsDialog};
 
 use crate::app::{BareKey, Message, State};
 use crate::background::off_loop;
@@ -32,6 +35,10 @@ use crate::icon::{self, Icon};
 use crate::sheet::{self, GAP, PADDING, TITLE_SIZE, sheet_style};
 use crate::theme::Tokens;
 use crate::{home_path, style, theme};
+
+mod backends;
+
+pub use backends::BackendMessage;
 
 /// The width of the dialog, in logical pixels.
 pub(crate) const WIDTH: f32 = 760.0;
@@ -93,6 +100,8 @@ pub enum SettingsMessage {
     ToggleUpdateCheck,
     /// The user asked to read the file again.
     Reload,
+    /// The user did something in the Backends section.
+    Backend(BackendMessage),
 }
 
 /// What the dialog remembers besides the core's drafts.
@@ -105,8 +114,20 @@ pub(crate) struct SettingsUi {
     /// How often a text field was edited or committed; a commit is made for the count at the
     /// time it was scheduled and is ignored once the count moved on.
     pub generation: u64,
-    /// The text field edited last, which is committed at once when another one is edited.
-    editing: Option<SettingField>,
+    /// The backend whose removal waits for the user's confirmation, because projects name it.
+    pub confirming: Option<BackendId>,
+    /// The text field or backend row edited last, which is committed at once when another
+    /// one is edited.
+    editing: Option<Editing>,
+}
+
+/// What the user typed into last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Editing {
+    /// A text field of General.
+    Field(SettingField),
+    /// The backend row at this position.
+    Backend(usize),
 }
 
 /// Applies `message`: opening reads the file afresh, closing drops the drafts, and an edit
@@ -128,17 +149,23 @@ pub(crate) fn update(state: &mut State, message: SettingsMessage) -> Task<Messag
         }
         SettingsMessage::Section(section) => {
             settle(state);
+            state.settings_ui.confirming = None;
             state.settings_ui.section = section;
         }
         SettingsMessage::Edit(field, value) => {
             let ui = &mut state.settings_ui;
             // The commit scheduled for the field edited before would be stale from now on.
-            if let Some(before) = ui.editing.replace(field).filter(|before| *before != field) {
-                state.app.commit_setting(before);
+            let editing = Editing::Field(field);
+            if let Some(before) = ui
+                .editing
+                .replace(editing)
+                .filter(|before| *before != editing)
+            {
+                commit_pending(&mut state.app, before);
             }
             state.app.edit_setting(field, value);
             ui.generation = ui.generation.saturating_add(1);
-            return commit_later(field, ui.generation);
+            return commit_later(SettingsMessage::Commit(field, ui.generation));
         }
         SettingsMessage::Commit(field, generation) => {
             let ui = &mut state.settings_ui;
@@ -157,6 +184,7 @@ pub(crate) fn update(state: &mut State, message: SettingsMessage) -> Task<Messag
             settle(state);
             state.app.reload_settings();
         }
+        SettingsMessage::Backend(message) => return backends::update(state, message),
     }
     Task::none()
 }
@@ -165,19 +193,27 @@ pub(crate) fn update(state: &mut State, message: SettingsMessage) -> Task<Messag
 /// something else. Its scheduled commit is stale from now on.
 fn settle(state: &mut State) {
     let ui = &mut state.settings_ui;
-    if let Some(field) = ui.editing.take() {
-        state.app.commit_setting(field);
+    if let Some(editing) = ui.editing.take() {
+        commit_pending(&mut state.app, editing);
         ui.generation = ui.generation.saturating_add(1);
     }
 }
 
-/// The task that commits `field` for `generation` after [`COMMIT_AFTER`], on a thread of its
-/// own so the window never waits.
-fn commit_later(field: SettingField, generation: u64) -> Task<Message> {
+/// Commits what `editing` names.
+fn commit_pending(app: &mut App, editing: Editing) {
+    match editing {
+        Editing::Field(field) => app.commit_setting(field),
+        Editing::Backend(index) => app.commit_backend(index),
+    }
+}
+
+/// The task that sends `commit`, a commit for the generation it carries, after
+/// [`COMMIT_AFTER`], on a thread of its own so the window never waits.
+fn commit_later(commit: SettingsMessage) -> Task<Message> {
     Task::future(async move {
         // A thread that could not start commits at once, which only commits early.
         let _ = off_loop("settings-commit", || thread::sleep(COMMIT_AFTER)).await;
-        Message::Settings(SettingsMessage::Commit(field, generation))
+        Message::Settings(commit)
     })
 }
 
@@ -267,7 +303,8 @@ pub(crate) fn view<'a>(
     }
     let shown: Element<'a, Message> = match ui.section {
         Section::General => general(dialog, ui, tokens),
-        Section::Backends | Section::Notifications => Space::new().into(),
+        Section::Backends => backends::view(dialog, app, ui, tokens),
+        Section::Notifications => Space::new().into(),
     };
     content = content
         .push(
@@ -558,9 +595,9 @@ mod tests {
     use crate::test_support::{Plain, plain, two_backends};
 
     /// A session's state with a config port that records its calls, the dialog opened.
-    struct Opened {
-        plain: Plain,
-        port: ScriptedConfigFile,
+    pub(super) struct Opened {
+        pub(super) plain: Plain,
+        pub(super) port: ScriptedConfigFile,
     }
 
     fn values() -> ConfigValues {
@@ -576,7 +613,7 @@ mod tests {
     }
 
     /// A read of a file that applies.
-    fn valid(fingerprint: u64) -> ConfigSnapshot {
+    pub(super) fn valid(fingerprint: u64) -> ConfigSnapshot {
         let (backends, default) = two_backends();
         ConfigSnapshot {
             path: PathBuf::from("/home/me/.config/partitur/config.toml"),
@@ -606,7 +643,7 @@ mod tests {
         let _task = app_update(state, Message::Settings(message));
     }
 
-    fn opened_with(outcome: Result<ConfigSnapshot, ConfigFileError>) -> Opened {
+    pub(super) fn opened_with(outcome: Result<ConfigSnapshot, ConfigFileError>) -> Opened {
         let mut plain = plain();
         let port = ScriptedConfigFile::new();
         plain.state.app.set_config_file(Box::new(port.clone()));
@@ -627,11 +664,11 @@ mod tests {
     }
 
     impl Opened {
-        fn send(&mut self, message: SettingsMessage) {
+        pub(super) fn send(&mut self, message: SettingsMessage) {
             send(&mut self.plain.state, message);
         }
 
-        fn writes(&self) -> Vec<ConfigEdit> {
+        pub(super) fn writes(&self) -> Vec<ConfigEdit> {
             self.port
                 .calls()
                 .into_iter()
@@ -642,7 +679,7 @@ mod tests {
                 .collect()
         }
 
-        fn dialog(&self) -> &SettingsDialog {
+        pub(super) fn dialog(&self) -> &SettingsDialog {
             self.plain.state.app.settings().unwrap()
         }
     }
