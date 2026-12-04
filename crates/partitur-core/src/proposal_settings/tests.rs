@@ -272,22 +272,53 @@ fn rules_refuse_unconfigured_or_unlisted_backends() {
     let configured = configured();
     assert_eq!(
         ProposalRules::new(&layer(Some(&["nope"]), None), &configured),
-        Err("backends names nope, which is not a configured backend".to_owned())
+        Err(RulesError::UnknownBackend("nope".to_owned()))
     );
     assert_eq!(
         ProposalRules::new(&layer(None, Some(&["nope/x"])), &configured),
-        Err("models entry \"nope/x\" names nope, which is not a configured backend".to_owned())
+        Err(RulesError::UnknownModelBackend {
+            entry: "nope/x".to_owned(),
+            backend: "nope".to_owned()
+        })
     );
     assert_eq!(
         ProposalRules::new(
             &layer(Some(&["claude-work"]), Some(&["copilot-private/x"])),
             &configured
         ),
-        Err(
-            "models entry \"copilot-private/x\" names copilot-private, which backends does not allow"
-                .to_owned()
-        )
+        Err(RulesError::DisallowedModelBackend {
+            entry: "copilot-private/x".to_owned(),
+            backend: "copilot-private".to_owned()
+        })
     );
+}
+
+#[test]
+fn rules_errors_keep_their_sentences_and_name_their_key() {
+    let unknown = RulesError::UnknownBackend("nope".into());
+    assert_eq!(
+        unknown.to_string(),
+        "backends names nope, which is not a configured backend"
+    );
+    assert_eq!(unknown.key(), ProjectKey::Backends);
+    let missing = RulesError::UnknownModelBackend {
+        entry: "nope/x".into(),
+        backend: "nope".into(),
+    };
+    assert_eq!(
+        missing.to_string(),
+        "models entry \"nope/x\" names nope, which is not a configured backend"
+    );
+    assert_eq!(missing.key(), ProjectKey::Models);
+    let disallowed = RulesError::DisallowedModelBackend {
+        entry: "b/x".into(),
+        backend: "b".into(),
+    };
+    assert_eq!(
+        disallowed.to_string(),
+        "models entry \"b/x\" names b, which backends does not allow"
+    );
+    assert_eq!(disallowed.key(), ProjectKey::Models);
 }
 
 #[test]

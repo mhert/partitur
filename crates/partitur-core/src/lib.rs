@@ -27,6 +27,7 @@ mod orchestrator;
 mod peers;
 pub mod process;
 mod project;
+mod project_settings_file;
 mod prompt_draft;
 mod proposal_settings;
 mod question;
@@ -104,9 +105,14 @@ pub use orchestrator::{PROPOSAL_RECORDED, TOOL_SERVER};
 pub use peers::SiblingDefaults;
 pub use process::{ProcessEnv, ProcessEnvSetter, canonical, no_window};
 pub use project::{Project, Repository, discover_project};
+pub use project_settings_file::{
+    LayerValues, NoProjectSettingsFile, ProjectEdit, ProjectKey, ProjectProblem, ProjectProblemAt,
+    ProjectSettingsEvent, ProjectSettingsFile, ProjectSnapshot, ProjectValues,
+};
 pub use prompt_draft::PromptDraft;
 pub use proposal_settings::{
-    Inherited, Picked, ProposalOptions, ProposalRules, StartSettings, Suggested, suggested_branch,
+    Inherited, Picked, ProposalOptions, ProposalRules, RulesError, StartSettings, Suggested,
+    suggested_branch,
 };
 pub use question::{Question, QuestionOption, QuestionOutcome};
 pub use record::TranscriptRecord;

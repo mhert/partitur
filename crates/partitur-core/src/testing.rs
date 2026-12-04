@@ -23,6 +23,9 @@
 //! [`ScriptedConfigFile`] records each call made through the [`ConfigFile`](crate::ConfigFile)
 //! port and answers none.
 //!
+//! [`ScriptedProjectSettingsFile`] does the same for the
+//! [`ProjectSettingsFile`](crate::ProjectSettingsFile) port.
+//!
 //! [`MemorySearch`] records each query it is asked and answers none.
 //!
 //! [`premultiplied`] makes the [`Picture`] a widget engine would paint for pixels given in RGBA.
@@ -57,6 +60,7 @@ use crate::widget_host::{Picture, ViewId, WidgetHost, WidgetHostError, WidgetInp
 mod config_file;
 mod files;
 mod notifier;
+mod project_settings_file;
 mod search;
 mod updates;
 
@@ -65,6 +69,7 @@ pub use config_file::{ConfigCall, ScriptedConfigFile};
 pub(crate) use files::discovered;
 pub use files::{MemoryFiles, apply_files, open_project};
 pub use notifier::{NotifierCall, RecordingNotifier};
+pub use project_settings_file::{ProjectSettingsCall, ScriptedProjectSettingsFile};
 pub use search::MemorySearch;
 pub use updates::RecordingUpdates;
 

@@ -15,9 +15,11 @@
 use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use crate::backend::{ConfigCategory, ConfigChoice, ConfigOption};
 use crate::ids::{BackendId, BackendInfo, ConfigValueId};
+use crate::project_settings_file::ProjectKey;
 use crate::review::ReviewMode;
 use crate::session::{BranchChoice, BranchKind, BranchMode, Folder};
 use crate::settings::SettingsLayer;
@@ -183,6 +185,43 @@ pub struct ProposalRules {
     models: BTreeMap<BackendId, Vec<String>>,
 }
 
+/// Why a project's `backends` and `models` settings are not valid rules.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum RulesError {
+    /// `backends` names something that is not a configured backend.
+    #[error("backends names {0}, which is not a configured backend")]
+    UnknownBackend(String),
+    /// A `models` entry names something that is not a configured backend.
+    #[error("models entry \"{entry}\" names {backend}, which is not a configured backend")]
+    UnknownModelBackend {
+        /// The entry as written.
+        entry: String,
+        /// The backend name the entry starts with.
+        backend: String,
+    },
+    /// A `models` entry names a backend `backends` does not allow.
+    #[error("models entry \"{entry}\" names {backend}, which backends does not allow")]
+    DisallowedModelBackend {
+        /// The entry as written.
+        entry: String,
+        /// The backend name the entry starts with.
+        backend: String,
+    },
+}
+
+impl RulesError {
+    /// The setting the error is about.
+    #[must_use]
+    pub fn key(&self) -> ProjectKey {
+        match self {
+            Self::UnknownBackend(_) => ProjectKey::Backends,
+            Self::UnknownModelBackend { .. } | Self::DisallowedModelBackend { .. } => {
+                ProjectKey::Models
+            }
+        }
+    }
+}
+
 /// The configured backend `wanted` names, by id or by name, ignoring case.
 pub(crate) fn configured_backend<'a>(
     configured: &'a [BackendInfo],
@@ -199,17 +238,16 @@ impl ProposalRules {
     ///
     /// # Errors
     ///
-    /// Returns a sentence naming the entry when `backends` or `models` names a backend that is
-    /// not configured, or a `models` entry names a backend `backends` does not allow.
-    pub fn new(project: &SettingsLayer, configured: &[BackendInfo]) -> Result<Self, String> {
+    /// Returns a [`RulesError`] naming the entry when `backends` or `models` names a backend that
+    /// is not configured, or a `models` entry names a backend `backends` does not allow.
+    pub fn new(project: &SettingsLayer, configured: &[BackendInfo]) -> Result<Self, RulesError> {
         let backends = match project.backends() {
             None => None,
             Some(names) => {
                 let mut ids = Vec::new();
                 for name in names {
-                    let info = configured_backend(configured, name).ok_or_else(|| {
-                        format!("backends names {name}, which is not a configured backend")
-                    })?;
+                    let info = configured_backend(configured, name)
+                        .ok_or_else(|| RulesError::UnknownBackend(name.clone()))?;
                     if !ids.contains(&info.id) {
                         ids.push(info.id.clone());
                     }
@@ -221,12 +259,16 @@ impl ProposalRules {
         for entry in project.models().unwrap_or_default() {
             let (name, model) = entry.split_once('/').unwrap_or((entry, ""));
             let info = configured_backend(configured, name).ok_or_else(|| {
-                format!("models entry \"{entry}\" names {name}, which is not a configured backend")
+                RulesError::UnknownModelBackend {
+                    entry: entry.clone(),
+                    backend: name.to_owned(),
+                }
             })?;
             if backends.as_ref().is_some_and(|ids| !ids.contains(&info.id)) {
-                return Err(format!(
-                    "models entry \"{entry}\" names {name}, which backends does not allow"
-                ));
+                return Err(RulesError::DisallowedModelBackend {
+                    entry: entry.clone(),
+                    backend: name.to_owned(),
+                });
             }
             models
                 .entry(info.id.clone())

@@ -104,7 +104,7 @@ impl TitleSource {
 }
 
 /// What a session works on.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Scope {
     /// The whole project, running in its root folder.
     Project,

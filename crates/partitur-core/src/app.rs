@@ -3464,7 +3464,7 @@ impl App {
         let settings = self
             .project_settings(project)
             .map_err(|error| error.to_string())?;
-        ProposalRules::new(&settings.project, &self.backends)
+        ProposalRules::new(&settings.project, &self.backends).map_err(|error| error.to_string())
     }
 
     /// Why a proposal in `project` may not suggest `suggested`, whose model is meant for
