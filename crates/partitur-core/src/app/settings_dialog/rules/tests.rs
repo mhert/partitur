@@ -838,3 +838,29 @@ fn unconfigured_blocks_follow_in_the_order_models_names_them() {
     assert!(!blocks[2].configured);
     assert!(blocks[0].configured);
 }
+
+#[test]
+fn an_entry_that_names_no_model_is_not_written_back() {
+    let mut page = unread();
+    let odd = ProjectSnapshot {
+        project: page.project.clone(),
+        path: PathBuf::from(PATH),
+        fingerprint: Fingerprint(1),
+        values: ProjectValues {
+            project: LayerValues {
+                models: Some(list(&["nomodel"])),
+                ..LayerValues::default()
+            },
+            ..ProjectValues::default()
+        },
+        applied: Ok(crate::settings::ProjectSettings::default()),
+    };
+    page.answer_read(odd);
+
+    page.add_model(&work(), "sonnet");
+
+    assert_eq!(page.writes(), vec![]);
+    let failure = page.failure().unwrap();
+    assert!(failure.ends_with(" — not saved"), "{failure}");
+    assert!(failure.contains("nomodel"), "{failure}");
+}
