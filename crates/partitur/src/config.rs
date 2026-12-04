@@ -52,12 +52,14 @@
 //! worktree_path = "~/worktrees/{repo}/{branch}"
 //! ```
 //!
-//! An unknown `{placeholder}` in it stops the start with an error naming the file.
+//! An unknown `{placeholder}` in it makes the file invalid: Partitur starts on the built-in
+//! configuration, and the settings dialog shows the error at the setting, where it can be
+//! corrected.
 //!
 //! A top-level `link_opener` sets the global command a clicked link is opened with; it is
 //! split on whitespace and the link is appended as the last argument. Left out, links open
 //! with the system's default handler (`open` on macOS, `xdg-open` on Linux); a value without
-//! a program stops the start the same way:
+//! a program makes the file invalid the same way:
 //!
 //! ```toml
 //! link_opener = "firefox -P work"
@@ -75,8 +77,8 @@
 //! ```
 //!
 //! A top-level `notify` lists the events a desktop notification is sent for, by name; left
-//! out, every event notifies, `[]` turns notifications off, and a name no event has stops the
-//! start the same way:
+//! out, every event notifies, `[]` turns notifications off, and a name no event has makes the
+//! file invalid the same way:
 //!
 //! ```toml
 //! notify = ["permission", "question", "gate", "proposal"]
@@ -86,7 +88,9 @@
 //! always uses Partitur's own frame.
 //!
 //! A top-level `update_check` switches the check for a newer release on (the default) or off;
-//! `false` means Partitur never contacts GitHub, and any other value stops the start:
+//! `false` means Partitur never contacts GitHub. Any other value makes the file invalid too,
+//! but the settings dialog only shows that error: it is corrected in the file by hand, and the
+//! dialog's Reload reads it again:
 //!
 //! ```toml
 //! update_check = false

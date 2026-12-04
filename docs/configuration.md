@@ -64,8 +64,12 @@ worktree path, the link opener and the check for updates), Backends and Notifica
 apply as you make them and only valid values are written to the file; sessions that are
 already running keep the backend and settings they started with. The file stays editable by
 hand, with comments and formatting kept when the dialog writes to it, and the dialog reads it
-again each time it opens. If the file is broken, the dialog shows why and lets you correct
-the setting that is at fault; see [Command line](#command-line).
+again each time it opens. If the file is broken, the dialog shows why; see
+[Command line](#command-line). An invalid `worktree_path`, `link_opener` or `notify`, and a
+`default` that is missing or names no backend of the file, can be corrected in the dialog.
+Anything else, such as a syntax error, an unknown key, a value of the wrong type or an
+`update_check` or `thinking` value that is not one of the allowed ones, has to be corrected in
+the file by hand; the dialog's Reload then reads it again.
 
 The file names the agent backends and the one new sessions run on. Each session can be
 moved to another backend from the picker next to Model and Effort.
@@ -114,7 +118,8 @@ thinking = "summarized"
   a clicked link opens with, a top-level `file_opener` what a clicked file or folder opens with and a top-level `notify` which events send a desktop notification; see [Settings](#settings).
 - A `window_frame` left in the file by an older version is ignored with a warning; the window
   always uses Partitur's own frame.
-- A top-level `update_check` is `true` (the default) or `false`; any other value is an error.
+- A top-level `update_check` is `true` (the default) or `false`; any other value makes the
+  file invalid.
   With `false` Partitur never contacts GitHub to look for a newer release; see
   [Updates](sessions.md#updates). A change made in the settings dialog applies at once:
   switching it on starts the first check a minute later, switching it off hides a notice
@@ -391,8 +396,9 @@ whose value is a list of strings:
 
 All of the settings are given the same way:
 
-- The global level is a top-level key of `config.toml`; an invalid value stops the start
-  with an error naming the file:
+- The global level is a top-level key of `config.toml`. An invalid value makes the file
+  invalid: Partitur starts on the built-in configuration, and the settings dialog shows the
+  error at the setting, where it can be corrected:
 
   ```toml
   worktree_path = "~/worktrees/{repo}/{branch}"

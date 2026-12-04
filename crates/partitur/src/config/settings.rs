@@ -1,6 +1,6 @@
 //! The global settings layer the configuration file sets: its top-level `worktree_path`,
-//! `link_opener`, `file_opener` and `notify`, each validated as the core's settings layer does, an
-//! invalid value stopping the start with an error naming the file.
+//! `link_opener`, `file_opener` and `notify`, each validated as the core's settings layer does;
+//! an invalid value is an error naming the file and the setting.
 
 use std::path::Path;
 
