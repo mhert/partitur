@@ -9,7 +9,8 @@
 //! invalid or was refused shows its reason with `not saved`, and the file's problem at a
 //! setting shows in red under it. Below them `notify` is a switch between the inherited
 //! events and chosen ones, with the grid of the Notifications section, disabled while the
-//! events are inherited.
+//! events are inherited. The Project page ends with the backends and models blocks, see
+//! [`super::rules`].
 //!
 //! The banners say that `settings.toml` changed outside Partitur, that it cannot be read or
 //! that it does not apply as a whole, each with *Reload*, and why the last change of the
@@ -18,11 +19,12 @@
 use iced::widget::{Id, column, container, scrollable, text, text_input};
 use iced::{Element, Length, Padding, Task};
 use partitur_core::{
-    App, Fallback, FallbackFrom, NotifyEvent, ProjectId, ProjectKey, ProjectPage, ProjectProblemAt,
-    Scope, SettingField, SettingsDialog,
+    App, BackendId, Fallback, FallbackFrom, NotifyEvent, ProjectId, ProjectKey, ProjectPage,
+    ProjectProblemAt, Scope, SettingField, SettingsDialog, Shift,
 };
 
 use super::notifications::grid;
+use super::rules;
 use super::{
     Editing, SettingsMessage, SettingsUi, banner, begin_edit, described, finish_commit, not_saved,
     settle, text_control,
@@ -55,10 +57,21 @@ pub enum ProjectMessage {
     Notify(ProjectId, Scope, NotifyEvent),
     /// The user asked to read the project's file again.
     Reload(ProjectId),
+    /// The user checked or unchecked the backend row `entry` of the project's backends.
+    ToggleBackend(ProjectId, String),
+    /// The user moved the checked backend `entry` one place.
+    MoveBackend(ProjectId, String, Shift),
+    /// The user checked or unchecked a model of a backend.
+    ToggleModel(ProjectId, BackendId, String),
+    /// The user typed into the field that adds a model of a backend; the text stays on the
+    /// screen until it is added.
+    ModelInput(ProjectId, BackendId, String),
+    /// The user pressed Enter in that field or its `Add` button: the typed model is checked.
+    AddModel(ProjectId, BackendId),
 }
 
 /// `message` as the dialog's message.
-fn msg(message: ProjectMessage) -> Message {
+pub(super) fn msg(message: ProjectMessage) -> Message {
     Message::Settings(SettingsMessage::Project(message))
 }
 
@@ -98,6 +111,7 @@ pub(super) fn update(state: &mut State, message: ProjectMessage) -> Task<Message
             settle(state);
             state.app.reload_project_settings(&project);
         }
+        rules => rules::update(state, rules),
     }
     Task::none()
 }
@@ -184,8 +198,11 @@ pub(super) fn view<'a>(
             tokens,
         ));
     }
+    let rules = (scope == Scope::Project).then(|| rules::view(app, &project, ui));
     body = body.push(notify(app, project, scope));
-    // Task 10 adds the backends and models of the Project page below.
+    if let Some(rules) = rules {
+        body = body.push(rules);
+    }
     scrollable(container(body).padding(Padding::ZERO.right(12)))
         .width(Length::Fill)
         .height(Length::Fill)
@@ -259,7 +276,12 @@ fn text_field<'a>(
 }
 
 /// The message of the file's problem when it lies at `key` of `scope`'s section.
-fn problem_at(app: &App, project: &ProjectId, scope: &Scope, key: ProjectKey) -> Option<String> {
+pub(super) fn problem_at(
+    app: &App,
+    project: &ProjectId,
+    scope: &Scope,
+    key: ProjectKey,
+) -> Option<String> {
     app.project_problem(project)
         .filter(|problem| {
             problem.at
@@ -333,8 +355,8 @@ pub(super) mod tests {
     use iced_test::simulator;
     use partitur_core::testing::{ProjectSettingsCall, ScriptedProjectSettingsFile};
     use partitur_core::{
-        ConfigFileError, Fingerprint, LayerValues, ProjectEdit, ProjectProblem, ProjectSettings,
-        ProjectSettingsEvent, ProjectSnapshot, ProjectValues, RepositoryId,
+        ConfigFileError, ConfigSnapshot, Fingerprint, LayerValues, ProjectEdit, ProjectProblem,
+        ProjectSettings, ProjectSettingsEvent, ProjectSnapshot, ProjectValues, RepositoryId,
     };
 
     use super::*;
@@ -374,6 +396,15 @@ pub(super) mod tests {
         repositories: &[&str],
         outcome: impl FnOnce(&ProjectId) -> Result<ProjectSnapshot, ConfigFileError>,
     ) -> OnProject {
+        on_project_over(valid(1), repositories, outcome)
+    }
+
+    /// [`on_project`] with `config.toml` read as `config`.
+    pub(in crate::settings_sheet) fn on_project_over(
+        config: ConfigSnapshot,
+        repositories: &[&str],
+        outcome: impl FnOnce(&ProjectId) -> Result<ProjectSnapshot, ConfigFileError>,
+    ) -> OnProject {
         let mut plain = plain_in(repositories);
         let files = ScriptedProjectSettingsFile::new();
         plain
@@ -387,7 +418,7 @@ pub(super) mod tests {
             .project_of(&plain.session)
             .unwrap()
             .clone();
-        let open = opened_on(plain, Ok(valid(1)));
+        let open = opened_on(plain, Ok(config));
         let mut on = OnProject {
             open,
             files,
@@ -408,7 +439,7 @@ pub(super) mod tests {
     }
 
     /// The section of the repository `name`.
-    fn repository(name: &str) -> Scope {
+    pub(in crate::settings_sheet) fn repository(name: &str) -> Scope {
         Scope::Repository(RepositoryId::try_from(name).unwrap())
     }
 
@@ -417,12 +448,15 @@ pub(super) mod tests {
             self.open.send(message);
         }
 
-        fn project_message(&mut self, message: ProjectMessage) {
+        pub(in crate::settings_sheet) fn project_message(&mut self, message: ProjectMessage) {
             self.send(SettingsMessage::Project(message));
         }
 
         /// Answers the latest read of the project's file with `outcome`.
-        fn answer_read(&mut self, outcome: Result<ProjectSnapshot, ConfigFileError>) {
+        pub(in crate::settings_sheet) fn answer_read(
+            &mut self,
+            outcome: Result<ProjectSnapshot, ConfigFileError>,
+        ) {
             let request = self
                 .files
                 .calls()
@@ -466,12 +500,15 @@ pub(super) mod tests {
             self.open.plain.state.settings_ui.generation
         }
 
-        fn app(&self) -> &App {
+        pub(in crate::settings_sheet) fn app(&self) -> &App {
             &self.open.plain.state.app
         }
 
         /// The page of `scope` drawn alone, in a window tall enough for all of it.
-        fn page_alone(&self, scope: Scope) -> iced_test::Simulator<'_, Message> {
+        pub(in crate::settings_sheet) fn page_alone(
+            &self,
+            scope: Scope,
+        ) -> iced_test::Simulator<'_, Message> {
             let state = &self.open.plain.state;
             simulator(view(
                 &state.app,
@@ -579,7 +616,7 @@ pub(super) mod tests {
 
     #[test]
     fn every_way_out_of_a_project_field_commits_it() {
-        let leave = |project: &ProjectId| -> [SettingsMessage; 10] {
+        let leave = |project: &ProjectId| -> [SettingsMessage; 15] {
             [
                 SettingsMessage::Close,
                 SettingsMessage::Page(Page::App(Section::Backends)),
@@ -605,6 +642,29 @@ pub(super) mod tests {
                     repository("api"),
                     SettingField::WorktreePath,
                     "../r/{branch}".into(),
+                )),
+                SettingsMessage::Project(ProjectMessage::ToggleBackend(
+                    project.clone(),
+                    "claude-main".into(),
+                )),
+                SettingsMessage::Project(ProjectMessage::MoveBackend(
+                    project.clone(),
+                    "claude-main".into(),
+                    Shift::Down,
+                )),
+                SettingsMessage::Project(ProjectMessage::ToggleModel(
+                    project.clone(),
+                    crate::test_support::backend_id("claude-main"),
+                    "sonnet".into(),
+                )),
+                SettingsMessage::Project(ProjectMessage::ModelInput(
+                    project.clone(),
+                    crate::test_support::backend_id("claude-main"),
+                    "sonnet".into(),
+                )),
+                SettingsMessage::Project(ProjectMessage::AddModel(
+                    project.clone(),
+                    crate::test_support::backend_id("claude-main"),
                 )),
             ]
         };

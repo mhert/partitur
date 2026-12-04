@@ -339,10 +339,10 @@ that adds a worktree for an existing branch; a branch's existing worktree keeps 
 - A repository session (also a worktree session or a child) takes it from its repository,
   then the project, then `config.toml`; a project session from the project, then
   `config.toml`.
-- The project's settings are the ones read when Partitur started or the project was first
-  opened, so an edit to `link_opener` there takes effect after a restart. The program is
-  started in the background; when it cannot be started, or the settings could not be read,
-  the error bar says why and nothing opens.
+- The project's settings apply at once to the next link clicked, whether they were changed in
+  the settings dialog or in the file by hand. The program is started in the background; when
+  it cannot be started, or the settings could not be read, the error bar says why and nothing
+  opens.
 
 `file_opener` is the command a file or folder clicked in a transcript is opened with:
 
@@ -427,7 +427,10 @@ All of the settings are given the same way:
   notify = ["done"]
   ```
 
-- Partitur reads this file when it starts (or, for a project opened later, when the project
-  is first opened); restart it after editing. A mistake in it (naming the section it is in)
-  stops the new-session sheet or the split card from creating anything and is shown there
-  until the file is fixed and Partitur restarted. A link click reports it too.
+- The settings dialog edits the project and repository levels: open it with the gear on a
+  project's row, or pick the project's group in the dialog's sidebar. Each change applies at
+  once to what happens next (the next worktree, link, notification or proposal), while
+  running sessions keep the settings they started with. The file stays editable by hand; it
+  is read again whenever the dialog opens. A mistake in it (naming the section it is in)
+  stops the new-session sheet or the split card from creating anything and is shown there,
+  and in the dialog, until the file is fixed. A link click reports it too.

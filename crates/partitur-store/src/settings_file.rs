@@ -5,6 +5,10 @@
 //! `notify`, `backends` and `models`, which are lists of strings. Reading reports the first
 //! mistake with the section it is in, so the user can find it in the file, and, for a project or
 //! repository setting, as the section and key it is at.
+//!
+//! The settings dialog edits the file in place, keeping its comments, the template's text and
+//! the folder sections, and what it writes applies at once; the file can still be edited by
+//! hand, and the dialog reads it again whenever it opens.
 
 use partitur_core::{
     Level, ProjectSettings, RepositoryId, RepositorySettings, Scope, SettingsLayer,

@@ -33,6 +33,7 @@
 //! Escape, the ✕ and a click on the backdrop close the dialog and drop its drafts; the core
 //! owns everything else (see [`partitur_core::App::open_settings`]).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
@@ -59,6 +60,7 @@ mod backends;
 mod notifications;
 mod pages;
 mod project;
+mod rules;
 
 pub use backends::BackendMessage;
 use backends::{RowKey, resolve};
@@ -153,6 +155,9 @@ pub(crate) struct SettingsUi {
     /// The text field or backend row edited last, which is committed at once when another
     /// one is edited.
     editing: Option<Editing>,
+    /// The text typed into each project's field that adds a model of a backend, until it is
+    /// added; it is dropped when the dialog opens.
+    pub model_inputs: HashMap<(ProjectId, BackendId), String>,
 }
 
 /// What the user typed into last.
