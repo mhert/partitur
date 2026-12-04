@@ -43,7 +43,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::paths::StatePaths;
-use crate::settings_file::{TEMPLATE, parse};
+use crate::settings_file::{SETTINGS_TEMPLATE, parse_settings};
 
 /// The data format this version of the store reads and writes.
 const FORMAT: u32 = 3;
@@ -360,9 +360,12 @@ impl Store for FileStore {
     fn load_settings(&self, project: ProjectId) -> Result<ProjectSettings, StoreError> {
         let path = self.paths.settings_file(&project);
         match fs::read_to_string(&path) {
-            Ok(text) => parse(&text).map_err(|detail| StoreError::Corrupt { path, detail }),
+            Ok(text) => parse_settings(&text).map_err(|error| StoreError::Corrupt {
+                path,
+                detail: error.to_string(),
+            }),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                write_bytes(&path, TEMPLATE.as_bytes())?;
+                write_bytes(&path, SETTINGS_TEMPLATE.as_bytes())?;
                 Ok(ProjectSettings::default())
             }
             Err(error) => Err(io_error(&path)(error)),
@@ -836,7 +839,7 @@ mod tests {
             store.load_settings(project.clone()).unwrap(),
             ProjectSettings::default()
         );
-        assert_eq!(fs::read_to_string(&path).unwrap(), TEMPLATE);
+        assert_eq!(fs::read_to_string(&path).unwrap(), SETTINGS_TEMPLATE);
 
         fs::write(&path, "[project]\nworktree_path = \"/wt/{branch}\"\n").unwrap();
         let settings = store.load_settings(project).unwrap();
@@ -872,7 +875,7 @@ mod tests {
                 assert_eq!(answer.unwrap(), ProjectSettings::default());
             }
             let path = StatePaths::under(dir.path()).settings_file(&project);
-            assert_eq!(fs::read_to_string(&path).unwrap(), TEMPLATE);
+            assert_eq!(fs::read_to_string(&path).unwrap(), SETTINGS_TEMPLATE);
         }
     }
 

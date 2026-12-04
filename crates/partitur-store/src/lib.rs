@@ -16,4 +16,5 @@ pub use files::DiskFiles;
 pub use lock::{DataLock, LockError};
 pub use paths::StatePaths;
 pub use search::DiskSearch;
+pub use settings_file::{SETTINGS_TEMPLATE, SettingsParseError, parse_settings};
 pub use writer::{BackfillTrigger, FileWriter, QueuedStore};

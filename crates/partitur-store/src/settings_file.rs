@@ -3,13 +3,16 @@
 //! The file has the sections `[project]`, `[repository.<name>]` and
 //! `[repository.<name>.folder."<path>"]`. Every setting value is a string, but the lists of
 //! `notify`, `backends` and `models`, which are lists of strings. Reading reports the first
-//! mistake with the section it is in, so the user can find it in the file.
+//! mistake with the section it is in, so the user can find it in the file, and, for a project or
+//! repository setting, as the section and key it is at.
 
-use partitur_core::{Level, ProjectSettings, RepositoryId, RepositorySettings, SettingsLayer};
+use partitur_core::{
+    Level, ProjectSettings, RepositoryId, RepositorySettings, Scope, SettingsLayer,
+};
 use toml::{Table, Value};
 
 /// What a new `settings.toml` contains: comments only, so every setting stays at its default.
-pub(crate) const TEMPLATE: &str = r#"# Settings for this project. They override config.toml and are overridden by
+pub const SETTINGS_TEMPLATE: &str = r#"# Settings for this project. They override config.toml and are overridden by
 # more specific sections below. Remove the leading # of a line to use it.
 #
 # Three kinds of section exist, from least to most specific:
@@ -60,46 +63,104 @@ pub(crate) const TEMPLATE: &str = r#"# Settings for this project. They override 
 # link_opener = "chromium --new-window"
 "#;
 
+/// A mistake in a `settings.toml`.
+///
+/// Its text is the whole sentence, for example
+/// `[repository.api] worktree_path cannot be set for a folder`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{text}")]
+pub struct SettingsParseError {
+    /// The whole sentence, with the label of its section.
+    pub text: String,
+    /// The sentence without the label; the same as `text` when the mistake has no place.
+    pub detail: String,
+    /// The section and the key, as written, of the setting at fault. A mistake in a folder
+    /// section, in the structure of the file or in its TOML has none.
+    pub at: Option<(Scope, String)>,
+}
+
+impl SettingsParseError {
+    /// A mistake that no setting of `[project]` or `[repository.<name>]` is at fault for.
+    fn elsewhere(text: String) -> Self {
+        Self {
+            detail: text.clone(),
+            text,
+            at: None,
+        }
+    }
+
+    /// A mistake in the setting `key` of the section `label`, which is `scope` when it is a
+    /// project or repository section and `None` for a folder.
+    fn in_setting(label: &str, scope: Option<&Scope>, key: &str, detail: String) -> Self {
+        let text = format!("{label} {detail}");
+        match scope {
+            Some(scope) => Self {
+                text,
+                detail,
+                at: Some((scope.clone(), key.to_owned())),
+            },
+            None => Self::elsewhere(text),
+        }
+    }
+}
+
 /// Reads the text of a `settings.toml`.
 ///
-/// The error names the section the mistake is in, for example
+/// # Errors
+///
+/// Returns the first mistake, naming the section it is in, for example
 /// `[repository.api] worktree_path cannot be set for a folder`.
-pub(crate) fn parse(text: &str) -> Result<ProjectSettings, String> {
+pub fn parse_settings(text: &str) -> Result<ProjectSettings, SettingsParseError> {
     let table: Table = text
         .parse()
-        .map_err(|error: toml::de::Error| error.to_string())?;
+        .map_err(|error: toml::de::Error| SettingsParseError::elsewhere(error.to_string()))?;
     let mut settings = ProjectSettings::default();
     for (name, value) in &table {
         match name.as_str() {
             "project" => {
                 let section = section_table("[project]", value)?;
-                fill(&mut settings.project, Level::Project, "[project]", section)?;
+                fill(
+                    &mut settings.project,
+                    Level::Project,
+                    "[project]",
+                    Some(&Scope::Project),
+                    section,
+                )?;
             }
             "repository" => {
                 for (repo, value) in section_table("[repository]", value)? {
                     let path = format!("repository.{repo}");
                     let label = format!("[{path}]");
-                    let id = RepositoryId::try_from(repo.as_str())
-                        .map_err(|error| format!("{label} {error}"))?;
+                    let id = RepositoryId::try_from(repo.as_str()).map_err(|error| {
+                        SettingsParseError::elsewhere(format!("{label} {error}"))
+                    })?;
                     let section = section_table(&label, value)?;
-                    settings
-                        .repositories
-                        .insert(id, repository(&path, section)?);
+                    let read = repository(&path, &id, section)?;
+                    settings.repositories.insert(id, read);
                 }
             }
-            other => return Err(format!("unknown section [{other}]")),
+            other => {
+                return Err(SettingsParseError::elsewhere(format!(
+                    "unknown section [{other}]"
+                )));
+            }
         }
     }
     Ok(settings)
 }
 
-/// Reads the section `[path]` of a repository and the folder sections below it.
-fn repository(path: &str, section: &Table) -> Result<RepositorySettings, String> {
+/// Reads the section `[path]` of the repository `id` and the folder sections below it.
+fn repository(
+    path: &str,
+    id: &RepositoryId,
+    section: &Table,
+) -> Result<RepositorySettings, SettingsParseError> {
     let mut settings = RepositorySettings::default();
     fill(
         &mut settings.layer,
         Level::Repository,
         &format!("[{path}]"),
+        Some(&Scope::Repository(id.clone())),
         section,
     )?;
     if let Some(folders) = section.get("folder") {
@@ -111,6 +172,7 @@ fn repository(path: &str, section: &Table) -> Result<RepositorySettings, String>
                 &mut layer,
                 Level::Folder,
                 &label,
+                None,
                 section_table(&label, value)?,
             )?;
             settings.folders.insert(folder.clone(), layer);
@@ -120,16 +182,19 @@ fn repository(path: &str, section: &Table) -> Result<RepositorySettings, String>
 }
 
 /// Sets every setting of `section` in `layer`; a repository's `folder` table is not a setting.
+/// `scope` is where the section is, `None` for a folder.
 fn fill(
     layer: &mut SettingsLayer,
     level: Level,
     label: &str,
+    scope: Option<&Scope>,
     section: &Table,
-) -> Result<(), String> {
+) -> Result<(), SettingsParseError> {
     for (key, value) in section {
         if level == Level::Repository && key == "folder" {
             continue;
         }
+        let mistake = |detail: String| SettingsParseError::in_setting(label, scope, key, detail);
         match value {
             Value::String(value) => layer.set(level, key, value),
             Value::Array(items) => {
@@ -138,34 +203,34 @@ fn fill(
                     .map(|item| item.as_str().map(str::to_owned))
                     .collect();
                 let Some(strings) = strings else {
-                    return Err(format!("{label} {key} must be a list of strings"));
+                    return Err(mistake(format!("{key} must be a list of strings")));
                 };
                 layer.set_list(level, key, &strings)
             }
-            _ => return Err(format!("{label} {key} must be a string")),
+            _ => return Err(mistake(format!("{key} must be a string"))),
         }
-        .map_err(|error| format!("{label} {error}"))?;
+        .map_err(|error| mistake(error.to_string()))?;
     }
     Ok(())
 }
 
-fn section_table<'a>(label: &str, value: &'a Value) -> Result<&'a Table, String> {
+fn section_table<'a>(label: &str, value: &'a Value) -> Result<&'a Table, SettingsParseError> {
     value
         .as_table()
-        .ok_or_else(|| format!("{label} must be a section"))
+        .ok_or_else(|| SettingsParseError::elsewhere(format!("{label} must be a section")))
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-    use partitur_core::{NotifyEvent, WorktreePattern};
+    use partitur_core::{NotifyEvent, Scope, WorktreePattern};
 
     use super::*;
 
     #[test]
     fn every_level_of_the_file_is_read() {
-        let s = parse(
+        let s = parse_settings(
             "[project]\nworktree_path = \"~/wt/{project}/{repo}/{branch}\"\n\
              [repository.api]\nworktree_path = \"{repo_path}/../api-trees/{branch}\"\n\
              [repository.api.folder.\"services/auth\"]\n\
@@ -192,7 +257,7 @@ mod tests {
 
     #[test]
     fn file_opener_is_read_for_the_project_and_a_repository() {
-        let s = parse(
+        let s = parse_settings(
             "[project]\nfile_opener = \"code -g {path}:{line}\"\n\
              [repository.api]\nfile_opener = \"zed\"\n",
         )
@@ -220,13 +285,13 @@ mod tests {
                 "[repository.api.folder.\"a\"] file_opener cannot be set for a folder",
             ),
         ] {
-            assert_eq!(parse(text).unwrap_err(), detail);
+            assert_eq!(parse_settings(text).unwrap_err().to_string(), detail);
         }
     }
 
     #[test]
     fn link_opener_is_read_for_the_project_and_a_repository() {
-        let s = parse(
+        let s = parse_settings(
             "[project]\nlink_opener = \"firefox -P work\"\n\
              [repository.api]\nlink_opener = \"chromium\"\n",
         )
@@ -250,18 +315,18 @@ mod tests {
                 "[repository.api.folder.\"a\"] link_opener cannot be set for a folder",
             ),
         ] {
-            assert_eq!(parse(text).unwrap_err(), detail);
+            assert_eq!(parse_settings(text).unwrap_err().to_string(), detail);
         }
     }
 
     #[test]
     fn notify_is_read_as_a_list() {
-        let s = parse("[project]\nnotify = [\"done\", \"idle\"]\n").unwrap();
+        let s = parse_settings("[project]\nnotify = [\"done\", \"idle\"]\n").unwrap();
         let events = s.project.notify().unwrap();
         assert!(events.contains(NotifyEvent::Done));
         assert!(events.contains(NotifyEvent::Idle));
         assert!(!events.contains(NotifyEvent::Running));
-        let s = parse("[repository.api]\nnotify = []\n").unwrap();
+        let s = parse_settings("[repository.api]\nnotify = []\n").unwrap();
         let api = &s.repositories[&RepositoryId::try_from("api").unwrap()];
         assert!(!api.layer.notify().unwrap().contains(NotifyEvent::Done));
     }
@@ -269,7 +334,9 @@ mod tests {
     #[test]
     fn a_notify_that_is_not_a_list_says_where() {
         assert_eq!(
-            parse("[repository.api]\nnotify = \"done\"\n").unwrap_err(),
+            parse_settings("[repository.api]\nnotify = \"done\"\n")
+                .unwrap_err()
+                .to_string(),
             "[repository.api] notify must be a list of strings"
         );
     }
@@ -277,7 +344,9 @@ mod tests {
     #[test]
     fn a_list_of_non_strings_says_where() {
         assert_eq!(
-            parse("[project]\nnotify = [1]\n").unwrap_err(),
+            parse_settings("[project]\nnotify = [1]\n")
+                .unwrap_err()
+                .to_string(),
             "[project] notify must be a list of strings"
         );
     }
@@ -285,11 +354,15 @@ mod tests {
     #[test]
     fn a_list_for_a_string_setting_and_an_unknown_event_say_where() {
         assert_eq!(
-            parse("[project]\nlink_opener = [\"x\"]\n").unwrap_err(),
+            parse_settings("[project]\nlink_opener = [\"x\"]\n")
+                .unwrap_err()
+                .to_string(),
             "[project] link_opener must be a string"
         );
         assert_eq!(
-            parse("[project]\nnotify = [\"child_proposal\"]\n").unwrap_err(),
+            parse_settings("[project]\nnotify = [\"child_proposal\"]\n")
+                .unwrap_err()
+                .to_string(),
             "[project] unknown notification event child_proposal"
         );
     }
@@ -338,26 +411,66 @@ mod tests {
             ),
             ("[project\n", ""),
         ] {
-            let error = parse(text).unwrap_err();
+            let error = parse_settings(text).unwrap_err().to_string();
             assert!(error.starts_with(detail), "{text}: {error}");
             assert!(!detail.is_empty() || !error.is_empty(), "{text}");
         }
     }
 
     #[test]
+    fn a_mistake_in_a_setting_names_its_section_and_key() {
+        let error = parse_settings("[repository.api]\nworktree_path = 3\n").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "[repository.api] worktree_path must be a string"
+        );
+        assert_eq!(error.detail, "worktree_path must be a string");
+        assert_eq!(
+            error.at,
+            Some((
+                Scope::Repository(RepositoryId::try_from("api").unwrap()),
+                "worktree_path".into()
+            ))
+        );
+        assert_eq!(
+            parse_settings("[project]\nnope = \"x\"\n").unwrap_err().at,
+            Some((Scope::Project, "nope".into()))
+        );
+    }
+
+    #[test]
+    fn a_mistake_outside_a_setting_has_no_place() {
+        for text in [
+            "[projekt]\n",
+            "[repository.api.folder.\"a\"]\nlink_opener = \"x\"\n",
+            "[project\n",
+        ] {
+            let error = parse_settings(text).unwrap_err();
+            assert_eq!(
+                (error.at, error.detail.as_str()),
+                (None, error.text.as_str()),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
     fn the_template_parses_to_nothing() {
-        assert_eq!(parse(TEMPLATE).unwrap(), ProjectSettings::default());
+        assert_eq!(
+            parse_settings(SETTINGS_TEMPLATE).unwrap(),
+            ProjectSettings::default()
+        );
         assert!(
-            TEMPLATE
+            SETTINGS_TEMPLATE
                 .lines()
                 .all(|line| line.is_empty() || line.starts_with('#'))
         );
         for key in ["backends", "models"] {
             assert!(
-                TEMPLATE
+                SETTINGS_TEMPLATE
                     .lines()
                     .any(|line| line.starts_with(&format!("# {key} = [")))
-                    && TEMPLATE.contains(&format!("{key} ")),
+                    && SETTINGS_TEMPLATE.contains(&format!("{key} ")),
                 "{key}"
             );
         }
