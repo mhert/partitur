@@ -676,9 +676,15 @@ mod tests {
         let file = dir.path().join("file");
         fs::write(&file, b"not a folder").unwrap();
 
-        let error = write_durably(&file.join("config.toml"), b"new");
+        let path = file.join("config.toml");
 
-        assert!(matches!(error, Err(StoreError::Io { .. })), "{error:?}");
+        let error = write_durably(&path, b"new");
+
+        // The link lookup fails on the file itself, before any folder is made.
+        assert!(
+            matches!(&error, Err(StoreError::Io { path: failed, .. }) if *failed == path),
+            "{error:?}"
+        );
         assert_eq!(fs::read(&file).unwrap(), b"not a folder");
     }
 
