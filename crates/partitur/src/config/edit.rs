@@ -1,6 +1,7 @@
 //! Editing `config.toml` in place: one [`ConfigEdit`] applied to the file's text, so that only
 //! the changed keys and tables are rewritten and the user's comments, ordering and formatting
-//! survive.
+//! survive. The helpers that handle the dotted and inline forms and keep comments also serve
+//! the editing of a project's `settings.toml`.
 //!
 //! A value that stays the same keeps its spelling; a value that changes keeps the comment
 //! after it. A setting or field that goes back to its default loses its key, together with
@@ -243,7 +244,7 @@ fn remove_backend(doc: &mut DocumentMut, id: &BackendId) {
 }
 
 /// A comment set off by a blank line above a removed key, kept for what follows.
-struct Kept {
+pub(crate) struct Kept {
     /// The comment, ending with the blank line.
     comment: String,
     /// The position of a table it goes after; `None` for the first table.
@@ -252,18 +253,18 @@ struct Kept {
 
 impl Kept {
     /// Puts the comment before the first table after its position, or at the end of the file.
-    fn give(self, doc: &mut DocumentMut) {
+    pub(crate) fn give(self, doc: &mut DocumentMut) {
         give_after(doc, self.after, &self.comment);
     }
 }
 
 /// A list of strings as a TOML array.
-fn strings(items: &[String]) -> Value {
+pub(crate) fn strings(items: &[String]) -> Value {
     Value::Array(items.iter().map(String::as_str).collect::<Array>())
 }
 
 /// A table or an inline table of the document, edited alike.
-enum Map<'a> {
+pub(crate) enum Map<'a> {
     /// A table: a `[header]` table, a dotted one or the root.
     Table(&'a mut Table),
     /// An inline table.
@@ -272,7 +273,7 @@ enum Map<'a> {
 
 impl<'a> Map<'a> {
     /// The table `item` is, if it is one.
-    fn of(item: &'a mut Item) -> Option<Self> {
+    pub(crate) fn of(item: &'a mut Item) -> Option<Self> {
         match item {
             Item::Table(table) => Some(Self::Table(table)),
             Item::Value(Value::InlineTable(table)) => Some(Self::Inline(table)),
@@ -289,7 +290,7 @@ impl<'a> Map<'a> {
     }
 
     /// Whether `key` is there.
-    fn contains(&self, key: &str) -> bool {
+    pub(crate) fn contains(&self, key: &str) -> bool {
         match self {
             Self::Table(table) => table.contains_key(key),
             Self::Inline(table) => table.contains_key(key),
@@ -309,7 +310,7 @@ impl<'a> Map<'a> {
 
     /// Sets `key` to `value`. A value that is already there keeps its spelling when it is the
     /// same and its comments when it changes.
-    fn set(&mut self, key: &str, value: Value) {
+    pub(crate) fn set(&mut self, key: &str, value: Value) {
         let existing = match self {
             Self::Table(table) => table.get_mut(key).and_then(Item::as_value_mut),
             Self::Inline(table) => table.get_mut(key),
@@ -341,7 +342,7 @@ impl<'a> Map<'a> {
 
     /// Adds an empty table under `key` after the other entries: dotted keys in a dotted
     /// table, an inline table in an inline table, and a `[header]` table otherwise.
-    fn insert_entry(&mut self, key: &str) {
+    pub(crate) fn insert_entry(&mut self, key: &str) {
         match self {
             Self::Table(table) => {
                 let mut entry = Table::new();
@@ -374,7 +375,7 @@ impl<'a> Map<'a> {
     /// Removes `key` and the comment lines right above it. A comment set off from it by a
     /// blank line goes to the next value; it is returned when there is none, or when `key`
     /// is a `[header]` table, for the table that follows.
-    fn remove(&mut self, key: &str) -> Option<Kept> {
+    pub(crate) fn remove(&mut self, key: &str) -> Option<Kept> {
         let keys = self.keys();
         let (removed, item) = self.remove_entry(key)?;
         let Self::Table(table) = self else {
@@ -493,7 +494,7 @@ fn detached_comment(decor: &Decor) -> Option<String> {
 
 /// `block` put before `text`, without the blank lines `text` starts with, since `block` ends
 /// with one.
-fn prepend(block: &str, text: &str) -> String {
+pub(crate) fn prepend(block: &str, text: &str) -> String {
     if block.is_empty() {
         return text.to_owned();
     }

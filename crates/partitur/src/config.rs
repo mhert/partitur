@@ -110,7 +110,7 @@
 //! of it; and `bundle` the layout of the adapter bundle a release ships.
 
 mod bundle;
-mod edit;
+pub(crate) mod edit;
 mod file;
 mod lookup;
 mod resolve;

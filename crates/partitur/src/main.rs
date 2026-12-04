@@ -80,6 +80,7 @@ mod config_file;
 mod folders;
 mod import;
 mod job_run;
+mod project_file;
 mod shell_env;
 #[cfg(test)]
 mod test_support;
