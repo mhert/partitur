@@ -175,6 +175,7 @@ impl App {
                 self.projects.push(project);
                 self.save_projects();
                 self.refresh_tool_notes();
+                self.read_project_page(&id);
                 Ok(Some(id))
             }
         }
@@ -215,6 +216,7 @@ impl App {
             project.closed = false;
             let id = project.id.clone();
             self.save_projects();
+            self.read_project_page(&id);
             return Some(id);
         }
         let reading = self.opening.iter().any(|opening| {

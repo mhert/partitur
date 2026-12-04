@@ -53,7 +53,8 @@ mod worktree_path;
 
 pub use age::age_label;
 pub use app::settings_dialog::{
-    BackendDraft, BackendPart, Draft, EditTarget, SettingField, SettingsDialog,
+    BackendDraft, BackendPart, Draft, EditTarget, Fallback, FallbackFrom, NotifyChoice,
+    ProjectPage, SettingField, SettingsDialog, SettingsGroup,
 };
 pub use app::{
     App, AppError, Approval, ChildChoice, Cleanup, Created, NotifierOutcome, Prepared, ProbeWant,

@@ -52,6 +52,7 @@ use crate::orchestrator::{
     PathCheck, PathDecision, denial_notice, is_orchestrator, preamble, restrained,
 };
 use crate::project::{Project, Repository};
+use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
 use crate::prompt_draft::PromptDraft;
 use crate::proposal_settings::{ModelCache, ProposalRules, Suggested};
 use crate::question::QuestionOutcome;
@@ -387,6 +388,9 @@ pub struct App {
     config: Box<dyn ConfigFile>,
     /// The number of the latest request to `config`.
     next_config: u64,
+    /// Where each project's `settings.toml` is read and written; [`NoProjectSettingsFile`]
+    /// until [`set_project_settings_file`](Self::set_project_settings_file).
+    project_files: Box<dyn ProjectSettingsFile>,
     /// The settings dialog, while it shows or its writes are still out.
     settings_dialog: Option<settings_dialog::SettingsDialog>,
     /// The error bar text of a configuration that could not be read, until the UI takes it.
@@ -543,6 +547,7 @@ impl App {
             unsaved_drafts: HashSet::new(),
             config: Box::new(NoConfigFile),
             next_config: 0,
+            project_files: Box::new(NoProjectSettingsFile),
             settings_dialog: None,
             config_error: None,
         })
@@ -642,6 +647,7 @@ impl App {
             self.current = None;
         }
         self.save_projects();
+        self.drop_project_page(&project);
         Ok(())
     }
 

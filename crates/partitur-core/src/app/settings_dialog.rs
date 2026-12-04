@@ -22,6 +22,7 @@
 //! out and apply, and so does a backend whose command check is out once its command is found;
 //! a dialog opened again meanwhile keeps them.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use super::App;
@@ -31,15 +32,17 @@ use crate::config_file::{
     WriteRefusal,
 };
 use crate::file_opener::FileOpener;
-use crate::ids::BackendId;
+use crate::ids::{BackendId, ProjectId};
 use crate::link_opener::LinkOpener;
 use crate::notify_event::NotifyEvent;
 use crate::worktree_path::WorktreePattern;
 
 mod backends;
+mod project;
 mod writes;
 
 pub use backends::{BackendDraft, BackendPart};
+pub use project::{Fallback, FallbackFrom, NotifyChoice, ProjectPage, SettingsGroup};
 use writes::WriteQueue;
 
 /// What follows the reason of a refused write on the draft it came from.
@@ -79,7 +82,7 @@ impl SettingField {
     }
 
     /// Checks `value` with the rule the file's loading uses.
-    fn validate(self, value: &str) -> Result<(), String> {
+    pub(super) fn validate(self, value: &str) -> Result<(), String> {
         match self {
             Self::WorktreePath => checked(WorktreePattern::parse(value)),
             Self::LinkOpener => checked(LinkOpener::parse(value)),
@@ -162,6 +165,9 @@ pub struct SettingsDialog {
     writes: WriteQueue<Waiting>,
     /// Why the last write of a change without a draft was not saved.
     failure: Option<String>,
+    /// One page per open project, and the pages of closed projects or a closed dialog
+    /// while their write is in flight.
+    projects: HashMap<ProjectId, ProjectPage>,
 }
 
 impl SettingsDialog {
@@ -179,6 +185,7 @@ impl SettingsDialog {
             checking: Vec::new(),
             writes: WriteQueue::new(),
             failure: None,
+            projects: HashMap::new(),
         }
     }
 
@@ -240,7 +247,8 @@ impl SettingsDialog {
     }
 
     /// How many changes are not saved: the text drafts, the changed backend rows and the
-    /// waiting edits of toggles, checkboxes and backend actions.
+    /// waiting edits of toggles, checkboxes and backend actions, then those of every project
+    /// page.
     #[must_use]
     pub fn unsaved(&self) -> usize {
         let texts = usize::from(self.worktree_path.is_some())
@@ -252,7 +260,8 @@ impl SettingsDialog {
             .waiting()
             .filter(|waiting| !waiting.redone)
             .count();
-        texts + rows + waiting
+        let pages: usize = self.projects.values().map(ProjectPage::unsaved).sum();
+        texts + rows + waiting + pages
     }
 
     /// Whether `target` can be edited now: everything while the file applies, only the
@@ -475,6 +484,7 @@ impl SettingsDialog {
             waiting.redone = false;
         }
         self.failure = None;
+        self.close_pages();
     }
 }
 
@@ -484,17 +494,19 @@ impl App {
         self.config = port;
     }
 
-    /// Opens the settings dialog and reads the file afresh.
+    /// Opens the settings dialog and reads the file afresh, and the file of every open
+    /// project into its page.
     pub fn open_settings(&mut self) {
         let request = next_request(&mut self.next_config);
         let dialog = self.settings_dialog.get_or_insert_with(SettingsDialog::new);
         dialog.open = true;
         dialog.reading = Some(request);
         self.config.read(request);
+        self.read_project_pages();
     }
 
-    /// Closes the settings dialog and drops its drafts. A write in flight and the edits
-    /// waiting behind it still go out.
+    /// Closes the settings dialog and drops its drafts, the project pages' included. A write
+    /// in flight and the edits waiting behind it still go out.
     pub fn close_settings(&mut self) {
         if let Some(dialog) = &mut self.settings_dialog {
             dialog.close();
@@ -614,10 +626,17 @@ impl App {
         }
     }
 
-    /// Forgets a closed dialog once nothing it wrote or checked is in flight.
+    /// Forgets the project pages that no longer show once nothing they wrote is in flight,
+    /// and a closed dialog once nothing it wrote or checked is.
     fn forget_closed_dialog(&mut self) {
+        if let Some(dialog) = &mut self.settings_dialog {
+            dialog.projects.retain(|_, page| !page.forgettable());
+        }
         if self.settings_dialog.as_ref().is_some_and(|dialog| {
-            !dialog.open && dialog.writes.idle() && dialog.checking.is_empty()
+            !dialog.open
+                && dialog.writes.idle()
+                && dialog.checking.is_empty()
+                && dialog.projects.is_empty()
         }) {
             self.settings_dialog = None;
         }
