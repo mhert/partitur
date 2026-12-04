@@ -324,15 +324,6 @@ fn project_settings_port(
     events
 }
 
-/// Opens the folder `command` or `PARTITUR_OPEN` asks for as a project, if any. It is scanned
-/// in the background like a picked folder: the project shows once the scan arrives, and a
-/// folder that cannot be opened is reported in the window.
-fn open_requested_project(app: &mut App, command: &Command) {
-    if let Some(folder) = project_to_open(command, env::var_os("PARTITUR_OPEN")) {
-        app.open_project(&folder);
-    }
-}
-
 /// Writes the log to stderr, filtered by `RUST_LOG`, `partitur=info` by default.
 fn init_log() {
     tracing_subscriber::fmt()
@@ -411,7 +402,6 @@ fn start(command: &Command) -> anyhow::Result<()> {
     let (backend, events) = AcpBackend::start_deferred(resolve, tool_url, tool_server)?;
     let reconfigurer = backend.reconfigurer();
     let (git, git_events) = GitCli::start();
-    let git = git.with_process_env(process_env.clone());
     // Every later read of the file system, such as the scan of a folder opened as a project,
     // runs on a thread of its own.
     let (files, files_events) = DiskFiles::start(FileStore::new(paths.clone()));
@@ -424,7 +414,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
         Box::new(backend),
         Box::new(writer.store()),
         Box::new(writer),
-        Box::new(git),
+        Box::new(git.with_process_env(process_env.clone())),
         Box::new(files),
         infos,
         default,
@@ -446,7 +436,11 @@ fn start(command: &Command) -> anyhow::Result<()> {
     );
     let project_settings_events = project_settings_port(&mut app, paths);
     backfill.start();
-    open_requested_project(&mut app, command);
+    if let Some(folder) = project_to_open(command, env::var_os("PARTITUR_OPEN")) {
+        // Scanned in the background like a picked folder: the project shows once the scan
+        // arrives, and a folder that cannot be opened is reported in the window.
+        app.open_project(&folder);
+    }
 
     let (widget_host, widget_events) = widget_host(widget_engine, command, &html_offer)?;
     let (notifier, notifier_events) = notifier(command);
