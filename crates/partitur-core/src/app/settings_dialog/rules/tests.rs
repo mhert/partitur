@@ -741,3 +741,14 @@ fn a_closed_page_has_no_rows_and_takes_no_edit() {
     assert_eq!(page.rows(), vec![unchecked("work"), unchecked("private")]);
     assert_eq!(block_backends(&page.blocks()), vec![work(), private()]);
 }
+
+#[test]
+fn a_change_that_changes_nothing_writes_nothing() {
+    let mut page = opened(Some(&["work"]), None);
+
+    // A model of a backend the project does not allow is dropped at once.
+    page.toggle_model(&private(), "x");
+
+    assert_eq!(page.writes(), vec![]);
+    assert_eq!(page.failure(), None);
+}
