@@ -30,8 +30,8 @@ use iced::widget::{column, image, operation};
 use iced::{Element, Event, Subscription, Task, event, keyboard, system, time, window};
 use partitur_core::widget_host::{NoWidgetHost, ViewId, WidgetHost, WidgetHostEvent};
 use partitur_core::{
-    App, AppError, BackendEvent, FilesEvent, GitEvent, NoSearch, NotifierEvent, ProcessEnv, Search,
-    SearchEvent, SessionId, StoreEvent, ToolCall, TreeModel, UpdatesEvent,
+    App, AppError, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NoSearch, NotifierEvent,
+    ProcessEnv, Search, SearchEvent, SessionId, StoreEvent, ToolCall, TreeModel, UpdatesEvent,
 };
 
 use crate::branch_controls::ExistingPick;
@@ -234,6 +234,8 @@ pub enum Message {
     Focus(bool),
     /// The update checker reported the latest release or a failure.
     Updates(UpdatesEvent),
+    /// The config file port answered a request.
+    Config(ConfigEvent),
     /// The user asked to open the page of the release the toolbar names.
     OpenUpdate,
     /// The user dismissed the release the toolbar names.
@@ -313,6 +315,10 @@ pub fn boot(
 ) -> (State, Task<Message>) {
     let mut error = None;
     report(&mut error, app.report_waiting_at_start());
+    // A configuration that could not be read says so, whatever else the start reported.
+    if let Some(failed) = app.take_config_error() {
+        error = Some(failed);
+    }
     // What holds now is what the sessions' notices are compared with from here on.
     app.sync_notifications();
     let state = State {
@@ -724,6 +730,10 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
             widgets::update(state, message)
         }
         message @ (Message::Notifier(_) | Message::Focus(_)) => notices::update(state, message),
+        Message::Config(event) => {
+            state.app.apply_config_event(event);
+            Task::none()
+        }
         message @ (Message::Updates(_) | Message::OpenUpdate | Message::DismissUpdate) => {
             updates::update(state, message)
         }
@@ -1281,13 +1291,17 @@ mod tests {
     use iced_test::simulator;
     use partitur_core::testing::{
         Call, FixedClock, MemoryGit, MemoryStore, NotifierCall, RecordingBackend,
-        RecordingNotifier, RecordingReply, RecordingUpdates, single_claude,
+        RecordingNotifier, RecordingReply, RecordingUpdates, ScriptedConfigFile, single_claude,
     };
     use partitur_core::{
-        AgentUpdate, App, BackendEvent, Drawing, DrawingKind, GitRequestId, GlobalSettings,
-        NoticeKey, NotifierEvent, OrchestratorTool, PROPOSAL_RECORDED, PartiturTool, ProposedChild,
-        QuestionId, Release, RepositoryId, SessionId, TranscriptRecord, UpdatesEvent, Version,
+        AgentUpdate, App, BackendEvent, ConfigEvent, ConfigProblem, ConfigRequestId,
+        ConfigSnapshot, ConfigValues, Drawing, DrawingKind, Fingerprint, GitRequestId,
+        GlobalSettings, NoticeKey, NotifierEvent, OrchestratorTool, PROPOSAL_RECORDED,
+        PartiturTool, ProblemAt, ProposedChild, QuestionId, Release, RepositoryId, SessionId,
+        TranscriptRecord, UpdatesEvent, Version,
     };
+
+    use std::collections::BTreeSet;
 
     use partitur_core::Store as _;
 
@@ -1438,6 +1452,78 @@ mod tests {
                 .iter()
                 .any(|update| matches!(update, TranscriptRecord::ChildResult { .. }))
         );
+    }
+
+    /// An app whose config port is `port`, as `main` hands it over.
+    fn app_with_config_port(port: &ScriptedConfigFile) -> App {
+        let (backends, default) = single_claude();
+        let memory = MemoryStore::new();
+        let files =
+            partitur_core::testing::MemoryFiles::on_disk().with_settings_from(memory.clone());
+        let mut app = App::load(
+            Box::new(RecordingBackend::default()),
+            Box::new(memory.clone()),
+            Box::new(memory),
+            Box::new(MemoryGit::new()),
+            Box::new(files),
+            backends,
+            default,
+            GlobalSettings::default(),
+            Box::new(FixedClock::default()),
+        )
+        .unwrap();
+        app.set_config_file(Box::new(port.clone()));
+        app
+    }
+
+    #[test]
+    fn a_config_event_reaches_the_app() {
+        let port = ScriptedConfigFile::new();
+        let mut app = app_with_config_port(&port);
+        app.open_settings();
+        let values = ConfigValues {
+            worktree_path: Some("../{name}".into()),
+            link_opener: None,
+            notify: None,
+            update_check: false,
+            default: None,
+            backends: Vec::new(),
+            unresolved: BTreeSet::new(),
+        };
+        let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+        assert_eq!(state.app.settings().unwrap().values(), None);
+
+        apply(
+            &mut state,
+            [Message::Config(ConfigEvent::Read {
+                request: ConfigRequestId(1),
+                outcome: Ok(ConfigSnapshot {
+                    path: "config.toml".into(),
+                    fingerprint: Fingerprint(5),
+                    values: values.clone(),
+                    applied: Err(ConfigProblem {
+                        at: ProblemAt::Backends,
+                        message: "no backend".into(),
+                    }),
+                }),
+            })],
+        );
+
+        assert_eq!(state.app.settings().unwrap().values(), Some(&values));
+    }
+
+    #[test]
+    fn a_config_that_could_not_be_read_shows_in_the_error_bar_at_boot() {
+        let port = ScriptedConfigFile::new();
+        let mut app = app_with_config_port(&port);
+        app.config_failed("failed to parse the config file");
+
+        let state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+
+        let error = state.error.unwrap();
+        assert!(error.contains("failed to parse the config file"), "{error}");
+        assert!(state.app.settings().is_some());
+        assert_eq!(port.calls().len(), 1);
     }
 
     #[test]

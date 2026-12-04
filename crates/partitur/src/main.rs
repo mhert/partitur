@@ -11,6 +11,9 @@
 //!   Partitur was tested with) when it is not installed. Any other configured command must be
 //!   installed; a missing one never stops the start but fails the opening of each session on
 //!   its backend, on every platform.
+//! - A `config.toml` that cannot be read or holds an invalid setting never stops the start: the
+//!   window opens on the built-in configuration, the error bar says the configuration could
+//!   not be read, and the settings dialog opens showing the error.
 //! - Projects, sessions and transcripts are kept in the platform's data folder (on Linux
 //!   `~/.local/share/partitur`, on macOS the same folder as the configuration, on Windows
 //!   `%APPDATA%\mhert\partitur\data`). Its `agent-instructions` folder holds Partitur's tool
@@ -73,13 +76,6 @@
 
 mod cli;
 mod config;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the app hands the config file port to the core from a later task on"
-    )
-)]
 mod config_file;
 mod folders;
 mod import;
@@ -90,8 +86,9 @@ mod test_support;
 mod widget_engine;
 
 use std::env;
+use std::error::Error;
 use std::io::{self, IsTerminal};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -113,8 +110,9 @@ use crate::cli::{
     version_line, waits_for_process_env,
 };
 use crate::config::{
-    Config, Launch, bundled_adapter, global_settings, launcher, listing, resolution,
+    Config, ConfigError, Launch, bundled_adapter, global_settings, launcher, listing, resolution,
 };
+use crate::config_file::{ConfigSetup, DiskConfigFile};
 use crate::folders::Folders;
 use crate::import::{Ending, lock_for_start};
 use crate::widget_engine::{Events as WidgetEvents, Starting};
@@ -268,9 +266,53 @@ fn updates(
     events
 }
 
-/// Starts the application for `command` and returns when its window has closed.
-fn start(command: &Command) -> anyhow::Result<()> {
-    let started = Instant::now();
+/// The configuration `path` holds with the global settings layer it sets checked, or, when
+/// either cannot be used, the built-in configuration and the error. The start goes on with
+/// the built-in one, and the settings dialog shows the error.
+fn load_config(path: &Path) -> (Config, Option<ConfigError>) {
+    let loaded = Config::load(path).and_then(|config| {
+        global_settings(&config, path)?;
+        Ok(config)
+    });
+    match loaded {
+        Ok(config) => (config, None),
+        Err(error) => {
+            tracing::error!(error = %chain(&error), "the configuration cannot be used, so the built-in one runs");
+            (Config::builtin(), Some(error))
+        }
+    }
+}
+
+/// `error` and each error that caused it, joined by colons.
+fn chain(error: &dyn Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(source) = cause {
+        text.push_str(": ");
+        text.push_str(&source.to_string());
+        cause = source.source();
+    }
+    text
+}
+
+/// Hands `app` the port `config.toml` is read and written through, started on `setup`, and
+/// returns the receiver of its answers. A configuration that could not be used, `failed`, is
+/// reported after the port is set, since the report reads through it.
+fn config_port(
+    app: &mut App,
+    setup: ConfigSetup,
+    failed: Option<&ConfigError>,
+) -> futures::channel::mpsc::UnboundedReceiver<partitur_core::ConfigEvent> {
+    let (port, events) = DiskConfigFile::start(setup);
+    app.set_config_file(Box::new(port));
+    if let Some(error) = failed {
+        app.config_failed(&chain(error));
+    }
+    events
+}
+
+/// Writes the log to stderr, filtered by `RUST_LOG`, `partitur=info` by default.
+fn init_log() {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("partitur=info")),
@@ -278,18 +320,29 @@ fn start(command: &Command) -> anyhow::Result<()> {
         .with_writer(io::stderr)
         .with_ansi(io::stderr().is_terminal())
         .init();
+}
+
+/// Starts the widget engine on a thread of its own.
+fn spawn_widget_engine() -> Starting<(EngineHost, WidgetEvents)> {
+    Starting::spawn(|| {
+        let exe = env::current_exe().map_err(|error| {
+            EngineError::Spawn(format!("the executable's path is unknown: {error}"))
+        })?;
+        widget_engine::start(&exe)
+    })
+}
+
+/// Starts the application for `command` and returns when its window has closed.
+fn start(command: &Command) -> anyhow::Result<()> {
+    let started = Instant::now();
+    init_log();
     // Started once the log is up, so a lookup that ends at once still logs its outcome, and
     // before the configuration is read, so the shell runs while the window is prepared.
     let shell_asked = shell_env::wanted(cfg!(target_os = "macos"), io::stdin().is_terminal());
     let process_env = shell_env::start(shell_asked);
     // The widget engine starts on a thread of its own while the configuration is read and the
     // backends start.
-    let widget_engine = Starting::spawn(|| {
-        let exe = env::current_exe().map_err(|error| {
-            EngineError::Spawn(format!("the executable's path is unknown: {error}"))
-        })?;
-        widget_engine::start(&exe)
-    });
+    let widget_engine = spawn_widget_engine();
 
     // Held until `start` returns, so a throwaway directory outlives the backend.
     let folders = Folders::open(matches!(command, Command::Smoke))?;
@@ -297,9 +350,10 @@ fn start(command: &Command) -> anyhow::Result<()> {
     let _lock = lock_for_start(matches!(command, Command::Smoke), folders.data_dir())?;
     let config_file = folders.config_file();
     tracing::info!(config = %config_file.display(), data = %folders.data_dir().display(), "starting");
-    let config = Config::load(&config_file)?;
+    let (config, config_error) = load_config(&config_file);
     let update_check = config::update_check(&config);
     let global = GlobalSettings {
+        // The built-in configuration sets none, and `load_config` checked the others.
         layer: global_settings(&config, &config_file)?,
         home: BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
     };
@@ -328,8 +382,12 @@ fn start(command: &Command) -> anyhow::Result<()> {
         .and_then(|exe| bundled_adapter(&exe, cfg!(windows), cfg!(target_os = "macos")));
     let (infos, default) = listing(&config)?;
     let pending = process_env.clone();
-    let resolve = move || resolution(&config, &pending.wait(), bundle.as_ref(), &launch);
+    let resolve = {
+        let (bundle, launch) = (bundle.clone(), launch.clone());
+        move || resolution(&config, &pending.wait(), bundle.as_ref(), &launch)
+    };
     let (backend, events) = AcpBackend::start_deferred(resolve, tool_url, tool_server)?;
+    let reconfigurer = backend.reconfigurer();
     let (git, git_events) = GitCli::start();
     let git = git.with_process_env(process_env.clone());
     // Every later read of the file system, such as the scan of a folder opened as a project,
@@ -353,6 +411,17 @@ fn start(command: &Command) -> anyhow::Result<()> {
     )?;
     // The tool server reads the note of each session's proposal tools, which the app writes.
     app.set_tool_notes(tool_notes);
+    let config_events = config_port(
+        &mut app,
+        ConfigSetup {
+            path: config_file.clone(),
+            env: process_env.clone(),
+            bundle,
+            launch,
+            reconfigurer: Some(reconfigurer),
+        },
+        config_error.as_ref(),
+    );
     backfill.start();
     if let Some(folder) = project_to_open(command, env::var_os("PARTITUR_OPEN")) {
         // Scanned in the background like a picked folder: the project shows once the scan
@@ -386,6 +455,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
         search_events,
         notifier_events,
         updates_events,
+        config_events,
         run_mode(command),
         process_env.clone(),
     )?;
@@ -395,4 +465,77 @@ fn start(command: &Command) -> anyhow::Result<()> {
         let _ = process_env.wait();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use std::fs;
+
+    use super::*;
+
+    /// A config file holding `text` in a fresh folder, and the folder that keeps it alive.
+    fn file(text: &str) -> (tempfile::TempDir, PathBuf) {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("config.toml");
+        fs::write(&path, text).unwrap();
+        (folder, path)
+    }
+
+    #[test]
+    fn a_broken_config_starts_on_the_builtin_one() {
+        let (_folder, path) = file("a = ");
+
+        let (config, error) = load_config(&path);
+
+        assert_eq!(config, Config::builtin());
+        assert!(
+            matches!(error, Some(ConfigError::Parse { .. })),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_config_with_an_invalid_setting_starts_on_the_builtin_one() {
+        let (_folder, path) = file("notify = [\"x\"]\n[backends.work]\ncommand = \"/bin/sh\"\n");
+
+        let (config, error) = load_config(&path);
+
+        assert_eq!(config, Config::builtin());
+        assert!(
+            matches!(error, Some(ConfigError::Setting { key: "notify", .. })),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_valid_or_missing_config_is_used_as_it_is() {
+        let (folder, path) = file("[backends.work]\ncommand = \"/bin/sh\"\n");
+
+        let (config, error) = load_config(&path);
+
+        assert!(error.is_none());
+        assert_eq!(config.backends.len(), 1);
+        assert_ne!(config, Config::builtin());
+
+        let (missing, error) = load_config(&folder.path().join("none.toml"));
+        assert!(error.is_none());
+        assert_eq!(missing, Config::builtin());
+    }
+
+    #[test]
+    fn the_chain_names_every_cause() {
+        let (_folder, path) = file("a = ");
+        let (_, error) = load_config(&path);
+
+        let text = chain(&error.unwrap());
+
+        assert!(
+            text.starts_with("failed to parse the config file"),
+            "{text}"
+        );
+        assert!(text.contains(": "), "{text}");
+        assert_eq!(chain(&io::Error::other("plain")), "plain");
+    }
 }

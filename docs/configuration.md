@@ -49,7 +49,10 @@
   are supported it also fails if the widget engine helper does not start. The release
   jobs run it to check that an installed package starts.
 - Any other argument prints a usage line and exits with status 2.
-- On Windows an error that stops the start, such as a `config.toml` that does not parse,
+- A `config.toml` that cannot be used, such as one that does not parse, no longer stops the
+  start. The window opens on the built-in configuration, the error bar reports that the
+  configuration could not be read, and the settings dialog opens showing the error.
+- On Windows an error that stops the start, such as a data folder another Partitur holds,
   and a usage error are also shown in a message dialog, as nothing sees stderr there. Under
   `--smoke` they are only written to stderr.
 

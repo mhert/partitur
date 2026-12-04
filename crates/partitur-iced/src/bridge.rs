@@ -1,5 +1,5 @@
 //! Carries what the backend, the git port, the store's queue, the files port, the widget
-//! engine, the search port, the desktop notifier and the update checker report and the tool calls of
+//! engine, the search port, the desktop notifier, the update checker and the config file report and the tool calls of
 //! orchestrator sessions into the iced runtime. Each source's task ends once every sender of its channel is gone.
 
 use futures::StreamExt;
@@ -7,8 +7,8 @@ use futures::channel::mpsc::UnboundedReceiver;
 use iced::Task;
 use partitur_core::widget_host::WidgetHostEvent;
 use partitur_core::{
-    BackendEvent, FilesEvent, GitEvent, NotifierEvent, SearchEvent, StoreEvent, ToolCall,
-    UpdatesEvent,
+    BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent, SearchEvent, StoreEvent,
+    ToolCall, UpdatesEvent,
 };
 
 use crate::app::Message;
@@ -59,6 +59,12 @@ pub fn notifier_events(receiver: UnboundedReceiver<NotifierEvent>) -> Task<Messa
 /// until every sender is gone; a receiver whose senders are already gone ends it at once.
 pub fn updates_events(receiver: UnboundedReceiver<UpdatesEvent>) -> Task<Message> {
     Task::stream(receiver.map(Message::Updates))
+}
+
+/// A task that turns every event `receiver` yields into a [`Message::Config`], in order, until
+/// every sender is gone; a receiver whose senders are already gone ends it at once.
+pub fn config_events(receiver: UnboundedReceiver<ConfigEvent>) -> Task<Message> {
+    Task::stream(receiver.map(Message::Config))
 }
 
 /// A task that turns every call `receiver` yields into a [`Message::Tool`], in order, until
