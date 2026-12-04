@@ -1,4 +1,5 @@
-//! The toolbar, which is the window's title bar: the wordmark on the left, on the right the
+//! The toolbar, which is the window's title bar: the button that opens the settings and the
+//! wordmark on the left, on the right the
 //! button that opens the search panel, with the keys that do the same, and the tabs centered
 //! between the two.
 //!
@@ -24,6 +25,7 @@ use crate::app::{Message, Tab};
 use crate::chrome::{Chrome, WindowAction};
 use crate::icon::{self, Icon};
 use crate::jump::JumpMessage;
+use crate::settings_sheet::SettingsMessage;
 use crate::{badge, style, theme, updates};
 
 /// The toolbar's height in logical pixels.
@@ -39,6 +41,9 @@ const CONTROL: f32 = 40.0;
 /// The space between the bar's edges and its content, except at the right when the window's
 /// buttons sit in its corner.
 const GUTTER: f32 = 16.0;
+
+/// The side of the button that opens the settings.
+const GEAR: f32 = 28.0;
 
 /// The thickness of the line under the active tab.
 const UNDERLINE: f32 = 2.0;
@@ -108,9 +113,13 @@ pub(crate) fn toolbar<'a>(
     };
     let bar = container(
         row![
-            container(wordmark)
-                .width(SIDE + chrome.leading_inset)
-                .padding(Padding::ZERO.left(chrome.leading_inset)),
+            container(
+                row![gear_button(!modal), wordmark]
+                    .spacing(4)
+                    .align_y(Alignment::Center)
+            )
+            .width(SIDE + chrome.leading_inset)
+            .padding(Padding::ZERO.left(chrome.leading_inset)),
             container(middle).width(Length::Fill),
             right,
         ]
@@ -234,6 +243,25 @@ fn jump_button<'a>(enabled: bool) -> Element<'a, Message> {
         .style(style::link_button)
         .on_press_maybe(enabled.then_some(Message::Jump(JumpMessage::Open))),
     )
+}
+
+/// The button that opens the settings dialog, a gear left of the wordmark. Unless it is
+/// `enabled` it does nothing, and pressing it does not move the window either.
+fn gear_button<'a>(enabled: bool) -> Element<'a, Message> {
+    let gear = icon::centered(Icon::Gear, |theme, status| {
+        let tokens = theme::tokens(theme);
+        match status {
+            svg::Status::Hovered => tokens.text,
+            svg::Status::Idle => tokens.muted,
+        }
+    });
+    let button = button(gear)
+        .width(GEAR)
+        .height(GEAR)
+        .padding(0)
+        .style(|theme, status| control_style(theme, status, false))
+        .on_press_maybe(enabled.then_some(Message::Settings(SettingsMessage::Open)));
+    opaque(container(button).id(Id::new("settings-gear")))
 }
 
 /// The label a tab's button shows.

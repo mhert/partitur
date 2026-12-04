@@ -22,6 +22,8 @@ pub enum Icon {
     Close,
     /// Marks what is archived.
     Archive,
+    /// Opens the settings.
+    Gear,
     /// Minimizes the window.
     Minimize,
     /// Maximizes the window.
@@ -39,6 +41,7 @@ impl Icon {
             Self::Plus => include_bytes!("../assets/icons/plus.svg"),
             Self::Close => include_bytes!("../assets/icons/close.svg"),
             Self::Archive => include_bytes!("../assets/icons/archive.svg"),
+            Self::Gear => include_bytes!("../assets/icons/gear.svg"),
             Self::Minimize => include_bytes!("../assets/icons/minimize.svg"),
             Self::Maximize => include_bytes!("../assets/icons/maximize.svg"),
             Self::Restore => include_bytes!("../assets/icons/restore.svg"),

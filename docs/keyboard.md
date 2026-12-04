@@ -18,6 +18,8 @@ command key.
   on every tab and in the prompt box, skipping folded projects and archived sessions and
   stopping at the first and the last. The tab stays when the new session has it, otherwise
   the Session tab shows.
+- `Ctrl ,` (`⌘,` on macOS) opens the settings, as does the gear at the toolbar's left end;
+  `Escape` closes them.
 - `Ctrl F` (`⌘F` on macOS) opens the search panel; the toolbar's `Search sessions` button does
   the same. Type to filter the sessions of all open projects by title, move with the arrow
   keys, `Enter` opens the highlighted session, `Escape` closes the panel. Sessions waiting for

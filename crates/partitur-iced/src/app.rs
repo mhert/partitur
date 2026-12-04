@@ -43,6 +43,7 @@ use crate::new_session_sheet::{self, NewSessionMessage};
 use crate::projects_view::{self, ProjectsMessage, ProjectsState};
 use crate::review_view::{self, ReviewMessage, ReviewState};
 use crate::session_view::{self, SessionMessage, SessionState, question};
+use crate::settings_sheet::{self, SettingsMessage, SettingsUi};
 use crate::spec_view::state::{self as flow, FlowMessage, FlowState};
 use crate::viewer::{self, Prepared, Shown, Viewer};
 use crate::widgets::{self, WidgetViewMessage, Widgets};
@@ -185,6 +186,8 @@ pub enum Message {
     Review(ReviewMessage),
     /// An interaction with the search panel, or the request to open it.
     Jump(JumpMessage),
+    /// An interaction with the settings dialog, or the request to open it.
+    Settings(SettingsMessage),
     /// An interaction with the confirmation sheet.
     Confirm(ConfirmMessage),
     /// An interaction with the new-session sheet.
@@ -267,6 +270,9 @@ pub struct State {
     pub(crate) review: ReviewState,
     /// The search panel, while it is open over the window.
     pub(crate) jump: Option<JumpState>,
+    /// What the settings dialog remembers besides the core's drafts; the dialog shows while
+    /// the core's does.
+    pub(crate) settings_ui: SettingsUi,
     /// The sheet that confirms archiving or deleting a session, while it is open over the
     /// window.
     pub(crate) confirm: Option<ConfirmSheet>,
@@ -337,6 +343,7 @@ pub fn boot(
         flow: FlowState::default(),
         review: ReviewState::default(),
         jump: None,
+        settings_ui: SettingsUi::default(),
         confirm: None,
         viewer: None,
         now: unix_seconds(),
@@ -635,12 +642,20 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         // A sheet covers the window and keeps the user's attention: no shortcut reaches
         // the page under it.
         Message::SelectTab(_) | Message::Jump(JumpMessage::Open)
-            if state.confirm.is_some() || state.viewer.is_some() || state.app.draft().is_some() =>
+            if state.confirm.is_some()
+                || state.viewer.is_some()
+                || state.app.draft().is_some()
+                || state.app.settings().is_some() =>
         {
             Task::none()
         }
-        // Stepping to another session waits for the search panel too, which lists them itself.
-        Message::NeighbourSession(_) if modal_open(state) => Task::none(),
+        // Stepping to another session waits for the search panel too, which lists them itself,
+        // and the settings open over the page only, not over another sheet or the panel.
+        Message::NeighbourSession(_) | Message::Settings(SettingsMessage::Open)
+            if modal_open(state) =>
+        {
+            Task::none()
+        }
         Message::NeighbourSession(step) => projects_view::neighbour(state, step),
         Message::SelectTab(tab) if !tab_enabled(state, tab) => Task::none(),
         Message::SelectTab(tab) => {
@@ -673,6 +688,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         Message::Flow(message) => flow::update(state, message),
         Message::Review(message) => review_view::update(state, message),
         Message::Jump(message) => jump::update(state, message),
+        Message::Settings(message) => settings_sheet::update(state, message),
         Message::Search(event) => {
             jump::found(state, event);
             Task::none()
@@ -818,6 +834,7 @@ fn press_escape(state: &mut State, may_stop: bool) -> Task<Message> {
         || state.app.draft().is_some()
         || state.confirm.is_some()
         || state.jump.is_some()
+        || state.app.settings().is_some()
         || (state.tab == Tab::Projects && state.projects.renaming.is_some())
         || (state.tab == Tab::Session && state.app.current_question().is_some())
         || (state.tab == Tab::Review && review_view::menu_open(state));
@@ -843,6 +860,9 @@ fn press_key(state: &mut State, key: BareKey) -> Task<Message> {
     }
     if state.jump.is_some() {
         return jump::press(state, key);
+    }
+    if state.app.settings().is_some() {
+        return settings_sheet::press(state, key);
     }
     if state.tab == Tab::Projects && state.projects.renaming.is_some() {
         let rename = match key {
@@ -993,6 +1013,7 @@ fn modal_open(state: &State) -> bool {
         || state.app.draft().is_some()
         || state.confirm.is_some()
         || state.jump.is_some()
+        || state.app.settings().is_some()
 }
 
 /// `page` with the viewer, the new-session sheet, the confirmation sheet or the search panel
@@ -1025,10 +1046,15 @@ fn covered<'a, 't>(
             theme::tokens_for(state.mode),
         );
     }
-    match &state.jump {
-        Some(panel) => jump::view(page, tree(), panel, state.app.search_indexed()),
-        None => page,
+    if let Some(panel) = &state.jump {
+        return jump::view(page, tree(), panel, state.app.search_indexed());
     }
+    settings_sheet::view(
+        page,
+        &state.app,
+        &state.settings_ui,
+        theme::tokens_for(state.mode),
+    )
 }
 
 /// The keyboard shortcuts (Ctrl+F opens the search panel; Ctrl+1 to Ctrl+5 select a tab;
@@ -1181,6 +1207,9 @@ fn shortcut(event: keyboard::Event) -> Option<Message> {
     if jump_shortcut(&key, physical_key, modifiers) {
         return Some(Message::Jump(JumpMessage::Open));
     }
+    if settings_shortcut(physical_key, modifiers) {
+        return Some(Message::Settings(SettingsMessage::Open));
+    }
     tab_shortcut(&key, physical_key, modifiers).map(Message::SelectTab)
 }
 
@@ -1238,6 +1267,18 @@ pub(crate) fn jump_shortcut(
         && key
             .to_latin(physical_key)
             .is_some_and(|letter| letter.eq_ignore_ascii_case(&'f'))
+}
+
+/// Whether the key press is Ctrl and the comma key (⌘, on macOS), which opens the settings.
+///
+/// The physical key is read, so the shortcut sits on the same key whatever the layout types
+/// there.
+pub(crate) fn settings_shortcut(
+    physical_key: keyboard::key::Physical,
+    modifiers: keyboard::Modifiers,
+) -> bool {
+    modifiers == keyboard::Modifiers::COMMAND
+        && physical_key == keyboard::key::Physical::Code(keyboard::key::Code::Comma)
 }
 
 /// The tab that Ctrl and a digit select: 1 to 5 in the toolbar's order.
@@ -3560,6 +3601,121 @@ mod tests {
         assert_eq!(
             dropped(Event::Window(window::Event::FileHovered(path)), status, id),
             None
+        );
+    }
+
+    fn comma(modifiers: Modifiers) -> keyboard::Event {
+        keyboard::Event::KeyPressed {
+            key: Key::Character(",".into()),
+            modified_key: Key::Character(",".into()),
+            physical_key: key::Physical::Code(key::Code::Comma),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        }
+    }
+
+    #[test]
+    fn ctrl_comma_opens_the_settings() {
+        assert_eq!(
+            shortcut(comma(Modifiers::COMMAND)),
+            Some(Message::Settings(SettingsMessage::Open))
+        );
+        assert_eq!(shortcut(comma(Modifiers::empty())), None);
+        assert_eq!(shortcut(comma(Modifiers::COMMAND | Modifiers::SHIFT)), None);
+        assert_eq!(shortcut(comma(Modifiers::ALT)), None);
+    }
+
+    #[test]
+    fn the_gear_button_opens_the_settings() {
+        let mut state = state();
+        let mut ui = simulator(view(&state));
+        ui.click(Id::new("settings-gear")).unwrap();
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert_eq!(messages, [Message::Settings(SettingsMessage::Open)]);
+
+        apply(&mut state, messages);
+        assert!(state.app.settings().is_some());
+        let mut ui = simulator(view(&state));
+        assert!(ui.find("Settings").is_ok());
+        assert!(
+            ui.find("Changes apply as you make them · running sessions keep theirs")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn escape_closes_the_settings() {
+        for escape in [Message::Key(BareKey::Escape), Message::FieldEscape] {
+            let mut state = state();
+            apply(&mut state, [Message::Settings(SettingsMessage::Open)]);
+            assert!(state.app.settings().is_some());
+
+            apply(&mut state, [escape]);
+
+            assert!(state.app.settings().is_none());
+        }
+    }
+
+    #[test]
+    fn the_close_button_and_the_backdrop_close_the_settings() {
+        let mut state = state();
+        apply(&mut state, [Message::Settings(SettingsMessage::Open)]);
+        let mut ui = simulator(view(&state));
+        ui.click(Id::new("settings-close")).unwrap();
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            [Message::Settings(SettingsMessage::Close)]
+        );
+
+        let mut ui = iced_test::Simulator::with_size(
+            crate::settings(),
+            Size::new(1200.0, 900.0),
+            view(&state),
+        );
+        ui.point_at(Point::new(4.0, 400.0));
+        for event in iced_test::simulator::click() {
+            ui.simulate([event]);
+        }
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            [Message::Settings(SettingsMessage::Close)]
+        );
+    }
+
+    #[test]
+    fn the_settings_open_over_the_page_only() {
+        let mut state = state();
+        apply(&mut state, [Message::Jump(JumpMessage::Open)]);
+        apply(&mut state, [Message::Settings(SettingsMessage::Open)]);
+        assert!(state.app.settings().is_none());
+        assert!(state.jump.is_some());
+
+        let mut state = self::state();
+        apply(&mut state, [Message::Settings(SettingsMessage::Open)]);
+        apply(
+            &mut state,
+            [
+                Message::Jump(JumpMessage::Open),
+                Message::SelectTab(Tab::Session),
+            ],
+        );
+        assert!(state.jump.is_none());
+        assert_eq!(state.tab, Tab::Projects);
+        assert!(state.app.settings().is_some());
+    }
+
+    #[test]
+    fn the_gear_does_nothing_while_a_sheet_is_open() {
+        let mut state = state();
+        apply(&mut state, [Message::Jump(JumpMessage::Open)]);
+        let mut ui = simulator(view(&state));
+        // The backdrop covers the page, so the gear is under it.
+        assert!(ui.click(Id::new("settings-gear")).is_ok());
+        assert!(
+            ui.into_messages()
+                .all(|message| message != Message::Settings(SettingsMessage::Open))
         );
     }
 }
