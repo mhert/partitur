@@ -16,6 +16,7 @@ use crate::config_file::{
     AppliedConfig, BackendEntry, ConfigEdit, ConfigEvent, ConfigFileError, ConfigProblem,
     ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, ProblemAt, Thinking, WriteRefusal,
 };
+use crate::file_opener::FileOpenerError;
 use crate::ids::{BackendId, BackendInfo};
 use crate::notify_event::NotifyEvent;
 use crate::session::Scope;
@@ -40,6 +41,7 @@ fn values() -> ConfigValues {
     ConfigValues {
         worktree_path: None,
         link_opener: None,
+        file_opener: None,
         notify: None,
         update_check: true,
         default: None,
@@ -66,6 +68,7 @@ fn applied(values: &ConfigValues) -> AppliedConfig {
     for (key, value) in [
         ("worktree_path", &values.worktree_path),
         ("link_opener", &values.link_opener),
+        ("file_opener", &values.file_opener),
     ] {
         if let Some(value) = value {
             global.set(Level::Global, key, value).unwrap();
@@ -298,6 +301,7 @@ fn opening_reads_the_file() {
     for target in [
         EditTarget::Setting("worktree_path"),
         EditTarget::Setting("link_opener"),
+        EditTarget::Setting("file_opener"),
         EditTarget::Setting("notify"),
         EditTarget::Backends,
         EditTarget::UpdateCheck,
@@ -447,6 +451,151 @@ fn an_invalid_worktree_path_stays_a_draft() {
 
     assert!(dialog.writes().is_empty());
     assert_eq!(dialog.shown().draft(SettingField::LinkOpener), None);
+}
+
+#[test]
+fn a_file_opener_is_written_and_emptied_like_a_link_opener() {
+    let mut dialog = opened(snapshot(3, values()));
+
+    dialog.type_in(SettingField::FileOpener, "code -g {path}:{line}");
+
+    let (_, edit, expected) = dialog.written();
+    assert_eq!(
+        edit,
+        ConfigEdit::FileOpener(Some("code -g {path}:{line}".into()))
+    );
+    assert_eq!(expected, Fingerprint(3));
+    assert_eq!(dialog.shown().unsaved(), 1);
+
+    let written = ConfigValues {
+        file_opener: Some("code -g {path}:{line}".into()),
+        ..values()
+    };
+    dialog.answer_written(snapshot(4, written));
+
+    assert_eq!(dialog.shown().draft(SettingField::FileOpener), None);
+    assert_eq!(dialog.shown().unsaved(), 0);
+    assert_eq!(
+        dialog
+            .fixture
+            .app
+            .global
+            .layer
+            .file_opener()
+            .unwrap()
+            .to_string(),
+        "code -g {path}:{line}"
+    );
+
+    dialog.type_in(SettingField::FileOpener, "  ");
+
+    let (_, edit, expected) = dialog.written();
+    assert_eq!(edit, ConfigEdit::FileOpener(None));
+    assert_eq!(expected, Fingerprint(4));
+
+    // A draft that says what the file says needs no write.
+    dialog.type_in(SettingField::FileOpener, "code -g {path}:{line}");
+
+    assert_eq!(dialog.writes().len(), 2);
+    assert_eq!(dialog.shown().draft(SettingField::FileOpener), None);
+}
+
+#[test]
+fn a_bad_file_opener_stays_a_draft_and_is_never_written() {
+    let mut dialog = opened(snapshot(1, values()));
+
+    dialog.type_in(SettingField::FileOpener, "code {file}");
+
+    let reason = FileOpenerError::UnknownPlaceholder("file".into()).to_string();
+    assert_eq!(
+        dialog.shown().draft(SettingField::FileOpener),
+        Some(&draft("code {file}", Some(&reason)))
+    );
+    assert!(dialog.writes().is_empty());
+    assert_eq!(dialog.shown().unsaved(), 1);
+
+    dialog.type_in(SettingField::FileOpener, "code {path");
+
+    assert_eq!(
+        dialog
+            .shown()
+            .draft(SettingField::FileOpener)
+            .and_then(|draft| draft.error.as_deref()),
+        Some("unclosed { in file_opener")
+    );
+    assert!(dialog.writes().is_empty());
+
+    // Unlike a link opener, a placeholder is fine here.
+    dialog.type_in(SettingField::LinkOpener, "firefox {path}");
+    assert_eq!(dialog.writes().len(), 1);
+}
+
+#[test]
+fn a_file_opener_draft_survives_a_conflict_and_a_refusal_marks_it() {
+    let mut dialog = opened(snapshot(1, values()));
+    dialog.type_in(SettingField::FileOpener, "code");
+    dialog.answer_refused(WriteRefusal::Conflict);
+
+    dialog.app().reload_settings();
+    dialog.answer_read(snapshot(2, values()));
+
+    assert_eq!(
+        dialog.writes()[1],
+        (ConfigEdit::FileOpener(Some("code".into())), Fingerprint(2))
+    );
+    dialog.answer_refused(WriteRefusal::Io("disk full".into()));
+    assert_eq!(
+        dialog.shown().draft(SettingField::FileOpener),
+        Some(&draft("code", Some("disk full — not saved")))
+    );
+
+    // A draft the reloaded file already holds is gone.
+    dialog.app().reload_settings();
+    dialog.answer_read(snapshot(
+        3,
+        ConfigValues {
+            file_opener: Some("code".into()),
+            ..values()
+        },
+    ));
+
+    assert_eq!(dialog.writes().len(), 2);
+    assert_eq!(dialog.shown().draft(SettingField::FileOpener), None);
+}
+
+#[test]
+fn closing_the_dialog_drops_a_file_opener_draft() {
+    let mut dialog = opened(snapshot(1, values()));
+    dialog.type_in(SettingField::FileOpener, "code {file}");
+    assert_eq!(dialog.shown().unsaved(), 1);
+
+    dialog.app().close_settings();
+
+    assert!(dialog.fixture.app.settings().is_none());
+}
+
+#[test]
+fn a_file_opener_problem_can_be_fixed_in_the_dialog() {
+    let bad = ConfigValues {
+        file_opener: Some("code {nope}".into()),
+        ..values()
+    };
+    let mut dialog = opened(broken(1, bad, ProblemAt::Setting("file_opener")));
+
+    let shown = dialog.shown();
+    assert!(shown.editable(EditTarget::Setting("file_opener")));
+    assert!(!shown.editable(EditTarget::Setting("link_opener")));
+    assert!(!shown.editable(EditTarget::Backends));
+
+    dialog.type_in(SettingField::FileOpener, "code {path}");
+
+    assert_eq!(
+        dialog.writes(),
+        vec![(
+            ConfigEdit::FileOpener(Some("code {path}".into())),
+            Fingerprint(1)
+        )]
+    );
 }
 
 #[test]
@@ -714,6 +863,7 @@ fn only_the_problem_is_editable_in_an_invalid_file() {
     for target in [
         EditTarget::Setting("worktree_path"),
         EditTarget::Setting("link_opener"),
+        EditTarget::Setting("file_opener"),
         EditTarget::Backends,
         EditTarget::UpdateCheck,
     ] {
@@ -1403,9 +1553,11 @@ fn a_hand_edit_of_a_backend_replaces_its_unchanged_row() {
 fn a_fix_of_the_problem_setting_is_written() {
     assert_eq!(SettingField::WorktreePath.key(), "worktree_path");
     assert_eq!(SettingField::LinkOpener.key(), "link_opener");
+    assert_eq!(SettingField::FileOpener.key(), "file_opener");
     for (field, value) in [
         (SettingField::WorktreePath, "/wt/{branch}"),
         (SettingField::LinkOpener, "firefox"),
+        (SettingField::FileOpener, "code -g {path}:{line}"),
     ] {
         let mut dialog = opened(broken(1, values(), ProblemAt::Setting(field.key())));
 

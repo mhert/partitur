@@ -293,18 +293,25 @@ pub(crate) fn flagged(dialog: &SettingsDialog, section: Section) -> bool {
     let problem = dialog.problem().map(|problem| problem.at);
     match section {
         Section::General => {
-            let drafts = [SettingField::WorktreePath, SettingField::LinkOpener]
-                .into_iter()
-                .any(|field| {
-                    dialog
-                        .draft(field)
-                        .is_some_and(|draft| draft.error.is_some())
-                });
+            let drafts = [
+                SettingField::WorktreePath,
+                SettingField::LinkOpener,
+                SettingField::FileOpener,
+            ]
+            .into_iter()
+            .any(|field| {
+                dialog
+                    .draft(field)
+                    .is_some_and(|draft| draft.error.is_some())
+            });
             drafts
                 || dialog.failure().is_some()
                 || matches!(
                     problem,
-                    Some(ProblemAt::File | ProblemAt::Setting("worktree_path" | "link_opener"))
+                    Some(
+                        ProblemAt::File
+                            | ProblemAt::Setting("worktree_path" | "link_opener" | "file_opener")
+                    )
                 )
         }
         Section::Backends => {
@@ -539,6 +546,15 @@ fn general<'a>(
             ui.generation,
             tokens,
         ),
+        text_setting(
+            dialog,
+            SettingField::FileOpener,
+            "Open files and folders with",
+            "The command a clicked file or folder is added to; {path} and {line} stand for the file and its line. Empty uses the system's handler.",
+            "the system's default handler",
+            ui.generation,
+            tokens,
+        ),
         container(updates).id(Id::new("settings-update-check")),
     ]
     .spacing(GAP)
@@ -561,6 +577,7 @@ fn text_setting<'a>(
     let filed = dialog.values().and_then(|values| match field {
         SettingField::WorktreePath => values.worktree_path.as_deref(),
         SettingField::LinkOpener => values.link_opener.as_deref(),
+        SettingField::FileOpener => values.file_opener.as_deref(),
     });
     let value = draft.map_or_else(|| filed.unwrap_or_default(), |draft| draft.value.as_str());
     let error = draft.and_then(|draft| draft.error.as_deref());
@@ -655,6 +672,7 @@ mod tests {
         ConfigValues {
             worktree_path: None,
             link_opener: None,
+            file_opener: None,
             notify: None,
             update_check: true,
             default: None,
@@ -963,10 +981,102 @@ mod tests {
     }
 
     #[test]
+    fn the_file_opener_is_a_text_field_after_the_link_opener() {
+        let open = opened();
+        let mut ui = simulator(app_view(&open.plain.state));
+        let link = ui.find("Open links with").unwrap().bounds();
+        let file = ui.find("Open files and folders with").unwrap().bounds();
+        assert!(file.y > link.y, "{file:?} is not below {link:?}");
+        drop(ui);
+
+        let mut ui = simulator(app_view(&open.plain.state));
+        ui.click(Id::new("file_opener")).unwrap();
+        let _ = ui.typewrite("x");
+        let _ = ui.tap_key(iced::keyboard::key::Named::Enter);
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            [
+                Message::Settings(SettingsMessage::Edit(SettingField::FileOpener, "x".into())),
+                Message::Settings(SettingsMessage::Commit(SettingField::FileOpener, 0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_file_opener_shows_what_the_file_holds_and_a_bad_draft_as_not_saved() {
+        let mut snapshot = valid(1);
+        snapshot.values.file_opener = Some("code -g {path}:{line}".into());
+        let mut open = opened_with(Ok(snapshot));
+        let mut ui = simulator(app_view(&open.plain.state));
+        assert!(ui.find("code -g {path}:{line}").is_ok());
+        drop(ui);
+
+        open.send(SettingsMessage::Edit(
+            SettingField::FileOpener,
+            "code {nope}".into(),
+        ));
+        open.send(SettingsMessage::Commit(SettingField::FileOpener, 1));
+        let reason = open
+            .dialog()
+            .draft(SettingField::FileOpener)
+            .unwrap()
+            .error
+            .clone()
+            .unwrap();
+        assert!(open.writes().is_empty());
+        let mut ui = simulator(app_view(&open.plain.state));
+        assert!(ui.find(not_saved(&reason)).is_ok());
+        drop(ui);
+        assert!(flagged(open.dialog(), Section::General));
+    }
+
+    #[test]
+    fn a_problem_in_the_file_opener_leaves_only_that_setting_editable() {
+        let open = opened_with(Ok(broken(ProblemAt::Setting("file_opener"))));
+        let mut ui = simulator(app_view(&open.plain.state));
+        ui.click(Id::new("link_opener")).unwrap();
+        let _ = ui.typewrite("x");
+        assert_eq!(ui.into_messages().count(), 0);
+
+        let mut ui = simulator(app_view(&open.plain.state));
+        ui.click(Id::new("file_opener")).unwrap();
+        let _ = ui.typewrite("x");
+        assert_eq!(ui.into_messages().count(), 1);
+    }
+
+    #[test]
+    fn editing_the_file_opener_commits_the_field_edited_before_and_the_reverse() {
+        let mut open = opened();
+        open.send(SettingsMessage::Edit(
+            SettingField::FileOpener,
+            "code".into(),
+        ));
+        assert!(open.writes().is_empty());
+        open.send(SettingsMessage::Edit(worktree(), "../t/{branch}".into()));
+        assert_eq!(open.writes(), [ConfigEdit::FileOpener(Some("code".into()))]);
+        // The worktree path waits for the write in flight.
+        assert_eq!(open.dialog().unsaved(), 2);
+    }
+
+    #[test]
+    fn leaving_inside_the_debounce_window_commits_a_pending_file_opener() {
+        let mut open = opened();
+        open.send(SettingsMessage::Edit(
+            SettingField::FileOpener,
+            "code".into(),
+        ));
+        open.send(SettingsMessage::Commit(SettingField::FileOpener, 0));
+        assert!(open.writes().is_empty(), "a stale commit does nothing");
+        open.send(SettingsMessage::Close);
+        assert_eq!(open.writes(), [ConfigEdit::FileOpener(Some("code".into()))]);
+    }
+
+    #[test]
     fn the_file_problem_flags_the_section_it_lies_in() {
         for (at, general, backends, notifications) in [
             (ProblemAt::Setting("worktree_path"), true, false, false),
             (ProblemAt::Setting("link_opener"), true, false, false),
+            (ProblemAt::Setting("file_opener"), true, false, false),
             (ProblemAt::Setting("notify"), false, false, true),
             (ProblemAt::Backends, false, true, false),
             (ProblemAt::File, true, false, false),

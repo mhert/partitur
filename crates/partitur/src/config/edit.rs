@@ -44,6 +44,9 @@ pub fn apply_edit(text: &str, edit: &ConfigEdit) -> Result<String, EditError> {
         ConfigEdit::LinkOpener(opener) => {
             set_top(&mut doc, "link_opener", opener.as_deref().map(Value::from));
         }
+        ConfigEdit::FileOpener(opener) => {
+            set_top(&mut doc, "file_opener", opener.as_deref().map(Value::from));
+        }
         ConfigEdit::Notify(events) => {
             set_top(&mut doc, "notify", events.as_deref().map(strings));
         }

@@ -60,12 +60,12 @@
 
 Every application-wide setting can be changed in the settings dialog: click the gear at the
 top left of the toolbar or press `Ctrl ,` (`⌘,` on macOS). Its sections are General (the
-worktree path, the link opener and the check for updates), Backends and Notifications. Changes
+worktree path, the link opener, the file opener and the check for updates), Backends and Notifications. Changes
 apply as you make them and only valid values are written to the file; sessions that are
 already running keep the backend and settings they started with. The file stays editable by
 hand, with comments and formatting kept when the dialog writes to it, and the dialog reads it
 again each time it opens. If the file is broken, the dialog shows why; see
-[Command line](#command-line). An invalid `worktree_path`, `link_opener` or `notify`, and a
+[Command line](#command-line). An invalid `worktree_path`, `link_opener`, `file_opener` or `notify`, and a
 `default` that is missing or names no backend of the file, can be corrected in the dialog.
 Anything else, such as a syntax error, an unknown key, a value of the wrong type or an
 `update_check` or `thinking` value that is not one of the allowed ones, has to be corrected in

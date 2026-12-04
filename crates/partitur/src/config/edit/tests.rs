@@ -54,6 +54,26 @@ fn keeps_comments_and_inline_env_tables() {
 }
 
 #[test]
+fn a_file_opener_is_set_in_place_and_removed_when_emptied() {
+    let text = "# mine\nlink_opener = \"l\" # keep\nfile_opener = \"a\" # why\n";
+    assert_eq!(
+        edit(
+            text,
+            &ConfigEdit::FileOpener(Some("code -g {path}:{line}".into()))
+        ),
+        "# mine\nlink_opener = \"l\" # keep\nfile_opener = \"code -g {path}:{line}\" # why\n"
+    );
+    assert_eq!(
+        edit(text, &ConfigEdit::FileOpener(None)),
+        "# mine\nlink_opener = \"l\" # keep\n"
+    );
+    assert_eq!(
+        edit("", &ConfigEdit::FileOpener(Some("code".into()))),
+        "file_opener = \"code\"\n"
+    );
+}
+
+#[test]
 fn edits_a_dotted_key_in_place() {
     let out = edit("backends.x.command = \"c\"\n", &put(Some("x"), "x", "d"));
     assert_eq!(out, "backends.x.command = \"d\"\n");

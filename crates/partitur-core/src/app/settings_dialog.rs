@@ -31,6 +31,7 @@ use crate::config_file::{
     ConfigProblem, ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, ProblemAt,
     WriteRefusal,
 };
+use crate::file_opener::FileOpener;
 use crate::ids::BackendId;
 use crate::link_opener::LinkOpener;
 use crate::notify_event::NotifyEvent;
@@ -52,6 +53,8 @@ pub enum SettingField {
     WorktreePath,
     /// The command links are opened with, `link_opener`.
     LinkOpener,
+    /// The command files and folders are opened with, `file_opener`.
+    FileOpener,
 }
 
 impl SettingField {
@@ -61,6 +64,7 @@ impl SettingField {
         match self {
             Self::WorktreePath => "worktree_path",
             Self::LinkOpener => "link_opener",
+            Self::FileOpener => "file_opener",
         }
     }
 
@@ -69,6 +73,7 @@ impl SettingField {
         values.and_then(|values| match self {
             Self::WorktreePath => values.worktree_path.as_ref(),
             Self::LinkOpener => values.link_opener.as_ref(),
+            Self::FileOpener => values.file_opener.as_ref(),
         })
     }
 
@@ -77,6 +82,7 @@ impl SettingField {
         match self {
             Self::WorktreePath => checked(WorktreePattern::parse(value)),
             Self::LinkOpener => checked(LinkOpener::parse(value)),
+            Self::FileOpener => checked(FileOpener::parse(value)),
         }
     }
 
@@ -85,6 +91,7 @@ impl SettingField {
         match self {
             Self::WorktreePath => ConfigEdit::WorktreePath(value),
             Self::LinkOpener => ConfigEdit::LinkOpener(value),
+            Self::FileOpener => ConfigEdit::FileOpener(value),
         }
     }
 }
@@ -119,7 +126,7 @@ impl Waiting {
 /// What a control of the dialog edits, to ask whether it can be edited now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditTarget {
-    /// A setting, by its key: `"worktree_path"`, `"link_opener"` or `"notify"`.
+    /// A setting, by its key: `"worktree_path"`, `"link_opener"`, `"file_opener"` or `"notify"`.
     Setting(&'static str),
     /// The backends and the default one.
     Backends,
@@ -143,6 +150,8 @@ pub struct SettingsDialog {
     worktree_path: Option<Draft>,
     /// The link opener typed and not saved.
     link_opener: Option<Draft>,
+    /// The file opener typed and not saved.
+    file_opener: Option<Draft>,
     /// One row per backend of the file, in its order, then the new ones.
     backends: Vec<BackendDraft>,
     /// The rows of a closed dialog whose command check is out; each is written once its
@@ -168,6 +177,7 @@ impl SettingsDialog {
             file_error: None,
             worktree_path: None,
             link_opener: None,
+            file_opener: None,
             backends: Vec::new(),
             checking: Vec::new(),
             writing: None,
@@ -211,6 +221,7 @@ impl SettingsDialog {
         match field {
             SettingField::WorktreePath => self.worktree_path.as_ref(),
             SettingField::LinkOpener => self.link_opener.as_ref(),
+            SettingField::FileOpener => self.file_opener.as_ref(),
         }
     }
 
@@ -237,8 +248,9 @@ impl SettingsDialog {
     /// waiting edits of toggles, checkboxes and backend actions.
     #[must_use]
     pub fn unsaved(&self) -> usize {
-        let texts =
-            usize::from(self.worktree_path.is_some()) + usize::from(self.link_opener.is_some());
+        let texts = usize::from(self.worktree_path.is_some())
+            + usize::from(self.link_opener.is_some())
+            + usize::from(self.file_opener.is_some());
         let rows = self.backends.iter().filter(|row| row.changed()).count();
         let waiting = self.queue.iter().filter(|waiting| !waiting.redone).count();
         texts + rows + waiting
@@ -314,6 +326,7 @@ impl SettingsDialog {
         match field {
             SettingField::WorktreePath => &mut self.worktree_path,
             SettingField::LinkOpener => &mut self.link_opener,
+            SettingField::FileOpener => &mut self.file_opener,
         }
     }
 
@@ -342,7 +355,11 @@ impl SettingsDialog {
     /// changed row as a new one.
     fn take(&mut self, snapshot: ConfigSnapshot) {
         let values = &snapshot.values;
-        for field in [SettingField::WorktreePath, SettingField::LinkOpener] {
+        for field in [
+            SettingField::WorktreePath,
+            SettingField::LinkOpener,
+            SettingField::FileOpener,
+        ] {
             let current = field.current(Some(values)).cloned();
             let slot = self.draft_mut(field);
             if slot
@@ -395,6 +412,7 @@ impl SettingsDialog {
                 self.worktree_path.as_mut().map(|draft| &mut draft.error)
             }
             ConfigEdit::LinkOpener(_) => self.link_opener.as_mut().map(|draft| &mut draft.error),
+            ConfigEdit::FileOpener(_) => self.file_opener.as_mut().map(|draft| &mut draft.error),
             ConfigEdit::PutBackend { id, .. } => self
                 .backends
                 .iter_mut()
@@ -462,6 +480,7 @@ impl SettingsDialog {
         self.open = false;
         self.worktree_path = None;
         self.link_opener = None;
+        self.file_opener = None;
         let checking = std::mem::take(&mut self.backends)
             .into_iter()
             .filter(BackendDraft::checking);
@@ -674,6 +693,7 @@ impl App {
         self.settings_dialog = Some(dialog);
         self.commit_setting(SettingField::WorktreePath);
         self.commit_setting(SettingField::LinkOpener);
+        self.commit_setting(SettingField::FileOpener);
         for index in 0..rows {
             self.commit_backend(index);
         }
@@ -749,7 +769,10 @@ fn checked<T, E: std::fmt::Display>(result: Result<T, E>) -> Result<(), String> 
 fn from_draft(edit: &ConfigEdit) -> bool {
     matches!(
         edit,
-        ConfigEdit::WorktreePath(_) | ConfigEdit::LinkOpener(_) | ConfigEdit::PutBackend { .. }
+        ConfigEdit::WorktreePath(_)
+            | ConfigEdit::LinkOpener(_)
+            | ConfigEdit::FileOpener(_)
+            | ConfigEdit::PutBackend { .. }
     )
 }
 

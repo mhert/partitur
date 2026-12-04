@@ -57,6 +57,7 @@ pub fn snapshot(
             values: ConfigValues {
                 worktree_path: None,
                 link_opener: None,
+                file_opener: None,
                 notify: None,
                 update_check: true,
                 default: None,
@@ -163,6 +164,7 @@ fn values(doc: &DocumentMut, found: &dyn Fn(&BackendConfig) -> bool) -> ConfigVa
     ConfigValues {
         worktree_path: string("worktree_path"),
         link_opener: string("link_opener"),
+        file_opener: string("file_opener"),
         notify: doc.get("notify").and_then(strings),
         update_check: doc.get("update_check").and_then(Item::as_bool) != Some(false),
         default: string("default").and_then(|name| BackendId::try_from(name.as_str()).ok()),

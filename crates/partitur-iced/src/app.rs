@@ -1525,6 +1525,7 @@ mod tests {
         let values = ConfigValues {
             worktree_path: Some("../{name}".into()),
             link_opener: None,
+            file_opener: None,
             notify: None,
             update_check: false,
             default: None,

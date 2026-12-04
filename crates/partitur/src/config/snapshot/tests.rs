@@ -43,6 +43,7 @@ fn a_missing_file_is_the_builtin_config() {
     assert_eq!(snap.values.default, None);
     assert_eq!(snap.values.worktree_path, None);
     assert_eq!(snap.values.link_opener, None);
+    assert_eq!(snap.values.file_opener, None);
     assert_eq!(snap.values.notify, None);
     assert!(snap.values.update_check);
     assert_eq!(snap.values.unresolved, BTreeSet::new());
@@ -63,6 +64,7 @@ fn a_missing_file_is_the_builtin_config() {
 #[test]
 fn a_valid_file_applies() {
     let text = "link_opener = \"firefox -P work\"\n\
+                file_opener = \"code -g {path}:{line}\"\n\
                 worktree_path = \"~/wt/{repo}/{branch}\"\n\
                 notify = [\"gate\"]\n\
                 update_check = false\n\
@@ -75,6 +77,10 @@ fn a_valid_file_applies() {
 
     assert_eq!(snap.fingerprint, fingerprint(Some(text.as_bytes())));
     assert_eq!(snap.values.link_opener.as_deref(), Some("firefox -P work"));
+    assert_eq!(
+        snap.values.file_opener.as_deref(),
+        Some("code -g {path}:{line}")
+    );
     assert_eq!(
         snap.values.worktree_path.as_deref(),
         Some("~/wt/{repo}/{branch}")
@@ -203,7 +209,7 @@ fn an_unknown_key_is_a_file_problem() {
 
 #[test]
 fn values_of_the_wrong_type_are_left_out() {
-    let text = "default = 3\nworktree_path = 1\nlink_opener = []\nnotify = [1]\n\
+    let text = "default = 3\nworktree_path = 1\nlink_opener = []\nfile_opener = 2\nnotify = [1]\n\
                 update_check = false\n\
                 [backends.a]\ncommand = \"x\"\nargs = [1]\nenv = { A = 1, B = \"b\" }\n\
                 thinking = \"loud\"\n\
@@ -216,6 +222,7 @@ fn values_of_the_wrong_type_are_left_out() {
     assert_eq!(snap.values.default, None);
     assert_eq!(snap.values.worktree_path, None);
     assert_eq!(snap.values.link_opener, None);
+    assert_eq!(snap.values.file_opener, None);
     assert_eq!(snap.values.notify, None);
     assert!(!snap.values.update_check);
     assert_eq!(
@@ -341,6 +348,26 @@ fn a_setting_problem_is_the_setting_error() {
         problem(&error),
         ConfigProblem {
             at: ProblemAt::Setting("link_opener"),
+            message: source.to_string(),
+        }
+    );
+}
+
+#[test]
+fn a_file_opener_problem_lies_at_that_setting() {
+    let config = parse(
+        "file_opener = \"code {nope}\"\n[backends.a]\ncommand = \"x\"",
+        &path(),
+    )
+    .unwrap();
+    let error = global_settings(&config, &path()).unwrap_err();
+    let ConfigError::Setting { source, .. } = &error else {
+        panic!("not a setting error: {error:?}");
+    };
+    assert_eq!(
+        problem(&error),
+        ConfigProblem {
+            at: ProblemAt::Setting("file_opener"),
             message: source.to_string(),
         }
     );
