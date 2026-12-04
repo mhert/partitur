@@ -58,6 +58,15 @@
 
 ## The configuration file
 
+Every application-wide setting can be changed in the settings dialog: click the gear at the
+top left of the toolbar or press `Ctrl ,` (`⌘,` on macOS). Its sections are General (the
+worktree path, the link opener and the check for updates), Backends and Notifications. Changes
+apply as you make them and only valid values are written to the file; sessions that are
+already running keep the backend and settings they started with. The file stays editable by
+hand, with comments and formatting kept when the dialog writes to it, and the dialog reads it
+again each time it opens. If the file is broken, the dialog shows why and lets you correct
+the setting that is at fault; see [Command line](#command-line).
+
 The file names the agent backends and the one new sessions run on. Each session can be
 moved to another backend from the picker next to Model and Effort.
 
@@ -112,6 +121,14 @@ thinking = "summarized"
   update_check = false
   ```
 - The old single `[backend]` block is no longer accepted; unknown keys are errors.
+
+## Window
+
+The toolbar is the window's title bar: drag its empty area to move the window, double-click
+it to maximize or restore it and right-click it for the window menu. On Linux and Windows it
+has its own minimize, maximize and close buttons and the window resizes from its edges; on
+macOS it keeps the native traffic lights at its left. The bar keeps working while a sheet or
+the search panel is open.
 
 ## GitHub Copilot
 

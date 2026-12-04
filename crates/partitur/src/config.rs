@@ -1,6 +1,11 @@
 //! The user's configuration file: which agent backends there are and how each one's adapter
 //! is started.
 //!
+//! The settings dialog, opened with the gear in the toolbar or Ctrl+, (⌘, on macOS), edits this
+//! file in place: it changes only the keys the user touches and keeps the comments, the order
+//! and the formatting of the rest. The file stays editable by hand, and the dialog reads it
+//! again whenever it opens.
+//!
 //! The file is TOML. Every entry of the `backends` table is one backend, named by its key:
 //!
 //! ```toml

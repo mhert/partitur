@@ -265,8 +265,10 @@ impl SettingsDialog {
             .find_map(pick)
     }
 
-    /// The events notified, the waiting checkboxes included, in [`NotifyEvent::ALL`] order.
-    fn notified(&self) -> Vec<NotifyEvent> {
+    /// The events notified, the waiting checkboxes included, in [`NotifyEvent::ALL`] order;
+    /// every event while the file has no `notify`.
+    #[must_use]
+    pub fn notified(&self) -> Vec<NotifyEvent> {
         let names = self
             .pending(|edit| match edit {
                 ConfigEdit::Notify(names) => Some(names.clone()),

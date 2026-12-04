@@ -18,6 +18,9 @@
 //! Backends lists the backends of the file as rows, see [`backends`]; its text parts debounce
 //! like the text fields of General and commit the whole backend.
 //!
+//! Notifications lists the events as a grid of checkboxes for sessions and for their children,
+//! see [`notifications`]; a click writes the list at once.
+//!
 //! Escape, the ✕ and a click on the backdrop close the dialog and drop its drafts; the core
 //! owns everything else (see [`partitur_core::App::open_settings`]).
 
@@ -26,7 +29,9 @@ use std::time::Duration;
 
 use iced::widget::{Id, Space, button, column, container, row, text, text_input, toggler};
 use iced::{Alignment, Border, Element, Length, Padding, Task, Theme};
-use partitur_core::{App, BackendId, EditTarget, ProblemAt, SettingField, SettingsDialog};
+use partitur_core::{
+    App, BackendId, EditTarget, NotifyEvent, ProblemAt, SettingField, SettingsDialog,
+};
 
 use crate::app::{BareKey, Message, State};
 use crate::background::off_loop;
@@ -37,6 +42,7 @@ use crate::theme::Tokens;
 use crate::{home_path, style, theme};
 
 mod backends;
+mod notifications;
 
 pub use backends::BackendMessage;
 use backends::{RowKey, resolve};
@@ -99,6 +105,8 @@ pub enum SettingsMessage {
     Commit(SettingField, u64),
     /// The user flipped the switch of the check for updates.
     ToggleUpdateCheck,
+    /// The user flipped the checkbox of a notified event.
+    Notify(NotifyEvent),
     /// The user asked to read the file again.
     Reload,
     /// The user did something in the Backends section.
@@ -168,6 +176,10 @@ pub(crate) fn update(state: &mut State, message: SettingsMessage) -> Task<Messag
         SettingsMessage::ToggleUpdateCheck => {
             settle(state);
             state.app.toggle_update_check();
+        }
+        SettingsMessage::Notify(event) => {
+            settle(state);
+            state.app.toggle_notify(event);
         }
         SettingsMessage::Reload => {
             settle(state);
@@ -343,7 +355,7 @@ pub(crate) fn view<'a>(
     let shown: Element<'a, Message> = match ui.section {
         Section::General => general(dialog, ui, tokens),
         Section::Backends => backends::view(dialog, app, ui, tokens),
-        Section::Notifications => Space::new().into(),
+        Section::Notifications => notifications::view(dialog),
     };
     content = content
         .push(
@@ -824,10 +836,11 @@ mod tests {
 
     #[test]
     fn leaving_a_field_commits_its_draft() {
-        let leave: [SettingsMessage; 4] = [
+        let leave: [SettingsMessage; 5] = [
             SettingsMessage::Close,
             SettingsMessage::Section(Section::Backends),
             SettingsMessage::ToggleUpdateCheck,
+            SettingsMessage::Notify(NotifyEvent::Done),
             SettingsMessage::Reload,
         ];
         for message in leave {
