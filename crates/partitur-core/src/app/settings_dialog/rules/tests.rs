@@ -442,6 +442,7 @@ fn model_blocks_follow_the_allowed_backends() {
             name: "private".into(),
             rows: Vec::new(),
             cached: false,
+            configured: true,
         }
     );
 
@@ -470,6 +471,7 @@ fn a_cached_model_is_written_by_its_id() {
                 row("sonnet-id", "Sonnet", false),
             ],
             cached: true,
+            configured: true,
         }
     );
     page.toggle_model(&work(), "opus-id");
@@ -525,6 +527,7 @@ fn an_uncached_entry_stays_a_checked_row() {
             name: "private".into(),
             rows: vec![row("legacy", "legacy", true)],
             cached: false,
+            configured: true,
         }
     );
     page.toggle_model(&work(), "LEGACY");
@@ -585,39 +588,51 @@ fn config_with(fingerprint: u64, ids: &[&str]) -> ConfigSnapshot {
     }
 }
 
+impl Page {
+    /// Answers the dialog's read of `config.toml` with the `work` and `private` backends.
+    fn answer_config_read(&mut self) {
+        let read = self
+            .config
+            .calls()
+            .into_iter()
+            .find_map(|call| match call {
+                ConfigCall::Read(request) => Some(request),
+                _ => None,
+            })
+            .unwrap();
+        self.fixture.app.apply_config_event(ConfigEvent::Read {
+            request: read,
+            outcome: Ok(config_with(1, &["work", "private"])),
+        });
+    }
+
+    /// Renames the `work` backend to `job` through a write of `config.toml`.
+    fn rename_work_to_job(&mut self) {
+        self.fixture.app.toggle_update_check();
+        let written = self
+            .config
+            .calls()
+            .into_iter()
+            .find_map(|call| match call {
+                ConfigCall::Write(request, ..) => Some(request),
+                _ => None,
+            })
+            .unwrap();
+        self.fixture.app.apply_config_event(ConfigEvent::Written {
+            request: written,
+            snapshot: config_with(2, &["job", "private"]),
+        });
+    }
+}
+
 #[test]
 fn a_config_change_revalidates_project_rules() {
     let mut page = opened(Some(&["work"]), None);
-    let read = page
-        .config
-        .calls()
-        .into_iter()
-        .find_map(|call| match call {
-            ConfigCall::Read(request) => Some(request),
-            _ => None,
-        })
-        .unwrap();
-    page.fixture.app.apply_config_event(ConfigEvent::Read {
-        request: read,
-        outcome: Ok(config_with(1, &["work", "private"])),
-    });
+    page.answer_config_read();
     assert_eq!(page.problem(), None);
     assert!(page.editable(&Scope::Project, ProjectKey::LinkOpener));
 
-    page.fixture.app.toggle_update_check();
-    let written = page
-        .config
-        .calls()
-        .into_iter()
-        .find_map(|call| match call {
-            ConfigCall::Write(request, ..) => Some(request),
-            _ => None,
-        })
-        .unwrap();
-    page.fixture.app.apply_config_event(ConfigEvent::Written {
-        request: written,
-        snapshot: config_with(2, &["job", "private"]),
-    });
+    page.rename_work_to_job();
 
     let message = "backends names work, which is not a configured backend";
     assert_eq!(
@@ -751,4 +766,75 @@ fn a_change_that_changes_nothing_writes_nothing() {
 
     assert_eq!(page.writes(), vec![]);
     assert_eq!(page.failure(), None);
+}
+
+#[test]
+fn unchecking_a_renamed_backend_removes_its_models() {
+    let mut page = opened(Some(&["work"]), Some(&["work/a"]));
+    page.answer_config_read();
+    page.rename_work_to_job();
+
+    page.toggle("work");
+
+    assert_eq!(page.writes(), vec![rules(None, None)]);
+}
+
+#[test]
+fn unchecking_the_last_backend_removes_its_models() {
+    let mut page = opened(Some(&["work"]), Some(&["WORK/a"]));
+
+    page.toggle("work");
+
+    assert_eq!(page.writes(), vec![rules(None, None)]);
+}
+
+#[test]
+fn a_models_entry_of_a_renamed_backend_gets_a_block_to_uncheck() {
+    let mut page = opened(None, Some(&["work/a"]));
+    page.answer_config_read();
+    page.rename_work_to_job();
+
+    assert_eq!(
+        block_backends(&page.blocks()),
+        vec![backend_id("job"), private(), work()]
+    );
+    assert_eq!(
+        page.blocks()[2],
+        ModelBlock {
+            backend: work(),
+            name: "work".into(),
+            rows: vec![row("a", "a", true)],
+            cached: false,
+            configured: false,
+        }
+    );
+    page.toggle_model(&work(), "a");
+
+    assert_eq!(page.writes(), vec![rules(None, None)]);
+}
+
+#[test]
+fn unconfigured_blocks_follow_in_the_order_models_names_them() {
+    let page = opened(
+        None,
+        Some(&["Ghost/x", "work/a", "phantom/p", "GHOST/y", "a\\b/z"]),
+    );
+
+    let blocks = page.blocks();
+    assert_eq!(
+        block_backends(&blocks),
+        vec![
+            work(),
+            private(),
+            backend_id("ghost"),
+            backend_id("phantom")
+        ]
+    );
+    assert_eq!(blocks[2].name, "Ghost");
+    assert_eq!(
+        blocks[2].rows,
+        vec![row("x", "x", true), row("y", "y", true)]
+    );
+    assert!(!blocks[2].configured);
+    assert!(blocks[0].configured);
 }

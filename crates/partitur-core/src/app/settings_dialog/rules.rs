@@ -4,11 +4,13 @@
 //! them, then the configured backends it leaves out, in `config.toml`'s order; a name the
 //! file has but `config.toml` does not shows checked and warns. Each backend the project
 //! allows, every configured one while `backends` is unset, has a block of models: the ones
-//! the app has cached for it, then the entries of `models` the cache lacks.
+//! the app has cached for it, then the entries of `models` the cache lacks. A backend that
+//! `models` names but `config.toml` does not have gets a block after those, so its entries
+//! can be unchecked.
 //!
 //! Every change queues one [`ProjectEdit::Rules`] that writes both settings at once, built
 //! from what the page shows: an emptied list removes its key, and the `models` entries of a
-//! backend no longer allowed go in the same write. New entries are written as
+//! backend no longer allowed, or of the backend unchecked, go in the same write. New entries are written as
 //! `<backend id>/<model>`; existing ones keep their spelling. An edit whose rules would not
 //! fit the configured backends is not written and says why on the page, unless the file's
 //! rules do not fit already and the edit is a step towards the fix.
@@ -49,6 +51,9 @@ pub struct ModelBlock {
     /// Whether the app has the backend's models cached; without them the block offers only
     /// a field to add a model.
     pub cached: bool,
+    /// Whether `config.toml` has the backend; a block of one it does not have only lets its
+    /// `models` entries be unchecked.
+    pub configured: bool,
 }
 
 /// One row of a backend's model checklist.
@@ -110,11 +115,25 @@ impl App {
 
     /// The model blocks of `project`'s page, the waiting edits included: one per configured
     /// backend the project allows, every one while `backends` is unset, in the order of the
-    /// backend rows.
+    /// backend rows; then one per backend `models` names that `config.toml` does not have,
+    /// in the order `models` first names them, so its entries can be unchecked.
     #[must_use]
     pub fn project_model_blocks(&self, project: &ProjectId) -> Vec<ModelBlock> {
         let restricted = self.page_backends(project).is_some();
         let models = self.page_models(project).unwrap_or_default();
+        let mut blocks = self.configured_blocks(project, restricted, &models);
+        blocks.extend(unconfigured_blocks(&self.backends, &models));
+        blocks
+    }
+
+    /// The model blocks of the configured backends `project` allows, as
+    /// [`App::project_model_blocks`] describes.
+    fn configured_blocks(
+        &self,
+        project: &ProjectId,
+        restricted: bool,
+        models: &[String],
+    ) -> Vec<ModelBlock> {
         self.project_backend_rows(project)
             .iter()
             .filter(|row| row.checked || !restricted)
@@ -124,9 +143,10 @@ impl App {
                 name: info.name.clone(),
                 rows: model_rows(
                     self.cached_models(&info.id),
-                    &entries_of(&self.backends, &models, &info.id),
+                    &entries_of(&self.backends, models, &info.id),
                 ),
                 cached: self.cached_models(&info.id).is_some(),
+                configured: true,
             })
             .collect()
     }
@@ -138,10 +158,12 @@ impl App {
         let key = backend_key(&self.backends, entry);
         let before = backends.len();
         backends.retain(|each| backend_key(&self.backends, each) != key);
+        let mut models = self.page_models(project).unwrap_or_default();
         if backends.len() == before {
             backends.push(entry.to_owned());
+        } else {
+            models.retain(|each| backend_key(&self.backends, split_entry(each).0) != key);
         }
-        let models = self.page_models(project).unwrap_or_default();
         self.queue_rules(project, backends, models);
     }
 
@@ -326,6 +348,33 @@ fn entries_of<'a>(
         .filter(|(name, _)| backend_key(configured, name) == backend.as_str())
         .map(|(_, model)| model)
         .collect()
+}
+
+/// The blocks of the backends the `models` entries name that are not `configured`, in the
+/// order the entries first name them, each with its entries as checked rows. A name that
+/// cannot be a backend id gets none.
+fn unconfigured_blocks(configured: &[BackendInfo], models: &[String]) -> Vec<ModelBlock> {
+    let mut blocks: Vec<ModelBlock> = Vec::new();
+    for entry in models {
+        let name = split_entry(entry).0;
+        let key = backend_key(configured, name);
+        if configured_backend(configured, name).is_some()
+            || blocks.iter().any(|block| block.backend.as_str() == key)
+        {
+            continue;
+        }
+        let Ok(backend) = BackendId::try_from(key) else {
+            continue;
+        };
+        blocks.push(ModelBlock {
+            rows: model_rows(None, &entries_of(configured, models, &backend)),
+            backend,
+            name: name.to_owned(),
+            cached: false,
+            configured: false,
+        });
+    }
+    blocks
 }
 
 /// The rows of a model block: the `cached` choices, checked where one of `entries` names
