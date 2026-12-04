@@ -238,7 +238,7 @@ pub enum Message {
     /// The update checker reported the latest release or a failure.
     Updates(UpdatesEvent),
     /// The config file port answered a request.
-    Config(ConfigEvent),
+    Config(Box<ConfigEvent>),
     /// The user asked to open the page of the release the toolbar names.
     OpenUpdate,
     /// The user dismissed the release the toolbar names.
@@ -747,7 +747,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         }
         message @ (Message::Notifier(_) | Message::Focus(_)) => notices::update(state, message),
         Message::Config(event) => {
-            state.app.apply_config_event(event);
+            state.app.apply_config_event(*event);
             Task::none()
         }
         message @ (Message::Updates(_) | Message::OpenUpdate | Message::DismissUpdate) => {
@@ -1536,7 +1536,7 @@ mod tests {
 
         apply(
             &mut state,
-            [Message::Config(ConfigEvent::Read {
+            [Message::Config(Box::new(ConfigEvent::Read {
                 request: ConfigRequestId(1),
                 outcome: Ok(ConfigSnapshot {
                     path: "config.toml".into(),
@@ -1547,7 +1547,7 @@ mod tests {
                         message: "no backend".into(),
                     }),
                 }),
-            })],
+            }))],
         );
 
         assert_eq!(state.app.settings().unwrap().values(), Some(&values));

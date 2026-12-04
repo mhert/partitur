@@ -798,11 +798,11 @@ mod tests {
             .unwrap();
         let _task = app_update(
             &mut open.plain.state,
-            Message::Config(ConfigEvent::CommandChecked {
+            Message::Config(Box::new(ConfigEvent::CommandChecked {
                 request,
                 command,
                 found,
-            }),
+            })),
         );
     }
 
@@ -825,7 +825,7 @@ mod tests {
             .unwrap();
         let _task = app_update(
             &mut open.plain.state,
-            Message::Config(ConfigEvent::Written { request, snapshot }),
+            Message::Config(Box::new(ConfigEvent::Written { request, snapshot })),
         );
     }
 
@@ -900,10 +900,10 @@ mod tests {
         };
         let _task = app_update(
             &mut open.plain.state,
-            Message::Config(ConfigEvent::Read {
+            Message::Config(Box::new(ConfigEvent::Read {
                 request,
                 outcome: Ok(moved),
-            }),
+            })),
         );
         assert_eq!(unfolded(&open), Some(1));
     }
@@ -1186,10 +1186,10 @@ mod tests {
         };
         let _task = app_update(
             &mut open.plain.state,
-            Message::Config(ConfigEvent::Read {
+            Message::Config(Box::new(ConfigEvent::Read {
                 request,
                 outcome: Ok(file(1)),
-            }),
+            })),
         );
         open.send(SettingsMessage::Section(Section::Backends));
         backend_send(&mut open, BackendMessage::Expand(Some(1)));

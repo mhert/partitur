@@ -64,7 +64,7 @@ pub fn updates_events(receiver: UnboundedReceiver<UpdatesEvent>) -> Task<Message
 /// A task that turns every event `receiver` yields into a [`Message::Config`], in order, until
 /// every sender is gone; a receiver whose senders are already gone ends it at once.
 pub fn config_events(receiver: UnboundedReceiver<ConfigEvent>) -> Task<Message> {
-    Task::stream(receiver.map(Message::Config))
+    Task::stream(receiver.map(|event| Message::Config(Box::new(event))))
 }
 
 /// A task that turns every call `receiver` yields into a [`Message::Tool`], in order, until

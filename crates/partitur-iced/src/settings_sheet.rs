@@ -705,7 +705,7 @@ mod tests {
         };
         let _task = app_update(
             &mut plain.state,
-            Message::Config(ConfigEvent::Read { request, outcome }),
+            Message::Config(Box::new(ConfigEvent::Read { request, outcome })),
         );
         Opened { plain, port }
     }
@@ -1036,10 +1036,10 @@ mod tests {
             .unwrap();
         let _task = app_update(
             &mut open.plain.state,
-            Message::Config(ConfigEvent::Refused {
+            Message::Config(Box::new(ConfigEvent::Refused {
                 request,
                 reason: WriteRefusal::Conflict,
-            }),
+            })),
         );
 
         let mut ui = simulator(app_view(&open.plain.state));
@@ -1066,10 +1066,10 @@ mod tests {
             .unwrap();
         let _task = app_update(
             &mut open.plain.state,
-            Message::Config(ConfigEvent::Refused {
+            Message::Config(Box::new(ConfigEvent::Refused {
                 request,
                 reason: WriteRefusal::Io("disk full".into()),
-            }),
+            })),
         );
         assert!(flagged(open.dialog(), Section::General));
         let mut ui = simulator(app_view(&open.plain.state));
