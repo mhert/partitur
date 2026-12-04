@@ -39,6 +39,7 @@ use crate::{home_path, style, theme};
 mod backends;
 
 pub use backends::BackendMessage;
+use backends::{RowKey, resolve};
 
 /// The width of the dialog, in logical pixels.
 pub(crate) const WIDTH: f32 = 760.0;
@@ -109,8 +110,9 @@ pub enum SettingsMessage {
 pub(crate) struct SettingsUi {
     /// The section shown.
     pub section: Section,
-    /// The backend row that is unfolded, if any.
-    pub expanded: Option<usize>,
+    /// The backend row that is unfolded, if any, by the backend it edits and not by its
+    /// position, which a write or a reload can change.
+    pub expanded: Option<RowKey>,
     /// How often a text field was edited or committed; a commit is made for the count at the
     /// time it was scheduled and is ignored once the count moved on.
     pub generation: u64,
@@ -122,12 +124,12 @@ pub(crate) struct SettingsUi {
 }
 
 /// What the user typed into last.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Editing {
     /// A text field of General.
     Field(SettingField),
-    /// The backend row at this position.
-    Backend(usize),
+    /// The backend row this key finds.
+    Backend(RowKey),
 }
 
 /// Applies `message`: opening reads the file afresh, closing drops the drafts, and an edit
@@ -153,28 +155,15 @@ pub(crate) fn update(state: &mut State, message: SettingsMessage) -> Task<Messag
             state.settings_ui.section = section;
         }
         SettingsMessage::Edit(field, value) => {
-            let ui = &mut state.settings_ui;
-            // The commit scheduled for the field edited before would be stale from now on.
-            let editing = Editing::Field(field);
-            if let Some(before) = ui
-                .editing
-                .replace(editing)
-                .filter(|before| *before != editing)
-            {
-                commit_pending(&mut state.app, before);
-            }
-            state.app.edit_setting(field, value);
-            ui.generation = ui.generation.saturating_add(1);
-            return commit_later(SettingsMessage::Commit(field, ui.generation));
+            return begin_edit(
+                state,
+                &Editing::Field(field),
+                |app| app.edit_setting(field, value),
+                |generation| SettingsMessage::Commit(field, generation),
+            );
         }
         SettingsMessage::Commit(field, generation) => {
-            let ui = &mut state.settings_ui;
-            if generation == ui.generation {
-                state.app.commit_setting(field);
-                // The commit scheduled for the same typing must not commit it again.
-                ui.generation = ui.generation.saturating_add(1);
-                ui.editing = None;
-            }
+            finish_commit(state, generation, Some(Editing::Field(field)));
         }
         SettingsMessage::ToggleUpdateCheck => {
             settle(state);
@@ -199,11 +188,61 @@ fn settle(state: &mut State) {
     }
 }
 
-/// Commits what `editing` names.
+/// Commits what `editing` names; a backend row that is gone is not committed.
 fn commit_pending(app: &mut App, editing: Editing) {
     match editing {
         Editing::Field(field) => app.commit_setting(field),
-        Editing::Backend(index) => app.commit_backend(index),
+        Editing::Backend(key) => {
+            if let Some(index) = app.settings().and_then(|dialog| resolve(dialog, &key)) {
+                app.commit_backend(index);
+            }
+        }
+    }
+}
+
+/// Whether `a` and `b` name the same field or the same backend row.
+fn same_target(app: &App, a: &Editing, b: &Editing) -> bool {
+    match (a, b) {
+        (Editing::Field(a), Editing::Field(b)) => a == b,
+        (Editing::Backend(a), Editing::Backend(b)) => {
+            let row = |key| app.settings().and_then(|dialog| resolve(dialog, key));
+            row(a).is_some() && row(a) == row(b)
+        }
+        _ => false,
+    }
+}
+
+/// Starts or goes on with an edit of `editing`, the one rule of every text control of the
+/// dialog: what was edited before is committed at once, since its scheduled commit is stale
+/// from now on; `apply` stores the draft; and the commit `commit` makes for the new
+/// generation is scheduled after [`COMMIT_AFTER`].
+fn begin_edit(
+    state: &mut State,
+    editing: &Editing,
+    apply: impl FnOnce(&mut App),
+    commit: impl FnOnce(u64) -> SettingsMessage,
+) -> Task<Message> {
+    let ui = &mut state.settings_ui;
+    let before = ui.editing.replace(editing.clone());
+    if let Some(before) = before.filter(|before| !same_target(&state.app, before, editing)) {
+        commit_pending(&mut state.app, before);
+    }
+    apply(&mut state.app);
+    ui.generation = ui.generation.saturating_add(1);
+    commit_later(commit(ui.generation))
+}
+
+/// Takes up a commit made for `generation`, unless the typing was edited again since. What
+/// was edited last is committed; `fallback` is what it is when nothing waits, as when Enter
+/// was pressed after the commit. The commit scheduled for the same typing finds the
+/// generation spent.
+fn finish_commit(state: &mut State, generation: u64, fallback: Option<Editing>) {
+    let ui = &mut state.settings_ui;
+    if generation == ui.generation {
+        if let Some(editing) = ui.editing.take().or(fallback) {
+            commit_pending(&mut state.app, editing);
+        }
+        ui.generation = ui.generation.saturating_add(1);
     }
 }
 

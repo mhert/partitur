@@ -18,7 +18,7 @@ use partitur_core::{
     App, BackendDraft, BackendId, BackendPart, EditTarget, SettingsDialog, Thinking,
 };
 
-use super::{Editing, SettingsMessage, SettingsUi, commit_later, not_saved, settle};
+use super::{Editing, SettingsMessage, SettingsUi, begin_edit, finish_commit, not_saved, settle};
 use crate::app::{Message, State};
 use crate::branch_controls::{PICKER_PADDING, field as input_style, switch};
 use crate::icon::{self, Icon};
@@ -58,7 +58,7 @@ pub(super) fn update(state: &mut State, message: BackendMessage) -> Task<Message
         BackendMessage::Expand(target) => {
             settle(state);
             state.settings_ui.confirming = None;
-            state.settings_ui.expanded = target;
+            state.settings_ui.expanded = target.and_then(|index| key_at(&state.app, index));
         }
         BackendMessage::Add => {
             settle(state);
@@ -68,39 +68,34 @@ pub(super) fn update(state: &mut State, message: BackendMessage) -> Task<Message
                 .settings()
                 .map_or(0, |dialog| dialog.backend_drafts().len());
             state.settings_ui.confirming = None;
-            state.settings_ui.expanded = rows.checked_sub(1);
+            state.settings_ui.expanded = rows
+                .checked_sub(1)
+                .and_then(|last| key_at(&state.app, last));
         }
         BackendMessage::Edit(index, part, value) => {
-            let ui = &mut state.settings_ui;
-            let editing = Editing::Backend(index);
-            if let Some(before) = ui
-                .editing
-                .replace(editing)
-                .filter(|before| *before != editing)
-            {
-                super::commit_pending(&mut state.app, before);
-            }
-            state.app.edit_backend(index, part, value);
-            ui.generation = ui.generation.saturating_add(1);
-            return commit_later(SettingsMessage::Backend(BackendMessage::Commit(
-                index,
-                ui.generation,
-            )));
+            let Some(key) = edited_key(state, index, part, &value) else {
+                return Task::none();
+            };
+            return begin_edit(
+                state,
+                &Editing::Backend(key),
+                |app| app.edit_backend(index, part, value),
+                |generation| SettingsMessage::Backend(BackendMessage::Commit(index, generation)),
+            );
         }
         BackendMessage::Commit(index, generation) => {
-            let ui = &mut state.settings_ui;
-            if generation == ui.generation {
-                state.app.commit_backend(index);
-                // The commit scheduled for the same typing must not commit it again.
-                ui.generation = ui.generation.saturating_add(1);
-                ui.editing = None;
-            }
+            let fallback = key_at(&state.app, index).map(Editing::Backend);
+            finish_commit(state, generation, fallback);
         }
         BackendMessage::Thinking(index, thinking) => {
             let ui = &mut state.settings_ui;
             // The row is committed below with its new thinking; committing it twice would
             // look for its command twice.
-            if ui.editing == Some(Editing::Backend(index)) {
+            let pending = ui.editing.as_ref().is_some_and(|editing| {
+                matches!(editing, Editing::Backend(key)
+                    if state.app.settings().and_then(|dialog| resolve(dialog, key)) == Some(index))
+            });
+            if pending {
                 ui.editing = None;
                 ui.generation = ui.generation.saturating_add(1);
             } else {
@@ -129,6 +124,99 @@ pub(super) fn update(state: &mut State, message: BackendMessage) -> Task<Message
     Task::none()
 }
 
+/// The key of the row at `index`.
+fn key_at(app: &App, index: usize) -> Option<RowKey> {
+    app.settings().and_then(|dialog| RowKey::of(dialog, index))
+}
+
+/// The key of the row at `index` that an edit of `part` to `value` is made on: the unfolded
+/// row's key, which learns the name the row is being given, so the row is found again once
+/// its write is answered under that name. A name another backend has is not learnt, since the
+/// rename would be refused.
+fn edited_key(state: &mut State, index: usize, part: BackendPart, value: &str) -> Option<RowKey> {
+    let dialog = state.app.settings()?;
+    let unfolded = state
+        .settings_ui
+        .expanded
+        .clone()
+        .filter(|key| resolve(dialog, key) == Some(index));
+    let was_unfolded = unfolded.is_some();
+    let mut key = unfolded.or_else(|| RowKey::of(dialog, index))?;
+    let taken = dialog
+        .values()
+        .is_some_and(|values| values.backends.iter().any(|(id, _)| id.as_str() == value));
+    if part == BackendPart::Name && !taken {
+        key.renamed(value);
+    }
+    if was_unfolded {
+        state.settings_ui.expanded = Some(key.clone());
+    }
+    Some(key)
+}
+
+/// Where a backend row is found again: by the id the backend had, and the names the row was
+/// given since, which its write turns into its id; a row that was not written yet by its
+/// place among the new rows. A row's position changes when the file is written or read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RowKey {
+    /// What the widgets of the row are named after; never changes.
+    slug: String,
+    /// The ids the row's backend has or will have.
+    ids: Vec<String>,
+    /// The place among the rows that are not written yet, for a new row.
+    fresh: Option<usize>,
+}
+
+impl RowKey {
+    /// The key of the row at `index`.
+    fn of(dialog: &SettingsDialog, index: usize) -> Option<Self> {
+        let rows = dialog.backend_drafts();
+        let row = rows.get(index)?;
+        if let Some(id) = row.original() {
+            return Some(Self {
+                slug: id.to_string(),
+                ids: vec![id.to_string()],
+                fresh: None,
+            });
+        }
+        let place = rows
+            .iter()
+            .take(index)
+            .filter(|row| row.original().is_none())
+            .count();
+        Some(Self {
+            slug: format!("new-{place}"),
+            ids: Vec::new(),
+            fresh: Some(place),
+        })
+    }
+
+    /// Remembers that the row is being given `name`.
+    fn renamed(&mut self, name: &str) {
+        if !name.is_empty() && !self.ids.iter().any(|id| id == name) {
+            self.ids.push(name.to_owned());
+        }
+    }
+}
+
+/// The position of the row `key` finds, if the row is still there.
+pub(super) fn resolve(dialog: &SettingsDialog, key: &RowKey) -> Option<usize> {
+    let rows = dialog.backend_drafts();
+    rows.iter()
+        .position(|row| {
+            row.original()
+                .is_some_and(|id| key.ids.iter().any(|known| known == id.as_str()))
+        })
+        .or_else(|| {
+            let place = key.fresh?;
+            rows.iter()
+                .enumerate()
+                .filter(|(_, row)| row.original().is_none())
+                .nth(place)
+                .map(|(index, _)| index)
+        })
+}
+
 /// Removes the backend `id`, and folds its row unless the core refused, which its row says.
 fn remove(state: &mut State, id: &BackendId) {
     state.app.remove_backend(id);
@@ -152,11 +240,17 @@ pub(super) fn view<'a>(
 ) -> Element<'a, Message> {
     let editable = dialog.editable(EditTarget::Backends);
     let mut rows = column![].spacing(4);
+    let unfolded = ui
+        .expanded
+        .as_ref()
+        .and_then(|key| resolve(dialog, key).map(|index| (index, key.slug.as_str())));
     for (index, draft) in dialog.backend_drafts().iter().enumerate() {
-        let open = ui.expanded == Some(index);
-        rows = rows.push(header(dialog, draft, index, open, tokens));
-        if open {
-            rows = rows.push(editor(dialog, app, ui, draft, index, editable));
+        let slug = unfolded
+            .filter(|(open, _)| *open == index)
+            .map(|(_, slug)| slug);
+        rows = rows.push(header(dialog, draft, index, slug.is_some(), tokens));
+        if let Some(slug) = slug {
+            rows = rows.push(editor(dialog, app, ui, draft, (index, slug), editable));
         }
     }
     if dialog.backend_drafts().is_empty() && dialog.values().is_some() {
@@ -277,10 +371,12 @@ fn summary(draft: &BackendDraft) -> String {
 }
 
 /// What the parts of the unfolded row at `index` need to draw themselves.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Unfolded {
     /// The row's position.
     index: usize,
+    /// What the row's widgets are named after.
+    slug: String,
     /// The generation a commit by Enter carries.
     generation: u64,
     /// Whether the core lets the backends be edited now.
@@ -290,7 +386,7 @@ struct Unfolded {
 impl Unfolded {
     /// The text field showing `value`, found by `id`, that edits `part` of the row.
     fn input<'a>(
-        self,
+        &self,
         placeholder: &'static str,
         value: &'a str,
         id: String,
@@ -300,7 +396,8 @@ impl Unfolded {
             index,
             generation,
             editable,
-        } = self;
+            ..
+        } = *self;
         text_input(placeholder, value)
             .id(Id::from(id))
             .on_input_maybe(
@@ -315,9 +412,14 @@ impl Unfolded {
             .into()
     }
 
+    /// The id of the widget `name` of the row.
+    fn id(&self, name: &str) -> String {
+        format!("backend-{}-{name}", self.slug)
+    }
+
     /// The message that adds or removes an argument or a variable, `None` while the backends
     /// cannot be edited.
-    fn change(self, part: BackendPart) -> Option<Message> {
+    fn change(&self, part: BackendPart) -> Option<Message> {
         self.editable
             .then(|| msg(BackendMessage::Edit(self.index, part, String::new())))
     }
@@ -329,32 +431,33 @@ fn editor<'a>(
     app: &App,
     ui: &SettingsUi,
     draft: &'a BackendDraft,
-    index: usize,
+    (index, slug): (usize, &str),
     editable: bool,
 ) -> Element<'a, Message> {
     let at = Unfolded {
         index,
+        slug: slug.to_owned(),
         generation: ui.generation,
         editable,
     };
     let mut body = column![
-        name_part(app, draft, at),
+        name_part(app, draft, &at),
         column![
             label("Command"),
             at.input(
                 "command",
                 &draft.command,
-                format!("backend-{index}-command"),
+                at.id("command"),
                 BackendPart::Command,
             ),
         ]
         .spacing(4),
-        arguments_part(draft, at),
-        environment_part(draft, at),
-        thinking_part(draft, at),
+        arguments_part(draft, &at),
+        environment_part(draft, &at),
+        thinking_part(draft, &at),
     ]
     .spacing(10);
-    body = body.push(actions(dialog, app, ui, draft, at));
+    body = body.push(actions(dialog, app, ui, draft, &at));
     if let Some(error) = &draft.error {
         // A row that says what the file says was refused something else than its text.
         let shown = if draft.changed() {
@@ -379,15 +482,10 @@ fn editor<'a>(
 }
 
 /// The name field, and under it what a rename does to the projects that name the backend.
-fn name_part<'a>(app: &App, draft: &'a BackendDraft, at: Unfolded) -> Element<'a, Message> {
+fn name_part<'a>(app: &App, draft: &'a BackendDraft, at: &Unfolded) -> Element<'a, Message> {
     let mut name = column![
         label("Name"),
-        at.input(
-            "name",
-            &draft.name,
-            format!("backend-{}-name", at.index),
-            BackendPart::Name,
-        ),
+        at.input("name", &draft.name, at.id("name"), BackendPart::Name,),
     ]
     .spacing(4);
     if let Some(id) = draft.original().filter(|id| draft.name != id.as_str()) {
@@ -403,8 +501,7 @@ fn name_part<'a>(app: &App, draft: &'a BackendDraft, at: Unfolded) -> Element<'a
 }
 
 /// The arguments, one field each with its ✕, and the button that adds one.
-fn arguments_part(draft: &BackendDraft, at: Unfolded) -> Element<'_, Message> {
-    let index = at.index;
+fn arguments_part<'a>(draft: &'a BackendDraft, at: &Unfolded) -> Element<'a, Message> {
     let mut args = column![label("Arguments")].spacing(4);
     for (position, arg) in draft.args.iter().enumerate() {
         args = args.push(
@@ -412,11 +509,11 @@ fn arguments_part(draft: &BackendDraft, at: Unfolded) -> Element<'_, Message> {
                 at.input(
                     "argument",
                     arg,
-                    format!("backend-{index}-arg-{position}"),
+                    at.id(&format!("arg-{position}")),
                     BackendPart::Args(position),
                 ),
                 remove_mark(
-                    format!("backend-{index}-arg-{position}-remove"),
+                    at.id(&format!("arg-{position}-remove")),
                     at.change(BackendPart::RemoveArg(position)),
                 ),
             ]
@@ -426,15 +523,14 @@ fn arguments_part(draft: &BackendDraft, at: Unfolded) -> Element<'_, Message> {
     }
     args.push(add_button(
         "+ Argument",
-        format!("backend-{index}-add-arg"),
+        at.id("add-arg"),
         at.change(BackendPart::AddArg),
     ))
     .into()
 }
 
 /// The variables, a name and a value each with its ✕, and the button that adds one.
-fn environment_part(draft: &BackendDraft, at: Unfolded) -> Element<'_, Message> {
-    let index = at.index;
+fn environment_part<'a>(draft: &'a BackendDraft, at: &Unfolded) -> Element<'a, Message> {
     let mut env = column![label("Environment")].spacing(4);
     for (position, (key, value)) in draft.env.iter().enumerate() {
         env = env.push(
@@ -442,17 +538,17 @@ fn environment_part(draft: &BackendDraft, at: Unfolded) -> Element<'_, Message> 
                 at.input(
                     "NAME",
                     key,
-                    format!("backend-{index}-env-{position}-key"),
+                    at.id(&format!("env-{position}-key")),
                     BackendPart::EnvKey(position),
                 ),
                 at.input(
                     "value",
                     value,
-                    format!("backend-{index}-env-{position}-value"),
+                    at.id(&format!("env-{position}-value")),
                     BackendPart::EnvValue(position),
                 ),
                 remove_mark(
-                    format!("backend-{index}-env-{position}-remove"),
+                    at.id(&format!("env-{position}-remove")),
                     at.change(BackendPart::RemoveEnv(position)),
                 ),
             ]
@@ -462,17 +558,18 @@ fn environment_part(draft: &BackendDraft, at: Unfolded) -> Element<'_, Message> 
     }
     env.push(add_button(
         "+ Variable",
-        format!("backend-{index}-add-env"),
+        at.id("add-env"),
         at.change(BackendPart::AddEnv),
     ))
     .into()
 }
 
 /// The switch between summarized and omitted thinking.
-fn thinking_part<'a>(draft: &BackendDraft, at: Unfolded) -> Element<'a, Message> {
+fn thinking_part<'a>(draft: &BackendDraft, at: &Unfolded) -> Element<'a, Message> {
     let Unfolded {
         index, editable, ..
-    } = at;
+    } = *at;
+    let slug = at.slug.clone();
     let segments = [
         (Thinking::Summarized, "Summarized", !editable),
         (Thinking::Omitted, "Omitted", !editable),
@@ -482,7 +579,7 @@ fn thinking_part<'a>(draft: &BackendDraft, at: Unfolded) -> Element<'a, Message>
         draft.thinking,
         move |thinking| {
             Id::from(format!(
-                "backend-{index}-thinking-{}",
+                "backend-{slug}-thinking-{}",
                 match thinking {
                     Thinking::Summarized => "summarized",
                     Thinking::Omitted => "omitted",
@@ -501,11 +598,9 @@ fn actions<'a>(
     app: &App,
     ui: &SettingsUi,
     draft: &BackendDraft,
-    at: Unfolded,
+    at: &Unfolded,
 ) -> Element<'a, Message> {
-    let Unfolded {
-        index, editable, ..
-    } = at;
+    let editable = at.editable;
     let Some(id) = draft.original().cloned() else {
         return Space::new().into();
     };
@@ -521,7 +616,7 @@ fn actions<'a>(
                     .style(style::outlined_button)
                     .on_press_maybe(editable.then(|| msg(BackendMessage::MakeDefault(id.clone())))),
             )
-            .id(Id::from(format!("backend-{index}-make-default"))),
+            .id(Id::from(at.id("make-default"))),
         );
     }
     if ui.confirming.as_ref() == Some(&id) {
@@ -538,7 +633,7 @@ fn actions<'a>(
                     .style(style::danger_button)
                     .on_press_maybe(editable.then(|| msg(BackendMessage::ConfirmRemove(id)))),
             )
-            .id(Id::from(format!("backend-{index}-confirm-remove"))),
+            .id(Id::from(at.id("confirm-remove"))),
         ]
         .spacing(6)
         .into();
@@ -550,7 +645,7 @@ fn actions<'a>(
                 .style(style::danger_button)
                 .on_press_maybe(editable.then(|| msg(BackendMessage::Remove(id)))),
         )
-        .id(Id::from(format!("backend-{index}-remove"))),
+        .id(Id::from(at.id("remove"))),
     );
     line.into()
 }
@@ -709,6 +804,108 @@ mod tests {
         );
     }
 
+    /// The position of the unfolded row.
+    fn unfolded(open: &Opened) -> Option<usize> {
+        let key = open.plain.state.settings_ui.expanded.as_ref()?;
+        resolve(open.dialog(), key)
+    }
+
+    fn answer_written(open: &mut Opened, snapshot: ConfigSnapshot) {
+        let request = open
+            .port
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|call| match call {
+                ConfigCall::Write(request, _, _) => Some(request),
+                _ => None,
+            })
+            .unwrap();
+        let _task = app_update(
+            &mut open.plain.state,
+            Message::Config(ConfigEvent::Written { request, snapshot }),
+        );
+    }
+
+    #[test]
+    fn a_renamed_row_stays_the_unfolded_one_after_its_write() {
+        let mut open = on_backends(Some(0));
+        assert_eq!(unfolded(&open), Some(0));
+        for typed in ["z", "ze", "zeta"] {
+            backend_send(
+                &mut open,
+                BackendMessage::Edit(0, BackendPart::Name, typed.into()),
+            );
+        }
+        backend_send(&mut open, BackendMessage::Commit(0, 3));
+        answer_check(&mut open, true);
+        assert!(matches!(
+            open.writes().as_slice(),
+            [ConfigEdit::PutBackend { id, .. }] if id.as_str() == "zeta"
+        ));
+
+        // The write reorders the rows: `zeta` sorts after `claude-work`.
+        let mut written = file(2);
+        written.values.default = Some(backend_id("claude-work"));
+        written.values.backends = vec![
+            (backend_id("claude-work"), entry("claude-work-acp")),
+            (backend_id("zeta"), entry("claude-main-acp")),
+        ];
+        answer_written(&mut open, written);
+
+        let names: Vec<_> = open
+            .dialog()
+            .backend_drafts()
+            .iter()
+            .map(|row| row.name.clone())
+            .collect();
+        assert_eq!(names, ["claude-work", "zeta"]);
+        assert_eq!(unfolded(&open), Some(1));
+        let mut ui = simulator(app_view(&open.plain.state));
+        assert!(ui.find(Id::new("backend-claude-main-name")).is_ok());
+        drop(ui);
+
+        // A later edit goes to the same backend, and so does a commit made for the position
+        // the row had when the typing began.
+        backend_send(
+            &mut open,
+            BackendMessage::Edit(1, BackendPart::Command, "other-acp".into()),
+        );
+        let generation = open.plain.state.settings_ui.generation;
+        backend_send(&mut open, BackendMessage::Commit(0, generation));
+        assert_eq!(checks(&open), ["claude-main-acp", "other-acp"]);
+        assert_eq!(open.dialog().backend_drafts()[1].command, "other-acp");
+    }
+
+    #[test]
+    fn a_pending_edit_follows_its_row_when_the_rows_move() {
+        let mut open = on_backends(Some(0));
+        backend_send(
+            &mut open,
+            BackendMessage::Edit(0, BackendPart::Command, "other-acp".into()),
+        );
+        // The file is read again with `claude-main` second.
+        let mut moved = file(2);
+        moved.values.backends = vec![
+            (backend_id("aaa"), entry("aaa-acp")),
+            (backend_id("claude-main"), entry("claude-main-acp")),
+            (backend_id("claude-work"), entry("claude-work-acp")),
+        ];
+        open.send(SettingsMessage::Reload);
+        let request = match open.port.calls().last() {
+            Some(ConfigCall::Read(request)) => *request,
+            other => panic!("expected a read, got {other:?}"),
+        };
+        let _task = app_update(
+            &mut open.plain.state,
+            Message::Config(ConfigEvent::Read {
+                request,
+                outcome: Ok(moved),
+            }),
+        );
+        assert_eq!(unfolded(&open), Some(1));
+    }
+
     #[test]
     fn a_backend_expands_to_edit() {
         let open = on_backends(None);
@@ -730,11 +927,11 @@ mod tests {
             assert!(ui.find(part).is_ok(), "{part}");
         }
         for (id, shown) in [
-            ("backend-1-name", "claude-work"),
-            ("backend-1-command", "claude-work-acp"),
-            ("backend-1-arg-0", "--acp"),
-            ("backend-1-env-0-key", "KEY"),
-            ("backend-1-env-0-value", "value"),
+            ("backend-claude-work-name", "claude-work"),
+            ("backend-claude-work-command", "claude-work-acp"),
+            ("backend-claude-work-arg-0", "--acp"),
+            ("backend-claude-work-env-0-key", "KEY"),
+            ("backend-claude-work-env-0-value", "value"),
         ] {
             let _ = id;
             assert!(ui.find(shown).is_ok(), "{shown}");
@@ -746,7 +943,7 @@ mod tests {
         assert!(ui.find("Make default").is_ok());
         assert!(ui.find("Remove backend").is_ok());
 
-        ui.click(Id::new("backend-1-command")).unwrap();
+        ui.click(Id::new("backend-claude-work-command")).unwrap();
         let _ = ui.typewrite("x");
         let _ = ui.tap_key(iced::keyboard::key::Named::Enter);
         assert_eq!(
@@ -766,10 +963,16 @@ mod tests {
     fn the_parts_of_a_row_send_their_edits() {
         let open = on_backends(Some(0));
         for (id, expected) in [
-            ("backend-0-add-arg", BackendPart::AddArg),
-            ("backend-0-arg-0-remove", BackendPart::RemoveArg(0)),
-            ("backend-0-add-env", BackendPart::AddEnv),
-            ("backend-0-env-0-remove", BackendPart::RemoveEnv(0)),
+            ("backend-claude-main-add-arg", BackendPart::AddArg),
+            (
+                "backend-claude-main-arg-0-remove",
+                BackendPart::RemoveArg(0),
+            ),
+            ("backend-claude-main-add-env", BackendPart::AddEnv),
+            (
+                "backend-claude-main-env-0-remove",
+                BackendPart::RemoveEnv(0),
+            ),
         ] {
             let mut ui = simulator(app_view(&open.plain.state));
             scroll_down(&mut ui);
@@ -782,7 +985,8 @@ mod tests {
         }
         let mut ui = simulator(app_view(&open.plain.state));
         scroll_down(&mut ui);
-        ui.click(Id::new("backend-0-thinking-omitted")).unwrap();
+        ui.click(Id::new("backend-claude-main-thinking-omitted"))
+            .unwrap();
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             [msg(BackendMessage::Thinking(0, Thinking::Omitted))]
@@ -943,12 +1147,12 @@ mod tests {
         backend_send(&mut open, BackendMessage::Add);
 
         assert_eq!(open.dialog().backend_drafts().len(), 3);
-        assert_eq!(open.plain.state.settings_ui.expanded, Some(2));
+        assert_eq!(unfolded(&open), Some(2));
         let blank = &open.dialog().backend_drafts()[2];
         assert_eq!((blank.name.as_str(), blank.command.as_str()), ("", ""));
         let mut ui = simulator(app_view(&open.plain.state));
         assert!(ui.find("new backend").is_ok());
-        ui.click(Id::new("backend-2-name")).unwrap();
+        ui.click(Id::new("backend-new-0-name")).unwrap();
         let _ = ui.typewrite("b");
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
@@ -1003,7 +1207,7 @@ mod tests {
         );
         let mut ui = simulator(app_view(&open.plain.state));
         scroll_down(&mut ui);
-        ui.click(Id::new("backend-1-remove")).unwrap();
+        ui.click(Id::new("backend-claude-work-remove")).unwrap();
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             [msg(BackendMessage::Remove(backend_id("claude-work")))]
@@ -1024,7 +1228,8 @@ mod tests {
         scroll_down(&mut ui);
         assert!(ui.find(question).is_ok());
         assert!(ui.find("Remove backend").is_err());
-        ui.click(Id::new("backend-1-confirm-remove")).unwrap();
+        ui.click(Id::new("backend-claude-work-confirm-remove"))
+            .unwrap();
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             [msg(BackendMessage::ConfirmRemove(backend_id(
@@ -1097,7 +1302,8 @@ mod tests {
         let mut open = on_backends(Some(1));
         let mut ui = simulator(app_view(&open.plain.state));
         scroll_down(&mut ui);
-        ui.click(Id::new("backend-1-make-default")).unwrap();
+        ui.click(Id::new("backend-claude-work-make-default"))
+            .unwrap();
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             [msg(BackendMessage::MakeDefault(backend_id("claude-work")))]
@@ -1160,14 +1366,14 @@ mod tests {
         open.send(SettingsMessage::Section(Section::Backends));
         backend_send(&mut open, BackendMessage::Expand(Some(0)));
         let mut ui = simulator(app_view(&open.plain.state));
-        ui.click(Id::new("backend-0-command")).unwrap();
+        ui.click(Id::new("backend-claude-main-command")).unwrap();
         let _ = ui.typewrite("x");
         scroll_down(&mut ui);
         for id in [
             "backend-add",
-            "backend-0-add-arg",
-            "backend-0-thinking-omitted",
-            "backend-0-remove",
+            "backend-claude-main-add-arg",
+            "backend-claude-main-thinking-omitted",
+            "backend-claude-main-remove",
         ] {
             ui.click(Id::new(id)).unwrap();
         }
