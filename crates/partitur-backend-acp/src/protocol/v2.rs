@@ -169,7 +169,7 @@ impl ConnectTo<Agent> for V2Client {
                     shared: Arc::clone(&shared),
                     role: opening.role,
                 };
-                let ending = drive(v2, &shared, &opening, commands, profile).await?;
+                let ending = drive(v2, &shared, &opening, commands, profile, &args).await?;
                 opening.end(ending);
                 Ok(())
             })

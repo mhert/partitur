@@ -257,3 +257,34 @@ fn a_variable_is_configured_by_the_last_entry_else_inherited() {
     assert_eq!(start.configured("W").as_deref(), Some("i"));
     assert_eq!(start.configured("X"), None);
 }
+
+/// A profile that matches any name containing an `x`, in any case.
+struct Loose;
+
+impl AgentProfile for Loose {
+    fn label(&self) -> &'static str {
+        "loose"
+    }
+
+    fn matches_name(&self, name: &str) -> bool {
+        name.to_ascii_lowercase().contains('x')
+    }
+}
+
+#[test]
+fn a_profile_may_match_names_loosely() {
+    let profiles: [&dyn AgentProfile; 2] = [&Loose, &Copilot];
+    assert_eq!(choose(&profiles, Some("Foo-X-bar")).label(), "loose");
+    // The first match wins, and a name no profile matches is generic.
+    assert_eq!(choose(&profiles, Some("Copilot")).label(), "copilot");
+    assert_eq!(choose(&profiles, Some("Other")).label(), "generic");
+    assert_eq!(choose(&profiles, None).label(), "generic");
+}
+
+#[test]
+fn a_profile_has_no_preamble_and_no_args_notice_by_default() {
+    for profile in PROFILES {
+        assert_eq!(profile.prompt_preamble(ToolRole::Plain), None);
+        assert_eq!(profile.args_notice(&[]), None);
+    }
+}

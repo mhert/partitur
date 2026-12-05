@@ -237,7 +237,7 @@ impl ConnectTo<Agent> for V1Client {
                     folded,
                     config,
                 };
-                let ending = drive(v1, &shared, &opening, commands, profile).await?;
+                let ending = drive(v1, &shared, &opening, commands, profile, &args).await?;
                 opening.end(ending);
                 Ok(())
             })

@@ -7,7 +7,9 @@
 //! what GitHub Copilot CLI needs, and [`OpenCode`] what opencode needs.
 //!
 //! A session's profile is chosen from the agent's `initialize` answer, whichever protocol
-//! version it speaks ([`for_agent`]), by the name the agent gives itself there:
+//! version it speaks ([`for_agent`]), by the name the agent gives itself there. The first
+//! profile in [`PROFILES`] that [`AgentProfile::matches_name`] the name is chosen; by default
+//! a profile matches its [`AgentProfile::agent_name`] exactly, and one may match loosely:
 //!
 //! | `agentInfo.name`                        | profile     |
 //! |-----------------------------------------|-------------|
@@ -20,6 +22,11 @@
 //! where more than the hook is involved: [`dropped`] tells whether an update is dropped as a
 //! subagent's, and [`restart_args`] whether an orchestrator's agent is started again, and with
 //! which arguments.
+//!
+//! Two hooks serve an agent that takes no `_meta` for its instructions or needs a flag:
+//! [`AgentProfile::prompt_preamble`] is text put ahead of the first prompt of a session the
+//! agent creates, and [`AgentProfile::args_notice`] a notice about the arguments the agent was
+//! started with.
 //!
 //! Both protocol clients hand every notification they have no typed handler for, whatever its
 //! method, to [`AgentProfile::vendor_notification`], so the protocol code names no agent's
@@ -93,6 +100,13 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
         None
     }
 
+    /// Whether an agent that named itself `name` in its `initialize` answer is this profile's.
+    /// By default the name is [`AgentProfile::agent_name`], exactly; a profile for an agent
+    /// whose name varies overrides it to match loosely.
+    fn matches_name(&self, name: &str) -> bool {
+        self.agent_name() == Some(name)
+    }
+
     /// The environment variables this agent needs its process started with. They go to every
     /// agent's process, since it starts before the agent is known.
     fn process_env(&self, _start: &ProcessStart<'_>) -> Vec<(String, String)> {
@@ -162,6 +176,18 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
         None
     }
 
+    /// The instructions for a session in `role`, if this agent gets them as text ahead of the
+    /// first prompt of a session it creates, as it has no `_meta` to take them in.
+    fn prompt_preamble(&self, _role: ToolRole) -> Option<String> {
+        None
+    }
+
+    /// A notice for the user about the arguments the agent was started with, reported once
+    /// when the session is, if they lack what this agent needs.
+    fn args_notice(&self, _args: &[String]) -> Option<&'static str> {
+        None
+    }
+
     /// How this agent is kept asking before it acts.
     fn asking(&self) -> Asking {
         Asking::ByConfigOptions
@@ -177,12 +203,16 @@ pub(crate) enum Asking {
     EnsuredAtStart,
 }
 
-/// The profile of the agent that named itself `name` in its `initialize` answer: the one in
-/// [`PROFILES`] whose [`AgentProfile::agent_name`] it is, else [`Generic`].
+/// The profile of the agent that named itself `name` in its `initialize` answer: the first in
+/// [`PROFILES`] whose [`AgentProfile::matches_name`] holds, else [`Generic`].
 pub(crate) fn for_agent(name: Option<&str>) -> &'static dyn AgentProfile {
-    PROFILES
-        .into_iter()
-        .find(|profile| name.is_some() && profile.agent_name() == name)
+    choose(&PROFILES, name)
+}
+
+/// The first of `profiles` that matches `name`, else [`Generic`]; [`Generic`] for no name.
+fn choose<'a>(profiles: &[&'a dyn AgentProfile], name: Option<&str>) -> &'a dyn AgentProfile {
+    name.and_then(|name| profiles.iter().find(|profile| profile.matches_name(name)))
+        .copied()
         .unwrap_or(&Generic)
 }
 

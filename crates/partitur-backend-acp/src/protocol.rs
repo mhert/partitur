@@ -23,6 +23,12 @@
 //! answered. A cancel drops the held prompts, which end as cancelled: their turn ends with the
 //! agent's, or at once when the agent's turn already ended; then it cancels the agent's turn.
 //! Any other agent gets every prompt at once.
+//!
+//! An agent whose profile has a [`AgentProfile::prompt_preamble`] for the session's role gets it
+//! as its own text block ahead of the first prompt actually sent on a session created, not
+//! loaded, here; a held prompt carries it only if it is the first one sent. Right after the
+//! session is reported, the profile's [`AgentProfile::args_notice`] for the arguments the agent
+//! was started with is reported as a notice.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -31,7 +37,7 @@ use std::sync::{Arc, Mutex};
 use agent_client_protocol::v2::schema::{
     self, ContentBlock, McpServer, McpServerHttp, SessionConfigOption,
 };
-use partitur_core::TOOL_SERVER;
+use partitur_core::{AgentUpdate, TOOL_SERVER};
 use tokio::sync::mpsc;
 
 use crate::agent::{AgentProfile, Asking};
@@ -153,6 +159,7 @@ pub(crate) async fn drive<P: Protocol, R: Answer>(
     opening: &Opening,
     mut commands: mpsc::UnboundedReceiver<SessionCommand>,
     profile: &dyn AgentProfile,
+    args: &[String],
 ) -> Result<Ending, agent_client_protocol::Error> {
     let open = opening.open.clone();
     let servers = if profile.registers_tools_in_session() {
@@ -187,6 +194,15 @@ pub(crate) async fn drive<P: Protocol, R: Answer>(
         notice_unless_asking(&shared.reporter, &settings);
     }
     notice_if_uninstructed(&shared.reporter, opening.uninstructed);
+    if let Some(notice) = profile.args_notice(args) {
+        shared
+            .reporter
+            .update(AgentUpdate::Notice(notice.to_owned()));
+    }
+    let preamble = match opening.open {
+        Open::New => profile.prompt_preamble(opening.role),
+        Open::Load(_) => None,
+    };
     let prompter = Prompter {
         protocol,
         gate: Arc::clone(&shared.gate),
@@ -194,6 +210,7 @@ pub(crate) async fn drive<P: Protocol, R: Answer>(
         id,
         prompts: Arc::default(),
         hold: profile.holds_prompts(),
+        preamble: Arc::new(Mutex::new(preamble)),
     };
     loop {
         let command = tokio::select! {
@@ -257,6 +274,8 @@ struct Prompter<P> {
     prompts: Arc<Mutex<Prompts>>,
     /// Whether a prompt is held while an earlier one is unanswered.
     hold: bool,
+    /// The text to put ahead of the first prompt sent, until it is.
+    preamble: Arc<Mutex<Option<String>>>,
 }
 
 impl<P: Protocol> Prompter<P> {
@@ -276,7 +295,10 @@ impl<P: Protocol> Prompter<P> {
     }
 
     /// Sends `prompt`; once it is answered, the next held prompt goes out.
-    fn send(&self, prompt: Vec<ContentBlock>) -> Result<(), agent_client_protocol::Error> {
+    fn send(&self, mut prompt: Vec<ContentBlock>) -> Result<(), agent_client_protocol::Error> {
+        if let Some(preamble) = lock(&self.preamble).take() {
+            prompt.insert(0, ContentBlock::from(preamble));
+        }
         let prompter = self.clone();
         self.protocol
             .prompt(&self.id, prompt, move || prompter.answered())
@@ -470,6 +492,7 @@ mod tests {
             id: schema::SessionId::new(ID),
             prompts: Arc::default(),
             hold,
+            preamble: Arc::default(),
         };
         (connections, prompter, inbox)
     }
@@ -558,6 +581,7 @@ mod tests {
         protocol: &Recording,
         opening: &Opening,
         profile: &dyn AgentProfile,
+        args: &[String],
         commands: mpsc::UnboundedReceiver<SessionCommand>,
     ) -> (Result<Ending, Error>, Vec<BackendEvent>, SessionId) {
         let (_connections, reporter, mut inbox) = reporter();
@@ -566,7 +590,14 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let ending = runtime.block_on(drive(protocol.clone(), &shared, opening, commands, profile));
+        let ending = runtime.block_on(drive(
+            protocol.clone(),
+            &shared,
+            opening,
+            commands,
+            profile,
+            args,
+        ));
         for task in protocol.tasks() {
             runtime.block_on(task).unwrap();
         }
@@ -600,7 +631,7 @@ mod tests {
             })
             .unwrap();
         drop(commands);
-        let (ending, events, session) = run(&protocol, &opening, &Generic, inbox);
+        let (ending, events, session) = run(&protocol, &opening, &Generic, &[], inbox);
         assert_eq!(ending.unwrap(), Ending::Closed);
         let id = schema::SessionId::new(ID);
         assert_eq!(
@@ -648,7 +679,7 @@ mod tests {
             commands.send(SessionCommand::Prompt(prompt)).unwrap();
         }
         drop(commands);
-        let (ending, events, session) = run(&protocol, &opening, &Copilot, inbox);
+        let (ending, events, session) = run(&protocol, &opening, &Copilot, &[], inbox);
         assert_eq!(ending.unwrap(), Ending::Closed);
         let prompts: Vec<Sent> = protocol
             .sent()
@@ -672,7 +703,7 @@ mod tests {
         let opening = Opening::for_test(Open::New, "http://tools", false);
         let (commands, inbox) = mpsc::unbounded_channel();
         drop(commands);
-        let (ending, events, session) = run(&protocol, &opening, &OpenCode, inbox);
+        let (ending, events, session) = run(&protocol, &opening, &OpenCode, &[], inbox);
         assert_eq!(ending.unwrap(), Ending::Closed);
         assert_eq!(
             protocol.sent(),
@@ -700,10 +731,114 @@ mod tests {
         let opening = Opening::for_test(Open::New, "http://tools", false);
         let (commands, inbox) = mpsc::unbounded_channel();
         drop(commands);
-        let (_ending, events, _session) = run(&protocol, &opening, &OpenCode, inbox);
+        let (_ending, events, _session) = run(&protocol, &opening, &OpenCode, &[], inbox);
         // The session's report alone, with no notice after it.
         assert_eq!(events.len(), 1);
         assert!(matches!(events[0], BackendEvent::SessionCreated { .. }));
+    }
+
+    /// A profile with a preamble, an arguments notice, and prompts held when `hold`.
+    struct Prefaced {
+        hold: bool,
+    }
+
+    impl AgentProfile for Prefaced {
+        fn label(&self) -> &'static str {
+            "prefaced"
+        }
+
+        fn holds_prompts(&self) -> bool {
+            self.hold
+        }
+
+        fn prompt_preamble(&self, _role: partitur_core::ToolRole) -> Option<String> {
+            Some("P".to_owned())
+        }
+
+        fn args_notice(&self, args: &[String]) -> Option<&'static str> {
+            args.is_empty().then_some("no args")
+        }
+    }
+
+    /// The prompts [`drive`] sent for `open`, on `profile`, after prompts `a` and `b`.
+    fn prompts_sent(
+        open: Open,
+        profile: &dyn AgentProfile,
+    ) -> (Vec<Vec<ContentBlock>>, Vec<BackendEvent>) {
+        let protocol = Recording::default();
+        let opening = Opening::for_test(open, "http://tools", false);
+        let (commands, inbox) = mpsc::unbounded_channel();
+        for text in ["a", "b"] {
+            let prompt = vec![PromptContent::Text(text.to_owned())];
+            commands.send(SessionCommand::Prompt(prompt)).unwrap();
+        }
+        drop(commands);
+        let (_ending, events, _session) = run(&protocol, &opening, profile, &[], inbox);
+        let mut sent = Vec::new();
+        for _ in 0..2 {
+            let prompts: Vec<_> = protocol
+                .sent()
+                .into_iter()
+                .filter_map(|sent| match sent {
+                    Sent::Prompt(prompt) => Some(prompt),
+                    _ => None,
+                })
+                .collect();
+            sent = prompts;
+            if protocol.answers.lock().unwrap().is_empty() {
+                break;
+            }
+            protocol.answer();
+        }
+        (sent, events)
+    }
+
+    #[test]
+    fn a_new_sessions_first_prompt_carries_the_preamble() {
+        let (sent, _events) = prompts_sent(Open::New, &Prefaced { hold: false });
+        assert_eq!(
+            sent,
+            [
+                vec![ContentBlock::from("P"), ContentBlock::from("a")],
+                said("b")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_loaded_session_gets_no_preamble() {
+        let open = Open::Load(BackendSessionId::new(ID));
+        let (sent, _events) = prompts_sent(open, &Prefaced { hold: false });
+        assert_eq!(sent, [said("a"), said("b")]);
+    }
+
+    #[test]
+    fn held_prompts_carry_the_preamble_only_once() {
+        let (sent, _events) = prompts_sent(Open::New, &Prefaced { hold: true });
+        assert_eq!(
+            sent,
+            [
+                vec![ContentBlock::from("P"), ContentBlock::from("a")],
+                said("b")
+            ]
+        );
+    }
+
+    #[test]
+    fn the_args_notice_follows_the_report() {
+        let (_sent, events) = prompts_sent(Open::New, &Prefaced { hold: false });
+        let notices: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                BackendEvent::SessionCreated { .. } => Some("created"),
+                BackendEvent::Update {
+                    update: AgentUpdate::Notice(notice),
+                    ..
+                } if notice == "no args" => Some("notice"),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices, ["created", "notice"]);
     }
 
     #[test]
@@ -714,7 +849,7 @@ mod tests {
         };
         let opening = Opening::for_test(Open::Load(BackendSessionId::new(ID)), "http://t", false);
         let (_commands, inbox) = mpsc::unbounded_channel();
-        let (ending, events, session) = run(&protocol, &opening, &Generic, inbox);
+        let (ending, events, session) = run(&protocol, &opening, &Generic, &[], inbox);
         assert_eq!(ending.unwrap(), Ending::AgentExited);
         assert!(matches!(
             &events[0],
