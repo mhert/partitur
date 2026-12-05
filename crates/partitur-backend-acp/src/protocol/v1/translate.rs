@@ -30,8 +30,9 @@
 //! - `current_mode_update` is dropped here: where the mode is a config option of the agent's own,
 //!   its change arrives as a `config_option_update` too. Where the legacy modes were folded into
 //!   one, the client turns the update into the option's change with [`mode_changed`] before it
-//!   gets here. So is every kind Partitur shows nothing of (compaction,
-//!   subagents' messages) and every kind this version does not know.
+//!   gets here.
+//! - Every other kind is dropped as well: those Partitur shows nothing of (compaction,
+//!   subagents' messages) and those this version does not know.
 //! - An update a subagent sent is dropped by [`observe`] when the agent's profile drops them
 //!   ([`crate::agent::dropped`]). What a subagent's tool call says about itself is still
 //!   recorded, as for any call, since the agent may ask permission for it naming only its id.

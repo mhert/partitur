@@ -24,6 +24,11 @@
 //!   completes it with the text `ok` and answers `end_turn`.
 //! - `gemini-autoedit`: as `gemini-asks`, but its sessions start in `autoEdit`, so a client
 //!   must switch them to `default` to have them ask.
+//! - `gemini-switches`: as `gemini-asks`, but every accepted `session/set_mode` sends a
+//!   `current_mode_update` naming the new mode before its answer, and a prompt sends a
+//!   `config_option_update` with the option `model` (`gemini-2.5-pro`, `gemini-2.5-flash`;
+//!   current `gemini-2.5-pro`), then a `current_mode_update` to `autoEdit`, and answers
+//!   `end_turn`.
 //!
 //! Every script exits once its client closes stdin. When `PARTITUR_FAKE_LOG` names a file, every
 //! script appends the method of each request it receives to it, one per line. When
@@ -34,11 +39,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    AgentCapabilities, AuthMethod, AuthMethodAgent, ContentBlock, ContentChunk, Implementation,
-    InitializeRequest, InitializeResponse, NewSessionRequest, NewSessionResponse, PromptRequest,
-    PromptResponse, SessionId, SessionMode, SessionModeState, SessionNotification, SessionUpdate,
-    SetSessionModeRequest, SetSessionModeResponse, StopReason, ToolCall, ToolCallContent,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    AgentCapabilities, AuthMethod, AuthMethodAgent, ConfigOptionUpdate, ContentBlock, ContentChunk,
+    CurrentModeUpdate, Implementation, InitializeRequest, InitializeResponse, NewSessionRequest,
+    NewSessionResponse, PromptRequest, PromptResponse, SessionConfigOption,
+    SessionConfigOptionCategory, SessionConfigSelectOption, SessionId, SessionMode,
+    SessionModeState, SessionNotification, SessionUpdate, SetSessionModeRequest,
+    SetSessionModeResponse, StopReason, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate,
+    ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client};
@@ -65,12 +72,19 @@ const GEMINI_MODES: [(&str, &str); 3] = [
 ];
 /// The mode Gemini CLI refuses once `security.disableYoloMode` is on.
 const YOLO: &str = "yolo";
+/// The models of the `gemini-switches` script's `model` option, the first one current.
+const GEMINI_MODELS: [&str; 2] = ["gemini-2.5-pro", "gemini-2.5-flash"];
 
 /// What the agent does, chosen by its first argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "only Gemini CLI's scripts so far; Antigravity CLI's join them"
+)]
 enum Script {
     GeminiAsks,
     GeminiAutoedit,
+    GeminiSwitches,
 }
 
 impl Script {
@@ -78,6 +92,7 @@ impl Script {
         match name {
             "gemini-asks" => Some(Self::GeminiAsks),
             "gemini-autoedit" => Some(Self::GeminiAutoedit),
+            "gemini-switches" => Some(Self::GeminiSwitches),
             _ => None,
         }
     }
@@ -85,7 +100,9 @@ impl Script {
     /// The agent's name and version in its `initialize` answer.
     fn identity(self) -> (&'static str, &'static str) {
         match self {
-            Self::GeminiAsks | Self::GeminiAutoedit => ("gemini-cli", "0.20.0"),
+            Self::GeminiAsks | Self::GeminiAutoedit | Self::GeminiSwitches => {
+                ("gemini-cli", "0.20.0")
+            }
         }
     }
 
@@ -93,7 +110,7 @@ impl Script {
     fn opening_mode(self) -> &'static str {
         match self {
             Self::GeminiAutoedit => "autoEdit",
-            Self::GeminiAsks => "default",
+            Self::GeminiAsks | Self::GeminiSwitches => "default",
         }
     }
 }
@@ -110,7 +127,7 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
     log_settings();
     let (name, version) = script.identity();
     let mode: Mode = Arc::new(Mutex::new(script.opening_mode().to_owned()));
-    let (created, changed) = (Arc::clone(&mode), mode);
+    let (created, changed, prompted) = (Arc::clone(&mode), Arc::clone(&mode), mode);
     Agent
         .v1()
         .name("fake-google")
@@ -142,9 +159,14 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
         .on_receive_request(
             async move |request: SetSessionModeRequest,
                         responder: Responder<SetSessionModeResponse>,
-                        _cx| {
+                        cx: ConnectionTo<Client>| {
                 log_method(&format!("session/set_mode {}", request.mode_id));
                 let answer = set_mode(&changed, &request);
+                if answer.is_ok() && script == Script::GeminiSwitches {
+                    let update =
+                        SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new(request.mode_id));
+                    notify(&cx, &request.session_id, update)?;
+                }
                 responder.respond_with_result(answer)
             },
             agent_client_protocol::on_receive_request!(),
@@ -154,7 +176,7 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                         responder: Responder<PromptResponse>,
                         cx: ConnectionTo<Client>| {
                 log_method("session/prompt");
-                prompt(&cx, script, &request.session_id)?;
+                prompt(&cx, script, &prompted, &request.session_id)?;
                 responder.respond(PromptResponse::new(StopReason::EndTurn))
             },
             agent_client_protocol::on_receive_request!(),
@@ -219,8 +241,25 @@ fn set_mode(mode: &Mode, request: &SetSessionModeRequest) -> Result<SetSessionMo
 }
 
 /// Sends the updates of one turn as the script says.
-fn prompt(cx: &ConnectionTo<Client>, script: Script, session: &SessionId) -> Result {
+fn prompt(cx: &ConnectionTo<Client>, script: Script, mode: &Mode, session: &SessionId) -> Result {
     match script {
+        Script::GeminiSwitches => {
+            let model = SessionConfigOption::select(
+                "model",
+                "Model",
+                GEMINI_MODELS[0],
+                GEMINI_MODELS
+                    .iter()
+                    .map(|model| SessionConfigSelectOption::new(*model, *model))
+                    .collect::<Vec<_>>(),
+            )
+            .category(SessionConfigOptionCategory::Model);
+            let update = SessionUpdate::ConfigOptionUpdate(ConfigOptionUpdate::new(vec![model]));
+            notify(cx, session, update)?;
+            "autoEdit".clone_into(&mut mode.lock().unwrap_or_else(PoisonError::into_inner));
+            let update = CurrentModeUpdate::new("autoEdit");
+            notify(cx, session, SessionUpdate::CurrentModeUpdate(update))
+        }
         Script::GeminiAsks | Script::GeminiAutoedit => {
             let call = ToolCall::new(TOOL_CALL, r#"show_svg({"svg":"<svg/>"})"#)
                 .kind(ToolKind::Other)
@@ -259,6 +298,7 @@ mod tests {
         let scripts = [
             ("gemini-asks", Script::GeminiAsks),
             ("gemini-autoedit", Script::GeminiAutoedit),
+            ("gemini-switches", Script::GeminiSwitches),
         ];
         for (name, script) in scripts {
             assert_eq!(Script::parse(name), Some(script), "{name}");

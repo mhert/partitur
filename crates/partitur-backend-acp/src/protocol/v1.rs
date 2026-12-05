@@ -23,7 +23,8 @@
 //! An agent that reports only the legacy session `modes`, with no config options, has them shown
 //! as a `mode` option ([`translate::with_modes`]), so that it is kept asking like any other: the
 //! option is set with `session/set_mode`, the answer to which is the last config reported with
-//! the new mode, and the agent's `current_mode_update` is reported as a change of that option.
+//! the new mode, and the agent's `current_mode_update` is reported as a change of that option,
+//! with the rest of the last config, since every config update stands for the whole config.
 //! An agent that offers a `mode` option of its own keeps it, and its legacy modes are ignored.
 //! Widgets stay off: no v1 agent serves them.
 //!
@@ -95,26 +96,11 @@ type FoldedModes = Arc<Mutex<Option<one::SessionModeState>>>;
 /// The config the session last reported, to answer a mode change with.
 type LastConfig = Arc<Mutex<Vec<two::SessionConfigOption>>>;
 
-/// `options` taken over into `config`: an option `config` has is replaced in its place, any
-/// other is added.
-fn replace_options(
-    config: &mut Vec<two::SessionConfigOption>,
-    options: &[two::SessionConfigOption],
-) {
-    for option in options {
-        match config
-            .iter_mut()
-            .find(|known| known.config_id == option.config_id)
-        {
-            Some(known) => known.clone_from(option),
-            None => config.push(option.clone()),
-        }
-    }
-}
-
 /// Takes `update`, if it changes the config, into `config`, the legacy modes folded in as the
-/// agent's `mode` option if it has none. `change` says the update is [`mode_changed`]'s, which
-/// carries that option alone.
+/// agent's `mode` option if it has none, and has it carry the whole config. `change` says the
+/// update is [`mode_changed`]'s, which carries the folded option alone: it replaces that option
+/// in `config`, which holds it since the session opened, and the update then carries `config`
+/// with the change, as the core takes every config update for the whole config.
 fn track_config(
     config: &Mutex<Vec<two::SessionConfigOption>>,
     folded: &Mutex<Option<one::SessionModeState>>,
@@ -125,14 +111,23 @@ fn track_config(
         return;
     };
     let mut config = lock(config);
+    let options = std::mem::take(&mut update.config_options);
     if change {
-        replace_options(&mut config, &update.config_options);
+        let replaced = config
+            .iter()
+            .map(|known| {
+                options
+                    .iter()
+                    .find(|option| option.config_id == known.config_id)
+                    .unwrap_or(known)
+                    .clone()
+            })
+            .collect();
+        *config = replaced;
     } else {
-        let options = std::mem::take(&mut update.config_options);
-        let (options, _) = with_modes(options, lock(folded).as_ref());
-        update.config_options.clone_from(&options);
-        *config = options;
+        *config = with_modes(options, lock(folded).as_ref()).0;
     }
+    update.config_options.clone_from(&config);
 }
 
 /// The parked responders of a v1 agent's permission requests.
@@ -358,10 +353,14 @@ impl Protocol for V1 {
             let answered = match change {
                 Change::Mode(request, mode) => {
                     request.block_task().await?;
-                    let mut update = match lock(&folded).as_mut() {
-                        Some(modes) => mode_changed(modes, &mode),
-                        None => return Ok(lock(&config).clone()),
-                    };
+                    // The modes stay folded once the session opened with them; were they not,
+                    // the empty change would leave the config as it is.
+                    let unchanged = two::SessionUpdate::ConfigOptionUpdate(
+                        two::ConfigOptionUpdate::new(vec![]),
+                    );
+                    let mut update = lock(&folded)
+                        .as_mut()
+                        .map_or(unchanged, |modes| mode_changed(modes, &mode));
                     track_config(&config, &folded, &mut update, true);
                     lock(&config).clone()
                 }

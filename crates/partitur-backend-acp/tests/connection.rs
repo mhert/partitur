@@ -3766,3 +3766,29 @@ fn geminis_mode_update_is_hidden_and_retry_warns() {
     assert_eq!(fake.take(2), turn[..2]);
     remove_google_files(&log);
 }
+
+#[test]
+fn geminis_own_mode_changes_are_followed_with_its_whole_config() {
+    let log = method_log();
+    let mut fake = google("gemini-switches", &log, vec![]);
+    // The agent reports the switch to asking while the session is still being opened.
+    let (session, config) = create_on_gemini(&mut fake);
+    assert_eq!(config_ids(&config), ["mode"]);
+    assert_eq!(current(&config, "mode"), Some("default"));
+    fake.prompt(&session);
+    assert_eq!(fake.next(), update(&session, AgentUpdate::TurnStarted));
+    // A config the agent reports keeps the legacy modes folded in.
+    let config = changed_config(&mut fake);
+    assert_eq!(config_ids(&config), ["model", "mode"]);
+    assert_eq!(current(&config, "mode"), Some("default"));
+    // A mode the agent changes itself is reported with the rest of the config.
+    let config = changed_config(&mut fake);
+    assert_eq!(config_ids(&config), ["model", "mode"]);
+    assert_eq!(current(&config, "model"), Some("gemini-2.5-pro"));
+    assert_eq!(current(&config, "mode"), Some("autoEdit"));
+    assert_eq!(
+        fake.next(),
+        update(&session, AgentUpdate::TurnEnded(StopReason::EndTurn))
+    );
+    remove_google_files(&log);
+}
