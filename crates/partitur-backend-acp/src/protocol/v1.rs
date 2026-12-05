@@ -307,8 +307,10 @@ impl Protocol for V1 {
         };
         let (config, kept) =
             with_modes(translate_config(config.unwrap_or_default()), modes.as_ref());
-        *lock(&self.folded) = kept;
+        // The config first: a mode change arriving between the two finds the folded option in
+        // it, or no folded modes at all.
         lock(&self.config).clone_from(&config);
+        *lock(&self.folded) = kept;
         Ok(Opened {
             id: two::SessionId::new(id.0.to_string()),
             config,

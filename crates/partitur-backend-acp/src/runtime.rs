@@ -327,8 +327,8 @@ pub(crate) fn role_folder(role: ToolRole) -> &'static str {
 /// platform's own Gemini CLI system settings when that file is there and holds JSON. A file
 /// that already holds its contents is left alone, so its modification time tells when they
 /// last changed; a changed one is written beside it and renamed over it, so an agent starting
-/// meanwhile never reads half of it. An old
-/// shared file that cannot be removed is only logged: no agent is pointed at it any more.
+/// meanwhile never reads half of it. An old shared file that cannot be removed is only logged:
+/// no agent is pointed at it any more.
 ///
 /// # Errors
 ///
