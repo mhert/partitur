@@ -785,9 +785,6 @@ mod tests {
                 })
                 .collect();
             sent = prompts;
-            if protocol.answers.lock().unwrap().is_empty() {
-                break;
-            }
             protocol.answer();
         }
         (sent, events)
@@ -795,6 +792,7 @@ mod tests {
 
     #[test]
     fn a_new_sessions_first_prompt_carries_the_preamble() {
+        assert_eq!(Prefaced { hold: false }.label(), "prefaced");
         let (sent, _events) = prompts_sent(Open::New, &Prefaced { hold: false });
         assert_eq!(
             sent,
