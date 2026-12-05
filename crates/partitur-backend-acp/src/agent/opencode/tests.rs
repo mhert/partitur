@@ -692,29 +692,6 @@ fn a_foreign_partitur_prefixed_tool_asks_and_keeps_its_name() {
 }
 
 #[test]
-fn the_tool_names_of_a_role_are_its_catalog_and_workflow_tools() {
-    let plain = partiturs_tool_names(Some(ToolRole::Plain));
-    let orchestrator = partiturs_tool_names(Some(ToolRole::Orchestrator));
-    let every = partiturs_tool_names(None);
-    assert!(plain.contains(&"propose_session"));
-    assert!(!plain.contains(&"propose_children"));
-    assert!(orchestrator.contains(&"propose_children"));
-    assert!(!orchestrator.contains(&"propose_session"));
-    for name in plain.iter().chain(&orchestrator) {
-        assert!(every.contains(name), "{name}");
-    }
-    let run_level = workflow::tools(true).len() > workflow::tools(false).len();
-    assert!(run_level);
-    for tool in workflow::tools(true) {
-        assert!(every.contains(&tool.name), "{}", tool.name);
-        assert!(orchestrator.contains(&tool.name), "{}", tool.name);
-    }
-    for tool in workflow::tools(false) {
-        assert!(plain.contains(&tool.name), "{}", tool.name);
-    }
-}
-
-#[test]
 fn partiturs_tools_get_their_mcp_name() {
     assert_eq!(
         name_of(&OpenCode.adapt_update(call("partitur_ask_user"))),

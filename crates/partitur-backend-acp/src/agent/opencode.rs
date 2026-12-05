@@ -55,11 +55,10 @@
 use std::path::Path;
 
 use agent_client_protocol::v2::schema as two;
-use partitur_core::ToolName;
-use partitur_core::{TOOL_SERVER, ToolRole, workflow};
+use partitur_core::{TOOL_SERVER, ToolRole};
 use serde_json::{Map, Value};
 
-use super::{AgentProfile, Asking, ProcessStart};
+use super::{AgentProfile, Asking, ProcessStart, partiturs_tool_names};
 use crate::runtime::{INSTRUCTIONS_FILE, role_folder};
 
 /// The name opencode gives itself in its `initialize` answer.
@@ -271,20 +270,6 @@ fn unasked_permissions(role: ToolRole) -> Map<String, Value> {
         permissions.insert(format!("{TOOL_SERVER}_{name}"), Value::from("allow"));
     }
     permissions
-}
-
-/// The names of Partitur's own tools a session in `role` is offered: every [`ToolName`]
-/// offered to `role`, then the workflow tools. `None` stands for every role, the union of all
-/// of them.
-fn partiturs_tool_names(role: Option<ToolRole>) -> Vec<&'static str> {
-    let catalog = ToolName::ALL
-        .into_iter()
-        .filter(|tool| role.is_none_or(|role| tool.is_offered_to(role)))
-        .map(ToolName::as_str);
-    let workflow = workflow::tools(role.is_none_or(|role| role == ToolRole::Orchestrator))
-        .into_iter()
-        .map(|tool| tool.name);
-    catalog.chain(workflow).collect()
 }
 
 /// Partitur's permissions for a session in `role` that decide over every other rule: `ask` for

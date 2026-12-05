@@ -5,11 +5,12 @@
     clippy::indexing_slicing
 )]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use super::*;
+use crate::runtime::AcpConfig;
 
 fn folder() -> PathBuf {
     PathBuf::from("/instructions/plain")
@@ -130,6 +131,14 @@ fn partiturs_tools_are_allowed() {
 }
 
 #[test]
+fn the_platform_settings_path_is_this_systems() {
+    assert_eq!(
+        platform_settings_path(),
+        platform_settings_path_for(std::env::consts::OS)
+    );
+}
+
+#[test]
 fn the_platform_settings_path_follows_the_os() {
     assert_eq!(
         platform_settings_path_for("linux"),
@@ -156,5 +165,211 @@ fn the_platform_include_directories_are_kept() {
     assert_eq!(
         value["context"]["includeDirectories"],
         json!(["/x", "/instructions/plain"])
+    );
+}
+
+#[test]
+fn gemini_is_chosen_by_its_name() {
+    assert_eq!(
+        crate::agent::for_agent(Some("gemini-cli")).label(),
+        "gemini"
+    );
+    assert_eq!(Gemini.agent_name(), Some(GEMINI_NAME));
+    // The name is matched exactly.
+    assert_eq!(crate::agent::for_agent(Some("Gemini")).label(), "generic");
+}
+
+/// What Gemini's profile starts a process for `config` in `role` with.
+fn process_env_of(config: &AcpConfig, role: ToolRole) -> Vec<(String, String)> {
+    let configured = |_: &str| Some("/inherited/settings.json".to_owned());
+    Gemini.process_env(&ProcessStart {
+        config,
+        role,
+        tools_url: "http://tools/s",
+        inherited: &configured,
+    })
+}
+
+#[test]
+fn the_process_gets_the_roles_settings_file() {
+    let config = AcpConfig {
+        instructions_dir: Some(PathBuf::from("/data/agent-instructions")),
+        env: vec![(SETTINGS_VAR.to_owned(), "/mine/settings.json".to_owned())],
+        ..AcpConfig::default()
+    };
+    let file = Path::new("/data/agent-instructions")
+        .join("child")
+        .join("gemini-settings.json");
+    // A configured or inherited value is replaced.
+    assert_eq!(
+        process_env_of(&config, ToolRole::Child),
+        [(
+            "GEMINI_CLI_SYSTEM_SETTINGS_PATH".to_owned(),
+            file.display().to_string()
+        )]
+    );
+    assert_eq!(SETTINGS_VAR, "GEMINI_CLI_SYSTEM_SETTINGS_PATH");
+}
+
+#[test]
+fn no_instructions_folder_means_no_settings() {
+    let config = AcpConfig {
+        instructions_dir: None,
+        ..AcpConfig::default()
+    };
+    assert!(process_env_of(&config, ToolRole::Plain).is_empty());
+}
+
+#[test]
+fn partiturs_tools_are_named_from_their_titles() {
+    for (title, name) in [
+        (r#"show_svg({"svg":"<svg/>"})"#, "mcp__partitur__show_svg"),
+        ("ask_user (partitur MCP Server)", "mcp__partitur__ask_user"),
+        ("propose_children()", "mcp__partitur__propose_children"),
+    ] {
+        assert_eq!(gemini_tool_name(title), Some(name.to_owned()), "{title}");
+        assert_eq!(Gemini.titled_tool_name(title), Some(name.to_owned()));
+    }
+}
+
+#[test]
+fn a_foreign_servers_tool_keeps_its_title_when_the_server_is_named() {
+    assert_eq!(gemini_tool_name("show_svg (other MCP Server)"), None);
+    assert_eq!(gemini_tool_name("show_svg (partiturs MCP Server)"), None);
+    assert_eq!(gemini_tool_name("show_svg(partitur MCP Server)"), None);
+}
+
+#[test]
+fn an_unknown_tool_keeps_its_title() {
+    for title in [
+        "read_file(a.txt)",
+        "nonesuch (partitur MCP Server)",
+        "show_svg",
+        "show_svg(",
+        "show_svg)",
+        "(show_svg)",
+        "",
+    ] {
+        assert_eq!(gemini_tool_name(title), None, "{title}");
+    }
+}
+
+fn message(text: &str) -> two::SessionUpdate {
+    two::SessionUpdate::AgentMessageChunk(two::ContentChunk::new(text.into(), "m"))
+}
+
+fn thought(text: &str) -> two::ContentChunk {
+    two::ContentChunk::new(text.into(), "m")
+}
+
+#[test]
+fn mode_updates_are_not_shown() {
+    assert!(Gemini.drops_update(&message("[MODE_UPDATE] default")));
+    assert!(!Gemini.drops_update(&message("[MODE_UPDATE]default")));
+    assert!(!Gemini.drops_update(&message("The mode is [MODE_UPDATE] default")));
+    let thinking = two::SessionUpdate::AgentThoughtChunk(thought("[MODE_UPDATE] default"));
+    assert!(!Gemini.drops_update(&thinking));
+    let image = two::ContentBlock::Image(two::ImageContent::new("", "image/png"));
+    let image = two::SessionUpdate::AgentMessageChunk(two::ContentChunk::new(image, "m"));
+    assert!(!Gemini.drops_update(&image));
+    // No other profile drops it.
+    assert!(!crate::agent::generic::Generic.drops_update(&message("[MODE_UPDATE] default")));
+}
+
+/// The warning a retry shows, with `description`.
+fn retrying(description: &str) -> two::SessionUpdate {
+    two::SessionUpdate::Notice(
+        two::Notice::new(
+            two::NoticeSeverity::Warning,
+            "The model is unreachable, retrying",
+        )
+        .description(description.to_owned()),
+    )
+}
+
+#[test]
+fn retries_show_as_a_warning() {
+    let text = "[Retry 1/3] fetch failed. Retrying in 5s...";
+    assert_eq!(
+        Gemini.adapt_update(two::SessionUpdate::AgentThoughtChunk(thought(text))),
+        retrying(text)
+    );
+    let meta = two::Meta::from_iter([("retry".to_owned(), json!(true))]);
+    let marked = thought("Quota exceeded").meta(meta);
+    assert_eq!(
+        Gemini.adapt_update(two::SessionUpdate::AgentThoughtChunk(marked)),
+        retrying("Quota exceeded")
+    );
+    // Any other thought, and a retry marked `false`, stay thoughts.
+    let not = two::Meta::from_iter([("retry".to_owned(), json!(false))]);
+    for chunk in [
+        thought("Thinking about [Retry 1/3]"),
+        thought("plain").meta(not),
+    ] {
+        let update = two::SessionUpdate::AgentThoughtChunk(chunk);
+        assert_eq!(Gemini.adapt_update(update.clone()), update);
+    }
+    let image = two::ContentBlock::Image(two::ImageContent::new("", "image/png"));
+    let update = two::SessionUpdate::AgentThoughtChunk(two::ContentChunk::new(image, "m"));
+    assert_eq!(Gemini.adapt_update(update.clone()), update);
+    // A message is never a retry.
+    assert_eq!(Gemini.adapt_update(message(text)), message(text));
+}
+
+#[test]
+fn a_call_of_partiturs_tool_is_titled_by_its_name() {
+    let call = |kind: Option<two::ToolKind>| {
+        let call = two::ToolCallUpdate::new("t1").title(r#"show_svg({"svg":"<svg/>"})"#.to_owned());
+        match kind {
+            Some(kind) => call.kind(kind),
+            None => call,
+        }
+    };
+    for kind in [None, Some(two::ToolKind::Other)] {
+        let two::SessionUpdate::ToolCallUpdate(renamed) =
+            Gemini.adapt_update(two::SessionUpdate::ToolCallUpdate(call(kind)))
+        else {
+            panic!("no tool call");
+        };
+        assert_eq!(
+            renamed.title.value().map(String::as_str),
+            Some("mcp__partitur__show_svg")
+        );
+        assert_eq!(
+            renamed.name.value().map(String::as_str),
+            Some("mcp__partitur__show_svg")
+        );
+    }
+    // A built-in tool's call, and one without a title, keep theirs.
+    let read = two::SessionUpdate::ToolCallUpdate(call(Some(two::ToolKind::Read)));
+    assert_eq!(Gemini.adapt_update(read.clone()), read);
+    let untitled = two::SessionUpdate::ToolCallUpdate(two::ToolCallUpdate::new("t1"));
+    assert_eq!(Gemini.adapt_update(untitled.clone()), untitled);
+    let foreign = two::SessionUpdate::ToolCallUpdate(
+        two::ToolCallUpdate::new("t1").title("read_file(a.txt)".to_owned()),
+    );
+    assert_eq!(Gemini.adapt_update(foreign.clone()), foreign);
+}
+
+#[test]
+fn gemini_keeps_the_default_hooks() {
+    assert_eq!(Gemini.asking(), crate::agent::Asking::ByConfigOptions);
+    assert!(Gemini.registers_tools_in_session());
+    assert!(Gemini.subagent_marker().is_none());
+    assert_eq!(Gemini.orchestrator_restart_args(&[]), None);
+}
+
+#[test]
+fn the_platform_memory_file_names_are_kept_once() {
+    let base = json!({"context": {"fileName": ["TEAM.md", "GEMINI.md", "TEAM.md", 1]}});
+    let value = settings(Some(&base));
+    assert_eq!(
+        value["context"]["fileName"],
+        json!([
+            "GEMINI.md",
+            "AGENTS.md",
+            "partitur.instructions.md",
+            "TEAM.md"
+        ])
     );
 }

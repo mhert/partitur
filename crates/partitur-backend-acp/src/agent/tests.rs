@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use partitur_core::ToolRole;
+use partitur_core::{ToolRole, workflow};
 
 use super::copilot::{Copilot, EXCLUDED_FOR_ORCHESTRATOR, INSTRUCTIONS_DIRS_VAR};
 use super::generic::Generic;
@@ -26,7 +26,8 @@ fn every_named_profile_is_chosen_by_its_name() {
         [
             ("@agentclientprotocol/claude-agent-acp", "claude"),
             ("Copilot", "copilot"),
-            ("OpenCode", "opencode")
+            ("OpenCode", "opencode"),
+            ("gemini-cli", "gemini")
         ]
     );
     for (name, label) in named {
@@ -159,6 +160,13 @@ fn the_process_gets_every_profiles_variables() {
                     Some("http://tools")
                 )
             ),
+            (
+                "GEMINI_CLI_SYSTEM_SETTINGS_PATH".to_owned(),
+                plain_dir()
+                    .join("gemini-settings.json")
+                    .display()
+                    .to_string()
+            ),
         ]
     );
 }
@@ -286,5 +294,28 @@ fn a_profile_has_no_preamble_and_no_args_notice_by_default() {
     for profile in PROFILES {
         assert_eq!(profile.prompt_preamble(ToolRole::Plain), None);
         assert_eq!(profile.args_notice(&[]), None);
+    }
+}
+
+#[test]
+fn the_tool_names_of_a_role_are_its_catalog_and_workflow_tools() {
+    let plain = partiturs_tool_names(Some(ToolRole::Plain));
+    let orchestrator = partiturs_tool_names(Some(ToolRole::Orchestrator));
+    let every = partiturs_tool_names(None);
+    assert!(plain.contains(&"propose_session"));
+    assert!(!plain.contains(&"propose_children"));
+    assert!(orchestrator.contains(&"propose_children"));
+    assert!(!orchestrator.contains(&"propose_session"));
+    for name in plain.iter().chain(&orchestrator) {
+        assert!(every.contains(name), "{name}");
+    }
+    let run_level = workflow::tools(true).len() > workflow::tools(false).len();
+    assert!(run_level);
+    for tool in workflow::tools(true) {
+        assert!(every.contains(&tool.name), "{}", tool.name);
+        assert!(orchestrator.contains(&tool.name), "{}", tool.name);
+    }
+    for tool in workflow::tools(false) {
+        assert!(plain.contains(&tool.name), "{}", tool.name);
     }
 }

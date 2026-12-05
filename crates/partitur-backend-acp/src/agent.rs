@@ -4,7 +4,8 @@
 //! calls instead of knowing any agent. Every hook's default is the behaviour of an agent that
 //! speaks ACP as it is, so a profile overrides only what differs for its agent: [`Generic`]
 //! overrides nothing, [`Claude`] overrides what Claude Code's ACP adapter needs, [`Copilot`]
-//! what GitHub Copilot CLI needs, and [`OpenCode`] what opencode needs.
+//! what GitHub Copilot CLI needs, [`OpenCode`] what opencode needs, and [`Gemini`] what Gemini
+//! CLI needs.
 //!
 //! A session's profile is chosen from the agent's `initialize` answer, whichever protocol
 //! version it speaks ([`for_agent`]), by the name the agent gives itself there. The first
@@ -16,12 +17,15 @@
 //! | `@agentclientprotocol/claude-agent-acp` | [`Claude`]  |
 //! | `Copilot`                               | [`Copilot`] |
 //! | `OpenCode`                              | [`OpenCode`] |
+//! | `gemini-cli`                            | [`Gemini`]  |
 //! | anything else, or none                  | [`Generic`] |
 //!
 //! Until that answer arrives a connection uses [`Generic`]. Two helpers apply a profile's hooks
 //! where more than the hook is involved: [`dropped`] tells whether an update is dropped as a
 //! subagent's, and [`restart_args`] whether an orchestrator's agent is started again, and with
-//! which arguments.
+//! which arguments. An update the agent sends for its own use rather than to be shown, such as
+//! Gemini CLI's `[MODE_UPDATE]` message, is dropped by [`AgentProfile::drops_update`] before
+//! the profile adapts any update.
 //!
 //! Two hooks serve an agent that takes no `_meta` for its instructions or needs a flag:
 //! [`AgentProfile::prompt_preamble`] is text put ahead of the first prompt of a session the
@@ -38,7 +42,8 @@
 //! ([`process_env`]), which win over a configured one of the same name, and the `initialize`
 //! carries every profile's `_meta` keys ([`initialize_meta`]). Each agent is expected to ignore
 //! the others'. So every agent's process, and every command it runs, inherits opencode's
-//! `OPENCODE_CONFIG_CONTENT`, with that session's tools URL in it.
+//! `OPENCODE_CONFIG_CONTENT`, with that session's tools URL in it, and Gemini CLI's
+//! `GEMINI_CLI_SYSTEM_SETTINGS_PATH`, naming the settings file of that session's role.
 
 pub(crate) mod claude;
 pub(crate) mod copilot;
@@ -47,7 +52,7 @@ pub(crate) mod generic;
 pub(crate) mod opencode;
 
 use agent_client_protocol::v2::schema as two;
-use partitur_core::{TOOL_SERVER, ToolRole};
+use partitur_core::{TOOL_SERVER, ToolName, ToolRole, workflow};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -55,13 +60,14 @@ use crate::runtime::AcpConfig;
 
 use claude::Claude;
 use copilot::Copilot;
+use gemini::Gemini;
 use generic::Generic;
 use opencode::OpenCode;
 
 /// Every profile, in the order their contributions before `initialize` are made, the one
 /// place a new profile is added: [`for_agent`] chooses from it by
-/// [`AgentProfile::agent_name`], with [`Generic`] for a name none of them gives.
-const PROFILES: [&dyn AgentProfile; 4] = [&Claude, &Copilot, &OpenCode, &Generic];
+/// [`AgentProfile::matches_name`], with [`Generic`] for a name none of them matches.
+const PROFILES: [&dyn AgentProfile; 5] = [&Claude, &Copilot, &OpenCode, &Gemini, &Generic];
 
 /// What a session's process is started for, before the agent is known.
 pub(crate) struct ProcessStart<'a> {
@@ -92,7 +98,7 @@ impl ProcessStart<'_> {
 /// What Partitur does differently for one agent. Every hook has the behaviour of an agent that
 /// speaks ACP as it is; a profile overrides only what differs.
 pub(crate) trait AgentProfile: Send + Sync + 'static {
-    /// The profile's name in logs: "claude", "copilot", "opencode", "generic".
+    /// The profile's name in logs: "claude", "copilot", "opencode", "gemini", "generic".
     fn label(&self) -> &'static str;
 
     /// The `agentInfo.name` of the agent this profile is for, in its `initialize` answer;
@@ -130,6 +136,13 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
     /// `systemPrompt.append` with the instructions of the role).
     fn session_meta(&self, _role: ToolRole) -> Option<two::Meta> {
         None
+    }
+
+    /// Whether the update is the agent's own bookkeeping rather than anything to show, and is
+    /// dropped before [`AgentProfile::adapt_update`] sees it (Gemini CLI's `[MODE_UPDATE]`
+    /// message).
+    fn drops_update(&self, _update: &two::SessionUpdate) -> bool {
+        false
     }
 
     /// The update as the generic mapping should read it (Claude: the name from
@@ -255,6 +268,20 @@ pub(crate) fn partitur_tool_name(named: &str) -> Option<String> {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
     partiturs.then(|| format!("mcp__{TOOL_SERVER}__{tool}"))
+}
+
+/// The names of Partitur's own tools a session in `role` is offered: every [`ToolName`]
+/// offered to `role`, then the workflow tools. `None` stands for every role, the union of all
+/// of them.
+pub(crate) fn partiturs_tool_names(role: Option<ToolRole>) -> Vec<&'static str> {
+    let catalog = ToolName::ALL
+        .into_iter()
+        .filter(|tool| role.is_none_or(|role| tool.is_offered_to(role)))
+        .map(ToolName::as_str);
+    let workflow = workflow::tools(role.is_none_or(|role| role == ToolRole::Orchestrator))
+        .into_iter()
+        .map(|tool| tool.name);
+    catalog.chain(workflow).collect()
 }
 
 /// The environment of a process started for `start`: the configured variables, then every

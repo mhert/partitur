@@ -170,7 +170,8 @@ pub(crate) struct FollowUp {
 }
 
 /// Forwards one notification to the core, read as `profile` adapts it, or holds it back while
-/// the gate is closed. A notification for another session is dropped.
+/// the gate is closed. A notification for another session is dropped, and so is one `profile`
+/// drops as the agent's own bookkeeping ([`AgentProfile::drops_update`]).
 ///
 /// A state update reports the number of items its background list names, when that changed,
 /// before what the state itself means: the `idle` that ends a turn while background work
@@ -194,6 +195,9 @@ pub(crate) fn forward(
         return follow_up;
     }
     let update = notification.update;
+    if profile.drops_update(&update) {
+        return follow_up;
+    }
     if gate.open {
         if let SessionUpdate::StateUpdate(state) = &update
             && let Some(count) = gate.state.background(state)
