@@ -185,7 +185,8 @@ fn models<'a>(app: &App, project: &ProjectId, ui: &SettingsUi) -> Element<'a, Me
 }
 
 /// The sub-block of `each`: its name, a checkbox per model, a note when there are none to
-/// pick from yet and, for a configured backend, the field that adds a model.
+/// pick from yet (`loading…` while its models are being found, else that none were reported)
+/// and, for a configured backend, the field that adds a model.
 fn model_block<'a>(
     project: &ProjectId,
     each: &ModelBlock,
@@ -219,7 +220,9 @@ fn model_block<'a>(
     if !each.configured {
         return block.into();
     }
-    if !each.cached {
+    if each.loading {
+        block = block.push(text("loading…").size(theme::SMALL).style(style::muted));
+    } else if !each.cached {
         block = block.push(
             text("No models reported yet")
                 .size(theme::SMALL)
@@ -280,9 +283,10 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use partitur_core::testing::Call;
     use partitur_core::{
-        AppliedConfig, ConfigSnapshot, ProjectEdit, ProjectProblem, ProjectProblemAt,
-        ProjectSnapshot, ProjectValues, SettingsLayer,
+        AppliedConfig, BackendEvent, ConfigSnapshot, ProjectEdit, ProjectProblem, ProjectProblemAt,
+        ProjectSnapshot, ProjectValues, SessionFailure, SettingsLayer,
     };
 
     use super::*;
@@ -505,11 +509,49 @@ mod tests {
     }
 
     #[test]
+    fn a_probed_backend_says_loading() {
+        let mut values = ProjectValues::default();
+        values.project.backends = Some(vec!["work".to_owned()]);
+        let on = on_project_over(config(), &["api"], |project| Ok(snapshot(project, values)));
+        let mut ui = on.page_alone(Scope::Project);
+        assert!(ui.find("loading…").is_ok());
+        assert!(ui.find("No models reported yet").is_err());
+        assert!(ui.find(add_id(&backend_id("work"))).is_ok());
+    }
+
+    #[test]
     fn nothing_cached_says_so_and_offers_add_model() {
-        let on = holding(Some(&["work"]), None);
+        let mut values = ProjectValues::default();
+        values.project.backends = Some(vec!["work".to_owned()]);
+        let mut on = on_project_over(config(), &["api"], |project| Ok(snapshot(project, values)));
+        let work = backend_id("work");
+        let (request, session) = on
+            .open
+            .plain
+            .backend
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|call| match call {
+                Call::NewSession {
+                    request,
+                    session,
+                    backend,
+                    ..
+                } if backend == work => Some((request, session)),
+                _ => None,
+            })
+            .unwrap();
+        let failed = BackendEvent::RequestFailed {
+            request,
+            session,
+            error: SessionFailure::RequestFailed("no agent".into()),
+        };
+        let _task = app_update(&mut on.open.plain.state, Message::Backend(failed));
         let mut ui = on.page_alone(Scope::Project);
         assert!(ui.find("No models reported yet").is_ok());
-        assert!(ui.find(add_id(&backend_id("work"))).is_ok());
+        assert!(ui.find("loading…").is_err());
+        assert!(ui.find(add_id(&work)).is_ok());
         assert!(ui.find("Add").is_ok());
     }
 

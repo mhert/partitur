@@ -59,6 +59,9 @@ pub struct ModelBlock {
     /// Whether `config.toml` has the backend; a block of one it does not have only lets its
     /// `models` entries be unchecked.
     pub configured: bool,
+    /// Whether nothing is cached for the backend and its probe is finding its models; while
+    /// a renewal runs, the cached rows show and this is false.
+    pub loading: bool,
 }
 
 /// One row of a backend's model checklist.
@@ -152,6 +155,8 @@ impl App {
                 ),
                 cached: self.cached_models(&info.id).is_some(),
                 configured: true,
+                loading: self.cached_models(&info.id).is_none()
+                    && self.probe_finds_models(&info.id),
             })
             .collect()
     }
@@ -410,6 +415,7 @@ fn unconfigured_blocks(configured: &[BackendInfo], models: &[String]) -> Vec<Mod
             name: name.to_owned(),
             cached: false,
             configured: false,
+            loading: false,
         });
     }
     blocks

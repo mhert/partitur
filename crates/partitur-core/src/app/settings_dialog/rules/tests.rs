@@ -452,6 +452,7 @@ fn model_blocks_follow_the_allowed_backends() {
             rows: Vec::new(),
             cached: false,
             configured: true,
+            loading: true,
         }
     );
 
@@ -481,6 +482,7 @@ fn a_cached_model_is_written_by_its_id() {
             ],
             cached: true,
             configured: true,
+            loading: false,
         }
     );
     page.toggle_model(&work(), "opus-id");
@@ -537,6 +539,7 @@ fn an_uncached_entry_stays_a_checked_row() {
             rows: vec![row("legacy", "legacy", true)],
             cached: false,
             configured: true,
+            loading: true,
         }
     );
     page.toggle_model(&work(), "LEGACY");
@@ -815,6 +818,7 @@ fn a_models_entry_of_a_renamed_backend_gets_a_block_to_uncheck() {
             rows: vec![row("a", "a", true)],
             cached: false,
             configured: false,
+            loading: false,
         }
     );
     page.toggle_model(&work(), "a");
@@ -1150,4 +1154,57 @@ fn a_row_whose_backend_leaves_config_closes_its_probe() {
     page.config_changes_to(&["work"]);
 
     assert!(page.closed().contains(&private_probe));
+}
+
+#[test]
+fn a_probed_backend_is_loading_until_its_models_arrive() {
+    let mut page = opened(None, None);
+
+    let blocks = page.blocks();
+    assert!(blocks.iter().all(|block| block.loading && !block.cached));
+
+    page.answer_create("work", model_options(&["opus"]));
+
+    let blocks = page.blocks();
+    assert!(!blocks[0].loading);
+    assert!(blocks[0].cached);
+    assert!(blocks[1].loading);
+}
+
+#[test]
+fn a_failed_probe_is_not_loading() {
+    let mut page = opened(None, None);
+
+    page.fail_create("private");
+
+    let block = &page.blocks()[1];
+    assert!(!block.loading);
+    assert!(!block.cached);
+}
+
+#[test]
+fn cached_models_show_while_a_probe_runs() {
+    let mut page = opened(None, None);
+    let now = page.fixture.clock.now();
+    page.fixture
+        .app
+        .model_cache
+        .record(&work(), &model_options(&["opus"]), now);
+
+    let block = &page.blocks()[0];
+    assert!(block.cached);
+    assert!(!block.loading);
+}
+
+#[test]
+fn an_unconfigured_block_is_never_loading() {
+    let page = opened(Some(&["work"]), Some(&["ghost/x"]));
+
+    let blocks = page.blocks();
+    let ghost = blocks
+        .iter()
+        .find(|block| block.backend.as_str() == "ghost")
+        .unwrap();
+    assert!(!ghost.configured);
+    assert!(!ghost.loading);
 }
