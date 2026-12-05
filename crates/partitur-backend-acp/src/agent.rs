@@ -24,9 +24,10 @@
 //! Until that answer arrives a connection uses [`Generic`]. Two helpers apply a profile's hooks
 //! where more than the hook is involved: [`dropped`] tells whether an update is dropped as a
 //! subagent's, and [`restart_args`] whether an orchestrator's agent is started again, and with
-//! which arguments. An update the agent sends for its own use rather than to be shown, such as
-//! Gemini CLI's `[MODE_UPDATE]` message, is dropped by [`AgentProfile::drops_update`] before
-//! the profile adapts any update.
+//! which arguments, those of [`AgentProfile::uninstructed_orchestrator_args`] first when its
+//! instructions folder could not be written. An update the agent sends for its own use rather
+//! than to be shown, such as Gemini CLI's `[MODE_UPDATE]` message, is dropped by
+//! [`AgentProfile::drops_update`] before the profile adapts any update.
 //!
 //! Two hooks serve an agent that takes no `_meta` for its instructions or needs a flag:
 //! [`AgentProfile::prompt_preamble`] is text put ahead of the first prompt of a session the
@@ -200,6 +201,15 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
         None
     }
 
+    /// The arguments an orchestrator's agent, started with `args`, must be started again with
+    /// when its instructions folder could not be written, so that it cannot edit files or run
+    /// commands without the files Partitur writes for it (Gemini CLI's `--approval-mode plan`);
+    /// `None` when `args` already keep it from them, or when this agent needs nothing beyond
+    /// [`AgentProfile::orchestrator_restart_args`].
+    fn uninstructed_orchestrator_args(&self, _args: &[String]) -> Option<Vec<String>> {
+        None
+    }
+
     /// The instructions for a session in `role`, if this agent gets them as text ahead of the
     /// first prompt of a session it creates, as it has no `_meta` to take them in.
     fn prompt_preamble(&self, _role: ToolRole) -> Option<String> {
@@ -253,17 +263,55 @@ pub(crate) fn dropped(profile: &dyn AgentProfile, update: &impl Serialize) -> bo
 }
 
 /// The arguments a session in `role` on `profile`, started with `args`, must be started again
-/// with: for an orchestrator, its profile's [`AgentProfile::orchestrator_restart_args`]; else
-/// `None`, as children and plain sessions start once, unchanged.
+/// with: for an orchestrator, its profile's [`AgentProfile::uninstructed_orchestrator_args`]
+/// when its instructions folder could not be written (`uninstructed`) and the profile answers,
+/// else its profile's [`AgentProfile::orchestrator_restart_args`]; `None` for any other role,
+/// as children and plain sessions start once, unchanged.
 pub(crate) fn restart_args(
     profile: &dyn AgentProfile,
     role: ToolRole,
+    uninstructed: bool,
     args: &[String],
 ) -> Option<Vec<String>> {
     if role != ToolRole::Orchestrator {
         return None;
     }
-    profile.orchestrator_restart_args(args)
+    uninstructed
+        .then(|| profile.uninstructed_orchestrator_args(args))
+        .flatten()
+        .or_else(|| profile.orchestrator_restart_args(args))
+}
+
+/// The value the last selection of `flag` in `args` gives it, `<flag> <value>` or
+/// `<flag>=<value>`; `None` when `args` select none. A later selection overrides an earlier one,
+/// and a `<flag>` that ends the arguments selects nothing.
+pub(crate) fn last_selection<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+    let last = args.iter().enumerate().rev().find_map(|(at, arg)| {
+        if arg == flag {
+            Some(args.get(at + 1).map(String::as_str))
+        } else {
+            arg.strip_prefix(flag)?.strip_prefix('=').map(Some)
+        }
+    });
+    last.flatten()
+}
+
+/// `args` without any selection of `flag`: every `<flag> <value>` pair, `<flag>=<value>` and
+/// trailing `<flag>`, the others kept in order.
+pub(crate) fn without_flag(args: &[String], flag: &str) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == flag {
+            rest.next();
+        } else if arg
+            .strip_prefix(flag)
+            .is_none_or(|tail| !tail.starts_with('='))
+        {
+            kept.push(arg.clone());
+        }
+    }
+    kept
 }
 
 /// The name the core knows a tool of Partitur's MCP server ([`TOOL_SERVER`]) by that an agent

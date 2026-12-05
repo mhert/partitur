@@ -34,7 +34,8 @@
 //!
 //! An orchestrator must not edit files or run commands. Its permission requests for that are
 //! denied, but an agent may act without asking, so an orchestrator whose profile says so is
-//! also started again with arguments that keep it from them ([`crate::agent::restart_args`]).
+//! also started again with arguments that keep it from them, as is one whose profile asks for
+//! that only when the instructions folder could not be written ([`crate::agent::restart_args`]).
 //! The profile is known only from the `initialize` answer, so a client that finds an
 //! orchestrator whose profile asks for that opens no session: it ends the connection, which
 //! ends the process as any session's end does, and leaves [`Ending::Restart`] with those
@@ -221,7 +222,8 @@ impl ConnectTo<Agent> for V1Client {
                 let profile = for_agent(agent.map(|agent| agent.name.as_str()));
                 tracing::debug!(profile = profile.label(), "agent profile");
                 *lock(&shared.profile) = profile;
-                if let Some(args) = restart_args(profile, opening.role, &args) {
+                if let Some(args) = restart_args(profile, opening.role, opening.uninstructed, &args)
+                {
                     opening.end(Ending::Restart(args));
                     return Ok(());
                 }

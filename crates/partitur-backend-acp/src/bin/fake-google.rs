@@ -47,7 +47,8 @@
 //!   `mcp_partitur_show_svg`, completes it with the text `ok` and answers `end_turn`.
 //!
 //! Every script exits once its client closes stdin. When `PARTITUR_FAKE_LOG` names a file, every
-//! script appends the method of each request it receives to it, one per line. When
+//! script appends a line `ARGS <json>` on start, as `antigravity-asks` does, and the method of
+//! each request it receives, one per line. When
 //! `PARTITUR_FAKE_AGENT_NAME` is set, its value is the agent's name in the `initialize` answer.
 
 use std::error::Error;
@@ -94,7 +95,7 @@ const GEMINI_MODES: [(&str, &str); 3] = [
 ];
 /// The mode Gemini CLI refuses once `security.disableYoloMode` is on.
 const YOLO: &str = "yolo";
-/// What the fake Antigravity CLI logs its arguments after.
+/// What every script logs its arguments after.
 const ARGS_LINE: &str = "ARGS ";
 /// What it logs a prompt's content blocks after.
 const PROMPT_BLOCKS_LINE: &str = "PROMPT_BLOCKS ";
@@ -162,10 +163,9 @@ type Mode = Arc<Mutex<String>>;
 async fn main() -> std::result::Result<(), Box<dyn Error>> {
     let name = std::env::args().nth(1).unwrap_or_default();
     let script = Script::parse(&name).ok_or_else(|| format!("unknown script {name:?}"))?;
-    if script.is_antigravity() {
-        let args: Vec<String> = std::env::args().skip(2).collect();
-        log_method(&format!("{ARGS_LINE}{}", serde_json::json!(args)));
-    } else {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    log_method(&format!("{ARGS_LINE}{}", serde_json::json!(args)));
+    if !script.is_antigravity() {
         log_settings();
     }
     let (name, version) = script.identity();

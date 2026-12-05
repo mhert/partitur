@@ -158,7 +158,8 @@ impl ConnectTo<Agent> for V2Client {
                 let profile = for_agent(Some(initialized.info.name.as_str()));
                 tracing::debug!(profile = profile.label(), "agent profile");
                 *lock(&shared.profile) = profile;
-                if let Some(args) = restart_args(profile, opening.role, &args) {
+                if let Some(args) = restart_args(profile, opening.role, opening.uninstructed, &args)
+                {
                     opening.end(Ending::Restart(args));
                     return Ok(());
                 }

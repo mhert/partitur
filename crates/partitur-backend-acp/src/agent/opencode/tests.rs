@@ -546,7 +546,10 @@ fn a_configured_value_that_is_no_object_is_replaced() {
 #[test]
 fn opencode_is_kept_asking_at_start() {
     assert_eq!(OpenCode.asking(), Asking::EnsuredAtStart);
-    assert_eq!(restart_args(&OpenCode, ToolRole::Orchestrator, &[]), None);
+    assert_eq!(
+        restart_args(&OpenCode, ToolRole::Orchestrator, false, &[]),
+        None
+    );
 }
 
 /// What the process of a session at `tools_url` in `role` on `config` gets from opencode's

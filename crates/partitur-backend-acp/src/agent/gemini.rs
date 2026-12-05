@@ -27,6 +27,13 @@
 //!   recognises the drawings of `show_svg` and `show_html` by their title. Only a call of kind
 //!   `other`, or of no kind given, is renamed: every MCP tool's call has that kind.
 //!
+//! - [`AgentProfile::uninstructed_orchestrator_args`]: an orchestrator whose instructions folder
+//!   could not be written, so that Gemini CLI finds neither Partitur's settings nor its policy,
+//!   is started again with `--approval-mode plan` in place of any other `--approval-mode`, so
+//!   that it does not run unguarded; it is not restarted when the last approval mode its
+//!   arguments select is `plan`. Were the flag or the mode refused, the restarted agent fails to
+//!   start, so the failure is loud.
+//!
 //! That name is for display only. It is put on the update in `connection::forward`, after the v1
 //! client recorded the call for its permission bookkeeping, and [`AgentProfile::titled_tool_name`]
 //! keeps its default, so the recorded call has no name. A permission Gemini CLI asks about such
@@ -35,8 +42,9 @@
 //!
 //! It keeps the default of every other hook: its `mode` option is switched to `default` like any
 //! agent's ([`crate::agent::Asking::ByConfigOptions`]), on top of the policy; Partitur's tool
-//! server is named in `session/new` and `session/load`, which take HTTP servers; and its
-//! orchestrator starts once, since the policy denies it editing and commands.
+//! server is named in `session/new` and `session/load`, which take HTTP servers; and an
+//! orchestrator whose files were written starts once, since the policy denies it editing and
+//! commands ([`AgentProfile::orchestrator_restart_args`] keeps its default).
 //!
 //! Known limits: a title with arguments does not name its server, so another server's tool that
 //! has the same bare name as one of Partitur's is shown under Partitur's name, but it is never
@@ -86,6 +94,8 @@
 //!   in the system settings merge with the user's.
 //! - That a rule of the admin tier asking or denying overrides a user's `allow` and holds in
 //!   `autoEdit`.
+//! - That `--approval-mode plan` is accepted when plan mode is not enabled in the settings, and
+//!   that it keeps Gemini CLI from editing files and running commands.
 //! - Whether a subagent's updates reach its parent's session, and with what marking them. No
 //!   marker was found in Gemini CLI's ACP code, so none is dropped
 //!   ([`AgentProfile::subagent_marker`] keeps its default).
@@ -96,13 +106,18 @@ use agent_client_protocol::v2::schema as two;
 use partitur_core::{TOOL_SERVER, ToolRole};
 use serde_json::{Map, Value, json};
 
-use super::{AgentProfile, ProcessStart, partiturs_tool_names};
+use super::{AgentProfile, ProcessStart, last_selection, partiturs_tool_names, without_flag};
 use crate::runtime::{INSTRUCTIONS_FILE, role_folder};
 
 /// The name Gemini CLI gives itself in its `initialize` answer.
 pub(crate) const GEMINI_NAME: &str = "gemini-cli";
 /// The environment variable naming the file Gemini CLI reads as its system settings.
 pub(crate) const SETTINGS_VAR: &str = "GEMINI_CLI_SYSTEM_SETTINGS_PATH";
+
+/// The argument naming the approval mode Gemini CLI starts in.
+const APPROVAL_MODE: &str = "--approval-mode";
+/// The approval mode in which Gemini CLI edits no file and runs no command.
+const PLAN: &str = "plan";
 
 /// The file in a role's folder that holds the system settings for Gemini CLI.
 pub(crate) const SETTINGS_FILE: &str = "gemini-settings.json";
@@ -141,6 +156,15 @@ impl AgentProfile for Gemini {
                 (SETTINGS_VAR.to_owned(), file.to_string_lossy().into_owned())
             })
             .collect()
+    }
+
+    fn uninstructed_orchestrator_args(&self, args: &[String]) -> Option<Vec<String>> {
+        if last_selection(args, APPROVAL_MODE) == Some(PLAN) {
+            return None;
+        }
+        let mut restart = without_flag(args, APPROVAL_MODE);
+        restart.extend([APPROVAL_MODE.to_owned(), PLAN.to_owned()]);
+        Some(restart)
     }
 
     fn drops_update(&self, update: &two::SessionUpdate) -> bool {

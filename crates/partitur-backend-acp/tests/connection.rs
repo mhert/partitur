@@ -3539,6 +3539,17 @@ fn google(script: &str, log: &Path, env: Vec<(String, String)>) -> Fake {
 fn google_with_args(args: &[&str], log: &Path, env: Vec<(String, String)>) -> Fake {
     let dir = instructions_beside(log);
     partitur_backend_acp::write_instructions(&dir).expect("the instructions are written");
+    google_instructed_in(args, log, env, dir)
+}
+
+/// Like [`google_with_args`], with `dir` as the instructions folder, which the backend writes
+/// as it starts.
+fn google_instructed_in(
+    args: &[&str],
+    log: &Path,
+    env: Vec<(String, String)>,
+    dir: PathBuf,
+) -> Fake {
     let mut env = env;
     env.push((LOG_VAR.to_owned(), log.display().to_string()));
     let config = AcpConfig {
@@ -4007,5 +4018,44 @@ fn antigravity_without_modes_shows_the_asking_notice() {
     // With the argument given, nothing else is noted: the turn is next.
     fake.prompt(&session);
     assert_eq!(fake.next(), update(&session, AgentUpdate::TurnStarted));
+    remove_google_files(&log);
+}
+
+#[test]
+fn an_uninstructed_gemini_orchestrator_restarts_in_plan_mode() {
+    let log = method_log();
+    let (dir, blocker) = unwritable_dir();
+    let mut fake = google_instructed_in(&["gemini-asks", "--acp"], &log, vec![], dir);
+    let (session, _) = create_on_google_as(&mut fake, ToolRole::Orchestrator);
+    assert_eq!(
+        fake.next(),
+        update(
+            &session,
+            AgentUpdate::Notice(UNINSTRUCTED_NOTICE.to_owned())
+        )
+    );
+    let lines = methods(&log);
+    assert_eq!(lines.iter().filter(|line| *line == "initialize").count(), 2);
+    assert_eq!(
+        started_with(&log),
+        [vec!["--acp"], vec!["--acp", "--approval-mode", "plan"]]
+    );
+    // Only the restarted agent opened the session.
+    assert_eq!(
+        lines.iter().filter(|line| *line == "session/new").count(),
+        1
+    );
+    remove_google_files(&log);
+    std::fs::remove_file(blocker).expect("the blocker is removed");
+}
+
+#[test]
+fn an_instructed_gemini_orchestrator_starts_once() {
+    let log = method_log();
+    let mut fake = google_with_args(&["gemini-asks", "--acp"], &log, vec![]);
+    create_on_google_as(&mut fake, ToolRole::Orchestrator);
+    let lines = methods(&log);
+    assert_eq!(lines.iter().filter(|line| *line == "initialize").count(), 1);
+    assert_eq!(started_with(&log), [vec!["--acp"]]);
     remove_google_files(&log);
 }

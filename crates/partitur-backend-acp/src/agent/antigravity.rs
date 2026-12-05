@@ -43,7 +43,7 @@
 
 use partitur_core::{TOOL_SERVER, ToolRole, tool_instructions};
 
-use super::{AgentProfile, partiturs_tool_names};
+use super::{AgentProfile, last_selection, partiturs_tool_names, without_flag};
 
 /// What a name must contain, whatever its case, for an agent to be Antigravity CLI.
 const NAME: &str = "antigravity";
@@ -51,8 +51,6 @@ const NAME: &str = "antigravity";
 pub(crate) const PROCESS_PER_SESSION: &str = "--process-per-session";
 /// The argument naming the mode the agent starts in.
 const MODE: &str = "--mode";
-/// The prefix of an argument that names the mode in one word, `--mode=<mode>`.
-const MODE_PREFIX: &str = "--mode=";
 /// The mode in which the agent edits no file and runs no command.
 const PLAN: &str = "plan";
 /// What starts the title of a call of a tool of a server `<server>`: `mcp_<server>_<tool>`.
@@ -75,10 +73,10 @@ impl AgentProfile for Antigravity {
     }
 
     fn orchestrator_restart_args(&self, args: &[String]) -> Option<Vec<String>> {
-        if selects_plan(args) {
+        if last_selection(args, MODE) == Some(PLAN) {
             return None;
         }
-        let mut restart = without_mode(args);
+        let mut restart = without_flag(args, MODE);
         restart.extend([MODE.to_owned(), PLAN.to_owned()]);
         Some(restart)
     }
@@ -93,38 +91,6 @@ impl AgentProfile for Antigravity {
     fn titled_tool_name(&self, title: &str) -> Option<String> {
         antigravity_tool_name(title)
     }
-}
-
-/// Whether `args` start the agent in plan mode: the last mode they select, `--mode <mode>` or
-/// `--mode=<mode>`, is `plan`. A later selection overrides an earlier one, and a `--mode` that
-/// ends the arguments selects nothing, so is not plan.
-fn selects_plan(args: &[String]) -> bool {
-    let last = args.iter().enumerate().rev().find_map(|(at, arg)| {
-        if arg == MODE {
-            Some(args.get(at + 1))
-        } else {
-            arg.strip_prefix(MODE_PREFIX).map(|_| Some(arg))
-        }
-    });
-    match last {
-        Some(Some(arg)) => arg.strip_prefix(MODE_PREFIX).unwrap_or(arg) == PLAN,
-        _ => false,
-    }
-}
-
-/// `args` without any `--mode <mode>` pair, `--mode=<mode>` or trailing `--mode`, the others
-/// kept in order.
-fn without_mode(args: &[String]) -> Vec<String> {
-    let mut kept = Vec::new();
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        if arg == MODE {
-            rest.next();
-        } else if !arg.starts_with(MODE_PREFIX) {
-            kept.push(arg.clone());
-        }
-    }
-    kept
 }
 
 /// The name the core knows a tool of Partitur's server by that an Antigravity CLI call is

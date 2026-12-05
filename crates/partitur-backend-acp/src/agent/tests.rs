@@ -72,6 +72,7 @@ fn generic_has_no_ways() {
     )];
     assert_eq!(p.orchestrator_restart_args(&all), None);
     assert_eq!(p.orchestrator_restart_args(&[]), None);
+    assert_eq!(p.uninstructed_orchestrator_args(&[]), None);
     let idle = serde_json::json!({"sessionId": "s", "type": "session.idle"});
     assert_eq!(
         p.vendor_notification("github.com/copilot/sessionEvent", &idle),
@@ -85,14 +86,75 @@ fn only_an_orchestrator_restarts_without_its_profiles_tools() {
         "--excluded-tools={}",
         EXCLUDED_FOR_ORCHESTRATOR.join(",")
     )];
+    for uninstructed in [false, true] {
+        assert_eq!(
+            restart_args(&Copilot, ToolRole::Orchestrator, uninstructed, &[]),
+            Some(all.clone())
+        );
+        assert_eq!(
+            restart_args(&Copilot, ToolRole::Plain, uninstructed, &[]),
+            None
+        );
+        assert_eq!(
+            restart_args(&Copilot, ToolRole::Child, uninstructed, &[]),
+            None
+        );
+        assert_eq!(
+            restart_args(&Generic, ToolRole::Orchestrator, uninstructed, &[]),
+            None
+        );
+        assert_eq!(
+            restart_args(&Copilot, ToolRole::Orchestrator, uninstructed, &all),
+            None
+        );
+    }
+}
+
+#[test]
+fn only_the_flag_itself_selects() {
+    let args: Vec<String> = [
+        "--modes",
+        "plan",
+        "--modes=x",
+        "--mode=y",
+        "--mode",
+        "z",
+        "a",
+    ]
+    .iter()
+    .map(|arg| (*arg).to_owned())
+    .collect();
+    assert_eq!(last_selection(&args, "--mode"), Some("z"));
+    assert_eq!(last_selection(args.get(..4).unwrap(), "--mode"), Some("y"));
+    assert_eq!(last_selection(args.get(..3).unwrap(), "--mode"), None);
     assert_eq!(
-        restart_args(&Copilot, ToolRole::Orchestrator, &[]),
-        Some(all.clone())
+        without_flag(&args, "--mode"),
+        ["--modes", "plan", "--modes=x", "a"]
     );
-    assert_eq!(restart_args(&Copilot, ToolRole::Plain, &[]), None);
-    assert_eq!(restart_args(&Copilot, ToolRole::Child, &[]), None);
-    assert_eq!(restart_args(&Generic, ToolRole::Orchestrator, &[]), None);
-    assert_eq!(restart_args(&Copilot, ToolRole::Orchestrator, &all), None);
+}
+
+#[test]
+fn only_an_uninstructed_orchestrator_takes_its_profiles_uninstructed_args() {
+    let plan = vec!["--approval-mode".to_owned(), "plan".to_owned()];
+    assert_eq!(
+        restart_args(&Gemini, ToolRole::Orchestrator, true, &[]),
+        Some(plan.clone())
+    );
+    assert_eq!(
+        restart_args(&Gemini, ToolRole::Orchestrator, false, &[]),
+        None
+    );
+    assert_eq!(restart_args(&Gemini, ToolRole::Plain, true, &[]), None);
+    assert_eq!(restart_args(&Gemini, ToolRole::Child, true, &[]), None);
+    // Without an answer of that hook, the orchestrator's usual restart applies.
+    assert_eq!(
+        restart_args(&Gemini, ToolRole::Orchestrator, true, &plan),
+        None
+    );
+    assert_eq!(
+        restart_args(&Antigravity, ToolRole::Orchestrator, true, &[]),
+        Some(vec!["--mode".to_owned(), "plan".to_owned()])
+    );
 }
 
 #[test]

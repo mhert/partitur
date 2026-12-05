@@ -363,6 +363,64 @@ fn gemini_keeps_the_default_hooks() {
     );
 }
 
+fn args(given: &[&str]) -> Vec<String> {
+    given.iter().map(|arg| (*arg).to_owned()).collect()
+}
+
+#[test]
+fn an_uninstructed_orchestrator_starts_in_plan_mode() {
+    let restart = |given: &[&str]| Gemini.uninstructed_orchestrator_args(&args(given));
+    assert_eq!(
+        restart(&["--acp"]),
+        Some(args(&["--acp", "--approval-mode", "plan"]))
+    );
+    // Every other selection goes, in either form, and so does one that ends the arguments.
+    assert_eq!(
+        restart(&[
+            "--approval-mode",
+            "yolo",
+            "--acp",
+            "--approval-mode=default",
+            "-m",
+            "x",
+            "--approval-mode"
+        ]),
+        Some(args(&["--acp", "-m", "x", "--approval-mode", "plan"]))
+    );
+    // A later selection overrides an earlier `plan`.
+    assert_eq!(
+        restart(&["--approval-mode", "plan", "--approval-mode=autoEdit"]),
+        Some(args(&["--approval-mode", "plan"]))
+    );
+    // `plan` after another flag selects nothing.
+    assert_eq!(
+        restart(&["--acp", "--model", "plan"]),
+        Some(args(&[
+            "--acp",
+            "--model",
+            "plan",
+            "--approval-mode",
+            "plan"
+        ]))
+    );
+}
+
+#[test]
+fn an_orchestrator_already_in_plan_mode_is_not_restarted() {
+    for given in [
+        &["--acp", "--approval-mode", "plan"][..],
+        &["--approval-mode=plan", "--acp"],
+        &["--approval-mode", "yolo", "--approval-mode=plan"],
+        &["--approval-mode=yolo", "--approval-mode", "plan", "--acp"],
+    ] {
+        assert_eq!(
+            Gemini.uninstructed_orchestrator_args(&args(given)),
+            None,
+            "{given:?}"
+        );
+    }
+}
+
 #[test]
 fn the_platform_memory_file_names_are_kept_once() {
     let base = json!({"context": {"fileName": ["TEAM.md", "GEMINI.md", "TEAM.md", 1]}});

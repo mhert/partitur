@@ -346,8 +346,12 @@ env = { GEMINI_API_KEY = "<key>" }
 - An orchestrator's Gemini CLI starts once, as the policy denies it editing and commands.
 - When the files cannot be written, every session opened on a backend given that folder says
   so in its transcript, as for Copilot, and Gemini CLI runs with no instructions and no policy
-  of Partitur's, kept asking by the Mode alone. An orchestrator is then kept from editing and
-  commands only by Partitur denying what it asks for.
+  of Partitur's, a plain session and a child kept asking by the Mode alone. An orchestrator is
+  then started a second time, with `--approval-mode plan` in place of any `--approval-mode`
+  in the backend's `args`, so that it cannot edit files or run commands; one whose `args`
+  already select `plan` last (`--approval-mode plan` or `--approval-mode=plan`) starts once.
+  Should Gemini CLI refuse that flag or mode, the orchestrator's session fails to open with
+  Gemini CLI's error rather than run unguarded.
 - Gemini CLI reports a call of an MCP tool with no name, titled with the tool's bare name and
   its arguments. A call whose tool part is exactly the name of one of Partitur's tools is shown
   as that tool, so `show_svg` and `show_html` draw in the transcript. That name is for display
@@ -369,8 +373,9 @@ env = { GEMINI_API_KEY = "<key>" }
   of an include directory load when a session starts (and not only on `/memory reload`), how
   the lists in the system settings merge with yours, that the admin policy's `ask_user` and
   `deny` win over an `allow` of yours and hold in `autoEdit`, that the rule allowing
-  Partitur's tools matches them, and whether a subagent's updates reach the session that
-  started it (they are shown if they do).
+  Partitur's tools matches them, that `--approval-mode plan` is accepted where plan mode is
+  not enabled in the settings and keeps Gemini CLI from editing and running commands, and
+  whether a subagent's updates reach the session that started it (they are shown if they do).
 
 ## Antigravity CLI
 
