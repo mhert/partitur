@@ -23,11 +23,14 @@
 //! - `available_commands_update` lists the same commands, a command's unstructured input
 //!   becoming a text input with the same hint.
 //! - `config_option_update` carries the options translated by [`translate_config`]. The legacy
-//!   `modes` of a session's answer are not folded into config options, so a v1 agent offering
-//!   only the legacy `modes` block is reported with the notice that it does not keep asking.
+//!   `modes` of a session's answer are folded into a `mode` config option by [`with_modes`],
+//!   unless the agent offers a `mode` option of its own, so a v1 agent offering only the legacy
+//!   `modes` block can be kept asking like one with a real `mode` option.
 //! - `session_info_update`, `usage_update` and `notice` carry the same fields.
-//! - `current_mode_update` is dropped: the mode is a config option, whose change arrives as a
-//!   `config_option_update` too. So is every kind Partitur shows nothing of (compaction,
+//! - `current_mode_update` is dropped here: where the mode is a config option of the agent's own,
+//!   its change arrives as a `config_option_update` too. Where the legacy modes were folded into
+//!   one, the client turns the update into the option's change with [`mode_changed`] before it
+//!   gets here. So is every kind Partitur shows nothing of (compaction,
 //!   subagents' messages) and every kind this version does not know.
 //! - An update a subagent sent is dropped by [`observe`] when the agent's profile drops them
 //!   ([`crate::agent::dropped`]). What a subagent's tool call says about itself is still
@@ -349,6 +352,59 @@ pub(crate) fn translate_config(
     options: Vec<one::SessionConfigOption>,
 ) -> Vec<two::SessionConfigOption> {
     options.into_iter().filter_map(translate_option).collect()
+}
+
+/// The id of the config option the legacy session modes are folded into.
+pub(crate) const MODE_OPTION: &str = "mode";
+
+/// The config option `mode` showing the legacy session `modes`: a select whose choices are the
+/// available modes and whose current value is the current mode.
+pub(crate) fn modes_option(modes: &one::SessionModeState) -> two::SessionConfigOption {
+    let choices = modes
+        .available_modes
+        .iter()
+        .map(|mode| {
+            two::SessionConfigSelectOption::new(mode.id.0.to_string(), mode.name.clone())
+                .description(mode.description.clone())
+        })
+        .collect::<Vec<_>>();
+    two::SessionConfigOption::select(
+        MODE_OPTION,
+        "Mode",
+        modes.current_mode_id.0.to_string(),
+        choices,
+    )
+    .category(two::SessionConfigOptionCategory::Mode)
+}
+
+/// The `config` of a session with the legacy `modes` it reports folded in as the option
+/// [`MODE_OPTION`], unless `config` has an option of that id already, which then wins. Returns
+/// the modes the client keeps to follow later: `None` when nothing was folded.
+pub(crate) fn with_modes(
+    mut config: Vec<two::SessionConfigOption>,
+    modes: Option<&one::SessionModeState>,
+) -> (Vec<two::SessionConfigOption>, Option<one::SessionModeState>) {
+    let Some(modes) = modes else {
+        return (config, None);
+    };
+    if config
+        .iter()
+        .any(|option| option.config_id.0.as_ref() == MODE_OPTION)
+    {
+        return (config, None);
+    }
+    config.push(modes_option(modes));
+    (config, Some(modes.clone()))
+}
+
+/// The update for a change of the legacy mode to `current`: it is set in `modes`, and the
+/// option [`MODE_OPTION`] is reported alone with it.
+pub(crate) fn mode_changed(
+    modes: &mut one::SessionModeState,
+    current: &one::SessionModeId,
+) -> two::SessionUpdate {
+    modes.current_mode_id = current.clone();
+    two::SessionUpdate::ConfigOptionUpdate(two::ConfigOptionUpdate::new(vec![modes_option(modes)]))
 }
 
 /// Translates one config option.

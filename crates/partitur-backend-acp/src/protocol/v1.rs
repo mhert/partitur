@@ -20,6 +20,11 @@
 //! one and `allow_all` to `off`. An agent offering none of them is reported with the notice
 //! saying so, unless its profile keeps it asking from the process start
 //! ([`crate::agent::Asking::EnsuredAtStart`]), which switches nothing and gives no notice.
+//! An agent that reports only the legacy session `modes`, with no config options, has them shown
+//! as a `mode` option ([`translate::with_modes`]), so that it is kept asking like any other: the
+//! option is set with `session/set_mode`, the answer to which is the last config reported with
+//! the new mode, and the agent's `current_mode_update` is reported as a change of that option.
+//! An agent that offers a `mode` option of its own keeps it, and its legacy modes are ignored.
 //! Widgets stay off: no v1 agent serves them.
 //!
 //! What differs for one agent is its profile's: the client takes the agent's
@@ -78,9 +83,57 @@ use crate::runtime::lock;
 
 mod translate;
 use translate::{
-    KnownCall, idle_after_refusal, idle_after_response, observe, running, translate_config,
-    translate_initialize, translate_permission, translate_prompt, translate_servers,
+    KnownCall, MODE_OPTION, idle_after_refusal, idle_after_response, mode_changed, observe,
+    running, translate_config, translate_initialize, translate_permission, translate_prompt,
+    translate_servers, with_modes,
 };
+
+/// The legacy session modes an agent reported that are shown as the `mode` config option, kept
+/// to follow their changes, or `None` when the agent reported none or has a `mode` option of
+/// its own.
+type FoldedModes = Arc<Mutex<Option<one::SessionModeState>>>;
+/// The config the session last reported, to answer a mode change with.
+type LastConfig = Arc<Mutex<Vec<two::SessionConfigOption>>>;
+
+/// `options` taken over into `config`: an option `config` has is replaced in its place, any
+/// other is added.
+fn replace_options(
+    config: &mut Vec<two::SessionConfigOption>,
+    options: &[two::SessionConfigOption],
+) {
+    for option in options {
+        match config
+            .iter_mut()
+            .find(|known| known.config_id == option.config_id)
+        {
+            Some(known) => known.clone_from(option),
+            None => config.push(option.clone()),
+        }
+    }
+}
+
+/// Takes `update`, if it changes the config, into `config`, the legacy modes folded in as the
+/// agent's `mode` option if it has none. `change` says the update is [`mode_changed`]'s, which
+/// carries that option alone.
+fn track_config(
+    config: &Mutex<Vec<two::SessionConfigOption>>,
+    folded: &Mutex<Option<one::SessionModeState>>,
+    update: &mut two::SessionUpdate,
+    change: bool,
+) {
+    let two::SessionUpdate::ConfigOptionUpdate(update) = update else {
+        return;
+    };
+    let mut config = lock(config);
+    if change {
+        replace_options(&mut config, &update.config_options);
+    } else {
+        let options = std::mem::take(&mut update.config_options);
+        let (options, _) = with_modes(options, lock(folded).as_ref());
+        update.config_options.clone_from(&options);
+        *config = options;
+    }
+}
 
 /// The parked responders of a v1 agent's permission requests.
 pub(crate) type V1Responder = v1::Responder<one::RequestPermissionResponse>;
@@ -108,6 +161,9 @@ impl ConnectTo<Agent> for V1Client {
         let notifications = Arc::clone(&shared);
         let permission_requests = Arc::clone(&shared);
         let vendor = Arc::clone(&shared);
+        let folded: FoldedModes = Arc::default();
+        let config: LastConfig = Arc::default();
+        let (noted_modes, noted_config) = (Arc::clone(&folded), Arc::clone(&config));
         let calls: Arc<Mutex<HashMap<String, KnownCall>>> = Arc::default();
         let (reported_calls, asked_calls) = (Arc::clone(&calls), calls);
         Client
@@ -115,8 +171,31 @@ impl ConnectTo<Agent> for V1Client {
             .on_receive_notification(
                 async move |notification: one::SessionNotification, _cx| {
                     let profile = *lock(&notifications.profile);
-                    let notification = observe(&mut lock(&reported_calls), profile, notification);
-                    if let Some(notification) = notification {
+                    // A mode change of the legacy modes shown as the `mode` option is that
+                    // option's change; any other agent's is dropped.
+                    let mode_change = match &notification.update {
+                        one::SessionUpdate::CurrentModeUpdate(update) => {
+                            lock(&noted_modes).as_mut().map(|modes| {
+                                let update = mode_changed(modes, &update.current_mode_id);
+                                two::UpdateSessionNotification::new(
+                                    notification.session_id.0.to_string(),
+                                    update,
+                                )
+                                .meta(notification.meta.clone())
+                            })
+                        }
+                        _ => None,
+                    };
+                    let changed = mode_change.is_some();
+                    let notification = mode_change
+                        .or_else(|| observe(&mut lock(&reported_calls), profile, notification));
+                    if let Some(mut notification) = notification {
+                        track_config(
+                            &noted_config,
+                            &noted_modes,
+                            &mut notification.update,
+                            changed,
+                        );
                         // A v1 agent serves no widgets, so nothing is followed up.
                         let (gate, reporter) = (&notifications.gate, &notifications.reporter);
                         forward(gate, reporter, profile, notification);
@@ -155,6 +234,8 @@ impl ConnectTo<Agent> for V1Client {
                 let v1 = V1 {
                     cx,
                     shared: Arc::clone(&shared),
+                    folded,
+                    config,
                 };
                 let ending = drive(v1, &shared, &opening, commands, profile).await?;
                 opening.end(ending);
@@ -185,6 +266,26 @@ struct V1 {
     cx: v1::ConnectionTo<Agent>,
     /// The state its handlers and command loop share.
     shared: Arc<Shared<V1Responder>>,
+    /// The legacy modes shown as the `mode` option.
+    folded: FoldedModes,
+    /// The config the session last reported.
+    config: LastConfig,
+}
+
+/// A change of the session's config sent to the agent.
+enum Change {
+    /// A `session/set_mode` for the `mode` option of legacy modes, to the mode.
+    Mode(
+        agent_client_protocol::SentRequest<one::SetSessionModeResponse, agent_client_protocol::V1>,
+        one::SessionModeId,
+    ),
+    /// A `session/set_config_option`.
+    Option(
+        agent_client_protocol::SentRequest<
+            one::SetSessionConfigOptionResponse,
+            agent_client_protocol::V1,
+        >,
+    ),
 }
 
 impl Protocol for V1 {
@@ -196,22 +297,26 @@ impl Protocol for V1 {
             mcp_servers,
         } = request;
         let servers = translate_servers(&mcp_servers);
-        let (id, config) = match open {
+        let (id, config, modes) = match open {
             Open::New => {
                 let request = one::NewSessionRequest::new(cwd).mcp_servers(servers);
                 let response = self.cx.send_request(request).block_task().await?;
-                (response.session_id, response.config_options)
+                (response.session_id, response.config_options, response.modes)
             }
             Open::Load(id) => {
                 let id = one::SessionId::new(id.as_str().to_owned());
                 let request = one::LoadSessionRequest::new(id.clone(), cwd).mcp_servers(servers);
                 let response = self.cx.send_request(request).block_task().await?;
-                (id, response.config_options)
+                (id, response.config_options, response.modes)
             }
         };
+        let (config, kept) =
+            with_modes(translate_config(config.unwrap_or_default()), modes.as_ref());
+        *lock(&self.folded) = kept;
+        lock(&self.config).clone_from(&config);
         Ok(Opened {
             id: two::SessionId::new(id.0.to_string()),
-            config: translate_config(config.unwrap_or_default()),
+            config,
         })
     }
 
@@ -220,6 +325,8 @@ impl Protocol for V1 {
         Ok(())
     }
 
+    /// Sets the option. The `mode` option of legacy modes is set with `session/set_mode`, and
+    /// answered with the last config its mode replaced.
     fn set_config(
         &self,
         id: &two::SessionId,
@@ -228,18 +335,44 @@ impl Protocol for V1 {
     ) -> impl Future<Output = Result<Vec<two::SessionConfigOption>, agent_client_protocol::Error>>
     + Send
     + 'static {
-        let change = self
-            .cx
-            .send_request(one::SetSessionConfigOptionRequest::new(
-                session(id),
-                option.to_owned(),
-                one::SessionConfigOptionValue::value_id(value.to_owned()),
-            ));
+        let (folded, config) = (Arc::clone(&self.folded), Arc::clone(&self.config));
+        let change = if option == MODE_OPTION && lock(&folded).is_some() {
+            Change::Mode(
+                self.cx.send_request(one::SetSessionModeRequest::new(
+                    session(id),
+                    value.to_owned(),
+                )),
+                one::SessionModeId::new(value.to_owned()),
+            )
+        } else {
+            Change::Option(
+                self.cx
+                    .send_request(one::SetSessionConfigOptionRequest::new(
+                        session(id),
+                        option.to_owned(),
+                        one::SessionConfigOptionValue::value_id(value.to_owned()),
+                    )),
+            )
+        };
         async move {
-            change
-                .block_task()
-                .await
-                .map(|response| translate_config(response.config_options))
+            let answered = match change {
+                Change::Mode(request, mode) => {
+                    request.block_task().await?;
+                    let mut update = match lock(&folded).as_mut() {
+                        Some(modes) => mode_changed(modes, &mode),
+                        None => return Ok(lock(&config).clone()),
+                    };
+                    track_config(&config, &folded, &mut update, true);
+                    lock(&config).clone()
+                }
+                Change::Option(request) => {
+                    let answer = translate_config(request.block_task().await?.config_options);
+                    let (answer, _) = with_modes(answer, lock(&folded).as_ref());
+                    lock(&config).clone_from(&answer);
+                    answer
+                }
+            };
+            Ok(answered)
         }
     }
 

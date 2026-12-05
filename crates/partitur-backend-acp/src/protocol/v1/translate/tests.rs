@@ -372,6 +372,94 @@ fn a_config_update_carries_the_translated_options() {
     );
 }
 
+/// Gemini's legacy modes, `current` being the one it starts in.
+fn legacy_modes(current: &str) -> one::SessionModeState {
+    one::SessionModeState::new(
+        current.to_owned(),
+        vec![
+            one::SessionMode::new("default", "Default")
+                .description("Prompts for approval".to_owned()),
+            one::SessionMode::new("autoEdit", "Auto Edit"),
+        ],
+    )
+}
+
+fn config_id(option: &two::SessionConfigOption) -> String {
+    option.config_id.0.to_string()
+}
+
+fn current_value(option: &two::SessionConfigOption) -> String {
+    match &option.kind {
+        two::SessionConfigKind::Select(select) => select.current_value.0.to_string(),
+        other => panic!("not a select: {other:?}"),
+    }
+}
+
+fn choice_ids(option: &two::SessionConfigOption) -> Vec<String> {
+    let wire = serde_json::to_value(option).unwrap();
+    wire["options"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|choice| choice["value"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn legacy_modes_become_the_mode_option() {
+    let modes = legacy_modes("autoEdit");
+    let (config, kept) = with_modes(vec![], Some(&modes));
+    assert_eq!(config.len(), 1);
+    assert_eq!(config_id(&config[0]), MODE_OPTION);
+    assert_eq!(current_value(&config[0]), "autoEdit");
+    assert_eq!(choice_ids(&config[0]), ["default", "autoEdit"]);
+    let wire = serde_json::to_value(&config[0]).unwrap();
+    assert_eq!(wire["name"], json!("Mode"));
+    assert_eq!(
+        wire["options"][0]["description"],
+        json!("Prompts for approval")
+    );
+    assert_eq!(kept, Some(modes));
+}
+
+#[test]
+fn legacy_modes_are_added_to_the_other_options() {
+    let other = one::SessionConfigOption::boolean("fast", "Fast", true);
+    let modes = legacy_modes("default");
+    let (config, kept) = with_modes(translate_config(vec![other]), Some(&modes));
+    let ids: Vec<String> = config.iter().map(config_id).collect();
+    assert_eq!(ids, ["fast", "mode"]);
+    assert!(kept.is_some());
+}
+
+#[test]
+fn a_real_mode_option_wins_over_legacy_modes() {
+    let real = translate_config(vec![v1_mode()]);
+    let modes = one::SessionModeState::new("yolo", vec![one::SessionMode::new("yolo", "YOLO")]);
+    let (config, kept) = with_modes(real.clone(), Some(&modes));
+    assert_eq!(config, real);
+    assert_eq!(kept, None);
+}
+
+#[test]
+fn no_legacy_modes_change_nothing() {
+    let real = translate_config(vec![v1_mode()]);
+    assert_eq!(with_modes(real.clone(), None), (real, None));
+}
+
+#[test]
+fn a_mode_change_updates_the_folded_option() {
+    let mut modes = legacy_modes("default");
+    let update = mode_changed(&mut modes, &one::SessionModeId::new("autoEdit"));
+    assert_eq!(modes.current_mode_id, one::SessionModeId::new("autoEdit"));
+    let two::SessionUpdate::ConfigOptionUpdate(update) = update else {
+        panic!("not a config option update: {update:?}");
+    };
+    assert_eq!(update.config_options.len(), 1);
+    assert_eq!(config_id(&update.config_options[0]), "mode");
+    assert_eq!(current_value(&update.config_options[0]), "autoEdit");
+}
+
 #[test]
 fn session_info_usage_and_notices_keep_their_fields() {
     let info = one::SessionInfoUpdate::new()
