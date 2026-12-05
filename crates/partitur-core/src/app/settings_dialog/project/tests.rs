@@ -499,6 +499,143 @@ fn a_value_the_file_holds_drops_the_draft() {
 }
 
 #[test]
+fn emptying_a_field_while_its_value_is_written_removes_it_again() {
+    let mut pages = opened_on(ProjectValues::default());
+    pages.set(&api(), SettingField::LinkOpener, "firefox");
+
+    pages.set(&api(), SettingField::LinkOpener, "");
+
+    // The draft is only queued behind the write in flight.
+    assert_eq!(pages.writes().len(), 1);
+    assert_eq!(pages.page().unsaved(), 1);
+    let firefox = at_api(LayerValues {
+        link_opener: Some("firefox".into()),
+        ..LayerValues::default()
+    });
+    pages.answer_written(snapshot(&pages.project.clone(), 2, firefox));
+    assert_eq!(
+        pages.writes(),
+        [
+            (
+                text(api(), SettingField::LinkOpener, Some("firefox")),
+                Fingerprint(1)
+            ),
+            (text(api(), SettingField::LinkOpener, None), Fingerprint(2)),
+        ]
+    );
+    assert_eq!(
+        pages.page().draft(&api(), SettingField::LinkOpener),
+        Some(&Draft {
+            value: String::new(),
+            error: None
+        })
+    );
+    let emptied = at_api(LayerValues::default());
+    pages.answer_written(snapshot(&pages.project.clone(), 3, emptied.clone()));
+    assert_eq!(pages.page().values(), Some(&emptied));
+    assert_eq!(pages.page().draft(&api(), SettingField::LinkOpener), None);
+    assert_eq!(pages.kept(), Some(Ok(settings_of(&emptied))));
+}
+
+#[test]
+fn changing_a_field_back_while_its_change_is_written_writes_it_back() {
+    let code = at_project(LayerValues {
+        file_opener: Some("code".into()),
+        ..LayerValues::default()
+    });
+    let mut pages = opened_on(code.clone());
+    pages.set(&Scope::Project, SettingField::FileOpener, "zed");
+
+    pages.set(&Scope::Project, SettingField::FileOpener, "code");
+
+    let zed = at_project(LayerValues {
+        file_opener: Some("zed".into()),
+        ..LayerValues::default()
+    });
+    pages.answer_written(snapshot(&pages.project.clone(), 2, zed));
+    assert_eq!(
+        pages.writes().last(),
+        Some(&(
+            text(Scope::Project, SettingField::FileOpener, Some("code")),
+            Fingerprint(2)
+        ))
+    );
+    pages.answer_written(snapshot(&pages.project.clone(), 3, code.clone()));
+    assert_eq!(pages.page().values(), Some(&code));
+    assert_eq!(
+        pages
+            .page()
+            .draft(&Scope::Project, SettingField::FileOpener),
+        None
+    );
+    assert_eq!(pages.writes().len(), 2);
+}
+
+#[test]
+fn a_pending_write_of_another_setting_does_not_hold_a_draft() {
+    let mut pages = opened_on(ProjectValues::default());
+    pages.set(&api(), SettingField::LinkOpener, "zed");
+
+    // The same value for another setting of the section, and for the same setting of
+    // another section, still has to be written.
+    pages.set(&api(), SettingField::FileOpener, "zed");
+    pages.set(&Scope::Project, SettingField::LinkOpener, "zed");
+
+    let first = at_api(LayerValues {
+        link_opener: Some("zed".into()),
+        ..LayerValues::default()
+    });
+    pages.answer_written(snapshot(&pages.project.clone(), 2, first));
+    let second = at_api(LayerValues {
+        link_opener: Some("zed".into()),
+        file_opener: Some("zed".into()),
+        ..LayerValues::default()
+    });
+    pages.answer_written(snapshot(&pages.project.clone(), 3, second));
+    let edits: Vec<ProjectEdit> = pages.writes().into_iter().map(|(edit, _)| edit).collect();
+    assert_eq!(
+        edits,
+        [
+            text(api(), SettingField::LinkOpener, Some("zed")),
+            text(api(), SettingField::FileOpener, Some("zed")),
+            text(Scope::Project, SettingField::LinkOpener, Some("zed")),
+        ]
+    );
+}
+
+#[test]
+fn a_draft_a_pending_write_already_carries_is_not_written_twice() {
+    let mut pages = opened_on(ProjectValues::default());
+    pages.set(&api(), SettingField::WorktreePath, "/wt/{repo}");
+    pages.set(&api(), SettingField::WorktreePath, "{nope}");
+    assert!(
+        pages
+            .page()
+            .draft(&api(), SettingField::WorktreePath)
+            .unwrap()
+            .error
+            .is_some()
+    );
+
+    pages.set(&api(), SettingField::WorktreePath, "/wt/{repo}");
+
+    // The field keeps showing what is being written, without the old reason.
+    assert_eq!(
+        pages.page().draft(&api(), SettingField::WorktreePath),
+        Some(&Draft {
+            value: "/wt/{repo}".into(),
+            error: None
+        })
+    );
+    let written = at_api(LayerValues {
+        worktree_path: Some("/wt/{repo}".into()),
+        ..LayerValues::default()
+    });
+    pages.answer_written(snapshot(&pages.project.clone(), 2, written));
+    assert_eq!(pages.writes().len(), 1);
+}
+
+#[test]
 fn a_written_file_replaces_the_projects_settings() {
     let mut pages = opened_on(ProjectValues::default());
     pages.set(&api(), SettingField::LinkOpener, "firefox");

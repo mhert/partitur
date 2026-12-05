@@ -492,9 +492,10 @@ fn a_file_opener_is_written_and_emptied_like_a_link_opener() {
     let (_, edit, expected) = dialog.written();
     assert_eq!(edit, ConfigEdit::FileOpener(None));
     assert_eq!(expected, Fingerprint(4));
+    dialog.answer_written(snapshot(5, values()));
 
     // A draft that says what the file says needs no write.
-    dialog.type_in(SettingField::FileOpener, "code -g {path}:{line}");
+    dialog.type_in(SettingField::FileOpener, "  ");
 
     assert_eq!(dialog.writes().len(), 2);
     assert_eq!(dialog.shown().draft(SettingField::FileOpener), None);
@@ -649,6 +650,94 @@ fn a_commit_during_a_write_waits_for_it() {
         )
     );
     assert_eq!(dialog.shown().unsaved(), 1);
+}
+
+#[test]
+fn emptying_a_field_while_its_value_is_written_removes_it_again() {
+    let mut dialog = opened(snapshot(1, values()));
+    dialog.type_in(SettingField::LinkOpener, "firefox");
+
+    dialog.type_in(SettingField::LinkOpener, "");
+
+    assert_eq!(dialog.writes().len(), 1);
+    assert_eq!(dialog.shown().unsaved(), 1);
+    let firefox = ConfigValues {
+        link_opener: Some("firefox".into()),
+        ..values()
+    };
+    dialog.answer_written(snapshot(2, firefox));
+    assert_eq!(
+        dialog.writes(),
+        vec![
+            (
+                ConfigEdit::LinkOpener(Some("firefox".into())),
+                Fingerprint(1)
+            ),
+            (ConfigEdit::LinkOpener(None), Fingerprint(2)),
+        ]
+    );
+    assert_eq!(
+        dialog.shown().draft(SettingField::LinkOpener),
+        Some(&draft("", None))
+    );
+    dialog.answer_written(snapshot(3, values()));
+    assert_eq!(dialog.shown().draft(SettingField::LinkOpener), None);
+    assert_eq!(dialog.shown().values().unwrap().link_opener, None::<String>);
+    assert!(dialog.fixture.app.global.layer.link_opener().is_none());
+}
+
+#[test]
+fn changing_a_field_back_while_its_change_is_written_writes_it_back() {
+    let code = ConfigValues {
+        file_opener: Some("code".into()),
+        ..values()
+    };
+    let mut dialog = opened(snapshot(1, code.clone()));
+    dialog.type_in(SettingField::FileOpener, "zed");
+
+    dialog.type_in(SettingField::FileOpener, "code");
+
+    let zed = ConfigValues {
+        file_opener: Some("zed".into()),
+        ..values()
+    };
+    dialog.answer_written(snapshot(2, zed));
+    assert_eq!(
+        dialog.writes().last(),
+        Some(&(ConfigEdit::FileOpener(Some("code".into())), Fingerprint(2)))
+    );
+    dialog.answer_written(snapshot(3, code));
+    assert_eq!(dialog.shown().draft(SettingField::FileOpener), None);
+    assert_eq!(dialog.writes().len(), 2);
+}
+
+#[test]
+fn a_draft_a_pending_write_already_carries_is_not_written_twice() {
+    let mut dialog = opened(snapshot(1, values()));
+    dialog.type_in(SettingField::WorktreePath, "~/wt/{branch}");
+    dialog.type_in(SettingField::WorktreePath, "{nope}");
+    assert!(
+        dialog
+            .shown()
+            .draft(SettingField::WorktreePath)
+            .unwrap()
+            .error
+            .is_some()
+    );
+
+    dialog.type_in(SettingField::WorktreePath, "~/wt/{branch}");
+
+    // The field keeps showing what is being written, without the old reason.
+    assert_eq!(
+        dialog.shown().draft(SettingField::WorktreePath),
+        Some(&draft("~/wt/{branch}", None))
+    );
+    let written = ConfigValues {
+        worktree_path: Some("~/wt/{branch}".into()),
+        ..values()
+    };
+    dialog.answer_written(snapshot(2, written));
+    assert_eq!(dialog.writes().len(), 1);
 }
 
 #[test]
@@ -835,12 +924,16 @@ fn a_refused_write_marks_what_it_came_from() {
         Some("denied — not saved")
     );
 
-    // A refusal whose draft is gone goes to the dialog's failure.
+    // A refusal whose draft is gone goes to the dialog's failure: here a reload found the
+    // draft's value in the file while its write was in flight.
     dialog.type_in(SettingField::WorktreePath, "/other");
-    dialog
-        .app()
-        .edit_setting(SettingField::WorktreePath, String::new());
-    dialog.app().commit_setting(SettingField::WorktreePath);
+    dialog.app().reload_settings();
+    let other = ConfigValues {
+        worktree_path: Some("/other".into()),
+        ..two_backends()
+    };
+    dialog.answer_read(snapshot(1, other));
+    assert_eq!(dialog.shown().draft(SettingField::WorktreePath), None);
     dialog.answer_refused(WriteRefusal::Io("gone".into()));
 
     assert_eq!(dialog.shown().failure(), Some("gone — not saved"));

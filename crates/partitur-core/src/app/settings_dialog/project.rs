@@ -27,7 +27,7 @@
 
 use std::path::Path;
 
-use super::{Draft, SettingField, SettingsDialog, next_request, shown, typed};
+use super::{Draft, Held, SettingField, SettingsDialog, held, next_request, shown, typed};
 use crate::app::App;
 use crate::config_file::{ConfigFileError, ConfigRequestId};
 use crate::file_opener::FileOpener;
@@ -257,19 +257,36 @@ impl ProjectPage {
         }
     }
 
-    /// Validates the draft of `field` in `scope`'s section: one the file already holds is
-    /// dropped, an invalid one gets its reason, and a valid one gives the edit that writes it.
+    /// Validates the draft of `field` in `scope`'s section: one the newest pending edit of
+    /// that setting already writes needs nothing more, one the file holds while no edit of it
+    /// is pending is dropped, an invalid one gets its reason, and a valid one gives the edit
+    /// that writes it.
     fn commit_text(&mut self, scope: &Scope, field: SettingField) -> Option<ProjectEdit> {
-        let current = text_of(self.values().and_then(|values| values.layer(scope)), field);
         let at = self
             .drafts
             .iter()
             .position(|(at, each, _)| at == scope && *each == field)?;
+        let value = typed(&self.drafts.get(at)?.2.value);
+        let filed = text_of(self.values().and_then(|values| values.layer(scope)), field) == value;
+        let pending = self.pending(|edit| match edit {
+            ProjectEdit::Text {
+                scope: at,
+                field: each,
+                value: written,
+            } if at == scope && *each == field => Some(*written == value),
+            _ => None,
+        });
         let (_, _, draft) = self.drafts.get_mut(at)?;
-        let value = typed(&draft.value);
-        if value == current {
-            self.drafts.remove(at);
-            return None;
+        match held(pending, filed) {
+            Held::Filed => {
+                self.drafts.remove(at);
+                return None;
+            }
+            Held::Pending => {
+                draft.error = None;
+                return None;
+            }
+            Held::Nowhere => {}
         }
         let checked = value
             .as_deref()

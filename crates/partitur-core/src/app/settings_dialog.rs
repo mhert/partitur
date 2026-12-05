@@ -100,6 +100,19 @@ impl SettingField {
             Self::FileOpener => ConfigEdit::FileOpener(value),
         }
     }
+
+    /// Whether `edit`, when it is an edit of this setting, sets it to `value`; `None` for an
+    /// edit of anything else.
+    fn writes(self, edit: &ConfigEdit, value: Option<&str>) -> Option<bool> {
+        match (self, edit) {
+            (Self::WorktreePath, ConfigEdit::WorktreePath(written))
+            | (Self::LinkOpener, ConfigEdit::LinkOpener(written))
+            | (Self::FileOpener, ConfigEdit::FileOpener(written)) => {
+                Some(written.as_deref() == value)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A value typed into a text field and not saved yet.
@@ -338,18 +351,28 @@ impl SettingsDialog {
         }
     }
 
-    /// Validates the draft of `field`: one the file already holds is dropped, an invalid one
-    /// gets its reason, and a valid one gives the edit that writes it.
+    /// Validates the draft of `field`: one the newest pending edit of it already writes needs
+    /// nothing more, one the file holds while no edit of it is pending is dropped, an invalid
+    /// one gets its reason, and a valid one gives the edit that writes it.
     fn commit_text(&mut self, field: SettingField) -> Option<ConfigEdit> {
-        let current = field
+        let value = typed(&self.draft(field)?.value);
+        let filed = field
             .current(self.snapshot.as_ref().map(|snapshot| &snapshot.values))
-            .cloned();
+            .map(String::as_str)
+            == value.as_deref();
+        let pending = self.pending(|edit| field.writes(edit, value.as_deref()));
         let slot = self.draft_mut(field);
         let draft = slot.as_mut()?;
-        let value = typed(&draft.value);
-        if value == current {
-            *slot = None;
-            return None;
+        match held(pending, filed) {
+            Held::Filed => {
+                *slot = None;
+                return None;
+            }
+            Held::Pending => {
+                draft.error = None;
+                return None;
+            }
+            Held::Nowhere => {}
         }
         let checked = value
             .as_deref()
@@ -760,6 +783,30 @@ fn next_request(counter: &mut u64) -> ConfigRequestId {
 /// What a typed text sets: `None`, which removes the key, when it is blank.
 fn typed(value: &str) -> Option<String> {
     (!value.trim().is_empty()).then(|| value.to_owned())
+}
+
+/// Where the value of a committed text draft already is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// Nowhere: it has to be written.
+    Nowhere,
+    /// In the newest pending edit of its setting, which writes it; the draft stays until
+    /// that edit is answered.
+    Pending,
+    /// In the file, and no edit of its setting is pending; the draft is dropped.
+    Filed,
+}
+
+/// Where the value of a committed text draft already is, given whether the newest edit of
+/// its setting waiting or in flight writes it (`pending`, `None` while there is none) and
+/// whether the file holds it (`filed`). A pending edit wins over the file, so changing a value
+/// back while it is written writes the old value again.
+fn held(pending: Option<bool>, filed: bool) -> Held {
+    match pending {
+        Some(true) => Held::Pending,
+        None if filed => Held::Filed,
+        _ => Held::Nowhere,
+    }
 }
 
 /// The reason a validation failed.
