@@ -372,6 +372,54 @@ env = { GEMINI_API_KEY = "<key>" }
   Partitur's tools matches them, and whether a subagent's updates reach the session that
   started it (they are shown if they do).
 
+## Antigravity CLI
+
+Antigravity CLI is a backend like any other: its entry runs `agy acp`. Everything here is
+built on its documentation and on guesses; no Antigravity CLI was available to try it
+against, and every point that is not verified is listed at the end.
+
+```toml
+[backends.antigravity]
+command = "agy"
+args = ["acp", "--process-per-session"]
+```
+
+- Antigravity CLI is not bundled. Install it from <https://antigravity.google/docs/install/>.
+  `agy` is looked up on `PATH` like any other command.
+- Keep `--process-per-session` in the arguments. Without it, Partitur's tools may not reach the
+  agent, and each session says so in its transcript.
+- Log in outside Partitur, by running `agy acp --login` in a terminal once. Partitur never logs
+  an agent in. A session on an Antigravity CLI that is not logged in fails with its error.
+- Antigravity CLI shares `~/.gemini` with Gemini CLI: the saved login, the memory and the
+  settings of one are those of the other. A `GEMINI_API_KEY` in the entry's `env` may log it
+  in without Partitur's `authenticate`; whether it does is not verified.
+- Partitur's instructions reach it as text ahead of your first message of a new session. A
+  resumed session gets none, as its history holds them. They may be lost when Antigravity CLI
+  compacts a long conversation (not verified).
+- Antigravity CLI offers no control of what it does over ACP. Unless it offers a `mode`
+  option with the value `default`, which Partitur then switches to, the session shows the
+  notice that the agent offers no way to keep it asking, and its permissions follow Antigravity
+  CLI's own policy.
+- An orchestrator's Antigravity CLI is started again with `--mode plan`, in place of any
+  `--mode` of your arguments, so that it cannot edit files or run commands. It is not started
+  again when your arguments already say `--mode plan` or `--mode=plan`. Should Antigravity CLI
+  not accept `--mode plan`, it fails to start and the session fails with its error, rather
+  than an orchestrator running unrestrained.
+- A call of one of Partitur's tools that Antigravity CLI titles `mcp_partitur_<tool>` or
+  `partitur/<tool>` is shown as that tool, so `show_svg` and `show_html` draw in the
+  transcript. A title of a bare tool name, or of another server's tool, is not taken for
+  Partitur's.
+- The model comes from Antigravity CLI's own settings. `thinking` applies to Claude Code only;
+  on Antigravity CLI it has no effect.
+- Partitur speaks version 1 of the Agent Client Protocol with Antigravity CLI and recognises it
+  by a name containing `antigravity`, in any case, in its `initialize` answer; nothing in the
+  entry says it is Antigravity CLI.
+- Not verified: that it answers with protocol version 1 and such a name, that
+  `--process-per-session` and `--mode plan` are its arguments as named here and do what is
+  described, that its plan mode keeps it from editing and running commands, that the
+  instructions survive its compaction, that a `GEMINI_API_KEY` logs it in, and how it titles
+  the calls of Partitur's tools.
+
 ## The environment on macOS
 
 An application started from the Finder or the Dock does not get the environment of your

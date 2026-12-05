@@ -11,7 +11,7 @@ brainstorm through design, plan and execution to finish, and stops at every gate
 approve. The [BMAD Method](https://github.com/bmad-code-org/BMAD-METHOD) (6.12) is reported
 the same way. An orchestrator splits a change into one session per repository; the children
 work in parallel and report back. It speaks the Agent Client Protocol: Claude Code, GitHub
-Copilot and opencode are supported.
+Copilot, opencode, Gemini CLI and Antigravity CLI are supported.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/split-dark.png">
@@ -55,8 +55,8 @@ Copilot and opencode are supported.
   Branches and worktrees are removed only when you tick their box.
 - **Native and fast.** Written in Rust with iced. Git and agent work run in the background, so
   the window stays responsive, in light and dark.
-- **Built on ACP.** Claude Code, GitHub Copilot CLI and opencode keep their own setup,
-  instruction files and accounts; several accounts can run side by side as backends.
+- **Built on ACP.** Claude Code, GitHub Copilot CLI, opencode, Gemini CLI and Antigravity CLI keep their own
+  setup, instruction files and accounts; several accounts can run side by side as backends.
 - **Widgets inline.** A tool whose MCP server ships an MCP App shows its widget right under the
   tool call, drawn by an embedded Chromium on the GPU. On macOS they need macOS 13 or newer;
   on an older macOS Partitur runs and widgets fall back to the tool's text.
@@ -164,6 +164,10 @@ and `xdg-desktop-portal`, which apt installs by default. You need:
   sessions show no widgets. See [Configuration](docs/configuration.md#github-copilot).
 - For opencode backends, opencode with a model configured, and `opencode` on `PATH`. It is not
   bundled either. See [Configuration](docs/configuration.md#opencode).
+- For Gemini CLI backends, Gemini CLI, installed and logged in, with `gemini` on `PATH`. For
+  Antigravity CLI backends, Antigravity CLI, with `agy` on `PATH`. Neither is bundled. See
+  [Configuration](docs/configuration.md#gemini-cli) and
+  [Configuration](docs/configuration.md#antigravity-cli).
 - git. On macOS, the Xcode command line tools (`xcode-select --install`) or Homebrew's. On
   Windows, Git for Windows (`winget install Git.Git`), with `git` on `PATH`.
 - The superpowers skills or the BMAD Method (6.12) in your agent, for the spec-driven
