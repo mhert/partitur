@@ -402,7 +402,7 @@ args = ["acp", "--process-per-session"]
   CLI's own policy.
 - An orchestrator's Antigravity CLI is started again with `--mode plan`, in place of any
   `--mode` of your arguments, so that it cannot edit files or run commands. It is not started
-  again when your arguments already say `--mode plan` or `--mode=plan`. Should Antigravity CLI
+  again when the last mode your arguments select is `plan` (`--mode plan` or `--mode=plan`). Should Antigravity CLI
   not accept `--mode plan`, it fails to start and the session fails with its error, rather
   than an orchestrator running unrestrained.
 - A call of one of Partitur's tools that Antigravity CLI titles `mcp_partitur_<tool>` or

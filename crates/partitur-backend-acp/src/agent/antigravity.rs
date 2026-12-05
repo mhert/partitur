@@ -13,7 +13,7 @@
 //!   it creates, and ahead of none of a session it loads, whose history already holds them.
 //! - [`AgentProfile::orchestrator_restart_args`]: an orchestrator's agent is started again with
 //!   `--mode plan` in place of any other `--mode`, so that it cannot edit files or run
-//!   commands; it is not restarted when its arguments already select `plan`. Were `--mode` not
+//!   commands; it is not restarted when the last mode its arguments select is `plan`. Were `--mode` not
 //!   accepted, the restarted agent fails to start, so the failure is loud.
 //! - [`AgentProfile::args_notice`]: a session started without [`PROCESS_PER_SESSION`] among the
 //!   arguments reports that Partitur's tools may not reach the agent.
@@ -95,12 +95,21 @@ impl AgentProfile for Antigravity {
     }
 }
 
-/// Whether `args` start the agent in plan mode: `--mode plan` or `--mode=plan`.
+/// Whether `args` start the agent in plan mode: the last mode they select, `--mode <mode>` or
+/// `--mode=<mode>`, is `plan`. A later selection overrides an earlier one, and a `--mode` that
+/// ends the arguments selects nothing, so is not plan.
 fn selects_plan(args: &[String]) -> bool {
-    args.iter().enumerate().any(|(at, arg)| {
-        arg.strip_prefix(MODE_PREFIX) == Some(PLAN)
-            || (arg == MODE && args.get(at + 1).is_some_and(|mode| mode == PLAN))
-    })
+    let last = args.iter().enumerate().rev().find_map(|(at, arg)| {
+        if arg == MODE {
+            Some(args.get(at + 1))
+        } else {
+            arg.strip_prefix(MODE_PREFIX).map(|_| Some(arg))
+        }
+    });
+    match last {
+        Some(Some(arg)) => arg.strip_prefix(MODE_PREFIX).unwrap_or(arg) == PLAN,
+        _ => false,
+    }
 }
 
 /// `args` without any `--mode <mode>` pair, `--mode=<mode>` or trailing `--mode`, the others

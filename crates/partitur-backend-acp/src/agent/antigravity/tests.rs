@@ -88,6 +88,33 @@ fn another_mode_is_replaced() {
 }
 
 #[test]
+fn only_the_last_mode_counts() {
+    // Plan, then another mode: the other wins in the agent, so the restart is needed.
+    for given in [
+        &["acp", "--mode=plan", "--mode", "auto"][..],
+        &["acp", "--mode", "plan", "--mode=yolo"],
+        &["acp", "--mode", "plan", "--mode"],
+    ] {
+        assert_eq!(
+            Antigravity.orchestrator_restart_args(&args(given)),
+            Some(args(&["acp", "--mode", "plan"])),
+            "{given:?}"
+        );
+    }
+    // Another mode, then plan: plan wins, so nothing is restarted.
+    for given in [
+        &["acp", "--mode", "auto", "--mode=plan"][..],
+        &["acp", "--mode=yolo", "--mode", "plan"],
+    ] {
+        assert_eq!(
+            Antigravity.orchestrator_restart_args(&args(given)),
+            None,
+            "{given:?}"
+        );
+    }
+}
+
+#[test]
 fn missing_process_per_session_is_noted() {
     let notice = Antigravity.args_notice(&args(&["acp"])).unwrap();
     assert!(notice.contains("--process-per-session"));
