@@ -326,7 +326,8 @@ pub(crate) fn role_folder(role: ToolRole) -> &'static str {
 /// the role (`gemini::SETTINGS_FILE`, `gemini::POLICY_FILE`), the settings built over the file
 /// `GEMINI_CLI_SYSTEM_SETTINGS_PATH` names in Partitur's own environment, else the platform's
 /// own Gemini CLI system settings (`gemini::base_settings_path`), when that file is there and
-/// holds JSON. A file
+/// holds JSON. A warning is logged when the platform's system admin policies folder holds
+/// `.toml` files, as Gemini CLI then ignores the policy written here. A file
 /// that already holds its contents is left alone, so its modification time tells when they
 /// last changed; a changed one is written beside it and renamed over it, so an agent starting
 /// meanwhile never reads half of it. An old shared file that cannot be removed is only logged:
@@ -339,6 +340,7 @@ pub(crate) fn role_folder(role: ToolRole) -> &'static str {
 pub fn write_instructions(dir: &Path) -> Result<(), AcpError> {
     let path = gemini::base_settings_path(std::env::var_os(gemini::SETTINGS_VAR));
     let platform = platform_settings(&path, fs::read(&path));
+    warn_of_admin_policies(&gemini::platform_policies_dir());
     for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
         let folder = dir.join(role_folder(role));
         fs::create_dir_all(&folder).map_err(AcpError::Instructions)?;
@@ -392,6 +394,34 @@ fn settings_in(read: io::Result<Vec<u8>>) -> Result<Option<serde_json::Value>, S
         Ok(_) => Err("are no JSON object".to_owned()),
         Err(error) => Err(format!("are no JSON: {error}")),
     }
+}
+
+/// Logs a warning when the system admin policies folder `policies` holds `.toml` files
+/// ([`admin_policies_in`]), as Gemini CLI then ignores Partitur's policy, and returns whether
+/// it did.
+fn warn_of_admin_policies(policies: &Path) -> bool {
+    let present = admin_policies_in(policies);
+    if present {
+        let shown = policies.display();
+        tracing::warn!(
+            dir = %shown,
+            "Gemini CLI's system admin policies folder holds policies, so Gemini CLI ignores \
+             Partitur's policy and follows those"
+        );
+    }
+    present
+}
+
+/// Whether the folder `policies` holds a file named `*.toml`; `false` when it cannot be read.
+fn admin_policies_in(policies: &Path) -> bool {
+    fs::read_dir(policies).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let path = entry.path();
+            path.extension()
+                .is_some_and(|extension| extension == "toml")
+                && path.is_file()
+        })
+    })
 }
 
 /// Removes `file`, and returns why it could not when it is there.

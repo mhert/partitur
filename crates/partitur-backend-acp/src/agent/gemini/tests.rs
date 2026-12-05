@@ -172,6 +172,34 @@ fn without_a_variable_of_ones_own_the_base_settings_are_the_platforms() {
 }
 
 #[test]
+fn the_platform_policies_folder_is_this_systems() {
+    assert_eq!(
+        platform_policies_dir(),
+        platform_policies_dir_for(std::env::consts::OS)
+    );
+}
+
+#[test]
+fn the_platform_policies_folder_follows_the_os() {
+    assert_eq!(
+        platform_policies_dir_for("linux"),
+        PathBuf::from("/etc/gemini-cli/policies")
+    );
+    assert_eq!(
+        platform_policies_dir_for("macos"),
+        PathBuf::from("/Library/Application Support/GeminiCli/policies")
+    );
+    assert_eq!(
+        platform_policies_dir_for("windows"),
+        PathBuf::from(r"C:\ProgramData\gemini-cli\policies")
+    );
+    assert_eq!(
+        platform_policies_dir_for("freebsd"),
+        platform_policies_dir_for("linux")
+    );
+}
+
+#[test]
 fn the_platform_settings_path_is_this_systems() {
     assert_eq!(
         platform_settings_path(),

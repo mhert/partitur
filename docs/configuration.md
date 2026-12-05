@@ -340,7 +340,7 @@ env = { GEMINI_API_KEY = "<key>" }
   (`/etc/gemini-cli/policies`, `/Library/Application Support/GeminiCli/policies` or
   `C:\ProgramData\gemini-cli\policies`) already holds `.toml` files, Gemini CLI ignores the
   admin policies of the settings: the administrator's policies then govern, and Partitur's
-  does not apply.
+  does not apply. Partitur logs a warning when it finds such files as it writes its own.
 - On top of the policy, the session's Mode (`default`, `autoEdit`, `yolo`) is switched to
   `default`, as every agent is kept asking. YOLO mode is disabled
   (`security.disableYoloMode`), so choosing `yolo` in the picker is refused and the session

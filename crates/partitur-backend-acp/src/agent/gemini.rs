@@ -83,6 +83,7 @@
 //! admin policy folder (`/etc/gemini-cli/policies`, `/Library/Application
 //! Support/GeminiCli/policies` or `C:\ProgramData\gemini-cli\policies`) already holds `.toml`
 //! files: an administrator's own policies then govern, and [`POLICY_FILE`] has no effect.
+//! `write_instructions` logs a warning when it finds such files ([`platform_policies_dir`]).
 //!
 //! ## Not verified
 //!
@@ -304,6 +305,25 @@ fn partiturs_settings(path: &Path) -> bool {
         && [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child]
             .into_iter()
             .any(|role| folder == Some(role_folder(role).as_ref()))
+}
+
+/// The folder of the system admin policies on this platform. When it holds `.toml` files,
+/// Gemini CLI ignores the supplemental `adminPolicyPaths`, Partitur's policy among them.
+#[must_use]
+pub(crate) fn platform_policies_dir() -> PathBuf {
+    platform_policies_dir_for(std::env::consts::OS)
+}
+
+/// The folder of the system admin policies on the operating system `os`, as
+/// [`std::env::consts::OS`] names it: macOS and Windows have their own places, every other
+/// system uses Linux's.
+#[must_use]
+pub(crate) fn platform_policies_dir_for(os: &str) -> PathBuf {
+    match os {
+        "macos" => PathBuf::from("/Library/Application Support/GeminiCli/policies"),
+        "windows" => PathBuf::from(r"C:\ProgramData\gemini-cli\policies"),
+        _ => PathBuf::from("/etc/gemini-cli/policies"),
+    }
 }
 
 /// The settings for a role whose files are in `folder`: `base`, the platform's system settings

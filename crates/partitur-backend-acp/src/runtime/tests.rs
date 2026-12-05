@@ -1090,3 +1090,18 @@ fn only_a_missing_platform_settings_file_goes_unmentioned() {
             .starts_with("are no JSON: ")
     );
 }
+
+#[test]
+fn only_a_toml_file_in_the_admin_policies_folder_counts() {
+    let dir = fresh_dir();
+    assert!(!admin_policies_in(&dir));
+    fs::create_dir_all(dir.join("folder.toml")).unwrap();
+    fs::write(dir.join("notes.txt"), "").unwrap();
+    fs::write(dir.join("toml"), "").unwrap();
+    assert!(!admin_policies_in(&dir));
+    assert!(!warn_of_admin_policies(&dir));
+    fs::write(dir.join("admin.toml"), "").unwrap();
+    assert!(admin_policies_in(&dir));
+    assert!(warn_of_admin_policies(&dir));
+    fs::remove_dir_all(dir).unwrap();
+}
