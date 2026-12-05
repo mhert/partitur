@@ -211,8 +211,8 @@ env = { COPILOT_HOME = "~/.copilot-work", COPILOT_GITHUB_TOKEN = "<token>" }
   as Partitur's own tool, and its orchestrator starts once. Like every agent it is still kept
   asking (`allow_all` off where it offers that), and it gets what goes out before the agent
   says who it is: the `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` above, the request for Copilot's
-  session events and the `OPENCODE_CONFIG_CONTENT` of [opencode](#opencode), all of which it
-  ignores.
+  session events, the `OPENCODE_CONFIG_CONTENT` of [opencode](#opencode) and the
+  `GEMINI_CLI_SYSTEM_SETTINGS_PATH` of [Gemini CLI](#gemini-cli), all of which it ignores.
 
 ## opencode
 
@@ -279,6 +279,96 @@ args = ["acp"]
   [Sessions](sessions.md#opencode) describes what else differs in an opencode session.
 - Partitur speaks version 1 of the Agent Client Protocol with opencode and recognises it by
   the name `OpenCode` in its `initialize` answer; nothing in the entry says it is opencode.
+
+## Gemini CLI
+
+Gemini CLI is a backend like any other: its entry runs `gemini --acp`.
+
+```toml
+[backends.gemini]
+command = "gemini"
+args = ["--acp"]
+
+[backends.gemini-key]
+command = "gemini"
+args = ["--acp"]
+env = { GEMINI_API_KEY = "<key>" }
+```
+
+- Gemini CLI is not bundled. Install it yourself: `npm install -g @google/gemini-cli`.
+  `gemini` is looked up on `PATH` like any other command.
+- Log in outside Partitur, by running `gemini` in a terminal once and choosing how. Partitur
+  never logs an agent in. A session on a Gemini CLI that is not logged in fails with its error.
+- Every Gemini backend shares `~/.gemini`: its settings, its saved login, its memory and its
+  sessions.
+- A `GEMINI_API_KEY` in a backend's `env` keeps that backend on its own key only while no
+  Google login is saved in `~/.gemini`, or while the saved way to log in is the API key. Once
+  a Google login is saved there, every backend uses that login and the key is not used.
+- The model comes from Gemini CLI's own settings. `thinking` applies to Claude Code only; on
+  Gemini CLI it has no effect.
+- Partitur's instructions reach Gemini CLI through two files Partitur writes beside the
+  instructions of each role, in `agent-instructions/<role>/` in its data folder:
+  `gemini-settings.json` and `gemini-policy.toml`. Every adapter starts with
+  `GEMINI_CLI_SYSTEM_SETTINGS_PATH` naming the `gemini-settings.json` of its session's role,
+  which Gemini CLI reads as its system settings, the settings that win over yours and the
+  repository's. That file adds the role's folder to `context.includeDirectories`, turns on
+  `context.loadMemoryFromIncludeDirectories` and lists `GEMINI.md`, `AGENTS.md` and
+  `partitur.instructions.md` in `context.fileName`, so the instructions load as memory beside
+  the repository's own `GEMINI.md`. Gemini CLI's own system prompt is left as it is. Nothing is
+  written into the repository or into `~/.gemini`.
+- `context.fileName` replaces Gemini CLI's list of memory file names rather than adding to it.
+  So a list of your own in `~/.gemini/settings.json` or in the repository's settings is
+  replaced too: name your files in the platform's system settings (below) to keep them.
+- The files are written once for each role, not for each backend. So a
+  `GEMINI_CLI_SYSTEM_SETTINGS_PATH` in a backend's `env`, or in Partitur's own environment, is
+  replaced, and the file it named is not read. The platform's own system settings file
+  (`/etc/gemini-cli/settings.json` on Linux, `/Library/Application
+  Support/GeminiCli/settings.json` on macOS, `C:\ProgramData\gemini-cli\settings.json` on
+  Windows) is kept: Partitur builds each `gemini-settings.json` over it, with its own keys set
+  over the platform's, its include directories, memory file names and admin policy paths kept.
+  A platform file that cannot be read or holds no JSON object is left out, with a warning in
+  the log. Partitur reads it when it writes the files, as its backends start, so a change to
+  it takes effect only then.
+- Gemini CLI asks before it edits files or runs commands because of the policy in
+  `gemini-policy.toml`, which `adminPolicyPaths` in the settings names: `replace`,
+  `write_file` and `run_shell_command` ask (`ask_user`) in a plain session and a child, and are
+  denied in an orchestrator, in every approval mode, `autoEdit` included. Partitur's own tools
+  are allowed. The policy sits in the admin tier, above your own policies and the repository's,
+  and leaves your `~/.gemini/policies` in place. When the system admin policy folder
+  (`/etc/gemini-cli/policies`, `/Library/Application Support/GeminiCli/policies` or
+  `C:\ProgramData\gemini-cli\policies`) already holds `.toml` files, Gemini CLI ignores the
+  admin policies of the settings: the administrator's policies then govern, and Partitur's
+  does not apply.
+- On top of the policy, the session's Mode (`default`, `autoEdit`, `yolo`) is switched to
+  `default`, as every agent is kept asking. YOLO mode is disabled
+  (`security.disableYoloMode`), so choosing `yolo` in the picker is refused and the session
+  stays in its mode.
+- An orchestrator's Gemini CLI starts once, as the policy denies it editing and commands.
+- When the files cannot be written, every session opened on a backend given that folder says
+  so in its transcript, as for Copilot, and Gemini CLI runs with no instructions and no policy
+  of Partitur's, kept asking by the Mode alone. An orchestrator is then kept from editing and
+  commands only by Partitur denying what it asks for.
+- Gemini CLI reports a call of an MCP tool with no name, titled with the tool's bare name and
+  its arguments. A call whose tool part is exactly the name of one of Partitur's tools is shown
+  as that tool, so `show_svg` and `show_html` draw in the transcript. Such a title does not say
+  which server the tool is on, so a tool of a server of your own with the same name as one of
+  Partitur's is taken for Partitur's too: it is shown as Partitur's, and a permission Gemini
+  CLI asks for it is allowed without asking you, as for Partitur's own tools. Give such a tool
+  another name.
+- While Gemini CLI retries a model it cannot reach, the session shows a warning with Gemini
+  CLI's retry message. The message Gemini CLI writes into its own history when its mode
+  changes (`[MODE_UPDATE] …`) is not shown.
+- Partitur speaks version 1 of the Agent Client Protocol with Gemini CLI and recognises it by
+  the name `gemini-cli` in its `initialize` answer; nothing in the entry says it is Gemini CLI.
+  The `GEMINI_CLI_SYSTEM_SETTINGS_PATH` goes to every agent's process, since it starts before
+  the agent says who it is, and to every command the agent runs: a Gemini CLI run as a
+  command inside any session reads that session's settings too.
+- Not verified against a running Gemini CLI, only read from its source: that the memory files
+  of an include directory load when a session starts (and not only on `/memory reload`), how
+  the lists in the system settings merge with yours, that the admin policy's `ask_user` and
+  `deny` win over an `allow` of yours and hold in `autoEdit`, that the rule allowing
+  Partitur's tools matches them, and whether a subagent's updates reach the session that
+  started it (they are shown if they do).
 
 ## The environment on macOS
 
