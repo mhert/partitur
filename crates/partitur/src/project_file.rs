@@ -4,8 +4,8 @@
 //! in the order they were queued, so a write never races a read and the window never waits on
 //! the disk.
 //!
-//! A read answers the file's snapshot; a file that does not exist is the defaults, and the
-//! read does not create it. A write applies its edit to the file's text only while the file
+//! A read answers the file's snapshot, or why it could not be read, and names the file's path
+//! either way; a file that does not exist is the defaults, and the read does not create it. A write applies its edit to the file's text only while the file
 //! still has the fingerprint the caller expected, keeping the user's comments and formatting;
 //! a file that does not exist starts from the template. It is refused when the edit would turn
 //! a valid file invalid or leave text that is not TOML; an invalid file may be written while it
@@ -20,6 +20,7 @@ mod edit;
 mod snapshot;
 
 use std::io;
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -53,6 +54,9 @@ enum Request {
 /// own.
 #[derive(Debug)]
 pub struct DiskProjectSettingsFile {
+    /// The data folder, which names each project's file, also for a port whose thread is
+    /// gone.
+    paths: StatePaths,
     requests: Sender<Request>,
     events: UnboundedSender<ProjectSettingsEvent>,
 }
@@ -65,21 +69,28 @@ impl DiskProjectSettingsFile {
         let (events, receiver) = unbounded();
         let (requests, queued) = mpsc::channel();
         let worker = Worker {
-            paths,
+            paths: paths.clone(),
             events: events.clone(),
         };
         let spawned = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())
             .spawn(move || worker.run(&queued));
         log_unstarted(spawned.map(drop));
-        (Self { requests, events }, receiver)
+        (
+            Self {
+                paths,
+                requests,
+                events,
+            },
+            receiver,
+        )
     }
 
     /// Queues `request` for the thread, or answers it at once when the thread is gone.
     fn queue(&self, request: Request) {
         if let Err(mpsc::SendError(request)) = self.requests.send(request) {
             // A receiver that is gone wants no more outcomes.
-            let _ = self.events.unbounded_send(unanswered(request));
+            let _ = self.events.unbounded_send(unanswered(&self.paths, request));
         }
     }
 }
@@ -107,11 +118,13 @@ fn log_unstarted(spawned: io::Result<()>) {
     }
 }
 
-/// The answer to `request` when the port's thread is gone.
-fn unanswered(request: Request) -> ProjectSettingsEvent {
+/// The answer to `request` when the port's thread is gone; a read still names the file the
+/// data folder `paths` gives.
+fn unanswered(paths: &StatePaths, request: Request) -> ProjectSettingsEvent {
     match request {
         Request::Read(request, project) => ProjectSettingsEvent::Read {
             request,
+            path: paths.settings_file(&project),
             project,
             outcome: Err(ConfigFileError::Io(GONE.to_owned())),
         },
@@ -134,11 +147,15 @@ impl Worker {
     fn run(&self, queued: &Receiver<Request>) {
         for request in queued {
             let event = match request {
-                Request::Read(request, project) => ProjectSettingsEvent::Read {
-                    request,
-                    outcome: self.read(&project),
-                    project,
-                },
+                Request::Read(request, project) => {
+                    let path = self.paths.settings_file(&project);
+                    ProjectSettingsEvent::Read {
+                        request,
+                        outcome: read(&project, &path),
+                        project,
+                        path,
+                    }
+                }
                 Request::Write(request, project, edit, expected) => {
                     match self.write(&project, &edit, expected) {
                         Ok(snapshot) => ProjectSettingsEvent::Written { request, snapshot },
@@ -153,13 +170,6 @@ impl Worker {
             // A receiver that is gone wants no more outcomes.
             let _ = self.events.unbounded_send(event);
         }
-    }
-
-    /// The snapshot of the settings file of `project`; the file is not created.
-    fn read(&self, project: &ProjectId) -> Result<ProjectSnapshot, ConfigFileError> {
-        let path = self.paths.settings_file(project);
-        let text = read_text(&path).map_err(|error| ConfigFileError::Io(error.to_string()))?;
-        project_snapshot(project, &path, text.as_deref())
     }
 
     /// Applies `edit` to the settings file of `project` while it has the `expected`
@@ -188,6 +198,12 @@ impl Worker {
             .map_err(|error| WriteRefusal::Io(error.to_string()))?;
         Ok(written)
     }
+}
+
+/// The snapshot of the settings file of `project` at `path`; the file is not created.
+fn read(project: &ProjectId, path: &Path) -> Result<ProjectSnapshot, ConfigFileError> {
+    let text = read_text(path).map_err(|error| ConfigFileError::Io(error.to_string()))?;
+    project_snapshot(project, path, text.as_deref())
 }
 
 #[cfg(test)]

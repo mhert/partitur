@@ -1604,6 +1604,7 @@ mod tests {
                 ProjectSettingsEvent::Read {
                     request,
                     project: project.clone(),
+                    path: "/work/.partitur/settings.toml".into(),
                     outcome: Ok(ProjectSnapshot {
                         project: project.clone(),
                         path: "/work/.partitur/settings.toml".into(),

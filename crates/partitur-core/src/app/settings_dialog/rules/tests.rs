@@ -212,6 +212,7 @@ impl Page {
             .apply_project_settings_event(ProjectSettingsEvent::Read {
                 request,
                 project: self.project.clone(),
+                path: snapshot.path.clone(),
                 outcome: Ok(snapshot),
             });
     }

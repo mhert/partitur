@@ -258,6 +258,7 @@ impl Pages {
             .apply_project_settings_event(ProjectSettingsEvent::Read {
                 request,
                 project,
+                path: PathBuf::from(PATH),
                 outcome: Ok(snapshot),
             });
     }
@@ -860,11 +861,14 @@ fn nothing_is_editable_in_an_unreadable_file() {
         .apply_project_settings_event(ProjectSettingsEvent::Read {
             request,
             project: project.clone(),
+            path: PathBuf::from(PATH),
             outcome: Err(error.clone()),
         });
 
     assert_eq!(pages.page().file_error(), Some(&error));
     assert_eq!(pages.page().values(), None);
+    // The user has to fix the file by hand, so the page names it.
+    assert_eq!(pages.page().path(), Some(std::path::Path::new(PATH)));
     assert_eq!(pages.fixture.app.project_problem(&project), None);
     assert!(!pages.editable(&Scope::Project, ProjectKey::LinkOpener));
     assert!(!pages.editable(&api(), ProjectKey::Notify));
@@ -1169,6 +1173,7 @@ fn answers_to_other_requests_are_ignored() {
         ProjectSettingsEvent::Read {
             request: stale,
             project: project.clone(),
+            path: PathBuf::from(PATH),
             outcome: Ok(snapshot(&project, 5, values.clone())),
         },
         ProjectSettingsEvent::Written {
@@ -1183,6 +1188,7 @@ fn answers_to_other_requests_are_ignored() {
         ProjectSettingsEvent::Read {
             request: stale,
             project: ProjectId::new(),
+            path: PathBuf::from(PATH),
             outcome: Ok(snapshot(&project, 5, values.clone())),
         },
         ProjectSettingsEvent::Written {

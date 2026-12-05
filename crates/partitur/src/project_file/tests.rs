@@ -59,7 +59,8 @@ impl Folder {
         fs::read_to_string(self.path()).unwrap()
     }
 
-    /// What a read through `port` answers.
+    /// What a read through `port` answers; it names the file's path, also when the file
+    /// cannot be read.
     fn read(
         &self,
         port: &DiskProjectSettingsFile,
@@ -70,10 +71,12 @@ impl Folder {
             ProjectSettingsEvent::Read {
                 request,
                 project,
+                path,
                 outcome,
             } => {
                 assert_eq!(request, ConfigRequestId(1));
                 assert_eq!(project, self.project);
+                assert_eq!(path, self.path());
                 outcome
             }
             other => panic!("not a read: {other:?}"),
@@ -344,8 +347,13 @@ fn a_port_whose_thread_is_gone_answers_at_once() {
     let (requests, queued) = mpsc::channel();
     drop(queued);
     let (events, mut received) = unbounded();
-    let port = DiskProjectSettingsFile { requests, events };
-    let project = ProjectId::new();
+    let folder = Folder::new();
+    let port = DiskProjectSettingsFile {
+        paths: folder.paths(),
+        requests,
+        events,
+    };
+    let project = folder.project.clone();
 
     port.read(ConfigRequestId(1), project.clone());
     port.write(
@@ -361,6 +369,7 @@ fn a_port_whose_thread_is_gone_answers_at_once() {
         ProjectSettingsEvent::Read {
             request: ConfigRequestId(1),
             project: project.clone(),
+            path: folder.path(),
             outcome: Err(ConfigFileError::Io(gone.clone())),
         }
     );

@@ -474,6 +474,7 @@ pub(super) mod tests {
                 Message::ProjectSettings(Box::new(ProjectSettingsEvent::Read {
                     request,
                     project: self.project.clone(),
+                    path: PATH.into(),
                     outcome,
                 })),
             );
@@ -824,6 +825,8 @@ pub(super) mod tests {
         let mut on = on_project(&["api"], |_| Err(ConfigFileError::Io("denied".into())));
         let mut ui = simulator(app_view(&on.open.plain.state));
         assert!(ui.find("denied").is_ok());
+        // The file has to be fixed by hand, so the title row names it.
+        assert!(ui.find(PATH).is_ok());
         ui.click(field_id(SettingField::WorktreePath)).unwrap();
         let _ = ui.typewrite("x");
         ui.click(Id::new("project-notify-chosen")).unwrap();
@@ -841,6 +844,20 @@ pub(super) mod tests {
         on.send(SettingsMessage::Page(Page::App(Section::General)));
         let mut ui = simulator(app_view(&on.open.plain.state));
         assert!(ui.find("denied").is_err());
+    }
+
+    #[test]
+    fn a_file_that_is_not_toml_shows_its_path() {
+        let on = on_project(&[], |_| {
+            Err(ConfigFileError::Syntax {
+                message: "expected `]`".into(),
+                line: 3,
+                column: 9,
+            })
+        });
+        let mut ui = simulator(app_view(&on.open.plain.state));
+        assert!(ui.find(PATH).is_ok());
+        assert!(ui.find("Reload").is_ok());
     }
 
     #[test]

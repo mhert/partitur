@@ -9,7 +9,8 @@
 //! A read answers with a [`ProjectSnapshot`]: the file's path, the [`Fingerprint`] of its bytes,
 //! the [`ProjectValues`] it holds per layer (the project's own and each repository's), and the
 //! [`ProjectSettings`] the core would run with, or the [`ProjectProblem`] that keeps them from
-//! applying. A write applies one [`ProjectEdit`], but only while the file still has the
+//! applying; a read that fails still names the file's path, so the user can find the file to
+//! fix it by hand. A write applies one [`ProjectEdit`], but only while the file still has the
 //! fingerprint the caller last saw; otherwise it is refused with [`WriteRefusal::Conflict`].
 
 use std::collections::BTreeMap;
@@ -238,6 +239,9 @@ pub enum ProjectSettingsEvent {
         request: ConfigRequestId,
         /// The project that was read.
         project: ProjectId,
+        /// The path of the project's `settings.toml`, also when it could not be read, so the
+        /// user can find the file to fix it by hand.
+        path: PathBuf,
         /// The file as read, or why it could not be.
         outcome: Result<ProjectSnapshot, ConfigFileError>,
     },

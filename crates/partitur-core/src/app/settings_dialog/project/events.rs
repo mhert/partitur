@@ -1,6 +1,8 @@
 //! How the project pages take up the answers of the project settings port, and send their
 //! waiting edits through it one at a time.
 
+use std::path::PathBuf;
+
 use super::{NOT_EDITABLE, edit_allowed};
 use crate::app::App;
 use crate::app::settings_dialog::{NOT_SAVED, SettingField, next_request};
@@ -17,9 +19,10 @@ impl App {
             ProjectSettingsEvent::Read {
                 request,
                 project,
+                path,
                 outcome,
             } => {
-                self.project_read(request, &project, outcome);
+                self.project_read(request, &project, path, outcome);
                 project
             }
             ProjectSettingsEvent::Written { request, snapshot } => {
@@ -74,6 +77,7 @@ impl App {
         &mut self,
         request: ConfigRequestId,
         project: &ProjectId,
+        path: PathBuf,
         outcome: Result<ProjectSnapshot, ConfigFileError>,
     ) {
         let Some(page) = self
@@ -93,6 +97,7 @@ impl App {
         }
         let refresh = applied.is_some();
         page.reading = None;
+        page.path = Some(path);
         page.writes.resolve();
         page.failure = None;
         let kept = page

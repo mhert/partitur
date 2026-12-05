@@ -25,7 +25,7 @@
 //! answered. Closing the dialog drops every page's drafts; a page
 //! whose write is in flight stays until it and the edits behind it are answered.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{Draft, Held, SettingField, SettingsDialog, held, next_request, shown, typed};
 use crate::app::App;
@@ -115,6 +115,9 @@ pub struct ProjectPage {
     open: bool,
     /// The read in flight, the latest only.
     reading: Option<ConfigRequestId>,
+    /// The path of the project's `settings.toml`, from the last read answered, also one that
+    /// failed.
+    path: Option<PathBuf>,
     /// The file as last read or written; `None` before the first answer and while the file
     /// cannot be read.
     snapshot: Option<ProjectSnapshot>,
@@ -134,6 +137,7 @@ impl ProjectPage {
         Self {
             open: true,
             reading: None,
+            path: None,
             snapshot: None,
             file_error: None,
             drafts: Vec::new(),
@@ -142,12 +146,11 @@ impl ProjectPage {
         }
     }
 
-    /// The path of the project's `settings.toml`, once it was read.
+    /// The path of the project's `settings.toml`, once a read of it was answered, also one
+    /// that found the file unreadable.
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
-        self.snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.path.as_path())
+        self.path.as_deref()
     }
 
     /// What the file holds, once it was read.
