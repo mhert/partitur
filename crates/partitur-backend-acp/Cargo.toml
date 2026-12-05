@@ -26,3 +26,5 @@ url.workspace = true
 [dev-dependencies]
 # Serves the tools orchestrator sessions call in the connection tests.
 partitur-mcp.workspace = true
+# Parses the policy files the tests read back.
+toml.workspace = true

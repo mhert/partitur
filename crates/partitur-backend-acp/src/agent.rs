@@ -42,6 +42,7 @@
 
 pub(crate) mod claude;
 pub(crate) mod copilot;
+pub(crate) mod gemini;
 pub(crate) mod generic;
 pub(crate) mod opencode;
 

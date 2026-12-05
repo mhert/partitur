@@ -1035,3 +1035,28 @@ fn a_poisoned_lock_still_yields_its_data() {
     assert!(mutex.is_poisoned());
     assert_eq!(*lock(&mutex), 1);
 }
+
+#[test]
+fn instructions_come_with_geminis_files() {
+    let dir = fresh_dir().join("agent-instructions");
+    write_instructions(&dir).unwrap();
+    for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
+        let folder = dir.join(role_folder(role));
+        let settings: serde_json::Value =
+            serde_json::from_slice(&fs::read(folder.join("gemini-settings.json")).unwrap())
+                .unwrap();
+        assert_eq!(
+            settings["context"]["includeDirectories"],
+            serde_json::json!([folder.to_str().unwrap()])
+        );
+        let policy = fs::read_to_string(folder.join("gemini-policy.toml")).unwrap();
+        assert_eq!(
+            policy,
+            crate::agent::gemini::policy_content(role),
+            "{role:?}"
+        );
+    }
+    let orchestrator = fs::read_to_string(dir.join("orchestrator/gemini-policy.toml")).unwrap();
+    assert!(orchestrator.contains(r#"decision = "deny""#));
+    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}

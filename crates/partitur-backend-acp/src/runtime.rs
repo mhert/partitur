@@ -54,6 +54,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::{self, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
+use crate::agent::gemini;
 use crate::connection::{Open, SessionCommand, SessionStart};
 use crate::permissions::PermissionIds;
 
@@ -321,7 +322,9 @@ pub(crate) fn role_folder(role: ToolRole) -> &'static str {
 
 /// Writes Partitur's tool instructions for each role to [`INSTRUCTIONS_FILE`] in that role's
 /// folder under `dir` ([`role_folder`]), creating the folders first, and then removes the file
-/// all roles once shared directly in `dir`. A file that already holds its instructions is left
+/// all roles once shared directly in `dir`. Beside it go Gemini CLI's settings and policy for
+/// the role ([`gemini::SETTINGS_FILE`], [`gemini::POLICY_FILE`]), the settings built over the
+/// platform's own Gemini CLI system settings when that file is there and holds JSON. A file that already holds its instructions is left
 /// alone, so its modification time tells when they last changed; a changed one is written
 /// beside it and renamed over it, so an agent starting meanwhile never reads half of it. An old
 /// shared file that cannot be removed is only logged: no agent is pointed at it any more.
@@ -331,13 +334,26 @@ pub(crate) fn role_folder(role: ToolRole) -> &'static str {
 /// Returns [`AcpError::Instructions`] when a folder cannot be created or a file cannot be
 /// written.
 pub fn write_instructions(dir: &Path) -> Result<(), AcpError> {
+    let platform = platform_settings();
     for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
         let folder = dir.join(role_folder(role));
-        let file = folder.join(INSTRUCTIONS_FILE);
-        let instructions = partitur_core::tool_instructions(role);
         fs::create_dir_all(&folder).map_err(AcpError::Instructions)?;
-        if fs::read(&file).ok().as_deref() != Some(instructions.as_bytes()) {
-            replace(&file, instructions.as_bytes()).map_err(AcpError::Instructions)?;
+        let files = [
+            (
+                INSTRUCTIONS_FILE,
+                partitur_core::tool_instructions(role).clone(),
+            ),
+            (
+                gemini::SETTINGS_FILE,
+                gemini::settings_content(platform.as_ref(), &folder),
+            ),
+            (gemini::POLICY_FILE, gemini::policy_content(role)),
+        ];
+        for (name, contents) in files {
+            let file = folder.join(name);
+            if fs::read(&file).ok().as_deref() != Some(contents.as_bytes()) {
+                replace(&file, contents.as_bytes()).map_err(AcpError::Instructions)?;
+            }
         }
     }
     let old = dir.join(INSTRUCTIONS_FILE);
@@ -346,6 +362,21 @@ pub fn write_instructions(dir: &Path) -> Result<(), AcpError> {
         tracing::warn!(file = %shown, error = %error, "failed to remove the old shared instructions");
     }
     Ok(())
+}
+
+/// The platform's Gemini CLI system settings, read once; `None` when there is no such file or
+/// it is no JSON, which is logged.
+fn platform_settings() -> Option<serde_json::Value> {
+    let path = gemini::platform_settings_path();
+    let bytes = fs::read(&path).ok()?;
+    match serde_json::from_slice(&bytes) {
+        Ok(settings) => Some(settings),
+        Err(error) => {
+            let shown = path.display();
+            tracing::warn!(file = %shown, error = %error, "ignoring unparsable Gemini CLI system settings");
+            None
+        }
+    }
 }
 
 /// Removes `file`, and returns why it could not when it is there.
