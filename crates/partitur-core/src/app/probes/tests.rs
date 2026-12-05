@@ -864,6 +864,18 @@ fn a_newer_proposal_closes_the_old_rows_probe() {
 }
 
 #[test]
+fn closing_the_project_closes_its_cards_probe() {
+    let (_dir, mut fixture, session) = proposer(None);
+    rows(&mut fixture, &session, &[("api", None)]).unwrap();
+    let (_, probe) = probe(&fixture);
+    let project = fixture.app.session(&session).unwrap().project.clone();
+
+    fixture.app.close_project(project).unwrap();
+
+    assert_eq!(closed(&fixture.backend), [probe]);
+}
+
+#[test]
 fn deleting_the_proposer_closes_its_probe() {
     let (_dir, mut fixture, session) = proposer(None);
     rows(&mut fixture, &session, &[("api", None)]).unwrap();

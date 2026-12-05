@@ -944,8 +944,11 @@ impl App {
 
     /// What the rows of the checked cards want: one [`ModelDemand`] per row, in the order
     /// the [`probes`](super::probes) module describes, without the rows of a card whose
-    /// proposer is gone or on a backend that is not configured.
+    /// proposer is gone or in a closed project, or on a backend that is not configured.
     pub(super) fn card_demand(&self) -> Vec<ModelDemand> {
+        if self.splits.is_empty() {
+            return Vec::new();
+        }
         let shown = self.current.as_ref();
         let order: Vec<&ProposalId> = shown
             .and_then(|session| self.transcript(session))
@@ -956,7 +959,8 @@ impl App {
             .iter()
             .filter_map(|(proposal, split)| {
                 let project = &self.session(&split.session).ok()?.project;
-                Some((proposal, split, project))
+                let open = self.project(project).is_ok_and(|project| !project.closed);
+                open.then_some((proposal, split, project))
             })
             .collect();
         cards.sort_by_cached_key(|(proposal, split, _)| {

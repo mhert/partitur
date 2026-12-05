@@ -12,7 +12,9 @@
 //! configured backend a page whose file was read shows a block for wants its models, never
 //! efforts, from a probe in the project's first repository; the dialog's opening and closing,
 //! the answers of its files and a project's closing sync the probes too. A failed probe is
-//! forgotten once the dialog closes, so reopening it retries.
+//! forgotten once the dialog closes, so reopening it retries, unless a card row still wants
+//! that backend. The rows of a card whose proposer's project is closed want nothing; they stay
+//! saved and want their models again at the next sync once the project is open.
 //!
 //! A backend some row wants gets at most one probe. It is started when the backend's models are
 //! not in the cache, or when the efforts of a model a row of it runs are not: a project that
