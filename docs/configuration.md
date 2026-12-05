@@ -350,11 +350,13 @@ env = { GEMINI_API_KEY = "<key>" }
   commands only by Partitur denying what it asks for.
 - Gemini CLI reports a call of an MCP tool with no name, titled with the tool's bare name and
   its arguments. A call whose tool part is exactly the name of one of Partitur's tools is shown
-  as that tool, so `show_svg` and `show_html` draw in the transcript. Such a title does not say
-  which server the tool is on, so a tool of a server of your own with the same name as one of
-  Partitur's is taken for Partitur's too: it is shown as Partitur's, and a permission Gemini
-  CLI asks for it is allowed without asking you, as for Partitur's own tools. Give such a tool
-  another name.
+  as that tool, so `show_svg` and `show_html` draw in the transcript. That name is for display
+  only: a permission Gemini CLI asks about such a call is asked of you, never allowed by
+  Partitur on its own. Such a title does not say which server the tool is on, so a tool of a
+  server of your own with the same name as one of Partitur's is shown under Partitur's name,
+  but is never allowed unasked. And should Gemini CLI ask about Partitur's own tools, which it
+  does if the policy's rule allowing them does not match them (not verified, below), you are
+  asked about them.
 - While Gemini CLI retries a model it cannot reach, the session shows a warning with Gemini
   CLI's retry message. The message Gemini CLI writes into its own history when its mode
   changes (`[MODE_UPDATE] …`) is not shown.
