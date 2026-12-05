@@ -3517,3 +3517,252 @@ fn an_opencode_config_change_reports_the_new_options_or_the_refusal() {
     }
     let _ = std::fs::remove_file(log);
 }
+
+/// The line the fake Gemini CLI logs with the settings file it was pointed at.
+const GEMINI_SETTINGS_PATH_LINE: &str = "GEMINI_CLI_SYSTEM_SETTINGS_PATH ";
+/// The line the fake Gemini CLI logs with that file's content, as one line of JSON.
+const GEMINI_SETTINGS_LINE: &str = "GEMINI_SETTINGS ";
+
+/// The instructions folder of a backend that logs to `log`, beside the log.
+fn instructions_beside(log: &Path) -> PathBuf {
+    log.with_extension("instructions")
+}
+
+/// A backend whose only adapter is the fake Gemini CLI or Antigravity CLI playing `script`,
+/// logging to `log`, with `env` added to its environment, and Partitur's instructions written
+/// to a folder of its own beside the log ([`instructions_beside`]).
+fn google(script: &str, log: &Path, env: Vec<(String, String)>) -> Fake {
+    let dir = instructions_beside(log);
+    partitur_backend_acp::write_instructions(&dir).expect("the instructions are written");
+    let mut env = env;
+    env.push((LOG_VAR.to_owned(), log.display().to_string()));
+    let config = AcpConfig {
+        command: PathBuf::from(env!("CARGO_BIN_EXE_fake-google")),
+        args: vec![script.to_owned()],
+        env,
+        thinking_display: ThinkingDisplay::Summarized,
+        instructions_dir: Some(dir),
+    };
+    Fake::with(only_claude(config))
+}
+
+/// Removes the log of a [`google`] backend and its instructions folder.
+fn remove_google_files(log: &Path) {
+    let _ = std::fs::remove_file(log);
+    let _ = std::fs::remove_dir_all(instructions_beside(log));
+}
+
+/// Creates a session on the fake Gemini CLI, checks that it was reported as `gm-1`, and returns
+/// it with the config it was reported with.
+fn create_on_gemini(fake: &mut Fake) -> (SessionId, Vec<ConfigOption>) {
+    let session = SessionId::new();
+    fake.backend
+        .new_session(
+            RequestId(1),
+            session.clone(),
+            &claude(),
+            cwd(),
+            ToolRole::Plain,
+        )
+        .expect("the create is queued");
+    let BackendEvent::SessionCreated {
+        request,
+        session: created,
+        backend_session,
+        config,
+    } = fake.next()
+    else {
+        panic!("the session was not created");
+    };
+    assert_eq!(
+        (request, created, backend_session),
+        (RequestId(1), session.clone(), BackendSessionId::new("gm-1"))
+    );
+    (session, config)
+}
+
+/// Asks `fake` to set the option `option` of `session` to `value`.
+fn set_option(fake: &Fake, session: &SessionId, option: &str, value: &str) {
+    fake.backend
+        .set_config(
+            session.clone(),
+            &ConfigId::new(option),
+            &ConfigValueId::new(value),
+        )
+        .expect("the change is queued");
+}
+
+/// The config the next event of `fake` reports as changed, failing the test on any other.
+fn changed_config(fake: &mut Fake) -> Vec<ConfigOption> {
+    let changed = fake.next();
+    let BackendEvent::Update {
+        update: AgentUpdate::ConfigOptions(config),
+        ..
+    } = changed
+    else {
+        panic!("unexpected event: {changed:?}");
+    };
+    config
+}
+
+/// The events of a turn of the fake Gemini CLI's `gemini-asks`: its `[MODE_UPDATE]` message
+/// shows nothing, its retry a warning, and its call of `show_svg` is named as Partitur's.
+fn gemini_turn(session: &SessionId) -> Vec<BackendEvent> {
+    vec![
+        update(session, AgentUpdate::TurnStarted),
+        update(
+            session,
+            AgentUpdate::Notice(
+                "The model is unreachable, retrying: [Retry 1/3] fetch failed. Retrying in 5s..."
+                    .to_owned(),
+            ),
+        ),
+        update(
+            session,
+            AgentUpdate::ToolCall {
+                id: ToolCallId::new("t1"),
+                title: "mcp__partitur__show_svg".to_owned(),
+                kind: ToolKind::Other,
+                status: ToolStatus::Pending,
+                content: Vec::new(),
+                locations: Vec::new(),
+                raw_input: None,
+                call_result: None,
+                widget: None,
+            },
+        ),
+        update(
+            session,
+            AgentUpdate::ToolCallUpdate {
+                id: ToolCallId::new("t1"),
+                title: None,
+                kind: None,
+                status: Some(ToolStatus::Completed),
+                content: Some(vec![ToolContent::Text("ok".to_owned())]),
+                raw_output: None,
+                raw_input: None,
+                call_result: None,
+                widget: None,
+            },
+        ),
+        update(session, AgentUpdate::TurnEnded(StopReason::EndTurn)),
+    ]
+}
+
+#[test]
+fn gemini_is_switched_to_asking_without_a_notice() {
+    let log = method_log();
+    let mut fake = google("gemini-autoedit", &log, vec![]);
+    let (session, config) = create_on_gemini(&mut fake);
+    // The legacy modes are shown as the `mode` option, switched to asking.
+    assert_eq!(config_ids(&config), ["mode"]);
+    assert_eq!(current(&config, "mode"), Some("default"));
+    let log_lines = methods(&log);
+    for line in ["opened in autoEdit", "session/set_mode default"] {
+        assert!(
+            log_lines.contains(&line.to_owned()),
+            "{line}: {log_lines:?}"
+        );
+    }
+    // A notice would come before the turn starts.
+    fake.prompt(&session);
+    assert_eq!(fake.next(), update(&session, AgentUpdate::TurnStarted));
+    remove_google_files(&log);
+}
+
+#[test]
+fn gemini_gets_its_roles_settings() {
+    let log = method_log();
+    let mut fake = google("gemini-asks", &log, vec![]);
+    create_on_gemini(&mut fake);
+    let lines = methods(&log);
+    let path = lines
+        .iter()
+        .find_map(|line| line.strip_prefix(GEMINI_SETTINGS_PATH_LINE))
+        .expect("the settings path is logged");
+    let file = Path::new("plain").join("gemini-settings.json");
+    assert!(Path::new(path).ends_with(&file), "{path}");
+    let content = lines
+        .iter()
+        .find_map(|line| line.strip_prefix(GEMINI_SETTINGS_LINE))
+        .expect("the settings are logged");
+    let settings: serde_json::Value = serde_json::from_str(content).expect("the settings are JSON");
+    let policies = settings["adminPolicyPaths"]
+        .as_array()
+        .expect("the settings name the policy");
+    assert!(
+        policies.iter().any(|policy| policy
+            .as_str()
+            .is_some_and(|policy| policy.ends_with("gemini-policy.toml"))),
+        "{settings}"
+    );
+    assert_eq!(settings["security"]["disableYoloMode"], true);
+    remove_google_files(&log);
+}
+
+#[test]
+fn gemini_refuses_yolo_and_the_session_goes_on() {
+    let log = method_log();
+    let mut fake = google("gemini-asks", &log, vec![]);
+    let (session, _) = create_on_gemini(&mut fake);
+    set_option(&fake, &session, "mode", "yolo");
+    let refused = fake.next();
+    assert!(
+        matches!(
+            &refused,
+            BackendEvent::Update {
+                session: s,
+                update: AgentUpdate::ConfigRejected { option, value, error },
+            } if *s == session
+                && option.as_str() == "mode"
+                && value.as_str() == "yolo"
+                && error.contains("YOLO mode is disabled")
+        ),
+        "unexpected event: {refused:?}"
+    );
+    // So is a mode the agent does not offer.
+    set_option(&fake, &session, "mode", "plan");
+    let refused = fake.next();
+    assert!(
+        matches!(
+            &refused,
+            BackendEvent::Update {
+                update: AgentUpdate::ConfigRejected { value, error, .. },
+                ..
+            } if value.as_str() == "plan" && error.contains("no mode plan")
+        ),
+        "unexpected event: {refused:?}"
+    );
+    // An accepted mode is reported as the option's change.
+    set_option(&fake, &session, "mode", "autoEdit");
+    let config = changed_config(&mut fake);
+    assert_eq!(config_ids(&config), ["mode"]);
+    assert_eq!(current(&config, "mode"), Some("autoEdit"));
+    fake.prompt(&session);
+    let turn = gemini_turn(&session);
+    assert_eq!(fake.take(turn.len()), turn);
+    remove_google_files(&log);
+}
+
+#[test]
+fn geminis_drawing_is_recognised() {
+    let log = method_log();
+    let mut fake = google("gemini-asks", &log, vec![]);
+    let (session, _) = create_on_gemini(&mut fake);
+    fake.prompt(&session);
+    let turn = gemini_turn(&session);
+    assert_eq!(fake.take(turn.len()), turn);
+    remove_google_files(&log);
+}
+
+#[test]
+fn geminis_mode_update_is_hidden_and_retry_warns() {
+    let log = method_log();
+    let mut fake = google("gemini-asks", &log, vec![]);
+    let (session, _) = create_on_gemini(&mut fake);
+    fake.prompt(&session);
+    let turn = gemini_turn(&session);
+    // Nothing comes between the turn's start and the warning: the message is hidden.
+    assert_eq!(fake.take(2), turn[..2]);
+    remove_google_files(&log);
+}

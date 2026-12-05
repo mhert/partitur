@@ -50,6 +50,9 @@ exclude_globs = [
 #   already the empty vector.
 # - `>` replaced with `>=` in `frame_regions`: equivalent. A region's cost is a multiple of four
 #   and the room in a message is not, so a region never fills the room exactly.
+# - `gemini_auth_methods -> vec![]` in the fake Gemini CLI: equivalent. Partitur never
+#   authenticates an agent and reads nothing of its `authMethods`; the fake lists Gemini CLI's
+#   only so that its `initialize` answer is shaped like the real one.
 # - every function of partitur-notify's `windows.rs` and `macos.rs`, one entry each: compiled
 #   only on Windows/macOS; checked by hand on that platform. The Linux run cannot build them, so
 #   any mutant of theirs would survive; their rules live in `shown.rs` and `toast.rs`, which are
@@ -59,6 +62,7 @@ exclude_globs = [
 #   would survive. Proven by file_uri_path_drops_the_slash_before_a_drive on the Windows lane.
 exclude_re = [
   'agent\.rs:.*replace AgentProfile::process_env -> Vec<\(String, String\)> with vec!\[\]$',
+  'fake-google\.rs:.*replace gemini_auth_methods -> Vec<AuthMethod> with vec!\[\]$',
   'folders\.rs:.*replace < with <= in App::folder_answered',
   'runtime\.rs:.*replace AcpBackend::shutdown with \(\)',
   'main\.rs:.*replace main -> ExitCode with ',
