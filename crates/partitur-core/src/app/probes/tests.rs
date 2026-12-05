@@ -10,11 +10,11 @@ use std::path::PathBuf;
 
 use tempfile::TempDir;
 
-use super::ProbeWant;
 use crate::app::AppError;
+use crate::app::split::{Approval, ChildChoice};
 use crate::app::test_support::{
-    Fixture, attached_session, backend_id, closed, fixture_on, project_dir, proposal_settings,
-    repository,
+    Fixture, answer_files, attached_session, backend_id, choice, closed, fixture_on, project_dir,
+    proposal_id, proposal_settings, proposed, select,
 };
 use crate::backend::{
     AgentUpdate, BackendEvent, ConfigCategory, ConfigChoice, ConfigOption, SessionFailure,
@@ -22,8 +22,8 @@ use crate::backend::{
 use crate::clock::Clock as _;
 use crate::ids::{BackendInfo, BackendSessionId, ConfigId, ConfigValueId, RequestId, SessionId};
 use crate::proposal_settings::CACHE_TTL;
-use crate::session::Scope;
-use crate::testing::{Call, MemoryStore};
+use crate::session::{BranchChoice, BranchMode, Scope};
+use crate::testing::{Call, MemoryStore, repo_info, settle};
 use crate::tool_call::ToolRole;
 use crate::tool_notes::ToolNotes;
 
@@ -45,14 +45,54 @@ fn proposer(models: Option<&[&str]>) -> (TempDir, Fixture, SessionId) {
     (dir, fixture, session)
 }
 
-/// A row of `session` on `claude-main` in `repo` that runs `model`, where given.
-fn want(session: &SessionId, repo: &str, model: Option<&str>) -> ProbeWant {
-    ProbeWant {
-        session: session.clone(),
+/// A row in `repo` on `claude-main` that runs `model`, where given, and works on the
+/// repository as it is checked out, so that checking it reads no git.
+fn row(repo: &str, model: Option<&str>) -> ChildChoice {
+    ChildChoice {
         backend: backend_id("claude-main"),
-        repository: repository(repo),
         model: model.map(ConfigValueId::new),
+        branch: BranchChoice {
+            mode: BranchMode::CheckedOut,
+            ..BranchChoice::default()
+        },
+        ..choice(repo, "Do it", "", false)
     }
+}
+
+/// Lets the card of `session`'s one undecided proposal check `children`; the proposal is
+/// recorded first when the session has none.
+fn check(
+    fixture: &mut Fixture,
+    session: &SessionId,
+    children: &[ChildChoice],
+) -> Result<(), AppError> {
+    let pending = fixture
+        .app
+        .live
+        .get(session)
+        .and_then(|live| live.proposals.keys().next().cloned());
+    let proposal = if let Some(proposal) = pending {
+        proposal
+    } else {
+        fixture
+            .app
+            .record_proposal(session, vec![proposed("api", "Do it", "")])?;
+        proposal_id(&fixture.app, session)
+    };
+    fixture
+        .app
+        .check_split(session, &proposal, children)
+        .map(drop)
+}
+
+/// Lets the card of `session` check one [`row`] per `(repository, model)` of `rows`.
+fn rows(
+    fixture: &mut Fixture,
+    session: &SessionId,
+    rows: &[(&str, Option<&str>)],
+) -> Result<(), AppError> {
+    let children: Vec<ChildChoice> = rows.iter().map(|(repo, model)| row(repo, *model)).collect();
+    check(fixture, session, &children)
 }
 
 /// The `new_session` calls the backend received: session, backend, folder and role.
@@ -204,10 +244,10 @@ fn ids(choices: Option<&[ConfigChoice]>) -> Option<Vec<String>> {
 fn one_probe_per_backend() {
     let (dir, mut fixture, session) = proposer(None);
     let before = creates(&fixture).len();
-    let wants = [want(&session, "api", None), want(&session, "web", None)];
+    let wanted = [("api", None), ("web", None)];
 
-    fixture.app.sync_probes(&wants);
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     let started = creates(&fixture).split_off(before);
     assert_eq!(started.len(), 1);
@@ -223,10 +263,12 @@ fn no_probe_while_the_cache_knows_the_lists() {
     cache(&mut fixture, &["opus", "sonnet"], "opus", &["low"]);
     let before = creates(&fixture).len();
 
-    fixture.app.sync_probes(&[
-        want(&session, "api", Some("opus")),
-        want(&session, "api", None),
-    ]);
+    rows(
+        &mut fixture,
+        &session,
+        &[("api", Some("opus")), ("api", None)],
+    )
+    .unwrap();
 
     assert_eq!(creates(&fixture).len(), before);
     assert!(!models_loading(&fixture, &session));
@@ -238,9 +280,7 @@ fn a_wanted_model_without_cached_efforts_starts_a_probe() {
     cache(&mut fixture, &["opus", "sonnet"], "opus", &["low"]);
     let before = creates(&fixture).len();
 
-    fixture
-        .app
-        .sync_probes(&[want(&session, "api", Some("sonnet"))]);
+    rows(&mut fixture, &session, &[("api", Some("sonnet"))]).unwrap();
 
     assert_eq!(creates(&fixture).len(), before + 1);
 }
@@ -250,9 +290,7 @@ fn a_restricted_backend_still_probes_for_efforts() {
     let (_dir, mut fixture, session) = proposer(Some(&["claude-main/opus"]));
     let before = creates(&fixture).len();
 
-    fixture
-        .app
-        .sync_probes(&[want(&session, "api", Some("opus"))]);
+    rows(&mut fixture, &session, &[("api", Some("opus"))]).unwrap();
 
     assert_eq!(creates(&fixture).len(), before + 1);
     assert!(!models_loading(&fixture, &session));
@@ -262,7 +300,7 @@ fn a_restricted_backend_still_probes_for_efforts() {
 #[test]
 fn the_probes_lists_fill_the_cache() {
     let (_dir, mut fixture, session) = proposer(None);
-    fixture.app.sync_probes(&[want(&session, "api", None)]);
+    rows(&mut fixture, &session, &[("api", None)]).unwrap();
     assert!(models_loading(&fixture, &session));
 
     created(
@@ -287,18 +325,15 @@ fn the_probes_lists_fill_the_cache() {
 #[test]
 fn a_wanted_models_efforts_are_asked_once() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [
-        want(&session, "api", Some("sonnet")),
-        want(&session, "web", Some("haiku")),
-    ];
-    fixture.app.sync_probes(&wants);
+    let wanted = [("api", Some("sonnet")), ("web", Some("haiku"))];
+    rows(&mut fixture, &session, &wanted).unwrap();
     let probe = created(
         &mut fixture,
         options(&["opus", "sonnet", "haiku"], "opus", &["low", "high"]),
     );
 
-    fixture.app.sync_probes(&wants);
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     assert_eq!(
         set_configs(&fixture),
@@ -321,20 +356,23 @@ fn a_wanted_models_efforts_are_asked_once() {
         Some(vec!["medium".to_owned()])
     );
     assert!(!efforts_loading(&fixture, &session, "sonnet"));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     assert_eq!(
-        set_configs(&fixture).last(),
-        Some(&(probe, "model".to_owned(), "haiku".to_owned()))
+        set_configs(&fixture),
+        [
+            (probe.clone(), "model".to_owned(), "sonnet".to_owned()),
+            (probe, "model".to_owned(), "haiku".to_owned())
+        ]
     );
 }
 
 #[test]
 fn a_refused_model_is_not_asked_again() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", Some("sonnet"))];
-    fixture.app.sync_probes(&wants);
+    let wanted = [("api", Some("sonnet"))];
+    rows(&mut fixture, &session, &wanted).unwrap();
     let probe = created(&mut fixture, options(&["opus"], "opus", &["low"]));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     update(
         &mut fixture,
@@ -345,7 +383,7 @@ fn a_refused_model_is_not_asked_again() {
             error: "no such model".into(),
         },
     );
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     assert!(!efforts_loading(&fixture, &session, "sonnet"));
     assert_eq!(set_configs(&fixture).len(), 1);
@@ -354,10 +392,10 @@ fn a_refused_model_is_not_asked_again() {
 #[test]
 fn a_rejection_of_another_option_leaves_the_question_out() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", Some("sonnet"))];
-    fixture.app.sync_probes(&wants);
+    let wanted = [("api", Some("sonnet"))];
+    rows(&mut fixture, &session, &wanted).unwrap();
     let probe = created(&mut fixture, options(&["opus"], "opus", &["low"]));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     update(
         &mut fixture,
@@ -370,25 +408,25 @@ fn a_rejection_of_another_option_leaves_the_question_out() {
     );
 
     assert!(efforts_loading(&fixture, &session, "sonnet"));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     assert_eq!(set_configs(&fixture).len(), 1);
 }
 
 #[test]
 fn an_answer_under_another_spelling_settles_the_model() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", Some("opus"))];
-    fixture.app.sync_probes(&wants);
+    let wanted = [("api", Some("opus"))];
+    rows(&mut fixture, &session, &wanted).unwrap();
     let probe = created(&mut fixture, options(&["claude-opus"], "sonnet", &["low"]));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     update(
         &mut fixture,
         &probe,
         AgentUpdate::ConfigOptions(options(&["claude-opus"], "claude-opus", &["high"])),
     );
-    fixture.app.sync_probes(&wants);
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     assert_eq!(set_configs(&fixture).len(), 1);
     assert!(!efforts_loading(&fixture, &session, "opus"));
@@ -397,17 +435,17 @@ fn an_answer_under_another_spelling_settles_the_model() {
 #[test]
 fn an_unprompted_answer_sends_no_second_question() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", Some("sonnet"))];
-    fixture.app.sync_probes(&wants);
+    let wanted = [("api", Some("sonnet"))];
+    rows(&mut fixture, &session, &wanted).unwrap();
     let probe = created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     update(
         &mut fixture,
         &probe,
         AgentUpdate::ConfigOptions(options(&["opus", "sonnet"], "opus", &["low"])),
     );
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     assert_eq!(set_configs(&fixture).len(), 1);
 }
@@ -415,11 +453,11 @@ fn an_unprompted_answer_sends_no_second_question() {
 #[test]
 fn an_unwanted_probe_is_closed() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", None)];
-    fixture.app.sync_probes(&wants);
+    let wanted = [("api", None)];
+    rows(&mut fixture, &session, &wanted).unwrap();
     let (_, first) = probe(&fixture);
 
-    fixture.app.sync_probes(&[]);
+    rows(&mut fixture, &session, &[]).unwrap();
 
     assert_eq!(closed(&fixture.backend), std::slice::from_ref(&first));
     assert!(!models_loading(&fixture, &session));
@@ -429,7 +467,7 @@ fn an_unwanted_probe_is_closed() {
     });
     assert!(late.is_ok());
     let before = creates(&fixture).len();
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     assert_eq!(creates(&fixture).len(), before + 1);
     assert_ne!(probe(&fixture).1, first);
 }
@@ -437,8 +475,8 @@ fn an_unwanted_probe_is_closed() {
 #[test]
 fn a_failed_probe_is_not_restarted_while_wanted() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", Some("opus"))];
-    fixture.app.sync_probes(&wants);
+    let wanted = [("api", Some("opus"))];
+    rows(&mut fixture, &session, &wanted).unwrap();
     let (request, failing) = probe(&fixture);
 
     fixture
@@ -453,20 +491,19 @@ fn a_failed_probe_is_not_restarted_while_wanted() {
     assert!(!models_loading(&fixture, &session));
     assert!(!efforts_loading(&fixture, &session, "opus"));
     let before = creates(&fixture).len();
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     assert_eq!(creates(&fixture).len(), before);
 
-    fixture.app.sync_probes(&[]);
+    rows(&mut fixture, &session, &[]).unwrap();
     assert!(closed(&fixture.backend).is_empty());
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     assert_eq!(creates(&fixture).len(), before + 1);
 }
 
 #[test]
 fn a_closed_probe_fails() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", Some("opus"))];
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &[("api", Some("opus"))]).unwrap();
     let (_, probe) = probe(&fixture);
     assert!(models_loading(&fixture, &session));
     assert!(efforts_loading(&fixture, &session, "opus"));
@@ -480,19 +517,20 @@ fn a_closed_probe_fails() {
         .unwrap();
 
     assert!(!models_loading(&fixture, &session));
-    fixture.app.sync_probes(&[]);
+    rows(&mut fixture, &session, &[]).unwrap();
     assert!(closed(&fixture.backend).is_empty());
 }
 
 #[test]
 fn a_probe_that_cannot_be_queued_fails() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", None)];
+    let wanted = [("api", None)];
+    rows(&mut fixture, &session, &[]).unwrap();
     let before = creates(&fixture).len();
     fixture.backend.fail_next_call();
 
-    fixture.app.sync_probes(&wants);
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     assert_eq!(creates(&fixture).len(), before + 1);
     assert!(!models_loading(&fixture, &session));
@@ -501,50 +539,49 @@ fn a_probe_that_cannot_be_queued_fails() {
 #[test]
 fn a_question_that_cannot_be_queued_fails_the_probe() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", Some("sonnet"))];
-    fixture.app.sync_probes(&wants);
-    let probe = created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
+    let wanted = [("api", Some("sonnet"))];
+    rows(&mut fixture, &session, &wanted).unwrap();
     fixture.backend.fail_next_call();
 
-    fixture.app.sync_probes(&wants);
-    fixture.app.sync_probes(&wants);
+    let probe = created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     assert_eq!(set_configs(&fixture).len(), 1);
     assert!(!efforts_loading(&fixture, &session, "sonnet"));
-    fixture.app.sync_probes(&[]);
+    rows(&mut fixture, &session, &[]).unwrap();
     assert_eq!(closed(&fixture.backend), std::slice::from_ref(&probe));
 }
 
 #[test]
 fn a_probe_without_a_model_option_asks_nothing() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", Some("sonnet"))];
-    fixture.app.sync_probes(&wants);
+    let wanted = [("api", Some("sonnet"))];
+    rows(&mut fixture, &session, &wanted).unwrap();
     let before = creates(&fixture).len();
     let probe = created(&mut fixture, Vec::new());
 
     assert_eq!(closed(&fixture.backend), std::slice::from_ref(&probe));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     assert!(set_configs(&fixture).is_empty());
     assert_eq!(creates(&fixture).len(), before);
     assert!(!models_loading(&fixture, &session));
     assert!(!efforts_loading(&fixture, &session, "sonnet"));
-    fixture.app.sync_probes(&[]);
+    rows(&mut fixture, &session, &[]).unwrap();
     assert_eq!(closed(&fixture.backend), std::slice::from_ref(&probe));
 }
 
 #[test]
 fn a_ready_probe_starts_again_once_its_lists_expired() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", None)];
-    fixture.app.sync_probes(&wants);
+    let wanted = [("api", None)];
+    rows(&mut fixture, &session, &wanted).unwrap();
     let first = created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     let before = creates(&fixture).len();
 
     fixture.clock.advance(CACHE_TTL + 1);
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     assert_eq!(creates(&fixture).len(), before + 1);
     assert_eq!(closed(&fixture.backend), std::slice::from_ref(&first));
@@ -556,17 +593,17 @@ fn a_ready_probe_starts_again_once_its_lists_expired() {
     assert!(late.is_ok());
     created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
     assert!(!models_loading(&fixture, &session));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     assert_eq!(creates(&fixture).len(), before + 1);
 }
 
 #[test]
 fn an_expired_efforts_list_is_asked_again_by_a_fresh_probe() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", Some("sonnet"))];
-    fixture.app.sync_probes(&wants);
+    let wanted = [("api", Some("sonnet"))];
+    rows(&mut fixture, &session, &wanted).unwrap();
     let first = created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     update(
         &mut fixture,
         &first,
@@ -574,9 +611,9 @@ fn an_expired_efforts_list_is_asked_again_by_a_fresh_probe() {
     );
 
     fixture.clock.advance(CACHE_TTL + 1);
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     let second = created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     assert_ne!(first, second);
     assert_eq!(
@@ -592,10 +629,10 @@ fn an_expired_efforts_list_is_asked_again_by_a_fresh_probe() {
 #[test]
 fn a_probe_starts_again_at_most_once_a_day() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", Some("sonnet"))];
-    fixture.app.sync_probes(&wants);
+    let wanted = [("api", Some("sonnet"))];
+    rows(&mut fixture, &session, &wanted).unwrap();
     let probe = created(&mut fixture, options(&["opus"], "opus", &["low"]));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     update(
         &mut fixture,
         &probe,
@@ -607,14 +644,14 @@ fn a_probe_starts_again_at_most_once_a_day() {
     );
     let before = creates(&fixture).len();
 
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     fixture.clock.advance(CACHE_TTL);
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     assert_eq!(creates(&fixture).len(), before);
     assert!(closed(&fixture.backend).is_empty());
     fixture.clock.advance(1);
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     assert_eq!(creates(&fixture).len(), before + 1);
     assert_eq!(closed(&fixture.backend), [probe]);
 }
@@ -622,14 +659,14 @@ fn a_probe_starts_again_at_most_once_a_day() {
 #[test]
 fn a_probe_waiting_for_an_answer_is_not_started_again() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", Some("sonnet"))];
-    fixture.app.sync_probes(&wants);
+    let wanted = [("api", Some("sonnet"))];
+    rows(&mut fixture, &session, &wanted).unwrap();
     created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     let before = creates(&fixture).len();
 
     fixture.clock.advance(CACHE_TTL + 1);
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     assert_eq!(creates(&fixture).len(), before);
     assert!(closed(&fixture.backend).is_empty());
@@ -638,15 +675,15 @@ fn a_probe_waiting_for_an_answer_is_not_started_again() {
 #[test]
 fn an_old_probe_whose_lists_are_fresh_is_kept() {
     let (_dir, mut fixture, session) = proposer(None);
-    let wants = [want(&session, "api", Some("opus"))];
-    fixture.app.sync_probes(&wants);
+    let wanted = [("api", Some("opus"))];
+    rows(&mut fixture, &session, &wanted).unwrap();
     created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
     let before = creates(&fixture).len();
 
     fixture.clock.advance(CACHE_TTL + 1);
     cache(&mut fixture, &["opus", "sonnet"], "opus", &["low"]);
-    fixture.app.sync_probes(&wants);
+    rows(&mut fixture, &session, &wanted).unwrap();
 
     assert_eq!(creates(&fixture).len(), before);
     assert!(closed(&fixture.backend).is_empty());
@@ -657,15 +694,10 @@ fn a_want_whose_folder_is_unknown_starts_no_probe() {
     let (_dir, mut fixture, session) = proposer(None);
     let before = creates(&fixture).len();
 
-    fixture.app.sync_probes(&[
-        want(&SessionId::new(), "api", None),
-        want(&session, "nowhere", None),
-    ]);
+    rows(&mut fixture, &session, &[("nowhere", None)]).unwrap();
     assert_eq!(creates(&fixture).len(), before);
 
-    fixture
-        .app
-        .sync_probes(&[want(&session, "nowhere", None), want(&session, "web", None)]);
+    rows(&mut fixture, &session, &[("nowhere", None), ("web", None)]).unwrap();
     let (.., cwd, _) = creates(&fixture).pop().unwrap();
     assert!(cwd.ends_with("web"));
 }
@@ -674,9 +706,9 @@ fn a_want_whose_folder_is_unknown_starts_no_probe() {
 fn a_probe_stays_out_of_the_sessions() {
     let (_dir, mut fixture, session) = proposer(None);
     fixture.app.set_tool_notes(ToolNotes::default());
+    rows(&mut fixture, &session, &[("api", None)]).unwrap();
     let sessions = fixture.app.sessions.len();
     let tree = fixture.app.tree();
-    fixture.app.sync_probes(&[want(&session, "api", None)]);
 
     let probe = created(&mut fixture, options(&["opus"], "opus", &["low"]));
     update(&mut fixture, &probe, AgentUpdate::AgentText("hello".into()));
@@ -711,4 +743,217 @@ fn an_unknown_session_is_no_probe() {
         }),
         Err(AppError::UnknownSession(_))
     ));
+}
+
+#[test]
+fn a_proposal_never_checked_starts_nothing() {
+    let (_dir, mut fixture, session) = proposer(None);
+    let before = creates(&fixture).len();
+
+    fixture
+        .app
+        .record_proposal(&session, vec![proposed("api", "Do it", "")])
+        .unwrap();
+    select(&mut fixture.app, &fixture.store, session);
+
+    assert_eq!(creates(&fixture).len(), before);
+}
+
+#[test]
+fn a_failed_check_keeps_the_rows() {
+    let (_dir, mut fixture, session) = proposer(None);
+    rows(&mut fixture, &session, &[("api", None)]).unwrap();
+    let project = fixture.app.session(&session).unwrap().project.clone();
+    fixture
+        .app
+        .settings
+        .insert(project, Ok(proposal_settings(Some(&["gone"]), None)));
+
+    let failed = rows(&mut fixture, &session, &[]);
+
+    assert!(
+        matches!(failed, Err(AppError::ProjectRules(_))),
+        "{failed:?}"
+    );
+    assert!(closed(&fixture.backend).is_empty());
+}
+
+#[test]
+fn deciding_the_proposal_closes_its_probe() {
+    let (_dir, mut fixture, session) = proposer(None);
+    rows(&mut fixture, &session, &[("api", None)]).unwrap();
+    let (_, probe) = probe(&fixture);
+    let proposal = proposal_id(&fixture.app, &session);
+
+    fixture
+        .app
+        .reject_proposal(session, proposal, None)
+        .unwrap();
+
+    assert!(closed(&fixture.backend).contains(&probe));
+}
+
+#[test]
+fn a_newer_proposal_closes_the_old_rows_probe() {
+    let (_dir, mut fixture, session) = proposer(None);
+    rows(&mut fixture, &session, &[("api", None)]).unwrap();
+    let (_, probe) = probe(&fixture);
+
+    fixture
+        .app
+        .record_proposal(&session, vec![proposed("web", "Do it", "")])
+        .unwrap();
+
+    assert_eq!(closed(&fixture.backend), [probe]);
+}
+
+#[test]
+fn deleting_the_proposer_closes_its_probe() {
+    let (_dir, mut fixture, session) = proposer(None);
+    rows(&mut fixture, &session, &[("api", None)]).unwrap();
+    let (_, probe) = probe(&fixture);
+
+    fixture.app.delete(session, &[]).unwrap();
+
+    assert!(closed(&fixture.backend).contains(&probe));
+}
+
+#[test]
+fn an_approval_in_flight_keeps_its_probe() {
+    let (dir, mut fixture, session) = proposer(None);
+    let api = dir.path().join("api");
+    fixture
+        .git
+        .add_repository(api.clone(), repo_info(&api, "main", &["main"], &[]));
+    let child = ChildChoice {
+        branch: BranchChoice {
+            mode: BranchMode::Worktree,
+            branch: "feat/x".into(),
+            ..BranchChoice::default()
+        },
+        ..row("api", None)
+    };
+    check(&mut fixture, &session, std::slice::from_ref(&child)).unwrap();
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+    answer_files(&mut fixture);
+    let (_, probe) = probe(&fixture);
+    let proposal = proposal_id(&fixture.app, &session);
+
+    let approval = fixture.app.approve_proposal(session, proposal, vec![child]);
+
+    assert_eq!(approval.unwrap(), Approval::Pending);
+    assert!(!closed(&fixture.backend).contains(&probe));
+}
+
+#[test]
+fn a_row_on_an_unconfigured_backend_starts_nothing() {
+    let (_dir, mut fixture, session) = proposer(None);
+    let before = creates(&fixture).len();
+    let gone = ChildChoice {
+        backend: backend_id("gone"),
+        ..row("api", None)
+    };
+
+    check(&mut fixture, &session, &[gone]).unwrap();
+
+    assert_eq!(creates(&fixture).len(), before);
+}
+
+#[test]
+fn a_probes_answer_asks_at_once() {
+    let (_dir, mut fixture, session) = proposer(None);
+    rows(&mut fixture, &session, &[("api", Some("sonnet"))]).unwrap();
+
+    let probe = created(&mut fixture, options(&["opus", "sonnet"], "opus", &["low"]));
+
+    assert_eq!(
+        set_configs(&fixture),
+        [(probe, "model".to_owned(), "sonnet".to_owned())]
+    );
+}
+
+/// Two proposers whose cards check a row in `api` and one in `web` while the cache knows
+/// the lists, shown in the order `shown`; once the lists expire, the folder of the one probe
+/// that starts.
+fn folder_after_showing(shown: [usize; 2]) -> (TempDir, PathBuf) {
+    let (dir, mut fixture, first) = proposer(None);
+    let project = fixture.app.session(&first).unwrap().project.clone();
+    let second = attached_session(&mut fixture, &project, Scope::Project);
+    cache(&mut fixture, &["opus"], "opus", &["low"]);
+    rows(&mut fixture, &first, &[("api", None)]).unwrap();
+    rows(&mut fixture, &second, &[("web", None)]).unwrap();
+    let proposers = [first, second];
+    let before = creates(&fixture).len();
+
+    for index in shown {
+        select(&mut fixture.app, &fixture.store, proposers[index].clone());
+    }
+    assert_eq!(creates(&fixture).len(), before);
+    fixture.clock.advance(CACHE_TTL + 1);
+    let last = proposers[shown[1]].clone();
+    select(&mut fixture.app, &fixture.store, last);
+
+    let started = creates(&fixture).split_off(before);
+    assert_eq!(started.len(), 1);
+    let (.., cwd, _) = started[0].clone();
+    (dir, cwd)
+}
+
+#[test]
+fn the_shown_sessions_rows_pick_the_folder() {
+    let (dir, cwd) = folder_after_showing([1, 0]);
+    assert_eq!(cwd, dir.path().join("api"));
+
+    let (dir, cwd) = folder_after_showing([0, 1]);
+    assert_eq!(cwd, dir.path().join("web"));
+}
+
+#[test]
+fn the_shown_sessions_older_proposal_picks_the_folder() {
+    let (dir, mut fixture, session) = proposer(None);
+    let api = dir.path().join("api");
+    fixture
+        .git
+        .add_repository(api.clone(), repo_info(&api, "main", &["main"], &[]));
+    select(&mut fixture.app, &fixture.store, session.clone());
+    cache(&mut fixture, &["opus"], "opus", &["low"]);
+    let child = ChildChoice {
+        branch: BranchChoice {
+            mode: BranchMode::Worktree,
+            branch: "feat/x".into(),
+            ..BranchChoice::default()
+        },
+        ..row("api", None)
+    };
+    check(&mut fixture, &session, std::slice::from_ref(&child)).unwrap();
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+    answer_files(&mut fixture);
+    let older = proposal_id(&fixture.app, &session);
+    let approval = fixture
+        .app
+        .approve_proposal(session.clone(), older.clone(), vec![child]);
+    assert_eq!(approval.unwrap(), Approval::Pending);
+    // The approval in flight keeps the older proposal beside the newer one.
+    fixture
+        .app
+        .record_proposal(&session, vec![proposed("web", "Do it", "")])
+        .unwrap();
+    let newer = fixture.app.live[&session]
+        .proposals
+        .keys()
+        .find(|id| **id != older)
+        .unwrap()
+        .clone();
+    fixture
+        .app
+        .check_split(&session, &newer, &[row("web", None)])
+        .unwrap();
+    let before = creates(&fixture).len();
+
+    fixture.clock.advance(CACHE_TTL + 1);
+    select(&mut fixture.app, &fixture.store, session);
+
+    let started = creates(&fixture).split_off(before);
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].3, api);
 }

@@ -108,7 +108,6 @@ use live::{LiveSession, Permissions, Requests, TranscriptState, owned};
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
 use peers::PeerRead;
-pub use probes::ProbeWant;
 pub use resume::RESUME_PROMPT;
 pub use review::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
 use split::SplitState;
@@ -1186,6 +1185,7 @@ impl App {
         }
         self.notices_opened(&session);
         self.current = Some(session);
+        self.sync_probes();
         Ok(())
     }
 
@@ -2340,8 +2340,8 @@ impl App {
     /// is ignored.
     ///
     /// Any event for a session deleted, or a warm session discarded or a probe closed or
-    /// forgotten, in this process is ignored. An event of a probe goes to the probe alone, as
-    /// [`sync_probes`](Self::sync_probes) describes, and never fails. An event for the warm
+    /// forgotten, in this process is ignored. An event of a background agent that fetches
+    /// model lists (a probe) goes to the probe alone and never fails. An event for the warm
     /// session of the [session being prepared](Self::prepare_session) updates the draft
     /// instead: the answer to its create makes it ready, and sets the wanted model on it where
     /// the agent lists that model but runs another, or makes it failed; a close fails it, new
@@ -2357,6 +2357,18 @@ impl App {
     /// Returns [`AppError::UnknownSession`] when the event names a session that does not exist and
     /// [`AppError::Backend`] when a follow-up command cannot be queued.
     pub fn apply_event(&mut self, event: BackendEvent) -> Result<(), AppError> {
+        let outcome = self.take_event(event);
+        self.sync_probes();
+        outcome
+    }
+
+    /// Applies `event` as [`apply_event`](Self::apply_event) describes, before the probes
+    /// are synced with what it changed.
+    ///
+    /// # Errors
+    ///
+    /// As [`apply_event`](Self::apply_event).
+    fn take_event(&mut self, event: BackendEvent) -> Result<(), AppError> {
         if self.deleted.contains(event_session(&event)) {
             return Ok(());
         }

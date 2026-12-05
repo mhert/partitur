@@ -37,13 +37,13 @@
 //! the orchestrator's: the backend, model, effort and review, the folder, the branch kind, the
 //! new branch's name, the base and the fetch choice, never the existing branch picked. Each
 //! time the drafts are synced, a suggested model or effort the user did not pick is taken once
-//! an agent of the child's backend reports it ([`SplitDraft::settle`]). Each time drafts are
-//! synced, edited or dropped, the core learns the backend, repository and model of every child
-//! of every draft, of any session, the shown session's first ([`App::sync_probes`]), so that it
-//! fetches the model lists the rows lack with a background agent and closes that agent once no
-//! row needs it. The core checks the children in their own repositories when the draft is made,
-//! after every edit of their backend, model, effort, review or branch settings and after every
-//! git answer, never while drawing, since a check can ask git again. A row says `loading…` until
+//! an agent of the child's backend reports it ([`SplitDraft::settle`]). The core keeps the
+//! children of each draft's last check as the card's rows and fetches the model lists they
+//! lack with a background agent, which it closes once no row needs it, so the card only reads
+//! those lists. The core checks the children in their own repositories when the draft is made,
+//! after every edit, after a suggestion was taken and after every git answer, never while
+//! drawing, since a check can ask git again; only an edit of their branch settings, or a child
+//! added or removed, reads again what git failed to read. A row says `loading…` until
 //! git has described its repository, and else why the child cannot start, if it cannot, in the
 //! failure colour.
 //! `Approve split` and Enter do nothing while any child is loading or has a problem; while one
@@ -79,9 +79,9 @@ use iced::widget::{
 use iced::{Alignment, Border, Element, Length, Task, Theme, border};
 use partitur_core::{
     App, AppError, Approval, BackendId, Blocker, BranchChoice, BranchKind, BranchMode, ChildCheck,
-    ChildChoice, ConfigValueId, Decision, Entry, Folder, Picked, ProbeWant, ProposalId,
-    ProposedChild, RepositoryId, RepositoryNode, ReviewMode, SessionId, SessionViewModel,
-    SplitDraft, StartSettings, Suggested, TitleSource,
+    ChildChoice, ConfigValueId, Decision, Entry, Folder, Picked, ProposalId, ProposedChild,
+    RepositoryId, RepositoryNode, ReviewMode, SessionId, SessionViewModel, SplitDraft,
+    StartSettings, Suggested, TitleSource,
 };
 
 use super::entries::LINE;
@@ -324,18 +324,26 @@ impl ProposalDraft {
 /// starting from the session's branch settings for its children, or, for a proposed
 /// sibling, from the proposer's settings for its siblings, and from the backend, model, effort
 /// and review the core starts each with, and checks it. Then every draft takes the suggestions
-/// agents reported since, the core learns which model lists the drafts' children need
-/// ([`sync_probes`]), and each draft asks again what its children can pick.
+/// agents reported since, and a draft whose children this changed is checked again, without
+/// reading again what git failed to read, so the core keeps its rows as they are now and
+/// fetches the model lists they need; the card only reads those lists. Each draft then asks
+/// again what its children can pick.
 ///
 /// Called from [`sync_markdown`], which runs after every backend event, selection and new
 /// session, so the view finds a draft for every pending proposal.
 pub(crate) fn sync_drafts(state: &mut State) {
     make_drafts(state);
+    let home = state.home.as_deref();
     // What agents reported since may offer a suggestion a child could not use before.
-    for ((session, _), draft) in &mut state.session.proposals {
+    for ((session, id), draft) in &mut state.session.proposals {
+        let before = draft.split.children.clone();
         draft.split.settle(&state.app, session);
+        if draft.split.children != before {
+            // A draft that is no longer wanted goes with the next refresh of the checks.
+            let _wanted = draft.split.check(&mut state.app, session, id, false);
+            draft.sync_picks(home);
+        }
     }
-    sync_probes(state);
     for ((session, _), draft) in &mut state.session.proposals {
         draft.sync_settings(&state.app, session);
     }
@@ -383,36 +391,6 @@ fn make_drafts(state: &mut State) {
     }
 }
 
-/// Tells the core which backend, repository and model every child of every draft runs, so
-/// that it fetches the model lists the cards lack in the background and closes the agents no
-/// card needs any more; called whenever drafts are made, edited or dropped. The shown
-/// session's drafts come first and the others after them in a fixed order (by proposer, then
-/// proposal), so that an agent several rows want starts in the folder of the same one every
-/// time.
-fn sync_probes(state: &mut State) {
-    let shown = state.app.current_session();
-    let mut drafts: Vec<_> = state.session.proposals.iter().collect();
-    drafts.sort_by_cached_key(|((session, id), _)| {
-        (
-            Some(session) != shown.as_ref(),
-            session.to_string(),
-            id.to_string(),
-        )
-    });
-    let wants: Vec<ProbeWant> = drafts
-        .into_iter()
-        .flat_map(|((session, _), draft)| {
-            draft.split.children.iter().map(|child| ProbeWant {
-                session: session.clone(),
-                backend: child.backend.clone(),
-                repository: child.repository.clone(),
-                model: child.model.clone(),
-            })
-        })
-        .collect();
-    state.app.sync_probes(&wants);
-}
-
 /// The backend, model, effort and review the core starts `child`, proposed by `session`,
 /// with; for a session that is gone, which has no card to show, its default backend and the
 /// `review` given.
@@ -443,7 +421,6 @@ pub(crate) fn refresh_checks(state: &mut State) {
         draft.sync_picks(home);
         undecided
     });
-    sync_probes(state);
     for ((session, _), draft) in &mut state.session.proposals {
         draft.sync_settings(&state.app, session);
     }
@@ -1548,7 +1525,7 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: ProposalMessage
                 start_of(app, &current, review, &added)
             };
             // A pick of a backend, model, effort or review changes no branch setting, so the
-            // children are not checked again.
+            // check after it reads nothing again that git failed to read.
             let split = &mut draft.split;
             let changed = match edit {
                 ProposalMessage::SetBackend(index, backend) => {
@@ -1569,16 +1546,11 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: ProposalMessage
                 }
                 edit => edit_draft(draft, edit, auto_allow, start, defaults),
             };
-            if changed {
-                // The draft was found undecided on the current session above.
-                let _wanted = draft.split.check(&mut state.app, &current, &id, true);
-                draft.sync_picks(state.home.as_deref());
-            }
-            // A child's backend or model may have changed, or a child come or gone.
-            sync_probes(state);
-            if let Some(draft) = state.session.proposals.get_mut(&key) {
-                draft.sync_settings(&state.app, &current);
-            }
+            // The draft was found undecided on the current session above. The check keeps
+            // the core's rows as they are now, so it fetches the model lists they need.
+            let _wanted = draft.split.check(&mut state.app, &current, &id, changed);
+            draft.sync_picks(state.home.as_deref());
+            draft.sync_settings(&state.app, &current);
             Task::none()
         }
     }
@@ -1587,7 +1559,8 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: ProposalMessage
 /// Applies the edit `message` to `draft`; a child it adds grants permission requests without
 /// asking when `auto_allow`, starts from the backend, model, effort and review `start` and
 /// from the branch settings `branch`. Returns whether the children's branch settings changed,
-/// or children were added or removed, so the core checks them again.
+/// or children were added or removed, so the check after it reads again what git failed to
+/// read.
 fn edit_draft(
     draft: &mut ProposalDraft,
     message: ProposalMessage,

@@ -1,6 +1,14 @@
 //! The background agent sessions ("probes") that find the models and efforts a proposal card's
-//! rows need. The UI tells the app on every sync of the open cards which rows are undecided,
-//! each as a [`ProbeWant`]: the proposer, the row's backend, repository and model.
+//! rows need. The app derives this demand itself, each as a [`ModelDemand`], from the rows of
+//! every undecided proposal a card checked (through [`App::check_split`] or
+//! [`App::recheck_split`]) whose proposer still exists: the row's backend, the proposer's
+//! project, the row's repository and model. The current session's proposals come first, then
+//! the others in a fixed order, and a row on a backend that is not configured is left out. A
+//! check that fails keeps the rows of the last one that succeeded; the rows stay demanded while
+//! the approval is in flight, until the proposal is decided or superseded or its proposer goes.
+//! The app syncs the probes with that demand at the end of every public method that can change
+//! it or the cache: a card's check, a decision, a newer proposal, a deletion, a selection and
+//! every backend event.
 //!
 //! A backend some row wants gets at most one probe. It is started when the backend's models are
 //! not in the cache, or when the efforts of a model a row of it runs are not: a project that
@@ -39,7 +47,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{App, AppError};
 use crate::backend::{AgentUpdate, Backend, BackendEvent, ConfigCategory, ConfigOption};
-use crate::ids::{BackendId, ConfigId, ConfigValueId, RepositoryId, SessionId};
+use crate::ids::{BackendId, ConfigId, ConfigValueId, ProjectId, RepositoryId, SessionId};
 use crate::proposal_settings::{CACHE_TTL, ModelCache};
 use crate::session::Scope;
 use crate::tool_call::ToolRole;
@@ -47,17 +55,17 @@ use crate::tool_call::ToolRole;
 #[cfg(test)]
 mod tests;
 
-/// An undecided row of a proposal's card that may want a probe.
+/// What wants a backend's model lists: an undecided row of a checked proposal card.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProbeWant {
-    /// The proposer whose card has the row.
-    pub session: SessionId,
-    /// The backend the row runs on.
-    pub backend: BackendId,
-    /// The row's repository, the probe's folder.
-    pub repository: RepositoryId,
-    /// The model the row runs; `None` for the agent's default.
-    pub model: Option<ConfigValueId>,
+pub(super) struct ModelDemand {
+    /// The backend whose lists are wanted.
+    pub(super) backend: BackendId,
+    /// The project of the probe that finds them.
+    pub(super) project: ProjectId,
+    /// The repository of `project` whose folder the probe runs in.
+    pub(super) repository: RepositoryId,
+    /// The model whose efforts are wanted; `None` when only the models are.
+    pub(super) model: Option<ConfigValueId>,
 }
 
 /// The probes, by backend.
@@ -180,12 +188,12 @@ impl Probe {
     }
 
     /// Switches the probe of `backend`, when it is ready and waits for no answer, through
-    /// `port` to the first model of `wants` whose efforts `cache` lacks at `now` and that it
+    /// `port` to the first model of `demand` whose efforts `cache` lacks at `now` and that it
     /// was not switched to before; a switch that cannot be queued fails it.
     fn ask(
         &mut self,
         backend: &BackendId,
-        wants: &[ProbeWant],
+        demand: &[ModelDemand],
         port: &dyn Backend,
         cache: &ModelCache,
         now: u64,
@@ -199,10 +207,10 @@ impl Probe {
             return;
         };
         let asked = &mut self.asked;
-        let Some(model) = wants
+        let Some(model) = demand
             .iter()
-            .filter(|want| want.backend == *backend)
-            .filter_map(|want| want.model.as_ref())
+            .filter(|wanted| wanted.backend == *backend)
+            .filter_map(|wanted| wanted.model.as_ref())
             .find(|model| cache.efforts(backend, model, now).is_none() && !asked.contains(*model))
             .cloned()
         else {
@@ -219,28 +227,48 @@ impl Probe {
 }
 
 impl App {
-    /// Starts, asks and closes the probes for `wants`, every undecided row of the open cards,
-    /// as the module describes.
-    pub fn sync_probes(&mut self, wants: &[ProbeWant]) {
+    /// Starts, asks and closes the probes for what wants model lists now, as the module
+    /// describes.
+    pub(super) fn sync_probes(&mut self) {
+        let demand = self.model_demand();
+        self.sync_to(&demand);
+    }
+
+    /// What wants model lists now, in the order the module describes.
+    fn model_demand(&self) -> Vec<ModelDemand> {
+        self.card_demand()
+    }
+
+    /// Starts, asks and closes the probes for `demand`, as the module describes.
+    fn sync_to(&mut self, demand: &[ModelDemand]) {
         let unwanted: Vec<BackendId> = self
             .probes
             .keys()
-            .filter(|backend| !wants.iter().any(|want| want.backend == **backend))
+            .filter(|backend| !demand.iter().any(|wanted| wanted.backend == **backend))
             .cloned()
             .collect();
         for backend in unwanted {
             self.drop_probe(&backend);
         }
         let now = self.clock.now();
-        for want in wants {
-            let stale = self.probes.get(&want.backend).map(|probe| probe.stale(now));
-            if stale == Some(true) && self.needs_probe(&want.backend, wants) {
-                self.drop_probe(&want.backend);
-                self.start_probe(want);
-            } else if let Some(probe) = self.probes.get_mut(&want.backend) {
-                probe.ask(&want.backend, wants, &*self.backend, &self.model_cache, now);
-            } else if self.needs_probe(&want.backend, wants) {
-                self.start_probe(want);
+        for wanted in demand {
+            let stale = self
+                .probes
+                .get(&wanted.backend)
+                .map(|probe| probe.stale(now));
+            if stale == Some(true) && self.needs_probe(&wanted.backend, demand) {
+                self.drop_probe(&wanted.backend);
+                self.start_probe(wanted);
+            } else if let Some(probe) = self.probes.get_mut(&wanted.backend) {
+                probe.ask(
+                    &wanted.backend,
+                    demand,
+                    &*self.backend,
+                    &self.model_cache,
+                    now,
+                );
+            } else if self.needs_probe(&wanted.backend, demand) {
+                self.start_probe(wanted);
             }
         }
     }
@@ -300,28 +328,22 @@ impl App {
             .is_some_and(|probe| probe.finds_efforts(model))
     }
 
-    /// Whether the cache lacks `backend`'s models, or the efforts of a model a row of `wants`
-    /// runs on it.
-    fn needs_probe(&self, backend: &BackendId, wants: &[ProbeWant]) -> bool {
+    /// Whether the cache lacks `backend`'s models, or the efforts of a model `demand` wants
+    /// on it.
+    fn needs_probe(&self, backend: &BackendId, demand: &[ModelDemand]) -> bool {
         self.cached_models(backend).is_none()
-            || wants
+            || demand
                 .iter()
-                .filter(|want| want.backend == *backend)
-                .filter_map(|want| want.model.as_ref())
+                .filter(|wanted| wanted.backend == *backend)
+                .filter_map(|wanted| wanted.model.as_ref())
                 .any(|model| self.cached_efforts(backend, model).is_none())
     }
 
-    /// Starts the probe of `want`'s backend in the folder of its repository, unless that
+    /// Starts the probe of `demand`'s backend in the folder of its repository, unless that
     /// folder cannot be found; a create that cannot be queued fails it.
-    fn start_probe(&mut self, want: &ProbeWant) {
-        let Ok(project) = self
-            .session(&want.session)
-            .map(|session| session.project.clone())
-        else {
-            return;
-        };
-        let scope = Scope::Repository(want.repository.clone());
-        let Ok(folder) = self.working_directory(&project, &scope) else {
+    fn start_probe(&mut self, demand: &ModelDemand) {
+        let scope = Scope::Repository(demand.repository.clone());
+        let Ok(folder) = self.working_directory(&demand.project, &scope) else {
             return;
         };
         let id = SessionId::new();
@@ -329,7 +351,7 @@ impl App {
         let phase = match self.backend.new_session(
             request,
             id.clone(),
-            &want.backend,
+            &demand.backend,
             &folder,
             ToolRole::Plain,
         ) {
@@ -337,7 +359,7 @@ impl App {
             Err(_) => Phase::Failed { open: false },
         };
         self.probes.insert(
-            want.backend.clone(),
+            demand.backend.clone(),
             Probe {
                 id,
                 phase,

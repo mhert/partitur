@@ -541,19 +541,18 @@ fn approving_starts_one_child_per_entry_and_wakes_the_orchestrator() {
     )
     .unwrap();
     let id = propose_now(&mut fixture, &parent, two_children());
+    let choices = vec![
+        choice("api", "Add the endpoint with tests", "API endpoint", false),
+        choice("web", "Add the page", "Web page", true),
+    ];
+    // The card checks its rows first, which starts the probe for their model lists.
+    fixture.app.check_split(&parent, &id, &choices).unwrap();
     let before = creates(&fixture.backend).len();
     let current = fixture.app.current_session();
 
     let children = fixture
         .app
-        .approve_proposal(
-            parent.clone(),
-            id.clone(),
-            vec![
-                choice("api", "Add the endpoint with tests", "API endpoint", false),
-                choice("web", "Add the page", "Web page", true),
-            ],
-        )
+        .approve_proposal(parent.clone(), id.clone(), choices)
         .map(started_ids)
         .unwrap();
 
@@ -1062,14 +1061,15 @@ fn a_backend_failure_while_approving_leaves_the_proposal_undecided() {
         ..
     } = family();
     let id = propose_now(&mut fixture, &parent, two_children());
+    let choices = vec![choice("api", "Add the endpoint", "API endpoint", false)];
+    // The card checks its rows first, which starts the probe for their model lists.
+    fixture.app.check_split(&parent, &id, &choices).unwrap();
     let sessions = fixture.app.sessions.len();
     fixture.backend.fail_next_call();
 
-    let result = fixture.app.approve_proposal(
-        parent.clone(),
-        id.clone(),
-        vec![choice("api", "Add the endpoint", "API endpoint", false)],
-    );
+    let result = fixture
+        .app
+        .approve_proposal(parent.clone(), id.clone(), choices);
 
     assert!(matches!(result, Err(AppError::Backend(_))), "{result:?}");
     assert_eq!(fixture.app.sessions.len(), sessions);
@@ -1232,19 +1232,19 @@ fn a_pending_proposal_survives_a_restart() {
     drop(fixture);
     assert!(restarted.app.no_proposals());
     select(&mut restarted.app, &restarted.store, parent.clone());
+    let choices = vec![choice("web", "Add the page", "Web page", false)];
+    // The card checks its rows first, which starts the probe for their model lists.
+    restarted.app.check_split(&parent, &id, &choices).unwrap();
+    let before = creates(&restarted.backend).len();
 
     let children = restarted
         .app
-        .approve_proposal(
-            parent.clone(),
-            id.clone(),
-            vec![choice("web", "Add the page", "Web page", false)],
-        )
+        .approve_proposal(parent.clone(), id.clone(), choices)
         .map(started_ids)
         .unwrap();
     answer_files(&mut restarted);
 
-    let created = creates(&restarted.backend);
+    let created = creates(&restarted.backend).split_off(before);
     assert_eq!(created.len(), 1);
     assert_eq!(vec![created[0].1.clone()], children);
     assert_eq!(

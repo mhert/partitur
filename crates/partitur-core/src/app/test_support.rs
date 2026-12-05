@@ -362,10 +362,11 @@ pub(crate) fn saved(store: &MemoryStore, project: &ProjectId, session: &SessionI
         .unwrap()
 }
 
-/// The request, session and folder of the last `new_session` call.
+/// The request, session and folder of the last `new_session` call; a probe's close may
+/// come after it.
 pub(crate) fn new_session_request(backend: &RecordingBackend) -> (RequestId, SessionId, PathBuf) {
     let calls = backend.calls();
-    let (request, session, cwd) = calls.last().unwrap().as_new_session().unwrap();
+    let (request, session, cwd) = calls.iter().rev().find_map(Call::as_new_session).unwrap();
     (request, session.clone(), cwd.to_path_buf())
 }
 

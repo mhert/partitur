@@ -2850,6 +2850,72 @@ fn showing_another_session_keeps_the_probe() {
 }
 
 impl Fixture {
+    /// Answers the create of the probe on `claude` with an agent that runs `current` of
+    /// `models` and offers no effort; returns the probe.
+    fn probe_answers(&mut self, current: &str, models: &[&str]) -> SessionId {
+        let (request, probe) = self.probe_on("claude");
+        let created = BackendEvent::SessionCreated {
+            request,
+            session: probe.clone(),
+            backend_session: BackendSessionId::new("b-probe"),
+            config: vec![model_option(current, models)],
+        };
+        apply(&mut self.state, [Message::Backend(created)]);
+        probe
+    }
+
+    /// Whether the last call the backend received switched `session` to the model `model`.
+    fn last_switched(&self, session: &SessionId, model: &str) -> bool {
+        self.backend.calls().last()
+            == Some(&Call::SetConfig {
+                session: session.clone(),
+                option: partitur_core::ConfigId::new("model"),
+                value: partitur_core::ConfigValueId::new(model),
+            })
+    }
+}
+
+#[test]
+fn picking_a_model_asks_the_probe_for_its_efforts() {
+    let mut fixture = fixture();
+    let id = fixture.propose_unlisted();
+    let probe = fixture.probe_answers("opus", &["opus", "sonnet"]);
+
+    apply(
+        &mut fixture.state,
+        [proposal(&id, ProposalMessage::SetModel(0, value("sonnet")))],
+    );
+
+    assert!(
+        fixture.last_switched(&probe, "sonnet"),
+        "{:?}",
+        fixture.backend.calls()
+    );
+}
+
+#[test]
+fn a_settled_suggestion_asks_for_its_efforts() {
+    let mut fixture = fixture();
+    let id = fixture.propose_suggesting(partitur_core::Suggested {
+        model: Some("sonnet".into()),
+        ..partitur_core::Suggested::default()
+    });
+    fixture.settle();
+
+    let probe = fixture.probe_answers("opus", &["opus", "sonnet"]);
+
+    assert_eq!(
+        fixture.draft(&id).unwrap().split.children[0].model,
+        value("sonnet")
+    );
+    assert!(
+        fixture.last_switched(&probe, "sonnet"),
+        "{:?}",
+        fixture.backend.calls()
+    );
+}
+
+impl Fixture {
     /// The folder of the last session started on any backend.
     fn last_folder(&self) -> PathBuf {
         self.backend

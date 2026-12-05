@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 
 use super::folders::Owner;
 use super::git_work::Work;
+use super::probes::ModelDemand;
 use super::scheduler::Generated;
 use super::workspace::{
     CheckedChild, Context, Planned, RepoState, SplitChild, check_children, create_steps,
@@ -37,7 +38,9 @@ use super::{App, AppError, SessionChoices};
 use crate::backend::{ApprovedChild, Decision, ProposedChild};
 use crate::files::FilesRequestId;
 use crate::git::{GitAnswer, GitError, GitQuery, GitStep};
-use crate::ids::{BackendId, ConfigValueId, GitRequestId, ProposalId, RepositoryId, SessionId};
+use crate::ids::{
+    BackendId, ConfigValueId, GitRequestId, ProjectId, ProposalId, RepositoryId, SessionId,
+};
 use crate::orchestrator::{children_started_prompt, orchestrated_repositories, rejection_prompt};
 use crate::peers::{session_started_prompt, sibling_note};
 use crate::project::{Project, Repository};
@@ -118,6 +121,8 @@ pub(super) struct SplitState {
     /// not empty: the approval, git's answers and the hold that keeps the repositories busy
     /// meanwhile.
     checked: Option<HeldApproval>,
+    /// The children of the last check that succeeded, whose model lists the card wants.
+    rows: Vec<ChildChoice>,
 }
 
 impl SplitState {
@@ -185,6 +190,11 @@ impl App {
     /// existing one the main checkout does not have) may not share that checkout with a live
     /// session or with another child that works there. Children on one existing worktree share
     /// it, each one's note naming the others.
+    ///
+    /// The children of a check that succeeded are kept as the card's rows, and the app
+    /// fetches the model lists they lack with a background agent until the proposal is
+    /// decided or superseded or `session` goes; a check that fails keeps the rows of the last
+    /// one.
     ///
     /// A Checked-out child needs no reading. The first call for a proposal, and the first
     /// after its approval ended, queues one read-only git request with an `Inspect` of every
@@ -480,6 +490,7 @@ impl App {
                 error: None,
                 checking: Vec::new(),
                 checked: None,
+                rows: Vec::new(),
             });
         if retry {
             split
@@ -523,6 +534,10 @@ impl App {
         for worktree in &worktrees {
             self.ask_folder(worktree, retry);
         }
+        if let Some(split) = self.splits.get_mut(proposal) {
+            split.rows = children.to_vec();
+        }
+        self.sync_probes();
         Ok(checked)
     }
 
@@ -546,6 +561,7 @@ impl App {
             }
             self.folders.hide(&Owner::Proposal(proposal));
         }
+        self.sync_probes();
     }
 
     /// Goes on with every approval in flight that waited for `request`, a question asked
@@ -918,6 +934,51 @@ impl App {
         Ok(approved)
     }
 
+    /// What the rows of the checked cards want: one [`ModelDemand`] per row, in the order
+    /// the [`probes`](super::probes) module describes, without the rows of a card whose
+    /// proposer is gone or on a backend that is not configured.
+    pub(super) fn card_demand(&self) -> Vec<ModelDemand> {
+        let shown = self.current.as_ref();
+        let order: Vec<&ProposalId> = shown
+            .and_then(|session| self.transcript(session))
+            .map(|transcript| transcript.pending_proposals().map(|(id, _)| id).collect())
+            .unwrap_or_default();
+        let mut cards: Vec<(&ProposalId, &SplitState, &ProjectId)> = self
+            .splits
+            .iter()
+            .filter_map(|(proposal, split)| {
+                let project = &self.session(&split.session).ok()?.project;
+                Some((proposal, split, project))
+            })
+            .collect();
+        cards.sort_by_cached_key(|(proposal, split, _)| {
+            let current = Some(&split.session) == shown;
+            // Only the current session's proposals are in `order`.
+            let position = order.iter().position(|pending| pending == proposal);
+            (
+                !current,
+                position.unwrap_or(usize::MAX),
+                split.session.to_string(),
+                proposal.to_string(),
+            )
+        });
+        cards
+            .into_iter()
+            .flat_map(|(_, split, project)| {
+                split
+                    .rows
+                    .iter()
+                    .filter(|row| self.is_configured(&row.backend))
+                    .map(|row| ModelDemand {
+                        backend: row.backend.clone(),
+                        project: project.clone(),
+                        repository: row.repository.clone(),
+                        model: row.model.clone(),
+                    })
+            })
+            .collect()
+    }
+
     /// Where the approval of one of the orchestrator `session`'s proposals stands, when one
     /// is in flight or failed last; an approval in flight comes first.
     pub(super) fn approval_view(&self, session: &SessionId) -> Option<ApprovalView> {
@@ -958,6 +1019,7 @@ impl App {
         self.apply_update(&session, &decided)?;
         self.splits.remove(&proposal);
         self.folders.hide(&Owner::Proposal(proposal.clone()));
+        self.sync_probes();
         let undecided = (session, proposal);
         if let Some(live) = self.live_mut(&undecided.0) {
             live.proposals.remove(&undecided.1);
@@ -1004,6 +1066,7 @@ impl App {
             self.apply_update(session, &superseded)?;
             self.splits.remove(&proposal);
             self.folders.hide(&Owner::Proposal(proposal.clone()));
+            self.sync_probes();
             if let Some(live) = self.live_mut(session) {
                 live.proposals.remove(&proposal);
             }
