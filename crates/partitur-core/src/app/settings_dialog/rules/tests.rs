@@ -11,22 +11,30 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 
 use super::{BackendRow, ModelBlock, ModelRow, Shift};
+use crate::app::split::ChildChoice;
 use crate::app::test_support::{
-    Fixture, attached_session, backend_id, fixture_on, project_dir, proposal_settings, repository,
-    send,
+    Fixture, attached_session, backend_id, choice, closed, fixture_on, project_dir, proposal_id,
+    proposal_settings, proposed, repository, send,
 };
-use crate::backend::{AgentUpdate, ConfigCategory, ConfigChoice, ConfigOption};
+use crate::backend::{
+    AgentUpdate, BackendEvent, ConfigCategory, ConfigChoice, ConfigOption, SessionFailure,
+};
+use crate::clock::Clock as _;
 use crate::config_file::{AppliedConfig, ConfigEvent, ConfigSnapshot, ConfigValues, Fingerprint};
 use crate::ids::{BackendId, BackendInfo, ConfigId, ConfigValueId, ProjectId};
+use crate::ids::{BackendSessionId, RequestId, SessionId};
 use crate::project_settings_file::{
     LayerValues, ProjectEdit, ProjectKey, ProjectProblem, ProjectProblemAt, ProjectSettingsEvent,
     ProjectSnapshot, ProjectValues,
 };
 use crate::session::Scope;
+use crate::session::{BranchChoice, BranchMode};
 use crate::settings::SettingsLayer;
+use crate::testing::Call;
 use crate::testing::{
     ConfigCall, ProjectSettingsCall, ScriptedConfigFile, ScriptedProjectSettingsFile,
 };
+use crate::tool_call::ToolRole;
 
 const PATH: &str = "/work/shop/.partitur/settings.toml";
 
@@ -864,4 +872,282 @@ fn an_entry_that_names_no_model_is_not_written_back() {
     let failure = page.failure().unwrap();
     assert!(failure.ends_with(" — not saved"), "{failure}");
     assert!(failure.contains("nomodel"), "{failure}");
+}
+
+/// The creates the backend received: request, session, backend and folder, and the role.
+fn creates(page: &Page) -> Vec<(RequestId, SessionId, String, PathBuf, ToolRole)> {
+    page.fixture
+        .backend
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::NewSession {
+                request,
+                session,
+                backend,
+                cwd,
+                role,
+            } => Some((request, session, backend.as_str().to_owned(), cwd, role)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The backends of the creates, in order.
+fn created_on(page: &Page) -> Vec<String> {
+    creates(page).into_iter().map(|create| create.2).collect()
+}
+
+/// The probe the last create on `backend` started.
+fn probe_of(page: &Page, backend: &str) -> (RequestId, SessionId) {
+    let (request, session, ..) = creates(page)
+        .into_iter()
+        .rfind(|create| create.2 == backend)
+        .unwrap();
+    (request, session)
+}
+
+/// Options of an agent that offers the models `ids`, the first in use.
+fn model_options(ids: &[&str]) -> Vec<ConfigOption> {
+    vec![ConfigOption {
+        id: ConfigId::new("model"),
+        name: "Model".into(),
+        category: ConfigCategory::Model,
+        current: ConfigValueId::new(ids[0]),
+        choices: ids
+            .iter()
+            .map(|id| ConfigChoice {
+                id: ConfigValueId::new(*id),
+                name: (*id).into(),
+            })
+            .collect(),
+    }]
+}
+
+impl Page {
+    /// Answers the last create on `backend` with `config`.
+    fn answer_create(&mut self, backend: &str, config: Vec<ConfigOption>) {
+        let (request, session) = probe_of(self, backend);
+        self.fixture
+            .app
+            .apply_event(BackendEvent::SessionCreated {
+                request,
+                session,
+                backend_session: BackendSessionId::new("probe"),
+                config,
+            })
+            .unwrap();
+    }
+
+    /// Fails the last create on `backend`.
+    fn fail_create(&mut self, backend: &str) {
+        let (request, session) = probe_of(self, backend);
+        self.fixture
+            .app
+            .apply_event(BackendEvent::RequestFailed {
+                request,
+                session,
+                error: SessionFailure::RequestFailed("no agent".into()),
+            })
+            .unwrap();
+    }
+
+    /// Answers the dialog's last read of `config.toml` with the backends `ids`.
+    fn config_changes_to(&mut self, ids: &[&str]) {
+        let request = self
+            .config
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|call| match call {
+                ConfigCall::Read(request) => Some(request),
+                _ => None,
+            })
+            .unwrap();
+        self.fixture.app.apply_config_event(ConfigEvent::Read {
+            request,
+            outcome: Ok(config_with(2, ids)),
+        });
+    }
+
+    /// Lets a checked row on `backend` of a proposer in the project want its models.
+    fn card_wants(&mut self, backend: &str) {
+        let project = self.project.clone();
+        let session = attached_session(&mut self.fixture, &project, Scope::Project);
+        self.fixture
+            .app
+            .record_proposal(&session, vec![proposed("api", "Do it", "")])
+            .unwrap();
+        let proposal = proposal_id(&self.fixture.app, &session);
+        let row = ChildChoice {
+            backend: backend_id(backend),
+            branch: BranchChoice {
+                mode: BranchMode::CheckedOut,
+                ..BranchChoice::default()
+            },
+            ..choice("api", "Do it", "", false)
+        };
+        self.fixture
+            .app
+            .check_split(&session, &proposal, &[row])
+            .unwrap();
+    }
+
+    fn closed(&self) -> Vec<SessionId> {
+        closed(&self.fixture.backend)
+    }
+}
+
+#[test]
+fn an_open_page_starts_a_probe_per_allowed_backend() {
+    let page = opened(Some(&["work"]), None);
+
+    let started = creates(&page);
+    assert_eq!(started.len(), 1);
+    let (_, _, backend, cwd, role) = &started[0];
+    assert_eq!(backend, "work");
+    assert!(cwd.ends_with("api"));
+    assert_eq!(*role, ToolRole::Plain);
+}
+
+#[test]
+fn every_configured_backend_is_probed_while_backends_is_unset() {
+    let page = opened(None, None);
+
+    assert_eq!(created_on(&page), vec!["work", "private"]);
+}
+
+#[test]
+fn an_unread_page_starts_nothing() {
+    let page = unread();
+
+    assert_eq!(creates(&page), vec![]);
+}
+
+#[test]
+fn ticking_a_backend_starts_its_probe_at_once() {
+    let mut page = opened(Some(&["work"]), None);
+
+    page.toggle("private");
+
+    assert_eq!(page.writes().len(), 1);
+    assert_eq!(created_on(&page), vec!["work", "private"]);
+}
+
+#[test]
+fn unticking_a_backend_closes_its_probe() {
+    let mut page = opened(Some(&["work", "private"]), None);
+    let (_, private_probe) = probe_of(&page, "private");
+
+    page.toggle("private");
+
+    assert_eq!(page.closed(), vec![private_probe]);
+}
+
+#[test]
+fn a_cached_backend_starts_no_probe() {
+    let mut page = unread();
+    let now = page.fixture.clock.now();
+    page.fixture
+        .app
+        .model_cache
+        .record(&work(), &model_options(&["opus"]), now);
+    let read = snapshot(&page.project, 1, Some(list(&["work"])), None);
+
+    page.answer_read(read);
+
+    assert_eq!(creates(&page), vec![]);
+}
+
+#[test]
+fn the_settings_ask_no_efforts() {
+    let mut page = opened(Some(&["work"]), None);
+
+    page.answer_create("work", model_options(&["opus", "haiku"]));
+
+    let switches = page
+        .fixture
+        .backend
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, Call::SetConfig { .. }))
+        .count();
+    assert_eq!(switches, 0);
+    assert_eq!(
+        page.blocks()[0].rows,
+        vec![row("opus", "opus", false), row("haiku", "haiku", false)]
+    );
+}
+
+#[test]
+fn closing_the_dialog_closes_its_probes_and_reopening_retries() {
+    let mut page = opened(Some(&["work"]), None);
+    page.fail_create("work");
+    let again = snapshot(&page.project, 1, Some(list(&["work"])), None);
+    page.answer_read(again.clone());
+    assert_eq!(creates(&page).len(), 1);
+
+    page.fixture.app.close_settings();
+    page.fixture.app.open_settings();
+    page.answer_read(again);
+
+    assert_eq!(created_on(&page), vec!["work", "work"]);
+}
+
+#[test]
+fn closing_the_dialog_closes_a_running_probe() {
+    let mut page = opened(Some(&["work"]), None);
+    let (_, probe) = probe_of(&page, "work");
+
+    page.fixture.app.close_settings();
+
+    assert_eq!(page.closed(), vec![probe]);
+}
+
+#[test]
+fn closing_the_project_closes_its_probes() {
+    let mut page = opened(Some(&["work"]), None);
+    let (_, probe) = probe_of(&page, "work");
+
+    page.fixture
+        .app
+        .close_project(page.project.clone())
+        .unwrap();
+
+    assert_eq!(page.closed(), vec![probe]);
+}
+
+#[test]
+fn a_config_change_ends_a_removed_backends_probe() {
+    let mut page = opened(None, None);
+    let (_, private_probe) = probe_of(&page, "private");
+
+    page.config_changes_to(&["work"]);
+
+    assert_eq!(page.closed(), vec![private_probe]);
+}
+
+#[test]
+fn closing_the_dialog_keeps_a_probe_a_card_wants() {
+    let mut page = opened(Some(&["work"]), None);
+    let (_, probe) = probe_of(&page, "work");
+    page.card_wants("work");
+
+    page.fixture.app.close_settings();
+
+    assert!(!page.closed().contains(&probe));
+}
+
+#[test]
+fn a_row_whose_backend_leaves_config_closes_its_probe() {
+    let mut page = opened(Some(&["work"]), None);
+    page.card_wants("private");
+    let (_, private_probe) = probe_of(&page, "private");
+    page.fixture.app.close_settings();
+    assert!(!page.closed().contains(&private_probe));
+    page.fixture.app.open_settings();
+
+    page.config_changes_to(&["work"]);
+
+    assert!(page.closed().contains(&private_probe));
 }

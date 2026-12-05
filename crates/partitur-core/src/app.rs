@@ -647,6 +647,7 @@ impl App {
         }
         self.save_projects();
         self.drop_project_page(&project);
+        self.sync_probes();
         Ok(())
     }
 

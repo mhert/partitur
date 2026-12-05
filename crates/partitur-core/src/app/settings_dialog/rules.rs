@@ -14,8 +14,13 @@
 //! `<backend id>/<model>`; existing ones keep their spelling. An edit whose rules would not
 //! fit the configured backends is not written and says why on the page, unless the file's
 //! rules do not fit already and the edit is a step towards the fix.
+//!
+//! The blocks read the app's model cache, so a page whose file was read wants the models of
+//! each configured backend its blocks show, as a source of the probes' demand: ticking a
+//! backend starts its probe at once, unticking closes it.
 
 use crate::app::App;
+use crate::app::probes::ModelDemand;
 use crate::backend::ConfigChoice;
 use crate::ids::{BackendId, BackendInfo, ProjectId};
 use crate::project_settings_file::{ProjectEdit, ProjectKey, ProjectProblem, ProjectProblemAt};
@@ -151,6 +156,38 @@ impl App {
             .collect()
     }
 
+    /// What the open settings dialog's project pages want: one [`ModelDemand`] per configured
+    /// backend each page's model blocks show, for the pages whose file was read, in the order
+    /// of the dialog's groups and then of the blocks. A probe starts in the project's first
+    /// repository and asks for the model list only, never for efforts. Nothing is wanted
+    /// while the dialog does not show.
+    pub(in crate::app) fn settings_demand(&self) -> Vec<ModelDemand> {
+        if self.settings().is_none() {
+            return Vec::new();
+        }
+        self.settings_groups()
+            .into_iter()
+            .filter(|group| {
+                self.project_page(&group.project)
+                    .and_then(ProjectPage::path)
+                    .is_some()
+            })
+            .filter_map(|group| Some((group.repositories.first()?.clone(), group.project)))
+            .flat_map(|(repository, project)| {
+                self.project_model_blocks(&project)
+                    .into_iter()
+                    .filter(|block| block.configured)
+                    .map(|block| ModelDemand {
+                        backend: block.backend,
+                        project: project.clone(),
+                        repository: repository.clone(),
+                        model: None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     /// Checks `entry` in `project`'s backends, appending it to the checked ones, or unchecks
     /// it with the `models` entries of its backend.
     pub fn toggle_project_backend(&mut self, project: &ProjectId, entry: &str) {
@@ -165,6 +202,7 @@ impl App {
             models.retain(|each| backend_key(&self.backends, split_entry(each).0) != key);
         }
         self.queue_rules(project, backends, models);
+        self.sync_probes();
     }
 
     /// Moves the checked backend `entry` one place towards `shift` in `project`'s backends;

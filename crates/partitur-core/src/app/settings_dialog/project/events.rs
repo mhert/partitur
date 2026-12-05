@@ -41,6 +41,7 @@ impl App {
         };
         self.pump_project(&project);
         self.forget_closed_dialog();
+        self.sync_probes();
     }
 
     /// Sends the next waiting edit of `project`'s page, when it can go out. An edit the file

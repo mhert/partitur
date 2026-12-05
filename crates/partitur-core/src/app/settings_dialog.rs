@@ -528,6 +528,7 @@ impl App {
         dialog.reading = Some(request);
         self.config.read(request);
         self.read_project_pages();
+        self.sync_probes();
     }
 
     /// Closes the settings dialog and drops its drafts, the project pages' included. A write
@@ -537,6 +538,7 @@ impl App {
             dialog.close();
         }
         self.forget_closed_dialog();
+        self.sync_probes();
     }
 
     /// Reads the file again; its answer commits every draft and waiting edit afresh.
@@ -620,6 +622,7 @@ impl App {
         }
         self.pump();
         self.forget_closed_dialog();
+        self.sync_probes();
     }
 
     /// Says in the error bar that the configuration could not be read, for `error`, and opens
