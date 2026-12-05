@@ -339,9 +339,10 @@ that adds a worktree for an existing branch; a branch's existing worktree keeps 
 - A repository session (also a worktree session or a child) takes it from its repository,
   then the project, then `config.toml`; a project session from the project, then
   `config.toml`.
-- The project's settings apply at once to the next link clicked, whether they were changed in
-  the settings dialog or in the file by hand. The program is started in the background; when
-  it cannot be started, or the settings could not be read, the error bar says why and nothing
+- A change made in the settings dialog applies at once to the next link clicked. A change
+  made in the file by hand applies once the settings dialog next opens and reads the file, if
+  the file is valid, or at the next start. The program is started in the background; when it
+  cannot be started, or the settings could not be read, the error bar says why and nothing
   opens.
 
 `file_opener` is the command a file or folder clicked in a transcript is opened with:
@@ -431,6 +432,9 @@ All of the settings are given the same way:
   project's row, or pick the project's group in the dialog's sidebar. Each change applies at
   once to what happens next (the next worktree, link, notification or proposal), while
   running sessions keep the settings they started with. The file stays editable by hand; it
-  is read again whenever the dialog opens. A mistake in it (naming the section it is in)
-  stops the new-session sheet or the split card from creating anything and is shown there,
-  and in the dialog, until the file is fixed. A link click reports it too.
+  is read again whenever the dialog opens, and a valid hand edit applies then. A mistake made
+  by hand while Partitur runs is not applied: the dialog shows it, naming the section it is
+  in, and the last valid settings keep working until the file is fixed. A mistake found when
+  Partitur starts or the project is opened, or left in the file by a change the dialog
+  wrote, stops the new-session sheet or the split card from creating anything and is shown
+  there, and in the dialog, until the file is fixed. A link click reports it too.

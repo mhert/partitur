@@ -1831,10 +1831,12 @@ impl App {
 
     /// The command a link clicked in the session's transcript is opened with.
     ///
-    /// The project's settings are the ones read when the project was loaded or opened, so an
-    /// edit applies after a restart. A repository session takes `link_opener` from its
-    /// repository, then the project, then the global settings; a project session skips the
-    /// repository.
+    /// The project's settings are the ones the app holds now: read when the project was loaded
+    /// or opened, replaced by every write of the settings dialog and by a valid file the
+    /// dialog reads, so an edit there applies to the next link clicked. A hand edit applies
+    /// once the dialog next reads the file and it is valid, or at the next start. A repository
+    /// session takes `link_opener` from its repository, then the project, then the global
+    /// settings; a project session skips the repository.
     ///
     /// # Errors
     ///
@@ -1869,7 +1871,9 @@ impl App {
         Ok(settings.file_opener(&self.global.layer, repository))
     }
 
-    /// The settings read for `project` when it was loaded or opened.
+    /// The settings the app holds for `project`: read when it was loaded or opened, then
+    /// replaced by every file the settings dialog writes, valid or not, and by every valid
+    /// file it reads.
     ///
     /// # Errors
     ///
