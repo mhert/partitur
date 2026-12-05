@@ -224,6 +224,7 @@ impl App {
         children: &[ChildChoice],
     ) -> Result<Vec<ChildCheck>, AppError> {
         let checked = self.split_checked(session, proposal, children, true)?;
+        self.keep_rows(proposal, children);
         Ok(checked.into_iter().map(|child| child.check).collect())
     }
 
@@ -242,6 +243,7 @@ impl App {
         children: &[ChildChoice],
     ) -> Result<Vec<ChildCheck>, AppError> {
         let checked = self.split_checked(session, proposal, children, false)?;
+        self.keep_rows(proposal, children);
         Ok(checked.into_iter().map(|child| child.check).collect())
     }
 
@@ -534,11 +536,17 @@ impl App {
         for worktree in &worktrees {
             self.ask_folder(worktree, retry);
         }
+        Ok(checked)
+    }
+
+    /// Keeps `children`, which a card of `proposal` just checked, as the card's rows, and
+    /// syncs the probes with them; an approval's own check keeps none, so a proposal no card
+    /// checked wants no model lists.
+    fn keep_rows(&mut self, proposal: &ProposalId, children: &[ChildChoice]) {
         if let Some(split) = self.splits.get_mut(proposal) {
             split.rows = children.to_vec();
         }
         self.sync_probes();
-        Ok(checked)
     }
 
     /// Drops the split cards of the orchestrators in `family`: the repositories an approval

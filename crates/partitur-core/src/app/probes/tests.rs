@@ -775,7 +775,63 @@ fn a_failed_check_keeps_the_rows() {
         matches!(failed, Err(AppError::ProjectRules(_))),
         "{failed:?}"
     );
+    select(&mut fixture.app, &fixture.store, session);
     assert!(closed(&fixture.backend).is_empty());
+}
+
+#[test]
+fn approving_a_proposal_no_card_checked_starts_no_probe() {
+    let (_dir, mut fixture, session) = proposer(None);
+    fixture
+        .app
+        .record_proposal(&session, vec![proposed("api", "Do it", "")])
+        .unwrap();
+    let proposal = proposal_id(&fixture.app, &session);
+    let before = creates(&fixture).len();
+
+    let approval = fixture
+        .app
+        .approve_proposal(session, proposal, vec![row("api", None)]);
+    answer_files(&mut fixture);
+
+    assert!(matches!(approval, Ok(Approval::Started(_))), "{approval:?}");
+    let started = creates(&fixture).split_off(before);
+    assert_eq!(started.len(), 1);
+    assert!(fixture.app.session(&started[0].1).is_ok());
+    assert!(closed(&fixture.backend).is_empty());
+}
+
+#[test]
+fn an_approval_refused_before_any_check_starts_no_probe() {
+    let (_dir, mut fixture, session) = proposer(None);
+    let api = fixture.app.session(&session).unwrap().cwd.join("api");
+    fixture
+        .git
+        .add_repository(api.clone(), repo_info(&api, "main", &["main"], &[]));
+    fixture
+        .app
+        .record_proposal(&session, vec![proposed("api", "Do it", "")])
+        .unwrap();
+    let proposal = proposal_id(&fixture.app, &session);
+    let before = creates(&fixture).len();
+    let child = ChildChoice {
+        branch: BranchChoice {
+            mode: BranchMode::Worktree,
+            branch: "feat/x".into(),
+            ..BranchChoice::default()
+        },
+        ..row("api", None)
+    };
+
+    // The repository has not been read yet, so the approval refuses.
+    let approval = fixture.app.approve_proposal(session, proposal, vec![child]);
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+
+    assert!(
+        matches!(approval, Err(AppError::InvalidChildren(_))),
+        "{approval:?}"
+    );
+    assert_eq!(creates(&fixture).len(), before);
 }
 
 #[test]
