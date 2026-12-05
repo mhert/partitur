@@ -4,22 +4,22 @@
 //! calls instead of knowing any agent. Every hook's default is the behaviour of an agent that
 //! speaks ACP as it is, so a profile overrides only what differs for its agent: [`Generic`]
 //! overrides nothing, [`Claude`] overrides what Claude Code's ACP adapter needs, [`Copilot`]
-//! what GitHub Copilot CLI needs, [`OpenCode`] what opencode needs, and [`Gemini`] what Gemini
-//! CLI needs, and [`Antigravity`] what Antigravity CLI needs.
+//! what GitHub Copilot CLI needs, [`OpenCode`] what opencode needs, [`Gemini`] what Gemini CLI
+//! needs, and [`Antigravity`] what Antigravity CLI needs.
 //!
 //! A session's profile is chosen from the agent's `initialize` answer, whichever protocol
 //! version it speaks ([`for_agent`]), by the name the agent gives itself there. The first
 //! profile in [`PROFILES`] that [`AgentProfile::matches_name`] the name is chosen; by default
 //! a profile matches its [`AgentProfile::agent_name`] exactly, and one may match loosely:
 //!
-//! | `agentInfo.name`                        | profile     |
-//! |-----------------------------------------|-------------|
-//! | `@agentclientprotocol/claude-agent-acp` | [`Claude`]  |
-//! | `Copilot`                               | [`Copilot`] |
-//! | `OpenCode`                              | [`OpenCode`] |
-//! | `gemini-cli`                            | [`Gemini`]  |
+//! | `agentInfo.name`                        | profile         |
+//! |-----------------------------------------|-----------------|
+//! | `@agentclientprotocol/claude-agent-acp` | [`Claude`]      |
+//! | `Copilot`                               | [`Copilot`]     |
+//! | `OpenCode`                              | [`OpenCode`]    |
+//! | `gemini-cli`                            | [`Gemini`]      |
 //! | contains `antigravity`, in any case     | [`Antigravity`] |
-//! | anything else, or none                  | [`Generic`] |
+//! | anything else, or none                  | [`Generic`]     |
 //!
 //! Until that answer arrives a connection uses [`Generic`]. Two helpers apply a profile's hooks
 //! where more than the hook is involved: [`dropped`] tells whether an update is dropped as a
@@ -109,7 +109,8 @@ impl ProcessStart<'_> {
 /// What Partitur does differently for one agent. Every hook has the behaviour of an agent that
 /// speaks ACP as it is; a profile overrides only what differs.
 pub(crate) trait AgentProfile: Send + Sync + 'static {
-    /// The profile's name in logs: "claude", "copilot", "opencode", "gemini", "antigravity", "generic".
+    /// The profile's name in logs: "claude", "copilot", "opencode", "gemini", "antigravity",
+    /// "generic".
     fn label(&self) -> &'static str;
 
     /// The `agentInfo.name` of the agent this profile is for, in its `initialize` answer;
