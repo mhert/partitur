@@ -148,3 +148,13 @@ fn the_platform_settings_path_follows_the_os() {
         platform_settings_path_for("linux")
     );
 }
+
+#[test]
+fn the_platform_include_directories_are_kept() {
+    let base = json!({"context": {"includeDirectories": ["/x"]}});
+    let value = settings(Some(&base));
+    assert_eq!(
+        value["context"]["includeDirectories"],
+        json!(["/x", "/instructions/plain"])
+    );
+}

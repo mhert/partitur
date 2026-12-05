@@ -1,7 +1,7 @@
 //! Gemini CLI's settings and policy files: what Partitur writes so that Gemini CLI loads a
 //! role's instructions and asks before it edits or runs commands.
 //!
-//! This module only builds the contents of two files; [`crate::write_instructions`] writes
+//! This module only builds the contents of two files; `write_instructions` writes
 //! them beside [`INSTRUCTIONS_FILE`] in each role's folder, as [`SETTINGS_FILE`] and
 //! [`POLICY_FILE`], and nothing is written into the user's repository or into `~/.gemini`.
 //! Gemini CLI reads [`SETTINGS_FILE`] as its extra system settings file once it is pointed at
@@ -57,8 +57,8 @@ pub(crate) const EDITING_TOOLS: [&str; 2] = ["replace", "write_file"];
 /// Gemini CLI's tools that run commands: `SHELL_TOOL_NAME`.
 pub(crate) const SHELL_TOOLS: [&str; 1] = ["run_shell_command"];
 
-/// The memory files Gemini CLI loads besides [`INSTRUCTIONS_FILE`], which its own default
-/// list consists of in part.
+/// The memory file names Partitur lists besides [`INSTRUCTIONS_FILE`]: Gemini CLI's own
+/// `GEMINI.md` and the common `AGENTS.md`, which its `context.fileName` would otherwise replace.
 const MEMORY_FILES: [&str; 2] = ["GEMINI.md", "AGENTS.md"];
 
 /// Where Gemini CLI reads its system settings on this platform when no variable says otherwise.
@@ -121,10 +121,16 @@ pub(crate) fn settings_content(base: Option<&Value>, folder: &Path) -> String {
         }
     };
     let mut context = section(&mut root, "context");
-    context.insert(
-        "includeDirectories".to_owned(),
-        json!([folder.to_string_lossy()]),
-    );
+    let mut directories: Vec<String> = match context.get("includeDirectories") {
+        Some(Value::Array(own)) => own
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        _ => Vec::new(),
+    };
+    push_new(&mut directories, &folder.to_string_lossy());
+    context.insert("includeDirectories".to_owned(), json!(directories));
     context.insert("loadMemoryFromIncludeDirectories".to_owned(), json!(true));
     context.insert("fileName".to_owned(), json!(names));
     let mut security = section(&mut root, "security");

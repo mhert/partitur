@@ -1060,3 +1060,17 @@ fn instructions_come_with_geminis_files() {
     assert!(orchestrator.contains(r#"decision = "deny""#));
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn platform_settings_are_used_only_when_they_are_a_json_object() {
+    let path = Path::new("/etc/gemini-cli/settings.json");
+    let parse = |read| parse_platform_settings(path, read);
+    assert_eq!(parse(Err(io::ErrorKind::NotFound.into())), None);
+    assert_eq!(parse(Err(io::ErrorKind::PermissionDenied.into())), None);
+    assert_eq!(parse(Ok(b"{not json".to_vec())), None);
+    assert_eq!(parse(Ok(b"[1]".to_vec())), None);
+    assert_eq!(
+        parse(Ok(br#"{"general": 1}"#.to_vec())),
+        Some(serde_json::json!({"general": 1}))
+    );
+}

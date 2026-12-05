@@ -323,7 +323,7 @@ pub(crate) fn role_folder(role: ToolRole) -> &'static str {
 /// Writes Partitur's tool instructions for each role to [`INSTRUCTIONS_FILE`] in that role's
 /// folder under `dir` ([`role_folder`]), creating the folders first, and then removes the file
 /// all roles once shared directly in `dir`. Beside it go Gemini CLI's settings and policy for
-/// the role ([`gemini::SETTINGS_FILE`], [`gemini::POLICY_FILE`]), the settings built over the
+/// the role (`gemini::SETTINGS_FILE`, `gemini::POLICY_FILE`), the settings built over the
 /// platform's own Gemini CLI system settings when that file is there and holds JSON. A file that already holds its instructions is left
 /// alone, so its modification time tells when they last changed; a changed one is written
 /// beside it and renamed over it, so an agent starting meanwhile never reads half of it. An old
@@ -364,15 +364,32 @@ pub fn write_instructions(dir: &Path) -> Result<(), AcpError> {
     Ok(())
 }
 
-/// The platform's Gemini CLI system settings, read once; `None` when there is no such file or
-/// it is no JSON, which is logged.
+/// The platform's Gemini CLI system settings, read once; `None` when there is no such file, it
+/// cannot be read, or it holds no JSON object, each but the first logged.
 fn platform_settings() -> Option<serde_json::Value> {
     let path = gemini::platform_settings_path();
-    let bytes = fs::read(&path).ok()?;
-    match serde_json::from_slice(&bytes) {
-        Ok(settings) => Some(settings),
+    parse_platform_settings(&path, fs::read(&path))
+}
+
+/// The JSON object in `read`, the result of reading the settings file `path`; `None` for a
+/// missing file without a word, and for any other failure with a warning.
+fn parse_platform_settings(path: &Path, read: io::Result<Vec<u8>>) -> Option<serde_json::Value> {
+    let shown = path.display();
+    let bytes = match read {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
         Err(error) => {
-            let shown = path.display();
+            tracing::warn!(file = %shown, error = %error, "ignoring unreadable Gemini CLI system settings");
+            return None;
+        }
+    };
+    match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(settings) if settings.is_object() => Some(settings),
+        Ok(_) => {
+            tracing::warn!(file = %shown, "ignoring Gemini CLI system settings that are no JSON object");
+            None
+        }
+        Err(error) => {
             tracing::warn!(file = %shown, error = %error, "ignoring unparsable Gemini CLI system settings");
             None
         }
