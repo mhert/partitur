@@ -320,15 +320,17 @@ env = { GEMINI_API_KEY = "<key>" }
   So a list of your own in `~/.gemini/settings.json` or in the repository's settings is
   replaced too: name your files in the platform's system settings (below) to keep them.
 - The files are written once for each role, not for each backend. So a
-  `GEMINI_CLI_SYSTEM_SETTINGS_PATH` in a backend's `env`, or in Partitur's own environment, is
-  replaced, and the file it named is not read. The platform's own system settings file
-  (`/etc/gemini-cli/settings.json` on Linux, `/Library/Application
-  Support/GeminiCli/settings.json` on macOS, `C:\ProgramData\gemini-cli\settings.json` on
-  Windows) is kept: Partitur builds each `gemini-settings.json` over it, with its own keys set
-  over the platform's, its include directories, memory file names and admin policy paths kept.
-  A platform file that cannot be read or holds no JSON object is left out, with a warning in
-  the log. Partitur reads it when it writes the files, as its backends start, so a change to
-  it takes effect only then.
+  `GEMINI_CLI_SYSTEM_SETTINGS_PATH` in a backend's `env` is replaced, and the file it named is
+  not read. One in Partitur's own environment is replaced too, but the file it names is kept:
+  Partitur builds each `gemini-settings.json` over it, with its own keys set over that file's,
+  its include directories, memory file names and admin policy paths kept. Without one, the
+  platform's own system settings file (`/etc/gemini-cli/settings.json` on Linux,
+  `/Library/Application Support/GeminiCli/settings.json` on macOS,
+  `C:\ProgramData\gemini-cli\settings.json` on Windows) is kept the same way, as Gemini CLI
+  would read it. A value naming a `gemini-settings.json` Partitur wrote for a role, as a
+  Partitur started inside another's session inherits, counts as none. A file that cannot be
+  read or holds no JSON object is left out, with a warning in the log. Partitur reads it when
+  it writes the files, as its backends start, so a change to it takes effect only then.
 - Gemini CLI asks before it edits files or runs commands because of the policy in
   `gemini-policy.toml`, which `adminPolicyPaths` in the settings names: `replace`,
   `write_file` and `run_shell_command` ask (`ask_user`) in a plain session and a child, and are

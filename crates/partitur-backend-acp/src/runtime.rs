@@ -323,8 +323,10 @@ pub(crate) fn role_folder(role: ToolRole) -> &'static str {
 /// Writes Partitur's tool instructions for each role to [`INSTRUCTIONS_FILE`] in that role's
 /// folder under `dir` ([`role_folder`]), creating the folders first, and then removes the file
 /// all roles once shared directly in `dir`. Beside it go Gemini CLI's settings and policy for
-/// the role (`gemini::SETTINGS_FILE`, `gemini::POLICY_FILE`), the settings built over the
-/// platform's own Gemini CLI system settings when that file is there and holds JSON. A file
+/// the role (`gemini::SETTINGS_FILE`, `gemini::POLICY_FILE`), the settings built over the file
+/// `GEMINI_CLI_SYSTEM_SETTINGS_PATH` names in Partitur's own environment, else the platform's
+/// own Gemini CLI system settings (`gemini::base_settings_path`), when that file is there and
+/// holds JSON. A file
 /// that already holds its contents is left alone, so its modification time tells when they
 /// last changed; a changed one is written beside it and renamed over it, so an agent starting
 /// meanwhile never reads half of it. An old shared file that cannot be removed is only logged:
@@ -335,7 +337,7 @@ pub(crate) fn role_folder(role: ToolRole) -> &'static str {
 /// Returns [`AcpError::Instructions`] when a folder cannot be created or a file cannot be
 /// written.
 pub fn write_instructions(dir: &Path) -> Result<(), AcpError> {
-    let path = gemini::platform_settings_path();
+    let path = gemini::base_settings_path(std::env::var_os(gemini::SETTINGS_VAR));
     let platform = platform_settings(&path, fs::read(&path));
     for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
         let folder = dir.join(role_folder(role));

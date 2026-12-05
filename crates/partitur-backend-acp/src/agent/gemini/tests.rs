@@ -131,6 +131,47 @@ fn partiturs_tools_are_allowed() {
 }
 
 #[test]
+fn the_base_settings_are_the_ones_partiturs_own_variable_names() {
+    let mine = std::ffi::OsString::from("/srv/gemini/settings.json");
+    assert_eq!(
+        base_settings_path(Some(mine)),
+        PathBuf::from("/srv/gemini/settings.json")
+    );
+    // A file of one's own is one, whatever its name, outside a role's folder.
+    let named = std::ffi::OsString::from("/srv/mine/gemini-settings.json");
+    assert_eq!(
+        base_settings_path(Some(named)),
+        PathBuf::from("/srv/mine/gemini-settings.json")
+    );
+    let other = std::ffi::OsString::from("/srv/plain/settings.json");
+    assert_eq!(
+        base_settings_path(Some(other)),
+        PathBuf::from("/srv/plain/settings.json")
+    );
+}
+
+#[test]
+fn without_a_variable_of_ones_own_the_base_settings_are_the_platforms() {
+    assert_eq!(base_settings_path(None), platform_settings_path());
+    assert_eq!(
+        base_settings_path(Some(std::ffi::OsString::new())),
+        platform_settings_path()
+    );
+    // A settings file Partitur wrote for a role, which a Partitur started inside a session of
+    // another one inherits, is no base of one's own.
+    for role in ["plain", "orchestrator", "child"] {
+        let written = Path::new("/data/agent-instructions")
+            .join(role)
+            .join(SETTINGS_FILE);
+        assert_eq!(
+            base_settings_path(Some(written.into_os_string())),
+            platform_settings_path(),
+            "{role}"
+        );
+    }
+}
+
+#[test]
 fn the_platform_settings_path_is_this_systems() {
     assert_eq!(
         platform_settings_path(),
