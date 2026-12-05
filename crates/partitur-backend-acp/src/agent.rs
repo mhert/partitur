@@ -5,7 +5,7 @@
 //! speaks ACP as it is, so a profile overrides only what differs for its agent: [`Generic`]
 //! overrides nothing, [`Claude`] overrides what Claude Code's ACP adapter needs, [`Copilot`]
 //! what GitHub Copilot CLI needs, [`OpenCode`] what opencode needs, and [`Gemini`] what Gemini
-//! CLI needs.
+//! CLI needs, and [`Antigravity`] what Antigravity CLI needs.
 //!
 //! A session's profile is chosen from the agent's `initialize` answer, whichever protocol
 //! version it speaks ([`for_agent`]), by the name the agent gives itself there. The first
@@ -18,6 +18,7 @@
 //! | `Copilot`                               | [`Copilot`] |
 //! | `OpenCode`                              | [`OpenCode`] |
 //! | `gemini-cli`                            | [`Gemini`]  |
+//! | contains `antigravity`, in any case     | [`Antigravity`] |
 //! | anything else, or none                  | [`Generic`] |
 //!
 //! Until that answer arrives a connection uses [`Generic`]. Two helpers apply a profile's hooks
@@ -45,6 +46,7 @@
 //! `OPENCODE_CONFIG_CONTENT`, with that session's tools URL in it, and Gemini CLI's
 //! `GEMINI_CLI_SYSTEM_SETTINGS_PATH`, naming the settings file of that session's role.
 
+pub(crate) mod antigravity;
 pub(crate) mod claude;
 pub(crate) mod copilot;
 pub(crate) mod gemini;
@@ -58,6 +60,7 @@ use serde_json::Value;
 
 use crate::runtime::AcpConfig;
 
+use antigravity::Antigravity;
 use claude::Claude;
 use copilot::Copilot;
 use gemini::Gemini;
@@ -67,7 +70,14 @@ use opencode::OpenCode;
 /// Every profile, in the order their contributions before `initialize` are made, the one
 /// place a new profile is added: [`for_agent`] chooses from it by
 /// [`AgentProfile::matches_name`], with [`Generic`] for a name none of them matches.
-const PROFILES: [&dyn AgentProfile; 5] = [&Claude, &Copilot, &OpenCode, &Gemini, &Generic];
+const PROFILES: [&dyn AgentProfile; 6] = [
+    &Claude,
+    &Copilot,
+    &OpenCode,
+    &Gemini,
+    &Antigravity,
+    &Generic,
+];
 
 /// What a session's process is started for, before the agent is known.
 pub(crate) struct ProcessStart<'a> {
@@ -98,7 +108,7 @@ impl ProcessStart<'_> {
 /// What Partitur does differently for one agent. Every hook has the behaviour of an agent that
 /// speaks ACP as it is; a profile overrides only what differs.
 pub(crate) trait AgentProfile: Send + Sync + 'static {
-    /// The profile's name in logs: "claude", "copilot", "opencode", "gemini", "generic".
+    /// The profile's name in logs: "claude", "copilot", "opencode", "gemini", "antigravity", "generic".
     fn label(&self) -> &'static str;
 
     /// The `agentInfo.name` of the agent this profile is for, in its `initialize` answer;

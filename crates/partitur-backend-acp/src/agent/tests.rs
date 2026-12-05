@@ -291,10 +291,23 @@ fn a_profile_may_match_names_loosely() {
 
 #[test]
 fn a_profile_has_no_preamble_and_no_args_notice_by_default() {
-    for profile in PROFILES {
+    for profile in PROFILES
+        .iter()
+        .filter(|profile| profile.label() != "antigravity")
+    {
         assert_eq!(profile.prompt_preamble(ToolRole::Plain), None);
         assert_eq!(profile.args_notice(&[]), None);
     }
+}
+
+#[test]
+fn antigravity_is_chosen_by_a_name_containing_it_and_has_both() {
+    for name in ["Antigravity ACP Server", "antigravity", "My ANTIGRAVITY"] {
+        assert_eq!(for_agent(Some(name)).label(), "antigravity", "{name}");
+    }
+    let profile = for_agent(Some("antigravity"));
+    assert!(profile.prompt_preamble(ToolRole::Plain).is_some());
+    assert!(profile.args_notice(&[]).is_some());
 }
 
 #[test]

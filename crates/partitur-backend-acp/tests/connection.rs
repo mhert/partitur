@@ -3532,13 +3532,18 @@ fn instructions_beside(log: &Path) -> PathBuf {
 /// logging to `log`, with `env` added to its environment, and Partitur's instructions written
 /// to a folder of its own beside the log ([`instructions_beside`]).
 fn google(script: &str, log: &Path, env: Vec<(String, String)>) -> Fake {
+    google_with_args(&[script], log, env)
+}
+
+/// Like [`google`], with `args` as the backend's arguments, the script's name first.
+fn google_with_args(args: &[&str], log: &Path, env: Vec<(String, String)>) -> Fake {
     let dir = instructions_beside(log);
     partitur_backend_acp::write_instructions(&dir).expect("the instructions are written");
     let mut env = env;
     env.push((LOG_VAR.to_owned(), log.display().to_string()));
     let config = AcpConfig {
         command: PathBuf::from(env!("CARGO_BIN_EXE_fake-google")),
-        args: vec![script.to_owned()],
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
         env,
         thinking_display: ThinkingDisplay::Summarized,
         instructions_dir: Some(dir),
@@ -3555,15 +3560,15 @@ fn remove_google_files(log: &Path) {
 /// Creates a session on the fake Gemini CLI, checks that it was reported as `gm-1`, and returns
 /// it with the config it was reported with.
 fn create_on_gemini(fake: &mut Fake) -> (SessionId, Vec<ConfigOption>) {
+    create_on_google_as(fake, ToolRole::Plain)
+}
+
+/// Like [`create_on_gemini`], for a session in `role`; the fake Antigravity CLI reports the
+/// same id.
+fn create_on_google_as(fake: &mut Fake, role: ToolRole) -> (SessionId, Vec<ConfigOption>) {
     let session = SessionId::new();
     fake.backend
-        .new_session(
-            RequestId(1),
-            session.clone(),
-            &claude(),
-            cwd(),
-            ToolRole::Plain,
-        )
+        .new_session(RequestId(1), session.clone(), &claude(), cwd(), role)
         .expect("the create is queued");
     let BackendEvent::SessionCreated {
         request,
@@ -3857,5 +3862,150 @@ fn a_permission_gemini_asks_for_a_tool_titled_as_partiturs_is_asked_of_the_user(
         fake.next(),
         update(&session, AgentUpdate::TurnEnded(StopReason::EndTurn))
     );
+    remove_google_files(&log);
+}
+
+/// The script and arguments of a fake Antigravity CLI started as `agy acp --process-per-session`.
+const AGY_ARGS: [&str; 3] = ["antigravity-asks", "acp", "--process-per-session"];
+/// What the fake Antigravity CLI logs a prompt's content blocks after, as one line of JSON.
+const PROMPT_BLOCKS_LINE: &str = "PROMPT_BLOCKS ";
+/// What it logs its arguments after, the script's name left out, as one line of JSON.
+const ARGS_LINE: &str = "ARGS ";
+/// The notice a session shows when its agent offers no way to keep it asking.
+const NO_ASKING_NOTICE: &str =
+    "this agent offers no default (ask) mode; permissions follow the agent's own policy";
+
+/// The content blocks of each prompt the fake Antigravity CLI logged to `log`, oldest first.
+fn prompt_blocks(log: &Path) -> Vec<Vec<serde_json::Value>> {
+    methods(log)
+        .iter()
+        .filter_map(|line| line.strip_prefix(PROMPT_BLOCKS_LINE))
+        .map(|blocks| serde_json::from_str(blocks).expect("the blocks are JSON"))
+        .collect()
+}
+
+/// The arguments each start of the fake Antigravity CLI logged to `log`, oldest first.
+fn started_with(log: &Path) -> Vec<Vec<String>> {
+    methods(log)
+        .iter()
+        .filter_map(|line| line.strip_prefix(ARGS_LINE))
+        .map(|args| serde_json::from_str(args).expect("the arguments are JSON"))
+        .collect()
+}
+
+/// Prompts `session` and waits until its turn ends.
+fn prompt_and_wait(fake: &mut Fake, session: &SessionId) {
+    fake.prompt(session);
+    let ended = update(session, AgentUpdate::TurnEnded(StopReason::EndTurn));
+    while fake.next() != ended {}
+}
+
+#[test]
+fn antigravitys_first_prompt_carries_the_instructions() {
+    let log = method_log();
+    let mut fake = google_with_args(&AGY_ARGS, &log, vec![]);
+    let (session, config) = create_on_google_as(&mut fake, ToolRole::Plain);
+    // Its options are the model and the thinking effort, and no mode.
+    assert_eq!(config_ids(&config), ["model", "thinking"]);
+    prompt_and_wait(&mut fake, &session);
+    prompt_and_wait(&mut fake, &session);
+    let blocks = prompt_blocks(&log);
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].len(), 2);
+    assert_eq!(
+        blocks[0][0]["text"],
+        partitur_core::tool_instructions(ToolRole::Plain)
+    );
+    assert_eq!(blocks[0][1]["text"], "hi");
+    assert_eq!(blocks[1].len(), 1);
+    assert_eq!(blocks[1][0]["text"], "hi");
+    remove_google_files(&log);
+}
+
+#[test]
+fn a_resumed_antigravity_session_gets_no_instructions() {
+    let log = method_log();
+    let mut fake = google_with_args(&AGY_ARGS, &log, vec![]);
+    let session = SessionId::new();
+    fake.backend
+        .load_session(
+            RequestId(2),
+            session.clone(),
+            &claude(),
+            &BackendSessionId::new("gm-1"),
+            cwd(),
+            ToolRole::Plain,
+        )
+        .expect("the load is queued");
+    let loaded = fake.next();
+    assert!(
+        matches!(&loaded, BackendEvent::SessionLoaded { session: s, .. } if *s == session),
+        "unexpected event: {loaded:?}"
+    );
+    prompt_and_wait(&mut fake, &session);
+    let blocks = prompt_blocks(&log);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].len(), 1);
+    assert_eq!(blocks[0][0]["text"], "hi");
+    remove_google_files(&log);
+}
+
+#[test]
+fn an_antigravity_orchestrator_restarts_in_plan_mode() {
+    let log = method_log();
+    let mut fake = google_with_args(&AGY_ARGS, &log, vec![]);
+    create_on_google_as(&mut fake, ToolRole::Orchestrator);
+    let lines = methods(&log);
+    assert_eq!(lines.iter().filter(|line| *line == "initialize").count(), 2);
+    let starts = started_with(&log);
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[0], ["acp", "--process-per-session"]);
+    assert_eq!(
+        starts[1],
+        ["acp", "--process-per-session", "--mode", "plan"]
+    );
+    // Only the restarted agent opened the session.
+    assert_eq!(
+        lines.iter().filter(|line| *line == "session/new").count(),
+        1
+    );
+    remove_google_files(&log);
+}
+
+#[test]
+fn antigravity_without_process_per_session_is_noted() {
+    let log = method_log();
+    let mut fake = google_with_args(&["antigravity-asks", "acp"], &log, vec![]);
+    let (session, _) = create_on_google_as(&mut fake, ToolRole::Plain);
+    assert_eq!(
+        fake.next(),
+        update(&session, AgentUpdate::Notice(NO_ASKING_NOTICE.to_owned()))
+    );
+    assert_eq!(
+        fake.next(),
+        update(
+            &session,
+            AgentUpdate::Notice(
+                "Antigravity was started without --process-per-session, so Partitur's tools may \
+                 not reach it. Add it to the backend's args."
+                    .to_owned()
+            )
+        )
+    );
+    remove_google_files(&log);
+}
+
+#[test]
+fn antigravity_without_modes_shows_the_asking_notice() {
+    let log = method_log();
+    let mut fake = google_with_args(&AGY_ARGS, &log, vec![]);
+    let (session, _) = create_on_google_as(&mut fake, ToolRole::Plain);
+    assert_eq!(
+        fake.next(),
+        update(&session, AgentUpdate::Notice(NO_ASKING_NOTICE.to_owned()))
+    );
+    // With the argument given, nothing else is noted: the turn is next.
+    fake.prompt(&session);
+    assert_eq!(fake.next(), update(&session, AgentUpdate::TurnStarted));
     remove_google_files(&log);
 }

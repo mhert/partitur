@@ -35,6 +35,17 @@
 //!   Whatever the answer, the call then completes with the answer's outcome as JSON text, and
 //!   the prompt is answered `end_turn`.
 //!
+//! The `antigravity-` scripts follow Antigravity CLI's (`agy acp`) traffic as its documentation
+//! suggests; nothing here was checked against the real agent:
+//!
+//! - `antigravity-asks`: answers a v2 `initialize` with protocol version 1 and the agent name
+//!   `Antigravity ACP Server`. On start the script appends a line `ARGS <json>` with its
+//!   arguments but the script's name, as a JSON array, to the file `PARTITUR_FAKE_LOG` names.
+//!   `session/new` and `session/load` answer with the id `gm-1` and the config options `model`
+//!   and `thinking` only, no `modes`. A prompt appends `PROMPT_BLOCKS <json>`, the prompt's
+//!   content blocks as a JSON array, sends a pending tool call `t1` of kind `other` titled
+//!   `mcp_partitur_show_svg`, completes it with the text `ok` and answers `end_turn`.
+//!
 //! Every script exits once its client closes stdin. When `PARTITUR_FAKE_LOG` names a file, every
 //! script appends the method of each request it receives to it, one per line. When
 //! `PARTITUR_FAKE_AGENT_NAME` is set, its value is the agent's name in the `initialize` answer.
@@ -45,12 +56,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, ConfigOptionUpdate, ContentBlock, ContentChunk,
-    CurrentModeUpdate, Implementation, InitializeRequest, InitializeResponse, NewSessionRequest,
-    NewSessionResponse, PermissionOption, PermissionOptionKind, PromptRequest, PromptResponse,
-    RequestPermissionRequest, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOption, SessionId, SessionMode, SessionModeState, SessionNotification,
-    SessionUpdate, SetSessionModeRequest, SetSessionModeResponse, StopReason, ToolCall,
-    ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
+    CurrentModeUpdate, Implementation, InitializeRequest, InitializeResponse, LoadSessionRequest,
+    LoadSessionResponse, NewSessionRequest, NewSessionResponse, PermissionOption,
+    PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionRequest,
+    SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelectOption, SessionId,
+    SessionMode, SessionModeState, SessionNotification, SessionUpdate, SetSessionModeRequest,
+    SetSessionModeResponse, StopReason, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate,
+    ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client};
@@ -82,20 +94,23 @@ const GEMINI_MODES: [(&str, &str); 3] = [
 ];
 /// The mode Gemini CLI refuses once `security.disableYoloMode` is on.
 const YOLO: &str = "yolo";
+/// What the fake Antigravity CLI logs its arguments after.
+const ARGS_LINE: &str = "ARGS ";
+/// What it logs a prompt's content blocks after.
+const PROMPT_BLOCKS_LINE: &str = "PROMPT_BLOCKS ";
+/// The title of its call of Partitur's `show_svg`, as an MCP tool's call is titled by it.
+const ANTIGRAVITY_DRAWING: &str = "mcp_partitur_show_svg";
 /// The models of the `gemini-switches` script's `model` option, the first one current.
 const GEMINI_MODELS: [&str; 2] = ["gemini-2.5-pro", "gemini-2.5-flash"];
 
 /// What the agent does, chosen by its first argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    clippy::enum_variant_names,
-    reason = "only Gemini CLI's scripts so far; Antigravity CLI's join them"
-)]
 enum Script {
     GeminiAsks,
     GeminiAutoedit,
     GeminiSwitches,
     GeminiPermits,
+    AntigravityAsks,
 }
 
 impl Script {
@@ -105,6 +120,7 @@ impl Script {
             "gemini-autoedit" => Some(Self::GeminiAutoedit),
             "gemini-switches" => Some(Self::GeminiSwitches),
             "gemini-permits" => Some(Self::GeminiPermits),
+            "antigravity-asks" => Some(Self::AntigravityAsks),
             _ => None,
         }
     }
@@ -116,14 +132,23 @@ impl Script {
             | Self::GeminiAutoedit
             | Self::GeminiSwitches
             | Self::GeminiPermits => ("gemini-cli", "0.20.0"),
+            Self::AntigravityAsks => ("Antigravity ACP Server", "1.0.0"),
         }
+    }
+
+    /// Whether the script is one of Antigravity CLI's.
+    fn is_antigravity(self) -> bool {
+        self == Self::AntigravityAsks
     }
 
     /// The mode a session starts in.
     fn opening_mode(self) -> &'static str {
         match self {
             Self::GeminiAutoedit => "autoEdit",
-            Self::GeminiAsks | Self::GeminiSwitches | Self::GeminiPermits => "default",
+            Self::GeminiAsks
+            | Self::GeminiSwitches
+            | Self::GeminiPermits
+            | Self::AntigravityAsks => "default",
         }
     }
 }
@@ -137,7 +162,12 @@ type Mode = Arc<Mutex<String>>;
 async fn main() -> std::result::Result<(), Box<dyn Error>> {
     let name = std::env::args().nth(1).unwrap_or_default();
     let script = Script::parse(&name).ok_or_else(|| format!("unknown script {name:?}"))?;
-    log_settings();
+    if script.is_antigravity() {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        log_method(&format!("{ARGS_LINE}{}", serde_json::json!(args)));
+    } else {
+        log_settings();
+    }
     let (name, version) = script.identity();
     let mode: Mode = Arc::new(Mutex::new(script.opening_mode().to_owned()));
     let (created, changed, prompted) = (Arc::clone(&mode), Arc::clone(&mode), mode);
@@ -163,9 +193,23 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                         responder: Responder<NewSessionResponse>,
                         _cx| {
                 log_method("session/new");
+                if script.is_antigravity() {
+                    return responder.respond(
+                        NewSessionResponse::new(SESSION_ID).config_options(antigravity_config()),
+                    );
+                }
                 let modes = modes(&created);
                 log_method(&format!("opened in {}", modes.current_mode_id));
                 responder.respond(NewSessionResponse::new(SESSION_ID).modes(modes))
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |_request: LoadSessionRequest,
+                        responder: Responder<LoadSessionResponse>,
+                        _cx| {
+                log_method("session/load");
+                responder.respond(LoadSessionResponse::new().config_options(antigravity_config()))
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -189,6 +233,10 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                         responder: Responder<PromptResponse>,
                         cx: ConnectionTo<Client>| {
                 log_method("session/prompt");
+                if script.is_antigravity() {
+                    let blocks = serde_json::json!(request.prompt);
+                    log_method(&format!("{PROMPT_BLOCKS_LINE}{blocks}"));
+                }
                 let session = request.session_id;
                 if script == Script::GeminiPermits {
                     // Waiting for the answer would block the dispatch of that very answer.
@@ -229,6 +277,28 @@ fn gemini_auth_methods() -> Vec<AuthMethod> {
             ),
         ),
         AuthMethod::Agent(AuthMethodAgent::new("vertex-ai", "Vertex AI")),
+    ]
+}
+
+/// The config options of the fake Antigravity CLI's sessions: the model and the thinking
+/// effort, and no mode.
+fn antigravity_config() -> Vec<SessionConfigOption> {
+    let select = |id: &'static str, name: &'static str, values: [&'static str; 2]| {
+        SessionConfigOption::select(
+            id,
+            name,
+            values[0],
+            values
+                .iter()
+                .map(|value| SessionConfigSelectOption::new(*value, *value))
+                .collect::<Vec<_>>(),
+        )
+    };
+    vec![
+        select("model", "Model", ["gemini-3-pro", "gemini-3-flash"])
+            .category(SessionConfigOptionCategory::Model),
+        select("thinking", "Thinking", ["high", "low"])
+            .category(SessionConfigOptionCategory::ThoughtLevel),
     ]
 }
 
@@ -279,8 +349,16 @@ fn prompt(cx: &ConnectionTo<Client>, script: Script, mode: &Mode, session: &Sess
             let update = CurrentModeUpdate::new("autoEdit");
             notify(cx, session, SessionUpdate::CurrentModeUpdate(update))
         }
-        Script::GeminiAsks | Script::GeminiAutoedit | Script::GeminiPermits => {
-            let call = ToolCall::new(TOOL_CALL, DRAWING)
+        Script::GeminiAsks
+        | Script::GeminiAutoedit
+        | Script::GeminiPermits
+        | Script::AntigravityAsks => {
+            let title = if script.is_antigravity() {
+                ANTIGRAVITY_DRAWING
+            } else {
+                DRAWING
+            };
+            let call = ToolCall::new(TOOL_CALL, title)
                 .kind(ToolKind::Other)
                 .status(ToolCallStatus::Pending);
             let fields = ToolCallUpdateFields::new()
@@ -294,7 +372,10 @@ fn prompt(cx: &ConnectionTo<Client>, script: Script, mode: &Mode, session: &Sess
                 SessionUpdate::ToolCall(call),
                 SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(TOOL_CALL, fields)),
             ];
+            // Gemini CLI's own bookkeeping and retry messages are not Antigravity CLI's.
+            let skipped = if script.is_antigravity() { 2 } else { 0 };
             turn.into_iter()
+                .skip(skipped)
                 .try_for_each(|update| notify(cx, session, update))
         }
     }
@@ -353,6 +434,7 @@ mod tests {
             ("gemini-autoedit", Script::GeminiAutoedit),
             ("gemini-switches", Script::GeminiSwitches),
             ("gemini-permits", Script::GeminiPermits),
+            ("antigravity-asks", Script::AntigravityAsks),
         ];
         for (name, script) in scripts {
             assert_eq!(Script::parse(name), Some(script), "{name}");
