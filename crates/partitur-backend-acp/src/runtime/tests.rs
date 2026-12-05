@@ -1064,7 +1064,7 @@ fn instructions_come_with_geminis_files() {
 #[test]
 fn platform_settings_are_used_only_when_they_are_a_json_object() {
     let path = Path::new("/etc/gemini-cli/settings.json");
-    let parse = |read| parse_platform_settings(path, read);
+    let parse = |read| platform_settings(path, read);
     assert_eq!(parse(Err(io::ErrorKind::NotFound.into())), None);
     assert_eq!(parse(Err(io::ErrorKind::PermissionDenied.into())), None);
     assert_eq!(parse(Ok(b"{not json".to_vec())), None);
@@ -1072,5 +1072,21 @@ fn platform_settings_are_used_only_when_they_are_a_json_object() {
     assert_eq!(
         parse(Ok(br#"{"general": 1}"#.to_vec())),
         Some(serde_json::json!({"general": 1}))
+    );
+}
+
+#[test]
+fn only_a_missing_platform_settings_file_goes_unmentioned() {
+    assert_eq!(settings_in(Err(io::ErrorKind::NotFound.into())), Ok(None));
+    let unreadable = settings_in(Err(io::ErrorKind::PermissionDenied.into()));
+    assert!(unreadable.unwrap_err().starts_with("cannot be read: "));
+    assert_eq!(
+        settings_in(Ok(b"[1]".to_vec())),
+        Err("are no JSON object".to_owned())
+    );
+    assert!(
+        settings_in(Ok(b"{not json".to_vec()))
+            .unwrap_err()
+            .starts_with("are no JSON: ")
     );
 }

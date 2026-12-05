@@ -324,9 +324,10 @@ pub(crate) fn role_folder(role: ToolRole) -> &'static str {
 /// folder under `dir` ([`role_folder`]), creating the folders first, and then removes the file
 /// all roles once shared directly in `dir`. Beside it go Gemini CLI's settings and policy for
 /// the role (`gemini::SETTINGS_FILE`, `gemini::POLICY_FILE`), the settings built over the
-/// platform's own Gemini CLI system settings when that file is there and holds JSON. A file that already holds its instructions is left
-/// alone, so its modification time tells when they last changed; a changed one is written
-/// beside it and renamed over it, so an agent starting meanwhile never reads half of it. An old
+/// platform's own Gemini CLI system settings when that file is there and holds JSON. A file
+/// that already holds its contents is left alone, so its modification time tells when they
+/// last changed; a changed one is written beside it and renamed over it, so an agent starting
+/// meanwhile never reads half of it. An old
 /// shared file that cannot be removed is only logged: no agent is pointed at it any more.
 ///
 /// # Errors
@@ -334,7 +335,8 @@ pub(crate) fn role_folder(role: ToolRole) -> &'static str {
 /// Returns [`AcpError::Instructions`] when a folder cannot be created or a file cannot be
 /// written.
 pub fn write_instructions(dir: &Path) -> Result<(), AcpError> {
-    let platform = platform_settings();
+    let path = gemini::platform_settings_path();
+    let platform = platform_settings(&path, fs::read(&path));
     for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
         let folder = dir.join(role_folder(role));
         fs::create_dir_all(&folder).map_err(AcpError::Instructions)?;
@@ -364,35 +366,29 @@ pub fn write_instructions(dir: &Path) -> Result<(), AcpError> {
     Ok(())
 }
 
-/// The platform's Gemini CLI system settings, read once; `None` when there is no such file, it
-/// cannot be read, or it holds no JSON object, each but the first logged.
-fn platform_settings() -> Option<serde_json::Value> {
-    let path = gemini::platform_settings_path();
-    parse_platform_settings(&path, fs::read(&path))
+/// The platform's Gemini CLI system settings from `read`, the result of reading them from
+/// `path`: the JSON object the file holds; `None` when there is no such file, and, with a
+/// warning, when it cannot be read or holds no JSON object.
+fn platform_settings(path: &Path, read: io::Result<Vec<u8>>) -> Option<serde_json::Value> {
+    settings_in(read).unwrap_or_else(|why| {
+        let shown = path.display();
+        tracing::warn!(file = %shown, "ignoring Gemini CLI system settings that {why}");
+        None
+    })
 }
 
-/// The JSON object in `read`, the result of reading the settings file `path`; `None` for a
-/// missing file without a word, and for any other failure with a warning.
-fn parse_platform_settings(path: &Path, read: io::Result<Vec<u8>>) -> Option<serde_json::Value> {
-    let shown = path.display();
+/// The JSON object in `read`, the result of reading a settings file: `Ok(None)` for a missing
+/// file, and what is wrong as the error when it cannot be read or holds no JSON object.
+fn settings_in(read: io::Result<Vec<u8>>) -> Result<Option<serde_json::Value>, String> {
     let bytes = match read {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
-        Err(error) => {
-            tracing::warn!(file = %shown, error = %error, "ignoring unreadable Gemini CLI system settings");
-            return None;
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot be read: {error}")),
     };
     match serde_json::from_slice::<serde_json::Value>(&bytes) {
-        Ok(settings) if settings.is_object() => Some(settings),
-        Ok(_) => {
-            tracing::warn!(file = %shown, "ignoring Gemini CLI system settings that are no JSON object");
-            None
-        }
-        Err(error) => {
-            tracing::warn!(file = %shown, error = %error, "ignoring unparsable Gemini CLI system settings");
-            None
-        }
+        Ok(settings) if settings.is_object() => Ok(Some(settings)),
+        Ok(_) => Err("are no JSON object".to_owned()),
+        Err(error) => Err(format!("are no JSON: {error}")),
     }
 }
 
