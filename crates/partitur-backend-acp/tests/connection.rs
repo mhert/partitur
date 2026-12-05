@@ -4059,3 +4059,28 @@ fn an_instructed_gemini_orchestrator_starts_once() {
     assert_eq!(started_with(&log), [vec!["--acp"]]);
     remove_google_files(&log);
 }
+
+#[test]
+fn antigravitys_call_of_partiturs_tool_is_named_as_partiturs() {
+    let log = method_log();
+    let mut fake = google_with_args(&AGY_ARGS, &log, vec![]);
+    let (session, _) = create_on_google_as(&mut fake, ToolRole::Plain);
+    fake.prompt(&session);
+    let ended = update(&session, AgentUpdate::TurnEnded(StopReason::EndTurn));
+    let mut calls = Vec::new();
+    loop {
+        let event = fake.next();
+        if event == ended {
+            break;
+        }
+        if let BackendEvent::Update {
+            update: AgentUpdate::ToolCall { title, .. },
+            ..
+        } = event
+        {
+            calls.push(title);
+        }
+    }
+    assert_eq!(calls, ["mcp__partitur__show_svg"]);
+    remove_google_files(&log);
+}

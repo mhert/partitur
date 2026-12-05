@@ -5,6 +5,8 @@
     clippy::indexing_slicing
 )]
 
+use agent_client_protocol::v2::schema as two;
+
 use super::*;
 use crate::agent::choose;
 use crate::agent::gemini::Gemini;
@@ -161,4 +163,43 @@ fn antigravity_keeps_the_default_hooks() {
     assert_eq!(Antigravity.asking(), crate::agent::Asking::ByConfigOptions);
     assert!(Antigravity.registers_tools_in_session());
     assert!(Antigravity.subagent_marker().is_none());
+}
+
+fn call(title: &str) -> two::ToolCallUpdate {
+    two::ToolCallUpdate::new("t1").title(title.to_owned())
+}
+
+#[test]
+fn a_call_of_partiturs_tool_is_shown_under_partiturs_name() {
+    for title in ["mcp_partitur_show_svg", "partitur/show_svg"] {
+        for kind in [None, Some(two::ToolKind::Other)] {
+            let mut given = call(title);
+            if let Some(kind) = kind {
+                given = given.kind(kind);
+            }
+            let two::SessionUpdate::ToolCallUpdate(shown) =
+                Antigravity.adapt_update(two::SessionUpdate::ToolCallUpdate(given.clone()))
+            else {
+                panic!("not a tool call");
+            };
+            assert_eq!(shown, given.title("mcp__partitur__show_svg".to_owned()));
+        }
+    }
+}
+
+#[test]
+fn any_other_update_is_shown_as_it_comes() {
+    for given in [
+        call("mcp_other_show_svg"),
+        call("mcp_partitur_show_svg").kind(two::ToolKind::Edit),
+        two::ToolCallUpdate::new("t1"),
+    ] {
+        let update = two::SessionUpdate::ToolCallUpdate(given);
+        assert_eq!(Antigravity.adapt_update(update.clone()), update);
+    }
+    let notice = two::SessionUpdate::Notice(two::Notice::new(
+        two::NoticeSeverity::Warning,
+        "mcp_partitur_show_svg",
+    ));
+    assert_eq!(Antigravity.adapt_update(notice.clone()), notice);
 }

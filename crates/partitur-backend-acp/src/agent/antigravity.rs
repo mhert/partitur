@@ -22,6 +22,9 @@
 //!   named `mcp__partitur__<tool>`. Only a title that names the server counts: a bare `<tool>`
 //!   or another server's tool of that name is not Partitur's, since the name decides which
 //!   permissions the core allows unasked.
+//! - [`AgentProfile::adapt_update`]: such a call, of kind `other` or of no kind given, is also
+//!   titled `mcp__partitur__<tool>`, as opencode's and Gemini CLI's are, since the core
+//!   recognises the drawings of `show_svg` and `show_html` by their title.
 //!
 //! It keeps the default of every other hook. In particular its `mode` option, if it offers one,
 //! is switched to `default` like any agent's ([`crate::agent::Asking::ByConfigOptions`]); and
@@ -41,6 +44,7 @@
 //!   history, and that the titles of its MCP tool calls are the ones [`antigravity_tool_name`]
 //!   reads.
 
+use agent_client_protocol::v2::schema as two;
 use partitur_core::{TOOL_SERVER, ToolRole, tool_instructions};
 
 use super::{AgentProfile, last_selection, partiturs_tool_names, without_flag};
@@ -90,6 +94,32 @@ impl AgentProfile for Antigravity {
 
     fn titled_tool_name(&self, title: &str) -> Option<String> {
         antigravity_tool_name(title)
+    }
+
+    fn adapt_update(&self, update: two::SessionUpdate) -> two::SessionUpdate {
+        match update {
+            two::SessionUpdate::ToolCallUpdate(call) => {
+                two::SessionUpdate::ToolCallUpdate(partiturs_call_retitled(call))
+            }
+            update => update,
+        }
+    }
+}
+
+/// `call` titled by the name of Partitur's tool its title names ([`antigravity_tool_name`]),
+/// when its kind is `other` or not given, as every MCP tool's call is, so that the core
+/// recognises the drawings of `show_svg` and `show_html` by their title. Any other call is left
+/// as it is.
+fn partiturs_call_retitled(call: two::ToolCallUpdate) -> two::ToolCallUpdate {
+    let mcp = matches!(call.kind.value(), None | Some(two::ToolKind::Other));
+    let name = call
+        .title
+        .value()
+        .filter(|_| mcp)
+        .and_then(|title| antigravity_tool_name(title));
+    match name {
+        Some(name) => call.title(name),
+        None => call,
     }
 }
 
