@@ -29,6 +29,11 @@
 //!   `config_option_update` with the option `model` (`gemini-2.5-pro`, `gemini-2.5-flash`;
 //!   current `gemini-2.5-pro`), then a `current_mode_update` to `autoEdit`, and answers
 //!   `end_turn`.
+//! - `gemini-permits`: as `gemini-asks`, but a prompt sends the pending call `t1` titled
+//!   `show_svg({"svg":"<svg/>"})` of kind `other`, then asks `session/request_permission` about
+//!   it with that title and kind and the options `proceed_once` and `cancel` (approximate ids).
+//!   Whatever the answer, the call then completes with the answer's outcome as JSON text, and
+//!   the prompt is answered `end_turn`.
 //!
 //! Every script exits once its client closes stdin. When `PARTITUR_FAKE_LOG` names a file, every
 //! script appends the method of each request it receives to it, one per line. When
@@ -41,11 +46,11 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     AgentCapabilities, AuthMethod, AuthMethodAgent, ConfigOptionUpdate, ContentBlock, ContentChunk,
     CurrentModeUpdate, Implementation, InitializeRequest, InitializeResponse, NewSessionRequest,
-    NewSessionResponse, PromptRequest, PromptResponse, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigSelectOption, SessionId, SessionMode,
-    SessionModeState, SessionNotification, SessionUpdate, SetSessionModeRequest,
-    SetSessionModeResponse, StopReason, ToolCall, ToolCallContent, ToolCallStatus, ToolCallUpdate,
-    ToolCallUpdateFields, ToolKind,
+    NewSessionResponse, PermissionOption, PermissionOptionKind, PromptRequest, PromptResponse,
+    RequestPermissionRequest, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOption, SessionId, SessionMode, SessionModeState, SessionNotification,
+    SessionUpdate, SetSessionModeRequest, SetSessionModeResponse, StopReason, ToolCall,
+    ToolCallContent, ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client};
@@ -60,6 +65,11 @@ use common::{agent_name, invalid_params, log_method, stdio};
 const SESSION_ID: &str = "gm-1";
 /// The tool call every turn makes.
 const TOOL_CALL: &str = "t1";
+/// Its title: a call of Partitur's `show_svg` as Gemini CLI titles an MCP tool's call.
+const DRAWING: &str = r#"show_svg({"svg":"<svg/>"})"#;
+/// The option of a permission request that allows the call once (approximate: Gemini CLI's
+/// own option ids were not read from its source).
+const PROCEED: &str = "proceed_once";
 /// The variable naming the file Gemini CLI reads as its system settings.
 const SETTINGS_VAR: &str = "GEMINI_CLI_SYSTEM_SETTINGS_PATH";
 /// The line prefix the content of that file is logged with.
@@ -85,6 +95,7 @@ enum Script {
     GeminiAsks,
     GeminiAutoedit,
     GeminiSwitches,
+    GeminiPermits,
 }
 
 impl Script {
@@ -93,6 +104,7 @@ impl Script {
             "gemini-asks" => Some(Self::GeminiAsks),
             "gemini-autoedit" => Some(Self::GeminiAutoedit),
             "gemini-switches" => Some(Self::GeminiSwitches),
+            "gemini-permits" => Some(Self::GeminiPermits),
             _ => None,
         }
     }
@@ -100,9 +112,10 @@ impl Script {
     /// The agent's name and version in its `initialize` answer.
     fn identity(self) -> (&'static str, &'static str) {
         match self {
-            Self::GeminiAsks | Self::GeminiAutoedit | Self::GeminiSwitches => {
-                ("gemini-cli", "0.20.0")
-            }
+            Self::GeminiAsks
+            | Self::GeminiAutoedit
+            | Self::GeminiSwitches
+            | Self::GeminiPermits => ("gemini-cli", "0.20.0"),
         }
     }
 
@@ -110,7 +123,7 @@ impl Script {
     fn opening_mode(self) -> &'static str {
         match self {
             Self::GeminiAutoedit => "autoEdit",
-            Self::GeminiAsks | Self::GeminiSwitches => "default",
+            Self::GeminiAsks | Self::GeminiSwitches | Self::GeminiPermits => "default",
         }
     }
 }
@@ -176,7 +189,12 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                         responder: Responder<PromptResponse>,
                         cx: ConnectionTo<Client>| {
                 log_method("session/prompt");
-                prompt(&cx, script, &prompted, &request.session_id)?;
+                let session = request.session_id;
+                if script == Script::GeminiPermits {
+                    // Waiting for the answer would block the dispatch of that very answer.
+                    return cx.spawn(ask_then_answer(cx.clone(), session, responder));
+                }
+                prompt(&cx, script, &prompted, &session)?;
                 responder.respond(PromptResponse::new(StopReason::EndTurn))
             },
             agent_client_protocol::on_receive_request!(),
@@ -200,7 +218,8 @@ fn log_settings() {
     log_method(&format!("{SETTINGS_LINE} {content}"));
 }
 
-/// Gemini CLI's ways to log in, as its `initialize` answer lists them.
+/// Gemini CLI's ways to log in, as its `initialize` answer lists them; approximate, written
+/// from memory rather than read from Gemini CLI's source.
 fn gemini_auth_methods() -> Vec<AuthMethod> {
     vec![
         AuthMethod::Agent(AuthMethodAgent::new("oauth-personal", "Log in with Google")),
@@ -260,8 +279,8 @@ fn prompt(cx: &ConnectionTo<Client>, script: Script, mode: &Mode, session: &Sess
             let update = CurrentModeUpdate::new("autoEdit");
             notify(cx, session, SessionUpdate::CurrentModeUpdate(update))
         }
-        Script::GeminiAsks | Script::GeminiAutoedit => {
-            let call = ToolCall::new(TOOL_CALL, r#"show_svg({"svg":"<svg/>"})"#)
+        Script::GeminiAsks | Script::GeminiAutoedit | Script::GeminiPermits => {
+            let call = ToolCall::new(TOOL_CALL, DRAWING)
                 .kind(ToolKind::Other)
                 .status(ToolCallStatus::Pending);
             let fields = ToolCallUpdateFields::new()
@@ -279,6 +298,40 @@ fn prompt(cx: &ConnectionTo<Client>, script: Script, mode: &Mode, session: &Sess
                 .try_for_each(|update| notify(cx, session, update))
         }
     }
+}
+
+/// The `gemini-permits` turn: a call of kind `other` titled as one of Partitur's tools, and a
+/// permission request about it, as Gemini CLI asks about an MCP tool's call; the call then
+/// completes with the answer's outcome.
+async fn ask_then_answer(
+    cx: ConnectionTo<Client>,
+    session: SessionId,
+    responder: Responder<PromptResponse>,
+) -> Result {
+    let call = ToolCall::new(TOOL_CALL, DRAWING)
+        .kind(ToolKind::Other)
+        .status(ToolCallStatus::Pending);
+    notify(&cx, &session, SessionUpdate::ToolCall(call))?;
+    let asked = ToolCallUpdate::new(
+        TOOL_CALL,
+        ToolCallUpdateFields::new()
+            .title(DRAWING.to_owned())
+            .kind(ToolKind::Other),
+    );
+    let options = vec![
+        PermissionOption::new(PROCEED, "Allow once", PermissionOptionKind::AllowOnce),
+        PermissionOption::new("cancel", "Reject", PermissionOptionKind::RejectOnce),
+    ];
+    let request = RequestPermissionRequest::new(session.clone(), asked, options);
+    let answer = cx.send_request(request).block_task().await?;
+    // The call completes whatever the answer, reporting it, so a test sees what was chosen.
+    let output = serde_json::to_string(&answer.outcome).unwrap_or_default();
+    let fields = ToolCallUpdateFields::new()
+        .status(ToolCallStatus::Completed)
+        .content(vec![ToolCallContent::from(output)]);
+    let update = SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(TOOL_CALL, fields));
+    notify(&cx, &session, update)?;
+    responder.respond(PromptResponse::new(StopReason::EndTurn))
 }
 
 fn notify(cx: &ConnectionTo<Client>, session: &SessionId, update: SessionUpdate) -> Result {
@@ -299,6 +352,7 @@ mod tests {
             ("gemini-asks", Script::GeminiAsks),
             ("gemini-autoedit", Script::GeminiAutoedit),
             ("gemini-switches", Script::GeminiSwitches),
+            ("gemini-permits", Script::GeminiPermits),
         ];
         for (name, script) in scripts {
             assert_eq!(Script::parse(name), Some(script), "{name}");

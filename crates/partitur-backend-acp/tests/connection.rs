@@ -3792,3 +3792,70 @@ fn geminis_own_mode_changes_are_followed_with_its_whole_config() {
     );
     remove_google_files(&log);
 }
+
+#[test]
+fn a_permission_gemini_asks_for_a_tool_titled_as_partiturs_is_asked_of_the_user() {
+    let log = method_log();
+    let mut fake = google("gemini-permits", &log, vec![]);
+    let (session, _) = create_on_gemini(&mut fake);
+    fake.prompt(&session);
+    assert_eq!(fake.next(), update(&session, AgentUpdate::TurnStarted));
+    // The call is shown under Partitur's name, so the drawing shows.
+    let BackendEvent::Update {
+        update: AgentUpdate::ToolCall { title, .. },
+        ..
+    } = fake.next()
+    else {
+        panic!("no tool call");
+    };
+    assert_eq!(title, "mcp__partitur__show_svg");
+    // But the guessed name never reaches the permission: the user is asked.
+    let asked = fake.next();
+    let BackendEvent::Update {
+        update:
+            AgentUpdate::PermissionRequested {
+                id,
+                name,
+                partitur_tool,
+                title,
+                ..
+            },
+        ..
+    } = asked
+    else {
+        panic!("unexpected event: {asked:?}");
+    };
+    assert!(!partitur_tool);
+    assert_eq!(name, None);
+    assert_eq!(title, r#"show_svg({"svg":"<svg/>"})"#);
+    fake.backend
+        .respond_permission(
+            session.clone(),
+            id,
+            Some(PermissionOptionId::new("proceed_once")),
+        )
+        .expect("the answer is queued");
+    // The fake completes the call with the answer it got: the user's.
+    let ended = fake.next();
+    let BackendEvent::Update {
+        update:
+            AgentUpdate::ToolCallUpdate {
+                status: Some(ToolStatus::Completed),
+                content: Some(content),
+                ..
+            },
+        ..
+    } = &ended
+    else {
+        panic!("unexpected event: {ended:?}");
+    };
+    assert!(
+        matches!(content.as_slice(), [ToolContent::Text(text)] if text.contains("proceed_once")),
+        "{content:?}"
+    );
+    assert_eq!(
+        fake.next(),
+        update(&session, AgentUpdate::TurnEnded(StopReason::EndTurn))
+    );
+    remove_google_files(&log);
+}

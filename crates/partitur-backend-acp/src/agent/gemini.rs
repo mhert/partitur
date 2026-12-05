@@ -19,25 +19,29 @@
 //!   Gemini CLI sends into its own history when its approval mode changes, is not shown.
 //! - [`AgentProfile::adapt_update`]: a thought whose text starts with `[Retry ` or whose
 //!   `_meta.retry` is `true`, which Gemini CLI sends while its model is unreachable, becomes a
-//!   warning with the thought's text as its description ([`retry_notice`]). A call of one of
-//!   Partitur's tools is named and titled `mcp__partitur__<tool>`, as opencode's are, so that the
-//!   core recognises the drawings of `show_svg` and `show_html` by their title. Only a call of
-//!   kind `other`, or of no kind given, is renamed: every MCP tool's call has that kind.
-//! - [`AgentProfile::titled_tool_name`]: Gemini CLI reports an MCP tool's call with kind
-//!   `other`, no name and no `_meta`, titled `<tool>(<arguments>)`, or
-//!   `<tool> (<server> MCP Server)` when it has no arguments. A title whose tool part is exactly
-//!   one of Partitur's tool names gives the call the name `mcp__partitur__<tool>`
-//!   ([`gemini_tool_name`]); one naming another server, or a tool that is not Partitur's, gives
-//!   none.
+//!   warning with the thought's text as its description ([`retry_notice`]). Gemini CLI reports
+//!   an MCP tool's call with kind `other`, no name and no `_meta`, titled `<tool>(<arguments>)`,
+//!   or `<tool> (<server> MCP Server)` when it has no arguments. A call whose title's tool part
+//!   is exactly one of Partitur's tool names ([`gemini_tool_name`]; one naming another server
+//!   gives none) is named and titled `mcp__partitur__<tool>`, as opencode's are, so that the core
+//!   recognises the drawings of `show_svg` and `show_html` by their title. Only a call of kind
+//!   `other`, or of no kind given, is renamed: every MCP tool's call has that kind.
+//!
+//! That name is for display only. It is put on the update in `connection::forward`, after the v1
+//! client recorded the call for its permission bookkeeping, and [`AgentProfile::titled_tool_name`]
+//! keeps its default, so the recorded call has no name. A permission Gemini CLI asks about such
+//! a call is therefore never taken for one of Partitur's tools, which the core would allow
+//! unasked: the user is asked.
 //!
 //! It keeps the default of every other hook: its `mode` option is switched to `default` like any
 //! agent's ([`crate::agent::Asking::ByConfigOptions`]), on top of the policy; Partitur's tool
 //! server is named in `session/new` and `session/load`, which take HTTP servers; and its
 //! orchestrator starts once, since the policy denies it editing and commands.
 //!
-//! Known limit: a title with arguments does not name its server, so another server's tool that
-//! has the same bare name as one of Partitur's is named and titled as Partitur's too. Its call
-//! is then known as Partitur's, so a permission Gemini CLI asks for it is allowed unasked.
+//! Known limits: a title with arguments does not name its server, so another server's tool that
+//! has the same bare name as one of Partitur's is shown under Partitur's name, but it is never
+//! allowed unasked. And should Gemini CLI ask about Partitur's own tools, as it does if the
+//! policy's rule for them does not match (not verified, below), the user is asked about them.
 //!
 //! ## The files
 //!
@@ -155,10 +159,6 @@ impl AgentProfile for Gemini {
             }
             update => update,
         }
-    }
-
-    fn titled_tool_name(&self, title: &str) -> Option<String> {
-        gemini_tool_name(title)
     }
 }
 

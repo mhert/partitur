@@ -228,7 +228,6 @@ fn partiturs_tools_are_named_from_their_titles() {
         ("propose_children()", "mcp__partitur__propose_children"),
     ] {
         assert_eq!(gemini_tool_name(title), Some(name.to_owned()), "{title}");
-        assert_eq!(Gemini.titled_tool_name(title), Some(name.to_owned()));
     }
 }
 
@@ -357,6 +356,11 @@ fn gemini_keeps_the_default_hooks() {
     assert!(Gemini.registers_tools_in_session());
     assert!(Gemini.subagent_marker().is_none());
     assert_eq!(Gemini.orchestrator_restart_args(&[]), None);
+    // The name taken from a title is for display only: the call is recorded with none.
+    assert_eq!(
+        Gemini.titled_tool_name(r#"show_svg({"svg":"<svg/>"})"#),
+        None
+    );
 }
 
 #[test]
