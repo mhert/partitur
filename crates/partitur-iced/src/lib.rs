@@ -65,9 +65,10 @@ use iced::widget::space;
 use iced::{Element, Pixels, Settings, Subscription, Task, Theme, window};
 use partitur_core::widget_host::{WidgetHost, WidgetHostEvent};
 use partitur_core::{
-    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent, ProcessEnv,
-    ProjectSettingsEvent, Search, SearchEvent, StoreEvent, ToolCall, UpdatesEvent,
+    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent, ProjectSettingsEvent,
+    Search, SearchEvent, StoreEvent, ToolCall, UpdatesEvent,
 };
+use partitur_process::ProcessEnv;
 
 use crate::app::Message;
 use crate::chrome::{Platform, chrome, window_settings};
@@ -146,7 +147,7 @@ pub enum Run {
 ///     backends,
 ///     default,
 ///     global,
-///     Box::new(partitur_core::process::SystemClock),
+///     Box::new(partitur_core::SystemClock),
 /// )?;
 /// let (_sender, events) = futures::channel::mpsc::unbounded();
 /// let (_git_sender, git_events) = futures::channel::mpsc::unbounded();
@@ -161,7 +162,7 @@ pub enum Run {
 /// let (_checker, updates_events) = futures::channel::mpsc::unbounded();
 /// let (_config, config_events) = futures::channel::mpsc::unbounded();
 /// let (_project_settings, project_settings_events) = futures::channel::mpsc::unbounded();
-/// let env = partitur_core::ProcessEnv::ready(Vec::new());
+/// let env = partitur_process::ProcessEnv::ready(Vec::new());
 /// partitur_iced::run(
 ///     app,
 ///     events,

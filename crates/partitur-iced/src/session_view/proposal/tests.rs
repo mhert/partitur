@@ -100,7 +100,7 @@ fn fixture_full(
     settings: Option<partitur_core::ProjectSettings>,
 ) -> Fixture {
     let dir = TempDir::new().unwrap();
-    let root = partitur_core::canonical(dir.path()).unwrap();
+    let root = partitur_process::canonical(dir.path()).unwrap();
     let git = MemoryGit::new();
     for name in ["api", "docs", "web"] {
         let path = root.join(name);
@@ -1770,7 +1770,7 @@ fn a_kind_a_folder_does_not_offer_changes_nothing() {
 /// and `release` besides.
 fn sibling_fixture() -> Fixture {
     let dir = TempDir::new().unwrap();
-    let root = partitur_core::canonical(dir.path()).unwrap();
+    let root = partitur_process::canonical(dir.path()).unwrap();
     let git = MemoryGit::new();
     for name in ["api", "web"] {
         let path = root.join(name);

@@ -31,10 +31,8 @@ use std::process::{Command, Output, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use partitur_core::{
-    EMPTY_TREE, GitAnswer, GitError, GitQuery, GitStep, Head, ProcessEnv, RepoInfo, no_window,
-    process::{kill_tree, own_group},
-};
+use partitur_core::{EMPTY_TREE, GitAnswer, GitError, GitQuery, GitStep, Head, RepoInfo};
+use partitur_process::{ProcessEnv, kill_tree, no_window, own_group};
 
 use crate::porcelain::{
     parse_branches, parse_diff, parse_log, parse_remote_branches, parse_worktrees,
@@ -369,7 +367,7 @@ mod tests {
     use std::path::PathBuf;
 
     #[cfg(unix)]
-    use partitur_core::testing::alive;
+    use partitur_process::testing::alive;
 
     use super::*;
 

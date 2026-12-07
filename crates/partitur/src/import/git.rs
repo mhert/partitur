@@ -44,7 +44,7 @@ fn repository(folder: &Path) -> Option<(PathBuf, PathBuf)> {
     for name in REPOSITORY_VARIABLES {
         git.env_remove(name);
     }
-    let output = partitur_core::no_window(&mut git).output().ok()?;
+    let output = partitur_process::no_window(&mut git).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -90,7 +90,7 @@ pub(crate) mod tests {
     fn folder_facts_of_main_checkout_and_linked_worktree() {
         let _processes = processes();
         let dir = tempfile::tempdir().unwrap();
-        let root = partitur_core::canonical(dir.path()).unwrap();
+        let root = partitur_process::canonical(dir.path()).unwrap();
         let repo = root.join("repo");
         init_repo(&repo);
         std::fs::create_dir(repo.join("sub")).unwrap();

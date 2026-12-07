@@ -30,8 +30,9 @@ use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use partitur_backend_acp::{Reconfigurer, ThinkingDisplay};
 use partitur_core::{
     ConfigEdit, ConfigEvent, ConfigFile, ConfigFileError, ConfigRequestId, ConfigSnapshot,
-    Fingerprint, ProcessEnv, WriteRefusal,
+    Fingerprint, WriteRefusal,
 };
+use partitur_process::ProcessEnv;
 use partitur_store::write_durably;
 
 use crate::config::{

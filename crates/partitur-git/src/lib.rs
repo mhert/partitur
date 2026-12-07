@@ -31,7 +31,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use partitur_core::{Git, GitError, GitEvent, GitQuery, GitRequestId, GitStep, ProcessEnv};
+use partitur_core::{Git, GitError, GitEvent, GitQuery, GitRequestId, GitStep};
+use partitur_process::ProcessEnv;
 
 use crate::cli::Runner;
 
@@ -52,7 +53,7 @@ impl RepoLocks {
     fn of<'a>(&self, repositories: impl IntoIterator<Item = &'a Path>) -> Vec<Arc<Mutex<()>>> {
         let keys: BTreeSet<PathBuf> = repositories
             .into_iter()
-            .map(|path| partitur_core::canonical(path).unwrap_or_else(|_| path.to_path_buf()))
+            .map(|path| partitur_process::canonical(path).unwrap_or_else(|_| path.to_path_buf()))
             .collect();
         // A thread that panicked while it held the table left it whole: it only ever adds.
         let mut table = self.0.lock().unwrap_or_else(PoisonError::into_inner);

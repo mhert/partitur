@@ -55,7 +55,7 @@ fn fixture_in(backends: (Vec<BackendInfo>, BackendId), repositories: &[&str]) ->
     let backend = RecordingBackend::new();
     let store = MemoryStore::new();
     let git = MemoryGit::new();
-    let root = partitur_core::canonical(dir.path()).unwrap();
+    let root = partitur_process::canonical(dir.path()).unwrap();
     for name in repositories {
         let path = root.join(name);
         fs::create_dir_all(path.join(".git")).unwrap();
@@ -101,7 +101,7 @@ fn fixture() -> Fixture {
 /// A fixture whose project folder is itself a repository, so it has no other.
 fn rooted_fixture() -> Fixture {
     let mut fixture = fixture_in(single_claude(), &[]);
-    let root = partitur_core::canonical(fixture.dir.path()).unwrap();
+    let root = partitur_process::canonical(fixture.dir.path()).unwrap();
     fs::create_dir_all(root.join(".git")).unwrap();
     fixture
         .git
@@ -132,7 +132,7 @@ fn open_project_sheet(fixture: &mut Fixture) {
 
 /// The folder of the repository `api`, as the project records it.
 fn api(fixture: &Fixture) -> PathBuf {
-    partitur_core::canonical(fixture.dir.path())
+    partitur_process::canonical(fixture.dir.path())
         .unwrap()
         .join("api")
 }

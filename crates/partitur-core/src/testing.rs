@@ -1,6 +1,5 @@
 //! In-memory stand-ins for the [`Backend`], [`Store`], [`Git`] and
-//! [`Files`](crate::files::Files) ports, for tests in this and other crates, [`FixedClock`],
-//! and `alive`, which tells tests on Unix whether a process still runs.
+//! [`Files`](crate::files::Files) ports, for tests in this and other crates, and [`FixedClock`].
 //! Available with the `testing` cargo feature.
 //!
 //! Every fake is a cheap handle to shared state: keep a clone, hand the other to
@@ -111,22 +110,6 @@ impl Clock for FixedClock {
     fn now(&self) -> u64 {
         self.0.load(Ordering::SeqCst)
     }
-}
-
-/// Whether the process `pid` still exists, asked with `kill -0`: for tests that check a
-/// process tree was ended.
-#[cfg(unix)]
-#[must_use]
-#[expect(
-    clippy::disallowed_types,
-    reason = "a test helper that asks the system about a process"
-)]
-pub fn alive(pid: &str) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", pid])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
 }
 
 /// The backend list and default of a setup with one backend, `claude`, running

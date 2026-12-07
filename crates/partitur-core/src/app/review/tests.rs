@@ -16,7 +16,7 @@ use crate::store::Store as _;
 use crate::testing::{GitCall, settle};
 
 fn api_folder(family: &Family) -> std::path::PathBuf {
-    crate::canonical(family.dir.path().join("api")).unwrap()
+    partitur_process::canonical(family.dir.path().join("api")).unwrap()
 }
 
 /// Approves a child in `api` that reviews as `mode`, and lets git answer.
@@ -265,7 +265,7 @@ fn a_refused_reading_does_not_stop_the_split() {
     let parent = family.parent.clone();
     family.fixture.git.set_head(&api_folder(&family), "abc");
     family.fixture.git.set_head(
-        &crate::canonical(family.dir.path().join("web")).unwrap(),
+        &partitur_process::canonical(family.dir.path().join("web")).unwrap(),
         "def",
     );
     call_propose(

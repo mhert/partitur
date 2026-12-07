@@ -196,7 +196,7 @@ impl FilesModel {
 
     fn canonical(&self, path: &Path) -> Option<PathBuf> {
         if self.on_disk {
-            crate::canonical(path).ok()
+            partitur_process::canonical(path).ok()
         } else {
             self.tree.contains_key(path).then(|| path.to_path_buf())
         }
@@ -559,7 +559,7 @@ mod tests {
     #[test]
     fn the_disk_answers_what_the_tree_would() {
         let dir = tempfile::tempdir().unwrap();
-        let root = crate::canonical(dir.path()).unwrap();
+        let root = partitur_process::canonical(dir.path()).unwrap();
         std::fs::create_dir_all(root.join("api/.git")).unwrap();
         std::fs::write(root.join("CLAUDE.md"), "rules").unwrap();
         std::fs::write(root.join("loose"), "x").unwrap();

@@ -117,7 +117,7 @@ fn gone(log: &[String]) -> bool {
 
 #[cfg(unix)]
 fn alive(pid: &str) -> bool {
-    partitur_core::testing::alive(pid)
+    partitur_process::testing::alive(pid)
 }
 
 #[cfg(windows)]

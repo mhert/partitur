@@ -293,7 +293,7 @@ pub(crate) fn proposal_settings(
 /// the canonical paths the app stores: macOS resolves the temp folder through `/private`, and
 /// Windows may name it by its short `RUNNER~1` form.
 pub(crate) fn canonical_tempdir() -> TempDir {
-    TempDir::new_in(crate::canonical(std::env::temp_dir()).unwrap()).unwrap()
+    TempDir::new_in(partitur_process::canonical(std::env::temp_dir()).unwrap()).unwrap()
 }
 
 /// A project folder whose children named in `repositories` are git repositories.

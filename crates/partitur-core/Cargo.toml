@@ -15,8 +15,8 @@ testing = []
 
 [dependencies]
 base64.workspace = true
-dunce = "1.0.5"
 jiff.workspace = true
+partitur-process.workspace = true
 schemars.workspace = true
 semver.workspace = true
 serde.workspace = true

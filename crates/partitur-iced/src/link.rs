@@ -23,9 +23,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
 use iced::Task;
-use partitur_core::{
-    AppError, FileOpener, LinkOpener, LinkTarget, ProcessEnv, classify, no_window,
-};
+use partitur_core::{AppError, FileOpener, LinkOpener, LinkTarget, classify};
+use partitur_process::{ProcessEnv, no_window};
 
 use crate::app::{self, Message, State};
 use crate::background::off_loop;

@@ -111,7 +111,7 @@ pub fn run(
     dry_run: bool,
 ) -> anyhow::Result<Outcome> {
     let temp_dir = std::env::temp_dir();
-    let temp_dir = partitur_core::canonical(&temp_dir).unwrap_or(temp_dir);
+    let temp_dir = partitur_process::canonical(&temp_dir).unwrap_or(temp_dir);
     import_into(data_dir, config, home, inherited, dry_run, &temp_dir)
 }
 
@@ -277,7 +277,7 @@ fn read_accounts(accounts: &[Account]) -> (Vec<Candidate>, Vec<Skipped>) {
                 .and_then(|text| parse_session(&id, &text));
             match parsed {
                 Ok(mut session) => {
-                    if let Ok(canonical) = partitur_core::canonical(&session.cwd) {
+                    if let Ok(canonical) = partitur_process::canonical(&session.cwd) {
                         session.cwd = canonical;
                     }
                     cands.push(Candidate {
@@ -521,7 +521,7 @@ mod tests {
     /// A folder for a test's repositories.
     fn workspace() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let root = partitur_core::canonical(dir.path()).unwrap();
+        let root = partitur_process::canonical(dir.path()).unwrap();
         (dir, root)
     }
 

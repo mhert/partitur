@@ -159,7 +159,7 @@ fn an_orchestrators_edit_through_a_link_out_of_its_workflow_folder_is_denied() {
         tempfile::tempdir().unwrap(),
         tempfile::tempdir().unwrap(),
     );
-    let root = partitur_core::canonical(project.path()).unwrap();
+    let root = partitur_process::canonical(project.path()).unwrap();
     for repository in ["api", "web"] {
         fs::create_dir_all(root.join(repository).join(".git")).unwrap();
     }

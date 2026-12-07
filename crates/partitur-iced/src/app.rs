@@ -31,9 +31,10 @@ use iced::{Element, Event, Subscription, Task, event, keyboard, system, time, wi
 use partitur_core::widget_host::{NoWidgetHost, ViewId, WidgetHost, WidgetHostEvent};
 use partitur_core::{
     App, AppError, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NoSearch, NotifierEvent,
-    ProcessEnv, ProjectSettingsEvent, Search, SearchEvent, SessionId, StoreEvent, ToolCall,
-    TreeModel, UpdatesEvent,
+    ProjectSettingsEvent, Search, SearchEvent, SessionId, StoreEvent, ToolCall, TreeModel,
+    UpdatesEvent,
 };
+use partitur_process::ProcessEnv;
 
 use crate::branch_controls::ExistingPick;
 use crate::chrome::{Chrome, Platform, WindowAction, chrome, resize_edges};

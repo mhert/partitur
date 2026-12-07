@@ -335,7 +335,7 @@ fn earlier_run(
 /// besides and `origin/main` on the remote.
 fn two_projects() -> (State, RecordingBackend, MemoryGit, MemoryFiles, TempDir) {
     let root = TempDir::new().unwrap();
-    let folder = partitur_core::canonical(root.path()).unwrap();
+    let folder = partitur_process::canonical(root.path()).unwrap();
     let shop = folder.join("shop-app");
     let taffle = folder.join("taffle");
     let git = MemoryGit::new();
@@ -1179,7 +1179,7 @@ fn proposed_split() -> (
     TempDir,
 ) {
     let root = TempDir::new().unwrap();
-    let shop = partitur_core::canonical(root.path())
+    let shop = partitur_process::canonical(root.path())
         .unwrap()
         .join("shop-app");
     let git = MemoryGit::new();
@@ -1273,7 +1273,7 @@ fn proposed_split() -> (
 /// sibling's branch name typed in. Returns the state, the git and the proposal.
 fn proposed_session() -> (State, MemoryGit, MemoryFiles, ProposalId, TempDir) {
     let root = TempDir::new().unwrap();
-    let shop = partitur_core::canonical(root.path())
+    let shop = partitur_process::canonical(root.path())
         .unwrap()
         .join("shop-app");
     let git = MemoryGit::new();

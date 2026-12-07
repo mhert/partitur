@@ -20,8 +20,9 @@ use iced::widget::{Column, Row, Space, Text, button, column, container, row, scr
 use iced::{Alignment, Border, Element, Length, Padding, Pixels, Task, Theme};
 use partitur_core::{
     EnvViewModel, GitCardView, InstructionFileView, InstructionScope, LinkOpener, LiveGit,
-    ProcessEnv, SessionId, Workspace, head_label,
+    SessionId, Workspace, head_label,
 };
+use partitur_process::ProcessEnv;
 
 use crate::app::Message;
 use crate::controls::usage_fill;

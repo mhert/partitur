@@ -68,7 +68,7 @@ exclude_re = [
   'main\.rs:.*replace main -> ExitCode with ',
   'main\.rs:.*replace start -> anyhow::Result<\(\)> with Ok\(\(\)\)',
   'job_run\.rs:.*replace contain -> ',
-  'process\.rs:.*replace \| with [&^] in own_group',
+  'partitur-process/src/lib\.rs:.*replace \| with [&^] in own_group',
   'main\.rs:.*replace show_error with \(\)',
   'testing\.rs:.*replace MemoryStore::immediate -> Self with Default::default\(\)',
   'widgets/src/protocol\.rs:.*replace > with >= in frame_regions',

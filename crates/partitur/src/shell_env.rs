@@ -30,7 +30,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use directories::BaseDirs;
-use partitur_core::{ProcessEnv, no_window};
+use partitur_process::{ProcessEnv, no_window};
 
 /// Printed by the shell right before the environment.
 pub const START_MARKER: &str = "__PARTITUR_ENV_START__";

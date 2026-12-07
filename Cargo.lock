@@ -3891,6 +3891,7 @@ dependencies = [
  "partitur-iced",
  "partitur-mcp",
  "partitur-notify",
+ "partitur-process",
  "partitur-store",
  "partitur-update",
  "partitur-widgets",
@@ -3950,9 +3951,9 @@ name = "partitur-core"
 version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
- "dunce",
  "jiff",
  "partitur-core",
+ "partitur-process",
  "schemars 1.2.3",
  "semver",
  "serde",
@@ -3969,6 +3970,7 @@ version = "0.7.0"
 dependencies = [
  "futures",
  "partitur-core",
+ "partitur-process",
  "tempfile",
 ]
 
@@ -3984,6 +3986,7 @@ dependencies = [
  "jiff",
  "open",
  "partitur-core",
+ "partitur-process",
  "rfd",
  "serde_json",
  "tempfile",
@@ -4025,11 +4028,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "partitur-process"
+version = "0.7.0"
+dependencies = [
+ "dunce",
+ "tempfile",
+]
+
+[[package]]
 name = "partitur-store"
 version = "0.7.0"
 dependencies = [
  "futures",
  "partitur-core",
+ "partitur-process",
  "serde",
  "serde_json",
  "tempfile",
@@ -4067,6 +4079,7 @@ version = "0.7.0"
 dependencies = [
  "futures",
  "partitur-core",
+ "partitur-process",
  "serde",
  "serde_json",
  "tempfile",

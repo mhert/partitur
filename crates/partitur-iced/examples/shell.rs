@@ -18,7 +18,8 @@ use partitur_core::testing::{
     MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, single_claude,
 };
 use partitur_core::widget_host::NoWidgetHost;
-use partitur_core::{App, GlobalSettings, NoSearch, ProcessEnv};
+use partitur_core::{App, GlobalSettings, NoSearch};
+use partitur_process::ProcessEnv;
 
 /// How often the fake git port answers what waits, and the store's events are passed on.
 const GIT_ANSWER_INTERVAL: Duration = Duration::from_millis(100);
@@ -37,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         backends,
         default,
         GlobalSettings::default(),
-        Box::new(partitur_core::process::SystemClock),
+        Box::new(partitur_core::SystemClock),
     )?;
     // Nothing reports backend events or calls tools here; keeping the senders alive keeps
     // the streams open.

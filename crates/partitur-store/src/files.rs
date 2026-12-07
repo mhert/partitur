@@ -113,7 +113,7 @@ fn read_text(path: &Path) -> io::Result<String> {
 /// [`FilesError::NotADirectory`] when `given` is not a folder, and [`FilesError::Io`] when a
 /// check or the listing fails.
 pub fn scan_folder(given: &Path) -> Result<ProjectListing, FilesError> {
-    let root = partitur_core::canonical(given).map_err(|_| FilesError::NotADirectory {
+    let root = partitur_process::canonical(given).map_err(|_| FilesError::NotADirectory {
         path: given.to_path_buf(),
     })?;
     if !root.is_dir() {
@@ -162,7 +162,7 @@ fn resolve(path: &Path) -> ResolvedPath {
     let meta = path.symlink_metadata();
     ResolvedPath {
         given: path.to_path_buf(),
-        canonical: partitur_core::canonical(path).ok(),
+        canonical: partitur_process::canonical(path).ok(),
         is_symlink: meta
             .as_ref()
             .is_ok_and(|meta| meta.file_type().is_symlink()),
@@ -230,7 +230,7 @@ mod tests {
     #[test]
     fn scan_folder_lists_repositories() {
         let dir = tempfile::tempdir().unwrap();
-        let root = partitur_core::canonical(dir.path()).unwrap();
+        let root = partitur_process::canonical(dir.path()).unwrap();
         fs::create_dir_all(root.join("a/.git")).unwrap();
         fs::write(root.join("CLAUDE.md"), "rules").unwrap();
 
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn scan_lists_repositories() {
         let dir = tempfile::tempdir().unwrap();
-        let root = partitur_core::canonical(dir.path()).unwrap();
+        let root = partitur_process::canonical(dir.path()).unwrap();
         fs::create_dir_all(root.join("b/.git")).unwrap();
         fs::create_dir_all(root.join("a")).unwrap();
         fs::write(root.join("a/.git"), "gitdir: elsewhere").unwrap();
@@ -299,7 +299,7 @@ mod tests {
     #[test]
     fn a_missing_or_file_root_is_not_a_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let root = partitur_core::canonical(dir.path()).unwrap();
+        let root = partitur_process::canonical(dir.path()).unwrap();
         let (missing, file) = (root.join("missing"), root.join("file"));
         fs::write(&file, "x").unwrap();
 
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn resolves_paths() {
         let dir = tempfile::tempdir().unwrap();
-        let root = partitur_core::canonical(dir.path()).unwrap();
+        let root = partitur_process::canonical(dir.path()).unwrap();
         fs::create_dir(root.join("real")).unwrap();
 
         let answers = answers(vec![FilesQuery::Resolve(vec![
@@ -397,7 +397,7 @@ mod tests {
     #[test]
     fn a_symbolic_link_is_told_apart() {
         let dir = tempfile::tempdir().unwrap();
-        let root = partitur_core::canonical(dir.path()).unwrap();
+        let root = partitur_process::canonical(dir.path()).unwrap();
         fs::create_dir(root.join("real")).unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
         std::os::unix::fs::symlink(root.join("gone"), root.join("dangling")).unwrap();
@@ -516,7 +516,9 @@ mod tests {
         fn an_unreadable_root_reports_io() {
             let dir = tempfile::tempdir().unwrap();
             let enforced = permissions_are_enforced(dir.path());
-            let root = partitur_core::canonical(dir.path()).unwrap().join("root");
+            let root = partitur_process::canonical(dir.path())
+                .unwrap()
+                .join("root");
             fs::create_dir(&root).unwrap();
             set_mode(&root, 0o300);
 
@@ -534,7 +536,9 @@ mod tests {
         fn an_inaccessible_root_reports_io() {
             let dir = tempfile::tempdir().unwrap();
             let enforced = permissions_are_enforced(dir.path());
-            let root = partitur_core::canonical(dir.path()).unwrap().join("root");
+            let root = partitur_process::canonical(dir.path())
+                .unwrap()
+                .join("root");
             fs::create_dir(&root).unwrap();
             set_mode(&root, 0o000);
 
@@ -551,7 +555,7 @@ mod tests {
         fn an_inaccessible_child_holds_nothing() {
             let dir = tempfile::tempdir().unwrap();
             let enforced = permissions_are_enforced(dir.path());
-            let root = partitur_core::canonical(dir.path()).unwrap();
+            let root = partitur_process::canonical(dir.path()).unwrap();
             fs::create_dir_all(root.join("a/.git")).unwrap();
             let child = root.join("child");
             fs::create_dir_all(child.join(".git")).unwrap();

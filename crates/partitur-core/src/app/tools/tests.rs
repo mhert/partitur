@@ -161,7 +161,7 @@ fn a_proposal_for_the_root_beside_nested_repositories_is_refused() {
     } = family();
     // Discovery stops at a root repository, so the root is added by hand, as a project
     // whose root and children are all repositories.
-    let path = crate::canonical(dir.path()).unwrap();
+    let path = partitur_process::canonical(dir.path()).unwrap();
     let name = path.file_name().unwrap().to_str().unwrap().to_owned();
     fixture.app.projects[0].repositories.insert(
         0,

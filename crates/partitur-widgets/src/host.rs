@@ -57,11 +57,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use partitur_core::process::{kill_tree, no_window, own_group};
 use partitur_core::widget_bridge::WidgetTheme;
 use partitur_core::widget_host::{
     LatestFrame, ViewId, WidgetHost, WidgetHostError, WidgetHostEvent, WidgetInput, WidgetPage,
 };
+use partitur_process::{kill_tree, no_window, own_group};
 use thiserror::Error;
 
 use crate::protocol::{
@@ -1001,7 +1001,7 @@ mod tests {
             orderly: false,
         });
         assert!(*joined.lock().unwrap());
-        assert!(!partitur_core::testing::alive(&pid));
+        assert!(!partitur_process::testing::alive(&pid));
     }
 
     #[test]
@@ -1157,7 +1157,7 @@ mod tests {
     #[test]
     fn a_crashed_helper_that_was_reaped_still_has_its_group_ended() {
         let (child, member) = group_with_a_member_left();
-        assert!(partitur_core::testing::alive(&member));
+        assert!(partitur_process::testing::alive(&member));
         drop(Engine {
             child,
             threads: Vec::new(),
@@ -1166,7 +1166,7 @@ mod tests {
         // The member is no child of ours: it is gone once its new parent has reaped it.
         let reaped = (0..500).any(|_| {
             std::thread::sleep(Duration::from_millis(10));
-            !partitur_core::testing::alive(&member)
+            !partitur_process::testing::alive(&member)
         });
         assert!(reaped, "the group's member runs on");
     }
@@ -1180,7 +1180,7 @@ mod tests {
             threads: Vec::new(),
             orderly: true,
         });
-        let alive = partitur_core::testing::alive(&member);
+        let alive = partitur_process::testing::alive(&member);
         let _ = Command::new("kill").args(["-KILL", &member]).status();
         assert!(alive, "the group of an orderly helper was signalled");
     }

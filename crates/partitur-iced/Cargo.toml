@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 partitur-core.workspace = true
+partitur-process.workspace = true
 iced.workspace = true
 futures = { workspace = true, features = ["std"] }
 tracing.workspace = true

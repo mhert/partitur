@@ -22,11 +22,11 @@ use std::path::{Path, PathBuf};
 
 use super::App;
 use super::git_work::Work;
-use crate::canonical;
 use crate::git::{GitAnswer, GitError, GitQuery, Head, RepoInfo};
 use crate::git_card::LiveGit;
 use crate::ids::{GitRequestId, ProjectId, SessionId};
 use crate::session::{Session, Workspace};
+use partitur_process::canonical;
 
 /// The latest reading of one session's repository: the request in flight, if any, and what
 /// the card shows.

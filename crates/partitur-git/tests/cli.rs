@@ -20,9 +20,10 @@ use futures::executor::block_on;
 use futures::future::{Either, select};
 use partitur_core::{
     FileStatus, Git, GitAnswer, GitError, GitEvent, GitQuery, GitRequestId, GitStep, Head,
-    LocalBranch, ProcessEnv, RepoInfo,
+    LocalBranch, RepoInfo,
 };
 use partitur_git::GitCli;
+use partitur_process::ProcessEnv;
 use tempfile::TempDir;
 
 /// How long a test waits for one event before it fails.
@@ -112,7 +113,7 @@ fn fixture() -> Fixture {
 
 fn fixture_with(env: Vec<(String, String)>) -> Fixture {
     let dir = TempDir::new().expect("a temporary folder");
-    let root = partitur_core::canonical(dir.path()).expect("the folder resolves");
+    let root = partitur_process::canonical(dir.path()).expect("the folder resolves");
     git(
         &root,
         &["init", "--quiet", "--bare", "-b", "main", "origin"],

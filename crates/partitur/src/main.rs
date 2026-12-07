@@ -418,7 +418,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
         infos,
         default,
         global,
-        Box::new(partitur_core::process::SystemClock),
+        Box::new(partitur_core::SystemClock),
     )?;
     // The tool server reads the note of each session's proposal tools, which the app writes.
     app.set_tool_notes(tool_notes);

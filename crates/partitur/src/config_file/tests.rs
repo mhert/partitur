@@ -15,9 +15,10 @@ use futures::channel::mpsc::UnboundedReceiver;
 use partitur_backend_acp::{AcpBackend, AcpConfig};
 use partitur_core::{
     Backend as _, BackendEntry, BackendEvent, BackendId, ConfigEdit, ConfigEvent, ConfigFile as _,
-    ConfigFileError, ConfigRequestId, ConfigSnapshot, Fingerprint, ProcessEnv, RequestId,
-    SessionFailure, SessionId, Thinking, ToolEndpoint, ToolRole, WriteRefusal,
+    ConfigFileError, ConfigRequestId, ConfigSnapshot, Fingerprint, RequestId, SessionFailure,
+    SessionId, Thinking, ToolEndpoint, ToolRole, WriteRefusal,
 };
+use partitur_process::ProcessEnv;
 use tempfile::TempDir;
 
 use super::*;

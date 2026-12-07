@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 partitur-core.workspace = true
+partitur-process.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -20,5 +21,6 @@ tracing.workspace = true
 [dev-dependencies]
 # Enables `partitur_core::testing` for this crate's tests.
 partitur-core = { workspace = true, features = ["testing"] }
+partitur-process = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tracing-subscriber.workspace = true

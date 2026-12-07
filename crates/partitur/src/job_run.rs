@@ -19,7 +19,7 @@
 use std::ffi::{OsStr, OsString};
 use std::process::Command;
 
-use partitur_core::no_window;
+use partitur_process::no_window;
 
 /// Runs `program` with `args` and returns the exit code the launcher exits with: the
 /// program's own, 1 when it has none and 127 when it cannot be started. On Windows the

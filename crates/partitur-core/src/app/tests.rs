@@ -873,7 +873,7 @@ fn new_sessions_run_on_the_default_backend() {
             request,
             session: session.clone(),
             backend: backend_id("b"),
-            cwd: crate::canonical(dir.path()).unwrap(),
+            cwd: partitur_process::canonical(dir.path()).unwrap(),
             role: ToolRole::Plain,
         }]
     );
@@ -1695,7 +1695,7 @@ fn closing_a_project_cancels_its_running_sessions() {
 #[test]
 fn a_relative_root_is_stored_canonical() {
     let dir = project_dir(&["api"]);
-    let canonical = crate::canonical(dir.path()).unwrap();
+    let canonical = partitur_process::canonical(dir.path()).unwrap();
     let mut fixture = fixture();
 
     let project = fixture.open(&dir.path().join("api").join(".."));

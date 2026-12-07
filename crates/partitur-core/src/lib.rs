@@ -25,7 +25,6 @@ mod notifier;
 mod notify_event;
 mod orchestrator;
 mod peers;
-pub mod process;
 mod project;
 mod project_settings_file;
 mod prompt_draft;
@@ -68,7 +67,7 @@ pub use backend::{
     SentAttachment, SessionFailure, StopReason, TitleProposal, ToolContent, ToolKind, ToolStatus,
     TurnOrigin, Widget, WidgetSlot,
 };
-pub use clock::Clock;
+pub use clock::{Clock, SystemClock};
 pub use config_file::{
     AppliedConfig, BackendEntry, ConfigEdit, ConfigEvent, ConfigFile, ConfigFileError,
     ConfigProblem, ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, NoConfigFile,
@@ -104,7 +103,6 @@ pub use notifier::{NoNotifier, Notice, NoticeKey, Notifier, NotifierEvent};
 pub use notify_event::{NotifyEvent, NotifyEventError, NotifyEvents};
 pub use orchestrator::{PROPOSAL_RECORDED, TOOL_SERVER};
 pub use peers::SiblingDefaults;
-pub use process::{ProcessEnv, ProcessEnvSetter, canonical, no_window};
 pub use project::{Project, Repository, discover_project};
 pub use project_settings_file::{
     LayerValues, NoProjectSettingsFile, ProjectEdit, ProjectKey, ProjectProblem, ProjectProblemAt,

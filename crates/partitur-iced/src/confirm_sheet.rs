@@ -975,7 +975,7 @@ mod tests {
     /// worktree's folder too, before the app loads them.
     fn cleaning_with(edit: impl FnOnce(&mut Vec<Session>, &std::path::Path)) -> Cleaning {
         let dir = temp_dir();
-        let root = partitur_core::canonical(dir.path()).unwrap();
+        let root = partitur_process::canonical(dir.path()).unwrap();
         for name in ["api", "web"] {
             std::fs::create_dir_all(root.join(name).join(".git")).unwrap();
         }

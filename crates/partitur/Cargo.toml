@@ -14,6 +14,7 @@ partitur-iced.workspace = true
 partitur-store.workspace = true
 partitur-backend-acp.workspace = true
 partitur-core.workspace = true
+partitur-process.workspace = true
 partitur-git.workspace = true
 partitur-mcp.workspace = true
 partitur-widgets.workspace = true

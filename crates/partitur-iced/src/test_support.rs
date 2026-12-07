@@ -34,7 +34,7 @@ use crate::spec_view::state::{self as flow, FlowMessage, ReadFailure};
 /// A fresh temporary folder under the canonical temp path: the app stores canonical project
 /// paths, and macOS reaches `/var/folders` through the `/private` symlink.
 pub(crate) fn temp_dir() -> TempDir {
-    TempDir::new_in(partitur_core::canonical(std::env::temp_dir()).unwrap()).unwrap()
+    TempDir::new_in(partitur_process::canonical(std::env::temp_dir()).unwrap()).unwrap()
 }
 
 /// A backend id that follows the naming rule.
@@ -346,7 +346,7 @@ fn orchestrated_with(prompt: Option<&str>, review: ReviewMode) -> Orchestrated {
     let (backends, default) = single_claude();
     let files = MemoryFiles::on_disk().with_settings_from(store.clone());
     let git = MemoryGit::new();
-    let child_folder = partitur_core::canonical(dir.path().join("api")).unwrap();
+    let child_folder = partitur_process::canonical(dir.path().join("api")).unwrap();
     git.set_head(&child_folder, START);
     let app = App::load(
         Box::new(backend.clone()),
