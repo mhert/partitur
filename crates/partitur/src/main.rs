@@ -376,10 +376,10 @@ fn start(command: &Command) -> anyhow::Result<()> {
     let (writer, store_events) =
         FileWriter::start(FileStore::new(paths.clone())).context("failed to start the store")?;
     let (tool_server, tool_calls) = ToolServer::start()?;
-    let urls = tool_server.urls();
+    let endpoints = tool_server.endpoints();
     let html_offer = tool_server.html_offer();
     let tool_notes = tool_server.tool_notes();
-    let tool_url = move |session: &_, role| urls.session_url(session, role);
+    let tool_url = move |session: &_, role| endpoints.endpoint(session, role).url_with_token();
     // The backends resolve on the runtime's thread once the process environment is known,
     // on every platform, so a missing command fails only the sessions opened on its backend
     // and never the start.

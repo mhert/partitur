@@ -1,14 +1,18 @@
 //! Partitur's MCP tool server, which every session calls over streamable HTTP.
 //!
 //! [`ToolServer::start`] serves the tools on a loopback port, on a thread of its own, and
-//! hands every call it receives on as a [`ToolCall`]. Answering the call's reply answers
+//! hands every call it receives on as a [`ToolCall`]. A session reaches it at the
+//! [`ToolEndpoint`] that [`SessionEndpoints`] hands out: its URL, and its token, which the
+//! server makes once per session and run and without which it refuses every request. Answering the call's reply answers
 //! the agent; a call that is not answered within [`ANSWER_TIMEOUT`] fails. The `show_html` tool
 //! is offered only after [`HtmlOffer::enable`], which the application calls once a widget
 //! engine runs; `show_svg` is always offered. The descriptions of a session's proposal tools
 //! end with its note from [`ToolServer::tool_notes`], which the application writes.
 
+mod guard;
 mod reply;
 mod server;
+mod tokens;
 
 use std::io;
 use std::net::Ipv4Addr;
@@ -19,9 +23,11 @@ use std::time::Duration;
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use futures::channel::oneshot;
-use partitur_core::{SessionId, ToolCall, ToolNotes, ToolRole};
+use partitur_core::{SessionId, ToolCall, ToolEndpoint, ToolNotes, ToolRole};
 use thiserror::Error;
 use tokio::net::TcpListener;
+
+use crate::tokens::Tokens;
 
 /// How long a tool call waits for its answer before it fails.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
@@ -43,23 +49,30 @@ pub enum McpError {
     Spawn(#[source] io::Error),
 }
 
-/// Where each session reaches the tool server.
+/// Where each session reaches the tool server, and with which token.
 #[derive(Debug, Clone)]
-pub struct SessionUrls {
+pub struct SessionEndpoints {
     /// The server's address as a URL, without a trailing slash.
     base: String,
+    /// The sessions' tokens, shared with the server.
+    tokens: Tokens,
 }
 
-impl SessionUrls {
-    /// The URL that serves the tools of `session` in `role`: `{base}/{session}` for a plain
-    /// session, with `/orchestrator` for an orchestrator and `/child` for a child.
-    pub fn session_url(&self, session: &SessionId, role: ToolRole) -> String {
+impl SessionEndpoints {
+    /// Where `session` reaches its tools in `role`: the URL `{base}/{session}` for a plain
+    /// session, with `/orchestrator` for an orchestrator and `/child` for a child, and the
+    /// session's token, which is made on the first call and the same for every role and every
+    /// later call.
+    pub fn endpoint(&self, session: &SessionId, role: ToolRole) -> ToolEndpoint {
         let suffix = match role {
             ToolRole::Plain => "",
             ToolRole::Orchestrator => "/orchestrator",
             ToolRole::Child => "/child",
         };
-        format!("{}/{session}{suffix}", self.base)
+        ToolEndpoint {
+            url: format!("{}/{session}{suffix}", self.base),
+            token: self.tokens.token_of(session),
+        }
     }
 }
 
@@ -84,7 +97,7 @@ impl HtmlOffer {
 /// waits for its thread.
 #[derive(Debug)]
 pub struct ToolServer {
-    urls: SessionUrls,
+    endpoints: SessionEndpoints,
     html: HtmlOffer,
     notes: ToolNotes,
     /// Dropping it tells the server to stop.
@@ -105,12 +118,20 @@ impl ToolServer {
             .enable_all()
             .build()
             .map_err(McpError::Runtime)?;
-        let (listener, base) = listen(&runtime).map_err(McpError::Listen)?;
+        let (listener, host) = listen(&runtime).map_err(McpError::Listen)?;
+        let tokens = Tokens::default();
         let (calls, receiver) = unbounded();
         let (stop, stopped) = oneshot::channel::<()>();
         let html = HtmlOffer::default();
         let notes = ToolNotes::default();
-        let router = server::router(calls, ANSWER_TIMEOUT, html.clone(), notes.clone());
+        let router = server::router(
+            calls,
+            ANSWER_TIMEOUT,
+            html.clone(),
+            notes.clone(),
+            tokens.clone(),
+            host.clone(),
+        );
         let thread = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())
             .spawn(move || {
@@ -127,7 +148,10 @@ impl ToolServer {
             .map_err(McpError::Spawn)?;
         Ok((
             Self {
-                urls: SessionUrls { base },
+                endpoints: SessionEndpoints {
+                    base: format!("http://{host}"),
+                    tokens,
+                },
                 html,
                 notes,
                 stop: Some(stop),
@@ -149,8 +173,8 @@ impl ToolServer {
     }
 
     /// Where each session reaches the server.
-    pub fn urls(&self) -> SessionUrls {
-        self.urls.clone()
+    pub fn endpoints(&self) -> SessionEndpoints {
+        self.endpoints.clone()
     }
 }
 
@@ -165,7 +189,7 @@ impl Drop for ToolServer {
 }
 
 /// Binds a free loopback port, registered with `runtime`, and returns its listener with its
-/// URL.
+/// address, `127.0.0.1:<port>`.
 ///
 /// # Errors
 ///
@@ -174,9 +198,9 @@ impl Drop for ToolServer {
 fn listen(runtime: &tokio::runtime::Runtime) -> io::Result<(TcpListener, String)> {
     let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
-    let base = format!("http://{}", listener.local_addr()?);
+    let host = listener.local_addr()?.to_string();
     let _runtime = runtime.enter();
-    Ok((TcpListener::from_std(listener)?, base))
+    Ok((TcpListener::from_std(listener)?, host))
 }
 
 #[cfg(test)]
@@ -194,20 +218,33 @@ mod tests {
     use std::time::Duration;
 
     use futures::StreamExt;
-    use partitur_core::SessionId;
+    use partitur_core::{SessionId, ToolEndpoint};
     use serde_json::{Value, json};
 
     use super::*;
 
-    /// Posts `body` to `url` over a fresh TCP connection and returns the raw response, or the
-    /// error the connection ended with.
-    fn exchange(url: &str, body: &str) -> std::io::Result<String> {
+    /// Posts `body` to `endpoint` with its token over a fresh TCP connection and returns the
+    /// raw response, or the error the connection ended with.
+    fn exchange(endpoint: &ToolEndpoint, body: &str) -> std::io::Result<String> {
+        post(
+            &endpoint.url,
+            &[("Authorization", &endpoint.bearer())],
+            body,
+        )
+    }
+
+    /// Posts `body` to `url` with `headers` over a fresh TCP connection and returns the raw
+    /// response, or the error the connection ended with.
+    fn post(url: &str, headers: &[(&str, &str)], body: &str) -> std::io::Result<String> {
         let (address, path) = url
             .strip_prefix("http://")
             .and_then(|rest| rest.split_once('/'))
             .unwrap();
+        let headers = headers.iter().fold(String::new(), |lines, (name, value)| {
+            lines + name + ": " + value + "\r\n"
+        });
         let request = format!(
-            "POST /{path} HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\n\
+            "POST /{path} HTTP/1.1\r\nHost: {address}\r\n{headers}Content-Type: application/json\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         );
@@ -222,8 +259,8 @@ mod tests {
     fn the_started_server_answers_a_ping_over_tcp() {
         let (server, _calls) = ToolServer::start().unwrap();
         let url = server
-            .urls()
-            .session_url(&SessionId::new(), ToolRole::Plain);
+            .endpoints()
+            .endpoint(&SessionId::new(), ToolRole::Plain);
 
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
         let response = exchange(&url, &body).unwrap();
@@ -240,8 +277,8 @@ mod tests {
     fn the_server_offers_show_html_once_its_offer_is_enabled() {
         let (server, _calls) = ToolServer::start().unwrap();
         let url = server
-            .urls()
-            .session_url(&SessionId::new(), ToolRole::Plain);
+            .endpoints()
+            .endpoint(&SessionId::new(), ToolRole::Plain);
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
         let offered = |response: &str| response.contains("\"show_html\"");
 
@@ -254,7 +291,7 @@ mod tests {
     fn the_server_lists_the_notes_written_to_its_tool_notes() {
         let (server, _calls) = ToolServer::start().unwrap();
         let session = SessionId::new();
-        let url = server.urls().session_url(&session, ToolRole::Plain);
+        let url = server.endpoints().endpoint(&session, ToolRole::Plain);
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string();
         let noted = |response: &str| response.contains("Backends you may suggest: a.");
 
@@ -272,8 +309,8 @@ mod tests {
     async fn dropping_the_server_stops_it_with_a_call_in_flight() {
         let (server, mut calls) = ToolServer::start().unwrap();
         let url = server
-            .urls()
-            .session_url(&SessionId::new(), ToolRole::Orchestrator);
+            .endpoints()
+            .endpoint(&SessionId::new(), ToolRole::Orchestrator);
         let body = json!({
             "jsonrpc": "2.0",
             "id": 7,
@@ -312,13 +349,41 @@ mod tests {
     }
 
     #[test]
+    fn the_started_server_refuses_a_call_without_its_token() {
+        let (server, _calls) = ToolServer::start().unwrap();
+        let endpoint = server
+            .endpoints()
+            .endpoint(&SessionId::new(), ToolRole::Plain);
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+
+        let bare = post(&endpoint.url, &[], &body).unwrap();
+        assert!(bare.starts_with("HTTP/1.1 401 "), "response {bare}");
+
+        let in_url = post(&endpoint.url_with_token(), &[], &body).unwrap();
+        assert!(in_url.starts_with("HTTP/1.1 200 OK"), "response {in_url}");
+
+        let renamed = endpoint.url.replace("127.0.0.1", "localhost");
+        let foreign = post(&renamed, &[("Authorization", &endpoint.bearer())], &body).unwrap();
+        assert!(foreign.starts_with("HTTP/1.1 403 "), "response {foreign}");
+    }
+
+    #[test]
     fn each_role_has_its_url_suffix() {
         let (server, _calls) = ToolServer::start().unwrap();
         let session = SessionId::new();
 
-        let plain = server.urls().session_url(&session, ToolRole::Plain);
-        let orchestrator = server.urls().session_url(&session, ToolRole::Orchestrator);
-        let child = server.urls().session_url(&session, ToolRole::Child);
+        let endpoints = server.endpoints();
+        let plain = endpoints.endpoint(&session, ToolRole::Plain);
+        let orchestrator = endpoints.endpoint(&session, ToolRole::Orchestrator);
+        let child = endpoints.endpoint(&session, ToolRole::Child);
+        assert_eq!(plain.token.len(), 64);
+        assert_eq!(orchestrator.token, plain.token);
+        assert_eq!(child.token, plain.token);
+        assert_ne!(
+            endpoints.endpoint(&SessionId::new(), ToolRole::Plain).token,
+            plain.token
+        );
+        let (plain, orchestrator, child) = (plain.url, orchestrator.url, child.url);
 
         let port = plain
             .strip_prefix("http://127.0.0.1:")

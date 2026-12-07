@@ -17,6 +17,8 @@ futures = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+# The randomness of the sessions' tokens.
+uuid.workspace = true
 
 [dev-dependencies]
 tower.workspace = true

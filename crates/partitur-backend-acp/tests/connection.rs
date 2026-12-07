@@ -18,7 +18,7 @@ use partitur_core::{
     SessionId, StopReason, SuperpowersV7Event, ToolCall, ToolCallId, ToolContent, ToolKind,
     ToolRole, ToolStatus, Widget, WidgetSlot,
 };
-use partitur_mcp::ToolServer;
+use partitur_mcp::{SessionEndpoints, ToolServer};
 use tokio::runtime::Runtime;
 use tokio::time::timeout;
 
@@ -41,6 +41,8 @@ struct Fake {
     backend: AcpBackend,
     events: UnboundedReceiver<BackendEvent>,
     tool_calls: UnboundedReceiver<ToolCall>,
+    /// Where the tool server's sessions reach it.
+    endpoints: SessionEndpoints,
     waiter: Runtime,
 }
 
@@ -71,9 +73,10 @@ impl Fake {
         ) -> Result<(AcpBackend, UnboundedReceiver<BackendEvent>), AcpError>,
     ) -> Self {
         let (tool_server, tool_calls) = ToolServer::start().expect("the tool server starts");
-        let urls = tool_server.urls();
+        let endpoints = tool_server.endpoints();
+        let lookup = endpoints.clone();
         let (backend, events) = start(
-            Box::new(move |session, role| urls.session_url(session, role)),
+            Box::new(move |session, role| lookup.endpoint(session, role).url_with_token()),
             tool_server,
         )
         .expect("the backend starts");
@@ -85,6 +88,7 @@ impl Fake {
             backend,
             events,
             tool_calls,
+            endpoints,
             waiter,
         }
     }
@@ -1271,20 +1275,17 @@ fn tools_url_of(fake: &mut Fake, session: &SessionId) -> String {
         .to_owned()
 }
 
-/// The path of `url` after the tool server's address.
-fn path_of(url: &str) -> &str {
-    url.strip_prefix("http://")
-        .and_then(|rest| rest.split_once('/'))
-        .map(|(_, path)| path)
-        .expect("an http URL with a path")
-}
-
 #[test]
 fn a_repository_session_registers_the_tools_too() {
     let mut fake = Fake::start("reports-tools");
     let session = fake.create_as(ToolRole::Plain);
     let url = tools_url_of(&mut fake, &session);
-    assert_eq!(path_of(&url), session.to_string());
+    let endpoint = fake.endpoints.endpoint(&session, ToolRole::Plain);
+    assert!(
+        endpoint.url.ends_with(&format!("/{session}")),
+        "{endpoint:?}"
+    );
+    assert_eq!(url, endpoint.url_with_token());
 }
 
 #[test]
@@ -1292,7 +1293,12 @@ fn an_orchestrator_session_registers_the_orchestrator_url() {
     let mut fake = Fake::start("reports-tools");
     let session = fake.create_as(ToolRole::Orchestrator);
     let url = tools_url_of(&mut fake, &session);
-    assert_eq!(path_of(&url), format!("{session}/orchestrator"));
+    let endpoint = fake.endpoints.endpoint(&session, ToolRole::Orchestrator);
+    assert!(
+        endpoint.url.ends_with(&format!("/{session}/orchestrator")),
+        "{endpoint:?}"
+    );
+    assert_eq!(url, endpoint.url_with_token());
 }
 
 #[test]
@@ -1300,7 +1306,12 @@ fn a_child_session_registers_the_child_url() {
     let mut fake = Fake::start("reports-tools");
     let session = fake.create_as(ToolRole::Child);
     let url = tools_url_of(&mut fake, &session);
-    assert_eq!(path_of(&url), format!("{session}/child"));
+    let endpoint = fake.endpoints.endpoint(&session, ToolRole::Child);
+    assert!(
+        endpoint.url.ends_with(&format!("/{session}/child")),
+        "{endpoint:?}"
+    );
+    assert_eq!(url, endpoint.url_with_token());
 }
 
 #[test]

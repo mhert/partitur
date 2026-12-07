@@ -6,6 +6,7 @@
 )]
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
@@ -22,9 +23,18 @@ use tower::ServiceExt;
 
 use super::*;
 
+/// The host every router under test serves as.
+const HOST: &str = "127.0.0.1:4000";
+
+/// The tokens of every router under test. Each test's sessions are its own, so sharing them
+/// lets [`send`] find the token of the session a path names.
+static TOKENS: LazyLock<Tokens> = LazyLock::new(Tokens::default);
+
 /// A router under test, the calls it reports and the session it is posted for.
 struct Harness {
     router: Router,
+    /// The token of `session`.
+    token: String,
     calls: UnboundedReceiver<ToolCall>,
     session: SessionId,
     html: HtmlOffer,
@@ -35,10 +45,19 @@ fn harness_with(answer_timeout: Duration) -> Harness {
     let (sender, calls) = unbounded();
     let html = HtmlOffer::default();
     let notes = ToolNotes::default();
+    let session = SessionId::new();
     Harness {
-        router: router(sender, answer_timeout, html.clone(), notes.clone()),
+        router: router(
+            sender,
+            answer_timeout,
+            html.clone(),
+            notes.clone(),
+            TOKENS.clone(),
+            HOST.to_owned(),
+        ),
         calls,
-        session: SessionId::new(),
+        token: TOKENS.token_of(&session),
+        session,
         html,
         notes,
     }
@@ -51,6 +70,7 @@ fn harness() -> Harness {
 /// The status, the content type and the body of one response.
 struct Answer {
     status: StatusCode,
+    www_authenticate: Option<String>,
     content_type: Option<String>,
     body: Vec<u8>,
 }
@@ -61,23 +81,58 @@ impl Answer {
     }
 }
 
+/// Sends a request as the agent of the session `path` names does: to the server's own host,
+/// with that session's token in the `Authorization` header. A path that names no session is
+/// sent without a token.
 async fn send(router: &Router, method: Method, path: &str, body: &str) -> Answer {
-    let request = Request::builder()
+    let session = path
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .and_then(|segment| segment.parse::<SessionId>().ok());
+    let bearer = session.map(|session| format!("Bearer {}", TOKENS.token_of(&session)));
+    let mut headers = vec![("host", HOST)];
+    if let Some(bearer) = &bearer {
+        headers.push(("authorization", bearer));
+    }
+    send_raw(router, method, path, &headers, body).await
+}
+
+/// Sends a request with `headers` and no other header but the JSON content type.
+async fn send_raw(
+    router: &Router,
+    method: Method,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+) -> Answer {
+    let mut request = Request::builder()
         .method(method)
         .uri(path)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_owned()))
-        .unwrap();
+        .header(header::CONTENT_TYPE, "application/json");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request.body(Body::from(body.to_owned())).unwrap();
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
-    let content_type = response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .map(|value| value.to_str().unwrap().to_owned());
+    let (content_type, www_authenticate) = {
+        let header_of = |name: header::HeaderName| {
+            response
+                .headers()
+                .get(name)
+                .map(|value| value.to_str().unwrap().to_owned())
+        };
+        (
+            header_of(header::CONTENT_TYPE),
+            header_of(header::WWW_AUTHENTICATE),
+        )
+    };
     let body = response.into_body().collect().await.unwrap().to_bytes();
     Answer {
         status,
         content_type,
+        www_authenticate,
         body: body.to_vec(),
     }
 }
@@ -1521,7 +1576,7 @@ async fn unknown_methods_sessions_and_bodies_are_rejected() {
 
     let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
     let no_session = send(&harness.router, Method::POST, "/not-a-uuid", &ping).await;
-    assert_eq!(no_session.status, StatusCode::NOT_FOUND);
+    assert_eq!(no_session.status, StatusCode::UNAUTHORIZED);
     let no_orchestrator_session = send(
         &harness.router,
         Method::POST,
@@ -1529,7 +1584,7 @@ async fn unknown_methods_sessions_and_bodies_are_rejected() {
         &ping,
     )
     .await;
-    assert_eq!(no_orchestrator_session.status, StatusCode::NOT_FOUND);
+    assert_eq!(no_orchestrator_session.status, StatusCode::UNAUTHORIZED);
     let other_suffix = send(
         &harness.router,
         Method::POST,
@@ -1863,4 +1918,159 @@ async fn a_sessions_note_follows_the_proposal_tools_description() {
         listed(&another, "propose_session")["description"],
         description(ToolName::ProposeSession, ToolRole::Plain)
     );
+}
+
+const PING: &str = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+
+/// The headers of a request to the server's own host that carries no token.
+const BARE: [(&str, &str); 1] = [("host", HOST)];
+
+#[tokio::test]
+async fn a_call_without_its_token_is_answered_401() {
+    let harness = harness();
+    let path = format!("/{}", harness.session);
+
+    let answer = send_raw(&harness.router, Method::POST, &path, &BARE, PING).await;
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(answer.www_authenticate.as_deref(), Some("Bearer"));
+    assert!(answer.body.is_empty());
+}
+
+#[tokio::test]
+async fn a_foreign_host_and_an_origin_are_answered_403() {
+    let harness = harness();
+    let path = format!("/{}/{}", harness.session, harness.token);
+
+    let foreign = send_raw(
+        &harness.router,
+        Method::POST,
+        &path,
+        &[("host", "evil.example")],
+        PING,
+    )
+    .await;
+    assert_eq!(foreign.status, StatusCode::FORBIDDEN);
+    assert_eq!(foreign.www_authenticate, None);
+    assert!(foreign.body.is_empty());
+
+    let browser = send_raw(
+        &harness.router,
+        Method::POST,
+        &path,
+        &[("host", HOST), ("origin", "https://evil.example")],
+        PING,
+    )
+    .await;
+    assert_eq!(browser.status, StatusCode::FORBIDDEN);
+    assert_eq!(browser.www_authenticate, None);
+}
+
+#[tokio::test]
+async fn a_header_that_is_no_text_still_counts_as_there() {
+    let harness = harness();
+    let request = |name: header::HeaderName| {
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/{}/{}", harness.session, harness.token))
+            .header(header::HOST, HOST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(name, &b"\xff"[..])
+            .body(Body::from(PING))
+            .unwrap()
+    };
+
+    let origin = harness
+        .router
+        .clone()
+        .oneshot(request(header::ORIGIN))
+        .await
+        .unwrap();
+    assert_eq!(origin.status(), StatusCode::FORBIDDEN);
+
+    let authorization = harness
+        .router
+        .clone()
+        .oneshot(request(header::AUTHORIZATION))
+        .await
+        .unwrap();
+    assert_eq!(authorization.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn the_token_in_the_url_reaches_each_roles_tools() {
+    let harness = harness();
+    let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+
+    for (role, proposes_children, proposes_title) in [
+        ("", false, false),
+        ("/orchestrator", true, false),
+        ("/child", false, true),
+    ] {
+        let path = format!("/{}{role}/{}", harness.session, harness.token);
+        let answer = send_raw(&harness.router, Method::POST, &path, &BARE, list).await;
+
+        assert_eq!(answer.status, StatusCode::OK, "{role}");
+        let listed = String::from_utf8(answer.body).unwrap();
+        assert_eq!(
+            listed.contains("\"propose_children\""),
+            proposes_children,
+            "{role}"
+        );
+        assert_eq!(
+            listed.contains("\"propose_title\""),
+            proposes_title,
+            "{role}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_get_and_an_unknown_path_are_refused_before_they_are_looked_at() {
+    let harness = harness();
+
+    let get = send_raw(
+        &harness.router,
+        Method::GET,
+        &format!("/{}", harness.session),
+        &BARE,
+        "",
+    )
+    .await;
+    assert_eq!(get.status, StatusCode::UNAUTHORIZED);
+
+    let unknown = send_raw(
+        &harness.router,
+        Method::POST,
+        "/nowhere/at/all",
+        &BARE,
+        PING,
+    )
+    .await;
+    assert_eq!(unknown.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_no_token_refusal_reaches_no_tool() {
+    let mut harness = harness();
+    let call = call("list_sessions", &json!({})).to_string();
+    let path = format!("/{}", harness.session);
+
+    let answer = send_raw(&harness.router, Method::POST, &path, &BARE, &call).await;
+
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    assert!(harness.calls.try_recv().is_err(), "a call was handed on");
+}
+
+#[tokio::test]
+async fn a_last_segment_that_is_not_the_token_is_no_route_even_with_the_header() {
+    let harness = harness();
+    let wrong = "0".repeat(64);
+
+    for role in ["", "/orchestrator", "/child"] {
+        let path = format!("/{}{role}/{wrong}", harness.session);
+        let answer = send(&harness.router, Method::POST, &path, PING).await;
+
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{role}");
+    }
 }

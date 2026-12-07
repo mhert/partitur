@@ -1,5 +1,11 @@
 //! The MCP tool server that every session calls over streamable HTTP.
 //!
+//! Every request first passes the [`guard`](crate::guard): it must name the server's own
+//! address as its `Host` (else `403`), have no `Origin` (else `403`) and carry the token of the
+//! session its path names (else `401` with `WWW-Authenticate: Bearer`), whatever its method
+//! and whether or not its path is one the server serves. The token comes in an
+//! `Authorization: Bearer` header or as one more, last segment of the session's URL.
+//!
 //! Every session has its own URL, `{base}/{session}`; an orchestrator session uses
 //! `{base}/{session}/orchestrator` and a child session `{base}/{session}/child`. The agent's
 //! MCP client POSTs JSON-RPC 2.0 messages there and receives plain JSON answers; the server
@@ -27,8 +33,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{DefaultBodyLimit, Json, Path, State};
-use axum::http::StatusCode;
+use axum::extract::{DefaultBodyLimit, Json, Path, Request, State};
+use axum::http::{HeaderName, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use futures::channel::mpsc::UnboundedSender;
@@ -41,7 +48,9 @@ use partitur_core::{
 use serde_json::{Value, json};
 
 use crate::HtmlOffer;
+use crate::guard::{self, Refusal};
 use crate::reply::OneshotReply;
+use crate::tokens::Tokens;
 
 /// The only JSON-RPC version the server speaks.
 const JSON_RPC_VERSION: &str = "2.0";
@@ -70,7 +79,13 @@ struct Server {
     answer_timeout: Duration,
     html: HtmlOffer,
     notes: ToolNotes,
+    tokens: Tokens,
+    /// The server's own address, `127.0.0.1:<port>`, as a request's `Host` names it.
+    host: String,
 }
+
+/// The scheme a refused caller is told to authenticate with.
+const BEARER_CHALLENGE: &str = "Bearer";
 
 /// Builds the tool server: `POST /{session}` takes the JSON-RPC messages of one plain
 /// session, `POST /{session}/orchestrator` those of an orchestrator and
@@ -79,23 +94,70 @@ struct Server {
 /// waits `answer_timeout` for its answer. `show_html` is listed and served only once `html` is
 /// enabled. A session's note in `notes` follows the descriptions of its proposal tools. A body
 /// over [`MAX_BODY_BYTES`] is refused with `413`.
+///
+/// Each of the three URLs is also served with one more segment, the session's token in
+/// `tokens`; any other last segment is `404`. Before all of that, every request passes the
+/// guard of the server that serves as `host`.
 pub(crate) fn router(
     calls: UnboundedSender<ToolCall>,
     answer_timeout: Duration,
     html: HtmlOffer,
     notes: ToolNotes,
+    tokens: Tokens,
+    host: String,
 ) -> Router {
+    let server = Server {
+        calls,
+        answer_timeout,
+        html,
+        notes,
+        tokens,
+        host,
+    };
     Router::new()
         .route("/{session}", post(handle_plain))
         .route("/{session}/orchestrator", post(handle_orchestrator))
         .route("/{session}/child", post(handle_child))
+        .route("/{session}/{token}", post(handle_plain_with_token))
+        .route(
+            "/{session}/orchestrator/{token}",
+            post(handle_orchestrator_with_token),
+        )
+        .route("/{session}/child/{token}", post(handle_child_with_token))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .with_state(Server {
-            calls,
-            answer_timeout,
-            html,
-            notes,
-        })
+        .layer(middleware::from_fn_with_state(server.clone(), guarded))
+        .with_state(server)
+}
+
+/// Lets `request` on only when the [guard](guard::check) lets it through, and answers it with
+/// the refusal's status otherwise. A header that is there but is no text counts as there, with
+/// an empty value.
+async fn guarded(State(server): State<Server>, request: Request, next: Next) -> Response {
+    let checked = {
+        let header_of = |name: HeaderName| {
+            request
+                .headers()
+                .get(name)
+                .map(|value| value.to_str().unwrap_or_default())
+        };
+        guard::check(
+            &server.host,
+            &server.tokens,
+            request.uri().path(),
+            header_of(header::HOST),
+            header_of(header::ORIGIN),
+            header_of(header::AUTHORIZATION),
+        )
+    };
+    match checked {
+        Ok(()) => next.run(request).await,
+        Err(Refusal::ForeignHost | Refusal::FromBrowser) => StatusCode::FORBIDDEN.into_response(),
+        Err(Refusal::NoToken) => (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, BEARER_CHALLENGE)],
+        )
+            .into_response(),
+    }
 }
 
 /// Answers one JSON-RPC message posted for the plain session `session`.
@@ -123,6 +185,53 @@ async fn handle_child(
     Json(message): Json<Value>,
 ) -> Response {
     handle(&server, &session, &message, ToolRole::Child).await
+}
+
+/// Answers one JSON-RPC message posted to the plain URL of `session` that ends with `token`.
+async fn handle_plain_with_token(
+    State(server): State<Server>,
+    Path((session, token)): Path<(String, String)>,
+    Json(message): Json<Value>,
+) -> Response {
+    handle_with_token(&server, &session, &token, &message, ToolRole::Plain).await
+}
+
+/// Answers one JSON-RPC message posted to the orchestrator URL of `session` that ends with
+/// `token`.
+async fn handle_orchestrator_with_token(
+    State(server): State<Server>,
+    Path((session, token)): Path<(String, String)>,
+    Json(message): Json<Value>,
+) -> Response {
+    handle_with_token(&server, &session, &token, &message, ToolRole::Orchestrator).await
+}
+
+/// Answers one JSON-RPC message posted to the child URL of `session` that ends with `token`.
+async fn handle_child_with_token(
+    State(server): State<Server>,
+    Path((session, token)): Path<(String, String)>,
+    Json(message): Json<Value>,
+) -> Response {
+    handle_with_token(&server, &session, &token, &message, ToolRole::Child).await
+}
+
+/// Answers one JSON-RPC message posted to a URL of `session` that ends with `token`: as
+/// [`handle`] does when that is the session's token, and with `404` for any other last
+/// segment, which the guard let through because the request's header carried the token.
+async fn handle_with_token(
+    server: &Server,
+    session: &str,
+    token: &str,
+    message: &Value,
+    role: ToolRole,
+) -> Response {
+    let known = session
+        .parse::<SessionId>()
+        .is_ok_and(|session| server.tokens.admits(&session, token));
+    if !known {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    handle(server, session, message, role).await
 }
 
 /// Answers one JSON-RPC message posted for `session`, which is offered the tools of `role`.

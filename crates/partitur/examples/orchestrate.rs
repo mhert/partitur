@@ -165,10 +165,10 @@ fn run(started: Instant) -> Result<(), BoxError> {
         command: config.command.display().to_string(),
     };
     let (tool_server, tool_calls) = ToolServer::start()?;
-    let urls = tool_server.urls();
+    let endpoints = tool_server.endpoints();
     let (backend, events) = AcpBackend::start(
         HashMap::from([(backend_id.clone(), config)]),
-        move |session, role| urls.session_url(session, role),
+        move |session, role| endpoints.endpoint(session, role).url_with_token(),
         tool_server,
     )?;
     let paths = StatePaths::under(data_dir.path());
