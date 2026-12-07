@@ -447,7 +447,8 @@ impl App {
     /// repositories, as an orchestrator when `orchestrator` is set: the warm session is closed
     /// and a fresh one, under a new id, starts in the scope's folder. The branch box applies
     /// to the new scope's repositories and reads them again in the background; the mode, name
-    /// and fetch wish picked stay where the new scope offers them, but an existing branch
+    /// and fetch wish picked stay where the new scope offers them (a mode it does not offer
+    /// shows as Checked-out and comes back with a scope that does), but an existing branch
     /// picked is dropped when the scope changes, since it was the old scope's. The backend,
     /// the wanted model and effort, and auto-allow stay, and the pickers wait for the new
     /// agent. Picking the scope and orchestrator flag the draft has changes nothing.

@@ -5,7 +5,9 @@ itself is an orchestrator: it plans the work across the repositories and hands i
 sessions, one per repository, instead of changing anything itself. In a project with a single
 repository, picking `orchestrator · for this repository` in the sheet makes one too; all of
 its children then work in that repository, which is the project folder itself when the
-folder is the repository.
+folder is the repository. In a project with several repositories, picking
+`session · for the whole project` instead makes a plain session in the project folder, which
+is no orchestrator.
 
 - Partitur gives an orchestrator five tools through its own MCP server `partitur`, which
   serves every session (every session gets the workflow reporting tools of

@@ -642,8 +642,12 @@ pub(super) struct Branching {
     project: Project,
     /// What the settings apply to.
     target: Target,
-    /// What the user wants; the base is set once the target is read.
+    /// What the user wants, with the mode the target offers; the base is set once the target
+    /// is read.
     choice: BranchChoice,
+    /// The mode the user wants, kept while the target does not offer it, so a scope that
+    /// offers it again gets it back.
+    wish: BranchMode,
     /// The project's settings, or why they could not be loaded.
     settings: Result<ProjectSettings, String>,
     /// The view, recomputed after every change.
@@ -674,15 +678,20 @@ impl Branching {
         Self {
             project,
             target,
+            wish: choice.mode,
             choice,
             settings,
             view: BranchView::default(),
         }
     }
 
-    /// What the user wants, to carry over to the settings of another target.
+    /// What the user wants, to carry over to the settings of another target: the mode is the
+    /// one wanted, even where this target does not offer it.
     pub(super) fn choice(&self) -> BranchChoice {
-        self.choice.clone()
+        BranchChoice {
+            mode: self.wish,
+            ..self.choice.clone()
+        }
     }
 
     /// The view the last [`refresh`](Self::refresh) computed.
@@ -865,6 +874,7 @@ impl Branching {
         if !self.view.modes.contains(&choice.mode) {
             return Err(not_offered(label(choice.mode)));
         }
+        self.wish = choice.mode;
         self.choice = choice;
         Ok(())
     }
@@ -900,12 +910,15 @@ impl Branching {
         Ok(())
     }
 
-    /// Recomputes the view; a mode the target does not offer falls back to Checked-out.
+    /// Recomputes the view; a wanted mode the target does not offer falls back to
+    /// Checked-out, and comes back once the target offers it.
     pub(super) fn refresh(&mut self, context: &Context<'_>) {
         let (modes, unreadable) = self.target.modes();
-        if !modes.contains(&self.choice.mode) {
-            self.choice.mode = BranchMode::CheckedOut;
-        }
+        self.choice.mode = if modes.contains(&self.wish) {
+            self.wish
+        } else {
+            BranchMode::CheckedOut
+        };
         let loading = self.target.loading();
         let base = self.choice.base.clone().filter(|_| !loading);
         let fetch_remote = self.target.fetch_remote(base.as_deref());

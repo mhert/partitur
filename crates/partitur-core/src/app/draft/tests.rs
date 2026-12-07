@@ -919,6 +919,29 @@ fn a_session_created_from_the_plain_project_pick_in_a_multi_repo_project_is_plai
 }
 
 #[test]
+fn a_round_trip_through_the_plain_project_session_keeps_the_orchestrators_mode() {
+    let (dir, mut fixture, project) = open_project(&["api", "web"]);
+    for name in ["api", "web"] {
+        let path = repo_path(&dir, name);
+        fixture.git.add_repository(path.clone(), api_info(&path));
+    }
+    fixture
+        .app
+        .prepare_session(project, Scope::Project)
+        .unwrap();
+    settle(&mut fixture.app, &fixture.git);
+    fixture.app.draft_mode(BranchMode::Worktree).unwrap();
+
+    fixture.app.draft_scope(Scope::Project, false).unwrap();
+    settle(&mut fixture.app, &fixture.git);
+    assert_eq!(branch(&fixture).mode, BranchMode::CheckedOut);
+    fixture.app.draft_scope(Scope::Project, true).unwrap();
+    settle(&mut fixture.app, &fixture.git);
+
+    assert_eq!(branch(&fixture).mode, BranchMode::Worktree);
+}
+
+#[test]
 fn a_repo_entry_names_the_instruction_files_it_has() {
     let dir = project_dir(&["api"]);
     let api = dir.path().join("api");
