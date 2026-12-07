@@ -81,25 +81,24 @@ impl ToolEndpoint {
         if least == 0 {
             return text.to_owned();
         }
+        let bytes = text.as_bytes();
         let mut shown = String::with_capacity(text.len());
-        let mut rest = text;
-        let mut at = 0;
+        // Up to where the text was taken over, and up to where a piece reaches.
+        let (mut copied, mut hidden) = (0, 0);
         // A piece starts with a byte of the token. Whether the token is ASCII or matched whole,
         // that byte starts a character, and the piece ends where one ends, so every cut below
         // falls between characters.
-        while let Some(tail) = rest.as_bytes().get(at..).filter(|tail| tail.len() >= least) {
-            let piece = longest_piece(tail, token);
-            if piece < least {
-                at += 1;
+        for at in 0..bytes.len() {
+            let piece = longest_piece(bytes.get(at..).unwrap_or_default(), token);
+            if at < hidden || piece < least {
                 continue;
             }
-            let (before, after) = (rest.get(..at), rest.get(at + piece..));
-            shown.push_str(before.unwrap_or_default());
+            shown.push_str(text.get(copied..at).unwrap_or_default());
             shown.push_str(HIDDEN_TOKEN);
-            rest = after.unwrap_or_default();
-            at = 0;
+            hidden = at + piece;
+            copied = hidden;
         }
-        shown.push_str(rest);
+        shown.push_str(text.get(copied..).unwrap_or_default());
         shown
     }
 }
@@ -454,6 +453,18 @@ mod tests {
         assert_eq!(
             long().redacted(&format!("{} and {} and {LONG}", &LONG[..20], &LONG[30..50])),
             "<token> and <token> and <token>"
+        );
+    }
+
+    #[test]
+    fn a_piece_that_follows_another_at_once_is_replaced_too() {
+        assert_eq!(
+            long().redacted(&format!("{}{}", &LONG[20..36], &LONG[..16])),
+            "<token><token>"
+        );
+        assert_eq!(
+            long().redacted(&format!("{}{} end", &LONG[40..], &LONG[..17])),
+            "<token><token> end"
         );
     }
 
