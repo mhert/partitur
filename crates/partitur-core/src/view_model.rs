@@ -486,7 +486,8 @@ pub struct DraftView {
     /// The scopes to pick from: the project first, labelled `orchestrator · all N repos` when
     /// the session would be an orchestrator and with the project's name otherwise, then each
     /// repository below the root by name, then, in a project with a single repository,
-    /// `orchestrator · for this repository`.
+    /// `orchestrator · for this repository`, or, in a project whose project session is an
+    /// orchestrator, the plain project session `session · for the whole project`.
     pub scopes: Vec<ScopeChoice>,
     /// Whether the session will be an orchestrator.
     pub orchestrator: bool,

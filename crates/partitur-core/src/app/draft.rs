@@ -17,11 +17,13 @@
 //! orchestrator when the project has at least two repositories below its root, then each of
 //! those repositories by name. A project with exactly one repository, below its root or the
 //! root itself, offers an orchestrator for that repository last, after the plain project
-//! session, which stays the default. Picking another scope, or the orchestrator instead of
-//! the plain project session, also closes the warm session and warms up a fresh one under a
-//! new id, in the new scope's folder and as an orchestrator when the session will be one;
-//! the branch box then applies to the new scope's repositories, which git reads again in the
-//! background. The backend, model, effort and auto-allow picked stay.
+//! session, which stays the default. A project with at least two repositories offers, last, a
+//! plain session of the whole project, `session · for the whole project`, which works in the
+//! project folder; the orchestrator stays the default there. Picking another scope, or the
+//! orchestrator instead of the plain project session or back, also closes the warm session
+//! and warms up a fresh one under a new id, in the new scope's folder and as an orchestrator
+//! when the session will be one; the branch box then applies to the new scope's repositories,
+//! which git reads again in the background. The backend, model, effort and auto-allow picked stay.
 //!
 //! Create adopts the warm session as the real one under the same id: it is saved, selected and,
 //! once the agent has answered, attached with its options and the updates it reported so far
@@ -1315,6 +1317,10 @@ impl Draft {
 /// The label of the orchestrator the sheet offers in a project with a single repository.
 const SINGLE_ORCHESTRATOR: &str = "orchestrator · for this repository";
 
+/// The label of the plain session of the whole project the sheet offers in a project whose
+/// project session is an orchestrator.
+const WHOLE_PROJECT_SESSION: &str = "session · for the whole project";
+
 /// The scopes the sheet offers for a session in `project`, as [`DraftView::scopes`] lists
 /// them.
 fn scope_choices(project: &Project) -> Vec<ScopeChoice> {
@@ -1333,6 +1339,11 @@ fn scope_choices(project: &Project) -> Vec<ScopeChoice> {
         scope: Scope::Project,
         orchestrator: true,
         label: SINGLE_ORCHESTRATOR.to_owned(),
+    });
+    let plain = orchestrates.then(|| ScopeChoice {
+        scope: Scope::Project,
+        orchestrator: false,
+        label: WHOLE_PROJECT_SESSION.to_owned(),
     });
     let each = repositories.into_iter().map(|repository| {
         let mut label = repository.name.clone();
@@ -1353,6 +1364,7 @@ fn scope_choices(project: &Project) -> Vec<ScopeChoice> {
     })
     .chain(each)
     .chain(single)
+    .chain(plain)
     .collect()
 }
 

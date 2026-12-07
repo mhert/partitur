@@ -715,7 +715,7 @@ fn scope_labels(fixture: &Fixture) -> Vec<String> {
 }
 
 #[test]
-fn a_multi_repo_draft_offers_the_orchestrator_first_then_each_repo() {
+fn a_multi_repo_draft_offers_the_orchestrator_each_repo_then_a_plain_project_session() {
     let dir = project_dir(&["web", "api"]);
     fs::write(dir.path().join("web").join("CLAUDE.md"), "").unwrap();
     let mut fixture = fixture_with(MemoryStore::new());
@@ -728,21 +728,26 @@ fn a_multi_repo_draft_offers_the_orchestrator_first_then_each_repo() {
 
     assert_eq!(
         scope_labels(&fixture),
-        names(&["orchestrator · all 2 repos", "api", "web · CLAUDE.md"])
+        names(&[
+            "orchestrator · all 2 repos",
+            "api",
+            "web · CLAUDE.md",
+            "session · for the whole project"
+        ])
     );
     let draft = fixture.app.draft().unwrap();
     assert_eq!(draft.scope, Scope::Project);
-    let scopes: Vec<Scope> = draft
-        .scopes
-        .into_iter()
-        .map(|choice| choice.scope)
-        .collect();
+    assert!(draft.orchestrator);
     assert_eq!(
-        scopes,
+        picks(&draft),
         [
-            Scope::Project,
-            Scope::Repository(api_id()),
-            Scope::Repository(RepositoryId::try_from("web").unwrap()),
+            (Scope::Project, true),
+            (Scope::Repository(api_id()), false),
+            (
+                Scope::Repository(RepositoryId::try_from("web").unwrap()),
+                false
+            ),
+            (Scope::Project, false),
         ]
     );
 }
@@ -892,6 +897,25 @@ fn a_session_created_from_the_orchestrator_pick_is_one() {
             .role
             .is_orchestrator()
     );
+}
+
+#[test]
+fn a_session_created_from_the_plain_project_pick_in_a_multi_repo_project_is_plain() {
+    let (dir, mut fixture, project) = open_project(&["api", "web"]);
+    fixture
+        .app
+        .prepare_session(project.clone(), Scope::Project)
+        .unwrap();
+    fixture.app.draft_scope(Scope::Project, false).unwrap();
+    answer(&mut fixture, Vec::new());
+    assert!(!fixture.app.draft().unwrap().orchestrator);
+
+    let created = create(&mut fixture);
+
+    let session = saved(&fixture.store, &project, &created);
+    assert_eq!(session.role, Role::Plain);
+    assert_eq!(session.scope, Scope::Project);
+    assert_eq!(session.cwd, crate::canonical(dir.path()).unwrap());
 }
 
 #[test]
