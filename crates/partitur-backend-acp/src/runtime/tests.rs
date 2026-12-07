@@ -1114,3 +1114,100 @@ fn only_a_toml_file_in_the_admin_policies_folder_counts() {
     assert!(warn_of_admin_policies(&dir));
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// A live reporter of a new session that keeps the token `abc123` out of what it reports,
+/// with the session and the receiver of its events, the one that made it live taken off.
+fn keeping_a_token() -> (
+    Reporter,
+    SessionId,
+    futures::channel::mpsc::UnboundedReceiver<BackendEvent>,
+) {
+    let (events, mut received) = futures::channel::mpsc::unbounded();
+    let session = SessionId::new();
+    let tools = ToolEndpoint {
+        url: "http://127.0.0.1:9/s".to_owned(),
+        token: "abc123".to_owned(),
+    };
+    let reporter = Connections::default()
+        .claim(session.clone(), events)
+        .keeping(&tools);
+    assert!(reporter.go_live(notice(&session, "live")));
+    assert_eq!(received.try_recv().ok(), Some(notice(&session, "live")));
+    (reporter, session, received)
+}
+
+#[test]
+fn an_update_that_names_the_sessions_token_is_reported_without_it() {
+    let (reporter, session, mut received) = keeping_a_token();
+
+    reporter.update(AgentUpdate::AgentText(
+        "my tools are at http://127.0.0.1:9/s/abc123 (Bearer abc123)".to_owned(),
+    ));
+
+    assert_eq!(
+        received.try_recv().ok(),
+        Some(BackendEvent::Update {
+            session,
+            update: AgentUpdate::AgentText(
+                "my tools are at http://127.0.0.1:9/s/<token> (Bearer <token>)".to_owned()
+            ),
+        })
+    );
+}
+
+#[test]
+fn an_update_without_the_token_is_reported_as_it_is() {
+    let (reporter, session, mut received) = keeping_a_token();
+
+    reporter.update(AgentUpdate::AgentText("abc12 and 3".to_owned()));
+
+    assert_eq!(
+        received.try_recv().ok(),
+        Some(BackendEvent::Update {
+            session,
+            update: AgentUpdate::AgentText("abc12 and 3".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn the_event_that_makes_a_session_live_is_reported_without_the_token() {
+    let (events, mut received) = futures::channel::mpsc::unbounded();
+    let session = SessionId::new();
+    let tools = ToolEndpoint {
+        url: "http://127.0.0.1:9/s".to_owned(),
+        token: "abc123".to_owned(),
+    };
+    let reporter = Connections::default()
+        .claim(session.clone(), events)
+        .keeping(&tools);
+
+    assert!(reporter.go_live(notice(&session, "opened with abc123")));
+
+    assert_eq!(
+        received.try_recv().ok(),
+        Some(notice(&session, "opened with <token>"))
+    );
+}
+
+#[test]
+fn a_failure_that_names_the_sessions_token_is_reported_without_it() {
+    let (reporter, session, mut received) = keeping_a_token();
+    let failed = |text: &str| BackendEvent::SessionClosed {
+        session: session.clone(),
+        error: SessionFailure::RequestFailed(text.to_owned()),
+    };
+
+    reporter.retire(|_| {
+        Some(failed(
+            "Process exited with 1: cannot reach http://127.0.0.1:9/s/abc123",
+        ))
+    });
+
+    assert_eq!(
+        received.try_recv().ok(),
+        Some(failed(
+            "Process exited with 1: cannot reach http://127.0.0.1:9/s/<token>"
+        ))
+    );
+}

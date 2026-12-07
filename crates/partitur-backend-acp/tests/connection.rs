@@ -1246,9 +1246,10 @@ fn an_orchestrator_session_registers_the_tools_and_a_call_round_trips() {
 }
 
 /// Runs a turn of the `reports-tools` script in `session` and returns the tool server URL the
-/// session was opened with and the `Authorization` header it was given for it, if any, after
-/// checking that the agent's superpowers call reaches the tool server's calls and that its
-/// answer is streamed back.
+/// session was opened with and the `Authorization` header it was given for it, if any, both
+/// as the agent's message is reported: with `<token>` where the session's token was. Before
+/// that it checks that the agent's superpowers call reaches the tool server's calls, which it
+/// does only with the right token, and that its answer is streamed back.
 fn tools_of(fake: &mut Fake, session: &SessionId) -> (String, Option<String>) {
     fake.prompt(session);
     assert_eq!(fake.next(), update(session, AgentUpdate::TurnStarted));
@@ -1297,7 +1298,10 @@ fn assert_claude_is_given_the_header(role: ToolRole, suffix: &str) {
         "{endpoint:?}"
     );
     assert_eq!(url, endpoint.url);
-    assert_eq!(authorization, Some(endpoint.bearer()));
+    // The agent's message names the header it was given, and the token in it is taken out
+    // before the message is reported: a transcript must not hold it.
+    assert_eq!(authorization.as_deref(), Some("Bearer <token>"));
+    assert_eq!(endpoint.redacted(&endpoint.bearer()), "Bearer <token>");
 }
 
 #[test]
@@ -1309,7 +1313,9 @@ fn an_agent_partitur_does_not_know_is_given_its_token_in_the_url() {
     let (url, authorization) = tools_of(&mut fake, &session);
 
     let endpoint = fake.endpoints.endpoint(&session, ToolRole::Orchestrator);
-    assert_eq!(url, endpoint.url_with_token());
+    // The URL the agent names ends with its token, which is taken out before the message is
+    // reported.
+    assert_eq!(url, format!("{}/<token>", endpoint.url));
     assert_eq!(authorization, None);
 }
 

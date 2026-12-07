@@ -10,7 +10,8 @@
 //!    wrong header is refused even beside the right token in the path.
 //!
 //! The path is read here, before any route: its first segment names the session, and its last
-//! one is the token unless it is the first or names a role.
+//! one, unless it is that first one, is what the request offers as the token. So a path that
+//! ends with a role offers the role's name, which is no session's token.
 
 use partitur_core::SessionId;
 

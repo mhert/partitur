@@ -140,6 +140,7 @@ impl Connections {
             generation,
             connections: self.clone(),
             events,
+            tools: ToolEndpoint::default(),
         }
     }
 
@@ -162,15 +163,45 @@ impl Connections {
 /// once a newer connection of the session was opened it sends nothing.
 ///
 /// Every event is sent with the registry locked, so none slips past a replacement.
+///
+/// Whatever the agent says ends up in the session's transcript, which other sessions may read,
+/// and in what the user is shown. So no event leaves with the token of the session's tools in
+/// it, wherever the agent put it: a message that names its tool server, a tool call's output,
+/// the text its process ended with ([`Reporter::keeping`]).
 #[derive(Debug, Clone)]
 pub(crate) struct Reporter {
     session: SessionId,
     generation: Generation,
     connections: Connections,
     events: Events,
+    /// The session's tools, whose token no event may hold.
+    tools: ToolEndpoint,
+}
+
+/// `event` without the token of `tools`: every occurrence in any of its texts replaced as
+/// [`ToolEndpoint::redacted`] does. An event that does not hold the token is returned as it is.
+fn without_token(tools: &ToolEndpoint, event: BackendEvent) -> BackendEvent {
+    // The token is hexadecimal digits, which JSON writes as they are, so it is found and
+    // replaced in the event's JSON, whichever of its fields it is in.
+    serde_json::to_string(&event)
+        .ok()
+        .filter(|json| json.contains(&tools.token))
+        .and_then(|json| serde_json::from_str(&tools.redacted(&json)).ok())
+        .unwrap_or(event)
 }
 
 impl Reporter {
+    /// This reporter, keeping the token of `tools` out of every event it sends.
+    pub(crate) fn keeping(mut self, tools: &ToolEndpoint) -> Self {
+        self.tools = tools.clone();
+        self
+    }
+
+    /// Sends `event` without the token of the session's tools.
+    fn send(&self, event: BackendEvent) {
+        emit(&self.events, without_token(&self.tools, event));
+    }
+
     /// The session this connection belongs to.
     pub(crate) fn session(&self) -> &SessionId {
         &self.session
@@ -188,13 +219,10 @@ impl Reporter {
     pub(crate) fn update(&self, update: AgentUpdate) {
         let mut registry = lock(&self.connections.0);
         if self.current(&mut registry).is_some() {
-            emit(
-                &self.events,
-                BackendEvent::Update {
-                    session: self.session.clone(),
-                    update,
-                },
-            );
+            self.send(BackendEvent::Update {
+                session: self.session.clone(),
+                update,
+            });
         }
     }
 
@@ -206,7 +234,7 @@ impl Reporter {
             return false;
         };
         current.live = true;
-        emit(&self.events, opened);
+        self.send(opened);
         true
     }
 
@@ -221,7 +249,7 @@ impl Reporter {
         let live = current.live;
         registry.current.remove(&self.session);
         if let Some(event) = ending(live) {
-            emit(&self.events, event);
+            self.send(event);
         }
     }
 }
@@ -901,7 +929,9 @@ impl Sessions {
         tools: ToolEndpoint,
         uninstructed: bool,
     ) {
-        let reporter = connections.claim(start.session.clone(), events.clone());
+        let reporter = connections
+            .claim(start.session.clone(), events.clone())
+            .keeping(&tools);
         let (sender, receiver) = mpsc::unbounded_channel();
         let route = Route {
             generation: reporter.generation,

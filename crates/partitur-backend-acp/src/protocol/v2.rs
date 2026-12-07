@@ -267,7 +267,9 @@ pub(crate) async fn run_session(
             ..AcpConfig::clone(&config)
         });
     };
-    tracing::info!(%session, ?result, "ACP session ended");
+    // An agent that failed may name its tool server in the text it ended with.
+    let ended = opening.tools.redacted(&format!("{result:?}"));
+    tracing::info!(%session, result = %ended, "ACP session ended");
     reporter.retire(|live| ending_event(request, session.clone(), live, result));
 }
 
