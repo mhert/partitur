@@ -9,8 +9,8 @@ use iced::advanced::renderer::{Headless, Style};
 use iced::widget::container;
 use iced::{Color, Element, Length, Size, Theme, mouse};
 use iced_test::runtime::user_interface::{self, UserInterface};
-use partitur_core::testing::premultiplied;
-use partitur_core::widget_host::{Picture, Region};
+use partitur_widget_host::testing::premultiplied;
+use partitur_widget_host::{Picture, Region};
 
 use super::*;
 

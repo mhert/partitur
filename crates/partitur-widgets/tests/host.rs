@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::UnboundedReceiver;
-use partitur_core::widget_bridge::WidgetTheme;
-use partitur_core::widget_host::{
+use partitur_widget_host::WidgetTheme;
+use partitur_widget_host::{
     LatestFrame, Region, ViewId, WidgetCursor, WidgetHost, WidgetHostError, WidgetHostEvent,
     WidgetInput, WidgetPage,
 };

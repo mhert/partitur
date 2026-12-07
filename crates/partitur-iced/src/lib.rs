@@ -63,12 +63,12 @@ use std::cell::Cell;
 use futures::channel::mpsc::UnboundedReceiver;
 use iced::widget::space;
 use iced::{Element, Pixels, Settings, Subscription, Task, Theme, window};
-use partitur_core::widget_host::{WidgetHost, WidgetHostEvent};
 use partitur_core::{
     App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent, ProjectSettingsEvent,
     Search, SearchEvent, StoreEvent, ToolCall, UpdatesEvent,
 };
 use partitur_process::ProcessEnv;
+use partitur_widget_host::{WidgetHost, WidgetHostEvent};
 
 use crate::app::Message;
 use crate::chrome::{Platform, chrome, window_settings};
@@ -154,7 +154,7 @@ pub enum Run {
 /// let (_store_sender, store_events) = futures::channel::mpsc::unbounded();
 /// let (_files_sender, files_events) = futures::channel::mpsc::unbounded();
 /// let (_caller, tool_calls) = futures::channel::mpsc::unbounded();
-/// let widget_host = Box::new(partitur_core::widget_host::NoWidgetHost);
+/// let widget_host = Box::new(partitur_widget_host::NoWidgetHost);
 /// let (_engine, widget_events) = futures::channel::mpsc::unbounded();
 /// let search = Box::new(partitur_core::NoSearch);
 /// let (_searcher, search_events) = futures::channel::mpsc::unbounded();

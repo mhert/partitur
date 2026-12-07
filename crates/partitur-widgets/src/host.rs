@@ -57,11 +57,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use partitur_core::widget_bridge::WidgetTheme;
-use partitur_core::widget_host::{
+use partitur_process::{kill_tree, no_window, own_group};
+use partitur_widget_host::WidgetTheme;
+use partitur_widget_host::{
     LatestFrame, ViewId, WidgetHost, WidgetHostError, WidgetHostEvent, WidgetInput, WidgetPage,
 };
-use partitur_process::{kill_tree, no_window, own_group};
 use thiserror::Error;
 
 use crate::protocol::{
@@ -750,7 +750,7 @@ mod tests {
     )]
 
     use super::*;
-    use partitur_core::widget_host::{Region, WidgetCursor};
+    use partitur_widget_host::{Region, WidgetCursor};
 
     const VIEW: ViewId = ViewId(3);
 

@@ -13,6 +13,7 @@ members = [
     "crates/partitur-store",
     "crates/partitur-update",
     "crates/partitur-widget-engine",
+    "crates/partitur-widget-host",
     "crates/partitur-widgets",
 ]
 # The patched winit is vendored code, not a workspace member: the workspace's lints and gates do not apply to it.
@@ -37,6 +38,7 @@ partitur-widgets = { path = "crates/partitur-widgets" }
 partitur-notify = { path = "crates/partitur-notify" }
 partitur-update = { path = "crates/partitur-update" }
 partitur-process = { path = "crates/partitur-process" }
+partitur-widget-host = { path = "crates/partitur-widget-host" }
 thiserror = "2"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }

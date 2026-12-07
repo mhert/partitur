@@ -31,7 +31,8 @@ must_use_candidate = "allow"
 [dependencies]
 # CEF itself. On macOS its framework is loaded at run time rather than linked (see `src/mac.rs`).
 cef = { version = "156", default-features = false }
-partitur-core.workspace = true
+# The widget port: the views, their input and their pictures.
+partitur-widget-host.workspace = true
 # The wire protocol the widget engine speaks with Partitur.
 partitur-widgets.workspace = true
 # The cache folder of a run: a fresh, randomly named folder only the user can enter.

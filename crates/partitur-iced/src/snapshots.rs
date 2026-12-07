@@ -39,10 +39,8 @@ use iced::Size;
 use iced::theme::Mode;
 use iced_test::Simulator;
 use partitur_core::testing::{
-    Call, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, RecordingWidgetHost, WidgetCall,
-    repo_info, single_claude,
+    Call, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, repo_info, single_claude,
 };
-use partitur_core::widget_host::{LatestFrame, ViewId, WidgetHostEvent};
 use partitur_core::{
     App, Approval, BackendEvent, BackendSessionId, BranchChoice, BranchMode, ChildChoice,
     CommitInfo, ConfigCategory, ConfigChoice, ConfigId, ConfigOption, ConfigValueId, Created, Diff,
@@ -53,6 +51,8 @@ use partitur_core::{
     SentAttachment, SessionId, StopReason, Store, SuperpowersV7Event, ToolCallId, ToolKind,
     ToolStatus, TranscriptRecord, Widget, WidgetSlot,
 };
+use partitur_widget_host::testing::{RecordingWidgetHost, WidgetCall};
+use partitur_widget_host::{LatestFrame, ViewId, WidgetHostEvent};
 use tempfile::TempDir;
 
 use crate::app::{Message, State, Tab, boot, update, view};
@@ -1605,7 +1605,7 @@ fn paint_issue_card(state: &mut State, view: ViewId) {
     // The picture comes at twice the view's logical pixels, as on a window of scale 2.
     let (width, height) = (1720, 320);
     let latest = LatestFrame::default();
-    latest.put(&partitur_core::testing::premultiplied(
+    latest.put(&partitur_widget_host::testing::premultiplied(
         width,
         height,
         &issue_card(width, height),

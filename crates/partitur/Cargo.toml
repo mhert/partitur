@@ -18,6 +18,7 @@ partitur-process.workspace = true
 partitur-git.workspace = true
 partitur-mcp.workspace = true
 partitur-widgets.workspace = true
+partitur-widget-host.workspace = true
 partitur-notify.workspace = true
 partitur-update.workspace = true
 anyhow.workspace = true

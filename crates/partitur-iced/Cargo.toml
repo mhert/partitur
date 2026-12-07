@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 partitur-core.workspace = true
 partitur-process.workspace = true
+partitur-widget-host.workspace = true
 iced.workspace = true
 futures = { workspace = true, features = ["std"] }
 tracing.workspace = true
@@ -36,6 +37,7 @@ winit = { version = "0.30", default-features = false, features = ["wayland"] }
 iced_test.workspace = true
 # Enables the in-memory fakes for the simulator tests and the `shell` example.
 partitur-core = { workspace = true, features = ["testing"] }
+partitur-widget-host = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 # Reads and writes the `transcript_bench` fixture.
 serde_json.workspace = true

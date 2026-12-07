@@ -28,13 +28,13 @@ use futures::channel::mpsc::UnboundedReceiver;
 use iced::theme::Mode;
 use iced::widget::{column, image, operation};
 use iced::{Element, Event, Subscription, Task, event, keyboard, system, time, window};
-use partitur_core::widget_host::{NoWidgetHost, ViewId, WidgetHost, WidgetHostEvent};
 use partitur_core::{
     App, AppError, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NoSearch, NotifierEvent,
     ProjectSettingsEvent, Search, SearchEvent, SessionId, StoreEvent, ToolCall, TreeModel,
     UpdatesEvent,
 };
 use partitur_process::ProcessEnv;
+use partitur_widget_host::{NoWidgetHost, ViewId, WidgetHost, WidgetHostEvent};
 
 use crate::branch_controls::ExistingPick;
 use crate::chrome::{Chrome, Platform, WindowAction, chrome, resize_edges};

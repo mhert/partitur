@@ -5,11 +5,11 @@
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use iced::Task;
-use partitur_core::widget_host::WidgetHostEvent;
 use partitur_core::{
     BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent, ProjectSettingsEvent,
     SearchEvent, StoreEvent, ToolCall, UpdatesEvent,
 };
+use partitur_widget_host::WidgetHostEvent;
 
 use crate::app::Message;
 
@@ -209,7 +209,7 @@ mod tests {
     fn every_widget_event_becomes_a_message_in_order() {
         let (sender, receiver) = mpsc::unbounded();
         let failed = |error: &str| WidgetHostEvent::Failed {
-            view: partitur_core::widget_host::ViewId(1),
+            view: partitur_widget_host::ViewId(1),
             error: error.into(),
         };
         let (first, second) = (failed("one"), failed("two"));

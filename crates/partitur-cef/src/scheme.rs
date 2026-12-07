@@ -35,7 +35,7 @@ use cef::{
     ResourceHandler, SchemeHandlerFactory, SchemeRegistrar, WrapSchemeHandlerFactory,
     stream_reader_create_for_handler, wrap_scheme_handler_factory,
 };
-use partitur_core::widget_host::{ViewId, WidgetPage};
+use partitur_widget_host::{ViewId, WidgetPage};
 use partitur_widgets::protocol::FromEngine;
 
 use crate::view::Shared;

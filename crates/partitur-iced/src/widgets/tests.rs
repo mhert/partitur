@@ -13,18 +13,16 @@ use iced::theme::Mode;
 use iced::{Point, Size, mouse};
 use iced_test::runtime::user_interface::{self, UserInterface};
 use iced_test::{Simulator, simulator};
-use partitur_core::testing::{
-    MemoryGit, MemoryStore, RecordingBackend, RecordingWidgetHost, WidgetCall, premultiplied,
-    single_claude,
-};
-use partitur_core::widget_bridge::{WidgetTheme, content_security_policy};
-use partitur_core::widget_host::{
-    LatestFrame, ViewId, WidgetCursor, WidgetHostEvent, WidgetInput, WidgetPage,
-};
+use partitur_core::testing::{MemoryGit, MemoryStore, RecordingBackend, single_claude};
 use partitur_core::{
     App, GlobalSettings, Level, ProjectSettings, SessionId, SettingsLayer, ToolCallId, ToolContent,
     ToolKind, ToolStatus, TranscriptRecord, Widget, WidgetSlot,
 };
+use partitur_widget_host::testing::{RecordingWidgetHost, WidgetCall, premultiplied};
+use partitur_widget_host::{
+    LatestFrame, ViewId, WidgetCursor, WidgetHostEvent, WidgetInput, WidgetPage,
+};
+use partitur_widget_host::{WidgetTheme, content_security_policy};
 use serde_json::Value;
 
 use super::*;
@@ -990,9 +988,7 @@ fn a_view_the_engine_refuses_or_breaks_falls_back_to_text() {
     let (mut fixture, view_id) = with_widget();
     fixture
         .host
-        .fail_next_call_with(partitur_core::widget_host::WidgetHostError::Send(
-            "gone".into(),
-        ));
+        .fail_next_call_with(partitur_widget_host::WidgetHostError::Send("gone".into()));
     let _task = page_says(&mut fixture.state, view_id, INITIALIZE);
     let mut ui = simulator(view(&fixture.state));
     assert_eq!(

@@ -1,6 +1,6 @@
 //! The port to the engine that renders widget pages.
 //!
-//! Like [`Backend`](crate::Backend), every method only queues a command and returns at once.
+//! Like Partitur's other command ports, every method only queues a command and returns at once.
 //! What the engine produces later (frames, the pointer's look, messages from the page, links
 //! the user followed in it, failures) arrives as [`WidgetHostEvent`]s, so the core never waits
 //! on the engine.
@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use thiserror::Error;
 
-use crate::widget_bridge::WidgetTheme;
+use crate::bridge::WidgetTheme;
 
 /// Names one widget view across the host's commands and events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

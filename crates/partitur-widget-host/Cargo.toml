@@ -1,0 +1,22 @@
+[package]
+name = "partitur-widget-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Exposes the stand-ins in `partitur_widget_host::testing` to other crates' tests.
+testing = []
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# Enables the `testing` feature for this crate's own tests.
+partitur-widget-host = { workspace = true, features = ["testing"] }

@@ -66,8 +66,8 @@ use cef::{
     WrapBrowserProcessHandler, WrapTask, execute_process, wrap_app, wrap_browser_process_handler,
     wrap_task,
 };
-use partitur_core::widget_bridge::WidgetTheme;
-use partitur_core::widget_host::{ViewId, WidgetPage};
+use partitur_widget_host::WidgetTheme;
+use partitur_widget_host::{ViewId, WidgetPage};
 use partitur_widgets::protocol::{FromEngine, PROBE_FAILED, VERSION};
 
 use crate::CefError;

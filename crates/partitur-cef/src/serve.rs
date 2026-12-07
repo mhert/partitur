@@ -36,7 +36,7 @@ use std::io::{self, BufReader, Read, Write};
 use std::sync::mpsc::Receiver;
 use std::thread::{self, JoinHandle};
 
-use partitur_core::widget_host::{LatestFrame, ViewId};
+use partitur_widget_host::{LatestFrame, ViewId};
 use partitur_widgets::protocol::{
     FromEngine, ProtocolError, ToEngine, frame_regions, read_to_engine, write_from_engine,
 };
@@ -183,7 +183,7 @@ mod tests {
 
     use std::sync::mpsc;
 
-    use partitur_core::widget_host::Region;
+    use partitur_widget_host::Region;
     use partitur_widgets::protocol::{FrameRegions, read_from_engine};
 
     use super::*;

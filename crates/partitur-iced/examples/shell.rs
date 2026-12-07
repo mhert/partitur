@@ -17,9 +17,9 @@ use std::time::Duration;
 use partitur_core::testing::{
     MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, single_claude,
 };
-use partitur_core::widget_host::NoWidgetHost;
 use partitur_core::{App, GlobalSettings, NoSearch};
 use partitur_process::ProcessEnv;
+use partitur_widget_host::NoWidgetHost;
 
 /// How often the fake git port answers what waits, and the store's events are passed on.
 const GIT_ANSWER_INTERVAL: Duration = Duration::from_millis(100);

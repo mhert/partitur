@@ -61,8 +61,8 @@ use iced::{
     Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
     overlay, window,
 };
-use partitur_core::widget_host::{ViewId, WidgetCursor, WidgetInput};
 use partitur_core::{Entry, SessionId};
+use partitur_widget_host::{ViewId, WidgetCursor, WidgetInput};
 
 use super::entries;
 use crate::app::Message;

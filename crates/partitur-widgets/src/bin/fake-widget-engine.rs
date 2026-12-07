@@ -48,7 +48,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use partitur_core::widget_host::{Region, ViewId, WidgetCursor, WidgetInput};
+use partitur_widget_host::{Region, ViewId, WidgetCursor, WidgetInput};
 use partitur_widgets::protocol::{
     FrameRegions, FromEngine, NO_PROBE, NO_SANDBOX, PROBE_FAILED, ToEngine, VERSION,
     read_to_engine, write_from_engine,

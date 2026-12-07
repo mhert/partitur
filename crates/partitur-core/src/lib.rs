@@ -45,8 +45,6 @@ pub mod tools;
 mod transcript;
 mod updates;
 mod view_model;
-pub mod widget_bridge;
-pub mod widget_host;
 pub mod workflow;
 mod worktree_path;
 

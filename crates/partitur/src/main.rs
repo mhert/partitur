@@ -96,13 +96,13 @@ use std::time::Instant;
 use anyhow::Context;
 use directories::BaseDirs;
 use partitur_backend_acp::AcpBackend;
-use partitur_core::widget_host::{NoWidgetHost, WidgetHost};
 use partitur_core::{
     App, GlobalSettings, NoNotifier, Notifier, NotifierEvent, UpdatesEvent, Version,
 };
 use partitur_git::GitCli;
 use partitur_mcp::{HtmlOffer, ToolServer};
 use partitur_store::{DiskFiles, DiskSearch, FileStore, FileWriter, StatePaths};
+use partitur_widget_host::{NoWidgetHost, WidgetHost};
 use partitur_widgets::host::{EngineError, EngineHost};
 use tracing_subscriber::EnvFilter;
 

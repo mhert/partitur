@@ -3894,6 +3894,7 @@ dependencies = [
  "partitur-process",
  "partitur-store",
  "partitur-update",
+ "partitur-widget-host",
  "partitur-widgets",
  "rfd",
  "serde",
@@ -3936,7 +3937,7 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
- "partitur-core",
+ "partitur-widget-host",
  "partitur-widgets",
  "rustix 1.1.6",
  "tempfile",
@@ -3987,6 +3988,7 @@ dependencies = [
  "open",
  "partitur-core",
  "partitur-process",
+ "partitur-widget-host",
  "rfd",
  "serde_json",
  "tempfile",
@@ -4074,12 +4076,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "partitur-widget-host"
+version = "0.7.0"
+dependencies = [
+ "partitur-widget-host",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "partitur-widgets"
 version = "0.7.0"
 dependencies = [
  "futures",
- "partitur-core",
  "partitur-process",
+ "partitur-widget-host",
  "serde",
  "serde_json",
  "tempfile",

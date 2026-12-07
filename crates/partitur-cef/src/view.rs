@@ -64,10 +64,8 @@ use cef::{
     wrap_life_span_handler, wrap_load_handler, wrap_render_handler, wrap_request_handler,
     wrap_resource_request_handler,
 };
-use partitur_core::widget_bridge::WidgetTheme;
-use partitur_core::widget_host::{
-    LatestFrame, Region, ViewId, WidgetCursor, WidgetInput, WidgetPage,
-};
+use partitur_widget_host::WidgetTheme;
+use partitur_widget_host::{LatestFrame, Region, ViewId, WidgetCursor, WidgetInput, WidgetPage};
 use partitur_widgets::protocol::FromEngine;
 
 use crate::engine::Commands;

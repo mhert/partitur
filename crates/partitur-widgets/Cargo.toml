@@ -10,8 +10,8 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
-partitur-core.workspace = true
 partitur-process.workspace = true
+partitur-widget-host.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -19,8 +19,8 @@ futures = { workspace = true, features = ["std"] }
 tracing.workspace = true
 
 [dev-dependencies]
-# Enables `partitur_core::testing` for this crate's tests.
-partitur-core = { workspace = true, features = ["testing"] }
+# Enables the stand-ins and test helpers for this crate's tests.
 partitur-process = { workspace = true, features = ["testing"] }
+partitur-widget-host = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tracing-subscriber.workspace = true

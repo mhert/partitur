@@ -27,8 +27,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{TryRecvError, UnboundedReceiver};
-use partitur_core::widget_bridge::WidgetTheme;
-use partitur_core::widget_host::{
+use partitur_widget_host::WidgetTheme;
+use partitur_widget_host::{
     Region, ViewId, WidgetCursor, WidgetHost, WidgetHostEvent, WidgetInput, WidgetPage,
 };
 use partitur_widgets::host::{EngineHost, Launch, Patience};

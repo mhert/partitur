@@ -34,7 +34,7 @@ use iced::widget::shader;
 use iced::{Element, Length, Radians, Rectangle, Renderer, Size, Theme, mouse};
 use std::sync::{Arc, OnceLock};
 
-use partitur_core::widget_host::{Damage, LatestFrame, ViewId};
+use partitur_widget_host::{Damage, LatestFrame, ViewId};
 
 /// One picture of a view, as the transcript and the viewer draw it.
 #[derive(Debug, Clone)]

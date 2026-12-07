@@ -17,15 +17,16 @@ use iced_test::Simulator;
 use iced_test::selector::Candidate;
 use partitur_core::testing::{
     Call, MemoryFiles, MemoryGit, MemorySearch, MemoryStore, RecordingBackend, RecordingReply,
-    RecordingWidgetHost, single_claude,
+    single_claude,
 };
-use partitur_core::widget_host::WidgetHostEvent;
 use partitur_core::{
     AgentUpdate, App, Approval, BackendEvent, BackendId, BackendInfo, BackendSessionId,
     BranchChoice, ChildChoice, GlobalSettings, ModuleEvent, PartiturTool, ProposalId,
     ProposedChild, RepositoryId, ReviewMode, Scope, SessionId, StopReason, SuperpowersV7Event,
     ToolCall, TranscriptRecord,
 };
+use partitur_widget_host::WidgetHostEvent;
+use partitur_widget_host::testing::RecordingWidgetHost;
 use tempfile::TempDir;
 
 use crate::app::{Message, State, boot, update};

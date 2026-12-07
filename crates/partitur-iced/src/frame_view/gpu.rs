@@ -32,7 +32,7 @@ use std::collections::hash_map::Entry;
 use iced::wgpu;
 use iced::widget::shader::{self, Viewport};
 use iced::{Rectangle, mouse};
-use partitur_core::widget_host::{Damage, Region, ViewId};
+use partitur_widget_host::{Damage, Region, ViewId};
 
 use super::Frame;
 

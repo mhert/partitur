@@ -37,8 +37,8 @@ use std::sync::{Arc, OnceLock};
 use iced::widget::image::Handle;
 use iced::widget::{container, image, responsive, space, stack, svg, text};
 use iced::{Alignment, Color, ContentFit, Element, Length, Padding, Size, Task, Theme};
-use partitur_core::widget_host::ViewId;
 use partitur_core::{Drawing, DrawingKind};
+use partitur_widget_host::ViewId;
 
 use crate::app::{BareKey, Message, State};
 use crate::background::off_loop;
@@ -428,8 +428,8 @@ mod tests {
     use super::*;
     use crate::app::{BareKey, Message, State, Tab, update as app_update, view as app_view};
     use crate::test_support::{first_output, plain, temp_dir};
-    use partitur_core::testing::{RecordingWidgetHost, WidgetCall};
-    use partitur_core::widget_host::{ViewId, WidgetHostError};
+    use partitur_widget_host::testing::{RecordingWidgetHost, WidgetCall};
+    use partitur_widget_host::{ViewId, WidgetHostError};
 
     fn open(state: &mut State, shown: Shown) -> Task<Message> {
         app_update(state, Message::Show(shown))

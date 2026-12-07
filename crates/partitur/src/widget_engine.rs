@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use futures::channel::mpsc::UnboundedReceiver;
-use partitur_core::widget_host::WidgetHostEvent;
+use partitur_widget_host::WidgetHostEvent;
 use partitur_widgets::host::{self, EngineError, EngineHost, Launch, Patience};
 
 /// The platforms whose rules for finding and waiting for the helper differ.

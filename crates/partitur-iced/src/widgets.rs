@@ -81,15 +81,15 @@ use std::collections::{HashMap, HashSet};
 use iced::Task;
 use iced::theme::Mode;
 use iced::widget::Id;
-use partitur_core::widget_bridge::{
-    BridgeOut, LinkGate, WidgetBridge, WidgetTheme, content_security_policy, is_web_link,
-};
-use partitur_core::widget_host::{
-    ViewId, WidgetCursor, WidgetHost, WidgetHostError, WidgetHostEvent, WidgetInput, WidgetPage,
-};
 use partitur_core::{
     AgentUpdate, BackendEvent, Entry, PAGE_POLICY, SessionId, SessionViewModel, ToolCallId, Widget,
     WidgetSlot,
+};
+use partitur_widget_host::{
+    BridgeOut, LinkGate, WidgetBridge, WidgetTheme, content_security_policy, is_web_link,
+};
+use partitur_widget_host::{
+    ViewId, WidgetCursor, WidgetHost, WidgetHostError, WidgetHostEvent, WidgetInput, WidgetPage,
 };
 
 use crate::app::{self, Message, State, Tab};

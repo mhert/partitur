@@ -23,8 +23,8 @@
 
 use std::io::{self, Read, Write};
 
-use partitur_core::widget_bridge::WidgetTheme;
-use partitur_core::widget_host::{
+use partitur_widget_host::WidgetTheme;
+use partitur_widget_host::{
     Damage, Picture, Region, ViewId, WidgetCursor, WidgetInput, WidgetPage,
 };
 use serde::{Deserialize, Serialize};
@@ -819,7 +819,7 @@ mod tests {
     )]
 
     use super::*;
-    use partitur_core::widget_host::LatestFrame;
+    use partitur_widget_host::LatestFrame;
 
     const VIEW: ViewId = ViewId(7);
 
