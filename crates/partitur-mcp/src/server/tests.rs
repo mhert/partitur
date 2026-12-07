@@ -2012,6 +2012,7 @@ async fn the_token_in_the_url_reaches_each_roles_tools() {
 
         assert_eq!(answer.status, StatusCode::OK, "{role}");
         let listed = String::from_utf8(answer.body).unwrap();
+        assert!(listed.contains("\"list_sessions\""), "{role}: {listed}");
         assert_eq!(
             listed.contains("\"propose_children\""),
             proposes_children,
