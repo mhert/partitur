@@ -5,12 +5,13 @@
 //! exactly while the core prepares a session, so the core holds the only copy of what it
 //! shows. Its first field, `Repo`, picks what the session works on: the whole project (the
 //! orchestrator when it has several repositories) or one repository, listed with the
-//! instruction files it has, and, in a project with a single repository, last
-//! `orchestrator · for this repository`. A project that offers nothing besides itself (a
+//! instruction files it has, and last, in a project with a single repository,
+//! `orchestrator · for this repository`, or, in a project with several, the plain session
+//! `session · for the whole project`. A project that offers nothing besides itself (a
 //! folder without repositories) shows the field as a frame, and so does a session being
-//! created. Picking another repository, or the orchestrator, restarts the agent there. The subline counts the repositories
-//! and says that children of an orchestrator inherit the settings only when the project has
-//! several repositories below its folder. The newest session of the project seeds the
+//! created. Picking another repository, or the orchestrator, restarts the agent there. The
+//! subline counts the repositories and says that children of an orchestrator inherit the
+//! settings only when the project has several repositories below its folder. The newest session of the project seeds the
 //! backend, model, effort and auto-allow, and opening the sheet warms up an agent on that
 //! backend in the background. Until the agent answers, the model and effort pickers show the
 //! wanted value (or `default`) with a `loading…` hint; then they list what the agent offers,

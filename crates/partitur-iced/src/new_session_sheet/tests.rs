@@ -304,7 +304,7 @@ fn the_title_names_only_the_project() {
 }
 
 #[test]
-fn the_repo_field_comes_first_and_lists_orchestrator_then_repos() {
+fn the_repo_field_comes_first_and_lists_orchestrator_then_repos_then_the_project_session() {
     let mut fixture = fixture_in(single_claude(), &["api", "web"]);
     open_project_sheet(&mut fixture);
 
@@ -321,7 +321,15 @@ fn the_repo_field_comes_first_and_lists_orchestrator_then_repos() {
         .iter()
         .map(ToString::to_string)
         .collect();
-    assert_eq!(labels, ["orchestrator · all 2 repos", "api", "web"]);
+    assert_eq!(
+        labels,
+        [
+            "orchestrator · all 2 repos",
+            "api",
+            "web",
+            "session · for the whole project"
+        ]
+    );
 }
 
 #[test]
@@ -406,7 +414,12 @@ fn the_repo_entries_name_their_instruction_files() {
         .collect();
     assert_eq!(
         labels,
-        ["orchestrator · all 2 repos", "api · CLAUDE.md", "web"]
+        [
+            "orchestrator · all 2 repos",
+            "api · CLAUDE.md",
+            "web",
+            "session · for the whole project"
+        ]
     );
 }
 
@@ -541,6 +554,25 @@ fn the_picker_shows_the_orchestrator_as_picked() {
     let draft = fixture.state.app.draft().unwrap();
     assert!(draft.orchestrator);
     // A pick list draws its selection itself, so it is read from what the picker gets.
+    assert_eq!(
+        picked_scope(&draft).map(|picked| picked.label),
+        Some(label.to_owned())
+    );
+}
+
+#[test]
+fn the_picker_shows_the_plain_project_session_as_picked() {
+    let mut fixture = fixture_in(single_claude(), &["api", "web"]);
+    open_project_sheet(&mut fixture);
+    let label = "session · for the whole project";
+    let choice = fixture.state.app.draft().unwrap().scopes[3].clone();
+    assert!(!choice.orchestrator);
+
+    send(&mut fixture.state, sheet(NewSessionMessage::Scope(choice)));
+
+    let draft = fixture.state.app.draft().unwrap();
+    assert!(!draft.orchestrator);
+    assert_eq!(draft.scope, Scope::Project);
     assert_eq!(
         picked_scope(&draft).map(|picked| picked.label),
         Some(label.to_owned())

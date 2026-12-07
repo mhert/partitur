@@ -22,6 +22,9 @@ sheet`. The sheet picks the session's settings before it exists.
   repository offers the folder and that repository; a project folder that is itself a
   repository offers just the folder. A project with a single repository, either way, also
   offers `orchestrator · for this repository` last; the plain session stays the default.
+  A project with several repositories offers `session · for the whole project` last: a plain
+  session in the project folder, for work that needs no split; the orchestrator stays the
+  default.
   Picking another repository, or the orchestrator, restarts the agent there; the settings
   you picked stay, but for the `Existing` branch picked in the `Branch & worktree` box, which
   belonged to the repository before. The subline reads
