@@ -42,7 +42,7 @@ use iced::widget::operation::{self, AbsoluteOffset};
 use iced::widget::{
     Id, Space, TextInput, button, column, container, row, text, text_input, toggler,
 };
-use iced::{Alignment, Border, Element, Length, Padding, Task, Theme};
+use iced::{Alignment, Border, Element, Length, Task, Theme};
 use partitur_core::{
     App, BackendId, EditTarget, NotifyEvent, ProblemAt, ProjectId, ProjectPage, Scope,
     SettingField, SettingsDialog,
@@ -68,18 +68,24 @@ pub use pages::Page;
 use pages::{shown_page, sidebar, sidebar_offset};
 pub use project::ProjectMessage;
 
-/// The width of the dialog, in logical pixels.
-pub(crate) const WIDTH: f32 = 760.0;
+/// The widest the dialog grows, in logical pixels; below that it fills the window but
+/// [`MARGIN`].
+const MAX_WIDTH: f32 = 1200.0;
+
+/// The tallest the dialog grows; below that it fills the window but [`MARGIN`].
+const MAX_HEIGHT: f32 = 900.0;
+
+/// The room kept between the dialog and the window's edges.
+const MARGIN: f32 = 48.0;
+
+/// The id of the dialog's card.
+const CARD_ID: &str = "settings-card";
 
 /// How long typing in a text field rests before its draft is committed.
 pub(crate) const COMMIT_AFTER: Duration = Duration::from_millis(500);
 
 /// The width of the sidebar.
-const SIDEBAR: f32 = 170.0;
-
-/// The height of the pane the sections show in, which keeps the dialog's size from following
-/// the section.
-const PANE_HEIGHT: f32 = 330.0;
+const SIDEBAR: f32 = 240.0;
 
 /// The diameter of the red dot on a section that holds a problem.
 const DOT: f32 = 6.0;
@@ -454,13 +460,18 @@ pub(crate) fn view<'a>(
         .push(
             row![
                 sidebar(app, &groups, &shown_at, tokens),
-                container(shown).width(Length::Fill).height(PANE_HEIGHT)
+                container(shown).width(Length::Fill).height(Length::Fill)
             ]
-            .spacing(GAP),
+            .spacing(GAP)
+            .height(Length::Fill),
         )
         .push(footer(dialog));
-    let card = container(content)
-        .width(WIDTH)
+    let card = container(content.height(Length::Fill))
+        .id(CARD_ID)
+        .width(Length::Fill)
+        .max_width(MAX_WIDTH)
+        .height(Length::Fill)
+        .max_height(MAX_HEIGHT)
         .padding(PADDING)
         .style(sheet_style)
         .into();
@@ -468,7 +479,7 @@ pub(crate) fn view<'a>(
         page,
         card,
         Alignment::Center,
-        Padding::ZERO,
+        MARGIN,
         Message::Settings(SettingsMessage::Close),
     )
 }
@@ -914,7 +925,6 @@ mod tests {
         );
         assert_eq!(task.units(), 1);
         assert_eq!(COMMIT_AFTER, Duration::from_millis(500));
-        assert!((WIDTH - 760.0).abs() < f32::EPSILON);
     }
 
     #[test]
@@ -1019,6 +1029,35 @@ mod tests {
             open.plain.state.settings_ui.page,
             Page::App(Section::General)
         );
+    }
+
+    #[test]
+    fn the_dialog_fills_the_window_up_to_its_largest_size() {
+        let open = opened();
+        let card = |width: f32, height: f32| {
+            let mut ui = iced_test::Simulator::with_size(
+                crate::settings(),
+                iced::Size::new(width, height),
+                app_view(&open.plain.state),
+            );
+            ui.find(iced::widget::Id::new(CARD_ID)).unwrap().bounds()
+        };
+        let large = card(2000.0, 1300.0);
+        assert!((large.width - MAX_WIDTH).abs() < 0.5, "{large:?}");
+        assert!((large.height - MAX_HEIGHT).abs() < 0.5, "{large:?}");
+        assert!((large.center_x() - 1000.0).abs() < 0.5, "{large:?}");
+        let small = card(900.0, 600.0);
+        assert!(
+            (small.width - (900.0 - 2.0 * MARGIN)).abs() < 0.5,
+            "{small:?}"
+        );
+        // The dialog covers the page below the top bar, so it ends a margin above the
+        // window's bottom edge.
+        assert!(
+            (small.y + small.height - (600.0 - MARGIN)).abs() < 0.5,
+            "{small:?}"
+        );
+        assert!(small.height < MAX_HEIGHT, "{small:?}");
     }
 
     #[test]

@@ -13,7 +13,7 @@ use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Border, Element, Length, Padding, Theme};
 use partitur_core::{App, ProjectId, RepositoryId, SettingsGroup};
 
-use super::{DOT, PANE_HEIGHT, SIDEBAR, Section, SettingsMessage, flagged};
+use super::{DOT, SIDEBAR, Section, SettingsMessage, flagged};
 use crate::app::Message;
 use crate::theme::Tokens;
 use crate::{style, theme};
@@ -131,7 +131,7 @@ pub(super) fn sidebar<'a>(
     scrollable(list.width(SIDEBAR))
         .id(Id::new(SIDEBAR_ID))
         .width(SIDEBAR)
-        .height(PANE_HEIGHT)
+        .height(Length::Fill)
         .into()
 }
 
