@@ -22,7 +22,7 @@
 use agent_client_protocol::v2::schema as two;
 use partitur_core::ToolRole;
 
-use super::{AgentProfile, ProcessStart};
+use super::{AgentProfile, ProcessStart, TokenPlace};
 
 /// The name Claude Code's ACP adapter gives itself in its `initialize` answer.
 pub(crate) const CLAUDE_ADAPTER_NAME: &str = "@agentclientprotocol/claude-agent-acp";
@@ -39,6 +39,10 @@ pub(crate) struct Claude;
 impl AgentProfile for Claude {
     fn label(&self) -> &'static str {
         "claude"
+    }
+
+    fn token_place(&self) -> TokenPlace {
+        TokenPlace::Header
     }
 
     fn agent_name(&self) -> Option<&'static str> {

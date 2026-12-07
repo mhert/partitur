@@ -49,7 +49,7 @@ use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, ErrorCode, UntypedM
 use partitur_core::{
     AgentUpdate, BackendEvent, BackendSessionId, ConfigId, ConfigOption, ConfigValueId,
     PermissionId, PermissionOptionId, PromptContent, RequestId, SessionFailure, SessionId,
-    StopReason, TOOL_SERVER, ToolCallId, ToolKind, ToolRole,
+    StopReason, TOOL_SERVER, ToolCallId, ToolEndpoint, ToolKind, ToolRole,
 };
 use tokio::sync::mpsc;
 
@@ -523,16 +523,16 @@ pub(crate) fn ending_event(
     })
 }
 
-/// The adapter process for one session in `role` with its tools at `tools_url`, with its
+/// The adapter process for one session in `role` with its tools at `tools`, with its
 /// child's stderr and the wire logged at `debug`. Its environment is decided before the agent is
 /// known, as every profile needs it ([`process_env`]), with Partitur's own environment as the
 /// inherited one.
-pub(crate) fn transport(config: &AcpConfig, role: ToolRole, tools_url: &str) -> AcpAgent {
+pub(crate) fn transport(config: &AcpConfig, role: ToolRole, tools: &ToolEndpoint) -> AcpAgent {
     let inherited = |name: &str| std::env::var(name).ok();
     let env = process_env(&ProcessStart {
         config,
         role,
-        tools_url,
+        tools,
         inherited: &inherited,
     });
     let agent_config = AcpAgentConfig::new(&config.command)
@@ -580,8 +580,8 @@ pub(crate) struct Opening {
     pub(crate) open: Open,
     /// The directory the agent works in.
     pub(crate) cwd: PathBuf,
-    /// The URL of the session's tools.
-    pub(crate) tools_url: String,
+    /// Where the session reaches its tools, and with which token.
+    pub(crate) tools: ToolEndpoint,
     /// The tools the session is offered.
     pub(crate) role: ToolRole,
     /// Whether the session's instructions folder could not be written, which the user is told
@@ -595,13 +595,13 @@ pub(crate) struct Opening {
 
 impl Opening {
     /// The opening of the session `request` asks for, as `open` says, in `cwd`, with the tools
-    /// at `tools_url` offered to `role`, and its `commands`; `uninstructed` when its
+    /// at `tools` offered to `role`, and its `commands`; `uninstructed` when its
     /// instructions folder could not be written.
     pub(crate) fn new(
         request: RequestId,
         open: Open,
         cwd: PathBuf,
-        tools_url: String,
+        tools: ToolEndpoint,
         role: ToolRole,
         uninstructed: bool,
         commands: mpsc::UnboundedReceiver<SessionCommand>,
@@ -610,7 +610,7 @@ impl Opening {
             request,
             open,
             cwd,
-            tools_url,
+            tools,
             role,
             uninstructed,
             commands: Mutex::new(Some(commands)),
@@ -642,15 +642,18 @@ impl Opening {
         lock(&self.ending).take().unwrap_or(Ending::AgentExited)
     }
 
-    /// The opening of a plain session as `open` says, in `/work` with the tools at `tools_url`,
-    /// whose commands the test hands to the loop itself.
+    /// The opening of a plain session as `open` says, in `/work` with the tools at `tools_url`
+    /// and the token `token`, whose commands the test hands to the loop itself.
     #[cfg(test)]
     pub(crate) fn for_test(open: Open, tools_url: &str, uninstructed: bool) -> Self {
         Self {
             request: RequestId(7),
             open,
             cwd: PathBuf::from("/work"),
-            tools_url: tools_url.to_owned(),
+            tools: ToolEndpoint {
+                url: tools_url.to_owned(),
+                token: "token".to_owned(),
+            },
             role: ToolRole::Plain,
             uninstructed,
             commands: Mutex::new(None),

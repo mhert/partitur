@@ -37,7 +37,7 @@ use agent_client_protocol::v2::schema::{
 };
 use agent_client_protocol::v2::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, ConnectTo, UntypedMessage};
-use partitur_core::{PermissionOptionId, ToolRole};
+use partitur_core::{PermissionOptionId, ToolEndpoint, ToolRole};
 use tokio::sync::mpsc;
 
 use crate::agent::{dropped, for_agent, initialize_meta, restart_args};
@@ -195,7 +195,7 @@ pub(crate) fn initialize_request() -> InitializeRequest {
 /// Runs one session from spawning its adapter until its connection ends, then reports how
 /// it ended and forgets the session, all through `reporter`, the session's current
 /// connection when the runtime opened this one. Its permission requests take their ids from
-/// `permission_ids`. The session is opened with the tool server at `tools_url`, and when
+/// `permission_ids`. The session is opened with the tool server at `tools`, and when
 /// `uninstructed` the user is told its instructions folder could not be written.
 ///
 /// The connection starts with ACP v2; an agent that answers with v1 continues on the same
@@ -208,7 +208,7 @@ pub(crate) async fn run_session(
     commands: mpsc::UnboundedReceiver<SessionCommand>,
     reporter: Reporter,
     permission_ids: PermissionIds,
-    tools_url: String,
+    tools: ToolEndpoint,
     uninstructed: bool,
 ) {
     let SessionStart {
@@ -229,7 +229,7 @@ pub(crate) async fn run_session(
         request,
         open,
         cwd,
-        tools_url,
+        tools,
         role,
         uninstructed,
         commands,
@@ -241,7 +241,7 @@ pub(crate) async fn run_session(
         let args: Arc<[String]> = config.args.clone().into();
         let v2_args = Arc::clone(&args);
         let spawned = Arc::clone(&config);
-        let tools_url = opening.tools_url.clone();
+        let tools = opening.tools.clone();
         let connected = Client
             .protocol_connector()
             .with_v2(move || V2Client {
@@ -254,7 +254,7 @@ pub(crate) async fn run_session(
                 opening: Arc::clone(&v1_opening),
                 args: Arc::clone(&args),
             })
-            .connect_to(move || transport(&spawned, role, &tools_url))
+            .connect_to(move || transport(&spawned, role, &tools))
             .await;
         // The discarded process's exit, however it went, is no ending of the session.
         let ending = opening.ending();
@@ -414,7 +414,13 @@ mod tests {
     #[test]
     fn both_opening_requests_carry_the_servers_and_resume_replays() {
         let cwd = PathBuf::from("/work");
-        let servers = crate::protocol::mcp_servers("http://127.0.0.1:4711/session".to_owned());
+        let servers = crate::protocol::mcp_servers(
+            &ToolEndpoint {
+                url: "http://127.0.0.1:4711/session".to_owned(),
+                token: "abc".to_owned(),
+            },
+            crate::agent::TokenPlace::Header,
+        );
         let id = schema::SessionId::new("b-1");
 
         assert_eq!(

@@ -865,7 +865,7 @@ fn the_adapter_process_gets_the_configured_command_and_environment() {
         thinking_display: ThinkingDisplay::Omitted,
         instructions_dir: None,
     };
-    let agent = transport(&config, ToolRole::Plain, "http://tools/s");
+    let agent = transport(&config, ToolRole::Plain, &tools());
     let spawned = agent.config();
     assert_eq!(spawned.command(), PathBuf::from("/opt/agent"));
     assert_eq!(spawned.arguments(), ["--stdio"]);
@@ -880,6 +880,10 @@ fn the_adapter_process_gets_the_configured_command_and_environment() {
     // opencode's configuration registers the session's tools.
     let content: serde_json::Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
     assert_eq!(content["mcp"]["partitur"]["url"], "http://tools/s");
+    assert_eq!(
+        content["mcp"]["partitur"]["headers"]["Authorization"],
+        "Bearer abc"
+    );
 }
 
 #[test]
@@ -892,7 +896,7 @@ fn the_adapter_process_names_the_instructions_folder() {
         instructions_dir: Some(PathBuf::from("/p")),
         ..AcpConfig::default()
     };
-    let agent = transport(&config, ToolRole::Orchestrator, "http://tools/s");
+    let agent = transport(&config, ToolRole::Orchestrator, &tools());
     let env = agent.config().environment();
     assert_eq!(
         env.get(INSTRUCTIONS_DIRS_VAR).map(String::as_str),
@@ -907,7 +911,7 @@ fn the_adapter_process_names_the_instructions_folder() {
     // Without a configured value, the folder still goes last, after whatever Partitur
     // inherited (`agent::tests` pins the merge with a fixed inherited value).
     config.env.remove(0);
-    let agent = transport(&config, ToolRole::Plain, "http://tools/s");
+    let agent = transport(&config, ToolRole::Plain, &tools());
     let env = agent.config().environment();
     let value = env.get(INSTRUCTIONS_DIRS_VAR).map(String::as_str);
     let plain = std::path::Path::new("/p")
@@ -934,4 +938,12 @@ fn only_an_uninstructed_session_is_told_so() {
             ),
         }]
     );
+}
+
+/// The endpoint the transports of these tests are started for.
+fn tools() -> ToolEndpoint {
+    ToolEndpoint {
+        url: "http://tools/s".to_owned(),
+        token: "abc".to_owned(),
+    }
 }

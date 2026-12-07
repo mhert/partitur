@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use partitur_backend_acp::{AcpBackend, AcpConfig, AcpError, Resolution, ThinkingDisplay};
+use partitur_core::ToolEndpoint;
 use partitur_core::{
     AgentUpdate, Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigCategory,
     ConfigChoice, ConfigId, ConfigOption, ConfigValueId, ModuleEvent, OrchestratorTool,
@@ -76,7 +77,7 @@ impl Fake {
         let endpoints = tool_server.endpoints();
         let lookup = endpoints.clone();
         let (backend, events) = start(
-            Box::new(move |session, role| lookup.endpoint(session, role).url_with_token()),
+            Box::new(move |session, role| lookup.endpoint(session, role)),
             tool_server,
         )
         .expect("the backend starts");
@@ -168,7 +169,7 @@ impl Fake {
 }
 
 /// Looks up the URL of a session's tools.
-type ToolUrl = Box<dyn Fn(&SessionId, ToolRole) -> String + Send + Sync>;
+type ToolUrl = Box<dyn Fn(&SessionId, ToolRole) -> ToolEndpoint + Send + Sync>;
 
 /// The next item, or `None` once the channel closed; fails the test when neither happens
 /// within `wait`.
@@ -1245,9 +1246,10 @@ fn an_orchestrator_session_registers_the_tools_and_a_call_round_trips() {
 }
 
 /// Runs a turn of the `reports-tools` script in `session` and returns the tool server URL the
-/// session was opened with, after checking that the agent's superpowers call reaches the tool
-/// server's calls and that its answer is streamed back.
-fn tools_url_of(fake: &mut Fake, session: &SessionId) -> String {
+/// session was opened with and the `Authorization` header it was given for it, if any, after
+/// checking that the agent's superpowers call reaches the tool server's calls and that its
+/// answer is streamed back.
+fn tools_of(fake: &mut Fake, session: &SessionId) -> (String, Option<String>) {
     fake.prompt(session);
     assert_eq!(fake.next(), update(session, AgentUpdate::TurnStarted));
     let call = fake.next_call();
@@ -1270,48 +1272,60 @@ fn tools_url_of(fake: &mut Fake, session: &SessionId) -> String {
     else {
         panic!("expected the agent's text, got {text:?}");
     };
-    text.strip_suffix(" recorded")
-        .expect("the answer follows the URL")
-        .to_owned()
+    let [url, authorization, answer] = text
+        .lines()
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("the URL, the header and the answer, a line each");
+    assert_eq!(answer, "recorded");
+    let authorization = (authorization != "none").then(|| authorization.to_owned());
+    (url.to_owned(), authorization)
+}
+
+/// Checks that the fake agent playing `reports-tools` under its default name, Claude Code's
+/// adapter's, was given the tools of a session in `role` with the token in the header, and
+/// that the session's URL ends with `suffix`.
+fn assert_claude_is_given_the_header(role: ToolRole, suffix: &str) {
+    let mut fake = Fake::start("reports-tools");
+    let session = fake.create_as(role);
+
+    let (url, authorization) = tools_of(&mut fake, &session);
+
+    let endpoint = fake.endpoints.endpoint(&session, role);
+    assert!(
+        endpoint.url.ends_with(&format!("/{session}{suffix}")),
+        "{endpoint:?}"
+    );
+    assert_eq!(url, endpoint.url);
+    assert_eq!(authorization, Some(endpoint.bearer()));
+}
+
+#[test]
+fn an_agent_partitur_does_not_know_is_given_its_token_in_the_url() {
+    let name = (AGENT_NAME_VAR.to_owned(), "Some Agent".to_owned());
+    let mut fake = Fake::with(only_claude(fake_agent("reports-tools", vec![name])));
+    let session = fake.create_as(ToolRole::Orchestrator);
+
+    let (url, authorization) = tools_of(&mut fake, &session);
+
+    let endpoint = fake.endpoints.endpoint(&session, ToolRole::Orchestrator);
+    assert_eq!(url, endpoint.url_with_token());
+    assert_eq!(authorization, None);
 }
 
 #[test]
 fn a_repository_session_registers_the_tools_too() {
-    let mut fake = Fake::start("reports-tools");
-    let session = fake.create_as(ToolRole::Plain);
-    let url = tools_url_of(&mut fake, &session);
-    let endpoint = fake.endpoints.endpoint(&session, ToolRole::Plain);
-    assert!(
-        endpoint.url.ends_with(&format!("/{session}")),
-        "{endpoint:?}"
-    );
-    assert_eq!(url, endpoint.url_with_token());
+    assert_claude_is_given_the_header(ToolRole::Plain, "");
 }
 
 #[test]
 fn an_orchestrator_session_registers_the_orchestrator_url() {
-    let mut fake = Fake::start("reports-tools");
-    let session = fake.create_as(ToolRole::Orchestrator);
-    let url = tools_url_of(&mut fake, &session);
-    let endpoint = fake.endpoints.endpoint(&session, ToolRole::Orchestrator);
-    assert!(
-        endpoint.url.ends_with(&format!("/{session}/orchestrator")),
-        "{endpoint:?}"
-    );
-    assert_eq!(url, endpoint.url_with_token());
+    assert_claude_is_given_the_header(ToolRole::Orchestrator, "/orchestrator");
 }
 
 #[test]
 fn a_child_session_registers_the_child_url() {
-    let mut fake = Fake::start("reports-tools");
-    let session = fake.create_as(ToolRole::Child);
-    let url = tools_url_of(&mut fake, &session);
-    let endpoint = fake.endpoints.endpoint(&session, ToolRole::Child);
-    assert!(
-        endpoint.url.ends_with(&format!("/{session}/child")),
-        "{endpoint:?}"
-    );
-    assert_eq!(url, endpoint.url_with_token());
+    assert_claude_is_given_the_header(ToolRole::Child, "/child");
 }
 
 #[test]
@@ -3143,7 +3157,7 @@ fn the_tool_guard_outlives_a_running_adapter() {
         gone: gone.clone(),
     };
     let (backend, mut events) =
-        AcpBackend::start(only_claude(adapter), |_, _| String::new(), guard)
+        AcpBackend::start(only_claude(adapter), |_, _| ToolEndpoint::default(), guard)
             .expect("the backend starts");
     let waiter = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -3330,11 +3344,22 @@ fn opencode_is_kept_asking_without_a_notice() {
     }
     assert_eq!(last_rule(&config, "question"), "deny");
     assert_eq!(config["permission"]["*"], "ask");
-    assert_eq!(config["mcp"]["partitur"]["codemode"], false);
-    let url = config["mcp"]["partitur"]["url"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(url.starts_with("http://127.0.0.1:"), "the tools URL: {url}");
+    let endpoint = fake.endpoints.endpoint(&session, ToolRole::Plain);
+    assert_eq!(
+        config["mcp"]["partitur"],
+        serde_json::json!({
+            "type": "remote",
+            "url": endpoint.url,
+            "codemode": false,
+            "oauth": false,
+            "headers": {"Authorization": endpoint.bearer()},
+        })
+    );
+    assert!(
+        endpoint.url.starts_with("http://127.0.0.1:"),
+        "the tools URL: {}",
+        endpoint.url
+    );
     // Nothing is switched to keep it asking.
     assert!(
         !methods(&log).contains(&"session/set_config_option".to_owned()),

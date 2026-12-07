@@ -442,13 +442,25 @@ mod tests {
 
     #[test]
     fn every_v1_session_is_opened_with_the_tool_server() {
-        let url = "http://127.0.0.1:4711/session".to_owned();
-        let servers = crate::protocol::mcp_servers(url.clone());
+        let tools = partitur_core::ToolEndpoint {
+            url: "http://127.0.0.1:4711/session".to_owned(),
+            token: "abc".to_owned(),
+        };
+        let in_url = crate::protocol::mcp_servers(&tools, crate::agent::TokenPlace::Url);
         assert_eq!(
-            translate_servers(&servers),
+            translate_servers(&in_url),
             [one::McpServer::Http(one::McpServerHttp::new(
-                "partitur", url
+                "partitur",
+                "http://127.0.0.1:4711/session/abc"
             ))]
+        );
+        let in_header = crate::protocol::mcp_servers(&tools, crate::agent::TokenPlace::Header);
+        assert_eq!(
+            translate_servers(&in_header),
+            [one::McpServer::Http(
+                one::McpServerHttp::new("partitur", "http://127.0.0.1:4711/session")
+                    .headers(vec![one::HttpHeader::new("Authorization", "Bearer abc")])
+            )]
         );
     }
 

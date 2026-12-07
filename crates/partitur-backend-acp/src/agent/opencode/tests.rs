@@ -468,11 +468,17 @@ fn partiturs_tool_server_is_registered_without_code_mode() {
         None,
         ToolRole::Plain,
         None,
-        Some("http://127.0.0.1:4000/plain"),
+        Some(&at("http://127.0.0.1:4000/plain")),
     ));
     assert_eq!(
         v["mcp"]["partitur"],
-        json!({"type": "remote", "url": "http://127.0.0.1:4000/plain", "codemode": false})
+        json!({
+            "type": "remote",
+            "url": "http://127.0.0.1:4000/plain",
+            "codemode": false,
+            "oauth": false,
+            "headers": {"Authorization": "Bearer abc"},
+        })
     );
 }
 
@@ -489,7 +495,7 @@ fn a_configured_server_is_kept_beside_partiturs() {
         Some(mine),
         ToolRole::Plain,
         None,
-        Some("http://t"),
+        Some(&at("http://t")),
     ));
     assert_eq!(v["mcp"]["other"], json!({"type": "local"}));
     assert_eq!(v["mcp"]["partitur"]["url"], "http://t");
@@ -528,7 +534,7 @@ fn configured_parts_that_are_no_objects_or_lists_are_replaced() {
         Some(mine),
         ToolRole::Plain,
         Some(Path::new("/p.md")),
-        Some("http://t"),
+        Some(&at("http://t")),
     ));
     assert_eq!(v["permission"]["*"], "ask");
     assert_eq!(v["instructions"], json!(["/p.md"]));
@@ -563,7 +569,7 @@ fn process_env_of(
     OpenCode.process_env(&ProcessStart {
         config,
         role,
-        tools_url: "http://tools/s",
+        tools: &at("http://tools/s"),
         inherited: &inherited,
     })
 }
@@ -585,7 +591,7 @@ fn the_process_gets_the_config_content() {
                 None,
                 ToolRole::Orchestrator,
                 Some(file),
-                Some("http://tools/s")
+                Some(&at("http://tools/s"))
             )
         )]
     );
@@ -825,4 +831,33 @@ fn configured_agents_that_are_no_objects_are_replaced() {
         let content = config_content(Some(mine), ToolRole::Plain, None, None);
         assert_eq!(decided(&content, "build", "shell", "x"), "ask", "{mine}");
     }
+}
+
+/// The endpoint at `url` whose token is `abc`.
+fn at(url: &str) -> ToolEndpoint {
+    ToolEndpoint {
+        url: url.to_owned(),
+        token: "abc".to_owned(),
+    }
+}
+
+#[test]
+fn a_configured_entry_of_partiturs_name_is_replaced_whole() {
+    let mine = r#"{"mcp":{"partitur":{"type":"local","headers":{"X":"1"},"oauth":true}}}"#;
+    let v = parsed(&config_content(
+        Some(mine),
+        ToolRole::Plain,
+        None,
+        Some(&at("http://t")),
+    ));
+    assert_eq!(
+        v["mcp"]["partitur"],
+        json!({
+            "type": "remote",
+            "url": "http://t",
+            "codemode": false,
+            "oauth": false,
+            "headers": {"Authorization": "Bearer abc"},
+        })
+    );
 }

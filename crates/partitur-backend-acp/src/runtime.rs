@@ -47,7 +47,7 @@ use futures::channel::mpsc as event_channel;
 use partitur_core::{
     AgentUpdate, Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId,
     ConfigValueId, PermissionId, PermissionOptionId, PromptContent, RequestId, SessionFailure,
-    SessionId, ToolRole,
+    SessionId, ToolEndpoint, ToolRole,
 };
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
@@ -87,8 +87,8 @@ pub type Resolution = HashMap<BackendId, Result<AcpConfig, SessionFailure>>;
 /// The resolved backends as the runtime keeps them.
 type Backends = HashMap<BackendId, Result<Arc<AcpConfig>, SessionFailure>>;
 
-/// Looks up the URL of a session's tools.
-type ToolUrl = Box<dyn Fn(&SessionId, ToolRole) -> String + Send + Sync>;
+/// Looks up where a session reaches its tools, and with which token.
+type ToolEndpoints = Box<dyn Fn(&SessionId, ToolRole) -> ToolEndpoint + Send + Sync>;
 
 /// The number the runtime gives every connection it opens, so a session's newer connection
 /// is told apart from the one it replaced.
@@ -484,8 +484,8 @@ pub(crate) enum Command {
         backend: BackendId,
         /// The session to open.
         start: SessionStart,
-        /// The URL of the session's tools.
-        tools_url: String,
+        /// Where the session reaches its tools, and with which token.
+        tools: ToolEndpoint,
     },
     /// A command for one open session.
     Session {
@@ -541,11 +541,11 @@ impl Reconfigurer {
 pub struct AcpBackend {
     commands: mpsc::UnboundedSender<Command>,
     connections: Connections,
-    /// The URL of a session's tools, by session and tool role.
-    tool_url: ToolUrl,
+    /// Where a session reaches its tools, by session and tool role.
+    tool_endpoint: ToolEndpoints,
     thread: Option<JoinHandle<()>>,
     /// What the sessions' tools need to keep running, such as the tool server behind
-    /// `tool_url`. Kept after the runtime's thread by [`Drop`], which joins that thread first
+    /// `tool_endpoint`. Kept after the runtime's thread by [`Drop`], which joins that thread first
     /// and drops this only then, so no adapter loses its tools while it still runs. It is
     /// type-erased because this crate does not depend on whoever serves the tools.
     tools: Option<Box<dyn Send>>,
@@ -565,7 +565,9 @@ impl AcpBackend {
     /// sessions are opened on. No adapter process runs until a session is created or loaded;
     /// opening one on an id `backends` lacks fails that request with
     /// [`BackendEvent::RequestFailed`]. Every session is opened with
-    /// `tool_url(session, role)` as the URL of its tools.
+    /// `tool_endpoint(session, role)` as the place of its tools: their URL, and the token the
+    /// agent is given to prove it is that session, in a header or in the URL as its profile
+    /// says.
     ///
     /// `tools` is whatever keeps those tools served, such as the tool server. The backend owns
     /// it and drops it only after it shut down, whichever way it is dropped.
@@ -578,19 +580,22 @@ impl AcpBackend {
     /// use std::path::Path;
     ///
     /// use partitur_backend_acp::{AcpBackend, AcpConfig};
-    /// use partitur_core::{Backend, BackendId, RequestId, SessionId, ToolRole};
+    /// use partitur_core::{Backend, BackendId, RequestId, SessionId, ToolEndpoint, ToolRole};
     ///
     /// let claude = BackendId::try_from("claude")?;
     /// let backends = HashMap::from([(claude.clone(), AcpConfig::default())]);
-    /// let tool_url = |session: &SessionId, role: ToolRole| {
+    /// let tool_endpoint = |session: &SessionId, role: ToolRole| {
     ///     let suffix = match role {
     ///         ToolRole::Plain => "",
     ///         ToolRole::Orchestrator => "/orchestrator",
     ///         ToolRole::Child => "/child",
     ///     };
-    ///     format!("http://127.0.0.1:4000/{session}{suffix}")
+    ///     ToolEndpoint {
+    ///         url: format!("http://127.0.0.1:4000/{session}{suffix}"),
+    ///         token: "a-secret-of-this-session".to_owned(),
+    ///     }
     /// };
-    /// let (backend, events) = AcpBackend::start(backends, tool_url, ())?;
+    /// let (backend, events) = AcpBackend::start(backends, tool_endpoint, ())?;
     /// backend.new_session(
     ///     RequestId(1),
     ///     SessionId::new(),
@@ -611,7 +616,7 @@ impl AcpBackend {
     /// cannot be spawned.
     pub fn start<S: BuildHasher>(
         backends: HashMap<BackendId, AcpConfig, S>,
-        tool_url: impl Fn(&SessionId, ToolRole) -> String + Send + Sync + 'static,
+        tool_endpoint: impl Fn(&SessionId, ToolRole) -> ToolEndpoint + Send + Sync + 'static,
         tools: impl Send + 'static,
     ) -> Result<(Self, event_channel::UnboundedReceiver<BackendEvent>), AcpError> {
         if backends.is_empty() {
@@ -624,7 +629,7 @@ impl AcpBackend {
         // Known before the runtime sees its first command, so no open is ever held.
         let (resolved, receiver) = oneshot::channel();
         let _ = resolved.send(resolution);
-        Self::launch(receiver, tool_url, tools)
+        Self::launch(receiver, tool_endpoint, tools)
     }
 
     /// Starts the runtime thread like [`AcpBackend::start`], but with backends that are only
@@ -642,7 +647,7 @@ impl AcpBackend {
     /// [`AcpError::Spawn`] when the resolver's or the runtime's thread cannot be spawned.
     pub fn start_deferred(
         resolve: impl FnOnce() -> Resolution + Send + 'static,
-        tool_url: impl Fn(&SessionId, ToolRole) -> String + Send + Sync + 'static,
+        tool_endpoint: impl Fn(&SessionId, ToolRole) -> ToolEndpoint + Send + Sync + 'static,
         tools: impl Send + 'static,
     ) -> Result<(Self, event_channel::UnboundedReceiver<BackendEvent>), AcpError> {
         let (resolved, resolution) = oneshot::channel();
@@ -653,13 +658,13 @@ impl AcpBackend {
                 let _ = resolved.send(resolve());
             })
             .map_err(AcpError::Spawn)?;
-        Self::launch(resolution, tool_url, tools)
+        Self::launch(resolution, tool_endpoint, tools)
     }
 
     /// Starts the runtime thread, which learns its backends from `resolution`.
     fn launch(
         resolution: oneshot::Receiver<Resolution>,
-        tool_url: impl Fn(&SessionId, ToolRole) -> String + Send + Sync + 'static,
+        tool_endpoint: impl Fn(&SessionId, ToolRole) -> ToolEndpoint + Send + Sync + 'static,
         tools: impl Send + 'static,
     ) -> Result<(Self, event_channel::UnboundedReceiver<BackendEvent>), AcpError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -684,7 +689,7 @@ impl AcpBackend {
             Self {
                 commands,
                 connections,
-                tool_url: Box::new(tool_url),
+                tool_endpoint: Box::new(tool_endpoint),
                 thread: Some(thread),
                 tools: Some(Box::new(tools)),
             },
@@ -722,13 +727,13 @@ impl AcpBackend {
             .inspect_err(|_| tracing::error!("the ACP runtime thread panicked"));
     }
 
-    /// Queues opening `start` on `backend`, with the URL of its tools.
+    /// Queues opening `start` on `backend`, with the place of its tools.
     fn open(&self, backend: &BackendId, start: SessionStart) -> Result<(), BackendError> {
-        let tools_url = (self.tool_url)(&start.session, start.role);
+        let tools = (self.tool_endpoint)(&start.session, start.role);
         self.send(Command::Open {
             backend: backend.clone(),
             start,
-            tools_url,
+            tools,
         })
     }
 
@@ -893,7 +898,7 @@ impl Sessions {
         events: &Events,
         config: &Arc<AcpConfig>,
         start: SessionStart,
-        tools_url: String,
+        tools: ToolEndpoint,
         uninstructed: bool,
     ) {
         let reporter = connections.claim(start.session.clone(), events.clone());
@@ -910,7 +915,7 @@ impl Sessions {
             receiver,
             reporter.clone(),
             Arc::clone(&self.permission_ids),
-            tools_url,
+            tools,
             uninstructed,
         ));
         self.owners.insert(task.id(), Owner { request, reporter });
@@ -923,8 +928,8 @@ struct Held {
     backend: BackendId,
     /// The session to open.
     start: SessionStart,
-    /// The URL of the session's tools.
-    tools_url: String,
+    /// Where the session reaches its tools, and with which token.
+    tools: ToolEndpoint,
 }
 
 /// The runtime's main loop: spawns a task per opened session, routes commands to it and
@@ -955,7 +960,7 @@ async fn run(
             while let Some(Held {
                 backend,
                 start,
-                tools_url,
+                tools,
             }) = held.pop_front()
             {
                 match backends.get(&backend) {
@@ -969,7 +974,7 @@ async fn run(
                             &events,
                             config,
                             start,
-                            tools_url,
+                            tools,
                             uninstructed,
                         );
                     }
@@ -998,8 +1003,8 @@ async fn run(
                 backends = Some(resolved);
             }
             command = commands.recv(), if deadline.is_none() => match command {
-                Some(Command::Open { backend, start, tools_url }) => {
-                    held.push_back(Held { backend, start, tools_url });
+                Some(Command::Open { backend, start, tools }) => {
+                    held.push_back(Held { backend, start, tools });
                 }
                 Some(Command::Reconfigure(resolution)) => {
                     // Known backends end the wait for a pending resolution, which is ignored.

@@ -16,7 +16,7 @@ use partitur_backend_acp::{AcpBackend, AcpConfig};
 use partitur_core::{
     Backend as _, BackendEntry, BackendEvent, BackendId, ConfigEdit, ConfigEvent, ConfigFile as _,
     ConfigFileError, ConfigRequestId, ConfigSnapshot, Fingerprint, ProcessEnv, RequestId,
-    SessionFailure, SessionId, Thinking, ToolRole, WriteRefusal,
+    SessionFailure, SessionId, Thinking, ToolEndpoint, ToolRole, WriteRefusal,
 };
 use tempfile::TempDir;
 
@@ -632,8 +632,12 @@ fn open_failure(
 fn a_valid_write_reconfigures_the_runtime() {
     let folder = Folder::new();
     let started = HashMap::from([(id("claude"), AcpConfig::default())]);
-    let (acp, mut backend_events) =
-        AcpBackend::start(started, |_: &SessionId, _: ToolRole| String::new(), ()).unwrap();
+    let (acp, mut backend_events) = AcpBackend::start(
+        started,
+        |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
+        (),
+    )
+    .unwrap();
     let (port, mut events) = folder.port_at(folder.path(), Some(acp.reconfigurer()));
     let other = id("other");
     assert_eq!(
@@ -667,8 +671,12 @@ fn a_refused_write_leaves_the_runtime_alone() {
     let folder = Folder::new();
     folder.write(VALID);
     let started = HashMap::from([(id("claude"), AcpConfig::default())]);
-    let (acp, mut backend_events) =
-        AcpBackend::start(started, |_: &SessionId, _: ToolRole| String::new(), ()).unwrap();
+    let (acp, mut backend_events) = AcpBackend::start(
+        started,
+        |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
+        (),
+    )
+    .unwrap();
     let (port, mut events) = folder.port_at(folder.path(), Some(acp.reconfigurer()));
 
     write(
@@ -691,8 +699,12 @@ fn a_valid_read_reconfigures_the_runtime() {
     let folder = Folder::new();
     folder.write(VALID);
     let started = HashMap::from([(id("claude"), AcpConfig::default())]);
-    let (acp, mut backend_events) =
-        AcpBackend::start(started, |_: &SessionId, _: ToolRole| String::new(), ()).unwrap();
+    let (acp, mut backend_events) = AcpBackend::start(
+        started,
+        |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
+        (),
+    )
+    .unwrap();
     let (port, mut events) = folder.port_at(folder.path(), Some(acp.reconfigurer()));
 
     read(&port, &mut events).unwrap();
@@ -710,8 +722,12 @@ fn a_valid_read_reconfigures_the_runtime() {
 fn a_missing_file_reconfigures_the_runtime_to_the_builtin_backend() {
     let folder = Folder::new();
     let started = HashMap::from([(id("other"), AcpConfig::default())]);
-    let (acp, mut backend_events) =
-        AcpBackend::start(started, |_: &SessionId, _: ToolRole| String::new(), ()).unwrap();
+    let (acp, mut backend_events) = AcpBackend::start(
+        started,
+        |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
+        (),
+    )
+    .unwrap();
     let (port, mut events) = folder.port_at(folder.path(), Some(acp.reconfigurer()));
 
     read(&port, &mut events).unwrap();

@@ -55,7 +55,7 @@
 use std::path::Path;
 
 use agent_client_protocol::v2::schema as two;
-use partitur_core::{TOOL_SERVER, ToolRole};
+use partitur_core::{TOOL_SERVER, ToolEndpoint, ToolRole};
 use serde_json::{Map, Value};
 
 use super::{AgentProfile, Asking, ProcessStart, partiturs_tool_names};
@@ -132,7 +132,7 @@ impl AgentProfile for OpenCode {
             configured.as_deref(),
             start.role,
             file.as_deref(),
-            Some(start.tools_url),
+            Some(start.tools),
         );
         vec![(CONFIG_CONTENT_VAR.to_owned(), content)]
     }
@@ -166,8 +166,10 @@ impl AgentProfile for OpenCode {
 /// The JSON of [`CONFIG_CONTENT_VAR`] for a session in `role`: `configured`, the value the
 /// variable already has, if it is a JSON object (an empty or blank one counts as none, anything
 /// else is replaced, with a warning), with Partitur's permissions, `instructions_file` appended
-/// to `instructions` when there is one, and, when `tools_url` is given, `mcp.<TOOL_SERVER>` set
-/// to the remote server at that URL with Code Mode off.
+/// to `instructions` when there is one, and, when `tools` is given, `mcp.<TOOL_SERVER>` set
+/// to the remote server at its URL with Code Mode off, the session's token in its
+/// `Authorization` header and `oauth` off, since opencode otherwise tries OAuth against a
+/// remote server. A configured server of that name is replaced whole.
 ///
 /// opencode turns one configuration's `permission` object, in its keys' order, and then its
 /// `permissions` rule list into one list of rules, of which the last that matches a call
@@ -193,7 +195,7 @@ pub(crate) fn config_content(
     configured: Option<&str>,
     role: ToolRole,
     instructions_file: Option<&Path>,
-    tools_url: Option<&str>,
+    tools: Option<&ToolEndpoint>,
 ) -> String {
     let configured = configured.filter(|configured| !configured.trim().is_empty());
     let mut config = match configured.map(serde_json::from_str::<Value>) {
@@ -246,9 +248,15 @@ pub(crate) fn config_content(
         instructions.push(Value::from(file.to_string_lossy()));
         config.insert("instructions".to_owned(), Value::Array(instructions));
     }
-    if let Some(url) = tools_url {
+    if let Some(tools) = tools {
         let mut mcp = taken_object(&mut config, "mcp");
-        let server = serde_json::json!({"type": "remote", "url": url, "codemode": false});
+        let server = serde_json::json!({
+            "type": "remote",
+            "url": tools.url,
+            "codemode": false,
+            "oauth": false,
+            "headers": {"Authorization": tools.bearer()},
+        });
         mcp.insert(TOOL_SERVER.to_owned(), server);
         config.insert("mcp".to_owned(), Value::Object(mcp));
     }

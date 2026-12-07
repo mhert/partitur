@@ -35,12 +35,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::v2::schema::{
-    self, ContentBlock, McpServer, McpServerHttp, SessionConfigOption,
+    self, ContentBlock, HttpHeader, McpServer, McpServerHttp, SessionConfigOption,
 };
-use partitur_core::{AgentUpdate, TOOL_SERVER};
+use partitur_core::{AgentUpdate, TOOL_SERVER, ToolEndpoint};
 use tokio::sync::mpsc;
 
-use crate::agent::{AgentProfile, Asking};
+use crate::agent::{AgentProfile, Asking, TokenPlace};
 use crate::connection::{
     Ending, Gate, Open, Opening, SessionCommand, Shared, admit, asking_settings, config_change,
     notice_if_uninstructed, notice_unless_asking, open_gate, opened, respond_permission,
@@ -141,9 +141,19 @@ pub(crate) trait Protocol: Clone + Send + Sync + 'static {
     fn closed(&self) -> impl Future<Output = ()> + Send;
 }
 
-/// The MCP servers a session is opened with: Partitur's tool server at `tools_url`.
-pub(crate) fn mcp_servers(tools_url: String) -> Vec<McpServer> {
-    vec![McpServer::Http(McpServerHttp::new(TOOL_SERVER, tools_url))]
+/// The name of the header that carries a session's token.
+const AUTHORIZATION: &str = "Authorization";
+
+/// The MCP servers a session is opened with: Partitur's tool server at `tools`, with the
+/// session's token where `place` says: as the bearer token of the entry's `Authorization`
+/// header, or as the last segment of its URL, then with no header.
+pub(crate) fn mcp_servers(tools: &ToolEndpoint, place: TokenPlace) -> Vec<McpServer> {
+    let server = match place {
+        TokenPlace::Header => McpServerHttp::new(TOOL_SERVER, tools.url.clone())
+            .headers(vec![HttpHeader::new(AUTHORIZATION, tools.bearer())]),
+        TokenPlace::Url => McpServerHttp::new(TOOL_SERVER, tools.url_with_token()),
+    };
+    vec![McpServer::Http(server)]
 }
 
 /// The connection's main task, once the agent with `profile` answered `initialize`: opens the
@@ -163,7 +173,7 @@ pub(crate) async fn drive<P: Protocol, R: Answer>(
 ) -> Result<Ending, agent_client_protocol::Error> {
     let open = opening.open.clone();
     let servers = if profile.registers_tools_in_session() {
-        mcp_servers(opening.tools_url.clone())
+        mcp_servers(&opening.tools, profile.token_place())
     } else {
         Vec::new()
     };
@@ -640,7 +650,7 @@ mod tests {
                 Sent::Open(OpenSession {
                     open: Open::New,
                     cwd: PathBuf::from("/work"),
-                    mcp_servers: mcp_servers("http://tools".to_owned()),
+                    mcp_servers: mcp_servers(&opening.tools, TokenPlace::Url),
                 }),
                 Sent::Config("mode".to_owned(), "default".to_owned()),
                 Sent::Config("model".to_owned(), "opus".to_owned()),
@@ -855,12 +865,32 @@ mod tests {
         ));
     }
 
+    fn tools() -> ToolEndpoint {
+        ToolEndpoint {
+            url: "http://127.0.0.1:9/s".into(),
+            token: "abc".into(),
+        }
+    }
+
     #[test]
-    fn every_session_is_opened_with_the_tool_server() {
-        let url = "http://127.0.0.1:4711/session".to_owned();
+    fn the_header_form_keeps_the_url_and_adds_the_bearer_header() {
         assert_eq!(
-            mcp_servers(url.clone()),
-            [McpServer::Http(McpServerHttp::new("partitur", url))]
+            mcp_servers(&tools(), TokenPlace::Header),
+            [McpServer::Http(
+                McpServerHttp::new("partitur", "http://127.0.0.1:9/s")
+                    .headers(vec![HttpHeader::new("Authorization", "Bearer abc")])
+            )]
+        );
+    }
+
+    #[test]
+    fn the_url_form_ends_the_url_with_the_token_and_sends_no_header() {
+        assert_eq!(
+            mcp_servers(&tools(), TokenPlace::Url),
+            [McpServer::Http(McpServerHttp::new(
+                "partitur",
+                "http://127.0.0.1:9/s/abc"
+            ))]
         );
     }
 }

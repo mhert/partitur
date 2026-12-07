@@ -55,7 +55,7 @@ pub(crate) mod generic;
 pub(crate) mod opencode;
 
 use agent_client_protocol::v2::schema as two;
-use partitur_core::{TOOL_SERVER, ToolName, ToolRole, workflow};
+use partitur_core::{TOOL_SERVER, ToolEndpoint, ToolName, ToolRole, workflow};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -86,8 +86,8 @@ pub(crate) struct ProcessStart<'a> {
     pub(crate) config: &'a AcpConfig,
     /// The part the session plays.
     pub(crate) role: ToolRole,
-    /// The URL of the session's tools.
-    pub(crate) tools_url: &'a str,
+    /// Where the session reaches its tools, and with which token.
+    pub(crate) tools: &'a ToolEndpoint,
     /// The value a variable has in Partitur's own environment.
     pub(crate) inherited: &'a dyn Fn(&str) -> Option<String>,
 }
@@ -104,6 +104,16 @@ impl ProcessStart<'_> {
             .map(|(_, value)| value.clone())
             .or_else(|| (self.inherited)(var))
     }
+}
+
+/// Where an agent is given the token of its session's tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TokenPlace {
+    /// In the `Authorization` header of the tool server's entry, as a bearer token. Only for
+    /// an agent known to send an entry's headers on.
+    Header,
+    /// As the last segment of the tool server's URL, which no agent can drop.
+    Url,
 }
 
 /// What Partitur does differently for one agent. Every hook has the behaviour of an agent that
@@ -142,6 +152,13 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
     /// for an agent that learns of it from its process environment instead (opencode).
     fn registers_tools_in_session(&self) -> bool {
         true
+    }
+
+    /// Where the agent is given its session's token when the tool server is named in the
+    /// requests that open a session. By default in the URL: an agent that is not known to send
+    /// the entry's headers on must keep its tools.
+    fn token_place(&self) -> TokenPlace {
+        TokenPlace::Url
     }
 
     /// The `_meta` of `session/new` and `session/resume` for a session in `role` (Claude's

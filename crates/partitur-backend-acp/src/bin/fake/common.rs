@@ -82,15 +82,44 @@ pub fn tool_title() -> String {
     "Read README.md".to_owned()
 }
 
-/// A client of the MCP tool server at an `http://{host}:{port}/{path}` URL.
+/// The name of the header a tool server's token comes in.
+const AUTHORIZATION: &str = "Authorization";
+
+/// The tool server a session was opened with: its `http://{host}:{port}/{path}` URL and the
+/// value of the `Authorization` header its entry carried, if it carried one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Tools {
+    /// The server's URL.
+    pub url: String,
+    /// The value of the entry's `Authorization` header.
+    pub authorization: Option<String>,
+}
+
+impl Tools {
+    /// The server at `url` with the header named `Authorization`, in any case, among
+    /// `headers`, each a name and its value.
+    pub fn new<'h>(url: &str, headers: impl IntoIterator<Item = (&'h str, &'h str)>) -> Self {
+        let authorization = headers
+            .into_iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(AUTHORIZATION))
+            .map(|(_, value)| value.to_owned());
+        Self {
+            url: url.to_owned(),
+            authorization,
+        }
+    }
+}
+
+/// A client of an MCP tool server, which sends the server's `Authorization` header with
+/// every call, as an agent does.
 pub struct McpClient<'a> {
-    url: &'a str,
+    tools: &'a Tools,
 }
 
 impl<'a> McpClient<'a> {
-    /// A client of the tool server at `url`.
-    pub fn new(url: &'a str) -> Self {
-        Self { url }
+    /// A client of the tool server `tools`.
+    pub fn new(tools: &'a Tools) -> Self {
+        Self { tools }
     }
 
     /// Calls `propose_children`, proposing the children `api` and `web`, and returns the text
@@ -123,26 +152,33 @@ impl<'a> McpClient<'a> {
             "method": "tools/call",
             "params": {"name": name, "arguments": arguments},
         });
-        let response = post(self.url, &call.to_string())
+        let response = post(self.tools, &call.to_string())
             .await
             .map_err(|error| format!("the tool call failed: {error}"))?;
         result_text(&response)
     }
 }
 
-/// POSTs `body` as JSON to `url`, an `http://` URL, and returns the whole raw response.
+/// POSTs `body` as JSON to the URL of `tools`, an `http://` URL, with its `Authorization`
+/// header if it has one, and returns the whole raw response.
 ///
 /// # Errors
 ///
 /// Returns the I/O error of the exchange, or an invalid-input error for a URL that is not
 /// `http://{host}:{port}/{path}`.
-async fn post(url: &str, body: &str) -> io::Result<Vec<u8>> {
-    let (host, path) = url
+async fn post(tools: &Tools, body: &str) -> io::Result<Vec<u8>> {
+    let (host, path) = tools
+        .url
         .strip_prefix("http://")
         .and_then(|rest| rest.split_once('/'))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, url.to_owned()))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, tools.url.clone()))?;
+    let authorization = tools
+        .authorization
+        .as_ref()
+        .map(|value| format!("{AUTHORIZATION}: {value}\r\n"))
+        .unwrap_or_default();
     let request = format!(
-        "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+        "POST /{path} HTTP/1.1\r\nHost: {host}\r\n{authorization}Content-Type: application/json\r\n\
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );

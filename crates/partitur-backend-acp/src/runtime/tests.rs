@@ -123,9 +123,10 @@ fn tool_server_guard_drops_after_sessions_close() {
         let slot = Arc::new(Mutex::new(None::<Witness>));
         let guard = Guard(slot.clone());
         let (backend, events) = if deferred {
-            AcpBackend::start_deferred(claude_not_on_path, |_, _| String::new(), guard).unwrap()
+            AcpBackend::start_deferred(claude_not_on_path, |_, _| ToolEndpoint::default(), guard)
+                .unwrap()
         } else {
-            AcpBackend::start(missing_agent(), |_, _| String::new(), guard).unwrap()
+            AcpBackend::start(missing_agent(), |_, _| ToolEndpoint::default(), guard).unwrap()
         };
         *lock(&slot) = Some(Witness {
             events,
@@ -147,7 +148,7 @@ fn tool_server_guard_drops_after_sessions_close() {
 #[test]
 fn commands_after_shutdown_return_unavailable() {
     let (mut backend, _events) =
-        AcpBackend::start(missing_agent(), |_, _| String::new(), ()).unwrap();
+        AcpBackend::start(missing_agent(), |_, _| ToolEndpoint::default(), ()).unwrap();
     backend.stop();
     let session = SessionId::new();
     let cwd = Path::new("/work");
@@ -183,7 +184,8 @@ fn commands_after_shutdown_return_unavailable() {
 
 #[test]
 fn commands_for_a_session_that_is_not_open_are_rejected() {
-    let (backend, _events) = AcpBackend::start(missing_agent(), |_, _| String::new(), ()).unwrap();
+    let (backend, _events) =
+        AcpBackend::start(missing_agent(), |_, _| ToolEndpoint::default(), ()).unwrap();
     let session = SessionId::new();
     let unknown = Err(BackendError::UnknownSession(session.clone()));
     assert_eq!(backend.prompt(session.clone(), Vec::new()), unknown);
@@ -206,7 +208,7 @@ fn commands_for_a_session_that_is_not_open_are_rejected() {
 #[test]
 fn an_agent_that_cannot_start_fails_the_request() {
     let (backend, mut events) =
-        AcpBackend::start(missing_agent(), |_, _| String::new(), ()).unwrap();
+        AcpBackend::start(missing_agent(), |_, _| ToolEndpoint::default(), ()).unwrap();
     let created = SessionId::new();
     let loaded = SessionId::new();
     backend
@@ -255,7 +257,7 @@ fn an_agent_that_cannot_start_fails_the_request() {
 #[test]
 fn a_command_for_a_live_session_is_queued() {
     let (backend, mut events) =
-        AcpBackend::start(missing_agent(), |_, _| String::new(), ()).unwrap();
+        AcpBackend::start(missing_agent(), |_, _| ToolEndpoint::default(), ()).unwrap();
     let session = SessionId::new();
     // Stands in for a session whose connection is up; the runtime has no route for it
     // and drops the command, as it does for a connection that just ended.
@@ -273,7 +275,7 @@ fn a_command_for_a_live_session_is_queued() {
 #[test]
 fn closing_a_session_the_backend_never_opened_is_no_error() {
     let (backend, mut events) =
-        AcpBackend::start(missing_agent(), |_, _| String::new(), ()).unwrap();
+        AcpBackend::start(missing_agent(), |_, _| ToolEndpoint::default(), ()).unwrap();
     assert_eq!(backend.close_session(SessionId::new()), Ok(()));
     backend.shutdown();
     assert_eq!(next_event(&mut events), None);
@@ -296,7 +298,7 @@ fn an_event_nobody_receives_is_dropped() {
 #[test]
 fn dropping_the_backend_shuts_the_runtime_down() {
     let (backend, mut events) =
-        AcpBackend::start(missing_agent(), |_, _| String::new(), ()).unwrap();
+        AcpBackend::start(missing_agent(), |_, _| ToolEndpoint::default(), ()).unwrap();
     let registry = Arc::clone(&backend.connections.0);
     drop(backend);
     // The runtime thread was joined, so it no longer holds the registry.
@@ -306,7 +308,7 @@ fn dropping_the_backend_shuts_the_runtime_down() {
 
 #[test]
 fn start_with_no_backends_is_an_error() {
-    let started = AcpBackend::start(HashMap::new(), |_, _| String::new(), ());
+    let started = AcpBackend::start(HashMap::new(), |_, _| ToolEndpoint::default(), ());
     assert!(matches!(started, Err(AcpError::NoBackends)));
     assert_eq!(AcpError::NoBackends.to_string(), "no backend is configured");
 }
@@ -794,7 +796,10 @@ fn every_session_is_opened_with_the_url_the_lookup_gives_for_its_role() {
     let backend = AcpBackend {
         commands,
         connections: Connections::default(),
-        tool_url: Box::new(|session, role| format!("http://tools/{session}/{role:?}")),
+        tool_endpoint: Box::new(|session, role| ToolEndpoint {
+            url: format!("http://tools/{session}/{role:?}"),
+            token: format!("token of {session}"),
+        }),
         thread: None,
         tools: None,
     };
@@ -831,14 +836,17 @@ fn every_session_is_opened_with_the_url_the_lookup_gives_for_its_role() {
     ] {
         assert!(matches!(
             queued.try_recv(),
-            Ok(Command::Open { tools_url, .. }) if tools_url == format!("http://tools/{session}/{role}")
+            Ok(Command::Open { tools, .. })
+                if tools.url == format!("http://tools/{session}/{role}")
+                    && tools.token == format!("token of {session}")
         ));
     }
 }
 
 #[test]
 fn the_backend_shows_its_connections_in_debug_output() {
-    let (backend, _events) = AcpBackend::start(missing_agent(), |_, _| String::new(), ()).unwrap();
+    let (backend, _events) =
+        AcpBackend::start(missing_agent(), |_, _| ToolEndpoint::default(), ()).unwrap();
     assert!(format!("{backend:?}").starts_with("AcpBackend { connections: "));
     backend.shutdown();
 }
@@ -880,7 +888,7 @@ fn failed(request: u64, session: &SessionId, reason: &str) -> BackendEvent {
 #[test]
 fn a_backend_that_failed_to_resolve_fails_its_open_with_the_reason() {
     let (backend, mut events) =
-        AcpBackend::start_deferred(claude_not_on_path, |_, _| String::new(), ()).unwrap();
+        AcpBackend::start_deferred(claude_not_on_path, |_, _| ToolEndpoint::default(), ()).unwrap();
     let session = SessionId::new();
     create(&backend, 1, &session);
     assert_eq!(
@@ -899,7 +907,7 @@ fn shutdown_while_the_backends_resolve_does_not_wait_for_them() {
             let _ = released.recv();
             claude_not_on_path()
         },
-        |_, _| String::new(),
+        |_, _| ToolEndpoint::default(),
         (),
     )
     .unwrap();
@@ -920,7 +928,7 @@ fn opens_held_until_the_backends_resolve_run_in_order_without_closed_sessions() 
             let _ = released.recv();
             claude_not_on_path()
         },
-        |_, _| String::new(),
+        |_, _| ToolEndpoint::default(),
         (),
     )
     .unwrap();
@@ -962,7 +970,8 @@ fn opens_held_until_the_backends_resolve_run_in_order_without_closed_sessions() 
 fn a_resolver_that_gave_up_leaves_every_backend_unconfigured() {
     let (resolved, resolution) = oneshot::channel();
     drop(resolved);
-    let (backend, mut events) = AcpBackend::launch(resolution, |_, _| String::new(), ()).unwrap();
+    let (backend, mut events) =
+        AcpBackend::launch(resolution, |_, _| ToolEndpoint::default(), ()).unwrap();
     let session = SessionId::new();
     create(&backend, 1, &session);
     assert_eq!(
@@ -976,7 +985,7 @@ fn a_resolver_that_gave_up_leaves_every_backend_unconfigured() {
 #[test]
 fn a_backend_the_resolution_lacks_is_not_configured() {
     let (backend, mut events) =
-        AcpBackend::start_deferred(Resolution::new, |_, _| String::new(), ()).unwrap();
+        AcpBackend::start_deferred(Resolution::new, |_, _| ToolEndpoint::default(), ()).unwrap();
     let session = SessionId::new();
     create(&backend, 1, &session);
     assert_eq!(
@@ -989,7 +998,7 @@ fn a_backend_the_resolution_lacks_is_not_configured() {
 #[test]
 fn a_reconfigure_after_the_runtime_stopped_does_nothing() {
     let (backend, mut events) =
-        AcpBackend::start(missing_agent(), |_, _| String::new(), ()).unwrap();
+        AcpBackend::start(missing_agent(), |_, _| ToolEndpoint::default(), ()).unwrap();
     let reconfigurer = backend.reconfigurer();
     let copy = reconfigurer.clone();
     backend.shutdown();
@@ -1002,7 +1011,7 @@ fn a_reconfigure_after_the_runtime_stopped_does_nothing() {
 fn a_reconfigure_writes_the_new_instructions_folders_before_later_opens() {
     let dir = fresh_dir();
     let (backend, mut events) =
-        AcpBackend::start(missing_agent(), |_, _| String::new(), ()).unwrap();
+        AcpBackend::start(missing_agent(), |_, _| ToolEndpoint::default(), ()).unwrap();
     let mut config = missing_agent().remove(&claude()).unwrap();
     config.instructions_dir = Some(dir.clone());
     backend

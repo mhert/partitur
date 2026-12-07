@@ -154,7 +154,7 @@ use tokio::sync::Notify;
 #[path = "fake/common.rs"]
 mod common;
 
-use common::{McpClient, agent_name, invalid_params, log_method, stdio, tool_title};
+use common::{McpClient, Tools, agent_name, invalid_params, log_method, stdio, tool_title};
 
 /// The name the agent gives itself unless `PARTITUR_FAKE_AGENT_NAME` names another: that of
 /// Claude Code's ACP adapter.
@@ -291,7 +291,7 @@ struct Fake {
     /// Signalled when the agent should close the connection and exit.
     exit: Notify,
     /// The URL of the first HTTP MCP server the session was opened with.
-    tools_url: Mutex<Option<String>>,
+    tools: Mutex<Option<Tools>>,
     /// How many widget tool calls the agent made.
     widget_calls: AtomicUsize,
     /// Whether the agent reported its MCP server connected.
@@ -306,7 +306,7 @@ impl Fake {
             script,
             cancelled: Notify::new(),
             exit: Notify::new(),
-            tools_url: Mutex::new(None),
+            tools: Mutex::new(None),
             widget_calls: AtomicUsize::new(0),
             connected: AtomicBool::new(false),
             tool_lists: AtomicUsize::new(0),
@@ -330,21 +330,23 @@ impl Fake {
         format!("w{}", self.widget_calls.fetch_add(1, Ordering::SeqCst) + 1)
     }
 
-    /// Remembers the first HTTP server in `servers`, if any.
+    /// Remembers the first HTTP server in `servers`, if any, with its `Authorization` header.
     fn remember_tools(&self, servers: &[McpServer]) {
-        let url = servers.iter().find_map(|server| match server {
-            McpServer::Http(http) => Some(http.url.clone()),
+        let tools = servers.iter().find_map(|server| match server {
+            McpServer::Http(http) => Some(Tools::new(
+                &http.url,
+                http.headers
+                    .iter()
+                    .map(|header| (header.name.as_str(), header.value.as_str())),
+            )),
             _ => None, // coverage: Partitur's connection registers only an HTTP server
         });
-        *self
-            .tools_url
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = url;
+        *self.tools.lock().unwrap_or_else(PoisonError::into_inner) = tools;
     }
 
-    /// The remembered tool server URL.
-    fn tools_url(&self) -> Option<String> {
-        self.tools_url
+    /// The remembered tool server.
+    fn tools(&self) -> Option<Tools> {
+        self.tools
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -885,8 +887,8 @@ async fn answer_late(
 /// The `orchestrates` turn: proposes children through the tool server, if the session has
 /// one, and streams what it answered.
 async fn orchestrate(cx: ConnectionTo<Client>, fake: Arc<Fake>, session: SessionId) -> Result {
-    let text = match fake.tools_url() {
-        Some(url) => McpClient::new(&url)
+    let text = match fake.tools() {
+        Some(tools) => McpClient::new(&tools)
             .propose_children()
             .await
             .unwrap_or_else(|error| error),
@@ -897,13 +899,19 @@ async fn orchestrate(cx: ConnectionTo<Client>, fake: Arc<Fake>, session: Session
 }
 
 /// The `reports-tools` turn: reports the start of brainstorming through the tool server and
-/// streams the server's URL with what it answered.
+/// streams three lines: the server's URL, the `Authorization` header it was given for it or
+/// `none`, and what the server answered.
 async fn report_tools(cx: ConnectionTo<Client>, fake: Arc<Fake>, session: SessionId) -> Result {
-    let url = fake.tools_url().unwrap_or_default();
-    let answer = McpClient::new(&url)
+    let tools = fake.tools().unwrap_or_default();
+    let answer = McpClient::new(&tools)
         .call_tool("superpowers_v7_start_brainstorming", json!({}))
         .await;
-    let text = format!("{url} {}", answer.unwrap_or_else(|error| error));
+    let text = format!(
+        "{}\n{}\n{}",
+        tools.url,
+        tools.authorization.as_deref().unwrap_or("none"),
+        answer.unwrap_or_else(|error| error)
+    );
     let answer = SessionUpdate::AgentMessageChunk(chunk(AGENT_MESSAGE, &text));
     notify_all(&cx, &session, [answer, idle(Some(StopReason::EndTurn))])
 }

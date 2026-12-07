@@ -178,7 +178,7 @@ fn the_instructions_folder_follows_the_role() {
     let env = Copilot.process_env(&ProcessStart {
         config: &config,
         role: partitur_core::ToolRole::Child,
-        tools_url: "http://tools",
+        tools: &partitur_core::ToolEndpoint::default(),
         inherited: &inherited,
     });
     assert_eq!(

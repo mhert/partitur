@@ -119,7 +119,7 @@ use tokio::sync::{Notify, oneshot};
 #[path = "fake/common.rs"]
 mod common;
 
-use common::{McpClient, agent_name, invalid_params, log_method, stdio, tool_title};
+use common::{McpClient, Tools, agent_name, invalid_params, log_method, stdio, tool_title};
 use partitur_backend_acp::{INSTRUCTIONS_DIRS_VAR, INSTRUCTIONS_FILE};
 
 /// The id every created session gets.
@@ -270,7 +270,7 @@ impl Config {
 /// The agent's config, shared by its handlers.
 type Shared = Arc<Mutex<Config>>;
 /// The URL of the HTTP MCP server the session was opened with, once it was.
-type ToolsUrl = Arc<Mutex<Option<String>>>;
+type ToolsUrl = Arc<Mutex<Option<Tools>>>;
 
 #[tokio::main]
 async fn main() -> std::result::Result<(), Box<dyn Error>> {
@@ -371,10 +371,16 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Remembers the first HTTP server in `servers` in `url`, if there is one.
+/// Remembers the first HTTP server in `servers` in `url`, if there is one, with its
+/// `Authorization` header.
 fn remember(url: &ToolsUrl, servers: &[McpServer]) {
     let http = servers.iter().find_map(|server| match server {
-        McpServer::Http(http) => Some(http.url.clone()),
+        McpServer::Http(http) => Some(Tools::new(
+            &http.url,
+            http.headers
+                .iter()
+                .map(|header| (header.name.as_str(), header.value.as_str())),
+        )),
         _ => None, // coverage: Partitur's connection registers only an HTTP server
     });
     if let Ok(mut url) = url.lock() {
@@ -505,10 +511,10 @@ fn prompt(
         }
         Script::Lingers => cx.spawn(linger(cx.clone(), waits.cancelled, session, responder)),
         Script::Orchestrates => {
-            let url = waits.tools_url.lock().ok().and_then(|url| url.clone());
+            let tools = waits.tools_url.lock().ok().and_then(|tools| tools.clone());
             cx.spawn(orchestrate(
                 cx.clone(),
-                url.unwrap_or_default(),
+                tools.unwrap_or_default(),
                 session,
                 responder,
             ))
@@ -674,10 +680,10 @@ async fn ask(
 }
 
 /// The `orchestrates` turn: asks permission for its call of `propose_children`, then calls
-/// the tool on the server at `url` if allowed.
+/// the tool on the server `tools` if allowed.
 async fn orchestrate(
     cx: ConnectionTo<Client>,
-    url: String,
+    tools: Tools,
     session: SessionId,
     responder: Responder<PromptResponse>,
 ) -> Result {
@@ -700,7 +706,7 @@ async fn orchestrate(
     ];
     let ending = match ask(&cx, &session, asked, options, ALLOW).await? {
         Ok(()) => {
-            let text = McpClient::new(&url)
+            let text = McpClient::new(&tools)
                 .propose_children()
                 .await
                 .unwrap_or_else(|error| error);

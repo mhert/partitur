@@ -258,7 +258,10 @@ args = ["acp"]
   through Partitur's.
 - Partitur registers its tool server through the same configuration (`mcp.partitur`, with
   opencode's Code Mode off), not in the session, so that every call of Partitur's tools shows
-  as that tool. It names the instructions file of the session's role in `instructions`.
+  as that tool. The entry carries the session's token in an `Authorization` header, without
+  which the tool server refuses the call, and sets `oauth` to `false`, since opencode would
+  otherwise try OAuth against it. An `mcp.partitur` of your own is replaced. It names the
+  instructions file of the session's role in `instructions`.
 - A value of `OPENCODE_CONFIG_CONTENT` in the backend's `env`, or else in Partitur's own
   environment, is kept: its `permission` follows Partitur's catch-all and reading rules, so it
   decides over them, and its `permissions` rules come before Partitur's six; an agent under

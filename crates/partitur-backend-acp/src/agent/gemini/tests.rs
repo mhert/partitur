@@ -254,7 +254,7 @@ fn process_env_of(config: &AcpConfig, role: ToolRole) -> Vec<(String, String)> {
     Gemini.process_env(&ProcessStart {
         config,
         role,
-        tools_url: "http://tools/s",
+        tools: &partitur_core::ToolEndpoint::default(),
         inherited: &configured,
     })
 }

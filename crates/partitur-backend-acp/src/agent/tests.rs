@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use partitur_core::{ToolRole, workflow};
+use partitur_core::{ToolEndpoint, ToolRole, workflow};
 
 use super::copilot::{Copilot, EXCLUDED_FOR_ORCHESTRATOR, INSTRUCTIONS_DIRS_VAR};
 use super::generic::Generic;
@@ -61,7 +61,7 @@ fn generic_has_no_ways() {
     let start = ProcessStart {
         config: &config,
         role: ToolRole::Orchestrator,
-        tools_url: "http://tools",
+        tools: &tools(),
         inherited: &|_| None,
     };
     assert!(p.registers_tools_in_session());
@@ -171,7 +171,7 @@ fn started_with(config: &AcpConfig, inherited: Option<&str>) -> Vec<(String, Str
     process_env(&ProcessStart {
         config,
         role: ToolRole::Plain,
-        tools_url: "http://tools",
+        tools: &tools(),
         inherited: &inherited,
     })
 }
@@ -219,7 +219,7 @@ fn the_process_gets_every_profiles_variables() {
                     None,
                     ToolRole::Plain,
                     Some(&plain_dir().join("partitur.instructions.md")),
-                    Some("http://tools")
+                    Some(&tools())
                 )
             ),
             (
@@ -320,7 +320,7 @@ fn a_variable_is_configured_by_the_last_entry_else_inherited() {
     let start = ProcessStart {
         config: &config,
         role: ToolRole::Plain,
-        tools_url: "http://tools",
+        tools: &tools(),
         inherited: &inherited,
     };
     assert_eq!(start.configured("V").as_deref(), Some("b"));
@@ -392,5 +392,25 @@ fn the_tool_names_of_a_role_are_its_catalog_and_workflow_tools() {
     }
     for tool in workflow::tools(false) {
         assert!(plain.contains(&tool.name), "{}", tool.name);
+    }
+}
+
+#[test]
+fn only_claude_is_given_its_token_in_a_header() {
+    for profile in PROFILES {
+        let expected = if profile.label() == "claude" {
+            TokenPlace::Header
+        } else {
+            TokenPlace::Url
+        };
+        assert_eq!(profile.token_place(), expected, "{}", profile.label());
+    }
+}
+
+/// The endpoint the process starts of these tests are for.
+fn tools() -> ToolEndpoint {
+    ToolEndpoint {
+        url: "http://tools".to_owned(),
+        token: "abc".to_owned(),
     }
 }
