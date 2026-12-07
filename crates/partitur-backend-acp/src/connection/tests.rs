@@ -947,3 +947,17 @@ fn tools() -> ToolEndpoint {
         token: "abc".to_owned(),
     }
 }
+
+#[test]
+fn a_logged_line_never_holds_the_token() {
+    let tools = ToolEndpoint {
+        url: "http://127.0.0.1:9/s".into(),
+        token: "abc123".into(),
+    };
+    let header = r#"{"method":"session/new","params":{"mcpServers":[{"headers":[{"name":"Authorization","value":"Bearer abc123"}]}]}}"#;
+    let url = r#"{"mcpServers":[{"url":"http://127.0.0.1:9/s/abc123"}]}"#;
+
+    assert_eq!(logged(&tools, header), header.replace("abc123", "<token>"));
+    assert_eq!(logged(&tools, url), url.replace("abc123", "<token>"));
+    assert_eq!(logged(&tools, "no secret here"), "no secret here");
+}

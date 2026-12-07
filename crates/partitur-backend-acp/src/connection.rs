@@ -523,10 +523,16 @@ pub(crate) fn ending_event(
     })
 }
 
+/// A line of a session's wire as it is written to the log: without the token of `tools`, which
+/// the requests that open the session carry.
+pub(crate) fn logged(tools: &ToolEndpoint, line: &str) -> String {
+    tools.redacted(line)
+}
+
 /// The adapter process for one session in `role` with its tools at `tools`, with its
-/// child's stderr and the wire logged at `debug`. Its environment is decided before the agent is
-/// known, as every profile needs it ([`process_env`]), with Partitur's own environment as the
-/// inherited one.
+/// child's stderr and the wire logged at `debug`, the session's token taken out of every line
+/// ([`logged`]). Its environment is decided before the agent is known, as every profile needs it
+/// ([`process_env`]), with Partitur's own environment as the inherited one.
 pub(crate) fn transport(config: &AcpConfig, role: ToolRole, tools: &ToolEndpoint) -> AcpAgent {
     let inherited = |name: &str| std::env::var(name).ok();
     let env = process_env(&ProcessStart {
@@ -538,8 +544,10 @@ pub(crate) fn transport(config: &AcpConfig, role: ToolRole, tools: &ToolEndpoint
     let agent_config = AcpAgentConfig::new(&config.command)
         .args(&config.args)
         .envs(env);
-    AcpAgent::new(agent_config)
-        .with_debug(|line, direction| tracing::debug!(?direction, "acp: {line}"))
+    let tools = tools.clone();
+    AcpAgent::new(agent_config).with_debug(move |line, direction| {
+        tracing::debug!(?direction, "acp: {}", logged(&tools, line));
+    })
 }
 
 /// The state a session's handlers and command loop share, its permission requests answered
