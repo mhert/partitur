@@ -396,9 +396,9 @@ fn the_tool_names_of_a_role_are_its_catalog_and_workflow_tools() {
 }
 
 #[test]
-fn only_claude_is_given_its_token_in_a_header() {
+fn claude_and_opencode_are_given_their_token_in_a_header() {
     for profile in PROFILES {
-        let expected = if profile.label() == "claude" {
+        let expected = if matches!(profile.label(), "claude" | "opencode") {
             TokenPlace::Header
         } else {
             TokenPlace::Url

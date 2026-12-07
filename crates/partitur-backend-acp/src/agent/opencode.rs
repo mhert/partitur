@@ -24,6 +24,9 @@
 //!   variable is kept beneath Partitur's.
 //! - [`AgentProfile::asking`]: that environment keeps it asking, so no config option is switched
 //!   and no notice says it is not kept asking.
+//! - [`AgentProfile::token_place`]: opencode sends an entry's headers on, so its token goes in
+//!   the `Authorization` header: of the entry in its configuration, and of an entry in the
+//!   session's requests, were it ever given one.
 //! - [`AgentProfile::registers_tools_in_session`]: Partitur's tool server is not named in
 //!   `session/new` or `session/load`, since opencode puts a server registered there behind its
 //!   Code Mode `execute` tool, where no call names the tool it calls.
@@ -58,7 +61,7 @@ use agent_client_protocol::v2::schema as two;
 use partitur_core::{TOOL_SERVER, ToolEndpoint, ToolRole};
 use serde_json::{Map, Value};
 
-use super::{AgentProfile, Asking, ProcessStart, partiturs_tool_names};
+use super::{AgentProfile, Asking, ProcessStart, TokenPlace, partiturs_tool_names};
 use crate::runtime::{INSTRUCTIONS_FILE, role_folder};
 
 /// The name opencode gives itself in its `initialize` answer.
@@ -143,6 +146,10 @@ impl AgentProfile for OpenCode {
 
     fn registers_tools_in_session(&self) -> bool {
         false
+    }
+
+    fn token_place(&self) -> TokenPlace {
+        TokenPlace::Header
     }
 
     fn subagent_marker(&self) -> Option<fn(&Value) -> bool> {

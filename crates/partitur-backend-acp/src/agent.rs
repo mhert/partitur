@@ -156,7 +156,7 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
 
     /// Where the agent is given its session's token when the tool server is named in the
     /// requests that open a session. By default in the URL: an agent that is not known to send
-    /// the entry's headers on must keep its tools.
+    /// the entry's headers on must keep its tools. Claude Code and opencode are known to.
     fn token_place(&self) -> TokenPlace {
         TokenPlace::Url
     }
