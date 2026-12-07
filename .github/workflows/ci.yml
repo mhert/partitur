@@ -199,6 +199,10 @@ jobs:
         run: sh scripts/cef-runtime.test.sh
       - name: widget-engine-app.sh tests
         run: sh scripts/widget-engine-app.test.sh
+      # vendor/winit must stay the published winit with vendor/winit.patch and nothing else, and
+      # the build must use it, so a hand-edit or a half-done upgrade fails here.
+      - name: the vendored winit is the published one with its patch
+        run: sh scripts/winit-vendor.test.sh
       - name: the desktop entry is valid
         run: sudo apt-get update && sudo apt-get install -y desktop-file-utils && desktop-file-validate packaging/linux/mhert.partitur.desktop
 

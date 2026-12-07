@@ -31,3 +31,6 @@ Every changed line is marked with a `// partitur:` comment.
    `for f in $(diff -rq "$P/src" winit/src | awk '{print $2}' | sed "s|$P/||"); do diff -u --label "a/$f" --label "b/$f" "$P/$f" "winit/$f"; done > winit.patch`.
 5. Run `cargo build -p partitur` and check the lock file: its `winit` entry must have no
    `source` line.
+6. Run `sh scripts/winit-vendor.test.sh`, which CI runs too. It downloads the pristine crate of
+   the lock file's version, applies `winit.patch` and fails until the result equals `vendor/winit`
+   file for file and the lock file names one winit without a source.
