@@ -1,4 +1,5 @@
-//! Tool calls from sessions as an incoming port of the core.
+//! Tool calls from sessions as an incoming port of the core, and the endpoint a session reaches
+//! Partitur's tools at: its URL and the token that proves which session calls.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -33,6 +34,54 @@ pub enum ToolRole {
     Orchestrator,
     /// A child session of an orchestrator.
     Child,
+}
+
+/// What stands in for a session's token wherever text about its endpoint is shown.
+const HIDDEN_TOKEN: &str = "<token>";
+
+/// Where a session reaches Partitur's tools, and the secret that proves it is that session.
+///
+/// The token is shown to nobody but the session's own agent: the debug output hides it, and
+/// [`ToolEndpoint::redacted`] takes it out of text that is about to be logged.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ToolEndpoint {
+    /// The URL of the session's tools, without the token.
+    pub url: String,
+    /// The session's secret.
+    pub token: String,
+}
+
+impl ToolEndpoint {
+    /// The URL with the token as its last segment, for an agent that cannot send a header.
+    #[must_use]
+    pub fn url_with_token(&self) -> String {
+        format!("{}/{}", self.url, self.token)
+    }
+
+    /// The value of the `Authorization` header that carries the token.
+    #[must_use]
+    pub fn bearer(&self) -> String {
+        format!("Bearer {}", self.token)
+    }
+
+    /// `text` with every occurrence of the token replaced by `<token>`. An endpoint without a
+    /// token leaves the text as it is.
+    #[must_use]
+    pub fn redacted(&self, text: &str) -> String {
+        if self.token.is_empty() {
+            return text.to_owned();
+        }
+        text.replace(&self.token, HIDDEN_TOKEN)
+    }
+}
+
+impl fmt::Debug for ToolEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ToolEndpoint")
+            .field("url", &self.url)
+            .field("token", &HIDDEN_TOKEN)
+            .finish()
+    }
 }
 
 /// A tool about the calling session itself, or a session in its care.
@@ -215,6 +264,41 @@ mod tests {
 
     use super::*;
     use crate::testing::RecordingReply;
+
+    fn endpoint() -> ToolEndpoint {
+        ToolEndpoint {
+            url: "http://127.0.0.1:9/s".into(),
+            token: "abc123".into(),
+        }
+    }
+
+    #[test]
+    fn the_token_follows_the_url_as_its_last_segment() {
+        assert_eq!(endpoint().url_with_token(), "http://127.0.0.1:9/s/abc123");
+    }
+
+    #[test]
+    fn the_header_value_is_the_bearer_token() {
+        assert_eq!(endpoint().bearer(), "Bearer abc123");
+    }
+
+    #[test]
+    fn debug_output_hides_the_token() {
+        let shown = format!("{:?}", endpoint());
+
+        assert!(shown.contains("http://127.0.0.1:9/s"), "{shown}");
+        assert!(shown.contains("<token>"), "{shown}");
+        assert!(!shown.contains("abc123"), "{shown}");
+    }
+
+    #[test]
+    fn redacting_replaces_every_token_and_leaves_an_empty_one_alone() {
+        assert_eq!(
+            endpoint().redacted("a abc123 b abc123"),
+            "a <token> b <token>"
+        );
+        assert_eq!(ToolEndpoint::default().redacted("a b"), "a b");
+    }
 
     fn call(session: &SessionId, prompt: &str, reply: &Arc<RecordingReply>) -> ToolCall {
         ToolCall {
