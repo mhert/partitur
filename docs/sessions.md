@@ -684,6 +684,50 @@ with these differences:
 - Model, Effort and Session Mode (`build`, `plan`) come from opencode. opencode shows no
   [widgets](#widgets): its tool calls show their text.
 
+## Gemini CLI
+
+A session on a [Gemini CLI backend](configuration.md#gemini-cli) works like one on Claude
+Code, with these differences:
+
+- Gemini CLI is kept asking by the policy Partitur hands it at start: it asks before it edits
+  a file or runs a command, in every approval mode, and an orchestrator's edits and commands
+  are denied. On top of that, the session's Mode is switched to `default` as it opens. Mode
+  offers Gemini CLI's approval modes (`default`, `autoEdit`, `yolo`, and `plan` where Gemini
+  CLI has it enabled); `yolo` is refused, and the session stays in its mode. When Gemini CLI
+  changes its mode on its own, the picker follows.
+- Partitur's instructions reach Gemini CLI as a memory file of its settings, beside the
+  repository's own `GEMINI.md`, not in the first prompt.
+- While Gemini CLI retries a model it cannot reach, the session shows a warning with Gemini
+  CLI's retry message. The `[MODE_UPDATE] …` message Gemini CLI writes into its own history
+  when its mode changes is not shown.
+- A call of one of Partitur's own tools, which Gemini CLI titles with the bare tool name, is
+  shown as that tool, so `show_svg` and `show_html` draw. That name is for display only: a
+  permission Gemini CLI asks about such a call is asked of you, never allowed unasked, since a
+  tool of another server could bear the same name.
+- Model shows when Gemini CLI offers it as an option; otherwise the model comes from Gemini
+  CLI's own settings. Gemini CLI shows no [widgets](#widgets): its tool calls show their text.
+
+## Antigravity CLI
+
+A session on an [Antigravity CLI backend](configuration.md#antigravity-cli) works like one on
+Claude Code, with these differences. They are built on Antigravity CLI's documentation, not
+tried against it:
+
+- Partitur's instructions are put ahead of your first message of a new session, as text. A
+  resumed session gets none, as its history holds them, and they may be lost when Antigravity
+  CLI compacts a long conversation.
+- Antigravity CLI offers no mode Partitur can switch, so unless it offers a `mode` option with
+  the value `default`, the session shows the notice
+  `this agent offers no default (ask) mode; permissions follow the agent's own policy`.
+- A backend started without `--process-per-session` in its arguments shows a notice that
+  Partitur's tools may not reach the agent.
+- A call of one of Partitur's own tools, which Antigravity CLI titles `mcp_partitur_<tool>` or
+  `partitur/<tool>`, is treated as that tool, so it is allowed without asking as on Claude Code
+  and `show_svg` and `show_html` draw. A title of a bare tool name, or of another server's
+  tool, is not taken for Partitur's.
+- Model shows when Antigravity CLI offers it as an option; otherwise the model comes from its
+  own settings. Antigravity CLI shows no [widgets](#widgets): its tool calls show their text.
+
 ## Questions
 
 An agent that wants you to choose between named options asks through Partitur's `ask_user`

@@ -345,7 +345,8 @@ env = { GEMINI_API_KEY = "<key>" }
   `default`, as every agent is kept asking. YOLO mode is disabled
   (`security.disableYoloMode`), so choosing `yolo` in the picker is refused and the session
   stays in its mode.
-- An orchestrator's Gemini CLI starts once, as the policy denies it editing and commands.
+- An orchestrator's Gemini CLI starts once when its files were written, as the policy denies
+  it editing and commands.
 - When the files cannot be written, every session opened on a backend given that folder says
   so in its transcript, as for Copilot, and Gemini CLI runs with no instructions and no policy
   of Partitur's, a plain session and a child kept asking by the Mode alone. An orchestrator is
@@ -409,9 +410,9 @@ args = ["acp", "--process-per-session"]
   CLI's own policy.
 - An orchestrator's Antigravity CLI is started again with `--mode plan`, in place of any
   `--mode` of your arguments, so that it cannot edit files or run commands. It is not started
-  again when the last mode your arguments select is `plan` (`--mode plan` or `--mode=plan`). Should Antigravity CLI
-  not accept `--mode plan`, it fails to start and the session fails with its error, rather
-  than an orchestrator running unrestrained.
+  again when the last mode your arguments select is `plan` (`--mode plan` or `--mode=plan`).
+  Should Antigravity CLI not accept `--mode plan`, it fails to start and the session fails
+  with its error, rather than an orchestrator running unrestrained.
 - A call of one of Partitur's tools that Antigravity CLI titles `mcp_partitur_<tool>` or
   `partitur/<tool>` is shown as that tool, so `show_svg` and `show_html` draw in the
   transcript. A title of a bare tool name, or of another server's tool, is not taken for

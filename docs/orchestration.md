@@ -205,6 +205,23 @@ is no orchestrator.
   still asks. A child on opencode asks as a plain session does; text opencode streams after a
   child's turn has ended (once a background command or subagent of it finishes) is shown in the
   child but is not part of the result sent back to the orchestrator.
+- An orchestrator on [Gemini CLI](configuration.md#gemini-cli) is denied editing and commands
+  by the policy Partitur hands Gemini CLI at start (`replace`, `write_file` and
+  `run_shell_command` set to `deny` in the admin tier, above your own policies and the
+  repository's, in every approval mode), so it is never started again. When its policy could
+  not be written, it is started a second time with `--approval-mode plan` instead, so that it
+  cannot change anything; should Gemini CLI refuse that, the session fails to open with its
+  error. A child on Gemini CLI asks as a plain session does. An administrator's own policies
+  in the system admin policy folder make Gemini CLI ignore Partitur's, and then only the
+  denial of its permission requests protects the orchestrator; Partitur logs a warning when it
+  finds such policies.
+- An orchestrator on [Antigravity CLI](configuration.md#antigravity-cli) is started again with
+  `--mode plan` after the backend's arguments, any other `--mode` removed, so that it cannot
+  edit files or run commands. It is not started again when the last mode the arguments select
+  is already `plan`. The first process opens no session, and nothing of it shows. Should
+  Antigravity CLI not accept `--mode plan`, the session fails with its error rather than run
+  unrestrained. Its children start once. That plan mode does what its documentation says is
+  not verified.
 - A child never waits for you (see
   [Workflow reporting](workflows.md#orchestrators-and-children)). Its first prompt carries,
   after the note on its title, the note `You work for an orchestrator. When your workflow
@@ -302,8 +319,8 @@ is no orchestrator.
 
 A headless end-to-end check drives one orchestration against a real agent, in a throwaway
 project with the repositories `api` and `web` and a throwaway data folder. It needs a
-logged-in Claude Code or Copilot; the adapter inherits the environment, so `CLAUDE_CONFIG_DIR`
-(or `COPILOT_HOME`) picks the login. `PARTITUR_E2E_COMMAND` overrides the adapter command
+logged-in Claude Code, Copilot, opencode, Gemini CLI or Antigravity CLI; the adapter inherits
+the environment, so `CLAUDE_CONFIG_DIR` (or `COPILOT_HOME`) picks the login. `PARTITUR_E2E_COMMAND` overrides the adapter command
 (default `claude-agent-acp`, run through `npx` when it is not installed), and
 `PARTITUR_E2E_ARGS` adds arguments after it, split on whitespace. Partitur's instructions are
 written to the throwaway data folder and the adapter is given that folder, as the app does.
@@ -311,6 +328,9 @@ written to the throwaway data folder and the adapter is given that folder, as th
 ```sh
 CLAUDE_CONFIG_DIR=~/.claude-main cargo run -p partitur --example orchestrate
 PARTITUR_E2E_COMMAND=copilot PARTITUR_E2E_ARGS=--acp cargo run -p partitur --example orchestrate
+PARTITUR_E2E_COMMAND=gemini PARTITUR_E2E_ARGS=--acp cargo run -p partitur --example orchestrate
+PARTITUR_E2E_COMMAND=agy PARTITUR_E2E_ARGS="acp --process-per-session" \
+  cargo run -p partitur --example orchestrate
 ```
 
 It prints every state transition on one line, approves the proposal as proposed, and exits
