@@ -6,7 +6,7 @@
 )]
 
 use super::*;
-use crate::workflow::{
+use crate::{
     GateKind, ModuleState, WorkflowEvent, WorkflowStatus, apply, gate_texts, rebuild, step_note,
 };
 

@@ -9,6 +9,7 @@
 //! lets it go out at once. Closing a child's question drops the
 //! `child waits` prompt still queued for its orchestrator.
 
+use super::workflow::Closing;
 use super::{App, AppError};
 use crate::backend::TurnOrigin;
 use crate::ids::{QuestionId, SessionId};
@@ -17,7 +18,7 @@ use crate::record::TranscriptRecord;
 use crate::review::ReviewDecision;
 use crate::session::Status;
 use crate::tool_call::ToolAnswer;
-use crate::workflow::{Closing, Decider, GateCloser};
+use crate::workflow::{Decider, GateCloser};
 
 impl App {
     /// Answers the open question of `session` with `answer`: the answer is the user's next

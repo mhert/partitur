@@ -21,16 +21,16 @@
 //! current task until it reports the task finished: that task's row of the plan, with its
 //! test-driven phase (`tdd red`) once it reported one.
 
-use crate::workflow::GateKind;
-use crate::workflow::display::{
+use crate::GateKind;
+use crate::display::{
     AtWork, BlockMark, DocRef, GateView, OutlineBlock, OutlineLine, PhasePill, RailRight, RailStep,
     RailView, ReportedDoc, StepCell, StepState, TaskList, TaskRowView, Tone, WorkflowRow,
 };
-use crate::workflow::superpowers_v7::{
+use crate::superpowers_v7::{
     DESIGN, Document, Event, Gate, PLAN, State, Step, SuperpowersV7, TddPhase, checkpoints_line,
     execute_detail, plan_summary, step_label,
 };
-use crate::workflow::{GateTexts, OpenGate, WorkflowModule};
+use crate::{GateTexts, OpenGate, WorkflowModule};
 
 /// The rail of the workflow standing at `state` with `gate` waiting.
 pub(super) fn rail(state: &State, gate: Option<&OpenGate>) -> RailView {
@@ -339,7 +339,7 @@ mod tests {
     )]
 
     use super::*;
-    use crate::workflow::superpowers_v7::{CHECKPOINT, Outcome, PlannedTask, TaskProgress};
+    use crate::superpowers_v7::{CHECKPOINT, Outcome, PlannedTask, TaskProgress};
 
     fn status(step: Option<Step>) -> State {
         State {

@@ -19,9 +19,19 @@ use crate::tool_call::ToolAnswer;
 use crate::transcript::Transcript;
 use crate::workflow::superpowers_v7::Event as SuperpowersV7Event;
 use crate::workflow::{
-    self, Closing, Decider, GateCloser, GateKind, ModuleEvent, ModuleId, WorkflowEvent,
-    WorkflowStatus,
+    self, Decider, GateCloser, GateKind, ModuleEvent, ModuleId, WorkflowEvent, WorkflowStatus,
 };
+
+/// How and by whom a gate, and an open review, are closed by the prompt that starts a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Closing {
+    /// How the gate is answered.
+    pub by: GateCloser,
+    /// Who answers it.
+    pub decider: Decider,
+    /// How the session's open review closes; `None` leaves it open.
+    pub review: Option<ReviewDecision>,
+}
 
 impl App {
     /// Approves the design, plan or checkpoint the session waits at: the gate closes as

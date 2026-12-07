@@ -830,7 +830,12 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use std::path::PathBuf;
+
     use super::*;
+    use crate::ids::{BackendId, ProjectId, SessionId};
+    use crate::workflow::superpowers_v7::{Event, PLAN};
+    use crate::workflow::{self, GateKind, WorkflowEvent};
 
     #[test]
     fn a_session_saved_before_orchestration_loads_as_no_orchestrator() {
@@ -1652,5 +1657,93 @@ mod tests {
         assert_eq!(Workspace::CheckedOut.made_worktree(), None);
         assert_eq!(Workspace::CheckedOut.made_branch(), None);
         assert_eq!(Workspace::CheckedOut.worktree(), None);
+    }
+
+    /// A status of the superpowers workflow stored before workflows were modules: a plan of one
+    /// task waits for approval.
+    const LEGACY_STATUS: &str = r#"{"workflow":"superpowers","topic":"login","applied":6,"updated_at":6,"step":"plan","brainstorm_at":2,"gate":{"kind":"plan","since":5},"design":null,"plan":{"path":"plans/p.md","rev":1,"at":3,"approved_at":4},"tasks":{"total":1,"done":[],"current":1,"phase":null,"checkpoints":[1]},"mode":null,"outcome":null}"#;
+
+    fn plain_session() -> Session {
+        Session {
+            id: SessionId::new(),
+            project: ProjectId::new(),
+            scope: Scope::Project,
+            cwd: PathBuf::from("/work"),
+            title: "t".into(),
+            backend_session: None,
+            backend: BackendId::trusted("claude"),
+            model: None,
+            effort: None,
+            status: Status::Idle,
+            role: Role::Plain,
+            auto_allow: false,
+            instructions_injected: false,
+            created_at: 1,
+            archived: None,
+            workspace: Workspace::CheckedOut,
+            child_defaults: None,
+            first_prompt: String::new(),
+            skill: None,
+            title_source: TitleSource::Derived,
+            last_activity: 0,
+            children: Fold::Folded,
+            workflow: None,
+            question: None,
+            wait_reported: None,
+            seen_branch: None,
+            unread: false,
+            resolved_cwd: None,
+            reported: Vec::new(),
+            history: None,
+            review: crate::ReviewMode::None,
+            review_state: None,
+        }
+    }
+
+    #[test]
+    fn a_session_without_a_workflow_status_omits_it_and_one_with_it_round_trips() {
+        let status = workflow::rebuild(
+            [
+                (1, Event::StartSession { topic: "x".into() }.into()),
+                (2, Event::StartTask { n: 1, note: None }.into()),
+            ]
+            .iter()
+            .map(|(at, event): &(u64, WorkflowEvent)| (*at, event)),
+        )
+        .unwrap();
+        let mut session = plain_session();
+        let value = serde_json::to_value(&session).unwrap();
+        assert!(value.get("workflow").is_none());
+        assert_eq!(
+            serde_json::from_value::<Session>(value).unwrap().workflow,
+            None
+        );
+
+        session.workflow = Some(status);
+        let value = serde_json::to_value(&session).unwrap();
+        assert!(value.get("workflow").is_some());
+        assert_eq!(serde_json::from_value::<Session>(value).unwrap(), session);
+    }
+
+    #[test]
+    fn a_session_whose_stored_status_does_not_parse_loads_without_one() {
+        let with = |workflow: serde_json::Value| {
+            let mut value = serde_json::to_value(plain_session()).unwrap();
+            value["workflow"] = workflow;
+            serde_json::from_value::<Session>(value).unwrap().workflow
+        };
+        for garbage in [
+            serde_json::json!("nonsense"),
+            serde_json::json!(42),
+            serde_json::json!(null),
+            serde_json::json!({"applied": 3, "state": {"unknown_v1": {}}}),
+        ] {
+            assert_eq!(with(garbage.clone()), None, "{garbage}");
+        }
+
+        // A legacy status still loads with its gate.
+        let legacy = with(serde_json::from_str(LEGACY_STATUS).unwrap()).unwrap();
+        assert_eq!(legacy.applied, 0);
+        assert_eq!(legacy.gate.unwrap().kind, GateKind::new(PLAN));
     }
 }

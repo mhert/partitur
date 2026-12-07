@@ -8,11 +8,7 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::Role;
-use crate::ids::{BackendId, ProjectId, SessionId};
-use crate::record::TranscriptRecord;
-use crate::session::Session;
-use crate::workflow::superpowers_v7::{CHECKPOINT, DESIGN, Event, PLAN, State, Step};
+use crate::superpowers_v7::{CHECKPOINT, DESIGN, Event, PLAN, State, Step};
 
 /// A status of the superpowers workflow stored before workflows were modules: a plan of one
 /// task waits for approval.
@@ -32,43 +28,6 @@ fn closed(gate: &str, by: GateCloser) -> WorkflowEvent {
         gate: GateKind::new(gate),
         by,
         decider: crate::Decider::User,
-    }
-}
-
-fn plain_session() -> Session {
-    Session {
-        id: SessionId::new(),
-        project: ProjectId::new(),
-        scope: crate::session::Scope::Project,
-        cwd: PathBuf::from("/work"),
-        title: "t".into(),
-        backend_session: None,
-        backend: BackendId::trusted("claude"),
-        model: None,
-        effort: None,
-        status: crate::session::Status::Idle,
-        role: Role::Plain,
-        auto_allow: false,
-        instructions_injected: false,
-        created_at: 1,
-        archived: None,
-        workspace: crate::session::Workspace::CheckedOut,
-        child_defaults: None,
-        first_prompt: String::new(),
-        skill: None,
-        title_source: crate::TitleSource::Derived,
-        last_activity: 0,
-        children: crate::Fold::Folded,
-        workflow: None,
-        question: None,
-        wait_reported: None,
-        seen_branch: None,
-        unread: false,
-        resolved_cwd: None,
-        reported: Vec::new(),
-        history: None,
-        review: crate::ReviewMode::None,
-        review_state: None,
     }
 }
 
@@ -93,18 +52,6 @@ fn legacy_events_read_as_superpowers_v7() {
             gate: GateKind::new(PLAN),
             by: GateCloser::Approve,
             decider: crate::Decider::User,
-        }
-    );
-    // A whole history line of the old form reads too.
-    let update: TranscriptRecord = serde_json::from_str(
-        r#"{"Workflow":{"at":6,"event":{"superpowers":{"reach_checkpoint":{"after_task":1}}}}}"#,
-    )
-    .unwrap();
-    assert_eq!(
-        update,
-        TranscriptRecord::Workflow {
-            at: 6,
-            event: Event::ReachCheckpoint { after_task: 1 }.into(),
         }
     );
 }
@@ -165,7 +112,7 @@ fn a_legacy_status_reads_with_its_gate_and_asks_for_a_rebuild() {
 }
 
 #[test]
-fn a_status_round_trips_through_json_and_a_session_without_one_omits_it() {
+fn a_status_round_trips_through_json() {
     let status = rebuild(
         [
             (1, Event::StartSession { topic: "x".into() }.into()),
@@ -180,41 +127,6 @@ fn a_status_round_trips_through_json_and_a_session_without_one_omits_it() {
         serde_json::from_str::<WorkflowStatus>(&json).unwrap(),
         status
     );
-
-    let mut session = plain_session();
-    let value = serde_json::to_value(&session).unwrap();
-    assert!(value.get("workflow").is_none());
-    assert_eq!(
-        serde_json::from_value::<Session>(value).unwrap().workflow,
-        None
-    );
-
-    session.workflow = Some(status);
-    let value = serde_json::to_value(&session).unwrap();
-    assert!(value.get("workflow").is_some());
-    assert_eq!(serde_json::from_value::<Session>(value).unwrap(), session);
-}
-
-#[test]
-fn a_session_whose_stored_status_does_not_parse_loads_without_one() {
-    let with = |workflow: serde_json::Value| {
-        let mut value = serde_json::to_value(plain_session()).unwrap();
-        value["workflow"] = workflow;
-        serde_json::from_value::<Session>(value).unwrap().workflow
-    };
-    for garbage in [
-        serde_json::json!("nonsense"),
-        serde_json::json!(42),
-        serde_json::json!(null),
-        serde_json::json!({"applied": 3, "state": {"unknown_v1": {}}}),
-    ] {
-        assert_eq!(with(garbage.clone()), None, "{garbage}");
-    }
-
-    // A legacy status still loads with its gate.
-    let legacy = with(serde_json::from_str(LEGACY_STATUS).unwrap()).unwrap();
-    assert_eq!(legacy.applied, 0);
-    assert_eq!(legacy.gate.unwrap().kind, GateKind::new(PLAN));
 }
 
 #[test]

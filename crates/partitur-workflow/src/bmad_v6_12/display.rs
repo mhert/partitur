@@ -34,17 +34,17 @@
 //! persona and what it works on; every other report leaves a note: the start without a
 //! persona, each file ready for the user's approval and the end of the workflow.
 
-use crate::workflow::GateKind;
-use crate::workflow::bmad_v6_12::{
+use crate::GateKind;
+use crate::bmad_v6_12::{
     BmadDoc, BmadV6_12, Event, Gate, LoopPhase, PlanningDoc, Readiness, RetroVerdict,
     ReviewVerdict, Run, RunOutcome, RunPath, RunStep, State, StoryOutcome, StoryRef, Verdict,
     WorkflowRun, request, texts,
 };
-use crate::workflow::display::{
+use crate::display::{
     BlockMark, DocRef, GateView, OutlineBlock, OutlineLine, RailRight, RailStep, RailView,
     ReportedDoc, StepCell, StepState, TaskList, TaskRowView, WorkflowRow,
 };
-use crate::workflow::{OpenGate, WorkflowModule};
+use crate::{OpenGate, WorkflowModule};
 
 /// The rail of the workflow standing at `state` with `gate` waiting.
 pub(super) fn rail(state: &State, gate: Option<&OpenGate>) -> RailView {

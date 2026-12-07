@@ -25,7 +25,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::workflow::bmad_v6_12::{Event, State, StoryRef};
+use crate::bmad_v6_12::{Event, State, StoryRef};
 
 /// The path a BMAD run takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -356,9 +356,9 @@ mod tests {
     )]
 
     use super::*;
-    use crate::workflow::bmad_v6_12::BmadV6_12;
-    use crate::workflow::bmad_v6_12::WorkflowKind;
-    use crate::workflow::{GateChange, WorkflowModule as _};
+    use crate::bmad_v6_12::BmadV6_12;
+    use crate::bmad_v6_12::WorkflowKind;
+    use crate::{GateChange, WorkflowModule as _};
 
     /// The state after `events`, each reported at its index.
     fn fold(events: &[Event]) -> State {
@@ -742,7 +742,7 @@ mod tests {
         ];
         for event in &run_level {
             assert!(event.run_level(), "{event:?}");
-            assert_eq!(BmadV6_12::tool_answer(event), crate::workflow::RECORDED);
+            assert_eq!(BmadV6_12::tool_answer(event), crate::RECORDED);
         }
         let workflow = [
             Event::StartWorkflow {

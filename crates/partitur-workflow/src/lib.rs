@@ -35,11 +35,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::workflow::bmad_v6_12::BmadV6_12;
-use crate::workflow::display::{
-    AtWork, DocRef, GateView, OutlineBlock, RailView, StepCell, WorkflowRow,
-};
-use crate::workflow::superpowers_v7::SuperpowersV7;
+use crate::bmad_v6_12::BmadV6_12;
+use crate::display::{AtWork, DocRef, GateView, OutlineBlock, RailView, StepCell, WorkflowRow};
+use crate::superpowers_v7::SuperpowersV7;
 
 pub mod bmad_v6_12;
 pub mod display;
@@ -216,17 +214,6 @@ impl Decider {
     pub fn is_user(&self) -> bool {
         *self == Self::User
     }
-}
-
-/// How and by whom a gate, and an open review, are closed by the prompt that starts a turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Closing {
-    /// How the gate is answered.
-    pub by: GateCloser,
-    /// Who answers it.
-    pub decider: Decider,
-    /// How the session's open review closes; `None` leaves it open.
-    pub review: Option<crate::review::ReviewDecision>,
 }
 
 /// Something that happened in a session's workflow.

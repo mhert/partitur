@@ -45,7 +45,6 @@ pub mod tools;
 mod transcript;
 mod updates;
 mod view_model;
-pub mod workflow;
 mod worktree_path;
 
 pub use age::age_label;
@@ -100,6 +99,7 @@ pub use notifications::{FocusRule, Notifications};
 pub use notifier::{NoNotifier, Notice, NoticeKey, Notifier, NotifierEvent};
 pub use notify_event::{NotifyEvent, NotifyEventError, NotifyEvents};
 pub use orchestrator::{PROPOSAL_RECORDED, TOOL_SERVER};
+pub use partitur_workflow as workflow;
 pub use peers::SiblingDefaults;
 pub use project::{Project, Repository, discover_project};
 pub use project_settings_file::{

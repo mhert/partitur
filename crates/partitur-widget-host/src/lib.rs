@@ -10,7 +10,7 @@
 //! with. The module `bridge` documents them in full.
 //!
 //! The crate depends on no other crate of Partitur, so the engine's crates need nothing of the
-//! core. With the `testing` cargo feature, [`testing`] holds the stand-ins tests use.
+//! core. With the `testing` cargo feature, the module `testing` holds the stand-ins tests use.
 
 mod bridge;
 mod host;

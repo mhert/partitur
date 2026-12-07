@@ -987,4 +987,19 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn a_workflow_history_line_of_the_old_form_reads_as_superpowers_v7() {
+        let update: TranscriptRecord = serde_json::from_str(
+            r#"{"Workflow":{"at":6,"event":{"superpowers":{"reach_checkpoint":{"after_task":1}}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            update,
+            TranscriptRecord::Workflow {
+                at: 6,
+                event: SuperpowersV7Event::ReachCheckpoint { after_task: 1 }.into(),
+            }
+        );
+    }
 }

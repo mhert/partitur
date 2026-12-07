@@ -13,6 +13,7 @@
 use super::live::AfterLoad;
 use super::scheduler::{Generated, NO_FINAL_MESSAGE};
 use super::split::checked_children;
+use super::workflow::Closing;
 use super::{App, AppError};
 use crate::backend::{GateDecision, OrchestratorTool, ProposedChild, TurnOrigin};
 use crate::drawing::{Drawing, EMPTY, KEPT, MAX_DRAWING_BYTES, SHOWN, TOO_LARGE};
@@ -24,7 +25,7 @@ use crate::record::TranscriptRecord;
 use crate::session::{Scope, Status, TitleSource};
 use crate::tool_call::{PartiturTool, SessionTool, ToolCall, ToolRole};
 use crate::tools::{Access, NOT_AN_ORCHESTRATOR};
-use crate::workflow::{self, Closing, Decider, GateCloser};
+use crate::workflow::{self, Decider, GateCloser};
 
 /// The answer to a tool call from a session that does not exist or is not attached.
 const UNKNOWN_SESSION: &str = "unknown session";

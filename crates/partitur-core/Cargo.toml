@@ -17,12 +17,12 @@ testing = []
 base64.workspace = true
 jiff.workspace = true
 partitur-process.workspace = true
+partitur-workflow.workspace = true
 schemars.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-toml.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

@@ -16,8 +16,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::workflow::WorkflowTool;
-use crate::workflow::bmad_v6_12::{
+use crate::WorkflowTool;
+use crate::bmad_v6_12::{
     DocKind, EpicPlan, Event, PlanningDoc, Readiness, RetroVerdict, ReviewVerdict, RunOutcome,
     RunPath, StoryOutcome, StoryRef, WorkflowKind,
 };

@@ -26,6 +26,7 @@ use std::sync::LazyLock;
 
 use thiserror::Error;
 
+use self::workflow::Closing;
 use crate::archive::Archived;
 use crate::backend::{
     AgentUpdate, Backend, BackendError, BackendEvent, ChildOutcome, ConfigCategory, ConfigChoice,
@@ -68,7 +69,7 @@ use crate::view_model::{
     ChildPermission, EnvViewModel, Live, SessionSummary, SessionViewModel, TreeModel, at_work,
     scope_label,
 };
-use crate::workflow::{Closing, Decider, GateCloser};
+use crate::workflow::{Decider, GateCloser};
 
 mod cleanup;
 mod context;

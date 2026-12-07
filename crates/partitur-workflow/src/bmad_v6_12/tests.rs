@@ -8,11 +8,11 @@
 use serde_json::json;
 
 use super::*;
-use crate::workflow::display::{
+use crate::display::{
     BlockMark, DocRef, GateView, OutlineBlock, OutlineLine, RailRight, RailStep, RailView,
     ReportedDoc, StepCell, StepState, TaskList, TaskRowView, WorkflowRow,
 };
-use crate::workflow::{
+use crate::{
     GateKind, ModuleEvent, ModuleState, OpenGate, WorkflowEvent, WorkflowStatus, apply, gate_texts,
     rebuild, step_cell, step_note, transcript_row, view,
 };
@@ -255,7 +255,7 @@ fn each_request_opens_its_gate_on_its_step() {
         );
         assert_eq!(
             BmadV6_12::tool_answer(&request),
-            crate::workflow::GATE_REQUESTED,
+            crate::GATE_REQUESTED,
             "{gate}"
         );
     }
@@ -583,7 +583,7 @@ fn finish_workflow_closes_an_open_gate() {
     );
     assert_eq!(
         BmadV6_12::tool_answer(&Event::FinishWorkflow { outcome: None }),
-        crate::workflow::RECORDED
+        crate::RECORDED
     );
     assert_eq!(
         BmadV6_12::tool_answer(&Event::StartWorkflow {
@@ -592,7 +592,7 @@ fn finish_workflow_closes_an_open_gate() {
             story: None,
             epic: None,
         }),
-        crate::workflow::RECORDED
+        crate::RECORDED
     );
 
     // Finishing without a started workflow records nothing.
@@ -727,7 +727,7 @@ fn gate_texts_are_the_fixed_copy() {
     }
     assert_eq!(
         gate_texts(ModuleId::BmadV6_12, &GateKind::new("unknown")),
-        crate::workflow::GateTexts::FALLBACK
+        crate::GateTexts::FALLBACK
     );
 }
 
@@ -965,7 +965,7 @@ fn the_build_plan_gate_puts_approve_plan_on_the_rail() {
     assert_eq!(
         BmadV6_12::rail(bmad_state(&status), Some(&unknown)).right,
         RailRight::Gate {
-            approve_label: crate::workflow::GateTexts::FALLBACK.approve_label.into()
+            approve_label: crate::GateTexts::FALLBACK.approve_label.into()
         }
     );
 }
@@ -1410,7 +1410,7 @@ fn parse_reads_each_workflow_tool() {
         assert_eq!(BmadV6_12::parse(name, arguments.clone()), Ok(event.clone()));
         for orchestrator in [false, true] {
             assert_eq!(
-                crate::workflow::parse(name, arguments.clone(), orchestrator),
+                crate::parse(name, arguments.clone(), orchestrator),
                 Some(Ok(ModuleEvent::BmadV6_12(event.clone()))),
                 "{name}"
             );
@@ -1527,15 +1527,11 @@ fn parse_reads_each_run_tool() {
         assert!(ModuleEvent::from(event.clone()).run_level(), "{name}");
         assert_eq!(BmadV6_12::parse(name, arguments.clone()), Ok(event.clone()));
         assert_eq!(
-            crate::workflow::parse(name, arguments.clone(), true),
+            crate::parse(name, arguments.clone(), true),
             Some(Ok(ModuleEvent::BmadV6_12(event.clone()))),
             "{name}"
         );
-        assert_eq!(
-            crate::workflow::parse(name, arguments, false),
-            None,
-            "{name}"
-        );
+        assert_eq!(crate::parse(name, arguments, false), None, "{name}");
     }
     assert_eq!(
         BmadV6_12::parse("bmad_v6_12_finish_run", json!({})),

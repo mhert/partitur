@@ -19,10 +19,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::workflow::display::{
-    AtWork, DocRef, GateView, OutlineBlock, RailView, StepCell, WorkflowRow,
-};
-use crate::workflow::{
+use crate::display::{AtWork, DocRef, GateView, OutlineBlock, RailView, StepCell, WorkflowRow};
+use crate::{
     CHECKPOINT_REACHED, Decider, GATE_REQUESTED, GateChange, GateCloser, GateKind, GateTexts,
     ModuleId, OpenGate, RECORDED, WorkflowModule, WorkflowTool,
 };

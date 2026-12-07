@@ -13,8 +13,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::workflow::WorkflowTool;
-use crate::workflow::superpowers_v7::{Event, ExecutionMode, Outcome, PlannedTask};
+use crate::WorkflowTool;
+use crate::superpowers_v7::{Event, ExecutionMode, Outcome, PlannedTask};
 
 /// The tool that starts a session on a topic.
 const START_SESSION: &str = "superpowers_v7_start_session";
