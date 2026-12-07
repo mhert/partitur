@@ -3,7 +3,8 @@
 //! [`ToolServer::start`] serves the tools on a loopback port, on a thread of its own, and
 //! hands every call it receives on as a [`ToolCall`]. A session reaches it at the
 //! [`ToolEndpoint`] that [`SessionEndpoints`] hands out: its URL, and its token, which the
-//! server makes once per session and run and without which it refuses every request. Answering the call's reply answers
+//! server makes once per session and run and without which it refuses every request. A
+//! session's token is forgotten when its backend closes it ([`ToolEndpoints::forget`]). Answering the call's reply answers
 //! the agent; a call that is not answered within [`ANSWER_TIMEOUT`] fails. The `show_html` tool
 //! is offered only after [`HtmlOffer::enable`], which the application calls once a widget
 //! engine runs; `show_svg` is always offered. The descriptions of a session's proposal tools
@@ -23,7 +24,7 @@ use std::time::Duration;
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use futures::channel::oneshot;
-use partitur_core::{SessionId, ToolCall, ToolEndpoint, ToolNotes, ToolRole};
+use partitur_core::{SessionId, ToolCall, ToolEndpoint, ToolEndpoints, ToolNotes, ToolRole};
 use thiserror::Error;
 use tokio::net::TcpListener;
 
@@ -90,6 +91,18 @@ impl HtmlOffer {
     /// Whether `show_html` is offered.
     pub(crate) fn enabled(&self) -> bool {
         self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl ToolEndpoints for SessionEndpoints {
+    fn endpoint(&self, session: &SessionId, role: ToolRole) -> ToolEndpoint {
+        SessionEndpoints::endpoint(self, session, role)
+    }
+
+    /// Forgets the token of `session`: the server refuses it from now on, and the session's
+    /// next endpoint has a new one.
+    fn forget(&self, session: &SessionId) {
+        self.tokens.forget(session);
     }
 }
 
@@ -218,7 +231,7 @@ mod tests {
     use std::time::Duration;
 
     use futures::StreamExt;
-    use partitur_core::{SessionId, ToolEndpoint};
+    use partitur_core::{SessionId, ToolEndpoint, ToolEndpoints};
     use serde_json::{Value, json};
 
     use super::*;
@@ -365,6 +378,33 @@ mod tests {
         let renamed = endpoint.url.replace("127.0.0.1", "localhost");
         let foreign = post(&renamed, &[("Authorization", &endpoint.bearer())], &body).unwrap();
         assert!(foreign.starts_with("HTTP/1.1 403 "), "response {foreign}");
+    }
+
+    #[test]
+    fn a_forgotten_sessions_token_is_refused_by_the_started_server() {
+        let (server, _calls) = ToolServer::start().unwrap();
+        let endpoints = server.endpoints();
+        let session = SessionId::new();
+        let old = ToolEndpoints::endpoint(&endpoints, &session, ToolRole::Plain);
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string();
+        assert!(
+            exchange(&old, &body)
+                .unwrap()
+                .starts_with("HTTP/1.1 200 OK")
+        );
+
+        ToolEndpoints::forget(&endpoints, &session);
+
+        let refused = exchange(&old, &body).unwrap();
+        assert!(refused.starts_with("HTTP/1.1 401 "), "response {refused}");
+        let new = ToolEndpoints::endpoint(&endpoints, &session, ToolRole::Plain);
+        assert_eq!(new.url, old.url);
+        assert_ne!(new.token, old.token);
+        assert!(
+            exchange(&new, &body)
+                .unwrap()
+                .starts_with("HTTP/1.1 200 OK")
+        );
     }
 
     #[test]

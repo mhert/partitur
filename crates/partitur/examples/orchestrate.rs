@@ -168,7 +168,7 @@ fn run(started: Instant) -> Result<(), BoxError> {
     let endpoints = tool_server.endpoints();
     let (backend, events) = AcpBackend::start(
         HashMap::from([(backend_id.clone(), config)]),
-        move |session, role| endpoints.endpoint(session, role),
+        endpoints,
         tool_server,
     )?;
     let paths = StatePaths::under(data_dir.path());

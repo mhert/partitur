@@ -124,6 +124,29 @@ fn longest_piece(text: &[u8], token: &[u8]) -> usize {
         .unwrap_or_default()
 }
 
+/// Where each session reaches Partitur's tools: what a backend asks when it starts a session's
+/// agent, and what it tells when the session is closed.
+///
+/// A function from a session and its role to the session's endpoint is such a lookup, with
+/// nothing to forget.
+pub trait ToolEndpoints: Send + Sync + 'static {
+    /// Where `session` reaches its tools in `role`, and with which token.
+    fn endpoint(&self, session: &SessionId, role: ToolRole) -> ToolEndpoint;
+
+    /// Forgets the token of `session`, whose agent was ended: the token stops being accepted,
+    /// and a later agent of the session is given a new one.
+    fn forget(&self, _session: &SessionId) {}
+}
+
+impl<F> ToolEndpoints for F
+where
+    F: Fn(&SessionId, ToolRole) -> ToolEndpoint + Send + Sync + 'static,
+{
+    fn endpoint(&self, session: &SessionId, role: ToolRole) -> ToolEndpoint {
+        self(session, role)
+    }
+}
+
 impl fmt::Debug for ToolEndpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ToolEndpoint")
@@ -347,6 +370,25 @@ mod tests {
             "a <token> b <token>"
         );
         assert_eq!(ToolEndpoint::default().redacted("a b"), "a b");
+    }
+
+    #[test]
+    fn a_function_gives_the_endpoints_and_has_nothing_to_forget() {
+        let lookup = |session: &SessionId, role: ToolRole| ToolEndpoint {
+            url: format!("{session}/{role:?}"),
+            token: "t".into(),
+        };
+        let session = SessionId::new();
+
+        ToolEndpoints::forget(&lookup, &session);
+
+        assert_eq!(
+            ToolEndpoints::endpoint(&lookup, &session, ToolRole::Child),
+            ToolEndpoint {
+                url: format!("{session}/Child"),
+                token: "t".into(),
+            }
+        );
     }
 
     /// A token as the tool server makes them: 64 hexadecimal digits.

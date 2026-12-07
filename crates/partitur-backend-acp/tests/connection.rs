@@ -69,18 +69,13 @@ impl Fake {
     /// own.
     fn started_by(
         start: impl FnOnce(
-            ToolUrl,
+            SessionEndpoints,
             ToolServer,
         ) -> Result<(AcpBackend, UnboundedReceiver<BackendEvent>), AcpError>,
     ) -> Self {
         let (tool_server, tool_calls) = ToolServer::start().expect("the tool server starts");
         let endpoints = tool_server.endpoints();
-        let lookup = endpoints.clone();
-        let (backend, events) = start(
-            Box::new(move |session, role| lookup.endpoint(session, role)),
-            tool_server,
-        )
-        .expect("the backend starts");
+        let (backend, events) = start(endpoints.clone(), tool_server).expect("the backend starts");
         let waiter = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
@@ -167,9 +162,6 @@ impl Fake {
             .expect("the prompt is queued");
     }
 }
-
-/// Looks up the URL of a session's tools.
-type ToolUrl = Box<dyn Fn(&SessionId, ToolRole) -> ToolEndpoint + Send + Sync>;
 
 /// The next item, or `None` once the channel closed; fails the test when neither happens
 /// within `wait`.
@@ -3162,9 +3154,12 @@ fn the_tool_guard_outlives_a_running_adapter() {
         pid_file,
         gone: gone.clone(),
     };
-    let (backend, mut events) =
-        AcpBackend::start(only_claude(adapter), |_, _| ToolEndpoint::default(), guard)
-            .expect("the backend starts");
+    let (backend, mut events) = AcpBackend::start(
+        only_claude(adapter),
+        |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
+        guard,
+    )
+    .expect("the backend starts");
     let waiter = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
@@ -4125,4 +4120,113 @@ fn antigravitys_call_of_partiturs_tool_is_named_as_partiturs() {
     }
     assert_eq!(calls, ["mcp__partitur__show_svg"]);
     remove_google_files(&log);
+}
+
+/// Every line Partitur's backend logged in this test binary since [`capture_the_log`], each as
+/// its fields, `name=value`, one after the other.
+static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Keeps what the backend logs, at every level, in [`LOGGED`].
+struct Capture;
+
+/// The fields of one logged line.
+struct Line(String);
+
+impl tracing::field::Visit for Line {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        let _ = write!(self.0, "{}={value:?} ", field.name());
+    }
+}
+
+impl tracing::Subscriber for Capture {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().starts_with("partitur_backend_acp")
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut line = Line(String::new());
+        event.record(&mut line);
+        LOGGED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(line.0);
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Starts keeping what the backend logs, on every thread and for the rest of this test binary.
+fn capture_the_log() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        tracing::subscriber::set_global_default(Capture).expect("no other test set a subscriber");
+    });
+}
+
+/// The lines logged so far that name `session`.
+fn logged_about(session: &SessionId) -> Vec<String> {
+    let session = session.to_string();
+    LOGGED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .filter(|line| line.contains(&session))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn the_log_names_a_sessions_tools_without_its_token() {
+    capture_the_log();
+    let mut fake = Fake::start("reports-tools");
+    let session = fake.create_as(ToolRole::Plain);
+    let token = fake.endpoints.endpoint(&session, ToolRole::Plain).token;
+
+    // The agent is given its tools with the token, and says both in its message.
+    let _ = tools_of(&mut fake, &session);
+
+    let lines = logged_about(&session);
+    let opening = lines
+        .iter()
+        .find(|line| line.contains("session/new"))
+        .unwrap_or_else(|| panic!("the request that opens the session was logged: {lines:#?}"));
+    assert!(opening.contains("Bearer <token>"), "{opening}");
+    let said = lines
+        .iter()
+        .filter(|line| line.contains("agent_message_chunk"))
+        .count();
+    assert!(said > 0, "the agent's message was logged: {lines:#?}");
+    for line in &lines {
+        assert!(
+            !line.contains(&token),
+            "a logged line holds the token: {line}"
+        );
+    }
+}
+
+#[test]
+fn closing_a_session_makes_the_tool_server_forget_its_token() {
+    let mut fake = Fake::start("reports-tools");
+    let session = fake.create_as(ToolRole::Plain);
+    let before = fake.endpoints.endpoint(&session, ToolRole::Plain);
+    let _ = tools_of(&mut fake, &session);
+
+    fake.backend
+        .close_session(session.clone())
+        .expect("the close is queued");
+
+    let after = fake.endpoints.endpoint(&session, ToolRole::Plain);
+    assert_eq!(after.url, before.url);
+    assert_ne!(after.token, before.token);
 }

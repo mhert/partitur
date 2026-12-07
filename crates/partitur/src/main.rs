@@ -379,7 +379,6 @@ fn start(command: &Command) -> anyhow::Result<()> {
     let endpoints = tool_server.endpoints();
     let html_offer = tool_server.html_offer();
     let tool_notes = tool_server.tool_notes();
-    let tool_endpoint = move |session: &_, role| endpoints.endpoint(session, role);
     // The backends resolve on the runtime's thread once the process environment is known,
     // on every platform, so a missing command fails only the sessions opened on its backend
     // and never the start.
@@ -399,7 +398,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
         let (bundle, launch) = (bundle.clone(), launch.clone());
         move || resolution(&config, &pending.wait(), bundle.as_ref(), &launch)
     };
-    let (backend, events) = AcpBackend::start_deferred(resolve, tool_endpoint, tool_server)?;
+    let (backend, events) = AcpBackend::start_deferred(resolve, endpoints, tool_server)?;
     let reconfigurer = backend.reconfigurer();
     let (git, git_events) = GitCli::start();
     // Every later read of the file system, such as the scan of a folder opened as a project,

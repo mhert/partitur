@@ -132,8 +132,8 @@ pub use settings::{
 pub use split_draft::{Blocker, SplitDraft};
 pub use store::{LoadId, Store, StoreCommand, StoreError, StoreEvent, StoreQueue};
 pub use tool_call::{
-    PartiturTool, PeerTool, SessionTool, ToolAnswer, ToolCall, ToolEndpoint, ToolReply, ToolRole,
-    tool_instructions,
+    PartiturTool, PeerTool, SessionTool, ToolAnswer, ToolCall, ToolEndpoint, ToolEndpoints,
+    ToolReply, ToolRole, tool_instructions,
 };
 pub use tool_notes::ToolNotes;
 pub use tools::{Access, Guidance, ToolName, ToolSpec};

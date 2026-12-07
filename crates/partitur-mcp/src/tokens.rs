@@ -3,7 +3,9 @@
 //! [`Tokens`] makes a session's token the first time it is asked for and keeps it for the
 //! run, so an agent that is started a second time for the same session is handed the token
 //! its first process still uses. The server admits a call only with the token of the session
-//! it names. A token is never part of a tool's output.
+//! it names. A token is never part of a tool's output. Once a session is forgotten, which its
+//! backend asks for when it closes the session, its token is admitted no more, and the session
+//! gets a new one should it be asked for again.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,6 +28,14 @@ impl Tokens {
             .entry(session.clone())
             .or_insert_with(|| format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()))
             .clone()
+    }
+
+    /// Forgets the token of `session`, if it has one.
+    pub(crate) fn forget(&self, session: &SessionId) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(session);
     }
 
     /// Whether `offered` is the token of `session`. A session without a token admits nothing.
@@ -125,6 +135,36 @@ mod tests {
         let changed = String::from_utf8(digits).unwrap();
 
         assert!(!tokens.admits(&session, &changed));
+    }
+
+    #[test]
+    fn a_forgotten_session_admits_nothing_and_gets_a_new_token() {
+        let tokens = Tokens::default();
+        let (session, other) = (SessionId::new(), SessionId::new());
+        let old = tokens.token_of(&session);
+        let others = tokens.token_of(&other);
+
+        tokens.forget(&session);
+
+        assert!(!tokens.admits(&session, &old));
+        assert!(
+            tokens.admits(&other, &others),
+            "another session lost its token"
+        );
+        let new = tokens.token_of(&session);
+        assert_ne!(new, old);
+        assert!(tokens.admits(&session, &new));
+    }
+
+    #[test]
+    fn forgetting_a_session_without_a_token_changes_nothing() {
+        let tokens = Tokens::default();
+        let other = SessionId::new();
+        let others = tokens.token_of(&other);
+
+        tokens.forget(&SessionId::new());
+
+        assert!(tokens.admits(&other, &others));
     }
 
     #[test]

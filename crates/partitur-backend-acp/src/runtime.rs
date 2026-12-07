@@ -47,7 +47,7 @@ use futures::channel::mpsc as event_channel;
 use partitur_core::{
     AgentUpdate, Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId,
     ConfigValueId, PermissionId, PermissionOptionId, PromptContent, RequestId, SessionFailure,
-    SessionId, ToolEndpoint, ToolRole,
+    SessionId, ToolEndpoint, ToolEndpoints, ToolRole,
 };
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
@@ -86,9 +86,6 @@ pub type Resolution = HashMap<BackendId, Result<AcpConfig, SessionFailure>>;
 
 /// The resolved backends as the runtime keeps them.
 type Backends = HashMap<BackendId, Result<Arc<AcpConfig>, SessionFailure>>;
-
-/// Looks up where a session reaches its tools, and with which token.
-type ToolEndpoints = Box<dyn Fn(&SessionId, ToolRole) -> ToolEndpoint + Send + Sync>;
 
 /// The number the runtime gives every connection it opens, so a session's newer connection
 /// is told apart from the one it replaced.
@@ -178,15 +175,16 @@ pub(crate) struct Reporter {
     tools: ToolEndpoint,
 }
 
-/// `event` without the token of `tools`: every occurrence in any of its texts replaced as
-/// [`ToolEndpoint::redacted`] does. An event that does not hold the token is returned as it is.
+/// `event` without the token of `tools`: the token and every piece of it in any of its texts
+/// replaced as [`ToolEndpoint::redacted`] does. An event that holds none is returned as it is.
 fn without_token(tools: &ToolEndpoint, event: BackendEvent) -> BackendEvent {
     // The token is hexadecimal digits, which JSON writes as they are, so it is found and
     // replaced in the event's JSON, whichever of its fields it is in.
     serde_json::to_string(&event)
         .ok()
-        .filter(|json| json.contains(&tools.token))
-        .and_then(|json| serde_json::from_str(&tools.redacted(&json)).ok())
+        .map(|json| (tools.redacted(&json), json))
+        .filter(|(cleared, json)| cleared != json)
+        .and_then(|(cleared, _)| serde_json::from_str(&cleared).ok())
         .unwrap_or(event)
 }
 
@@ -570,7 +568,7 @@ pub struct AcpBackend {
     commands: mpsc::UnboundedSender<Command>,
     connections: Connections,
     /// Where a session reaches its tools, by session and tool role.
-    tool_endpoint: ToolEndpoints,
+    tool_endpoint: Box<dyn ToolEndpoints>,
     thread: Option<JoinHandle<()>>,
     /// What the sessions' tools need to keep running, such as the tool server behind
     /// `tool_endpoint`. Kept after the runtime's thread by [`Drop`], which joins that thread first
@@ -593,9 +591,10 @@ impl AcpBackend {
     /// sessions are opened on. No adapter process runs until a session is created or loaded;
     /// opening one on an id `backends` lacks fails that request with
     /// [`BackendEvent::RequestFailed`]. Every session is opened with
-    /// `tool_endpoint(session, role)` as the place of its tools: their URL, and the token the
-    /// agent is given to prove it is that session, in a header or in the URL as its profile
-    /// says.
+    /// `tool_endpoint.endpoint(session, role)` as the place of its tools: their URL, and the
+    /// token the agent is given to prove it is that session, in a header or in the URL as its
+    /// profile says. Closing a session tells `tool_endpoint` to forget its token. A function
+    /// from a session and its role to an endpoint will do, where there is nothing to forget.
     ///
     /// `tools` is whatever keeps those tools served, such as the tool server. The backend owns
     /// it and drops it only after it shut down, whichever way it is dropped.
@@ -644,7 +643,7 @@ impl AcpBackend {
     /// cannot be spawned.
     pub fn start<S: BuildHasher>(
         backends: HashMap<BackendId, AcpConfig, S>,
-        tool_endpoint: impl Fn(&SessionId, ToolRole) -> ToolEndpoint + Send + Sync + 'static,
+        tool_endpoint: impl ToolEndpoints,
         tools: impl Send + 'static,
     ) -> Result<(Self, event_channel::UnboundedReceiver<BackendEvent>), AcpError> {
         if backends.is_empty() {
@@ -675,7 +674,7 @@ impl AcpBackend {
     /// [`AcpError::Spawn`] when the resolver's or the runtime's thread cannot be spawned.
     pub fn start_deferred(
         resolve: impl FnOnce() -> Resolution + Send + 'static,
-        tool_endpoint: impl Fn(&SessionId, ToolRole) -> ToolEndpoint + Send + Sync + 'static,
+        tool_endpoint: impl ToolEndpoints,
         tools: impl Send + 'static,
     ) -> Result<(Self, event_channel::UnboundedReceiver<BackendEvent>), AcpError> {
         let (resolved, resolution) = oneshot::channel();
@@ -692,7 +691,7 @@ impl AcpBackend {
     /// Starts the runtime thread, which learns its backends from `resolution`.
     fn launch(
         resolution: oneshot::Receiver<Resolution>,
-        tool_endpoint: impl Fn(&SessionId, ToolRole) -> ToolEndpoint + Send + Sync + 'static,
+        tool_endpoint: impl ToolEndpoints,
         tools: impl Send + 'static,
     ) -> Result<(Self, event_channel::UnboundedReceiver<BackendEvent>), AcpError> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -757,7 +756,7 @@ impl AcpBackend {
 
     /// Queues opening `start` on `backend`, with the place of its tools.
     fn open(&self, backend: &BackendId, start: SessionStart) -> Result<(), BackendError> {
-        let tools = (self.tool_endpoint)(&start.session, start.role);
+        let tools = self.tool_endpoint.endpoint(&start.session, start.role);
         self.send(Command::Open {
             backend: backend.clone(),
             start,
@@ -849,7 +848,11 @@ impl Backend for AcpBackend {
 
     /// Queues the close for any session, live or not: one still being opened, or one the
     /// runtime does not know, is closed or ignored in the order the commands were queued.
+    ///
+    /// The session's token is forgotten at once, before the close is queued, so an open of the
+    /// same session that follows is given a new one.
     fn close_session(&self, session: SessionId) -> Result<(), BackendError> {
+        self.tool_endpoint.forget(&session);
         self.send(Command::Close { session })
     }
 
