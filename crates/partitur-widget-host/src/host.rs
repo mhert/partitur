@@ -2,7 +2,7 @@
 //!
 //! Like Partitur's other command ports, every method only queues a command and returns at once.
 //! What the engine produces later (frames, the pointer's look, messages from the page, links
-//! the user followed in it, failures) arrives as [`WidgetHostEvent`]s, so the core never waits
+//! the user followed in it, failures) arrives as [`WidgetHostEvent`]s, so the UI never waits
 //! on the engine.
 //!
 //! A page never navigates away from its own document. When the user follows a link in it, or

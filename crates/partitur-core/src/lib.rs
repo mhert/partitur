@@ -1,4 +1,5 @@
-//! Domain types and ports shared by every other Partitur crate, with no I/O of its own.
+//! Domain types and ports shared by Partitur's UI, its adapters and its binary, with no I/O of
+//! its own.
 
 mod age;
 mod app;
