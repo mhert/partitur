@@ -64,15 +64,64 @@ impl ToolEndpoint {
         format!("Bearer {}", self.token)
     }
 
-    /// `text` with every occurrence of the token replaced by `<token>`. An endpoint without a
+    /// `text` with every occurrence of the token replaced by `<token>`, and every piece of it
+    /// too: text that was cut, as a long line of an agent's error output is, may start or end
+    /// in the middle of a token. A piece is at least [`MIN_PIECE`] characters that follow one
+    /// another in the token, and is replaced as far as it follows the token. A token shorter
+    /// than that, or one that is not ASCII, is replaced only whole. An endpoint without a
     /// token leaves the text as it is.
     #[must_use]
     pub fn redacted(&self, text: &str) -> String {
-        if self.token.is_empty() {
+        let token = self.token.as_bytes();
+        let least = if self.token.is_ascii() {
+            token.len().min(MIN_PIECE)
+        } else {
+            token.len()
+        };
+        if least == 0 {
             return text.to_owned();
         }
-        text.replace(&self.token, HIDDEN_TOKEN)
+        let mut shown = String::with_capacity(text.len());
+        let mut rest = text;
+        let mut at = 0;
+        // A piece starts with a byte of the token. Whether the token is ASCII or matched whole,
+        // that byte starts a character, and the piece ends where one ends, so every cut below
+        // falls between characters.
+        while let Some(tail) = rest.as_bytes().get(at..).filter(|tail| tail.len() >= least) {
+            let piece = longest_piece(tail, token);
+            if piece < least {
+                at += 1;
+                continue;
+            }
+            let (before, after) = (rest.get(..at), rest.get(at + piece..));
+            shown.push_str(before.unwrap_or_default());
+            shown.push_str(HIDDEN_TOKEN);
+            rest = after.unwrap_or_default();
+            at = 0;
+        }
+        shown.push_str(rest);
+        shown
     }
+}
+
+/// How many characters of a token a text must show in a row to count as a piece of it. Sixteen
+/// hexadecimal digits are 64 of a token's 256 bits: too few to guess the rest from.
+const MIN_PIECE: usize = 16;
+
+/// The length of the longest run of bytes that `text` starts with and that `token` holds
+/// somewhere.
+fn longest_piece(text: &[u8], token: &[u8]) -> usize {
+    (0..token.len())
+        .filter_map(|from| token.get(from..))
+        .map(|piece| {
+            piece
+                .iter()
+                .zip(text)
+                .take_while(|(ours, theirs)| ours == theirs)
+                .count()
+        })
+        .max()
+        .unwrap_or_default()
 }
 
 impl fmt::Debug for ToolEndpoint {
@@ -298,6 +347,126 @@ mod tests {
             "a <token> b <token>"
         );
         assert_eq!(ToolEndpoint::default().redacted("a b"), "a b");
+    }
+
+    /// A token as the tool server makes them: 64 hexadecimal digits.
+    const LONG: &str = "f579b374c9294b699c653747fbdeb8ed0e678861a5f249f683c207205283aebe";
+
+    fn long() -> ToolEndpoint {
+        ToolEndpoint {
+            url: "http://127.0.0.1:9/s".into(),
+            token: LONG.into(),
+        }
+    }
+
+    #[test]
+    fn the_whole_token_is_replaced_once() {
+        assert_eq!(
+            long().redacted(&format!("at http://h/s/{LONG} now")),
+            "at http://h/s/<token> now"
+        );
+        assert_eq!(long().redacted(LONG), "<token>");
+    }
+
+    #[test]
+    fn the_start_of_a_token_that_a_cut_line_ends_with_is_replaced() {
+        assert_eq!(
+            long().redacted(&format!("cannot reach http://h/s/{}", &LONG[..16])),
+            "cannot reach http://h/s/<token>"
+        );
+        assert_eq!(
+            long().redacted(&format!("http://h/s/{}… [cut]", &LONG[..40])),
+            "http://h/s/<token>… [cut]"
+        );
+    }
+
+    #[test]
+    fn the_end_of_a_token_that_a_cut_text_starts_with_is_replaced() {
+        assert_eq!(
+            long().redacted(&format!("{} refused", &LONG[40..])),
+            "<token> refused"
+        );
+        assert_eq!(long().redacted(&LONG[48..]), "<token>");
+    }
+
+    #[test]
+    fn a_piece_from_the_middle_of_a_token_is_replaced() {
+        assert_eq!(
+            long().redacted(&format!("x{}y", &LONG[20..40])),
+            "x<token>y"
+        );
+    }
+
+    #[test]
+    fn fewer_than_sixteen_characters_of_a_long_token_are_left() {
+        for piece in [&LONG[..15], &LONG[49..], &LONG[30..45], &LONG[..1]] {
+            let text = format!("see {piece} there");
+
+            assert_eq!(long().redacted(&text), text);
+        }
+        assert_eq!(long().redacted(&LONG[..15]), &LONG[..15]);
+    }
+
+    #[test]
+    fn every_piece_in_a_text_is_replaced() {
+        assert_eq!(
+            long().redacted(&format!("{} and {} and {LONG}", &LONG[..20], &LONG[30..50])),
+            "<token> and <token> and <token>"
+        );
+    }
+
+    #[test]
+    fn a_piece_is_replaced_as_far_as_it_follows_the_token() {
+        // Sixteen characters of the token, then one that the token does not go on with.
+        let other = if LONG.as_bytes()[36] == b'0' {
+            '1'
+        } else {
+            '0'
+        };
+
+        assert_eq!(
+            long().redacted(&format!("{}{other}", &LONG[20..36])),
+            format!("<token>{other}")
+        );
+    }
+
+    #[test]
+    fn text_around_a_piece_keeps_its_characters() {
+        assert_eq!(
+            long().redacted(&format!("é{}ü — ✓", &LONG[..20])),
+            "é<token>ü — ✓"
+        );
+        assert_eq!(long().redacted("é ü — ✓"), "é ü — ✓");
+    }
+
+    #[test]
+    fn a_token_shorter_than_a_piece_is_replaced_only_whole() {
+        let short = ToolEndpoint {
+            url: String::new(),
+            token: "0123456789abcdefg".into(),
+        };
+
+        assert_eq!(short.redacted("a 0123456789abcdefg b"), "a <token> b");
+        assert_eq!(short.redacted("a 0123456789abcdef b"), "a <token> b");
+        assert_eq!(short.redacted("a 0123456789abcde b"), "a 0123456789abcde b");
+        assert_eq!(endpoint().redacted("abc12 bc123"), "abc12 bc123");
+    }
+
+    #[test]
+    fn a_token_that_is_not_ascii_is_replaced_only_whole() {
+        let odd = ToolEndpoint {
+            url: String::new(),
+            token: "schlüssel-äöü-geheim-0123456789".into(),
+        };
+
+        assert_eq!(
+            odd.redacted("a schlüssel-äöü-geheim-0123456789 b"),
+            "a <token> b"
+        );
+        assert_eq!(
+            odd.redacted("a üssel-äöü-geheim-0123456789 b"),
+            "a üssel-äöü-geheim-0123456789 b"
+        );
     }
 
     fn call(session: &SessionId, prompt: &str, reply: &Arc<RecordingReply>) -> ToolCall {
