@@ -9,6 +9,7 @@ use crate::child_settings::{ChildSettings, ConfigOutcome};
 use crate::ids::{ConfigValueId, SessionId};
 use crate::record::TranscriptRecord;
 use crate::review::ReviewDecision;
+use crate::session::Status;
 use crate::workflow::Decider;
 
 #[cfg_attr(
@@ -54,7 +55,9 @@ impl App {
     /// without one gets the backend, model and effort written onto its record, with the
     /// switch notice when its transcript has entries. On the same backend an attached agent
     /// is asked to switch model and effort (the agent default sends nothing; a new effort
-    /// waits for the options of a new model), and without one they are recorded.
+    /// waits for the options of a new model), and without one they are recorded. Last, a
+    /// child whose open review was superseded is
+    /// [released from it](Self::release_from_review).
     ///
     /// Returns [`Applied`](ConfigOutcome::Applied) when the child's agent is attached or
     /// starting, and [`Recorded`](ConfigOutcome::Recorded) when only the record changed.
@@ -81,7 +84,7 @@ impl App {
         if self.session(child)?.backend != backend && !self.is_configured(&backend) {
             return Err(AppError::UnknownBackend(backend));
         }
-        self.apply_review(child, review)?;
+        let superseded = self.apply_review(child, review)?;
         if self.session(child)?.backend == backend {
             self.apply_config(child, model, effort)?;
         } else if starting {
@@ -106,6 +109,9 @@ impl App {
         }
         if self.session(child)?.pending_settings.is_some() {
             self.change_session(child.clone(), |applied| applied.pending_settings = None)?;
+        }
+        if superseded {
+            self.release_from_review(child)?;
         }
         Ok(if starting {
             ConfigOutcome::Applied
@@ -134,18 +140,20 @@ impl App {
     }
 
     /// Sets the review mode of `child` to `review` when it differs, as
-    /// [`apply_now`](Self::apply_now) describes.
+    /// [`apply_now`](Self::apply_now) describes; returns whether an open review was
+    /// superseded.
     fn apply_review(
         &mut self,
         child: &SessionId,
         review: crate::review::ReviewMode,
-    ) -> Result<(), AppError> {
+    ) -> Result<bool, AppError> {
         let session = self.session(child)?;
         if session.review == review {
-            return Ok(());
+            return Ok(false);
         }
         let unstarted = session.review_state.is_none();
-        if review.is_none() {
+        let superseded = review.is_none() && self.review_open(child).is_some();
+        if superseded {
             self.close_review(child, ReviewDecision::Superseded, Decider::User)?;
         }
         self.change_session(child.clone(), |changed| {
@@ -160,7 +168,27 @@ impl App {
                 Err(error) => return Err(error),
             }
         }
-        Ok(())
+        Ok(superseded)
+    }
+
+    /// Lets `child` go on after its open review was superseded, as
+    /// [`cancel_question`](Self::cancel_question) does after a dismissed question: a child
+    /// that waited for you only for the review is [`Done`](Status::Done), and a child not in a
+    /// turn takes the oldest generated prompt the review held back. Nothing is reported to
+    /// its orchestrator, which hears from the child again after its next turn.
+    fn release_from_review(&mut self, child: &SessionId) -> Result<(), AppError> {
+        let waited_only_for_the_review = self.session(child)?.status == Status::WaitingForYou
+            && self.gate_open(child).is_none()
+            && !self.question_open(child)
+            && !self.awaits_decision(child)
+            && self.waiting_permissions(child).is_empty();
+        if waited_only_for_the_review {
+            self.set_status(child.clone(), Status::Done)?;
+        }
+        if self.in_turn(child)? {
+            return Ok(());
+        }
+        self.deliver_next(child)
     }
 
     /// Switches `child`'s model and effort on its own backend to `model` and `effort` where

@@ -9,18 +9,20 @@ use std::sync::Arc;
 
 use crate::app::review::{REVIEWS_OFF_NOTE, review_instructions};
 use crate::app::test_support::{
-    Fixture, answer_files, attached_child, attached_session, backend_id, finish, fixture_on,
-    last_prompt, orchestrate, project_dir, send, unattached_child,
+    Fixture, answer_files, attached_child, attached_session, backend_id, call_send_to_child,
+    deferred, finish, fixture_on, last_prompt, orchestrate, project_dir, prompts, send, status,
+    unattached_child,
 };
 use crate::app::tests::agent_options;
 use crate::backend::{AgentUpdate, BackendEvent};
 use crate::child_settings::{ChildSettings, ConfigOutcome};
 use crate::ids::{
-    BackendInfo, BackendSessionId, ConfigId, ConfigValueId, ProjectId, ReviewId, SessionId,
+    BackendInfo, BackendSessionId, ConfigId, ConfigValueId, ProjectId, QuestionId, ReviewId,
+    SessionId,
 };
 use crate::record::TranscriptRecord;
 use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
-use crate::session::Scope;
+use crate::session::{Scope, Status};
 use crate::store::Store as _;
 use crate::testing::{Call, GitCall, MemoryStore, RecordingReply, settle};
 use crate::tool_call::{PartiturTool, ToolCall};
@@ -33,6 +35,7 @@ struct Family {
     _dir: tempfile::TempDir,
     fixture: Fixture,
     project: ProjectId,
+    parent: SessionId,
     child: SessionId,
 }
 
@@ -54,6 +57,7 @@ fn family() -> Family {
         _dir: dir,
         fixture,
         project,
+        parent,
         child,
     }
 }
@@ -321,28 +325,49 @@ fn the_effective_settings_are_the_sessions_own_without_a_pending_change() {
     assert_eq!(effective, settings("claude", Some("sonnet"), Some("high")));
 }
 
+/// Opens a review of the child, reviewed after each unit, and returns its id.
+fn open_review(family: &mut Family) -> ReviewId {
+    let id = ReviewId::new();
+    let review = OpenReview {
+        id: id.clone(),
+        from: "base".into(),
+        to: "h1".into(),
+        summary: "Adds the endpoint".into(),
+        requested_at: 0,
+        rewritten: false,
+    };
+    family
+        .fixture
+        .app
+        .change_session(family.child.clone(), |reviewed| {
+            reviewed.review = ReviewMode::EachUnit;
+            let mut state = ReviewState::started("base".into());
+            state.open(review);
+            reviewed.review_state = Some(state);
+        })
+        .unwrap();
+    id
+}
+
+/// [`family`] whose child ended its turn waiting for the user's decision on an open review.
+fn waiting_at_review() -> Family {
+    let mut family = family();
+    let child = family.child.clone();
+    finish(&mut family.fixture, &child, "Committed.");
+    open_review(&mut family);
+    family
+        .fixture
+        .app
+        .set_status(child, Status::WaitingForYou)
+        .unwrap();
+    family
+}
+
 #[test]
 fn turning_review_off_supersedes_the_open_review() {
     let mut family = family();
     let child = family.child.clone();
-    let id = ReviewId::new();
-    family
-        .fixture
-        .app
-        .change_session(child.clone(), |reviewed| {
-            reviewed.review = ReviewMode::EachUnit;
-            let mut state = ReviewState::started("base".into());
-            state.open(OpenReview {
-                id: id.clone(),
-                from: "base".into(),
-                to: "h1".into(),
-                summary: "Adds the endpoint".into(),
-                requested_at: 0,
-                rewritten: false,
-            });
-            reviewed.review_state = Some(state);
-        })
-        .unwrap();
+    let id = open_review(&mut family);
 
     apply(&mut family, settings("claude", None, None));
 
@@ -481,4 +506,51 @@ fn fresh_instructions_carry_the_review_block_and_clear_the_note() {
     let prompt = last_prompt(&family.fixture.backend, &child);
     assert_eq!(prompt.matches(at_end).count(), 1);
     assert!(!family.fixture.app.session(&child).unwrap().review_note);
+}
+
+#[test]
+fn superseding_the_review_releases_a_queued_follow_up() {
+    let mut family = waiting_at_review();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let sent = prompts(&family.fixture.backend, &child).len();
+    call_send_to_child(&mut family.fixture, &parent, &child, "Also add tests").unwrap();
+    assert_eq!(deferred(&family.fixture.app, &child), 1);
+    assert_eq!(prompts(&family.fixture.backend, &child).len(), sent);
+
+    apply(&mut family, settings("claude", None, None));
+
+    assert_eq!(deferred(&family.fixture.app, &child), 0);
+    let prompt = last_prompt(&family.fixture.backend, &child);
+    assert!(prompt.starts_with(REVIEWS_OFF_NOTE), "{prompt}");
+    assert!(prompt.ends_with("Also add tests"), "{prompt}");
+    assert_eq!(status(&family.fixture.app, &child), Status::Running);
+}
+
+#[test]
+fn superseding_the_review_leaves_the_child_done_as_a_cancelled_question_does() {
+    let mut family = waiting_at_review();
+    let child = family.child.clone();
+    let calls = family.fixture.backend.calls().len();
+
+    apply(&mut family, settings("claude", None, None));
+
+    assert_eq!(status(&family.fixture.app, &child), Status::Done);
+    assert_eq!(family.fixture.backend.calls().len(), calls);
+}
+
+#[test]
+fn superseding_the_review_keeps_a_child_with_an_open_question_waiting() {
+    let mut family = waiting_at_review();
+    let child = family.child.clone();
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |asked| {
+            asked.question = Some(QuestionId::new());
+        })
+        .unwrap();
+
+    apply(&mut family, settings("claude", None, None));
+
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
 }
