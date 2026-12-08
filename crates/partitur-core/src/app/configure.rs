@@ -220,7 +220,8 @@ impl App {
     /// [superseded](ReviewDecision::Superseded) by the user, turning them on in a session
     /// with no review state reads its start commit, and either way the child's next prompt
     /// starts with a note of the new mode. Then the backend: a child whose agent is attached
-    /// or starting [switches](Self::switch_backend) to the new one, and the model and effort
+    /// or starting [switches](Self::switch_backend) to the new one, keeping its status when
+    /// it waits for you at a gate, with a question or for a decision, and the model and effort
     /// are recorded for the [re-application](Self::reapply_choices) on attach; a child
     /// without one gets the backend, model and effort written onto its record, with the
     /// switch notice when its transcript has entries. On the same backend an attached agent
@@ -255,8 +256,9 @@ impl App {
     /// [`apply_now`](Self::apply_now) describes, but sends no prompt: a child whose open
     /// review they superseded is no longer held for it, and the caller sends its next deferred
     /// prompt once the turn's result went out. The line naming what the child runs now waits
-    /// for that result. A child without pending settings, or still in a turn because a
-    /// permission request outlasted its end, is left as it is.
+    /// for the next result the child reports. A child without pending settings, or still in
+    /// a turn because a permission request outlasted its end, is left as it is: its settings
+    /// apply once the last such request is answered.
     ///
     /// # Errors
     ///
@@ -280,8 +282,9 @@ impl App {
     /// Applies the pending settings of every session onto its record, as
     /// [`apply_now`](Self::apply_now) does for a child without an agent: at load no agent is
     /// attached, and the turn they waited for ended when Partitur closed. Each changed
-    /// session list is saved. A session whose settings cannot be applied, for a backend no
-    /// longer configured for instance, keeps them pending.
+    /// session list is saved. Settings that cannot be applied, for a backend no longer
+    /// configured for instance, are dropped, and a notice in the session's transcript says
+    /// why: `settings not applied: <reason>`.
     pub(super) fn apply_pending_at_load(&mut self) {
         let pending: Vec<(SessionId, ChildSettings)> = self
             .sessions
@@ -294,15 +297,28 @@ impl App {
             })
             .collect();
         for (child, settings) in pending {
-            // A refusal keeps the settings pending, as the docs above say.
-            let _ = self.apply_now(&child, settings);
+            let Err(error) = self.apply_now(&child, settings) else {
+                continue;
+            };
+            let why = match error {
+                AppError::UnknownBackend(backend) => {
+                    format!("backend \"{backend}\" is not configured")
+                }
+                other => other.to_string(),
+            };
+            let notice = TranscriptRecord::Notice(format!("settings not applied: {why}"));
+            // A session that vanished cannot have failed to apply; the store reports a failed
+            // write on its own.
+            let _ = self.apply_update(&child, &notice);
+            let _ = self.change_session(child, |dropped| dropped.pending_settings = None);
         }
     }
 
     /// The line that tells the orchestrator what `child` runs after its pending settings
     /// applied, as its session records them:
     /// `settings applied: <backend> · <model> · <effort> · review <mode>`, with
-    /// `agent default` for a model or effort left to the agent.
+    /// `agent default` for a model or effort left to the agent and the mode as the tools
+    /// spell it.
     fn applied_line(&self, child: &SessionId) -> Result<String, AppError> {
         let session = self.session(child)?;
         let named = |value: &Option<ConfigValueId>| {
@@ -315,7 +331,7 @@ impl App {
             session.backend,
             named(&session.model),
             named(&session.effort),
-            session.review.label()
+            session.review.value()
         ))
     }
 
@@ -340,7 +356,13 @@ impl App {
         if self.session(child)?.backend == backend {
             self.apply_config(child, model, effort)?;
         } else if starting {
+            let waiting = self.session(child)?.status == Status::WaitingForYou;
             self.switch_backend(child.clone(), backend)?;
+            if waiting && self.waits_for_you(child)? {
+                // The new agent changes nothing about the gate, question or decision the
+                // child waits for.
+                self.set_status(child.clone(), Status::WaitingForYou)?;
+            }
             self.change_session(child.clone(), |switched| {
                 switched.model = model;
                 switched.effort = effort;

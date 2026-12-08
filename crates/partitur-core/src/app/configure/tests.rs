@@ -10,21 +10,21 @@ use std::sync::Arc;
 use crate::app::review::{REVIEWS_OFF_NOTE, review_instructions};
 use crate::app::test_support::{
     CHECKPOINT, Fixture, answer_files, app_on, at_task_four, attached_child, attached_session,
-    backend_id, call_send_to_child, call_tool, deferred, end_with, finish, fixture_on, last_prompt,
-    orchestrate, project_dir, prompts, proposal_id, proposal_settings, proposed, reach_checkpoint,
-    repository, saved, send, status, unattached_child,
+    backend_id, call_send_to_child, call_tool, deferred, end_with, ended_at_checkpoint, finish,
+    fixture_on, last_prompt, orchestrate, project_dir, prompts, proposal_id, proposal_settings,
+    proposed, reach_checkpoint, read_request, repository, saved, send, status, unattached_child,
 };
 use crate::app::tests::agent_options;
 use crate::app::{App, AppError};
 use crate::archive::Archived;
-use crate::backend::{AgentUpdate, BackendEvent, PromptContent, StopReason};
+use crate::backend::{AgentUpdate, BackendEvent, PromptContent, SessionFailure, StopReason};
 use crate::backend::{Decision, OrchestratorTool};
 use crate::child_settings::{ChildSettings, ConfigOutcome};
 use crate::child_settings::{ConfiguredChild, ProposedSettings};
 use crate::ids::ProposalId;
 use crate::ids::{
-    BackendInfo, BackendSessionId, ConfigId, ConfigValueId, ProjectId, QuestionId, ReviewId,
-    SessionId,
+    BackendInfo, BackendSessionId, ConfigId, ConfigValueId, PermissionId, PermissionOptionId,
+    ProjectId, QuestionId, ReviewId, SessionId,
 };
 use crate::orchestrator::{rejection_prompt, settings_prompt};
 use crate::proposal_settings::{Picked, Suggested};
@@ -730,7 +730,7 @@ fn approving_settings_wakes_the_orchestrator() {
     assert_eq!(
         settings_prompt(&expected),
         format!(
-            "settings approved by the user\n- API endpoint · session {child} · claude · opus · high · review None · applied"
+            "settings approved by the user\n- API endpoint · session {child} · claude · opus · high · review none · applied"
         )
     );
     assert_eq!(
@@ -881,7 +881,7 @@ fn the_settings_prompt_names_every_outcome_and_the_agent_default() {
     ]);
 
     let line = format!(
-        "- API endpoint · session {child} · work · agent default · agent default · review At the end"
+        "- API endpoint · session {child} · work · agent default · agent default · review at_end"
     );
     assert_eq!(
         prompt,
@@ -1066,7 +1066,7 @@ fn pending_settings_apply_when_the_turn_ends() {
     let result = last_prompt(&family.fixture.backend, &parent);
     assert!(
         result.starts_with(&format!(
-            "child result · api · API endpoint\nsession {child}\nsettings applied: claude · opus · agent default · review None\n"
+            "child result · api · API endpoint\nsession {child}\nsettings applied: claude · opus · agent default · review none\n"
         )),
         "{result}"
     );
@@ -1127,7 +1127,7 @@ fn a_stopped_turn_still_applies_pending_settings() {
     );
     let result = last_prompt(&family.fixture.backend, &parent);
     assert!(
-        result.contains("\nsettings applied: claude · opus · high · review None\n"),
+        result.contains("\nsettings applied: claude · opus · high · review none\n"),
         "{result}"
     );
     assert!(result.contains("(turn ended: cancelled)"), "{result}");
@@ -1147,7 +1147,7 @@ fn a_turn_ending_at_a_gate_applies_and_reports_in_child_waits() {
     let wait = last_prompt(&family.fixture.backend, &parent);
     assert!(
         wait.starts_with(&format!(
-            "child waits · api · API endpoint\nsession {child}\n{CHECKPOINT} · waits at its checkpoint\nsettings applied: claude · opus · high · review None\n"
+            "child waits · api · API endpoint\nsession {child}\n{CHECKPOINT} · waits at its checkpoint\nsettings applied: claude · opus · high · review none\n"
         )),
         "{wait}"
     );
@@ -1206,7 +1206,7 @@ fn pending_settings_superseding_a_review_report_before_the_follow_up_goes_out() 
     assert_eq!(deferred(&family.fixture.app, &child), 0);
     assert!(
         last_prompt(&family.fixture.backend, &parent)
-            .contains("\nsettings applied: claude · agent default · agent default · review None\n")
+            .contains("\nsettings applied: claude · agent default · agent default · review none\n")
     );
 }
 
@@ -1231,5 +1231,139 @@ fn pending_settings_superseding_a_review_in_a_stopped_turn_send_no_follow_up() {
         !prompts(&family.fixture.backend, &child)
             .iter()
             .any(|prompt| prompt.contains("Also add tests"))
+    );
+}
+
+#[test]
+fn pending_settings_apply_before_a_follow_up_released_by_a_permission_answer() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    orchestrate(&mut family.fixture, &child);
+    call_send_to_child(&mut family.fixture, &parent, &child, "Also add tests").unwrap();
+    approved_mid_turn(&mut family, &settings("claude", Some("opus"), Some("high")));
+    send(&mut family.fixture, &child, read_request());
+    end_with(&mut family.fixture, &child, "Endpoint added.");
+    assert!(set_configs(&family).is_empty());
+    assert_eq!(deferred(&family.fixture.app, &child), 1);
+
+    family
+        .fixture
+        .app
+        .answer_permission(
+            child.clone(),
+            PermissionId(1),
+            Some(PermissionOptionId::new("allow")),
+        )
+        .unwrap();
+
+    assert_eq!(
+        set_configs(&family),
+        [(ConfigId::new("model"), value("opus"))]
+    );
+    assert!(set_config_index(&family) < prompt_index(&family, &child, "Also add tests"));
+    assert_eq!(
+        family.fixture.app.session(&child).unwrap().pending_settings,
+        None
+    );
+}
+
+#[test]
+fn a_backend_change_at_a_gate_keeps_the_child_waiting() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    orchestrate(&mut family.fixture, &child);
+    at_task_four(&mut family.fixture, &child);
+    reach_checkpoint(&mut family.fixture, &child);
+    approved_mid_turn(&mut family, &settings("work", None, None));
+
+    end_with(&mut family.fixture, &child, "Task 4 is done.");
+
+    let app = &family.fixture.app;
+    assert_eq!(app.session(&child).unwrap().backend, backend_id("work"));
+    assert_eq!(status(app, &child), Status::WaitingForYou);
+    assert!(app.waits_for_orchestrator(&child));
+    let wait = last_prompt(&family.fixture.backend, &parent);
+    assert!(
+        wait.starts_with("child waits · api · API endpoint\n")
+            && wait.contains(
+                "\nsettings applied: work · agent default · agent default · review none\n"
+            ),
+        "{wait}"
+    );
+}
+
+#[test]
+fn a_backend_change_for_a_child_waiting_at_a_gate_keeps_it_waiting() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    ended_at_checkpoint(&mut family.fixture, &child);
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+
+    let outcome = apply(&mut family, settings("work", None, None));
+
+    assert_eq!(outcome, ConfigOutcome::Applied);
+    let app = &family.fixture.app;
+    assert_eq!(app.session(&child).unwrap().backend, backend_id("work"));
+    assert_eq!(status(app, &child), Status::WaitingForYou);
+    assert!(app.waits_for_orchestrator(&child));
+}
+
+#[test]
+fn pending_settings_that_cannot_apply_at_load_are_dropped_with_a_notice() {
+    let store = MemoryStore::new();
+    let mut family = family_on(store.clone());
+    let (project, child) = (family.project.clone(), family.child.clone());
+    approved_mid_turn(&mut family, &settings("work", None, None));
+
+    let backend = RecordingBackend::new();
+    let app = app_on(&store, &backend);
+
+    let session = app.session(&child).unwrap();
+    assert_eq!(session.backend, backend_id("claude"));
+    assert_eq!(session.pending_settings, None);
+    assert_eq!(saved(&store, &project, &child).pending_settings, None);
+    let records = store.load_records(project, child).unwrap();
+    assert_eq!(
+        records.last(),
+        Some(&TranscriptRecord::Notice(
+            "settings not applied: backend \"work\" is not configured".into()
+        ))
+    );
+    assert!(backend.calls().is_empty());
+}
+
+#[test]
+fn a_failed_child_gets_pending_settings_recorded_without_an_agent() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    approved_mid_turn(&mut family, &settings("work", None, None));
+    let calls = family.fixture.backend.calls().len();
+
+    family
+        .fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: child.clone(),
+            error: SessionFailure::AgentExited,
+        })
+        .unwrap();
+
+    let app = &family.fixture.app;
+    let session = app.session(&child).unwrap();
+    assert_eq!(session.status, Status::Failed);
+    assert_eq!(session.backend, backend_id("work"));
+    assert_eq!(session.backend_session, None);
+    assert_eq!(session.pending_settings, None);
+    assert!(
+        !family.fixture.backend.calls()[calls..]
+            .iter()
+            .any(|call| matches!(call, Call::NewSession { .. })),
+        "no agent may start"
+    );
+    let result = last_prompt(&family.fixture.backend, &parent);
+    assert!(
+        result.contains("\nsettings applied: work · agent default · agent default · review none\n")
+            && result.contains("(failed: "),
+        "{result}"
     );
 }

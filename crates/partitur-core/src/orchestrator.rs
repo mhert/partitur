@@ -496,7 +496,7 @@ pub(crate) fn settings_prompt(children: &[ConfiguredChild]) -> String {
             settings.backend,
             or_default(settings.model.as_ref()),
             or_default(settings.effort.as_ref()),
-            settings.review.label(),
+            settings.review.value(),
         )
     }));
     lines.join("\n")

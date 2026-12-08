@@ -31,6 +31,16 @@ impl ReviewMode {
         *self == Self::None
     }
 
+    /// The mode as the tools spell it, the serde form: `none`, `each_unit` or `at_end`.
+    #[must_use]
+    pub fn value(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::EachUnit => "each_unit",
+            Self::AtEnd => "at_end",
+        }
+    }
+
     /// The text of the mode in the settings.
     #[must_use]
     pub fn label(self) -> &'static str {
@@ -206,5 +216,16 @@ mod tests {
         assert_eq!(ReviewMode::None.label(), "None");
         assert_eq!(ReviewMode::EachUnit.label(), "After each unit");
         assert_eq!(ReviewMode::AtEnd.label(), "At the end");
+    }
+
+    #[test]
+    fn a_modes_value_is_its_serde_spelling() {
+        for mode in [ReviewMode::None, ReviewMode::EachUnit, ReviewMode::AtEnd] {
+            assert_eq!(
+                serde_json::to_value(mode).unwrap(),
+                serde_json::Value::from(mode.value())
+            );
+        }
+        assert_eq!(ReviewMode::EachUnit.value(), "each_unit");
     }
 }

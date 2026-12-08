@@ -1669,7 +1669,8 @@ impl App {
     /// session takes the status it had without them: it runs again when they came inside a
     /// running turn. Requests that outlasted their turn's end, or arrived outside a turn,
     /// return it to the status it had then, as
-    /// [`restored_status`](Self::restored_status) reads it now, and the oldest prompt
+    /// [`restored_status`](Self::restored_status) reads it now, its
+    /// [pending settings apply](Self::apply_pending), and the oldest prompt
     /// Partitur deferred for it goes out, unless its latest turn ended as cancelled: a
     /// stopped session stays quiet until the user prompts it. A request that is not waiting
     /// (already answered, settled by the end of its turn, or unknown) is ignored, and so is
@@ -1733,6 +1734,11 @@ impl App {
         }
         let restored = self.restored_status(&session)?;
         self.set_status(session.clone(), restored.unwrap_or(Status::Running))?;
+        if restored.is_some() {
+            // The turn these requests outlasted is over now: its pending settings apply
+            // before the next deferred prompt goes out.
+            self.apply_pending(&session)?;
+        }
         Ok((restored.is_some() && !self.stopped(&session)).then_some(session))
     }
 
