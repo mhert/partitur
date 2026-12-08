@@ -197,3 +197,36 @@ fn a_suggestion_the_row_does_not_use_has_a_note() {
     assert_eq!(draft.notes(&fixture.app, 0), ["asked for model \"gpt-9\""]);
     assert!(draft.notes(&fixture.app, 1).is_empty());
 }
+
+#[test]
+fn refreshing_takes_the_facts_and_keeps_the_picks() {
+    let (_dir, _fixture, child) = with_child();
+    let mut draft = ConfigureDraft::from_choices(vec![row(&child)]);
+    draft.set_review(0, ReviewMode::AtEnd);
+    draft.set_effort(0, value("low"));
+    let mut fresh = row(&child);
+    fresh.in_turn = true;
+    fresh.pending = true;
+    fresh.current.review = ReviewMode::EachUnit;
+    fresh.settings.effort = value("high");
+
+    assert!(!draft.refresh(&[fresh]));
+
+    let refreshed = &draft.rows()[0];
+    assert!(refreshed.in_turn);
+    assert!(refreshed.pending);
+    assert_eq!(refreshed.current.review, ReviewMode::EachUnit);
+    assert_eq!(refreshed.settings.review, ReviewMode::AtEnd);
+    assert_eq!(refreshed.settings.effort, value("low"));
+    assert!(refreshed.picked.effort);
+}
+
+#[test]
+fn refreshing_drops_a_row_whose_child_is_gone() {
+    let (_dir, _fixture, child) = with_child();
+    let mut draft = ConfigureDraft::from_choices(vec![row(&child)]);
+
+    assert!(draft.refresh(&[]));
+
+    assert!(draft.rows().is_empty());
+}

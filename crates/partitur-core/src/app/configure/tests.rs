@@ -1454,3 +1454,25 @@ fn the_applied_line_waits_for_the_next_report_that_goes_out() {
         "{result}"
     );
 }
+
+#[test]
+fn a_card_whose_child_was_deleted_still_decides() {
+    let mut family = family();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(None, None, None))]);
+    family.fixture.app.sessions.retain(|kept| kept.id != child);
+
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+    assert!(rows.is_empty());
+    let configured = family
+        .fixture
+        .app
+        .approve_settings(parent, id.clone(), Vec::new())
+        .unwrap();
+
+    assert!(configured.is_empty());
+    assert_eq!(
+        settings_decision(&family, &id),
+        Some(Decision::Configured(Vec::new()))
+    );
+}

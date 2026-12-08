@@ -50,11 +50,12 @@ impl App {
     /// child runs once its pending change applies; its model and effort start as a split
     /// card's row whose proposer is the child running those settings, so they stay the
     /// child's on its backend and start afresh on another; its review is the suggested one,
-    /// else the child's.
+    /// else the child's. A proposed child that no longer exists gets no row, so the card
+    /// stays decidable; approving it without that child is accepted.
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::UnknownSession`] when the orchestrator or a child does not exist,
+    /// Returns [`AppError::UnknownSession`] when the orchestrator does not exist,
     /// [`AppError::UnknownProposal`] when the orchestrator's loaded transcript has no
     /// undecided settings proposal `proposal`, and the errors of
     /// [`repository_of`](Self::repository_of) for a child of the whole project.
@@ -70,6 +71,8 @@ impl App {
             .ok_or_else(|| AppError::UnknownProposal(proposal.clone()))?;
         proposed
             .iter()
+            // A child that no longer exists gets no row, so the card stays decidable.
+            .filter(|wanted| self.session(&wanted.child).is_ok())
             .map(|wanted| {
                 let child = &wanted.child;
                 let suggested = &wanted.suggested;

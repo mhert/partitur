@@ -448,3 +448,86 @@ fn a_row_keeps_a_model_the_user_picked_when_its_list_arrives() {
     let row = &draft(&fixture, &id).unwrap().configure.rows()[0];
     assert_eq!(row.settings.model, None);
 }
+
+#[test]
+fn a_row_forgets_the_turn_once_it_ends() {
+    let mut fixture = orchestrated();
+    let id = propose(&mut fixture, review(ReviewMode::AtEnd));
+    apply(
+        &mut fixture,
+        [settings(
+            &id,
+            SettingsMessage::SetReview(0, ReviewMode::EachUnit),
+        )],
+    );
+    let mut ui = simulator(view(&fixture.state));
+    ui.find(AFTER_TURN).unwrap();
+    drop(ui);
+
+    let child = fixture.child.clone();
+    end_turn(&mut fixture.state, &child);
+
+    let row = &draft(&fixture, &id).unwrap().configure.rows()[0];
+    assert!(!row.in_turn);
+    // The user's pick stays.
+    assert_eq!(row.settings.review, ReviewMode::EachUnit);
+    let mut ui = simulator(view(&fixture.state));
+    assert!(ui.find(AFTER_TURN).is_err());
+    ui.find("None → After each unit").unwrap();
+}
+
+#[test]
+fn a_row_forgets_a_pending_change_once_it_applies() {
+    let mut fixture = orchestrated();
+    let first = propose(&mut fixture, review(ReviewMode::AtEnd));
+    apply(&mut fixture, [settings(&first, SettingsMessage::Approve)]);
+    let second = propose(&mut fixture, review(ReviewMode::EachUnit));
+    let mut ui = simulator(view(&fixture.state));
+    ui.find("At the end pending → After each unit").unwrap();
+    drop(ui);
+
+    let child = fixture.child.clone();
+    end_turn(&mut fixture.state, &child);
+
+    assert!(!draft(&fixture, &second).unwrap().configure.rows()[0].pending);
+    let mut ui = simulator(view(&fixture.state));
+    ui.find("At the end → After each unit").unwrap();
+}
+
+#[test]
+fn a_card_whose_child_was_deleted_still_decides() {
+    let mut fixture = orchestrated();
+    let child = fixture.child.clone();
+    end_turn(&mut fixture.state, &child);
+    // The proposal names the child and one that no longer exists.
+    let id = ProposalId::new();
+    let gone = partitur_core::SessionId::new();
+    let proposed = partitur_core::TranscriptRecord::SettingsProposed {
+        id: id.clone(),
+        children: vec![
+            ProposedSettings {
+                child: child.clone(),
+                suggested: review(ReviewMode::AtEnd),
+            },
+            ProposedSettings {
+                child: gone,
+                suggested: review(ReviewMode::AtEnd),
+            },
+        ],
+    };
+    crate::test_support::feed(&mut fixture.state, &fixture.orchestrator.clone(), proposed);
+    fixture.state.tab = Tab::Session;
+
+    let mut ui = simulator(view(&fixture.state));
+    ui.find("New settings for 1 child").unwrap();
+    ui.click("Approve").unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    apply(&mut fixture, messages);
+
+    assert_eq!(fixture.state.error, None);
+    let Some(Decision::Configured(configured)) = decision(&fixture, &id) else {
+        panic!("the proposal is approved");
+    };
+    assert_eq!(configured.len(), 1);
+    assert_eq!(configured[0].child, child);
+}

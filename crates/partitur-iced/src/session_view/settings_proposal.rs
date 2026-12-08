@@ -180,9 +180,18 @@ pub(super) fn make_drafts(state: &mut State) {
     }
 }
 
-/// Lets every draft take the suggestions agents reported since, as a split card's drafts do.
+/// Lets every draft take in how its children changed since, keeping what the user picked:
+/// each row's child's current settings, whether they are pending and whether the child is in
+/// a turn, as the core starts the rows now, dropping the rows of children that are gone (which
+/// closes an open row); then the suggestions agents reported since, as a split card's drafts
+/// take them.
 pub(super) fn settle(state: &mut State) {
-    for draft in state.session.settings.values_mut() {
+    for ((session, id), draft) in &mut state.session.settings {
+        if let Ok(fresh) = state.app.settings_start(session, id)
+            && draft.configure.refresh(&fresh)
+        {
+            draft.open = None;
+        }
         draft.configure.settle(&state.app);
     }
 }

@@ -35,6 +35,26 @@ impl ConfigureDraft {
         &self.rows
     }
 
+    /// Takes in the facts of `fresh`, the rows as the core starts them now: each row keeps the
+    /// settings it sets and the user's picks, and takes its child's current settings, whether
+    /// they are pending, whether the child is in a turn, its repository and its title. A row
+    /// whose child `fresh` no longer has is dropped. Returns whether rows were dropped.
+    pub fn refresh(&mut self, fresh: &[SettingsChoice]) -> bool {
+        let before = self.rows.len();
+        self.rows.retain_mut(|row| {
+            let Some(now) = fresh.iter().find(|now| now.child == row.child) else {
+                return false;
+            };
+            row.repository.clone_from(&now.repository);
+            row.title.clone_from(&now.title);
+            row.current.clone_from(&now.current);
+            row.pending = now.pending;
+            row.in_turn = now.in_turn;
+            true
+        });
+        self.rows.len() != before
+    }
+
     /// Moves the row at `index` to `backend`, as the user picked it: its model and effort
     /// start again from what the orchestrator suggested, else from the child's own where the
     /// backend is the one the child runs, else from the backend's first allowed model (where

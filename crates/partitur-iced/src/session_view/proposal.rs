@@ -424,6 +424,8 @@ pub(crate) fn refresh_checks(state: &mut State) {
         draft.sync_picks(home);
         undecided
     });
+    // The sessions changed: a child's turn may have ended or its pending settings applied.
+    settings_proposal::settle(state);
     for ((session, _), draft) in &mut state.session.proposals {
         draft.sync_settings(&state.app, session);
     }
