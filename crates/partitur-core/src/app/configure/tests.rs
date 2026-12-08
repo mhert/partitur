@@ -1134,7 +1134,7 @@ fn a_stopped_turn_still_applies_pending_settings() {
 }
 
 #[test]
-fn a_turn_ending_at_a_gate_applies_and_reports_in_child_waits() {
+fn pending_settings_apply_at_a_gate_and_show_in_child_waits() {
     let mut family = with_options();
     let (parent, child) = (family.parent.clone(), family.child.clone());
     orchestrate(&mut family.fixture, &child);
@@ -1268,7 +1268,7 @@ fn pending_settings_apply_before_a_follow_up_released_by_a_permission_answer() {
 }
 
 #[test]
-fn a_backend_change_at_a_gate_keeps_the_child_waiting() {
+fn pending_settings_switching_the_backend_at_a_gate_keep_the_child_waiting() {
     let mut family = with_options();
     let (parent, child) = (family.parent.clone(), family.child.clone());
     orchestrate(&mut family.fixture, &child);
@@ -1364,6 +1364,93 @@ fn a_failed_child_gets_pending_settings_recorded_without_an_agent() {
     assert!(
         result.contains("\nsettings applied: work · agent default · agent default · review none\n")
             && result.contains("(failed: "),
+        "{result}"
+    );
+}
+
+#[test]
+fn pending_settings_apply_before_a_follow_up_released_by_a_connection_loss() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    orchestrate(&mut family.fixture, &child);
+    call_send_to_child(&mut family.fixture, &parent, &child, "Also add tests").unwrap();
+    approved_mid_turn(&mut family, &settings("claude", Some("opus"), Some("high")));
+    send(&mut family.fixture, &child, read_request());
+    end_with(&mut family.fixture, &child, "Endpoint added.");
+    assert_eq!(deferred(&family.fixture.app, &child), 1);
+
+    family
+        .fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: child.clone(),
+            error: SessionFailure::AgentExited,
+        })
+        .unwrap();
+
+    assert_eq!(deferred(&family.fixture.app, &child), 0);
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.pending_settings, None);
+    assert_eq!(session.model, Some(value("opus")));
+}
+
+#[test]
+fn pending_settings_of_a_child_whose_agent_fails_to_start_are_recorded() {
+    let mut family = family();
+    let (project, parent) = (family.project.clone(), family.parent.clone());
+    let (child, request) = unattached_child(&mut family.fixture, &project, &parent);
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |pending| {
+            pending.pending_settings = Some(settings("work", None, None));
+        })
+        .unwrap();
+    let calls = family.fixture.backend.calls().len();
+
+    family
+        .fixture
+        .app
+        .apply_event(BackendEvent::RequestFailed {
+            request,
+            session: child.clone(),
+            error: SessionFailure::RequestFailed("boom".into()),
+        })
+        .unwrap();
+
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.status, Status::Failed);
+    assert_eq!(session.backend, backend_id("work"));
+    assert_eq!(session.pending_settings, None);
+    assert_eq!(family.fixture.backend.calls().len(), calls);
+}
+
+#[test]
+fn the_applied_line_waits_for_the_next_report_that_goes_out() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    orchestrate(&mut family.fixture, &child);
+    open_review(&mut family);
+    let opus = ChildSettings {
+        review: ReviewMode::EachUnit,
+        ..settings("claude", Some("opus"), Some("high"))
+    };
+    approved_mid_turn(&mut family, &opus);
+    let before = prompts(&family.fixture.backend, &parent).len();
+
+    end_with(&mut family.fixture, &child, "Committed.");
+
+    assert_eq!(
+        set_configs(&family),
+        [(ConfigId::new("model"), value("opus"))]
+    );
+    assert_eq!(prompts(&family.fixture.backend, &parent).len(), before);
+    family.fixture.app.approve_review(child.clone()).unwrap();
+    end_with(&mut family.fixture, &child, "Continued.");
+    let result = last_prompt(&family.fixture.backend, &parent);
+    assert!(
+        result.contains("\nsettings applied: claude · opus · high · review each_unit\n")
+            && result.ends_with("Continued."),
         "{result}"
     );
 }

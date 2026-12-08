@@ -65,8 +65,8 @@ pub(super) enum Generated {
         text: String,
         /// Where the child stands in its workflow, and what it waits for.
         state: ChildState,
-        /// The line naming the settings that applied when the turn ended; not recorded in
-        /// the parent's transcript.
+        /// The line naming the settings that applied when a turn of the child ended, taken
+        /// from the child when the result goes out; not recorded in the parent's transcript.
         settings: Option<String>,
     },
     /// A child's title proposal, brought to its orchestrator.
@@ -460,8 +460,9 @@ impl App {
     /// its parent. A session without a parent reports to nobody, and so does a
     /// project-scoped session, which is never a child.
     ///
-    /// The result carries the child's [`child_state`](Self::child_state), and the line naming
-    /// the settings that applied when the turn ended, if any. A turn that ended
+    /// The result carries the child's [`child_state`](Self::child_state); the line naming the
+    /// settings that applied when a turn ended is added once a result
+    /// [goes out](Self::start_generated). A turn that ended
     /// with the child waiting at a gate, or with a question of the child's open, reaches a
     /// parent that [decides for it](Self::delegates) as a `child waits` prompt, so the
     /// orchestrator decides the gate or answers the question. A `child waits` still queued
@@ -522,9 +523,6 @@ impl App {
         origin: TurnOrigin,
         at_end: Option<&Transcript>,
     ) -> Result<(), AppError> {
-        let settings = self
-            .live_mut(child)
-            .and_then(|live| live.applied_settings.take());
         let session = self.session(child)?;
         let (Some(parent), Scope::Repository(repository)) = (session.role.parent(), &session.scope)
         else {
@@ -553,7 +551,7 @@ impl App {
             outcome,
             text: at_end.map_or_else(|| NO_FINAL_MESSAGE.to_owned(), final_message),
             state,
-            settings,
+            settings: None,
         };
         self.with_transcript(&parent, AfterLoad::Deliver(result))
     }
@@ -591,20 +589,47 @@ impl App {
 
     /// Starts a turn of `session` with `generated`, as [`deliver`](Self::deliver) describes.
     /// A `child waits` prompt marks the child's wait as [reported](crate::Session::wait_reported)
-    /// once it went out.
+    /// once it went out. A child result or `child waits` carries the line naming the settings
+    /// that applied to the child since its last report went out, which the child keeps until
+    /// one does: a turn whose report is held back or never made passes it on to the next.
     pub(super) fn start_generated(
         &mut self,
         session: &SessionId,
         generated: &Generated,
     ) -> Result<(), AppError> {
-        self.start_turn(
+        let mut generated = generated.clone();
+        if let Generated::ChildResult {
+            child, settings, ..
+        } = &mut generated
+            && settings.is_none()
+        {
+            *settings = self
+                .live_mut(child)
+                .and_then(|live| live.applied_settings.take());
+        }
+        let generated = &generated;
+        let started = self.start_turn(
             session,
             &[generated.record()],
             generated.text(),
             Vec::new(),
             TurnOrigin::Orchestrator,
             None,
-        )?;
+        );
+        if let Err(error) = started {
+            // The result did not go out: the child keeps the line for the next one.
+            if let Generated::ChildResult {
+                child,
+                settings: Some(line),
+                ..
+            } = generated
+            {
+                self.live_entry(child)
+                    .applied_settings
+                    .get_or_insert(line.clone());
+            }
+            return Err(error);
+        }
         if let Generated::ChildResult { child, state, .. } = generated
             && state.waits.is_some()
         {

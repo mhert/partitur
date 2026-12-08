@@ -435,8 +435,9 @@ impl App {
     /// Everything above is read and written through `store` before this returns. Then the
     /// settings still pending for a session, whose turn ended when Partitur closed, are
     /// [applied onto its record](Self::apply_pending_at_load) without starting an agent; the
-    /// session list is saved through `queue`. Every write after that goes through `queue` and does not wait for the store: its failure
-    /// arrives later through [`apply_store_event`](Self::apply_store_event).
+    /// session list is saved through `queue`. Every write after that goes through `queue`
+    /// and does not wait for the store: its failure arrives later through
+    /// [`apply_store_event`](Self::apply_store_event).
     ///
     /// # Errors
     ///
@@ -2842,6 +2843,9 @@ impl App {
                 return Ok(());
             };
             self.set_status(id.clone(), status)?;
+            // The turn the requests outlasted is over: its pending settings apply onto the
+            // record before the next deferred prompt goes out.
+            self.apply_pending(id)?;
             if self.stopped(id) {
                 return Ok(());
             }
@@ -2866,7 +2870,7 @@ impl App {
         self.set_status(id.clone(), Status::Failed)?;
         self.apply_update(id, &TranscriptRecord::Notice(error.clone()))?;
         if !turn_open {
-            return Ok(());
+            return self.apply_pending(id);
         }
         self.settle_turn(id, ChildOutcome::Failed(error), false)
     }

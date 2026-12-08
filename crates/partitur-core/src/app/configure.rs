@@ -256,7 +256,7 @@ impl App {
     /// [`apply_now`](Self::apply_now) describes, but sends no prompt: a child whose open
     /// review they superseded is no longer held for it, and the caller sends its next deferred
     /// prompt once the turn's result went out. The line naming what the child runs now waits
-    /// for the next result the child reports. A child without pending settings, or still in
+    /// for the next child result or `child waits` of the child that goes out. A child without pending settings, or still in
     /// a turn because a permission request outlasted its end, is left as it is: its settings
     /// apply once the last such request is answered.
     ///
