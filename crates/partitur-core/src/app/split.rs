@@ -320,6 +320,7 @@ impl App {
             ));
         }
         self.check_undecided(&session, &proposal)?;
+        self.check_proposed(&session, &proposal)?;
         self.check_not_approving(&proposal)?;
         let project = self.session(&session)?.project.clone();
         let recorded = self
@@ -372,9 +373,9 @@ impl App {
         Ok(Approval::Pending)
     }
 
-    /// Rejects the undecided proposal `proposal` of the orchestrator `session` with the
-    /// user's `note` (a blank one counts as none). The rejection goes into the orchestrator's
-    /// transcript and wakes it with the note, as
+    /// Rejects the undecided proposal `proposal` of the orchestrator `session`, of a split or
+    /// of settings, with the user's `note` (a blank one counts as none). The rejection goes
+    /// into the orchestrator's transcript and wakes it with the note, as
     /// [`approve_proposal`](Self::approve_proposal) wakes it with the started children.
     ///
     /// # Errors
@@ -414,7 +415,7 @@ impl App {
     }
 
     /// Fails unless the session is live and its loaded transcript has the undecided proposal
-    /// `proposal`.
+    /// `proposal`, of a split or of settings.
     ///
     /// # Errors
     ///
@@ -425,7 +426,15 @@ impl App {
         if self.is_archived(session)? {
             return Err(AppError::Archived(session.clone()));
         }
-        self.check_proposed(session, proposal)
+        let undecided = self.transcript(session).is_some_and(|transcript| {
+            transcript.pending_proposal(proposal).is_some()
+                || transcript.pending_settings_proposal(proposal).is_some()
+        });
+        if undecided {
+            Ok(())
+        } else {
+            Err(AppError::UnknownProposal(proposal.clone()))
+        }
     }
 
     /// Fails unless the session exists and its loaded transcript has the undecided proposal
@@ -1018,7 +1027,7 @@ impl App {
     ///
     /// Returns [`AppError::UnknownSession`] when no such session exists and [`AppError::Backend`]
     /// when the backend cannot queue the prompt.
-    fn decide(
+    pub(super) fn decide(
         &mut self,
         session: SessionId,
         proposal: ProposalId,

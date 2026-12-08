@@ -23,6 +23,7 @@
 
 use super::{App, AppError, ChildChoice};
 use crate::backend::{ConfigChoice, ProposedChild};
+use crate::child_settings::ChildSettings;
 use crate::ids::{BackendId, ConfigValueId, SessionId};
 use crate::proposal_settings::{
     Inherited, ProposalOptions, ProposalRules, StartSettings, Suggested, configured_backend,
@@ -195,6 +196,54 @@ impl App {
             model,
             effort,
         }
+    }
+
+    /// The backend the row of the settings card of `child` that suggests `suggested` starts
+    /// on: the suggested one when it names a configured backend the project allows, else the
+    /// one the child runs once its pending change applies, `current`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `child` does not exist.
+    pub(crate) fn settings_backend(
+        &self,
+        child: &SessionId,
+        current: &ChildSettings,
+        suggested: &Suggested,
+    ) -> Result<BackendId, AppError> {
+        let rules = self.rules_of(child)?;
+        Ok(suggested
+            .backend
+            .as_deref()
+            .and_then(|name| configured_backend(&self.backends, name))
+            .filter(|info| rules.allows_backend(&info.id))
+            .map_or_else(|| current.backend.clone(), |info| info.id.clone()))
+    }
+
+    /// The model and effort the row of the settings card of `child` on `backend` that
+    /// suggests `suggested` starts from: as a split card's row whose proposer is the child
+    /// running `current`, the settings it runs once its pending change applies. So the row
+    /// keeps the child's model and effort where it stays on the child's backend, and starts
+    /// afresh on another.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `child` does not exist.
+    pub(crate) fn settings_row(
+        &self,
+        child: &SessionId,
+        current: &ChildSettings,
+        backend: &BackendId,
+        suggested: &Suggested,
+    ) -> Result<(Option<ConfigValueId>, Option<ConfigValueId>), AppError> {
+        let mut running = self.session(child)?.clone();
+        running.backend.clone_from(&current.backend);
+        running.model.clone_from(&current.model);
+        running.effort.clone_from(&current.effort);
+        running.review = current.review;
+        let model = self.row_model(child, backend, suggested, Some(&running))?;
+        let effort = self.row_effort(backend, model.as_ref(), suggested, Some(&running));
+        Ok((model, effort))
     }
 
     /// The rules of the project of `session`; none when they cannot be read.

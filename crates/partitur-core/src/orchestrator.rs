@@ -10,6 +10,7 @@ use crate::backend::{
     ApprovedChild, ChildOutcome, ChildState, ChildWait, StopReason, TitleProposal, ToolKind,
     TurnOrigin,
 };
+use crate::child_settings::{ConfigOutcome, ConfiguredChild};
 use crate::context::SessionContext;
 use crate::files::{FilesAnswer, FilesError, FilesQuery, ResolvedPath};
 use crate::ids::{RepositoryId, SessionId};
@@ -470,6 +471,34 @@ pub(crate) fn rejection_prompt(note: Option<&str>) -> String {
         Some(note) => format!("proposal rejected by the user\nnote: {note}"),
         None => "proposal rejected by the user".to_owned(),
     }
+}
+
+/// The prompt that wakes an orchestrator after the user approved new settings for its
+/// children: one line per child with its title, session id, backend, model, effort (each
+/// `agent default` when the agent chooses), review mode and how the settings reached it.
+pub(crate) fn settings_prompt(children: &[ConfiguredChild]) -> String {
+    let mut lines = vec!["settings approved by the user".to_owned()];
+    lines.extend(children.iter().map(|configured| {
+        let settings = &configured.settings;
+        let or_default = |value: Option<&crate::ids::ConfigValueId>| {
+            value.map_or_else(|| "agent default".to_owned(), ToString::to_string)
+        };
+        let outcome = match configured.outcome {
+            ConfigOutcome::Applied => "applied",
+            ConfigOutcome::Recorded => "recorded; takes effect when it next starts",
+            ConfigOutcome::AfterTurn => "applies when its turn ends",
+        };
+        format!(
+            "- {} · session {} · {} · {} · {} · review {} · {outcome}",
+            configured.title,
+            configured.child,
+            settings.backend,
+            or_default(settings.model.as_ref()),
+            or_default(settings.effort.as_ref()),
+            settings.review.label(),
+        )
+    }));
+    lines.join("\n")
 }
 
 /// The closing lines of a `child waits` prompt for a child at a gate.

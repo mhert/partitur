@@ -1,0 +1,159 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use super::*;
+use crate::app::test_support::{
+    Fixture, attached_child, attached_session, backend_id, fixture_on, project_dir, repository,
+    send, work_and_private,
+};
+use crate::backend::{AgentUpdate, ConfigCategory, ConfigChoice, ConfigOption};
+use crate::child_settings::ChildSettings;
+use crate::ids::{ConfigId, ConfigValueId, SessionId};
+use crate::proposal_settings::{Picked, Suggested};
+use crate::review::ReviewMode;
+use crate::session::Scope;
+use crate::testing::MemoryStore;
+
+/// An app on `claude-work` and `copilot-private` with an orchestrator and an attached child
+/// of it in `api` on `claude-work`, whose agent reported the models `sonnet` and `opus`, and
+/// `low` and `high` as the efforts of `opus`.
+fn with_child() -> (tempfile::TempDir, Fixture, SessionId) {
+    let dir = project_dir(&["api", "web"]);
+    let mut fixture = fixture_on(
+        MemoryStore::new(),
+        work_and_private(),
+        backend_id("claude-work"),
+    );
+    let project = fixture.open(dir.path());
+    let parent = attached_session(&mut fixture, &project, Scope::Project);
+    let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
+    let choices = |ids: &[&str]| {
+        ids.iter()
+            .map(|id| ConfigChoice {
+                id: ConfigValueId::new(*id),
+                name: (*id).into(),
+            })
+            .collect::<Vec<_>>()
+    };
+    let options = vec![
+        ConfigOption {
+            id: ConfigId::new("model"),
+            name: "Model".into(),
+            category: ConfigCategory::Model,
+            current: ConfigValueId::new("opus"),
+            choices: choices(&["sonnet", "opus"]),
+        },
+        ConfigOption {
+            id: ConfigId::new("effort"),
+            name: "Effort".into(),
+            category: ConfigCategory::Effort,
+            current: ConfigValueId::new("low"),
+            choices: choices(&["low", "high"]),
+        },
+    ];
+    send(&mut fixture, &child, AgentUpdate::ConfigOptions(options));
+    (dir, fixture, child)
+}
+
+#[allow(clippy::unnecessary_wraps)]
+fn value(id: &str) -> Option<ConfigValueId> {
+    Some(ConfigValueId::new(id))
+}
+
+/// The row of `child` running `sonnet` at `high` effort, starting on the suggested `opus` at
+/// `high` effort.
+fn row(child: &SessionId) -> SettingsChoice {
+    let current = ChildSettings {
+        backend: backend_id("claude-work"),
+        model: value("sonnet"),
+        effort: value("high"),
+        review: ReviewMode::None,
+    };
+    SettingsChoice {
+        child: child.clone(),
+        repository: repository("api"),
+        title: "API endpoint".into(),
+        settings: ChildSettings {
+            model: value("opus"),
+            ..current.clone()
+        },
+        current,
+        pending: false,
+        in_turn: false,
+        suggested: Suggested {
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            ..Suggested::default()
+        },
+        picked: Picked::default(),
+    }
+}
+
+#[test]
+fn changing_backend_restarts_model_and_effort() {
+    let (_dir, fixture, child) = with_child();
+    let mut draft = ConfigureDraft::from_choices(vec![row(&child)]);
+
+    draft.set_backend(&fixture.app, 0, backend_id("copilot-private"));
+
+    let settings = &draft.rows()[0].settings;
+    assert_eq!(settings.backend, backend_id("copilot-private"));
+    assert_eq!(settings.model, None);
+    assert_eq!(settings.effort, None);
+    assert!(draft.rows()[0].picked.backend);
+    assert!(!draft.rows()[0].picked.model);
+
+    draft.set_backend(&fixture.app, 0, backend_id("claude-work"));
+
+    let settings = &draft.rows()[0].settings;
+    assert_eq!(settings.model, value("opus"));
+    assert_eq!(settings.effort, value("high"));
+}
+
+#[test]
+fn picking_a_model_keeps_an_effort_it_offers_and_the_choices_carry_every_row() {
+    let (_dir, fixture, child) = with_child();
+    let mut draft = ConfigureDraft::from_choices(vec![row(&child)]);
+    draft.set_effort(0, value("low"));
+
+    draft.set_model(&fixture.app, 0, value("opus"));
+
+    assert_eq!(draft.rows()[0].settings.effort, value("low"));
+    draft.set_model(&fixture.app, 0, value("sonnet"));
+    assert_eq!(draft.rows()[0].settings.effort, None);
+    draft.set_review(0, ReviewMode::AtEnd);
+    assert_eq!(
+        draft.rows()[0].picked,
+        Picked {
+            backend: false,
+            model: true,
+            effort: true
+        }
+    );
+    assert_eq!(
+        draft.choices(),
+        [(
+            child,
+            ChildSettings {
+                backend: backend_id("claude-work"),
+                model: value("sonnet"),
+                effort: None,
+                review: ReviewMode::AtEnd,
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_blank_note_sends_none_and_any_other_is_trimmed() {
+    let mut draft = ConfigureDraft::from_choices(Vec::new());
+    assert_eq!(draft.rejection_note(), None);
+    draft.note = "  ".into();
+    assert_eq!(draft.rejection_note(), None);
+    draft.note = " not now ".into();
+    assert_eq!(draft.rejection_note(), Some("not now".into()));
+}

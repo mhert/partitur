@@ -103,6 +103,7 @@ mod workflow;
 mod workspace;
 
 pub use cleanup::Cleanup;
+pub use configure::SettingsChoice;
 pub use draft::Created;
 use draft::Draft;
 use git_work::{GitWork, Work};

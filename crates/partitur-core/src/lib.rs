@@ -8,6 +8,7 @@ mod backend;
 mod child_settings;
 mod clock;
 pub mod config_file;
+mod configure_draft;
 mod context;
 mod drawing;
 mod file_opener;
@@ -56,7 +57,7 @@ pub use app::settings_dialog::{
 };
 pub use app::{
     App, AppError, Approval, ChildChoice, Cleanup, Created, NotifierOutcome, Prepared,
-    RESUME_PROMPT, REVIEW_APPROVED, REVIEW_CHANGES_PREFIX, image_mime,
+    RESUME_PROMPT, REVIEW_APPROVED, REVIEW_CHANGES_PREFIX, SettingsChoice, image_mime,
 };
 pub use archive::{Archived, day_month};
 pub use backend::{
@@ -73,6 +74,7 @@ pub use config_file::{
     ConfigProblem, ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, NoConfigFile,
     ProblemAt, Thinking, WriteRefusal,
 };
+pub use configure_draft::ConfigureDraft;
 pub use drawing::{
     Drawing, DrawingKind, EMPTY, KEPT, MAX_DRAWING_BYTES, PAGE_POLICY, SHOWN, TOO_LARGE,
 };

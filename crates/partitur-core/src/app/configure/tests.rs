@@ -7,19 +7,26 @@
 
 use std::sync::Arc;
 
+use crate::app::AppError;
 use crate::app::review::{REVIEWS_OFF_NOTE, review_instructions};
 use crate::app::test_support::{
     Fixture, answer_files, attached_child, attached_session, backend_id, call_send_to_child,
-    deferred, finish, fixture_on, last_prompt, orchestrate, project_dir, prompts, send, status,
-    unattached_child,
+    call_tool, deferred, finish, fixture_on, last_prompt, orchestrate, project_dir, prompts,
+    proposal_id, proposal_settings, proposed, repository, send, status, unattached_child,
 };
 use crate::app::tests::agent_options;
+use crate::archive::Archived;
 use crate::backend::{AgentUpdate, BackendEvent};
+use crate::backend::{Decision, OrchestratorTool};
 use crate::child_settings::{ChildSettings, ConfigOutcome};
+use crate::child_settings::{ConfiguredChild, ProposedSettings};
+use crate::ids::ProposalId;
 use crate::ids::{
     BackendInfo, BackendSessionId, ConfigId, ConfigValueId, ProjectId, QuestionId, ReviewId,
     SessionId,
 };
+use crate::orchestrator::{rejection_prompt, settings_prompt};
+use crate::proposal_settings::{Picked, Suggested};
 use crate::record::TranscriptRecord;
 use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
 use crate::session::{Scope, Status};
@@ -27,6 +34,7 @@ use crate::store::Store as _;
 use crate::testing::{Call, GitCall, MemoryStore, RecordingReply, settle};
 use crate::tool_call::{PartiturTool, ToolCall};
 use crate::tools::REVIEWS_OFF;
+use crate::transcript::Entry;
 use crate::workflow::Decider;
 
 /// An open project whose app knows the backends `claude` and `work`, with an attached
@@ -40,6 +48,11 @@ struct Family {
 }
 
 fn family() -> Family {
+    family_on(MemoryStore::new())
+}
+
+/// [`family`] over `store`, which the project is opened on.
+fn family_on(store: MemoryStore) -> Family {
     let backends = ["claude", "work"]
         .into_iter()
         .map(|name| BackendInfo {
@@ -49,7 +62,7 @@ fn family() -> Family {
         })
         .collect();
     let dir = project_dir(&["api", "web"]);
-    let mut fixture = fixture_on(MemoryStore::new(), backends, backend_id("claude"));
+    let mut fixture = fixture_on(store, backends, backend_id("claude"));
     let project = fixture.open(dir.path());
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
@@ -553,4 +566,322 @@ fn superseding_the_review_keeps_a_child_with_an_open_question_waiting() {
     apply(&mut family, settings("claude", None, None));
 
     assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+}
+
+/// Lets the orchestrator propose new settings for each child as `children` suggests and
+/// returns the proposal's id.
+fn propose(family: &mut Family, children: Vec<(&SessionId, Suggested)>) -> ProposalId {
+    let children = children
+        .into_iter()
+        .map(|(child, suggested)| ProposedSettings {
+            child: child.clone(),
+            suggested,
+        })
+        .collect();
+    let parent = family.parent.clone();
+    call_tool(
+        &mut family.fixture,
+        &parent,
+        OrchestratorTool::ConfigureChildren(children),
+    )
+    .unwrap();
+    let ids: Vec<ProposalId> = family.fixture.app.live[&parent]
+        .configurations
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(ids.len(), 1);
+    ids[0].clone()
+}
+
+/// A suggestion of `backend`, `model` and `effort` where given.
+fn wish(backend: Option<&str>, model: Option<&str>, effort: Option<&str>) -> Suggested {
+    Suggested {
+        backend: backend.map(Into::into),
+        model: model.map(Into::into),
+        effort: effort.map(Into::into),
+        ..Suggested::default()
+    }
+}
+
+/// The decision recorded on the settings proposal `id` in the orchestrator's transcript.
+fn settings_decision(family: &Family, id: &ProposalId) -> Option<Decision> {
+    family
+        .fixture
+        .app
+        .loaded(&family.parent)
+        .entries()
+        .iter()
+        .find_map(|entry| match entry {
+            Entry::Settings {
+                id: existing,
+                decision,
+                ..
+            } if existing == id => Some(decision.clone()),
+            _ => None,
+        })
+        .flatten()
+}
+
+#[test]
+fn settings_rows_start_on_the_suggestion_else_the_child() {
+    let mut family = with_options();
+    let project = family.project.clone();
+    let parent = family.parent.clone();
+    let child = family.child.clone();
+    let web = attached_child(&mut family.fixture, &project, &parent, "web", "Web page");
+    let pending = ChildSettings {
+        review: ReviewMode::AtEnd,
+        ..settings("work", Some("gpt"), None)
+    };
+    family
+        .fixture
+        .app
+        .change_session(web.clone(), |changed| {
+            changed.pending_settings = Some(pending.clone());
+        })
+        .unwrap();
+    let id = propose(
+        &mut family,
+        vec![
+            (&child, wish(None, Some("opus"), None)),
+            (&web, Suggested::default()),
+        ],
+    );
+
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].child, child);
+    assert_eq!(rows[0].repository, repository("api"));
+    assert_eq!(rows[0].title, "API endpoint");
+    assert_eq!(
+        rows[0].current,
+        settings("claude", Some("sonnet"), Some("high"))
+    );
+    assert!(!rows[0].pending);
+    assert!(!rows[0].in_turn);
+    assert_eq!(rows[0].settings, settings("claude", Some("opus"), None));
+    assert_eq!(rows[0].suggested, wish(None, Some("opus"), None));
+    assert_eq!(rows[0].picked, Picked::default());
+    assert_eq!(rows[1].child, web);
+    assert_eq!(rows[1].repository, repository("web"));
+    assert_eq!(rows[1].current, pending);
+    assert!(rows[1].pending);
+    assert_eq!(rows[1].settings, pending);
+}
+
+#[test]
+fn a_row_on_another_backend_starts_without_the_childs_model() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(Some("work"), None, None))]);
+
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+
+    assert_eq!(rows[0].settings, settings("work", None, None));
+
+    let store = MemoryStore::new();
+    store.set_default_settings(proposal_settings(None, Some(&["work/gpt-5"])));
+    let mut restricted = family_on(store);
+    let (parent, child) = (restricted.parent.clone(), restricted.child.clone());
+    let id = propose(
+        &mut restricted,
+        vec![(&child, wish(Some("work"), None, None))],
+    );
+
+    let rows = restricted.fixture.app.settings_start(&parent, &id).unwrap();
+
+    assert_eq!(rows[0].settings, settings("work", Some("gpt-5"), None));
+}
+
+#[test]
+fn approving_settings_wakes_the_orchestrator() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(None, Some("opus"), None))]);
+    let approved = settings("claude", Some("opus"), Some("high"));
+
+    let configured = family
+        .fixture
+        .app
+        .approve_settings(
+            parent.clone(),
+            id.clone(),
+            vec![(child.clone(), approved.clone())],
+        )
+        .unwrap();
+
+    let expected = vec![ConfiguredChild {
+        child: child.clone(),
+        title: "API endpoint".into(),
+        settings: approved,
+        outcome: ConfigOutcome::Applied,
+    }];
+    assert_eq!(configured, expected);
+    assert_eq!(
+        last_prompt(&family.fixture.backend, &parent),
+        settings_prompt(&expected)
+    );
+    assert_eq!(
+        settings_prompt(&expected),
+        format!(
+            "settings approved by the user\n- API endpoint · session {child} · claude · opus · high · review None · applied"
+        )
+    );
+    assert_eq!(
+        settings_decision(&family, &id),
+        Some(Decision::Configured(expected))
+    );
+    assert_eq!(
+        set_configs(&family),
+        [(ConfigId::new("model"), value("opus"))]
+    );
+    assert!(family.fixture.app.no_proposals());
+}
+
+#[test]
+fn rejecting_settings_wakes_with_the_note() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(None, Some("opus"), None))]);
+
+    family
+        .fixture
+        .app
+        .reject_proposal(parent.clone(), id.clone(), Some("not now".into()))
+        .unwrap();
+
+    assert_eq!(
+        last_prompt(&family.fixture.backend, &parent),
+        rejection_prompt(Some("not now"))
+    );
+    assert_eq!(
+        settings_decision(&family, &id),
+        Some(Decision::Rejected {
+            note: Some("not now".into())
+        })
+    );
+    assert!(set_configs(&family).is_empty());
+    assert!(family.fixture.app.no_proposals());
+}
+
+#[test]
+fn approving_refuses_an_archived_child() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(None, Some("opus"), None))]);
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |archived| {
+            archived.archived = Some(Archived { at: 9 });
+        })
+        .unwrap();
+
+    let refused = family.fixture.app.approve_settings(
+        parent.clone(),
+        id.clone(),
+        vec![(child.clone(), settings("claude", Some("opus"), None))],
+    );
+
+    assert!(matches!(refused, Err(AppError::Archived(archived)) if archived == child));
+    assert_eq!(settings_decision(&family, &id), None);
+    assert!(family.fixture.app.awaits_decision(&parent));
+    assert!(set_configs(&family).is_empty());
+}
+
+#[test]
+fn approving_refuses_before_applying_any_row() {
+    let mut family = with_options();
+    let project = family.project.clone();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let web = attached_child(&mut family.fixture, &project, &parent, "web", "Web page");
+    let id = propose(&mut family, vec![(&child, wish(None, Some("opus"), None))]);
+    let opus = settings("claude", Some("opus"), None);
+
+    let stranger = family.fixture.app.approve_settings(
+        parent.clone(),
+        id.clone(),
+        vec![(child.clone(), opus.clone()), (web.clone(), opus.clone())],
+    );
+    let unknown = family.fixture.app.approve_settings(
+        parent.clone(),
+        id.clone(),
+        vec![(child.clone(), settings("gone", None, None))],
+    );
+    let split = family
+        .fixture
+        .app
+        .approve_proposal(parent.clone(), id.clone(), Vec::new());
+
+    assert!(matches!(stranger, Err(AppError::InvalidChildren(_))));
+    assert!(matches!(unknown, Err(AppError::UnknownBackend(gone)) if gone == backend_id("gone")));
+    assert!(matches!(split, Err(AppError::UnknownProposal(_))));
+    assert_eq!(settings_decision(&family, &id), None);
+    assert!(set_configs(&family).is_empty());
+}
+
+#[test]
+fn approving_refuses_a_split_proposal_and_an_archived_orchestrator() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    call_tool(
+        &mut family.fixture,
+        &parent,
+        OrchestratorTool::ProposeChildren(vec![proposed("api", "Do it", "Split")]),
+    )
+    .unwrap();
+    let split = proposal_id(&family.fixture.app, &parent);
+    let opus = settings("claude", Some("opus"), None);
+
+    let refused = family.fixture.app.approve_settings(
+        parent.clone(),
+        split.clone(),
+        vec![(child.clone(), opus.clone())],
+    );
+
+    assert!(matches!(refused, Err(AppError::UnknownProposal(refused)) if refused == split));
+    let id = propose(&mut family, vec![(&child, wish(None, Some("opus"), None))]);
+    family
+        .fixture
+        .app
+        .change_session(parent.clone(), |archived| {
+            archived.archived = Some(Archived { at: 9 });
+        })
+        .unwrap();
+    let refused = family
+        .fixture
+        .app
+        .approve_settings(parent.clone(), id, vec![(child, opus)]);
+    assert!(matches!(refused, Err(AppError::Archived(archived)) if archived == parent));
+}
+
+#[test]
+fn the_settings_prompt_names_every_outcome_and_the_agent_default() {
+    let child = SessionId::new();
+    let configured = |outcome| ConfiguredChild {
+        child: child.clone(),
+        title: "API endpoint".into(),
+        settings: ChildSettings {
+            review: ReviewMode::AtEnd,
+            ..settings("work", None, None)
+        },
+        outcome,
+    };
+
+    let prompt = settings_prompt(&[
+        configured(ConfigOutcome::Recorded),
+        configured(ConfigOutcome::AfterTurn),
+    ]);
+
+    let line = format!(
+        "- API endpoint · session {child} · work · agent default · agent default · review At the end"
+    );
+    assert_eq!(
+        prompt,
+        format!(
+            "settings approved by the user\n{line} · recorded; takes effect when it next starts\n{line} · applies when its turn ends"
+        )
+    );
 }
