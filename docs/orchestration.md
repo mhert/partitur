@@ -108,7 +108,8 @@ is no orchestrator.
     it applies). A value Partitur cannot use is not refused: the row starts on the child's
     value and notes `asked for <setting> "<value>"` as on the split card.
   - The card is headed `New settings for 1 child` or `New settings for N children`, with one
-    row per child, `<repository> · <title>`. A row lists what it changes as `Backend`,
+    row per child, `<repository> · <title>` as the session tree knows the child (the decided
+    card names it the same way). A row lists what it changes as `Backend`,
     `Model`, `Effort` and `Review` lines, `<current> → <new>` (`agent default` for a model or
     effort the agent chooses; the review as `None`, `After each unit` or `At the end`), or
     `no change` when it changes nothing. When the child still has a change pending, its
@@ -123,13 +124,20 @@ is no orchestrator.
     offered) and start afresh on another backend, as a split card's row does for a backend
     other than the proposer's: the first allowed model where the project restricts the
     backend's models, else `agent default`; the review is the suggested one, else the
-    child's. The rows follow the children while the card is open, and a child that is
-    deleted meanwhile loses its row. `Approve` (or `Enter`, while the cursor is in
-    no field) and `Reject` with its optional note work as on the split card; a decided card
-    keeps its rows and says `settings approved by you`, or `rejected by you` with the note.
-  - Approving checks every row before it applies any: a row for an archived child, or that
-    moves its child to a backend that is no longer configured, is refused with the reason and
-    nothing changes. A row equal to what its child runs (once its pending change applies) changes
+    child's. The rows follow the children while the card is open: a setting the orchestrator
+    did not suggest and you did not pick follows what the child runs, so another card
+    approved meanwhile, a model or effort you change in the child's own view or an agent's
+    fallback is kept rather than undone by approving this card; a child that is deleted or
+    archived meanwhile loses its row. `Approve` (or `Enter`, while the cursor is in no field)
+    and `Reject` with its optional note work as on the split card. A card left without a row
+    has `Approve` disabled and says `no child left to configure`; `Reject` still decides it. A
+    decided card says `settings approved by you`, or `rejected by you` with the note; an
+    approved card lists each configured child, `<repository> · <title>`, over the settings it
+    got, `<backend> · <model> · <effort> · review <mode>` (the review as `None`, `After each
+    unit` or `At the end`), and the outcome below, in the words of the wake prompt.
+  - Approving checks every row before it applies any: an empty list of rows (`no child left
+    to configure`), a row for an archived child, or one that moves its child to a backend that
+    is no longer configured, is refused with the reason and nothing changes. A row equal to what its child runs (once its pending change applies) changes
     nothing. The orchestrator is woken with `settings approved by the user` and one line per
     child, `- <title> · session <id> · <backend> · <model> · <effort> · review <mode> ·
     <outcome>`, with `agent default` for a model or effort the agent chooses and the review as
@@ -139,7 +147,7 @@ is no orchestrator.
     you wrote one, `note: <note>`.
   - A child that is not in a turn gets its settings at once. A backend change switches an
     attached or starting agent to the new backend, which has no memory of earlier turns, and
-    keeps a child's `asks you` or decision wait as it was; a child without an agent gets the
+    keeps a child's `asks you` or decision wait as it was, and a `Done` or `Failed` child so; a child without an agent gets the
     new backend, model and effort written onto its record, with the notice `switched to
     <backend>; the new agent has no memory of earlier turns` when it has a transcript, and
     starts on them. On the same backend an attached agent is asked to switch model and effort,
@@ -154,10 +162,19 @@ is no orchestrator.
     the result reaches the orchestrator and before a follow-up queued for the child goes
     out, which then runs on them. A permission request that outlasts the turn holds them
     back until the last one is answered. A second approved change for a child whose earlier one
-    is still pending replaces it. Pending settings do not wait for a restart: at load they are
-    written onto the child's record as for a child without an agent, and one that cannot be
-    applied, for a backend no longer configured, is dropped with the notice `settings not
-    applied: <reason>` (`backend "<id>" is not configured`) in the child's transcript.
+    is still pending replaces the settings it names and keeps the rest: its card starts from
+    the pending settings, so only what that card suggests or you pick on it differs. The
+    child's Env tab shows them in its `Backend` card as one line, `pending: <backend> · <model>
+    · <effort> · review <mode> · applies when its turn ends` (`agent default` for a model or
+    effort the agent chooses, the review as the tools spell it). A model or effort you pick in
+    the child's own view meanwhile replaces the pending one while the pending settings stay on
+    the child's backend, and a backend you switch it to replaces the pending backend, with the
+    agent's default model and effort, so the end of the turn does not undo your newer choice.
+    Pending settings that cannot be applied when the turn ends, for a backend no longer
+    configured, are dropped with the notice `settings not applied: <reason>` (`backend "<id>"
+    is not configured`) in the child's transcript. Pending settings do not wait for a restart:
+    at load they are written onto the child's record as for a child without an agent, and one
+    that cannot be applied is dropped with the same notice.
   - The orchestrator hears of settings that applied after the turn in the next
     `child result` or `child waits` prompt of that child, as the line
     `settings applied: <backend> · <model> · <effort> · review <mode>` under the workflow-step

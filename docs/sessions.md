@@ -884,7 +884,9 @@ tab still follow the branch and folder the session was created with.
 
 The Env tab shows what shaped the selected session: the `Instructions` that apply to it, its
 `Backend` (backend, command, folder, model and effort) and how much of its `Context` it has
-used. The instruction files are read in the background when the session's agent starts and
+used. A child with settings its orchestrator proposed and you approved while it was in a turn
+shows them under those as one line, `pending: <backend> · <model> · <effort> · review <mode>
+· applies when its turn ends`, until the turn ends (see [Orchestration](orchestration.md)). The instruction files are read in the background when the session's agent starts and
 each time the Env tab opens; until the first read arrives the card says `reading AGENTS.md…`.
 A session that runs in a repository also has a `Git` card, between those and `Context`. A
 project session has one when the project folder is itself a repository:
