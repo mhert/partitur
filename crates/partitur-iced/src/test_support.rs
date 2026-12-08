@@ -308,7 +308,7 @@ pub(crate) const HEAD: &str = "e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3";
 /// committed up to [`HEAD`], asked for a review with the summary `Added the retry loop.` and
 /// ended its turn; the child is the current session, on the Session tab.
 pub(crate) fn reviewed() -> Orchestrated {
-    let mut fixture = orchestrated_with(None, ReviewMode::EachUnit);
+    let mut fixture = orchestrated_with(None, ReviewMode::EachUnit, single_claude());
     let child = fixture.child.clone();
     let folder = fixture.child_folder.clone();
     let _task = settle_git(&mut fixture.state, &fixture.git);
@@ -332,19 +332,30 @@ pub(crate) fn reviewed() -> Orchestrated {
 /// As [`orchestrated`], with the orchestrator's first turn started by the user's `prompt`
 /// when there is one, so the proposal arrives during that turn.
 pub(crate) fn orchestrated_after(prompt: Option<&str>) -> Orchestrated {
-    orchestrated_with(prompt, ReviewMode::None)
+    orchestrated_with(prompt, ReviewMode::None, single_claude())
 }
 
-/// As [`orchestrated_after`], with the child reviewed as `review`; a reviewed child's start
-/// commit is [`START`], which git answers once it is settled.
-fn orchestrated_with(prompt: Option<&str>, review: ReviewMode) -> Orchestrated {
+/// As [`orchestrated`], with the backends of [`two_backends`] configured; both sessions run on
+/// `claude-main`.
+pub(crate) fn orchestrated_on_two_backends() -> Orchestrated {
+    orchestrated_with(None, ReviewMode::None, two_backends())
+}
+
+/// As [`orchestrated_after`], with the child reviewed as `review` and `backends` configured,
+/// the second naming the default; a reviewed child's start commit is [`START`], which git
+/// answers once it is settled.
+fn orchestrated_with(
+    prompt: Option<&str>,
+    review: ReviewMode,
+    backends: (Vec<BackendInfo>, BackendId),
+) -> Orchestrated {
     let dir = temp_dir();
     for name in ["api", "web"] {
         std::fs::create_dir_all(dir.path().join(name).join(".git")).unwrap();
     }
     let backend = RecordingBackend::new();
     let store = MemoryStore::new();
-    let (backends, default) = single_claude();
+    let (backends, default) = backends;
     let files = MemoryFiles::on_disk().with_settings_from(store.clone());
     let git = MemoryGit::new();
     let child_folder = partitur_process::canonical(dir.path().join("api")).unwrap();

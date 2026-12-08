@@ -72,6 +72,7 @@ pub(crate) mod question;
 mod recall;
 mod row_cache;
 mod rows;
+mod settings_proposal;
 mod timeline;
 mod widget;
 mod window;
@@ -84,6 +85,7 @@ pub use question::QuestionMessage;
 use recall::Recall;
 pub use recall::RecallStep;
 use row_cache::RowCache;
+pub use settings_proposal::{SettingsDraft, SettingsMessage};
 pub(crate) use widget::page;
 use window::{Heights, Kept};
 pub use window::{RowKey, Visible};
@@ -225,6 +227,9 @@ pub struct SessionState {
     pub(crate) thumbnails: Thumbnails,
     /// The approval cards' drafts of the undecided proposals, by session and proposal.
     pub(crate) proposals: HashMap<(SessionId, ProposalId), ProposalDraft>,
+    /// The settings cards' drafts of the undecided settings proposals, by orchestrator and
+    /// proposal.
+    pub(crate) settings: HashMap<(SessionId, ProposalId), SettingsDraft>,
     /// The answers typed into the `Other` field of the open questions' cards, by session and
     /// question.
     pub(crate) question_drafts: HashMap<(SessionId, QuestionId), String>,
@@ -265,6 +270,7 @@ impl Default for SessionState {
             previews: Previews::default(),
             thumbnails: Thumbnails::default(),
             proposals: HashMap::new(),
+            settings: HashMap::new(),
             question_drafts: HashMap::new(),
             scroll: Id::new("transcript"),
             visible: None,
@@ -360,6 +366,8 @@ impl SessionState {
             .retain(|(session, _)| !sessions.contains(session));
         self.proposals
             .retain(|(session, _), _| !sessions.contains(session));
+        self.settings
+            .retain(|(session, _), _| !sessions.contains(session));
         self.question_drafts
             .retain(|(session, _), _| !sessions.contains(session));
         self.previews.forget(sessions);
@@ -445,6 +453,8 @@ pub enum SessionMessage {
     PathsChecked(SessionId, Vec<(PathBuf, bool)>),
     /// An interaction on the approval card of the current session's proposal.
     Proposal(ProposalId, ProposalMessage),
+    /// An interaction on the card of the current session's settings proposal.
+    Settings(ProposalId, SettingsMessage),
     /// An interaction on the card of a question the current session asked.
     Question(QuestionId, QuestionMessage),
     /// The user asked to stop the turns of the current session's children.
@@ -782,6 +792,9 @@ fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage)
             sync_markdown(state);
         }
         SessionMessage::Proposal(id, message) => return proposal::update(state, id, message),
+        SessionMessage::Settings(id, message) => {
+            return settings_proposal::update(state, id, message);
+        }
         SessionMessage::Question(id, message) => return question::update(state, id, message),
         SessionMessage::StopChildren => {
             on_current_session(state, |app, session| app.stop_children(&session));
@@ -893,7 +906,19 @@ pub(crate) fn press_enter(state: &mut State) -> Task<Message> {
     if archived {
         return Task::none();
     }
-    proposal::approve_newest(state)
+    // The newest undecided card of either kind is the one Enter approves.
+    let settings = state.app.session_view().is_some_and(|model| {
+        model.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Proposal { decision: None, .. } => Some(false),
+            Entry::Settings { decision: None, .. } => Some(true),
+            _ => None,
+        }) == Some(true)
+    });
+    if settings {
+        settings_proposal::approve_newest(state)
+    } else {
+        proposal::approve_newest(state)
+    }
 }
 
 /// Takes `entry` out of `expanded` when it is in it, and puts it in when it is not.
@@ -1409,6 +1434,7 @@ pub(crate) fn takes_bare_keys(state: &State) -> bool {
             .session
             .proposals
             .keys()
+            .chain(state.session.settings.keys())
             .any(|(session, _)| Some(session) == current.as_ref())
 }
 

@@ -5,6 +5,8 @@
 //! and of a session that asks a question after one it asked was answered, then once it is
 //! cancelled too, and of a session whose tool calls show a widget painted, loading and
 //! unavailable),
+//! the card of an orchestrator's proposed settings for its child (undecided, with its row open
+//! and approved),
 //! the viewer over a session whose agent drew an SVG,
 //! the search panel (while it searches and with its answer), the delete sheet of an
 //! orchestrator whose children work in worktrees (before and after git has answered), and
@@ -61,7 +63,7 @@ use crate::jump::JumpMessage;
 use crate::new_session_sheet::NewSessionMessage;
 use crate::projects_view::ProjectsMessage;
 use crate::review_view::ReviewMessage;
-use crate::session_view::{ProposalMessage, SessionMessage};
+use crate::session_view::{ProposalMessage, SessionMessage, SettingsMessage};
 use crate::test_support::{
     HEAD, Orchestrated, START, attach, deliver, deliver_tool, deliver_widget, feed, first_output,
     read_message, reviewed, settle_files, settle_git, settle_ports,
@@ -1736,6 +1738,49 @@ fn split_screens(state: &mut State, git: &MemoryGit, files: &MemoryFiles) {
     assert_eq!(state.error, None);
 }
 
+/// Renders the card of an orchestrator's proposed settings for its child in `api`, which is in
+/// its turn: the agent of the child lists its models, and the orchestrator suggests another
+/// backend and reviews at the end (`settings-proposed`), with the row open (`settings-row`);
+/// then approves it (`settings-approved`).
+fn settings_screens() {
+    let mut fixture = crate::test_support::orchestrated_on_two_backends();
+    let child = fixture.child.clone();
+    report(&mut fixture.state, &child, pickers());
+    let suggested = partitur_core::Suggested {
+        backend: Some("claude-work".into()),
+        review: Some(partitur_core::ReviewMode::AtEnd),
+        ..partitur_core::Suggested::default()
+    };
+    deliver_tool(
+        &mut fixture.state,
+        fixture.orchestrator.clone(),
+        OrchestratorTool::ConfigureChildren(vec![partitur_core::ProposedSettings {
+            child,
+            suggested,
+        }]),
+    );
+    fixture.state.tab = Tab::Session;
+    assert_eq!(fixture.state.error, None);
+    let id = fixture
+        .state
+        .session
+        .settings
+        .keys()
+        .map(|(_, id)| id.clone())
+        .next()
+        .unwrap();
+    render(&mut fixture.state, "settings-proposed");
+    let on_card = |state: &mut State, message: SettingsMessage| {
+        let message = SessionMessage::Settings(id.clone(), message);
+        let _task = update(state, Message::Session(message));
+    };
+    on_card(&mut fixture.state, SettingsMessage::OpenRow(0));
+    render(&mut fixture.state, "settings-row");
+    on_card(&mut fixture.state, SettingsMessage::Approve);
+    assert_eq!(fixture.state.error, None);
+    render(&mut fixture.state, "settings-approved");
+}
+
 /// Carries [`split_screens`] on: the child in `backend` reports its API back and is done,
 /// and the orchestrator says what it does next and prompts the child in `frontend`, which
 /// still runs, before its own turn ends.
@@ -2233,6 +2278,8 @@ fn every_screen() {
 
     let (mut sibling, sibling_git, sibling_files, id, _folder) = proposed_session();
     sibling_screens(&mut sibling, &sibling_git, &sibling_files, &id);
+
+    settings_screens();
 
     let mut review = review_open();
     render(&mut review.state, "review-open");

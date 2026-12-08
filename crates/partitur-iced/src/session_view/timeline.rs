@@ -217,6 +217,9 @@ fn entry<'a>(
         Entry::ChildResult { .. }
         | Entry::Proposal {
             decision: Some(_), ..
+        }
+        | Entry::Settings {
+            decision: Some(_), ..
         } => (
             STEP,
             entries::entry(model, index, entry, state, widgets, answers),

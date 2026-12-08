@@ -43,7 +43,8 @@ use partitur_core::{
 
 use super::window::{self, Basis, Heights, RowKey, Window};
 use super::{
-    SessionMessage, SessionState, proposal, question, rows, timeline, widget, workflow_rows,
+    SessionMessage, SessionState, proposal, question, rows, settings_proposal, timeline, widget,
+    workflow_rows,
 };
 use crate::app::Message;
 use crate::ellipsis::{keep_end, keep_start};
@@ -387,8 +388,19 @@ pub(super) fn entry<'a>(
         } => timeline::child_prompted(model, child, prompt, *decision),
         Entry::TitleProposal(proposal) => timeline::title_proposal(proposal),
         Entry::Workflow { at, event, row } => workflow_rows::row(*at, event, row.as_ref()),
-        // Settings proposals have no card yet.
-        Entry::Settings { .. } => Space::new().into(),
+        Entry::Settings {
+            children,
+            decision: Some(decision),
+            ..
+        } => settings_proposal::decided(model, children, decision),
+        Entry::Settings {
+            id,
+            children,
+            decision: None,
+        } => match state.settings.get(&(session.clone(), id.clone())) {
+            Some(draft) => settings_proposal::card(model, id, draft),
+            None => settings_proposal::read_only(model, children),
+        },
         Entry::Proposal {
             id,
             decision: Some(decision),

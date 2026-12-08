@@ -131,13 +131,38 @@ fn effort_entries(options: &ProposalOptions) -> Option<Vec<Pick>> {
     )
 }
 
-/// The proposer of a card: its review, which a child's is compared with, its model and effort
-/// pickers, which name a child's values, and the backends it knows the names of.
-pub(super) struct Proposer<'m> {
+/// The names a card gives backends, models and efforts: the configured backends' names, and
+/// the names a proposer's own model and effort pickers give its values.
+pub(crate) struct Names<'m> {
     model: Option<&'m ChoiceView>,
     effort: Option<&'m ChoiceView>,
-    review: ReviewMode,
     backends: &'m [BackendInfo],
+}
+
+impl<'m> Names<'m> {
+    /// The names of `backends`, with no proposer's pickers to name models and efforts.
+    pub(crate) fn of_backends(backends: &'m [BackendInfo]) -> Self {
+        Self {
+            model: None,
+            effort: None,
+            backends,
+        }
+    }
+
+    /// The name of `backend`, as the configuration has it, else its id.
+    pub(crate) fn backend_name(&self, backend: &BackendId) -> String {
+        self.backends
+            .iter()
+            .find(|info| info.id == *backend)
+            .map_or_else(|| backend.to_string(), |info| info.name.clone())
+    }
+}
+
+/// The proposer of a card: its review, which a child's is compared with, and the names it
+/// gives a child's values.
+pub(super) struct Proposer<'m> {
+    names: Names<'m>,
+    review: ReviewMode,
     /// Whether the proposer is an orchestrator, whose card marks the values that equal its own.
     marks: bool,
 }
@@ -146,26 +171,69 @@ impl<'m> Proposer<'m> {
     /// The proposer of the cards of `model`.
     pub(super) fn of(model: &'m SessionViewModel<'_>) -> Self {
         Self {
-            model: model.model.as_ref(),
-            effort: model.effort.as_ref(),
+            names: Names {
+                model: model.model.as_ref(),
+                effort: model.effort.as_ref(),
+                backends: &model.backends,
+            },
             review: model.review,
-            backends: &model.backends,
             marks: model.siblings.is_none(),
         }
     }
+}
 
-    /// The name of `backend`, as the configuration has it, else its id.
-    fn backend_name(&self, backend: &BackendId) -> String {
-        self.backends
-            .iter()
-            .find(|info| info.id == *backend)
-            .map_or_else(|| backend.to_string(), |info| info.name.clone())
-    }
+/// The backend, model, effort and review a row's pickers show.
+pub(crate) struct Values<'v> {
+    pub(crate) backend: &'v BackendId,
+    pub(crate) model: Option<&'v ConfigValueId>,
+    pub(crate) effort: Option<&'v ConfigValueId>,
+    pub(crate) review: ReviewMode,
+}
+
+/// What one picker of a row sends with the value picked; `None` while the card takes no input.
+pub(crate) type OnPick<T> = Option<Box<dyn Fn(T) -> Message>>;
+
+/// What the pickers of a row send.
+pub(crate) struct Sends {
+    pub(crate) backend: OnPick<BackendId>,
+    pub(crate) model: OnPick<Option<ConfigValueId>>,
+    pub(crate) effort: OnPick<Option<ConfigValueId>>,
+    pub(crate) review: OnPick<ReviewMode>,
+}
+
+/// How a row's pickers are found: the `Backend`, `Model` and `Effort` pickers by `widget` of
+/// `backend`, `model` and `effort`, each segment of the `Review` switch by `review` of its mode.
+pub(crate) struct Ids<'i> {
+    pub(crate) widget: &'i dyn Fn(&str) -> iced::widget::Id,
+    pub(crate) review: &'i dyn Fn(ReviewMode) -> iced::widget::Id,
+}
+
+/// `send`, boxed for a picker.
+pub(crate) fn boxed<T>(send: Option<impl Fn(T) -> Message + 'static>) -> OnPick<T> {
+    send.map(|send| Box::new(send) as Box<dyn Fn(T) -> Message>)
+}
+
+/// The `Backend`, `Model` and `Effort` pickers and the `Review` switch of a row showing
+/// `values`, as `options` offers them and `names` names them, sending what `sends` makes of a
+/// pick and found by `ids`.
+pub(crate) fn pickers<'a>(
+    values: &Values<'_>,
+    options: Option<&ProposalOptions>,
+    names: &Names<'_>,
+    sends: Sends,
+    ids: &Ids<'_>,
+) -> [Element<'a, Message>; 4] {
+    [
+        backend_picker(values, options, names, sends.backend, ids),
+        model_picker(values, options, names, sends.model, ids),
+        effort_picker(values, options, names, sends.effort, ids),
+        review_switch(values.review, sends.review, ids),
+    ]
 }
 
 /// The name of `value` as the row shows it: `agent default` for none, else its name in
 /// `listed`, else the proposer's name for it in `own`, else its id.
-fn value_name(
+pub(crate) fn value_name(
     value: Option<&ConfigValueId>,
     listed: Option<&[ConfigChoice]>,
     own: Option<&ChoiceView>,
@@ -206,8 +274,8 @@ pub(super) fn summary(
         .and_then(|options| options.models.as_deref());
     Some(format!(
         "{} · {}",
-        proposer.backend_name(&child.backend),
-        value_name(child.model.as_ref(), models, proposer.model)
+        proposer.names.backend_name(&child.backend),
+        value_name(child.model.as_ref(), models, proposer.names.model)
     ))
 }
 
@@ -228,26 +296,46 @@ pub(super) fn rows<'a>(
     let marked = |inherited: bool, name: &str| {
         (proposer.marks && inherited).then(|| mark(Some(edit.widget(&format!("from-{name}")))))
     };
+    let values = Values {
+        backend: &child.backend,
+        model: child.model.as_ref(),
+        effort: child.effort.as_ref(),
+        review: child.review,
+    };
+    let sends = Sends {
+        backend: boxed(edit.send(ProposalMessage::SetBackend)),
+        model: boxed(edit.send(ProposalMessage::SetModel)),
+        effort: boxed(edit.send(ProposalMessage::SetEffort)),
+        review: boxed(edit.send(ProposalMessage::SetReview)),
+    };
+    let widget_of = |name: &str| edit.widget(name);
+    let review_of = |mode| {
+        widget(
+            edit.id,
+            &format!("review-{}-{}", edit.index, review_slug(mode)),
+        )
+    };
+    let ids = Ids {
+        widget: &widget_of,
+        review: &review_of,
+    };
+    let [backend, model, effort, review] = pickers(&values, options, &proposer.names, sends, &ids);
     let mut lines = Column::new()
         .spacing(6)
         .push(labelled(
             "Backend",
-            backend_picker(edit, child, options, proposer),
+            backend,
             marked(inherited.backend, "backend"),
         ))
-        .push(labelled(
-            "Model",
-            model_picker(edit, child, options, proposer),
-            marked(inherited.model, "model"),
-        ))
+        .push(labelled("Model", model, marked(inherited.model, "model")))
         .push(labelled(
             "Effort",
-            effort_picker(edit, child, options, proposer),
+            effort,
             marked(inherited.effort, "effort"),
         ))
         .push(labelled(
             "Review",
-            review_switch(edit, child.review),
+            review,
             marked(child.review == proposer.review, "review"),
         ));
     for note in settings
@@ -259,20 +347,21 @@ pub(super) fn rows<'a>(
     lines.into()
 }
 
-/// The Backend picker of `child` over the backends `options` offers, found by
-/// `backend-<index>`; a frame with the backend's name while the card is locked or the
-/// proposer is gone.
+/// The Backend picker of a row showing `values` over the backends `options` offers, found by
+/// `backend`; a frame with the backend's name while the card takes no input or the proposer is
+/// gone.
 fn backend_picker<'a>(
-    edit: &Edit<'_>,
-    child: &ChildChoice,
+    values: &Values<'_>,
     options: Option<&ProposalOptions>,
-    proposer: &Proposer<'_>,
+    names: &Names<'_>,
+    on_pick: OnPick<BackendId>,
+    ids: &Ids<'_>,
 ) -> Element<'a, Message> {
     let current = BackendChoice {
-        id: child.backend.clone(),
-        name: proposer.backend_name(&child.backend),
+        id: values.backend.clone(),
+        name: names.backend_name(values.backend),
     };
-    let control = match (options, edit.send(ProposalMessage::SetBackend)) {
+    let control = match (options, on_pick) {
         (Some(options), Some(on_pick)) => {
             let offered = options.backends.iter().map(BackendChoice::from).collect();
             picker(offered, current, move |picked: BackendChoice| {
@@ -281,26 +370,27 @@ fn backend_picker<'a>(
         }
         _ => value_frame(current.name),
     };
-    container(control).id(edit.widget("backend")).into()
+    container(control).id((ids.widget)("backend")).into()
 }
 
-/// The Model picker of `child` over the models `options` offers, found by `model-<index>`;
-/// without them a frame with the model's name beside `loading…` while they are fetched, else
-/// beside the hint how to make them known, and while the card is locked a frame with the
-/// model's name.
+/// The Model picker of a row showing `values` over the models `options` offers, found by
+/// `model`; without them a frame with the model's name beside `loading…` while they are
+/// fetched, else beside the hint how to make them known, and while the card takes no input a
+/// frame with the model's name.
 fn model_picker<'a>(
-    edit: &Edit<'_>,
-    child: &ChildChoice,
+    values: &Values<'_>,
     options: Option<&ProposalOptions>,
-    proposer: &Proposer<'_>,
+    names: &Names<'_>,
+    on_pick: OnPick<Option<ConfigValueId>>,
+    ids: &Ids<'_>,
 ) -> Element<'a, Message> {
     let models = options.and_then(|options| options.models.as_deref());
-    let name = value_name(child.model.as_ref(), models, proposer.model);
+    let name = value_name(values.model, models, names.model);
     let entries = options.and_then(model_entries);
-    let control = match (entries, edit.send(ProposalMessage::SetModel)) {
+    let control = match (entries, on_pick) {
         (Some(entries), Some(on_pick)) => {
             let current = Pick {
-                id: child.model.clone(),
+                id: values.model.cloned(),
                 name,
             };
             picker(entries, current, move |picked: Pick| on_pick(picked.id))
@@ -310,37 +400,38 @@ fn model_picker<'a>(
             hinted(value_frame(name), LOADING.to_owned())
         }
         (None, _) => {
-            let backend = proposer.backend_name(&child.backend);
+            let backend = names.backend_name(values.backend);
             hinted(
                 value_frame(name),
                 format!("models unknown — start a session on {backend} to list them"),
             )
         }
     };
-    container(control).id(edit.widget("model")).into()
+    container(control).id((ids.widget)("model")).into()
 }
 
-/// The Effort picker of `child` over the efforts `options` offers for its model, found by
-/// `effort-<index>`; a frame that reads `agent default` while the model is the agent's
-/// default or offers no efforts, without the efforts a frame with the effort's name beside
-/// `loading…` while they are fetched, else beside `efforts unknown`, and while the card is
-/// locked a frame with the effort's name.
+/// The Effort picker of a row showing `values` over the efforts `options` offers for its
+/// model, found by `effort`; a frame that reads `agent default` while the model is the
+/// agent's default or offers no efforts, without the efforts a frame with the effort's name
+/// beside `loading…` while they are fetched, else beside `efforts unknown`, and while the
+/// card takes no input a frame with the effort's name.
 fn effort_picker<'a>(
-    edit: &Edit<'_>,
-    child: &ChildChoice,
+    values: &Values<'_>,
     options: Option<&ProposalOptions>,
-    proposer: &Proposer<'_>,
+    names: &Names<'_>,
+    on_pick: OnPick<Option<ConfigValueId>>,
+    ids: &Ids<'_>,
 ) -> Element<'a, Message> {
     let efforts = options.and_then(|options| options.efforts.as_deref());
-    let name = value_name(child.effort.as_ref(), efforts, proposer.effort);
+    let name = value_name(values.effort, efforts, names.effort);
     let entries = options.and_then(effort_entries);
-    let control = match (entries, edit.send(ProposalMessage::SetEffort)) {
-        _ if child.model.is_none() || efforts.is_some_and(<[_]>::is_empty) => {
+    let control = match (entries, on_pick) {
+        _ if values.model.is_none() || efforts.is_some_and(<[_]>::is_empty) => {
             value_frame(AGENT_DEFAULT.to_owned())
         }
         (Some(entries), Some(on_pick)) => {
             let current = Pick {
-                id: child.effort.clone(),
+                id: values.effort.cloned(),
                 name,
             };
             picker(entries, current, move |picked: Pick| on_pick(picked.id))
@@ -351,27 +442,21 @@ fn effort_picker<'a>(
         }
         (None, _) => hinted(value_frame(name), EFFORTS_UNKNOWN.to_owned()),
     };
-    container(control).id(edit.widget("effort")).into()
+    container(control).id((ids.widget)("effort")).into()
 }
 
-/// The `Review` switch of a child with `review` selected, each segment found by
-/// `review-<index>-<mode>`; disabled while the card is locked.
-fn review_switch<'a>(edit: &Edit<'_>, review: ReviewMode) -> Element<'a, Message> {
-    switch(
-        &review_segments(true),
-        review,
-        |mode| {
-            widget(
-                edit.id,
-                &format!("review-{}-{}", edit.index, review_slug(mode)),
-            )
-        },
-        edit.send(ProposalMessage::SetReview),
-    )
+/// The `Review` switch with `review` selected, each segment found by `review` of its mode;
+/// disabled while the card takes no input.
+fn review_switch<'a>(
+    review: ReviewMode,
+    on_pick: OnPick<ReviewMode>,
+    ids: &Ids<'_>,
+) -> Element<'a, Message> {
+    switch(&review_segments(true), review, ids.review, on_pick)
 }
 
 /// The name a review mode has in the ids of its segments.
-fn review_slug(mode: ReviewMode) -> &'static str {
+pub(crate) fn review_slug(mode: ReviewMode) -> &'static str {
     match mode {
         ReviewMode::None => "none",
         ReviewMode::EachUnit => "each",

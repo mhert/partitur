@@ -85,7 +85,7 @@ use partitur_core::{
 };
 
 use super::entries::LINE;
-use super::{SessionMessage, repository_name, sync_markdown};
+use super::{SessionMessage, repository_name, settings_proposal, sync_markdown};
 use crate::app::{self, Message, State};
 use crate::branch_controls::{
     ExistingPick, PICKER_PADDING, PICKER_WIDTH, base_picker, existing_picker, fetch_toggle,
@@ -101,7 +101,7 @@ use settings::{Proposer, RowSettings};
 const ADD_CHILD: &str = "add child";
 
 /// The placeholder of the note that goes to the orchestrator with a rejection.
-const REJECTION_NOTE: &str = "rejection note (optional)";
+pub(super) const REJECTION_NOTE: &str = "rejection note (optional)";
 
 /// What the card's header says about its rows.
 const HINT: &str = "click a row to edit its brief";
@@ -333,6 +333,7 @@ impl ProposalDraft {
 /// session, so the view finds a draft for every pending proposal.
 pub(crate) fn sync_drafts(state: &mut State) {
     make_drafts(state);
+    settings_proposal::make_drafts(state);
     let home = state.home.as_deref();
     // What agents reported since may offer a suggestion a child could not use before.
     for ((session, id), draft) in &mut state.session.proposals {
@@ -347,6 +348,7 @@ pub(crate) fn sync_drafts(state: &mut State) {
     for ((session, _), draft) in &mut state.session.proposals {
         draft.sync_settings(&state.app, session);
     }
+    settings_proposal::sync_options(state);
 }
 
 /// Creates and checks a draft for every undecided proposal of the current session that has
@@ -424,6 +426,7 @@ pub(crate) fn refresh_checks(state: &mut State) {
     for ((session, _), draft) in &mut state.session.proposals {
         draft.sync_settings(&state.app, session);
     }
+    settings_proposal::sync_options(state);
 }
 
 /// Whether the approval of the proposal `id` of the session `model` is in flight, which
@@ -750,8 +753,13 @@ fn table<'a>(
             .push(style::hairline(|tokens| tokens.border_soft))
             .push(row);
     }
+    framed(table)
+}
+
+/// `card` in the frame of a proposal's card: the panel colour inside the rounded border.
+pub(super) fn framed(card: Column<'_, Message>) -> Element<'_, Message> {
     // The padding keeps the rows off the border, which a hovered row would paint over.
-    container(table)
+    container(card)
         .padding(1)
         .width(Length::Fill)
         .clip(true)
@@ -902,7 +910,7 @@ fn note<'a>(
 }
 
 /// The dim small `line`.
-fn dim<'a>(line: &str) -> Element<'a, Message> {
+pub(super) fn dim<'a>(line: &str) -> Element<'a, Message> {
     text(line.to_owned())
         .size(theme::SMALL)
         .style(style::dim)
@@ -964,7 +972,7 @@ fn skipped_row<'a>(name: &str, on_press: Option<Message>, rounded: bool) -> Elem
 
 /// `line` as a row of the table that sends `on_press` when clicked and lights up under the
 /// pointer; with the bottom corners of the card when `rounded`.
-fn table_row(
+pub(super) fn table_row(
     line: Row<'_, Message>,
     on_press: Option<Message>,
     rounded: bool,
@@ -1286,7 +1294,7 @@ fn mark<'a>(id: Option<iced::widget::Id>) -> Element<'a, Message> {
 
 /// One setting of a child's form: the muted `label` in its column, then `control` and the
 /// `mark` when given.
-fn labelled<'a>(
+pub(super) fn labelled<'a>(
     label: &'a str,
     control: Element<'a, Message>,
     mark: Option<Element<'a, Message>>,
@@ -1814,7 +1822,7 @@ impl fmt::Display for RepositoryChoice {
     }
 }
 
-mod settings;
+pub(super) mod settings;
 
 #[cfg(test)]
 mod tests;
