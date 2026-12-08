@@ -99,9 +99,11 @@ impl App {
 
     /// Approves the undecided settings proposal `proposal` of the orchestrator
     /// `orchestrator` with the settings each of `rows` gives its child: each is applied in
-    /// order as [`apply_settings`](Self::apply_settings) describes, the decision goes into the
-    /// orchestrator's transcript, and the orchestrator is woken with the outcome per child.
-    /// Every row is checked before any is applied. Returns the children as configured.
+    /// order as [`apply_settings`](Self::apply_settings) describes, except a row equal to the
+    /// settings its child runs once its pending change applies, which changes nothing and is
+    /// [`Unchanged`](ConfigOutcome::Unchanged); the decision goes into the orchestrator's
+    /// transcript, and the orchestrator is woken with the outcome per child. Every row is
+    /// checked before any is applied. Returns the children as configured.
     ///
     /// # Errors
     ///
@@ -109,8 +111,9 @@ impl App {
     /// exist, [`AppError::Archived`] when the orchestrator or a row's child is archived,
     /// [`AppError::UnknownProposal`] when the orchestrator's loaded transcript has no
     /// undecided settings proposal `proposal`, [`AppError::InvalidChildren`] when a row names
-    /// a child the proposal does not, and [`AppError::UnknownBackend`] when a row moves its
-    /// child to a backend that is not configured; nothing changes in these cases. Applying
+    /// a child the proposal does not or one an earlier row names, and
+    /// [`AppError::UnknownBackend`] when a row moves its child to a backend that is not
+    /// configured; nothing changes in these cases. Applying
     /// returns [`AppError::Store`] when a child's history could not be read and
     /// [`AppError::Backend`] when the backend cannot queue a command: the rows applied before
     /// stay applied, and the proposal stays undecided.
@@ -127,11 +130,14 @@ impl App {
             .transcript(&orchestrator)
             .and_then(|transcript| transcript.pending_settings_proposal(&proposal))
             .ok_or_else(|| AppError::UnknownProposal(proposal.clone()))?;
-        for (child, settings) in &rows {
+        for (index, (child, settings)) in rows.iter().enumerate() {
             if !proposed.iter().any(|wanted| wanted.child == *child) {
                 return Err(AppError::InvalidChildren(format!(
                     "{child} is not in the proposal"
                 )));
+            }
+            if rows.iter().take(index).any(|(earlier, _)| earlier == child) {
+                return Err(AppError::InvalidChildren(format!("{child} is named twice")));
             }
             let session = self.session(child)?;
             if session.archived.is_some() {
@@ -143,7 +149,11 @@ impl App {
         }
         let mut configured = Vec::with_capacity(rows.len());
         for (child, settings) in rows {
-            let outcome = self.apply_settings(&child, settings.clone())?;
+            let outcome = if self.effective_settings(&child)? == settings {
+                ConfigOutcome::Unchanged
+            } else {
+                self.apply_settings(&child, settings.clone())?
+            };
             configured.push(ConfiguredChild {
                 title: self.session(&child)?.title.clone(),
                 child,

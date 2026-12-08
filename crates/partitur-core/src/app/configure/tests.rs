@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use crate::app::AppError;
 use crate::app::review::{REVIEWS_OFF_NOTE, review_instructions};
 use crate::app::test_support::{
     Fixture, answer_files, attached_child, attached_session, backend_id, call_send_to_child,
@@ -15,6 +14,7 @@ use crate::app::test_support::{
     proposal_id, proposal_settings, proposed, repository, send, status, unattached_child,
 };
 use crate::app::tests::agent_options;
+use crate::app::{App, AppError};
 use crate::archive::Archived;
 use crate::backend::{AgentUpdate, BackendEvent};
 use crate::backend::{Decision, OrchestratorTool};
@@ -661,7 +661,10 @@ fn settings_rows_start_on_the_suggestion_else_the_child() {
     );
     assert!(!rows[0].pending);
     assert!(!rows[0].in_turn);
-    assert_eq!(rows[0].settings, settings("claude", Some("opus"), None));
+    assert_eq!(
+        rows[0].settings,
+        settings("claude", Some("opus"), Some("high"))
+    );
     assert_eq!(rows[0].suggested, wish(None, Some("opus"), None));
     assert_eq!(rows[0].picked, Picked::default());
     assert_eq!(rows[1].child, web);
@@ -873,6 +876,7 @@ fn the_settings_prompt_names_every_outcome_and_the_agent_default() {
     let prompt = settings_prompt(&[
         configured(ConfigOutcome::Recorded),
         configured(ConfigOutcome::AfterTurn),
+        configured(ConfigOutcome::Unchanged),
     ]);
 
     let line = format!(
@@ -881,7 +885,108 @@ fn the_settings_prompt_names_every_outcome_and_the_agent_default() {
     assert_eq!(
         prompt,
         format!(
-            "settings approved by the user\n{line} · recorded; takes effect when it next starts\n{line} · applies when its turn ends"
+            "settings approved by the user\n{line} · recorded; takes effect when it next starts\n{line} · applies when its turn ends\n{line} · unchanged"
         )
     );
+}
+
+#[test]
+fn a_suggested_model_keeps_the_childs_effort_only_where_it_offers_it() {
+    let mut family = family();
+    let child = family.child.clone();
+    for model in ["haiku", "opus", "sonnet"] {
+        send(
+            &mut family.fixture,
+            &child,
+            AgentUpdate::ConfigOptions(agent_options(model)),
+        );
+    }
+    let parent = family.parent.clone();
+    let id = propose(&mut family, vec![(&child, wish(None, Some("haiku"), None))]);
+
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+
+    assert_eq!(
+        rows[0].current,
+        settings("claude", Some("sonnet"), Some("high"))
+    );
+    assert_eq!(rows[0].settings, settings("claude", Some("haiku"), None));
+    let mut draft = crate::ConfigureDraft::from_choices(rows);
+    draft.set_model(&family.fixture.app, 0, Some(value("opus")));
+    assert_eq!(draft.rows()[0].settings.effort, None);
+    draft.set_effort(0, Some(value("high")));
+    draft.set_model(&family.fixture.app, 0, Some(value("opus")));
+    assert_eq!(draft.rows()[0].settings.effort, Some(value("high")));
+}
+
+/// Lets the orchestrator propose `opus` for the child, starts a turn of the child and
+/// approves `approved` for it; returns the configured children and the wake.
+fn approve_in_turn(
+    family: &mut Family,
+    approved: impl Fn(&App, &SessionId) -> ChildSettings,
+) -> (Vec<ConfiguredChild>, String) {
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(family, vec![(&child, wish(None, Some("opus"), None))]);
+    orchestrate(&mut family.fixture, &child);
+    let settings = approved(&family.fixture.app, &child);
+    let configured = family
+        .fixture
+        .app
+        .approve_settings(parent.clone(), id, vec![(child, settings)])
+        .unwrap();
+    (configured, last_prompt(&family.fixture.backend, &parent))
+}
+
+#[test]
+fn approving_for_a_child_in_a_turn_says_it_applies_after_the_turn() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    let opus = settings("claude", Some("opus"), Some("high"));
+
+    let (configured, wake) = approve_in_turn(&mut family, |_, _| opus.clone());
+
+    assert_eq!(configured[0].outcome, ConfigOutcome::AfterTurn);
+    assert!(wake.ends_with("· applies when its turn ends"), "{wake}");
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.pending_settings, Some(opus));
+    assert_eq!(session.model, Some(value("sonnet")));
+}
+
+#[test]
+fn an_unchanged_row_on_a_child_in_a_turn_records_nothing() {
+    let mut family = with_options();
+    let child = family.child.clone();
+
+    let (configured, wake) = approve_in_turn(&mut family, |app, child| {
+        app.effective_settings(child).unwrap()
+    });
+
+    assert_eq!(configured[0].outcome, ConfigOutcome::Unchanged);
+    assert!(wake.ends_with("· unchanged"), "{wake}");
+    assert_eq!(
+        family.fixture.app.session(&child).unwrap().pending_settings,
+        None
+    );
+    assert!(set_configs(&family).is_empty());
+}
+
+#[test]
+fn approving_refuses_a_child_twice() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(None, Some("opus"), None))]);
+    let opus = settings("claude", Some("opus"), None);
+
+    let refused = family.fixture.app.approve_settings(
+        parent.clone(),
+        id.clone(),
+        vec![(child.clone(), opus.clone()), (child.clone(), opus)],
+    );
+
+    assert!(
+        matches!(refused, Err(AppError::InvalidChildren(reason)) if reason == format!("{child} is named twice"))
+    );
+    assert_eq!(settings_decision(&family, &id), None);
+    assert!(family.fixture.app.awaits_decision(&parent));
+    assert!(set_configs(&family).is_empty());
 }

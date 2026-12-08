@@ -41,6 +41,9 @@ pub enum ConfigOutcome {
     Recorded,
     /// The child is mid-turn; the settings apply when the turn ends.
     AfterTurn,
+    /// The settings equal the ones the child runs once its pending change applies; nothing
+    /// changed.
+    Unchanged,
 }
 
 /// One child whose settings the user approved.

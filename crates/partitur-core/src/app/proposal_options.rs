@@ -221,10 +221,14 @@ impl App {
     }
 
     /// The model and effort the row of the settings card of `child` on `backend` that
-    /// suggests `suggested` starts from: as a split card's row whose proposer is the child
-    /// running `current`, the settings it runs once its pending change applies. So the row
-    /// keeps the child's model and effort where it stays on the child's backend, and starts
-    /// afresh on another.
+    /// suggests `suggested` starts from, `current` being the settings the child runs once its
+    /// pending change applies. The model is chosen as for a split card's row whose proposer
+    /// is the child running `current`: the suggested one when the backend offers it, else the
+    /// child's on its own backend, else the backend's first allowed model or the agent's
+    /// default. The effort is the suggested one when the model's reported efforts offer it;
+    /// else, on the child's backend, the child's effort where the model's reported efforts
+    /// offer it or are not known yet (and, for the agent's default model, only while the
+    /// child runs that too); else the agent's default.
     ///
     /// # Errors
     ///
@@ -242,8 +246,19 @@ impl App {
         running.effort.clone_from(&current.effort);
         running.review = current.review;
         let model = self.row_model(child, backend, suggested, Some(&running))?;
-        let effort = self.row_effort(backend, model.as_ref(), suggested, Some(&running));
-        Ok((model, effort))
+        let efforts = model
+            .as_ref()
+            .and_then(|model| self.cached_efforts(backend, model));
+        if let Some(effort) = chosen(efforts, suggested.effort.as_deref()) {
+            return Ok((model, Some(effort)));
+        }
+        let kept = current
+            .effort
+            .clone()
+            .filter(|_| *backend == current.backend)
+            .filter(|_| model.is_some() || current.model.is_none())
+            .filter(|own| efforts.is_none_or(|efforts| efforts.iter().any(|it| it.id == *own)));
+        Ok((model, kept))
     }
 
     /// The rules of the project of `session`; none when they cannot be read.

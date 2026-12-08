@@ -51,7 +51,7 @@ impl ConfigureDraft {
     }
 
     /// Lets the row at `index` run `model`, as the user picked it; its effort stays where the
-    /// model's reported efforts offer it, else is the agent's default.
+    /// model's reported efforts offer it or are not known yet, else is the agent's default.
     pub fn set_model(&mut self, app: &App, index: usize, model: Option<ConfigValueId>) {
         if let Some(row) = self.rows.get_mut(index) {
             take_model(app, row, model);
@@ -91,18 +91,17 @@ impl ConfigureDraft {
     }
 }
 
-/// Lets `row` run `model`, keeping its effort where the model's reported efforts offer it.
+/// Lets `row` run `model`, keeping its effort where the model's reported efforts offer it or
+/// are not known yet; the agent's default model keeps none.
 fn take_model(app: &App, row: &mut SettingsChoice, model: Option<ConfigValueId>) {
-    let efforts = app
-        .proposal_options(&row.child, &row.settings.backend, model.as_ref())
-        .ok()
-        .and_then(|options| options.efforts)
-        .unwrap_or_default();
-    row.settings.effort = row
-        .settings
-        .effort
-        .take()
-        .filter(|effort| efforts.iter().any(|choice| choice.id == *effort));
+    let efforts = model
+        .as_ref()
+        .and_then(|model| app.cached_efforts(&row.settings.backend, model));
+    let offered = |effort: &ConfigValueId| {
+        model.is_some()
+            && efforts.is_none_or(|efforts| efforts.iter().any(|choice| choice.id == *effort))
+    };
+    row.settings.effort = row.settings.effort.take().filter(offered);
     row.settings.model = model;
 }
 

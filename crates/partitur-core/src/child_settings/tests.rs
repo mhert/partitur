@@ -16,3 +16,14 @@ fn settings_round_trip_through_json() {
         settings
     );
 }
+
+#[test]
+fn an_unchanged_outcome_is_stored_in_snake_case() {
+    let json = serde_json::to_string(&ConfigOutcome::Unchanged).unwrap();
+
+    assert_eq!(json, "\"unchanged\"");
+    assert_eq!(
+        serde_json::from_str::<ConfigOutcome>(&json).unwrap(),
+        ConfigOutcome::Unchanged
+    );
+}

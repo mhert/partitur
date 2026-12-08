@@ -487,6 +487,7 @@ pub(crate) fn settings_prompt(children: &[ConfiguredChild]) -> String {
             ConfigOutcome::Applied => "applied",
             ConfigOutcome::Recorded => "recorded; takes effect when it next starts",
             ConfigOutcome::AfterTurn => "applies when its turn ends",
+            ConfigOutcome::Unchanged => "unchanged",
         };
         format!(
             "- {} · session {} · {} · {} · {} · review {} · {outcome}",

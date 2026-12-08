@@ -124,6 +124,12 @@ fn picking_a_model_keeps_an_effort_it_offers_and_the_choices_carry_every_row() {
 
     assert_eq!(draft.rows()[0].settings.effort, value("low"));
     draft.set_model(&fixture.app, 0, value("sonnet"));
+    assert_eq!(
+        draft.rows()[0].settings.effort,
+        value("low"),
+        "efforts not known yet keep it"
+    );
+    draft.set_model(&fixture.app, 0, None);
     assert_eq!(draft.rows()[0].settings.effort, None);
     draft.set_review(0, ReviewMode::AtEnd);
     assert_eq!(
@@ -140,7 +146,7 @@ fn picking_a_model_keeps_an_effort_it_offers_and_the_choices_carry_every_row() {
             child,
             ChildSettings {
                 backend: backend_id("claude-work"),
-                model: value("sonnet"),
+                model: None,
                 effort: None,
                 review: ReviewMode::AtEnd,
             }
