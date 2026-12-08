@@ -35,10 +35,16 @@ impl ConfigureDraft {
         &self.rows
     }
 
-    /// Takes in the facts of `fresh`, the rows as the core starts them now: each row keeps the
-    /// settings it sets and the user's picks, and takes its child's current settings, whether
-    /// they are pending, whether the child is in a turn, its repository and its title. A row
-    /// whose child `fresh` no longer has is dropped. Returns whether rows were dropped.
+    /// Takes in the facts of `fresh`, the rows as the core starts them now: each row takes its
+    /// child's current settings, whether they are pending, whether the child is in a turn, its
+    /// repository and its title. Of the settings the row sets, the ones the user picked stay;
+    /// every other one is taken from `fresh`, which starts it from the orchestrator's
+    /// suggestion, else from what the child runs now (another approved change, a change made
+    /// in the child's own view or an agent's fallback), so approving the row changes only
+    /// what was asked for or picked. A model or effort the user picked stays only while the
+    /// row's backend does; a backend that changes under an unpicked row brings its model and
+    /// effort along and forgets those picks. A row whose child `fresh` no longer has is
+    /// dropped. Returns whether rows were dropped.
     pub fn refresh(&mut self, fresh: &[SettingsChoice]) -> bool {
         let before = self.rows.len();
         self.rows.retain_mut(|row| {
@@ -50,6 +56,7 @@ impl ConfigureDraft {
             row.current.clone_from(&now.current);
             row.pending = now.pending;
             row.in_turn = now.in_turn;
+            take_fresh(row, &now.settings);
             true
         });
         self.rows.len() != before
@@ -89,10 +96,12 @@ impl ConfigureDraft {
         }
     }
 
-    /// Lets the child of the row at `index` be reviewed as `review` says.
+    /// Lets the child of the row at `index` be reviewed as `review` says, as the user picked
+    /// it.
     pub fn set_review(&mut self, index: usize, review: ReviewMode) {
         if let Some(row) = self.rows.get_mut(index) {
             row.settings.review = review;
+            row.review_picked = true;
         }
     }
 
@@ -162,6 +171,26 @@ impl ConfigureDraft {
     pub fn rejection_note(&self) -> Option<String> {
         let note = self.note.trim();
         (!note.is_empty()).then(|| note.to_owned())
+    }
+}
+
+/// Lets `row` take from `fresh`, the settings its row starts from now, every setting the user
+/// did not pick, as [`ConfigureDraft::refresh`] describes.
+fn take_fresh(row: &mut SettingsChoice, fresh: &ChildSettings) {
+    let settings = &mut row.settings;
+    if !row.picked.backend && settings.backend != fresh.backend {
+        settings.backend.clone_from(&fresh.backend);
+        row.picked.model = false;
+        row.picked.effort = false;
+    }
+    if settings.backend == fresh.backend && !row.picked.model {
+        settings.model.clone_from(&fresh.model);
+        if !row.picked.effort {
+            settings.effort.clone_from(&fresh.effort);
+        }
+    }
+    if !row.review_picked {
+        settings.review = fresh.review;
     }
 }
 

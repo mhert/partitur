@@ -5,7 +5,9 @@
 //! desktop's default application when clicked, and tells when it was not sent to the agent)
 //! and, for a session an orchestrator started, how the orchestrator's first prompt begins;
 //! `Backend` names the backend, its command, the folder it runs in, the model and the
-//! reasoning effort. Below them, for a session that runs in a repository, `Git` spans the
+//! reasoning effort, and, while an approved settings proposal waits for the session's turn to
+//! end, the pending settings as one line (`pending: <backend> · <model> · <effort> · review
+//! <mode> · applies when its turn ends`). Below them, for a session that runs in a repository, `Git` spans the
 //! window: the repository, the workspace and the branch the session was made on (or first
 //! seen on), what git read of its folder now, and a warning line when it is on another branch
 //! or touched files outside its folder. Then `Context` spans the window: how much of its
@@ -269,7 +271,8 @@ fn brief_beginning(brief: &str) -> String {
 }
 
 /// The `Backend` card: the backend's id and command, the folder the session runs in with
-/// the `home` directory shortened, the model and the reasoning effort.
+/// the `home` directory shortened, the model and the reasoning effort, then the line of the
+/// settings an approved proposal keeps pending until the session's turn ends, if any.
 fn backend<'a>(model: &EnvViewModel, home: Option<&Path>) -> Column<'a, Message> {
     let command: Element<'a, Message> = match &model.command {
         Some(command) => mono(keep_start(command, PATH_BUDGET))
@@ -278,7 +281,7 @@ fn backend<'a>(model: &EnvViewModel, home: Option<&Path>) -> Column<'a, Message>
         None => prose("not configured").style(style::muted).into(),
     };
     let folder = keep_end(&home_path::abbreviated(&model.cwd, home), PATH_BUDGET);
-    let rows = column![
+    let mut rows = column![
         field("backend", prose(model.backend.clone()).style(style::soft)),
         field("command", command),
         field("folder", mono(folder).style(style::soft)),
@@ -292,6 +295,9 @@ fn backend<'a>(model: &EnvViewModel, home: Option<&Path>) -> Column<'a, Message>
         ),
     ]
     .spacing(ROW_GAP);
+    if let Some(pending) = &model.pending {
+        rows = rows.push(prose(pending.clone()).style(style::muted));
+    }
     card(heading("Backend"), rows)
 }
 
@@ -584,6 +590,7 @@ mod tests {
             command: Some("claude-agent-acp".into()),
             model: None,
             effort: None,
+            pending: None,
             cwd: PathBuf::from("/work"),
             usage: None,
             orchestrator_brief: None,
@@ -819,6 +826,22 @@ mod tests {
         ui.find("OPUS").unwrap();
         ui.find("HIGH").unwrap();
         assert!(ui.find("default").is_err());
+    }
+
+    #[test]
+    fn the_backend_card_shows_pending_settings_as_one_line() {
+        let line =
+            "pending: work · gpt · agent default · review at_end · applies when its turn ends";
+        let mut model = bare_model();
+        let none: Element<'_, Message> = backend(&model, None).into();
+        let mut ui = simulator(none);
+        assert!(ui.find(line).is_err());
+        drop(ui);
+
+        model.pending = Some(line.into());
+        let pending: Element<'_, Message> = backend(&model, None).into();
+        let mut ui = simulator(pending);
+        ui.find(line).unwrap();
     }
 
     #[test]

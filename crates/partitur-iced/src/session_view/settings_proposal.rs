@@ -4,7 +4,8 @@
 //! Every undecided settings proposal of the current session gets a [`SettingsDraft`] as soon
 //! as it shows up ([`make_drafts`]), holding the rows the core started
 //! ([`App::settings_start`]). The card is headed `New settings for N children` (`1 child`).
-//! Each row names the child's repository and title, `<repository> · <title>`, and under it,
+//! Each row names the child's repository and title, `<repository> · <title>`, as the session's
+//! tree knows the child (the decided card names it the same way), and under it,
 //! for each of backend, model, effort and review that the row changes, `<current> → <new>`:
 //! the backend by its configured name, the model and the effort by the name the agent lists,
 //! or `agent default`, the review as the split card's switch labels it. A current value that
@@ -27,23 +28,28 @@
 //! Under the card, `Approve` (or Enter while no field has the cursor) hands the rows to
 //! [`App::approve_settings`], and `Reject` sends the optional note with
 //! [`App::reject_proposal`]; the draft is dropped once the app took the decision, and kept with
-//! the reason in the error bar when it refuses. Once decided, the card keeps its header and
-//! rows and says `settings approved by you` or `rejected by you`, with the note.
+//! the reason in the error bar when it refuses. A card whose children were all deleted or
+//! archived has no row left: `Approve` is disabled (Enter does nothing) and the card says `no
+//! child left to configure`; `Reject` still works. Once decided, the card keeps its header and
+//! says `settings approved by you` or `rejected by you`. A rejected card names each child, with
+//! the note; an approved card names each child it configured over the settings it got,
+//! `<backend> · <model> · <effort> · review <mode>`, and how they reached it (`applied`,
+//! `recorded; takes effect when it next starts`, `applies when its turn ends` or `unchanged`).
 
 use std::collections::HashMap;
 
 use iced::widget::{Column, button, column, container, row, space, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 use partitur_core::{
-    App, AppError, BackendId, ConfigChoice, ConfigValueId, ConfigureDraft, Decision, Entry,
-    ProbeWant, ProposalId, ProposalOptions, ProposedSettings, ReviewMode, SessionId,
-    SessionViewModel, SettingsChoice,
+    App, AppError, BackendId, ConfigChoice, ConfigValueId, ConfigureDraft, ConfiguredChild,
+    Decision, Entry, NO_CHILD_LEFT, ProbeWant, ProposalId, ProposalOptions, ProposedSettings,
+    ReviewMode, SessionId, SessionViewModel, SettingsChoice,
 };
 
 use super::entries::LINE;
 use super::proposal::settings::{self, Ids, Names, Sends, Values, review_slug, value_name};
 use super::proposal::{REJECTION_NOTE, dim, field, framed, labelled, table_row};
-use super::{SessionMessage, repository_name, sync_markdown};
+use super::{SessionMessage, sync_markdown};
 use crate::app::{self, Message, State};
 use crate::{badge, style, theme};
 
@@ -55,6 +61,9 @@ const AFTER_TURN: &str = "applies when its turn ends";
 
 /// What a row says that changes nothing.
 const NO_CHANGE: &str = "no change";
+
+/// What names a model or effort left to the agent.
+const AGENT_DEFAULT: &str = "agent default";
 
 /// What follows a current value that is a change still pending for the child.
 const PENDING: &str = "pending";
@@ -243,7 +252,7 @@ pub(crate) fn card<'a>(
     let lines = rows.iter().enumerate().map(|(index, row)| {
         let at = At { id, index };
         let options = draft.options.get(index);
-        let name = repository_name(model, &row.repository);
+        let name = child_name(model, &row.child, &row.title);
         if draft.open == Some(index) {
             form(&at, &name, row, options, &names)
         } else {
@@ -270,7 +279,10 @@ pub(crate) fn read_only<'a>(
 
 /// The card of a settings proposal of `children` the user decided as `decision`: the header
 /// with `settings approved by you` or `rejected by you`, the note of a rejection, and a row
-/// naming each child.
+/// naming each child; an approved card names each child it configured over the settings it
+/// got, `<backend> · <model> · <effort> · review <mode>` (`agent default` for a model or effort
+/// left to the agent, the review as the split card's switch labels it), and how they reached
+/// it, in the words of the orchestrator's wake prompt.
 pub(crate) fn decided<'a>(
     model: &SessionViewModel<'_>,
     children: &[ProposedSettings],
@@ -280,9 +292,13 @@ pub(crate) fn decided<'a>(
         Decision::Rejected { note } => (REJECTED, note.as_deref()),
         Decision::Approved(_) | Decision::Configured(_) => (APPROVED, None),
     };
+    let rows: Vec<Element<'a, Message>> = match decision {
+        Decision::Configured(configured) => configured_rows(model, configured).collect(),
+        Decision::Rejected { .. } | Decision::Approved(_) => named_rows(model, children).collect(),
+    };
     let mut card = table(
         header_line(header(children.len()), Some(said)),
-        named_rows(model, children),
+        rows.into_iter(),
     );
     if let Some(note) = note {
         card = card
@@ -335,16 +351,7 @@ fn named_rows<'a>(
 ) -> impl Iterator<Item = Element<'a, Message>> {
     let names: Vec<String> = children
         .iter()
-        .map(|proposed| {
-            model
-                .children
-                .iter()
-                .find(|node| node.id == proposed.child)
-                .map_or_else(
-                    || proposed.child.to_string(),
-                    |node| named(&node.scope_label, &node.title),
-                )
-        })
+        .map(|proposed| child_name(model, &proposed.child, &proposed.child.to_string()))
         .collect();
     names.into_iter().map(|name| {
         container(text(name).line_height(LINE).font(theme::UI_MEDIUM))
@@ -352,6 +359,60 @@ fn named_rows<'a>(
             .width(Length::Fill)
             .into()
     })
+}
+
+/// A row for each child of `configured`: its name over the settings it got and how they
+/// reached it.
+fn configured_rows<'a>(
+    model: &SessionViewModel<'_>,
+    configured: &[ConfiguredChild],
+) -> impl Iterator<Item = Element<'a, Message>> {
+    let names = Names::of_backends(&model.backends);
+    let lines: Vec<(String, String, &str)> = configured
+        .iter()
+        .map(|child| {
+            let settings = &child.settings;
+            let or_default = |value: Option<&ConfigValueId>| {
+                value.map_or_else(|| AGENT_DEFAULT.to_owned(), ToString::to_string)
+            };
+            (
+                child_name(model, &child.child, &child.title),
+                format!(
+                    "{} · {} · {} · review {}",
+                    names.backend_name(&settings.backend),
+                    or_default(settings.model.as_ref()),
+                    or_default(settings.effort.as_ref()),
+                    settings.review.label()
+                ),
+                child.outcome.words(),
+            )
+        })
+        .collect();
+    lines.into_iter().map(|(name, settings, outcome)| {
+        let lines = column![
+            text(name).line_height(LINE).font(theme::UI_MEDIUM),
+            text(settings).size(theme::SMALL).style(style::soft),
+            dim(outcome),
+        ]
+        .spacing(2);
+        container(lines)
+            .padding(ROW_PADDING)
+            .width(Length::Fill)
+            .into()
+    })
+}
+
+/// How both cards name `child`: `<repository> · <title>` as the session's tree knows the
+/// child, else `title`.
+fn child_name(model: &SessionViewModel<'_>, child: &SessionId, title: &str) -> String {
+    model
+        .children
+        .iter()
+        .find(|node| node.id == *child)
+        .map_or_else(
+            || title.to_owned(),
+            |node| named(&node.scope_label, &node.title),
+        )
 }
 
 /// How a row names its child: `<repository> · <title>`.
@@ -378,7 +439,7 @@ impl At<'_> {
     }
 }
 
-/// The closed row `row` of the child in the repository `name`: what it changes, as `options`
+/// The closed row `row` of the child the card calls `name`: what it changes, as `options`
 /// names the values, or `no change`, then its warnings. A click opens it; `rounded` says that
 /// it is the card's last, whose corners follow the card's.
 fn closed_row<'a>(
@@ -390,7 +451,7 @@ fn closed_row<'a>(
     rounded: bool,
 ) -> Element<'a, Message> {
     let mut lines = Column::new().spacing(2).push(
-        text(named(name, &row.title))
+        text(name.to_owned())
             .line_height(LINE)
             .font(theme::UI_MEDIUM),
     );
@@ -411,7 +472,7 @@ fn closed_row<'a>(
         .into()
 }
 
-/// The open row `row` of the child in the repository `name`: the split card's pickers over
+/// The open row `row` of the child the card calls `name`: the split card's pickers over
 /// what `options` offers, its warnings and the `done` link that closes it.
 fn form<'a>(
     at: &At<'_>,
@@ -442,7 +503,7 @@ fn form<'a>(
     let offered = options.and_then(|options| options.new.as_ref());
     let [backend, model, effort, review] = settings::pickers(&values, offered, names, sends, &ids);
     let mut lines = column![
-        text(named(name, &row.title))
+        text(name.to_owned())
             .line_height(LINE)
             .font(theme::UI_MEDIUM),
         labelled("Backend", backend, None),
@@ -550,8 +611,10 @@ fn warnings(row: &SettingsChoice) -> Vec<&'static str> {
     warnings
 }
 
-/// The buttons under the card: `Approve`, the rejection note and `Reject`.
+/// The buttons under the card: `Approve`, the rejection note and `Reject`. A card without a
+/// row left has `Approve` disabled and says why, `no child left to configure`.
 fn actions<'a>(id: &ProposalId, draft: &'a SettingsDraft) -> Element<'a, Message> {
+    let empty = draft.configure.rows().is_empty();
     let approve = button(
         row![
             text("Approve").font(theme::UI_SEMIBOLD),
@@ -562,7 +625,7 @@ fn actions<'a>(id: &ProposalId, draft: &'a SettingsDraft) -> Element<'a, Message
     )
     .padding([7, 16])
     .style(style::primary_button)
-    .on_press(message(id, SettingsMessage::Approve));
+    .on_press_maybe((!empty).then(|| message(id, SettingsMessage::Approve)));
     let on_note = id.clone();
     let note = text_input(REJECTION_NOTE, &draft.configure.note)
         .id(widget(id, "note"))
@@ -579,10 +642,14 @@ fn actions<'a>(id: &ProposalId, draft: &'a SettingsDraft) -> Element<'a, Message
         .padding([7, 14])
         .style(style::outlined_button)
         .on_press(message(id, SettingsMessage::Reject));
-    row![approve, note, reject]
+    let buttons = row![approve, note, reject]
         .spacing(10)
-        .align_y(Alignment::Center)
-        .into()
+        .align_y(Alignment::Center);
+    if empty {
+        column![buttons, dim(NO_CHILD_LEFT)].spacing(6).into()
+    } else {
+        buttons.into()
+    }
 }
 
 /// Applies `message` to the draft of the current session's settings proposal `id` and returns
@@ -600,6 +667,10 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: SettingsMessage
     let configure = &mut draft.configure;
     match message {
         SettingsMessage::Approve => {
+            if configure.rows().is_empty() {
+                // Approve is disabled; the card says why.
+                return Task::none();
+            }
             let rows = configure.choices();
             let decided = state.app.approve_settings(current, id, rows).map(|_| ());
             return decided_by(state, &key, decided);

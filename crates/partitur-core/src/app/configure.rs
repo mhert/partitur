@@ -18,6 +18,9 @@ use crate::review::ReviewDecision;
 use crate::session::{Scope, Status};
 use crate::workflow::Decider;
 
+/// Why a settings proposal without a child left to configure cannot be approved.
+pub const NO_CHILD_LEFT: &str = "no child left to configure";
+
 /// One row of the card of a settings proposal: a child, what it runs and what the row would
 /// set.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,8 +42,10 @@ pub struct SettingsChoice {
     pub in_turn: bool,
     /// What the orchestrator suggested for the child.
     pub suggested: Suggested,
-    /// Which settings the user picked on the row.
+    /// Which of backend, model and effort the user picked on the row.
     pub picked: Picked,
+    /// Whether the user picked the review on the row.
+    pub review_picked: bool,
 }
 
 impl App {
@@ -50,8 +55,8 @@ impl App {
     /// child runs once its pending change applies; its model and effort start as a split
     /// card's row whose proposer is the child running those settings, so they stay the
     /// child's on its backend and start afresh on another; its review is the suggested one,
-    /// else the child's. A proposed child that no longer exists gets no row, so the card
-    /// stays decidable; approving it without that child is accepted.
+    /// else the child's. A proposed child that no longer exists or was archived since gets
+    /// no row; a card left without rows can still be rejected.
     ///
     /// # Errors
     ///
@@ -71,8 +76,11 @@ impl App {
             .ok_or_else(|| AppError::UnknownProposal(proposal.clone()))?;
         proposed
             .iter()
-            // A child that no longer exists gets no row, so the card stays decidable.
-            .filter(|wanted| self.session(&wanted.child).is_ok())
+            // A child that no longer exists or was archived since gets no row.
+            .filter(|wanted| {
+                self.session(&wanted.child)
+                    .is_ok_and(|session| session.archived.is_none())
+            })
             .map(|wanted| {
                 let child = &wanted.child;
                 let suggested = &wanted.suggested;
@@ -95,6 +103,7 @@ impl App {
                     in_turn: self.in_turn(child)?,
                     suggested: suggested.clone(),
                     picked: Picked::default(),
+                    review_picked: false,
                 })
             })
             .collect()
@@ -113,8 +122,9 @@ impl App {
     /// Returns [`AppError::UnknownSession`] when the orchestrator or a row's child does not
     /// exist, [`AppError::Archived`] when the orchestrator or a row's child is archived,
     /// [`AppError::UnknownProposal`] when the orchestrator's loaded transcript has no
-    /// undecided settings proposal `proposal`, [`AppError::InvalidChildren`] when a row names
-    /// a child the proposal does not or one an earlier row names, and
+    /// undecided settings proposal `proposal`, [`AppError::InvalidChildren`] when `rows` is
+    /// empty ([`NO_CHILD_LEFT`]) or a row names a child the proposal does not or one an
+    /// earlier row names, and
     /// [`AppError::UnknownBackend`] when a row moves its child to a backend that is not
     /// configured; nothing changes in these cases. Applying
     /// returns [`AppError::Store`] when a child's history could not be read and
@@ -133,6 +143,9 @@ impl App {
             .transcript(&orchestrator)
             .and_then(|transcript| transcript.pending_settings_proposal(&proposal))
             .ok_or_else(|| AppError::UnknownProposal(proposal.clone()))?;
+        if rows.is_empty() {
+            return Err(AppError::InvalidChildren(NO_CHILD_LEFT.to_owned()));
+        }
         for (index, (child, settings)) in rows.iter().enumerate() {
             if !proposed.iter().any(|wanted| wanted.child == *child) {
                 return Err(AppError::InvalidChildren(format!(
@@ -224,7 +237,8 @@ impl App {
     /// with no review state reads its start commit, and either way the child's next prompt
     /// starts with a note of the new mode. Then the backend: a child whose agent is attached
     /// or starting [switches](Self::switch_backend) to the new one, keeping its status when
-    /// it waits for you at a gate, with a question or for a decision, and the model and effort
+    /// it waits for you at a gate, with a question or for a decision, or is
+    /// [`Done`](Status::Done) or [`Failed`](Status::Failed), and the model and effort
     /// are recorded for the [re-application](Self::reapply_choices) on attach; a child
     /// without one gets the backend, model and effort written onto its record, with the
     /// switch notice when its transcript has entries. On the same backend an attached agent
@@ -259,13 +273,16 @@ impl App {
     /// [`apply_now`](Self::apply_now) describes, but sends no prompt: a child whose open
     /// review they superseded is no longer held for it, and the caller sends its next deferred
     /// prompt once the turn's result went out. The line naming what the child runs now waits
-    /// for the next child result or `child waits` of the child that goes out. A child without pending settings, or still in
-    /// a turn because a permission request outlasted its end, is left as it is: its settings
-    /// apply once the last such request is answered.
+    /// for the next child result or `child waits` of the child that goes out. A child without
+    /// pending settings, or still in a turn because a permission request outlasted its end, is
+    /// left as it is: its settings apply once the last such request is answered. Settings that
+    /// cannot be applied are dropped with a notice, as at
+    /// [load](Self::apply_pending_at_load), so they do not fail every later turn end.
     ///
     /// # Errors
     ///
-    /// As [`apply_now`](Self::apply_now).
+    /// Returns [`AppError::UnknownSession`] when `child` does not exist, and the errors of
+    /// releasing a child whose open review the settings superseded.
     pub(super) fn apply_pending(&mut self, child: &SessionId) -> Result<(), AppError> {
         let Some(settings) = self.session(child)?.pending_settings.clone() else {
             return Ok(());
@@ -273,7 +290,13 @@ impl App {
         if self.in_turn(child)? {
             return Ok(());
         }
-        let (_, superseded) = self.apply_unreleased(child, settings)?;
+        let superseded = match self.apply_unreleased(child, settings) {
+            Ok((_, superseded)) => superseded,
+            Err(error) => {
+                self.drop_pending(child, &error);
+                return Ok(());
+            }
+        };
         if superseded {
             self.end_review_wait(child)?;
         }
@@ -300,21 +323,26 @@ impl App {
             })
             .collect();
         for (child, settings) in pending {
-            let Err(error) = self.apply_now(&child, settings) else {
-                continue;
-            };
-            let why = match error {
-                AppError::UnknownBackend(backend) => {
-                    format!("backend \"{backend}\" is not configured")
-                }
-                other => other.to_string(),
-            };
-            let notice = TranscriptRecord::Notice(format!("settings not applied: {why}"));
-            // A session that vanished cannot have failed to apply; the store reports a failed
-            // write on its own.
-            let _ = self.apply_update(&child, &notice);
-            let _ = self.change_session(child, |dropped| dropped.pending_settings = None);
+            if let Err(error) = self.apply_now(&child, settings) {
+                self.drop_pending(&child, &error);
+            }
         }
+    }
+
+    /// Drops the pending settings of `child`, which could not be applied for `error`, with a
+    /// notice in its transcript that says why: `settings not applied: <reason>`.
+    fn drop_pending(&mut self, child: &SessionId, error: &AppError) {
+        let why = match error {
+            AppError::UnknownBackend(backend) => {
+                format!("backend \"{backend}\" is not configured")
+            }
+            other => other.to_string(),
+        };
+        let notice = TranscriptRecord::Notice(format!("settings not applied: {why}"));
+        // A session that vanished cannot have failed to apply; the store reports a failed
+        // write on its own.
+        let _ = self.apply_update(child, &notice);
+        let _ = self.change_session(child.clone(), |dropped| dropped.pending_settings = None);
     }
 
     /// The line that tells the orchestrator what `child` runs after its pending settings
@@ -324,18 +352,13 @@ impl App {
     /// spell it.
     fn applied_line(&self, child: &SessionId) -> Result<String, AppError> {
         let session = self.session(child)?;
-        let named = |value: &Option<ConfigValueId>| {
-            value
-                .as_ref()
-                .map_or_else(|| "agent default".to_owned(), ToString::to_string)
+        let running = ChildSettings {
+            backend: session.backend.clone(),
+            model: session.model.clone(),
+            effort: session.effort.clone(),
+            review: session.review,
         };
-        Ok(format!(
-            "settings applied: {} · {} · {} · review {}",
-            session.backend,
-            named(&session.model),
-            named(&session.effort),
-            session.review.value()
-        ))
+        Ok(format!("settings applied: {}", running.line()))
     }
 
     /// [`apply_now`](Self::apply_now) without releasing the child from a review the new
@@ -359,12 +382,18 @@ impl App {
         if self.session(child)?.backend == backend {
             self.apply_config(child, model, effort)?;
         } else if starting {
-            let waiting = self.session(child)?.status == Status::WaitingForYou;
+            let before = self.session(child)?.status;
             self.switch_backend(child.clone(), backend)?;
-            if waiting && self.waits_for_you(child)? {
+            let kept = match before {
                 // The new agent changes nothing about the gate, question or decision the
                 // child waits for.
-                self.set_status(child.clone(), Status::WaitingForYou)?;
+                Status::WaitingForYou => self.waits_for_you(child)?,
+                // Nor about how its last turn ended.
+                Status::Done | Status::Failed => true,
+                _ => false,
+            };
+            if kept {
+                self.set_status(child.clone(), before)?;
             }
             self.change_session(child.clone(), |switched| {
                 switched.model = model;

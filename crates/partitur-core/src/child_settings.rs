@@ -20,6 +20,25 @@ pub struct ChildSettings {
     pub review: ReviewMode,
 }
 
+impl ChildSettings {
+    /// The settings on one line, as the orchestrator and the Env tab read them:
+    /// `<backend> · <model> · <effort> · review <mode>`, with `agent default` for a model or
+    /// effort left to the agent and the mode as the tools spell it.
+    #[must_use]
+    pub fn line(&self) -> String {
+        let named = |value: Option<&ConfigValueId>| {
+            value.map_or_else(|| "agent default".to_owned(), ToString::to_string)
+        };
+        format!(
+            "{} · {} · {} · review {}",
+            self.backend,
+            named(self.model.as_ref()),
+            named(self.effort.as_ref()),
+            self.review.value()
+        )
+    }
+}
+
 /// New settings the orchestrator proposes for one child. Only the settings it suggested are
 /// set; the git fields of [`Suggested`] stay `None`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +63,21 @@ pub enum ConfigOutcome {
     /// The settings equal the ones the child runs once its pending change applies; nothing
     /// changed.
     Unchanged,
+}
+
+impl ConfigOutcome {
+    /// What the outcome says on the orchestrator's wake prompt and the decided card:
+    /// `applied`, `recorded; takes effect when it next starts`, `applies when its turn ends`
+    /// or `unchanged`.
+    #[must_use]
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Recorded => "recorded; takes effect when it next starts",
+            Self::AfterTurn => "applies when its turn ends",
+            Self::Unchanged => "unchanged",
+        }
+    }
 }
 
 /// One child whose settings the user approved.

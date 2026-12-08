@@ -3131,6 +3131,27 @@ fn configure_children_refuses_a_session_that_is_not_its_child() {
 }
 
 #[test]
+fn configure_children_refuses_an_unknown_child() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    let unknown = SessionId::new();
+
+    let answer = call_configure(
+        &mut fixture,
+        &parent,
+        vec![(&child, effort("high")), (&unknown, effort("high"))],
+    );
+
+    assert_eq!(answer, Err(format!("unknown child {unknown}")));
+    assert!(fixture.app.loaded(&parent).entries().is_empty());
+    assert!(fixture.app.no_proposals());
+}
+
+#[test]
 fn configure_children_refuses_an_archived_child() {
     let Family {
         mut fixture,

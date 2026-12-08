@@ -203,10 +203,11 @@ pub(crate) fn entry_text(entry: &Entry) -> Option<String> {
                 Some(Decision::Configured(_) | Decision::Approved(_)) => "configured",
                 Some(Decision::Superseded) => "superseded",
             };
-            format!(
-                "proposed settings for {} children · {decision}",
-                children.len()
-            )
+            let count = match children.len() {
+                1 => "1 child".to_owned(),
+                count => format!("{count} children"),
+            };
+            format!("proposed settings for {count} · {decision}")
         }
         Entry::Question { question, .. } => format!("question: {}", question.text),
         Entry::OrchestratorPrompt(text) => format!("orchestrator: {text}"),
@@ -608,6 +609,29 @@ mod tests {
                 state: ChildState::default(),
             }),
             "child result · api · Fix: all done"
+        );
+    }
+
+    #[test]
+    fn a_settings_proposal_counts_one_child_in_the_singular() {
+        let settings = |count: usize, decision: Option<Decision>| Entry::Settings {
+            id: ProposalId::new(),
+            children: (0..count)
+                .map(|_| crate::ProposedSettings {
+                    child: SessionId::new(),
+                    suggested: crate::Suggested::default(),
+                })
+                .collect(),
+            decision,
+        };
+
+        assert_eq!(
+            text(&settings(1, None)),
+            "proposed settings for 1 child · undecided"
+        );
+        assert_eq!(
+            text(&settings(2, Some(Decision::Configured(Vec::new())))),
+            "proposed settings for 2 children · configured"
         );
     }
 

@@ -240,6 +240,82 @@ fn approve_calls_the_app_and_marks_the_card_decided() {
     ui.find(APPROVED).unwrap();
     assert_eq!(APPROVED, "settings approved by you");
     assert!(ui.find("Approve").is_err());
+    // Each approved child with the values it got and how they reached it.
+    ui.find("api · API endpoint").unwrap();
+    ui.find("claude · agent default · agent default · review At the end")
+        .unwrap();
+    ui.find("applied").unwrap();
+}
+
+#[test]
+fn the_decided_card_says_when_the_settings_apply() {
+    let mut fixture = orchestrated();
+    let id = propose(&mut fixture, review(ReviewMode::AtEnd));
+
+    apply(&mut fixture, [settings(&id, SettingsMessage::Approve)]);
+
+    assert_eq!(fixture.state.error, None);
+    let mut ui = simulator(view(&fixture.state));
+    ui.find("claude · agent default · agent default · review At the end")
+        .unwrap();
+    ui.find(AFTER_TURN).unwrap();
+}
+
+#[test]
+fn both_cards_name_the_child_from_the_same_source() {
+    let mut fixture = orchestrated();
+    let child = fixture.child.clone();
+    end_turn(&mut fixture.state, &child);
+    let id = propose(&mut fixture, review(ReviewMode::AtEnd));
+    // The tree knows the child by a newer title than the row started with.
+    fixture
+        .state
+        .app
+        .rename_session(child, "Renamed endpoint")
+        .unwrap();
+    let model = fixture.state.app.session_view().unwrap();
+    let row = &draft(&fixture, &id).unwrap().configure.rows()[0];
+    let undecided = child_name(&model, &row.child, &row.title);
+    drop(model);
+
+    apply(&mut fixture, [settings(&id, SettingsMessage::Approve)]);
+
+    assert_eq!(undecided, "api · Renamed endpoint");
+    let mut ui = simulator(view(&fixture.state));
+    ui.find("api · Renamed endpoint").unwrap();
+}
+
+#[test]
+fn a_card_with_no_child_left_offers_only_reject() {
+    let mut fixture = orchestrated();
+    let id = ProposalId::new();
+    let proposed = partitur_core::TranscriptRecord::SettingsProposed {
+        id: id.clone(),
+        children: vec![ProposedSettings {
+            child: partitur_core::SessionId::new(),
+            suggested: review(ReviewMode::AtEnd),
+        }],
+    };
+    crate::test_support::feed(&mut fixture.state, &fixture.orchestrator.clone(), proposed);
+    fixture.state.tab = Tab::Session;
+
+    let mut ui = simulator(view(&fixture.state));
+    ui.find(NO_CHILD_LEFT).unwrap();
+    assert_eq!(NO_CHILD_LEFT, "no child left to configure");
+    ui.click("Approve").unwrap();
+    let clicked: Vec<Message> = ui.into_messages().collect();
+    assert!(
+        !clicked.contains(&settings(&id, SettingsMessage::Approve)),
+        "Approve is disabled: {clicked:?}"
+    );
+
+    apply(&mut fixture, [settings(&id, SettingsMessage::Reject)]);
+
+    assert_eq!(fixture.state.error, None);
+    assert_eq!(
+        decision(&fixture, &id),
+        Some(Decision::Rejected { note: None })
+    );
 }
 
 #[test]

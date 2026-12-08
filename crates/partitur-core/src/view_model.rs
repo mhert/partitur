@@ -702,6 +702,11 @@ pub struct EnvViewModel {
     pub model: Option<String>,
     /// The current reasoning effort's label, when the backend offers an effort option.
     pub effort: Option<String>,
+    /// The settings an approved proposal keeps pending until the session's turn ends, as one
+    /// line: `pending: <backend> · <model> · <effort> · review <mode> · applies when its turn
+    /// ends`, with `agent default` for a model or effort left to the agent and the mode as the
+    /// tools spell it; `None` without pending settings.
+    pub pending: Option<String>,
     /// The folder the agent runs in.
     pub cwd: PathBuf,
     /// The latest context usage as `(used, size)` tokens, if the agent reported any.
@@ -1158,6 +1163,10 @@ impl EnvViewModel {
                 .map(|info| info.command.clone()),
             model: choice_view(config, &ConfigCategory::Model).map(|view| view.current_name),
             effort: choice_view(config, &ConfigCategory::Effort).map(|view| view.current_name),
+            pending: session
+                .pending_settings
+                .as_ref()
+                .map(|pending| format!("pending: {} · applies when its turn ends", pending.line())),
             cwd: session.cwd.clone(),
             usage: transcript.usage(),
             orchestrator_brief: transcript.entries().iter().find_map(|entry| match entry {

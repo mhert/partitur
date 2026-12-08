@@ -10,7 +10,7 @@ use crate::backend::{
     ApprovedChild, ChildOutcome, ChildState, ChildWait, StopReason, TitleProposal, ToolKind,
     TurnOrigin,
 };
-use crate::child_settings::{ConfigOutcome, ConfiguredChild};
+use crate::child_settings::ConfiguredChild;
 use crate::context::SessionContext;
 use crate::files::{FilesAnswer, FilesError, FilesQuery, ResolvedPath};
 use crate::ids::{RepositoryId, SessionId};
@@ -479,24 +479,12 @@ pub(crate) fn rejection_prompt(note: Option<&str>) -> String {
 pub(crate) fn settings_prompt(children: &[ConfiguredChild]) -> String {
     let mut lines = vec!["settings approved by the user".to_owned()];
     lines.extend(children.iter().map(|configured| {
-        let settings = &configured.settings;
-        let or_default = |value: Option<&crate::ids::ConfigValueId>| {
-            value.map_or_else(|| "agent default".to_owned(), ToString::to_string)
-        };
-        let outcome = match configured.outcome {
-            ConfigOutcome::Applied => "applied",
-            ConfigOutcome::Recorded => "recorded; takes effect when it next starts",
-            ConfigOutcome::AfterTurn => "applies when its turn ends",
-            ConfigOutcome::Unchanged => "unchanged",
-        };
         format!(
-            "- {} · session {} · {} · {} · {} · review {} · {outcome}",
+            "- {} · session {} · {} · {}",
             configured.title,
             configured.child,
-            settings.backend,
-            or_default(settings.model.as_ref()),
-            or_default(settings.effort.as_ref()),
-            settings.review.value(),
+            configured.settings.line(),
+            configured.outcome.words(),
         )
     }));
     lines.join("\n")

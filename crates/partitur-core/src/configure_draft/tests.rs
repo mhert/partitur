@@ -90,6 +90,7 @@ fn row(child: &SessionId) -> SettingsChoice {
             ..Suggested::default()
         },
         picked: Picked::default(),
+        review_picked: false,
     }
 }
 
@@ -229,4 +230,35 @@ fn refreshing_drops_a_row_whose_child_is_gone() {
     assert!(draft.refresh(&[]));
 
     assert!(draft.rows().is_empty());
+}
+
+#[test]
+fn refreshing_takes_what_the_user_did_not_pick_from_the_fresh_row() {
+    let (_dir, fixture, child) = with_child();
+    let mut draft = ConfigureDraft::from_choices(vec![row(&child), row(&child)]);
+    draft.set_review(1, ReviewMode::None);
+    let mut fresh = row(&child);
+    fresh.settings.model = value("haiku");
+    fresh.settings.effort = value("low");
+    fresh.settings.review = ReviewMode::AtEnd;
+
+    draft.refresh(&[fresh.clone()]);
+
+    let settings = &draft.rows()[0].settings;
+    assert_eq!(settings.model, value("haiku"));
+    assert_eq!(settings.effort, value("low"));
+    assert_eq!(settings.review, ReviewMode::AtEnd);
+    assert_eq!(draft.rows()[1].settings.review, ReviewMode::None);
+
+    // A backend that changes under the row brings its model and effort along.
+    draft.set_model(&fixture.app, 0, value("sonnet"));
+    fresh.settings.backend = backend_id("copilot-private");
+    fresh.settings.model = None;
+    fresh.settings.effort = None;
+    draft.refresh(&[fresh]);
+
+    let refreshed = &draft.rows()[0];
+    assert_eq!(refreshed.settings.backend, backend_id("copilot-private"));
+    assert_eq!(refreshed.settings.model, None);
+    assert!(!refreshed.picked.model);
 }

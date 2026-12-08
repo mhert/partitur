@@ -103,7 +103,7 @@ mod workflow;
 mod workspace;
 
 pub use cleanup::Cleanup;
-pub use configure::SettingsChoice;
+pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
 use draft::Draft;
 use git_work::{GitWork, Work};
@@ -1905,7 +1905,9 @@ impl App {
             .map_err(|reason| StoreError::Unavailable(reason.clone()))
     }
 
-    /// Switches the session to the model `value`.
+    /// Switches the session to the model `value`. Settings an approved proposal keeps
+    /// pending for the session on the backend it runs take `value` as their model too, so the
+    /// end of its turn does not undo the user's newer choice.
     ///
     /// # Errors
     ///
@@ -1914,10 +1916,21 @@ impl App {
     /// queue the command.
     pub fn set_model(&mut self, session: SessionId, value: ConfigValueId) -> Result<(), AppError> {
         self.set_config(&session, ConfigCategory::Model, &value)?;
-        self.change_session(session, |changed| changed.model = Some(value))
+        self.change_session(session, |changed| {
+            if let Some(pending) = changed
+                .pending_settings
+                .as_mut()
+                .filter(|pending| pending.backend == changed.backend)
+            {
+                pending.model = Some(value.clone());
+            }
+            changed.model = Some(value);
+        })
     }
 
-    /// Switches the session to the reasoning effort `value`.
+    /// Switches the session to the reasoning effort `value`. Settings an approved proposal
+    /// keeps pending for the session on the backend it runs take `value` as their effort too,
+    /// so the end of its turn does not undo the user's newer choice.
     ///
     /// # Errors
     ///
@@ -1926,7 +1939,16 @@ impl App {
     /// queue the command.
     pub fn set_effort(&mut self, session: SessionId, value: ConfigValueId) -> Result<(), AppError> {
         self.set_config(&session, ConfigCategory::Effort, &value)?;
-        self.change_session(session, |changed| changed.effort = Some(value))
+        self.change_session(session, |changed| {
+            if let Some(pending) = changed
+                .pending_settings
+                .as_mut()
+                .filter(|pending| pending.backend == changed.backend)
+            {
+                pending.effort = Some(value.clone());
+            }
+            changed.effort = Some(value);
+        })
     }
 
     /// Moves the session to the configured backend `backend`.
@@ -1941,8 +1963,10 @@ impl App {
     /// is requested from `backend` right away, so the new agent's options (and with them the
     /// model and effort pickers) arrive before the first prompt; the session stays
     /// [`Idle`](Status::Idle) while the create is pending. The first prompt to the new agent
-    /// carries the instructions again. Switching to the backend the session already runs on
-    /// changes nothing.
+    /// carries the instructions again. Settings an approved proposal keeps pending for the
+    /// session take the new backend too, with the agent's default model and effort, so the
+    /// end of its turn does not undo the user's newer choice. Switching to the backend the
+    /// session already runs on changes nothing.
     ///
     /// # Errors
     ///
@@ -2033,6 +2057,11 @@ impl App {
             self.apply_update(&session, &TranscriptRecord::Notice(notice))?;
         }
         self.change_session(session.clone(), |switched| {
+            if let Some(pending) = switched.pending_settings.as_mut() {
+                pending.backend = backend.clone();
+                pending.model = None;
+                pending.effort = None;
+            }
             switched.backend = backend;
             switched.backend_session = None;
             switched.instructions_injected = false;
