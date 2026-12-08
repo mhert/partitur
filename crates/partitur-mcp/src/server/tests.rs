@@ -325,6 +325,11 @@ async fn tools_list_names_the_orchestration_tools_with_their_schemas() {
                 "name": "get_child_result",
                 "description": "returns a child's last final message and its status and, when it has them, its workflow step and the gate or question it waits at.",
                 "inputSchema": {"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"]}
+            },
+            {
+                "name": "configure_children",
+                "description": "proposes new settings for running children, one entry per child. The proposal is shown to the user for approval; end your turn after calling it. You are woken with what was approved per child, or with the rejection and the user's note. Settings you leave out stay as the child has them. A change for a child in a turn applies when that turn ends. A backend change starts a new agent that remembers nothing of the child's conversation: send it what it needs with send_to_child afterwards.",
+                "inputSchema": {"type":"object","properties":{"children":{"type":"array","items":{"type":"object","properties":{"session_id":{"type":"string","description":"The child's session id"},"backend":{"type":"string","description":"A backend name from Partitur's configuration; a suggestion the user can change"},"model":{"type":"string","description":"The model's name as the agent lists it"},"effort":{"type":"string","description":"The effort's name as the agent lists it"},"review":{"description":"When the session's commits are reviewed","oneOf":[{"type":"string","const":"none"},{"type":"string","const":"each_unit"},{"type":"string","const":"at_end"}]}},"required":["session_id"]},"minItems":1}},"required":["children"]}
             }
         ]"#,
     )

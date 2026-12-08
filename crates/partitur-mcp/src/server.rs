@@ -293,14 +293,21 @@ fn initialize(params: &Value) -> Value {
 /// orchestration tools of [`catalog::offered`] for an orchestrator, then the workflow
 /// tools, then the other tools of [`catalog::offered`] for the role in the order of
 /// [`ToolName::ALL`], without `show_html` unless `html` is set. The session's `note`, when it
-/// has one, follows the descriptions of `propose_session` and `propose_children` after a blank
+/// has one, follows the descriptions of `propose_session`, `propose_children` and `configure_children` after a blank
 /// line.
 fn tools(role: ToolRole, html: bool, note: Option<&str>) -> Value {
     let orchestrator = role == ToolRole::Orchestrator;
     let listed = |tool: ToolName| {
         let description = tool.spec().description_for(role);
         let description = match note {
-            Some(note) if matches!(tool, ToolName::ProposeSession | ToolName::ProposeChildren) => {
+            Some(note)
+                if matches!(
+                    tool,
+                    ToolName::ProposeSession
+                        | ToolName::ProposeChildren
+                        | ToolName::ConfigureChildren
+                ) =>
+            {
                 format!("{description}\n\n{note}")
             }
             _ => description.to_owned(),

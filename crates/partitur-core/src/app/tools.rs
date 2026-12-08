@@ -16,6 +16,7 @@ use super::split::checked_children;
 use super::workflow::Closing;
 use super::{App, AppError};
 use crate::backend::{GateDecision, OrchestratorTool, ProposedChild, TurnOrigin};
+use crate::child_settings::ProposedSettings;
 use crate::drawing::{Drawing, EMPTY, KEPT, MAX_DRAWING_BYTES, SHOWN, TOO_LARGE};
 use crate::ids::SessionId;
 use crate::orchestrator::{PROPOSAL_RECORDED, state_line, state_lines};
@@ -112,6 +113,7 @@ impl App {
             }
             (None, PartiturTool::Orchestrator(tool)) => match tool {
                 OrchestratorTool::ProposeChildren(children) => self.propose(&session, children),
+                OrchestratorTool::ConfigureChildren(children) => self.configure(&session, children),
                 OrchestratorTool::SendToChild {
                     child,
                     prompt,
@@ -216,6 +218,53 @@ impl App {
             return Ok(Err(refusal));
         }
         self.record_proposal(session, children)?;
+        Ok(Ok(PROPOSAL_RECORDED.to_owned()))
+    }
+
+    /// `configure_children`: records the proposal of new settings for the orchestrator's
+    /// children in its transcript and among the undecided proposals, and answers at once
+    /// without waiting for the user.
+    ///
+    /// The call is refused, and nothing recorded, when a session is not a child of `session`,
+    /// a child is archived or named twice, or a suggestion is not allowed by the project's
+    /// rules; a model is checked against the backend suggested, or else the child's own: the
+    /// one its pending settings name, or the one it runs on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] or [`AppError::UnknownProject`] when the session
+    /// or its project does not exist.
+    fn configure(
+        &mut self,
+        session: &SessionId,
+        children: Vec<ProposedSettings>,
+    ) -> Result<Result<String, String>, AppError> {
+        let project = self.session(session)?.project.clone();
+        let mut named: Vec<&SessionId> = Vec::new();
+        for settings in &children {
+            let child = &settings.child;
+            if let Err(refusal) = self.check_child(session, child) {
+                return Ok(Err(refusal));
+            }
+            if self.session(child)?.archived.is_some() {
+                return Ok(Err(format!("child {child} is archived")));
+            }
+            if named.contains(&child) {
+                return Ok(Err(format!("{child} is named twice")));
+            }
+            named.push(child);
+        }
+        for settings in &children {
+            let target = self.session(&settings.child)?;
+            let backend = target
+                .pending_settings
+                .as_ref()
+                .map_or(&target.backend, |pending| &pending.backend);
+            if let Some(refusal) = self.refused_suggestion(&project, backend, &settings.suggested) {
+                return Ok(Err(refusal));
+            }
+        }
+        self.record_settings_proposal(session, children)?;
         Ok(Ok(PROPOSAL_RECORDED.to_owned()))
     }
 

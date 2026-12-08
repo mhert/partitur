@@ -10,13 +10,16 @@ use serde_json::Value;
 
 use super::ToolName;
 use super::args::{
-    AskUserArguments, ChildArguments, HtmlArguments, ProposeChildrenArguments,
-    ProposeSessionArguments, ReadSessionArguments, RenameArguments, ReportWorkspaceArguments,
-    RequestReviewArguments, SendToChildArguments, SessionArguments, SvgArguments, TitleArguments,
+    AskUserArguments, ChildArguments, ConfigureArguments, ConfigureChildrenArguments,
+    HtmlArguments, ProposeChildrenArguments, ProposeSessionArguments, ReadSessionArguments,
+    RenameArguments, ReportWorkspaceArguments, RequestReviewArguments, SendToChildArguments,
+    SessionArguments, SvgArguments, TitleArguments,
 };
 use crate::backend::{OrchestratorTool, ProposedChild};
+use crate::child_settings::ProposedSettings;
 use crate::drawing::{Drawing, DrawingKind};
 use crate::ids::{RepositoryId, SessionId};
+use crate::proposal_settings::Suggested;
 use crate::question::Question;
 use crate::session::TitleSource;
 use crate::tool_call::{PartiturTool, PeerTool, SessionTool, ToolRole};
@@ -57,6 +60,7 @@ pub fn parse(
     Ok(match name {
         ToolName::ProposeChildren => propose_children(arguments_of(arguments)?)?,
         ToolName::SendToChild => send_to_child(arguments_of(arguments)?)?,
+        ToolName::ConfigureChildren => configure_children(arguments_of(arguments)?)?,
         ToolName::ListChildren => OrchestratorTool::ListChildren.into(),
         ToolName::CancelChild => {
             let SessionArguments { session_id } = arguments_of(arguments)?;
@@ -138,6 +142,47 @@ fn propose_children(arguments: ProposeChildrenArguments) -> Result<PartiturTool,
         )
         .collect::<Result<_, ArgumentsError>>()?;
     Ok(OrchestratorTool::ProposeChildren(children).into())
+}
+
+/// The `configure_children` call of `arguments`.
+///
+/// # Errors
+///
+/// Returns [`ArgumentsError::Malformed`] when no child is listed and
+/// [`ArgumentsError::SessionId`] for the first session id that is none.
+fn configure_children(
+    arguments: ConfigureChildrenArguments,
+) -> Result<PartiturTool, ArgumentsError> {
+    if arguments.children.is_empty() {
+        return Err(ArgumentsError::Malformed(serde::de::Error::custom(
+            "children must list at least one child",
+        )));
+    }
+    let children = arguments
+        .children
+        .into_iter()
+        .map(
+            |ConfigureArguments {
+                 session_id,
+                 backend,
+                 model,
+                 effort,
+                 review,
+             }| {
+                Ok(ProposedSettings {
+                    child: session_id_of(&session_id)?,
+                    suggested: Suggested {
+                        backend,
+                        model,
+                        effort,
+                        review,
+                        ..Suggested::default()
+                    },
+                })
+            },
+        )
+        .collect::<Result<_, ArgumentsError>>()?;
+    Ok(OrchestratorTool::ConfigureChildren(children).into())
 }
 
 /// The `send_to_child` call of `arguments`.

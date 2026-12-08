@@ -11,7 +11,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::child_settings::ConfiguredChild;
+use crate::child_settings::{ConfiguredChild, ProposedSettings};
 use crate::ids::{
     BackendId, BackendSessionId, ConfigId, ConfigValueId, PermissionId, PermissionOptionId,
     RepositoryId, RequestId, SessionId, ToolCallId,
@@ -339,6 +339,8 @@ pub enum GateDecision {
 pub enum OrchestratorTool {
     /// Proposes child sessions for the user to approve.
     ProposeChildren(Vec<ProposedChild>),
+    /// Proposes new settings for running children, for the user to approve.
+    ConfigureChildren(Vec<ProposedSettings>),
     /// Sends a follow-up prompt to one of the orchestrator's children, or decides the gate it
     /// waits at.
     SendToChild {

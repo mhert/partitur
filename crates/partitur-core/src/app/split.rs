@@ -36,6 +36,7 @@ use super::workspace::{
 };
 use super::{App, AppError, SessionChoices};
 use crate::backend::{ApprovedChild, Decision, ProposedChild};
+use crate::child_settings::ProposedSettings;
 use crate::files::FilesRequestId;
 use crate::git::{GitAnswer, GitError, GitQuery, GitStep};
 use crate::ids::{
@@ -1107,6 +1108,29 @@ impl App {
         self.apply_update(session, &proposal)?;
         self.live_entry(session).proposals.insert(id, children);
         Ok(())
+    }
+
+    /// Records the proposal of the checked new settings of `children` in `session`'s
+    /// transcript and among the undecided proposals.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the session does not exist.
+    pub(super) fn record_settings_proposal(
+        &mut self,
+        session: &SessionId,
+        children: Vec<ProposedSettings>,
+    ) -> Result<ProposalId, AppError> {
+        let id = ProposalId::new();
+        let proposal = TranscriptRecord::SettingsProposed {
+            id: id.clone(),
+            children: children.clone(),
+        };
+        self.apply_update(session, &proposal)?;
+        self.live_entry(session)
+            .configurations
+            .insert(id.clone(), children);
+        Ok(id)
     }
 
     /// Whether the session has a proposal the user has not decided yet.

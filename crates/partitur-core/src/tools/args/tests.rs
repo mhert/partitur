@@ -1,4 +1,9 @@
-#![allow(clippy::unwrap_used, dead_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    dead_code
+)]
 
 use schemars::JsonSchema;
 use serde_json::json;
@@ -105,5 +110,41 @@ fn a_map_tidies_its_values() {
     assert_eq!(
         value,
         json!({"type": "object", "additionalProperties": {"type": "string"}})
+    );
+}
+
+#[test]
+fn configure_children_needs_a_child() {
+    let result = crate::tools::parse(
+        crate::tools::ToolName::ConfigureChildren,
+        json!({"children": []}),
+        crate::tool_call::ToolRole::Orchestrator,
+    );
+    assert!(
+        matches!(result, Err(crate::tools::ArgumentsError::Malformed(_))),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn configure_children_parses_review() {
+    let id = crate::ids::SessionId::new();
+    let parsed = crate::tools::parse(
+        crate::tools::ToolName::ConfigureChildren,
+        json!({"children": [{"session_id": id.to_string(), "review": "each_unit"}]}),
+        crate::tool_call::ToolRole::Orchestrator,
+    )
+    .unwrap();
+    let crate::tool_call::PartiturTool::Orchestrator(
+        crate::backend::OrchestratorTool::ConfigureChildren(children),
+    ) = parsed
+    else {
+        panic!("not configure_children");
+    };
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].child, id);
+    assert_eq!(
+        children[0].suggested.review,
+        Some(crate::review::ReviewMode::EachUnit)
     );
 }

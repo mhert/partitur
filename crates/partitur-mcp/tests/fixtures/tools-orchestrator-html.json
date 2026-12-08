@@ -167,6 +167,63 @@
     "name": "get_child_result"
   },
   {
+    "description": "proposes new settings for running children, one entry per child. The proposal is shown to the user for approval; end your turn after calling it. You are woken with what was approved per child, or with the rejection and the user's note. Settings you leave out stay as the child has them. A change for a child in a turn applies when that turn ends. A backend change starts a new agent that remembers nothing of the child's conversation: send it what it needs with send_to_child afterwards.",
+    "inputSchema": {
+      "properties": {
+        "children": {
+          "items": {
+            "properties": {
+              "backend": {
+                "description": "A backend name from Partitur's configuration; a suggestion the user can change",
+                "type": "string"
+              },
+              "effort": {
+                "description": "The effort's name as the agent lists it",
+                "type": "string"
+              },
+              "model": {
+                "description": "The model's name as the agent lists it",
+                "type": "string"
+              },
+              "review": {
+                "description": "When the session's commits are reviewed",
+                "oneOf": [
+                  {
+                    "const": "none",
+                    "type": "string"
+                  },
+                  {
+                    "const": "each_unit",
+                    "type": "string"
+                  },
+                  {
+                    "const": "at_end",
+                    "type": "string"
+                  }
+                ]
+              },
+              "session_id": {
+                "description": "The child's session id",
+                "type": "string"
+              }
+            },
+            "required": [
+              "session_id"
+            ],
+            "type": "object"
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "children"
+      ],
+      "type": "object"
+    },
+    "name": "configure_children"
+  },
+  {
     "description": "call when you start a superpowers workflow on a topic; a call after a finished workflow starts a new one.",
     "inputSchema": {
       "properties": {

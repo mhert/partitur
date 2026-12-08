@@ -36,6 +36,7 @@ fn wire_names_are_unchanged() {
             "list_children",
             "cancel_child",
             "get_child_result",
+            "configure_children",
             "propose_session",
             "list_sessions",
             "read_session",
@@ -74,6 +75,7 @@ fn each_role_is_offered_its_tools() {
             "list_children",
             "cancel_child",
             "get_child_result",
+            "configure_children",
             "list_sessions",
             "read_session",
             "rename_session",
@@ -109,6 +111,7 @@ fn access_names_each_refusal() {
         ToolName::ListChildren,
         ToolName::CancelChild,
         ToolName::GetChildResult,
+        ToolName::ConfigureChildren,
     ] {
         for role in [Plain, Child] {
             assert_eq!(refused(name, role), "this session is not an orchestrator");
@@ -165,7 +168,8 @@ fn the_orchestration_tools_are_those_only_an_orchestrator_gets() {
             "send_to_child",
             "list_children",
             "cancel_child",
-            "get_child_result"
+            "get_child_result",
+            "configure_children"
         ]
     );
     assert!(!ToolName::ShowSvg.is_orchestration());
@@ -213,6 +217,9 @@ fn pinned_schema(name: ToolName, role: ToolRole) -> Value {
         }
         (ToolName::ProposeChildren, _) => {
             r#"{"properties":{"children":{"items":{"properties":{"backend":{"description":"A backend name from Partitur's configuration; a suggestion the user can change","type":"string"},"base":{"description":"A local branch a new branch starts from","type":"string"},"branch":{"description":"Which branch the session works on","oneOf":[{"const":"as_is","type":"string"},{"const":"existing","type":"string"},{"const":"new","type":"string"}]},"branch_name":{"description":"The new branch's name, or the existing branch with `branch: existing`","type":"string"},"effort":{"description":"The effort's name as the agent lists it","type":"string"},"folder":{"description":"The folder the session works in","oneOf":[{"const":"main_checkout","type":"string"},{"const":"worktree","type":"string"}]},"model":{"description":"The model's name as the agent lists it","type":"string"},"prompt":{"type":"string"},"repository":{"description":"The repository's directory name","type":"string"},"review":{"description":"When the session's commits are reviewed","oneOf":[{"const":"none","type":"string"},{"const":"each_unit","type":"string"},{"const":"at_end","type":"string"}]},"title":{"description":"A short title for the child session","type":"string"}},"required":["repository","prompt","title"],"type":"object"},"minItems":1,"type":"array"}},"required":["children"],"type":"object"}"#
+        }
+        (ToolName::ConfigureChildren, _) => {
+            r#"{"properties":{"children":{"items":{"properties":{"backend":{"description":"A backend name from Partitur's configuration; a suggestion the user can change","type":"string"},"effort":{"description":"The effort's name as the agent lists it","type":"string"},"model":{"description":"The model's name as the agent lists it","type":"string"},"review":{"description":"When the session's commits are reviewed","oneOf":[{"const":"none","type":"string"},{"const":"each_unit","type":"string"},{"const":"at_end","type":"string"}]},"session_id":{"description":"The child's session id","type":"string"}},"required":["session_id"],"type":"object"},"minItems":1,"type":"array"}},"required":["children"],"type":"object"}"#
         }
         (ToolName::SendToChild, _) => {
             r#"{"properties":{"decision":{"enum":["approve","changes"],"type":"string"},"prompt":{"type":"string"},"session_id":{"type":"string"}},"required":["session_id"],"type":"object"}"#
@@ -288,6 +295,10 @@ fn example(name: ToolName) -> (Value, ToolRole) {
         ),
         ToolName::SendToChild => (
             json!({"session_id": id, "prompt": "Go", "decision": "approve"}),
+            Orchestrator,
+        ),
+        ToolName::ConfigureChildren => (
+            json!({"children": [{"session_id": id, "effort": "high", "review": "each_unit"}]}),
             Orchestrator,
         ),
         ToolName::ListChildren => (json!({}), Orchestrator),
@@ -624,6 +635,7 @@ fn tools_promoted_elsewhere_stay_out_of_the_block() {
         ToolName::ListChildren,
         ToolName::CancelChild,
         ToolName::GetChildResult,
+        ToolName::ConfigureChildren,
         ToolName::RequestReview,
         ToolName::ProposeTitle,
     ] {
@@ -655,4 +667,16 @@ fn propose_session_guidance_keeps_small_tasks_here() {
             "When the user asks to hand work off, or work clearly belongs in a session of its own, propose it with propose_session rather than only describing it."
         )
     );
+}
+
+#[test]
+fn configure_children_is_offered_to_orchestrators_only() {
+    assert!(names(offered(Orchestrator)).contains(&"configure_children"));
+    for role in [Plain, Child] {
+        assert!(!names(offered(role)).contains(&"configure_children"));
+        assert_eq!(
+            ToolName::ConfigureChildren.access(role),
+            Access::Refused("this session is not an orchestrator")
+        );
+    }
 }

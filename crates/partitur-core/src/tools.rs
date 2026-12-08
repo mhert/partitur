@@ -50,6 +50,8 @@ tool_names! {
     CancelChild,
     /// `get_child_result`.
     GetChildResult,
+    /// `configure_children`.
+    ConfigureChildren,
     /// `propose_session`.
     ProposeSession,
     /// `list_sessions`.

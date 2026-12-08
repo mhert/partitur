@@ -695,6 +695,7 @@ Tools (MCP server \"partitur\"):
 - list_children(): lists your children with their title, repository, session id and status and, for a child that has them, its workflow step and the gate or question it waits at.
 - cancel_child(session_id): stops a child's current turn; its result then reaches you as a child result marked cancelled.
 - get_child_result(session_id): returns a child's last final message and its status and, when it has them, its workflow step and the gate or question it waits at.
+- configure_children(children: [{{session_id, backend?, model?, effort?, review?}}]): proposes new settings for running children, one entry per child. The proposal is shown to the user for approval; end your turn after calling it. You are woken with what was approved per child, or with the rejection and the user's note. Settings you leave out stay as the child has them. A change for a child in a turn applies when that turn ends. A backend change starts a new agent that remembers nothing of the child's conversation: send it what it needs with send_to_child afterwards.
 
 Each child's final message reaches you as a prompt marked \"child result\". Report to the user whenever you have nothing further to drive.
 

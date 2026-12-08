@@ -40,6 +40,7 @@ impl ToolName {
             Self::ListChildren => "list_children",
             Self::CancelChild => "cancel_child",
             Self::GetChildResult => "get_child_result",
+            Self::ConfigureChildren => "configure_children",
             Self::ProposeSession => "propose_session",
             Self::ListSessions => "list_sessions",
             Self::ReadSession => "read_session",
@@ -64,7 +65,8 @@ impl ToolName {
                 | Self::SendToChild
                 | Self::ListChildren
                 | Self::CancelChild
-                | Self::GetChildResult,
+                | Self::GetChildResult
+                | Self::ConfigureChildren,
                 Orchestrator,
             )
             | (Self::ProposeSession, Plain)
@@ -84,7 +86,8 @@ impl ToolName {
                 | Self::SendToChild
                 | Self::ListChildren
                 | Self::CancelChild
-                | Self::GetChildResult,
+                | Self::GetChildResult
+                | Self::ConfigureChildren,
                 Plain | Child,
             ) => Refused(NOT_AN_ORCHESTRATOR),
             (Self::ProposeSession, Orchestrator) => Refused(ORCHESTRATOR_PROPOSES_CHILDREN),
@@ -116,7 +119,8 @@ impl ToolName {
             | Self::SendToChild
             | Self::ListChildren
             | Self::CancelChild
-            | Self::GetChildResult => Elsewhere("the orchestrator's preamble"),
+            | Self::GetChildResult
+            | Self::ConfigureChildren => Elsewhere("the orchestrator's preamble"),
             Self::RequestReview => {
                 Elsewhere("the <partitur-review> block, sent only when reviews are on")
             }
@@ -174,6 +178,11 @@ impl ToolName {
             Self::GetChildResult => (
                 "get_child_result(session_id)",
                 "returns a child's last final message and its status and, when it has them, its workflow step and the gate or question it waits at.",
+                None,
+            ),
+            Self::ConfigureChildren => (
+                "configure_children(children: [{session_id, backend?, model?, effort?, review?}])",
+                "proposes new settings for running children, one entry per child. The proposal is shown to the user for approval; end your turn after calling it. You are woken with what was approved per child, or with the rejection and the user's note. Settings you leave out stay as the child has them. A change for a child in a turn applies when that turn ends. A backend change starts a new agent that remembers nothing of the child's conversation: send it what it needs with send_to_child afterwards.",
                 None,
             ),
             Self::ProposeSession => (

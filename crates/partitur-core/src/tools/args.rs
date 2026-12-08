@@ -77,6 +77,28 @@ impl From<SuggestedArguments> for Suggested {
     }
 }
 
+/// The arguments of `configure_children`, before the session ids are parsed.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub(super) struct ConfigureChildrenArguments {
+    #[schemars(length(min = 1))]
+    pub(super) children: Vec<ConfigureArguments>,
+}
+
+/// New settings for one running child; the ones left out stay as the child has them.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub(super) struct ConfigureArguments {
+    /// The child's session id
+    pub(super) session_id: String,
+    /// A backend name from Partitur's configuration; a suggestion the user can change
+    pub(super) backend: Option<String>,
+    /// The model's name as the agent lists it
+    pub(super) model: Option<String>,
+    /// The effort's name as the agent lists it
+    pub(super) effort: Option<String>,
+    /// When the session's commits are reviewed
+    pub(super) review: Option<ReviewMode>,
+}
+
 /// The arguments of `send_to_child`, before the session id is parsed.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct SendToChildArguments {
@@ -195,6 +217,7 @@ impl ToolName {
         match self {
             Self::ProposeChildren => schema::<ProposeChildrenArguments>(),
             Self::SendToChild => schema::<SendToChildArguments>(),
+            Self::ConfigureChildren => schema::<ConfigureChildrenArguments>(),
             Self::ListChildren | Self::ListSessions => schema::<NoArguments>(),
             Self::CancelChild | Self::GetChildResult => schema::<SessionArguments>(),
             Self::ProposeSession => schema::<ProposeSessionArguments>(),

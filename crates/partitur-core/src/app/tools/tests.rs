@@ -2983,6 +2983,9 @@ fn any_role_call(name: crate::tools::ToolName) -> PartiturTool {
             serde_json::json!({"children": [{"repository": "api", "prompt": "Go", "title": "API"}]})
         }
         ToolName::SendToChild => serde_json::json!({"session_id": id, "prompt": "Go"}),
+        ToolName::ConfigureChildren => {
+            serde_json::json!({"children": [{"session_id": id, "effort": "high"}]})
+        }
         ToolName::CancelChild | ToolName::GetChildResult | ToolName::ReadSession => {
             serde_json::json!({"session_id": id})
         }
@@ -3049,6 +3052,189 @@ fn every_refused_pair_answers_its_text() {
             );
         }
     }
-    assert_eq!(refused, 17);
+    assert_eq!(refused, 19);
     assert!(fixture.app.no_proposals());
+}
+
+fn call_configure(
+    fixture: &mut Fixture,
+    session: &SessionId,
+    children: Vec<(&SessionId, crate::Suggested)>,
+) -> Result<String, String> {
+    let children = children
+        .into_iter()
+        .map(|(child, suggested)| crate::ProposedSettings {
+            child: child.clone(),
+            suggested,
+        })
+        .collect();
+    call_tool(
+        fixture,
+        session,
+        OrchestratorTool::ConfigureChildren(children),
+    )
+}
+
+fn effort(name: &str) -> crate::Suggested {
+    crate::Suggested {
+        effort: Some(name.into()),
+        ..crate::Suggested::default()
+    }
+}
+
+#[test]
+fn configure_children_records_a_proposal() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    fixture.app.submit_prompt("Tune them").unwrap();
+
+    let answer = call_configure(&mut fixture, &parent, vec![(&child, effort("high"))]);
+
+    assert_eq!(answer, Ok(PROPOSAL_RECORDED.to_owned()));
+    assert!(matches!(
+        fixture.app.loaded(&parent).entries().last(),
+        Some(Entry::Settings { children, decision: None, .. })
+            if children.len() == 1 && children[0].child == child
+    ));
+    assert!(fixture.app.awaits_decision(&parent));
+    send(
+        &mut fixture,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+}
+
+#[test]
+fn configure_children_refuses_a_session_that_is_not_its_child() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        ..
+    } = family();
+    let stranger = attached_session(&mut fixture, &project, Scope::Repository(repository("web")));
+
+    let answer = call_configure(&mut fixture, &parent, vec![(&stranger, effort("high"))]);
+
+    assert_eq!(
+        answer,
+        Err(format!("{stranger} is not a child of this session"))
+    );
+    assert!(fixture.app.loaded(&parent).entries().is_empty());
+    assert!(fixture.app.no_proposals());
+}
+
+#[test]
+fn configure_children_refuses_an_archived_child() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    fixture
+        .app
+        .change_session(child.clone(), |archived| {
+            archived.archived = Some(crate::Archived { at: 1 });
+        })
+        .unwrap();
+
+    let answer = call_configure(&mut fixture, &parent, vec![(&child, effort("high"))]);
+
+    assert_eq!(answer, Err(format!("child {child} is archived")));
+    assert!(fixture.app.loaded(&parent).entries().is_empty());
+    assert!(fixture.app.no_proposals());
+}
+
+#[test]
+fn configure_children_refuses_a_child_named_twice() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+
+    let answer = call_configure(
+        &mut fixture,
+        &parent,
+        vec![(&child, effort("high")), (&child, effort("low"))],
+    );
+
+    assert_eq!(answer, Err(format!("{child} is named twice")));
+    assert!(fixture.app.loaded(&parent).entries().is_empty());
+    assert!(fixture.app.no_proposals());
+}
+
+#[test]
+fn configure_children_refuses_a_disallowed_backend() {
+    let store = MemoryStore::new();
+    store.set_default_settings(proposal_settings(Some(&["claude"]), None));
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family_on(store);
+    let suggested = crate::Suggested {
+        backend: Some("copilot".into()),
+        ..crate::Suggested::default()
+    };
+
+    let answer = call_configure(&mut fixture, &parent, vec![(&child, suggested)]);
+
+    assert_eq!(
+        answer,
+        Err("backend \"copilot\" is not allowed in this project; allowed: claude".to_owned())
+    );
+    assert!(fixture.app.loaded(&parent).entries().is_empty());
+    assert!(fixture.app.no_proposals());
+}
+
+#[test]
+fn configure_children_checks_a_model_against_the_childs_pending_backend() {
+    let store = MemoryStore::new();
+    store.set_default_settings(proposal_settings(None, Some(&["copilot-private/gpt-5"])));
+    let (backends, default) = (
+        crate::app::test_support::work_and_private(),
+        crate::app::test_support::backend_id("claude-work"),
+    );
+    let mut fixture = crate::app::test_support::fixture_on(store, backends, default);
+    let dir = project_dir(&["api", "web"]);
+    let project = fixture.open(dir.path());
+    let parent = attached_session(&mut fixture, &project, Scope::Project);
+    let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
+    let model = || crate::Suggested {
+        model: Some("gpt-9".into()),
+        ..crate::Suggested::default()
+    };
+
+    let on_its_own_backend = call_configure(&mut fixture, &parent, vec![(&child, model())]);
+    fixture
+        .app
+        .change_session(child.clone(), |session| {
+            session.pending_settings = Some(crate::ChildSettings {
+                backend: crate::app::test_support::backend_id("copilot-private"),
+                model: None,
+                effort: None,
+                review: crate::ReviewMode::None,
+            });
+        })
+        .unwrap();
+    let on_its_pending_backend = call_configure(&mut fixture, &parent, vec![(&child, model())]);
+
+    assert_eq!(on_its_own_backend, Ok(PROPOSAL_RECORDED.to_owned()));
+    assert_eq!(
+        on_its_pending_backend,
+        Err(
+            "model \"gpt-9\" is not allowed for copilot-private in this project; allowed: gpt-5"
+                .to_owned()
+        )
+    );
 }

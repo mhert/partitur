@@ -252,6 +252,7 @@ impl PartiturTool {
         Some(match self {
             Self::Orchestrator(tool) => match tool {
                 OrchestratorTool::ProposeChildren(_) => ToolName::ProposeChildren,
+                OrchestratorTool::ConfigureChildren(_) => ToolName::ConfigureChildren,
                 OrchestratorTool::SendToChild { .. } => ToolName::SendToChild,
                 OrchestratorTool::ListChildren => ToolName::ListChildren,
                 OrchestratorTool::CancelChild { .. } => ToolName::CancelChild,
