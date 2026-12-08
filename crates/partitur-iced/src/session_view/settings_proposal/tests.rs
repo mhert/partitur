@@ -363,3 +363,88 @@ fn the_note_keeps_enter_to_itself() {
     let messages: Vec<Message> = ui.into_messages().collect();
     assert!(!messages.contains(&settings(&id, SettingsMessage::Approve)));
 }
+
+#[test]
+fn a_row_shows_the_asked_for_note() {
+    let mut fixture = orchestrated();
+    report_options(&mut fixture);
+    let child = fixture.child.clone();
+    end_turn(&mut fixture.state, &child);
+    let id = propose(
+        &mut fixture,
+        Suggested {
+            model: Some("gpt-9".into()),
+            ..Suggested::default()
+        },
+    );
+    // The row starts on the child's own model.
+    assert_eq!(
+        draft(&fixture, &id).unwrap().configure.rows()[0]
+            .settings
+            .model
+            .as_ref()
+            .map(ToString::to_string)
+            .as_deref(),
+        Some("opus")
+    );
+
+    apply(&mut fixture, [settings(&id, SettingsMessage::OpenRow(0))]);
+
+    let mut ui = simulator(view(&fixture.state));
+    ui.find("asked for model \"gpt-9\"").unwrap();
+    assert!(ui.find("from orchestrator").is_err());
+}
+
+#[test]
+fn a_row_takes_the_suggestion_when_its_list_arrives() {
+    let mut fixture = orchestrated();
+    let child = fixture.child.clone();
+    end_turn(&mut fixture.state, &child);
+    let wanted = || Suggested {
+        model: Some("sonnet".into()),
+        ..Suggested::default()
+    };
+    let id = propose(&mut fixture, wanted());
+    let model = |fixture: &Orchestrated, id: &ProposalId| {
+        draft(fixture, id).unwrap().configure.rows()[0]
+            .settings
+            .model
+            .as_ref()
+            .map(ToString::to_string)
+    };
+    // Without the child's list the suggestion cannot be used yet.
+    assert_eq!(model(&fixture, &id), None);
+    apply(&mut fixture, [settings(&id, SettingsMessage::OpenRow(0))]);
+    let mut ui = simulator(view(&fixture.state));
+    ui.find("asked for model \"sonnet\"").unwrap();
+    drop(ui);
+
+    report_options(&mut fixture);
+
+    assert_eq!(model(&fixture, &id).as_deref(), Some("sonnet"));
+    let mut ui = simulator(view(&fixture.state));
+    assert!(ui.find("asked for model \"sonnet\"").is_err());
+}
+
+#[test]
+fn a_row_keeps_a_model_the_user_picked_when_its_list_arrives() {
+    let mut fixture = orchestrated();
+    let child = fixture.child.clone();
+    end_turn(&mut fixture.state, &child);
+    let id = propose(
+        &mut fixture,
+        Suggested {
+            model: Some("sonnet".into()),
+            ..Suggested::default()
+        },
+    );
+    apply(
+        &mut fixture,
+        [settings(&id, SettingsMessage::SetModel(0, None))],
+    );
+
+    report_options(&mut fixture);
+
+    let row = &draft(&fixture, &id).unwrap().configure.rows()[0];
+    assert_eq!(row.settings.model, None);
+}

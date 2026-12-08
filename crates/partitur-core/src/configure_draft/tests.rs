@@ -163,3 +163,37 @@ fn a_blank_note_sends_none_and_any_other_is_trimmed() {
     draft.note = " not now ".into();
     assert_eq!(draft.rejection_note(), Some("not now".into()));
 }
+
+#[test]
+fn a_suggestion_the_rows_list_offers_is_taken_unless_the_user_picked() {
+    let (_dir, fixture, child) = with_child();
+    let mut unlisted = row(&child);
+    unlisted.settings.model = value("sonnet");
+    unlisted.settings.effort = value("high");
+    unlisted.suggested.model = Some("opus".into());
+    unlisted.suggested.effort = Some("low".into());
+    let mut picked = unlisted.clone();
+    picked.picked.model = true;
+    picked.picked.effort = true;
+    let mut draft = ConfigureDraft::from_choices(vec![unlisted, picked]);
+
+    draft.settle(&fixture.app);
+
+    assert_eq!(draft.rows()[0].settings.model, value("opus"));
+    assert_eq!(draft.rows()[0].settings.effort, value("low"));
+    assert_eq!(draft.rows()[1].settings.model, value("sonnet"));
+    assert_eq!(draft.rows()[1].settings.effort, value("high"));
+}
+
+#[test]
+fn a_suggestion_the_row_does_not_use_has_a_note() {
+    let (_dir, fixture, child) = with_child();
+    let mut asked = row(&child);
+    asked.settings.model = value("sonnet");
+    asked.suggested.model = Some("gpt-9".into());
+    asked.suggested.effort = None;
+    let draft = ConfigureDraft::from_choices(vec![asked]);
+
+    assert_eq!(draft.notes(&fixture.app, 0), ["asked for model \"gpt-9\""]);
+    assert!(draft.notes(&fixture.app, 1).is_empty());
+}

@@ -3,10 +3,12 @@
 //! hands to [`App::approve_settings`] and the note that goes with a rejection. The draft holds
 //! plain data; what the card shows of it belongs to the UI.
 
-use crate::app::{App, SettingsChoice};
+use crate::app::proposal_options::chosen;
+use crate::app::{App, ChildChoice, SettingsChoice};
 use crate::child_settings::ChildSettings;
 use crate::ids::{BackendId, ConfigValueId, SessionId};
 use crate::review::ReviewMode;
+use crate::session::BranchChoice;
 
 /// An undecided settings proposal as the user is editing it on its card.
 #[derive(Debug)]
@@ -72,6 +74,58 @@ impl ConfigureDraft {
         if let Some(row) = self.rows.get_mut(index) {
             row.settings.review = review;
         }
+    }
+
+    /// Takes in what agents reported since the rows started: a suggested model or effort the
+    /// user did not pick is taken once its list, as the row's child sees it, offers it, and a
+    /// model taken so keeps the effort only where it offers it; as a split card's rows do.
+    pub fn settle(&mut self, app: &App) {
+        for row in &mut self.rows {
+            let Ok(options) = app.proposal_options(&row.child, &row.settings.backend, None) else {
+                continue;
+            };
+            let model = chosen(options.models.as_deref(), row.suggested.model.as_deref());
+            if !row.picked.model
+                && let Some(model) = model
+                && row.settings.model.as_ref() != Some(&model)
+            {
+                take_model(app, row, Some(model));
+            }
+            let efforts = row
+                .settings
+                .model
+                .as_ref()
+                .and_then(|model| app.cached_efforts(&row.settings.backend, model));
+            if !row.picked.effort
+                && let Some(effort) = chosen(efforts, row.suggested.effort.as_deref())
+            {
+                row.settings.effort = Some(effort);
+            }
+        }
+    }
+
+    /// The notes of the suggestions the row at `index` does not use, as a split card's row
+    /// shows them (`asked for model "opus"`), with the row's child as the session whose lists
+    /// count; none for a row that does not exist.
+    #[must_use]
+    pub fn notes(&self, app: &App, index: usize) -> Vec<String> {
+        let Some(row) = self.rows.get(index) else {
+            return Vec::new();
+        };
+        let choice = ChildChoice {
+            repository: row.repository.clone(),
+            prompt: String::new(),
+            title: row.title.clone(),
+            auto_allow: false,
+            review: row.settings.review,
+            branch: BranchChoice::default(),
+            backend: row.settings.backend.clone(),
+            model: row.settings.model.clone(),
+            effort: row.settings.effort.clone(),
+            suggested: row.suggested.clone(),
+            picked: row.picked,
+        };
+        app.asked_notes(&row.child, &choice)
     }
 
     /// The rows to approve: each child with the settings its row sets.

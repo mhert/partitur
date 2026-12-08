@@ -345,6 +345,7 @@ pub(crate) fn sync_drafts(state: &mut State) {
             draft.sync_picks(home);
         }
     }
+    settings_proposal::settle(state);
     for ((session, _), draft) in &mut state.session.proposals {
         draft.sync_settings(&state.app, session);
     }

@@ -14,7 +14,10 @@
 //! `applies when its turn ends`.
 //!
 //! A click on a row opens it into the `Backend`, `Model` and `Effort` pickers and the `Review`
-//! switch of the split card ([`settings::pickers`]); `done` closes it again. What a row can
+//! switch of the split card ([`settings::pickers`]), under them a dim note for each suggestion
+//! the row does not use (`asked for model "opus-9"`), as on the split card; `done` closes it
+//! again. Each time the drafts are synced, a suggested model or effort the user did not pick is
+//! taken once its list, as the row's child sees it, offers it ([`ConfigureDraft::settle`]). What a row can
 //! pick is asked of the core with the child's id, for the backend and model the row sets, and
 //! for the ones the child runs, which name its current values; the core learns each row's
 //! backend and model as it learns those of a split card's rows
@@ -83,6 +86,8 @@ pub(crate) struct RowOptions {
     new: Option<ProposalOptions>,
     /// For the backend and model the child runs; `None` when the child is gone.
     current: Option<ProposalOptions>,
+    /// The notes of the suggestions the row does not use.
+    notes: Vec<String>,
 }
 
 impl SettingsDraft {
@@ -97,17 +102,19 @@ impl SettingsDraft {
 
     /// Asks `app` again what each row can pick.
     fn sync_options(&mut self, app: &App) {
-        self.options = self
-            .configure
+        let configure = &self.configure;
+        self.options = configure
             .rows()
             .iter()
-            .map(|row| {
+            .enumerate()
+            .map(|(index, row)| {
                 let offered = |backend: &BackendId, model: Option<&ConfigValueId>| {
                     app.proposal_options(&row.child, backend, model).ok()
                 };
                 RowOptions {
                     new: offered(&row.settings.backend, row.settings.model.as_ref()),
                     current: offered(&row.current.backend, row.current.model.as_ref()),
+                    notes: configure.notes(app, index),
                 }
             })
             .collect();
@@ -170,6 +177,13 @@ pub(super) fn make_drafts(state: &mut State) {
                 .settings
                 .insert(key, SettingsDraft::new(choices));
         }
+    }
+}
+
+/// Lets every draft take the suggestions agents reported since, as a split card's drafts do.
+pub(super) fn settle(state: &mut State) {
+    for draft in state.session.settings.values_mut() {
+        draft.configure.settle(&state.app);
     }
 }
 
@@ -428,6 +442,10 @@ fn form<'a>(
         labelled("Review", review, None),
     ]
     .spacing(6);
+    let notes = options.map(|options| options.notes.as_slice());
+    for note in notes.unwrap_or_default() {
+        lines = lines.push(dim(note));
+    }
     for warning in warnings(row) {
         lines = lines.push(dim(warning));
     }
