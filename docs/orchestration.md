@@ -9,19 +9,21 @@ folder is the repository. In a project with several repositories, picking
 `session · for the whole project` instead makes a plain session in the project folder, which
 is no orchestrator.
 
-- Partitur gives an orchestrator five tools through its own MCP server `partitur`, which
+- Partitur gives an orchestrator six tools through its own MCP server `partitur`, which
   serves every session (every session gets the workflow reporting tools of
   [Workflow reporting](workflows.md), `list_sessions`, `read_session`, `show_svg`, `ask_user`
   and, once the widget engine runs, `show_html`; plain sessions also get `rename_session`,
   `propose_session`, `request_review` and `report_workspace`, children get `propose_title` in
   place of `rename_session` and no `propose_session`, an orchestrator gets `rename_session`
-  but neither `request_review` nor `report_workspace`, and the core refuses these five from a
+  but neither `request_review` nor `report_workspace`, and the core refuses these six from a
   session that is not an orchestrator):
   `propose_children` proposes child sessions (a repository, a prompt and a title each, and
   optionally the settings `propose_session` takes: `base`, `backend`, `model`, `effort`,
   `review`, `folder`, `branch` and `branch_name`, see [Sessions](sessions.md)),
   `send_to_child` sends a follow-up prompt to one of its children (queued while the child is
   mid-turn, unless a gate or question is open) or decides the child's gate (see below),
+  `configure_children` proposes new backend, model, effort and review settings for running
+  children (see below),
   `list_children` lists its children with their title, repository, session id, status and
   where each stands in its workflow, `cancel_child` stops a child's current turn (its result
   then reaches the orchestrator as a child result marked cancelled) and `get_child_result`
@@ -85,6 +87,86 @@ is no orchestrator.
   the split, as does a newer split the orchestrator proposes: the card closes with `The
   split was superseded before you decided.` and no longer holds the orchestrator. A split
   whose approval is in flight is not superseded.
+- `configure_children(children: [{session_id, backend?, model?, effort?, review?}])` proposes
+  new settings for running children, one entry per child, at least one. A setting left out
+  stays as the child has it; `backend` (by id or name), `model` and `effort` (by id or
+  name, in any case) and `review` (`none`, `each_unit` or `at_end`) are named as in
+  `propose_children`, and the git settings, the title and the auto-allow toggle cannot be
+  changed this way. The call answers `proposal recorded, awaiting approval` and records
+  the `New settings` card; the tool's description tells the orchestrator to end its turn, that
+  a change for a child in a turn applies when that turn ends and that a backend change starts
+  a new agent that remembers nothing of the child's conversation, so it should send the child
+  what it needs with `send_to_child` afterwards. While the card is undecided the orchestrator
+  waits for you (`asks you`) as it does for a split, and still takes your prompts and child
+  results.
+  - The call is refused, and nothing recorded, with `unknown child <id>` for a session that
+    does not exist, `<id> is not a child of this session`, `child <id> is archived`, `<id> is
+    named twice`, and with the project's rules for `propose_children`: `backend "<name>" is not
+    allowed in this project; allowed: <names>` and `model "<model>" is not allowed for
+    <backend> in this project; allowed: <models>`, where the model is checked against the
+    backend the entry suggests, else the one the child runs (once a change still pending for
+    it applies). A value Partitur cannot use is not refused: the row starts on the child's
+    value and notes `asked for <setting> "<value>"` as on the split card.
+  - The card is headed `New settings for 1 child` or `New settings for N children`, with one
+    row per child, `<repository> · <title>`. A row lists what it changes as `Backend`,
+    `Model`, `Effort` and `Review` lines, `<current> → <new>` (`agent default` for a model or
+    effort the agent chooses; the review as `None`, `After each unit` or `At the end`), or
+    `no change` when it changes nothing. When the child still has a change pending, its
+    current values are the ones it will run once that applies, written `<current> pending →
+    <new>`. A row that moves the child to another backend adds the dim line `the new agent
+    remembers none of its conversation`, and a row that changes something for a child in a
+    turn adds `applies when its turn ends`. A click on a row opens it into the `Backend`,
+    `Model` and `Effort` pickers and the `Review` switch of the split card, with the notes of
+    suggestions it does not use, and `done` closes it. A row starts on the suggested backend
+    when it is configured and the project allows it, else on the backend the child runs; the
+    model and effort stay the child's on the child's own backend (the suggested ones where
+    offered) and start afresh on another backend, as a split card's row does for a backend
+    other than the proposer's: the first allowed model where the project restricts the
+    backend's models, else `agent default`; the review is the suggested one, else the
+    child's. The rows follow the children while the card is open, and a child that is
+    deleted meanwhile loses its row. `Approve` (or `Enter`, while the cursor is in
+    no field) and `Reject` with its optional note work as on the split card; a decided card
+    keeps its rows and says `settings approved by you`, or `rejected by you` with the note.
+  - Approving checks every row before it applies any: a row for an archived child, or that
+    moves its child to a backend that is no longer configured, is refused with the reason and
+    nothing changes. A row equal to what its child runs (once its pending change applies) changes
+    nothing. The orchestrator is woken with `settings approved by the user` and one line per
+    child, `- <title> · session <id> · <backend> · <model> · <effort> · review <mode> ·
+    <outcome>`, with `agent default` for a model or effort the agent chooses and the review as
+    the tools spell it. The outcome is `applied` (its agent is attached or starting),
+    `recorded; takes effect when it next starts` (it has no agent now), `applies when its turn
+    ends` or `unchanged`. A rejection wakes it with `proposal rejected by the user` and, when
+    you wrote one, `note: <note>`.
+  - A child that is not in a turn gets its settings at once. A backend change switches an
+    attached or starting agent to the new backend, which has no memory of earlier turns, and
+    keeps a child's `asks you` or decision wait as it was; a child without an agent gets the
+    new backend, model and effort written onto its record, with the notice `switched to
+    <backend>; the new agent has no memory of earlier turns` when it has a transcript, and
+    starts on them. On the same backend an attached agent is asked to switch model and effort,
+    and a child without one records them for its next start. Setting an attached child's
+    model or effort to `agent default` sends nothing to the running agent: it keeps its
+    current value until its agent next starts. A review change is described under
+    [Reviews](sessions.md#reviews): turning reviews off closes an open review as superseded
+    by you and releases the child, whose queued follow-up then goes out.
+  - A child in a turn keeps the approved settings pending, saved with it, until its turn
+    ends, whatever way: with the result, at a gate or with a question open, after a failure,
+    or when the connection to its agent closes or its agent cannot start. They apply before
+    the result reaches the orchestrator and before a follow-up queued for the child goes
+    out, which then runs on them. A permission request that outlasts the turn holds them
+    back until the last one is answered. A second approved change for a child whose earlier one
+    is still pending replaces it. Pending settings do not wait for a restart: at load they are
+    written onto the child's record as for a child without an agent, and one that cannot be
+    applied, for a backend no longer configured, is dropped with the notice `settings not
+    applied: <reason>` (`backend "<id>" is not configured`) in the child's transcript.
+  - The orchestrator hears of settings that applied after the turn in the next
+    `child result` or `child waits` prompt of that child, as the line
+    `settings applied: <backend> · <model> · <effort> · review <mode>` under the workflow-step
+    line, or under the session line for a child without one (`agent default` for a model or
+    effort the agent chooses). A child keeps the line until a result or wait of it goes out, so
+    a turn whose report is held back, or never made, passes it on to the next. Settings that
+    applied only once a permission was answered after the turn get their line on the child's
+    next result, as do those applied when the connection closed after a turn; settings applied
+    at load carry no line. No other prompt is added to the orchestrator's turn.
 - A child's [review](sessions.md#reviews) goes to you, not to the orchestrator: a child with
   one open reads `awaits review` in the tree, never `waits for orchestrator`, and an
   orchestrator's `send_to_child` messages to it wait until you decide. `list_children` shows

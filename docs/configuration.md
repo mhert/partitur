@@ -13,10 +13,13 @@
 - The data folder's format: `format.json` in that folder records the version of the stored data.
   Partitur does not start on a folder in a newer format than this Partitur knows: it reports
   the format it found and leaves the data alone, so update Partitur instead. The current
-  format is 3: it records sessions that work on an existing branch or worktree and the
-  [reviews](sessions.md#reviews) of a session, which an older Partitur cannot read and would
-  fail on. Partitur raises a folder to format 3 before its first write of any kind, so an
-  older Partitur (v0.6.0 and earlier) refuses the folder cleanly instead.
+  format is 4: it records sessions that work on an existing branch or worktree, the
+  [reviews](sessions.md#reviews) of a session and the settings an orchestrator proposed for
+  its children with `configure_children` (see [Orchestration](orchestration.md)) together with
+  the settings a child still waits to take, which an older Partitur cannot read and would
+  fail on. Partitur raises a folder to format 4 before its first write of any kind, so an
+  older Partitur (v0.7.0 and earlier) refuses the folder cleanly instead. Data of formats 1
+  to 3 reads unchanged.
 - The dismissed update: `update.json` in that data folder holds the release version whose
   notice you dismissed, so the notice stays away across restarts until a newer release. A file that cannot be read counts as nothing dismissed.
 - A session's files: `projects/<project-id>/<session-id>/` in that data folder, holding

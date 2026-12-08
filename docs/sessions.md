@@ -43,8 +43,10 @@ sheet`. The sheet picks the session's settings before it exists.
   `After each unit` or `At the end` (see [Reviews](#reviews)). Every segment is disabled
   where the folder is not a git repository. When the session works in a folder other sessions
   use too, the row notes `shares <folder> with other sessions: their commits and edits count
-  too`, with the home folder written as `~`. The choice is fixed once the session exists. On an
-  orchestrator's sheet it is the setting its children inherit.
+  too`, with the home folder written as `~`. Once the session exists, only
+  a child's orchestrator can change it, with `configure_children`, and you approve that
+  first (see [Reviews](#reviews)). On an orchestrator's sheet it is the
+  setting its children inherit.
 - `Create session` (or `Enter`) adds the session to the tree, selects it and focuses its
   prompt. `Cancel`, `Escape` and a click on the backdrop close the sheet and leave nothing
   behind.
@@ -809,6 +811,18 @@ with `reviews are off for this session`.
   `waits for orchestrator`, and the orchestrator's `send_to_child` messages to it wait until you
   decide. `list_children` shows `waits for user review`. A child whose gate is delegated to
   its orchestrator and that has a review open is still yours to decide.
+- A child's review setting can change while it runs: its orchestrator proposes it with
+  `configure_children`, and it changes once you approved the proposal on its card (see
+  [Orchestration](orchestration.md)); no other session's setting changes. A child that was
+  not reviewed and gets `After each unit` or `At the end` starts its first review at the
+  commit its branch is on then (a start commit git cannot read is noted in its transcript, as
+  above). A child whose reviews are turned off while
+  one is open has it closed as superseded by you, as a prompt of yours would, and no longer
+  waits for it. Reviews turned on again later cover the commits since the last review, those
+  made while they were off included. The next prompt the agent gets starts with a note of the
+  new mode, the instructions of `After each unit` or `At the end` as above, or
+  `<partitur-review>Reviews are off for this session now: do not call request_review.</partitur-review>`
+  for `None`, after which `request_review` is refused as above.
 
 The Review tab (`Ctrl 5`) shows the selected session's latest review. It is disabled for a
 session whose `Review` setting is `None` and that has no review from before. From the top: a
@@ -835,8 +849,9 @@ tab says `loading…` while git reads, and shows the error with `retry` when it 
 review open a bar at the foot holds `Approve`, `Request changes` and what approving sends;
 without one the tab shows the latest review read-only.
 
-The data folder's format is 3 because of the review records; Partitur v0.6.0 and earlier
-refuse data written by this version (see [Configuration](configuration.md)).
+The data folder's format is 4 because of the review records and the settings proposals of
+`configure_children`; Partitur v0.7.0 and earlier refuse data written by this version (see
+[Configuration](configuration.md)).
 
 ## Branches and worktrees an agent makes
 
