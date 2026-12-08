@@ -97,6 +97,17 @@ const EACH_UNIT_INSTRUCTIONS: &str = "<partitur-review>Commit each finished, coh
 /// The instructions of a session that reviews at the end.
 const AT_END_INSTRUCTIONS: &str = "<partitur-review>When all the work is done and committed, call request_review once with a summary and end your turn. Never call it with uncommitted changes. After the user asks for changes, fix them, commit and call request_review again.</partitur-review>";
 
+/// What the next prompt of a session whose reviews were turned off after its instructions
+/// went out starts with.
+pub(crate) const REVIEWS_OFF_NOTE: &str = "<partitur-review>Reviews are off for this session now: do not call request_review.</partitur-review>";
+
+/// What the next prompt of a session whose review mode changed to `mode` after its
+/// instructions went out starts with: the instructions of the new mode, or
+/// [`REVIEWS_OFF_NOTE`].
+pub(super) fn review_note(mode: ReviewMode) -> &'static str {
+    review_instructions(mode).unwrap_or(REVIEWS_OFF_NOTE)
+}
+
 /// The instructions a session reviewed as `mode` gets with its first prompt; `None` when it
 /// is not reviewed.
 #[must_use]

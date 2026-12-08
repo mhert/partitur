@@ -72,6 +72,7 @@ use crate::view_model::{
 use crate::workflow::{Decider, GateCloser};
 
 mod cleanup;
+mod configure;
 mod context;
 mod draft;
 mod env_git;
@@ -2895,8 +2896,11 @@ impl App {
     /// Sends `prompt` to the session's attached backend session, with the instruction chain
     /// (and an orchestrator's preamble, or a child's title note and the note that its
     /// orchestrator decides for it, after it) before the text when
-    /// the session has not received it yet, both from the session's latest context. Returns
-    /// the instruction files that had to be skipped; the caller saves the session.
+    /// the session has not received it yet, both from the session's latest context. A session
+    /// that received them and whose review mode changed since gets the
+    /// [note of its new mode](review::review_note) before the text instead; either way the
+    /// note counts as given. Returns the instruction files that had to be skipped; the caller
+    /// saves the session.
     fn send_prompt(
         &mut self,
         id: &SessionId,
@@ -2904,7 +2908,12 @@ impl App {
     ) -> Result<Vec<SkippedInstruction>, AppError> {
         let session = self.session(id)?;
         let (text, skipped) = if session.instructions_injected {
-            (prompt.text, Vec::new())
+            let text = if session.review_note {
+                format!("{}\n\n{}", review::review_note(session.review), prompt.text)
+            } else {
+                prompt.text
+            };
+            (text, Vec::new())
         } else {
             let project = self.project(&session.project)?;
             let context = self.context_of(id).cloned().unwrap_or_default();
@@ -2934,7 +2943,9 @@ impl App {
         }
         content.extend(prompt.attachments);
         self.backend.prompt(id.clone(), content)?;
-        self.session_mut(id)?.instructions_injected = true;
+        let sent = self.session_mut(id)?;
+        sent.instructions_injected = true;
+        sent.review_note = false;
         Ok(skipped)
     }
 
