@@ -1040,6 +1040,7 @@ impl App {
         };
         self.apply_update(&session, &decided)?;
         self.splits.remove(&proposal);
+        self.settings_cards.remove(&proposal);
         self.folders.hide(&Owner::Proposal(proposal.clone()));
         self.sync_probes();
         let undecided = (session, proposal);

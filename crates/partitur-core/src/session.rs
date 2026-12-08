@@ -1736,6 +1736,8 @@ mod tests {
             question: None,
             wait_reported: None,
             seen_branch: None,
+            pending_settings: None,
+            review_note: false,
             unread: false,
             resolved_cwd: None,
             reported: Vec::new(),

@@ -98,7 +98,8 @@ is no orchestrator.
   a new agent that remembers nothing of the child's conversation, so it should send the child
   what it needs with `send_to_child` afterwards. While the card is undecided the orchestrator
   waits for you (`asks you`) as it does for a split, and still takes your prompts and child
-  results.
+  results; unlike a split, the card is not superseded by a prompt you type or by a newer
+  proposal, and stays open until you decide it.
   - The call is refused, and nothing recorded, with `unknown child <id>` for a session that
     does not exist, `<id> is not a child of this session`, `child <id> is archived`, `<id> is
     named twice`, and with the project's rules for `propose_children`: `backend "<name>" is not

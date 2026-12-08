@@ -8,10 +8,14 @@
 //! the approval is in flight, until the proposal is decided or superseded or its proposer goes.
 //! The app syncs the probes with that demand at the end of every public method that can change
 //! it or the cache: a card's check, a decision, a newer proposal, a deletion, a selection and
-//! every backend event. The open settings dialog's project pages are a second source: each
-//! configured backend a page whose file was read shows a block for wants its models, never
-//! efforts, from a probe in the project's first repository; the dialog's opening and closing,
-//! the answers of its files and a project's closing sync the probes too. A failed probe is
+//! every backend event. The cards of undecided settings proposals are a second source: the
+//! rows each last reported through [`App::sync_settings_rows`] come after the split cards' rows
+//! and in the same order, each wanting the backend and model it sets, from a probe in the row's
+//! child's repository, until the proposal is decided or its orchestrator goes. The open
+//! settings dialog's project pages are a third source: each configured backend a page whose
+//! file was read shows a block for wants its models, never efforts, from a probe in the
+//! project's first repository; the dialog's opening and closing, the answers of its files and
+//! a project's closing sync the probes too. A failed probe is
 //! forgotten once the dialog closes, so reopening it retries, unless a card row still wants
 //! that backend. The rows of a card whose proposer's project is closed want nothing; they stay
 //! saved and want their models again at the next sync once the project is open.
@@ -243,6 +247,7 @@ impl App {
     /// What wants model lists now, in the order the module describes.
     fn model_demand(&self) -> Vec<ModelDemand> {
         let mut demand = self.card_demand();
+        demand.extend(self.settings_card_demand());
         demand.extend(self.settings_demand());
         demand
     }

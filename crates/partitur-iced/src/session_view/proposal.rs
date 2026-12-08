@@ -346,6 +346,7 @@ pub(crate) fn sync_drafts(state: &mut State) {
         }
     }
     settings_proposal::settle(state);
+    settings_proposal::sync_rows(state);
     for ((session, _), draft) in &mut state.session.proposals {
         draft.sync_settings(&state.app, session);
     }
@@ -426,6 +427,7 @@ pub(crate) fn refresh_checks(state: &mut State) {
     });
     // The sessions changed: a child's turn may have ended or its pending settings applied.
     settings_proposal::settle(state);
+    settings_proposal::sync_rows(state);
     for ((session, _), draft) in &mut state.session.proposals {
         draft.sync_settings(&state.app, session);
     }

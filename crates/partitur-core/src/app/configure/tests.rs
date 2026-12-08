@@ -34,7 +34,7 @@ use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
 use crate::session::{Scope, Status};
 use crate::store::Store as _;
 use crate::testing::{Call, GitCall, MemoryStore, RecordingBackend, RecordingReply, settle};
-use crate::tool_call::{PartiturTool, ToolCall};
+use crate::tool_call::{PartiturTool, ToolCall, ToolRole};
 use crate::tools::REVIEWS_OFF;
 use crate::transcript::Entry;
 use crate::workflow::Decider;
@@ -1763,4 +1763,112 @@ fn a_model_picked_by_hand_leaves_pending_settings_for_another_backend_alone() {
         family.fixture.app.session(&child).unwrap().pending_settings,
         Some(work)
     );
+}
+
+/// The sessions and backends of the `new_session` calls that started no session of the app,
+/// each with its folder and role: the probes.
+fn probe_creates(family: &Family) -> Vec<(SessionId, String, std::path::PathBuf, ToolRole)> {
+    family
+        .fixture
+        .backend
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::NewSession {
+                session,
+                backend,
+                cwd,
+                role,
+                ..
+            } if family.fixture.app.session(&session).is_err() => {
+                Some((session, backend.as_str().to_owned(), cwd, role))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The sessions the backend was told to close.
+fn closed(family: &Family) -> Vec<SessionId> {
+    family
+        .fixture
+        .backend
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::CloseSession { session } => Some(session),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_settings_cards_rows_want_their_model_lists_until_the_proposal_is_decided() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(Some("work"), None, None))]);
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+    assert!(probe_creates(&family).is_empty());
+
+    family
+        .fixture
+        .app
+        .sync_settings_rows(&parent, &id, &rows)
+        .unwrap();
+
+    let probes = probe_creates(&family);
+    assert_eq!(probes.len(), 1);
+    let (probe, backend, cwd, role) = &probes[0];
+    assert_eq!(backend, "work");
+    assert!(cwd.ends_with("api"), "{cwd:?}");
+    assert_eq!(*role, ToolRole::Plain);
+
+    family
+        .fixture
+        .app
+        .reject_proposal(parent, id, None)
+        .unwrap();
+
+    assert_eq!(closed(&family), std::slice::from_ref(probe));
+}
+
+#[test]
+fn a_settings_card_row_on_a_backend_whose_lists_are_known_wants_nothing() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(None, Some("opus"), None))]);
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+    let mut on_sonnet = rows.clone();
+    on_sonnet[0].settings.model = Some(value("sonnet"));
+
+    family
+        .fixture
+        .app
+        .sync_settings_rows(&parent, &id, &on_sonnet)
+        .unwrap();
+
+    assert!(probe_creates(&family).is_empty());
+}
+
+#[test]
+fn syncing_the_rows_of_a_proposal_that_is_not_undecided_is_refused() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(Some("work"), None, None))]);
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+    family
+        .fixture
+        .app
+        .reject_proposal(parent.clone(), id.clone(), None)
+        .unwrap();
+
+    let refused = family.fixture.app.sync_settings_rows(&parent, &id, &rows);
+
+    assert!(matches!(refused, Err(AppError::UnknownProposal(ref unknown)) if *unknown == id));
+    assert!(probe_creates(&family).is_empty());
+    let unknown = family
+        .fixture
+        .app
+        .sync_settings_rows(&SessionId::new(), &id, &rows);
+    assert!(matches!(unknown, Err(AppError::UnknownSession(_))));
 }

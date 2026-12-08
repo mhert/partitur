@@ -21,9 +21,8 @@
 //! taken once its list, as the row's child sees it, offers it ([`ConfigureDraft::settle`]). What a row can
 //! pick is asked of the core with the child's id, for the backend and model the row sets, and
 //! for the ones the child runs, which name its current values; the core learns each row's
-//! backend and model as it learns those of a split card's rows
-//! ([`sync_probes`](super::proposal::sync_probes)), so that a background agent fetches the
-//! models a row lacks.
+//! backend and model from the rows the card reports ([`sync_rows`], through
+//! [`App::sync_settings_rows`]), so that a background agent fetches the models a row lacks.
 //!
 //! Under the card, `Approve` (or Enter while no field has the cursor) hands the rows to
 //! [`App::approve_settings`], and `Reject` sends the optional note with
@@ -36,14 +35,12 @@
 //! `<backend> · <model> · <effort> · review <mode>`, and how they reached it (`applied`,
 //! `recorded; takes effect when it next starts`, `applies when its turn ends` or `unchanged`).
 
-use std::collections::HashMap;
-
 use iced::widget::{Column, button, column, container, row, space, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 use partitur_core::{
     App, AppError, BackendId, ConfigChoice, ConfigValueId, ConfigureDraft, ConfiguredChild,
-    Decision, Entry, NO_CHILD_LEFT, ProbeWant, ProposalId, ProposalOptions, ProposedSettings,
-    ReviewMode, SessionId, SessionViewModel, SettingsChoice,
+    Decision, Entry, NO_CHILD_LEFT, ProposalId, ProposalOptions, ProposedSettings, ReviewMode,
+    SessionId, SessionViewModel, SettingsChoice,
 };
 
 use super::entries::LINE;
@@ -73,6 +70,9 @@ const APPROVED: &str = "settings approved by you";
 
 /// What the card of a rejected proposal says.
 const REJECTED: &str = "rejected by you";
+
+/// What the card of a superseded proposal says, which a settings proposal never is.
+const SUPERSEDED: &str = "superseded before you decided";
 
 /// An undecided settings proposal as the user is editing it on its card: the core's
 /// [`ConfigureDraft`] and what only the card knows.
@@ -212,22 +212,16 @@ pub(super) fn sync_options(state: &mut State) {
     }
 }
 
-/// The backend, repository and model of every row of every draft in `drafts`, each with the
-/// draft's key, for the core's background agents.
-pub(super) fn probe_wants(
-    drafts: &HashMap<(SessionId, ProposalId), SettingsDraft>,
-) -> impl Iterator<Item = (&(SessionId, ProposalId), ProbeWant)> {
-    drafts.iter().flat_map(|(key, draft)| {
-        draft.configure.rows().iter().map(move |row| {
-            let want = ProbeWant {
-                session: key.0.clone(),
-                backend: row.settings.backend.clone(),
-                repository: row.repository.clone(),
-                model: row.settings.model.clone(),
-            };
-            (key, want)
-        })
-    })
+/// Tells the core the rows every draft shows, so that the background agents fetch the model
+/// lists they lack; called whenever drafts are made, edited or settled. A draft whose proposal
+/// is no longer undecided goes with the next [`make_drafts`].
+pub(super) fn sync_rows(state: &mut State) {
+    for ((session, id), draft) in &state.session.settings {
+        // The core refuses only a proposal that is no longer undecided.
+        let _undecided = state
+            .app
+            .sync_settings_rows(session, id, draft.configure.rows());
+    }
 }
 
 /// The card's header: `New settings for N children`, or `1 child`.
@@ -291,10 +285,14 @@ pub(crate) fn decided<'a>(
     let (said, note) = match decision {
         Decision::Rejected { note } => (REJECTED, note.as_deref()),
         Decision::Approved(_) | Decision::Configured(_) => (APPROVED, None),
+        // A settings proposal is never superseded; this reads as one.
+        Decision::Superseded => (SUPERSEDED, None),
     };
     let rows: Vec<Element<'a, Message>> = match decision {
         Decision::Configured(configured) => configured_rows(model, configured).collect(),
-        Decision::Rejected { .. } | Decision::Approved(_) => named_rows(model, children).collect(),
+        Decision::Rejected { .. } | Decision::Approved(_) | Decision::Superseded => {
+            named_rows(model, children).collect()
+        }
     };
     let mut card = table(
         header_line(header(children.len()), Some(said)),
@@ -693,7 +691,7 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: SettingsMessage
         SettingsMessage::EditNote(note) => configure.note = note,
     }
     // A row's backend or model may have changed.
-    super::proposal::sync_probes(state);
+    sync_rows(state);
     if let Some(draft) = state.session.settings.get_mut(&key) {
         draft.sync_options(&state.app);
     }

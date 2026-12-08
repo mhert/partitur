@@ -6,11 +6,16 @@
 //! every row before it applies any. A child in a turn keeps its settings pending until the
 //! turn ends; otherwise they apply at once, to its agent when one is attached or starting, and
 //! onto the session record when none is, which the next agent start then honours.
+//!
+//! The card reports the rows it shows ([`App::sync_settings_rows`]) after every change of them,
+//! and the probes fetch the model lists of the backend and model each row sets, as they do for
+//! a split card's rows, until the proposal is decided or its orchestrator goes.
 
+use super::probes::ModelDemand;
 use super::{App, AppError};
 use crate::backend::{ConfigCategory, Decision};
 use crate::child_settings::{ChildSettings, ConfigOutcome, ConfiguredChild};
-use crate::ids::{ConfigValueId, ProposalId, RepositoryId, SessionId};
+use crate::ids::{ConfigValueId, ProjectId, ProposalId, RepositoryId, SessionId};
 use crate::orchestrator::settings_prompt;
 use crate::proposal_settings::{Picked, Suggested};
 use crate::record::TranscriptRecord;
@@ -48,7 +53,87 @@ pub struct SettingsChoice {
     pub review_picked: bool,
 }
 
+/// The rows an undecided settings proposal's card last reported.
+#[derive(Debug)]
+pub(super) struct SettingsCard {
+    /// The orchestrator that proposed the settings.
+    session: SessionId,
+    /// The rows, as the card shows them.
+    rows: Vec<SettingsChoice>,
+}
+
 impl App {
+    /// Takes `rows` as what the card of the undecided settings proposal `proposal` of the
+    /// orchestrator `orchestrator` shows now, and lets the background agents fetch the model
+    /// lists of the backend and model each row sets, as for a split card's rows, until the
+    /// proposal is decided or `orchestrator` goes; a row on a backend that is not configured
+    /// wants nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the orchestrator does not exist and
+    /// [`AppError::UnknownProposal`] when its loaded transcript has no undecided settings
+    /// proposal `proposal`; nothing changes then.
+    pub fn sync_settings_rows(
+        &mut self,
+        orchestrator: &SessionId,
+        proposal: &ProposalId,
+        rows: &[SettingsChoice],
+    ) -> Result<(), AppError> {
+        self.session(orchestrator)?;
+        self.transcript(orchestrator)
+            .and_then(|transcript| transcript.pending_settings_proposal(proposal))
+            .ok_or_else(|| AppError::UnknownProposal(proposal.clone()))?;
+        let card = SettingsCard {
+            session: orchestrator.clone(),
+            rows: rows.to_vec(),
+        };
+        self.settings_cards.insert(proposal.clone(), card);
+        self.sync_probes();
+        Ok(())
+    }
+
+    /// What the rows of the settings cards want: one [`ModelDemand`] per row, the current
+    /// session's cards first, then the others by orchestrator and proposal, without the rows
+    /// of a card whose orchestrator is gone or whose proposal is no longer undecided, or on a
+    /// backend that is not configured.
+    pub(super) fn settings_card_demand(&self) -> Vec<ModelDemand> {
+        let shown = self.current.as_ref();
+        let mut cards: Vec<(&ProposalId, &SettingsCard, &ProjectId)> = self
+            .settings_cards
+            .iter()
+            .filter(|(proposal, card)| {
+                self.live(&card.session)
+                    .is_some_and(|live| live.configurations.contains_key(*proposal))
+            })
+            .filter_map(|(proposal, card)| {
+                let project = &self.session(&card.session).ok()?.project;
+                Some((proposal, card, project))
+            })
+            .collect();
+        cards.sort_by_cached_key(|(proposal, card, _)| {
+            (
+                Some(&card.session) != shown,
+                card.session.to_string(),
+                proposal.to_string(),
+            )
+        });
+        cards
+            .into_iter()
+            .flat_map(|(_, card, project)| {
+                card.rows
+                    .iter()
+                    .filter(|row| self.is_configured(&row.settings.backend))
+                    .map(|row| ModelDemand {
+                        backend: row.settings.backend.clone(),
+                        project: project.clone(),
+                        repository: row.repository.clone(),
+                        model: row.settings.model.clone(),
+                    })
+            })
+            .collect()
+    }
+
     /// The rows of the card of the undecided settings proposal `proposal` of the orchestrator
     /// `orchestrator`, one per child in the proposal's order. A row's backend is the
     /// suggested one when it names a configured backend the project allows, else the one the
@@ -310,8 +395,8 @@ impl App {
     /// attached, and the turn they waited for ended when Partitur closed. Each changed
     /// session list is saved. Settings that cannot be applied, for a backend no longer
     /// configured for instance, are dropped, and a notice in the session's transcript says
-    /// why: `settings not applied: <reason>`.
-    pub(super) fn apply_pending_at_load(&mut self) {
+    /// why: `settings not applied: <reason>`. Returns the app so changed.
+    pub(super) fn apply_pending_at_load(mut self) -> Self {
         let pending: Vec<(SessionId, ChildSettings)> = self
             .sessions
             .iter()
@@ -327,6 +412,7 @@ impl App {
                 self.drop_pending(&child, &error);
             }
         }
+        self
     }
 
     /// Drops the pending settings of `child`, which could not be applied for `error`, with a
@@ -380,7 +466,7 @@ impl App {
         }
         let superseded = self.apply_review(child, review)?;
         if self.session(child)?.backend == backend {
-            self.apply_config(child, model, effort)?;
+            self.apply_model_effort(child, model, effort)?;
         } else if starting {
             let before = self.session(child)?.status;
             self.switch_backend(child.clone(), backend)?;
@@ -505,7 +591,7 @@ impl App {
 
     /// Switches `child`'s model and effort on its own backend to `model` and `effort` where
     /// they differ from the ones it records, as [`apply_now`](Self::apply_now) describes.
-    fn apply_config(
+    fn apply_model_effort(
         &mut self,
         child: &SessionId,
         model: Option<ConfigValueId>,
