@@ -544,6 +544,13 @@ pub(crate) fn state_lines(state: &ChildState) -> Vec<String> {
 /// thing out of the ordinary (the user started the turn, it failed or ended for another
 /// reason than the agent finishing), then a blank line and the child's final answer. A child
 /// that waits gets a blank line and a footer that says how to decide or answer.
+///
+/// `settings`, the line naming the settings that applied when the turn ended, goes directly
+/// under the workflow-step line, or under the session line for a child without a step.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each part of the report is handed over on its own"
+)]
 pub(crate) fn child_result_prompt(
     child: &SessionId,
     repository: &RepositoryId,
@@ -551,6 +558,7 @@ pub(crate) fn child_result_prompt(
     origin: TurnOrigin,
     outcome: &ChildOutcome,
     state: &ChildState,
+    settings: Option<&str>,
     text: &str,
 ) -> String {
     let marker = if state.waits.is_some() {
@@ -562,7 +570,12 @@ pub(crate) fn child_result_prompt(
         format!("{marker} · {repository} · {title}"),
         format!("session {child}"),
     ];
-    lines.extend(state_lines(state));
+    let mut state_lines = state_lines(state).into_iter();
+    if state.step.is_some() {
+        lines.extend(state_lines.next());
+    }
+    lines.extend(settings.map(str::to_owned));
+    lines.extend(state_lines);
     match origin {
         TurnOrigin::User => lines.push("(turn started by the user)".to_owned()),
         TurnOrigin::Agent => lines.push("(turn started by the agent)".to_owned()),
@@ -865,6 +878,7 @@ Repositories:
                 origin,
                 &outcome,
                 &ChildState::default(),
+                None,
                 "Done.",
             )
         };
@@ -980,6 +994,7 @@ Repositories:
                     step: step.map(str::to_owned),
                     waits,
                 },
+                None,
                 "Task 4 is done.",
             )
         };

@@ -9,14 +9,15 @@ use std::sync::Arc;
 
 use crate::app::review::{REVIEWS_OFF_NOTE, review_instructions};
 use crate::app::test_support::{
-    Fixture, answer_files, attached_child, attached_session, backend_id, call_send_to_child,
-    call_tool, deferred, finish, fixture_on, last_prompt, orchestrate, project_dir, prompts,
-    proposal_id, proposal_settings, proposed, repository, send, status, unattached_child,
+    CHECKPOINT, Fixture, answer_files, app_on, at_task_four, attached_child, attached_session,
+    backend_id, call_send_to_child, call_tool, deferred, end_with, finish, fixture_on, last_prompt,
+    orchestrate, project_dir, prompts, proposal_id, proposal_settings, proposed, reach_checkpoint,
+    repository, saved, send, status, unattached_child,
 };
 use crate::app::tests::agent_options;
 use crate::app::{App, AppError};
 use crate::archive::Archived;
-use crate::backend::{AgentUpdate, BackendEvent};
+use crate::backend::{AgentUpdate, BackendEvent, PromptContent, StopReason};
 use crate::backend::{Decision, OrchestratorTool};
 use crate::child_settings::{ChildSettings, ConfigOutcome};
 use crate::child_settings::{ConfiguredChild, ProposedSettings};
@@ -31,7 +32,7 @@ use crate::record::TranscriptRecord;
 use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
 use crate::session::{Scope, Status};
 use crate::store::Store as _;
-use crate::testing::{Call, GitCall, MemoryStore, RecordingReply, settle};
+use crate::testing::{Call, GitCall, MemoryStore, RecordingBackend, RecordingReply, settle};
 use crate::tool_call::{PartiturTool, ToolCall};
 use crate::tools::REVIEWS_OFF;
 use crate::transcript::Entry;
@@ -989,4 +990,246 @@ fn approving_refuses_a_child_twice() {
     assert_eq!(settings_decision(&family, &id), None);
     assert!(family.fixture.app.awaits_decision(&parent));
     assert!(set_configs(&family).is_empty());
+}
+
+/// Lets the orchestrator propose `opus` for the child, which is in a turn already or is
+/// started on one now, approves `approved` for it and ends the orchestrator's turn, so the
+/// child's result goes out to it at once.
+fn approved_mid_turn(family: &mut Family, approved: &ChildSettings) {
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(family, vec![(&child, wish(None, Some("opus"), None))]);
+    if !family.fixture.app.in_turn(&child).unwrap() {
+        orchestrate(&mut family.fixture, &child);
+    }
+    family
+        .fixture
+        .app
+        .approve_settings(parent.clone(), id, vec![(child, approved.clone())])
+        .unwrap();
+    send(
+        &mut family.fixture,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+}
+
+/// The position of the first backend call `wanted` picks.
+fn call_index(family: &Family, wanted: impl Fn(&Call) -> bool) -> usize {
+    family
+        .fixture
+        .backend
+        .calls()
+        .iter()
+        .position(wanted)
+        .expect("no such call")
+}
+
+/// The position of the first `SetConfig` call for the child.
+fn set_config_index(family: &Family) -> usize {
+    let child = family.child.clone();
+    call_index(
+        family,
+        |call| matches!(call, Call::SetConfig { session, .. } if *session == child),
+    )
+}
+
+/// The position of the first prompt to `session` that contains `text`.
+fn prompt_index(family: &Family, session: &SessionId, text: &str) -> usize {
+    call_index(family, |call| match call {
+        Call::Prompt {
+            session: prompted,
+            content,
+        } => {
+            prompted == session
+                && content
+                    .iter()
+                    .any(|part| matches!(part, PromptContent::Text(said) if said.contains(text)))
+        }
+        _ => false,
+    })
+}
+
+#[test]
+fn pending_settings_apply_when_the_turn_ends() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    approved_mid_turn(&mut family, &settings("claude", Some("opus"), None));
+    assert!(set_configs(&family).is_empty());
+
+    end_with(&mut family.fixture, &child, "Endpoint added.");
+
+    assert_eq!(
+        set_configs(&family),
+        [(ConfigId::new("model"), value("opus"))]
+    );
+    assert!(set_config_index(&family) < prompt_index(&family, &parent, "child result"));
+    let result = last_prompt(&family.fixture.backend, &parent);
+    assert!(
+        result.starts_with(&format!(
+            "child result · api · API endpoint\nsession {child}\nsettings applied: claude · opus · agent default · review None\n"
+        )),
+        "{result}"
+    );
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.pending_settings, None);
+    assert_eq!(session.model, Some(value("opus")));
+}
+
+#[test]
+fn pending_settings_apply_before_a_queued_follow_up() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    orchestrate(&mut family.fixture, &child);
+    call_send_to_child(&mut family.fixture, &parent, &child, "Also add tests").unwrap();
+    assert_eq!(deferred(&family.fixture.app, &child), 1);
+    approved_mid_turn(&mut family, &settings("claude", Some("opus"), Some("high")));
+
+    end_with(&mut family.fixture, &child, "Endpoint added.");
+
+    assert!(set_config_index(&family) < prompt_index(&family, &child, "Also add tests"));
+    assert_eq!(deferred(&family.fixture.app, &child), 0);
+}
+
+#[test]
+fn a_second_approval_replaces_the_pending_settings() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    approved_mid_turn(&mut family, &settings("claude", Some("opus"), Some("high")));
+    approved_mid_turn(
+        &mut family,
+        &settings("claude", Some("haiku"), Some("high")),
+    );
+
+    end_with(&mut family.fixture, &child, "Endpoint added.");
+
+    assert_eq!(
+        set_configs(&family),
+        [(ConfigId::new("model"), value("haiku"))]
+    );
+}
+
+#[test]
+fn a_stopped_turn_still_applies_pending_settings() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    approved_mid_turn(&mut family, &settings("claude", Some("opus"), Some("high")));
+
+    family.fixture.app.stop_children(&parent).unwrap();
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::Cancelled),
+    );
+
+    assert_eq!(
+        set_configs(&family),
+        [(ConfigId::new("model"), value("opus"))]
+    );
+    let result = last_prompt(&family.fixture.backend, &parent);
+    assert!(
+        result.contains("\nsettings applied: claude · opus · high · review None\n"),
+        "{result}"
+    );
+    assert!(result.contains("(turn ended: cancelled)"), "{result}");
+}
+
+#[test]
+fn a_turn_ending_at_a_gate_applies_and_reports_in_child_waits() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    orchestrate(&mut family.fixture, &child);
+    at_task_four(&mut family.fixture, &child);
+    reach_checkpoint(&mut family.fixture, &child);
+    approved_mid_turn(&mut family, &settings("claude", Some("opus"), Some("high")));
+
+    end_with(&mut family.fixture, &child, "Task 4 is done.");
+
+    let wait = last_prompt(&family.fixture.backend, &parent);
+    assert!(
+        wait.starts_with(&format!(
+            "child waits · api · API endpoint\nsession {child}\n{CHECKPOINT} · waits at its checkpoint\nsettings applied: claude · opus · high · review None\n"
+        )),
+        "{wait}"
+    );
+    assert_eq!(
+        family.fixture.app.session(&child).unwrap().pending_settings,
+        None
+    );
+}
+
+#[test]
+fn pending_settings_survive_a_restart_and_apply_at_load() {
+    let store = MemoryStore::new();
+    let mut family = family_on(store.clone());
+    let (project, child) = (family.project.clone(), family.child.clone());
+    let opus = settings("claude", Some("opus"), None);
+    approved_mid_turn(&mut family, &opus);
+    assert_eq!(saved(&store, &project, &child).pending_settings, Some(opus));
+
+    let backend = RecordingBackend::new();
+    let app = app_on(&store, &backend);
+
+    let session = app.session(&child).unwrap();
+    assert_eq!(session.model, Some(value("opus")));
+    assert_eq!(session.effort, None);
+    assert_eq!(session.pending_settings, None);
+    assert_eq!(saved(&store, &project, &child).pending_settings, None);
+    assert!(backend.calls().is_empty());
+}
+
+/// [`family`] whose child is in a turn with a review open, a follow-up of the orchestrator
+/// queued and reviews turned off for it while the turn runs.
+fn reviews_turned_off_mid_turn() -> Family {
+    let mut family = family();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    orchestrate(&mut family.fixture, &child);
+    call_send_to_child(&mut family.fixture, &parent, &child, "Also add tests").unwrap();
+    open_review(&mut family);
+    approved_mid_turn(&mut family, &settings("claude", None, None));
+    family
+}
+
+#[test]
+fn pending_settings_superseding_a_review_report_before_the_follow_up_goes_out() {
+    let mut family = reviews_turned_off_mid_turn();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+
+    end_with(&mut family.fixture, &child, "Committed.");
+
+    let result = prompt_index(&family, &parent, "child result");
+    assert!(result < prompt_index(&family, &child, "Also add tests"));
+    let follow_ups = prompts(&family.fixture.backend, &child)
+        .iter()
+        .filter(|prompt| prompt.contains("Also add tests"))
+        .count();
+    assert_eq!(follow_ups, 1);
+    assert_eq!(deferred(&family.fixture.app, &child), 0);
+    assert!(
+        last_prompt(&family.fixture.backend, &parent)
+            .contains("\nsettings applied: claude · agent default · agent default · review None\n")
+    );
+}
+
+#[test]
+fn pending_settings_superseding_a_review_in_a_stopped_turn_send_no_follow_up() {
+    let mut family = reviews_turned_off_mid_turn();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+
+    family.fixture.app.stop_children(&parent).unwrap();
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::Cancelled),
+    );
+
+    assert_eq!(
+        family.fixture.app.session(&child).unwrap().review,
+        ReviewMode::None
+    );
+    assert_eq!(deferred(&family.fixture.app, &child), 1);
+    assert!(
+        !prompts(&family.fixture.backend, &child)
+            .iter()
+            .any(|prompt| prompt.contains("Also add tests"))
+    );
 }

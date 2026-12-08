@@ -366,6 +366,9 @@ pub struct App {
     /// The background sessions that find the models and efforts proposal cards need, by
     /// backend, outside `sessions` and the store.
     probes: probes::Probes,
+    /// The rows each undecided settings proposal's card shows, by proposal, as its card last
+    /// reported them, whose model lists the probes fetch.
+    settings_cards: HashMap<ProposalId, configure::SettingsCard>,
     /// Whether the UI shows the Env tab, so a turn's end reads git again for its card.
     env_open: bool,
     /// The temporary folder as the environment names it and resolved, once at load, so the
@@ -429,8 +432,10 @@ impl App {
     /// Each loaded session's saved [`PromptDraft`] is read too; one that cannot be read is
     /// left out, so that session starts with an empty prompt.
     ///
-    /// Everything above is read and written through `store` before this returns. Every
-    /// write after that goes through `queue` and does not wait for the store: its failure
+    /// Everything above is read and written through `store` before this returns. Then the
+    /// settings still pending for a session, whose turn ended when Partitur closed, are
+    /// [applied onto its record](Self::apply_pending_at_load) without starting an agent; the
+    /// session list is saved through `queue`. Every write after that goes through `queue` and does not wait for the store: its failure
     /// arrives later through [`apply_store_event`](Self::apply_store_event).
     ///
     /// # Errors
@@ -479,16 +484,7 @@ impl App {
                     changed = true;
                     interrupted.insert(session.id.clone());
                     Status::Interrupted
-                } else if session
-                    .workflow
-                    .as_ref()
-                    .is_some_and(|view| view.gate.is_some())
-                    || session.question.is_some()
-                    || session
-                        .review_state
-                        .as_ref()
-                        .is_some_and(|state| state.open.is_some())
-                {
+                } else if waits_at_load(session) {
                     Status::WaitingForYou
                 } else {
                     Status::Idle
@@ -537,6 +533,7 @@ impl App {
             deleted: HashSet::new(),
             draft: None,
             probes: probes::Probes::new(),
+            settings_cards: HashMap::new(),
             env_open: false,
             temp_dirs: env_git::both_spellings(std::env::temp_dir()),
             next_request: 0,
@@ -552,7 +549,8 @@ impl App {
             project_files: Box::new(NoProjectSettingsFile),
             settings_dialog: None,
             config_error: None,
-        })
+        }
+        .apply_pending_at_load())
     }
 
     /// Applies what the store queue reported. A failed write becomes the
@@ -3426,6 +3424,20 @@ impl App {
             sessions,
         });
     }
+}
+
+/// Whether `session`, not left in a turn, waits for you at load: at an open gate, with a
+/// question open or with an open review.
+fn waits_at_load(session: &Session) -> bool {
+    session
+        .workflow
+        .as_ref()
+        .is_some_and(|view| view.gate.is_some())
+        || session.question.is_some()
+        || session
+            .review_state
+            .as_ref()
+            .is_some_and(|state| state.open.is_some())
 }
 
 /// Whether the stored `session` was in a turn when Partitur closed, by the rule

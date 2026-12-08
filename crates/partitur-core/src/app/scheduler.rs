@@ -65,6 +65,9 @@ pub(super) enum Generated {
         text: String,
         /// Where the child stands in its workflow, and what it waits for.
         state: ChildState,
+        /// The line naming the settings that applied when the turn ended; not recorded in
+        /// the parent's transcript.
+        settings: Option<String>,
     },
     /// A child's title proposal, brought to its orchestrator.
     TitleProposal(TitleProposal),
@@ -84,6 +87,7 @@ impl Generated {
                 outcome,
                 text,
                 state,
+                settings: _,
             } => TranscriptRecord::ChildResult {
                 child: child.clone(),
                 repository: repository.clone(),
@@ -118,7 +122,17 @@ impl Generated {
                 outcome,
                 text,
                 state,
-            } => child_result_prompt(child, repository, title, *origin, outcome, state, text),
+                settings,
+            } => child_result_prompt(
+                child,
+                repository,
+                title,
+                *origin,
+                outcome,
+                state,
+                settings.as_deref(),
+                text,
+            ),
             Self::TitleProposal(proposal) => title_proposal_prompt(proposal),
         }
     }
@@ -412,14 +426,17 @@ impl App {
     }
 
     /// Settles the end of the session's turn, however it ended: git is read again for the
-    /// Env tab when it shows the session, the session reports `outcome` to its parent with
-    /// the turn's origin (the user's when none was recorded), then, when `drain` is set, its
-    /// next deferred prompt goes out.
+    /// Env tab when it shows the session, its [pending settings apply](Self::apply_pending),
+    /// the session reports `outcome` to its parent with the turn's origin (the user's when
+    /// none was recorded), then, when `drain` is set, its next deferred prompt goes out. So
+    /// the result names the settings that applied, and a follow-up queued for the session
+    /// runs on them; settings that could not be applied hold up neither.
     ///
     /// # Errors
     ///
-    /// As [`report_to_parent`](Self::report_to_parent) and
-    /// [`deliver_next`](Self::deliver_next).
+    /// As [`apply_pending`](Self::apply_pending), [`report_to_parent`](Self::report_to_parent)
+    /// and [`deliver_next`](Self::deliver_next); an error applying the settings is returned
+    /// once the rest is done.
     pub(super) fn settle_turn(
         &mut self,
         session: &SessionId,
@@ -427,6 +444,7 @@ impl App {
         drain: bool,
     ) -> Result<(), AppError> {
         self.recheck_env_git(session);
+        let applied = self.apply_pending(session);
         let origin = self
             .live_mut(session)
             .and_then(|live| live.turn_origin.take())
@@ -435,14 +453,15 @@ impl App {
         if drain {
             self.deliver_next(session)?;
         }
-        Ok(())
+        applied
     }
 
     /// A child's turn that `origin` started ended with `outcome`: its final message goes to
     /// its parent. A session without a parent reports to nobody, and so does a
     /// project-scoped session, which is never a child.
     ///
-    /// The result carries the child's [`child_state`](Self::child_state). A turn that ended
+    /// The result carries the child's [`child_state`](Self::child_state), and the line naming
+    /// the settings that applied when the turn ended, if any. A turn that ended
     /// with the child waiting at a gate, or with a question of the child's open, reaches a
     /// parent that [decides for it](Self::delegates) as a `child waits` prompt, so the
     /// orchestrator decides the gate or answers the question. A `child waits` still queued
@@ -503,6 +522,9 @@ impl App {
         origin: TurnOrigin,
         at_end: Option<&Transcript>,
     ) -> Result<(), AppError> {
+        let settings = self
+            .live_mut(child)
+            .and_then(|live| live.applied_settings.take());
         let session = self.session(child)?;
         let (Some(parent), Scope::Repository(repository)) = (session.role.parent(), &session.scope)
         else {
@@ -531,6 +553,7 @@ impl App {
             outcome,
             text: at_end.map_or_else(|| NO_FINAL_MESSAGE.to_owned(), final_message),
             state,
+            settings,
         };
         self.with_transcript(&parent, AfterLoad::Deliver(result))
     }

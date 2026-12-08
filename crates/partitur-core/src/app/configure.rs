@@ -244,6 +244,88 @@ impl App {
         child: &SessionId,
         settings: ChildSettings,
     ) -> Result<ConfigOutcome, AppError> {
+        let (outcome, superseded) = self.apply_unreleased(child, settings)?;
+        if superseded {
+            self.release_from_review(child)?;
+        }
+        Ok(outcome)
+    }
+
+    /// Applies the pending settings of `child` whose turn just ended, as
+    /// [`apply_now`](Self::apply_now) describes, but sends no prompt: a child whose open
+    /// review they superseded is no longer held for it, and the caller sends its next deferred
+    /// prompt once the turn's result went out. The line naming what the child runs now waits
+    /// for that result. A child without pending settings, or still in a turn because a
+    /// permission request outlasted its end, is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// As [`apply_now`](Self::apply_now).
+    pub(super) fn apply_pending(&mut self, child: &SessionId) -> Result<(), AppError> {
+        let Some(settings) = self.session(child)?.pending_settings.clone() else {
+            return Ok(());
+        };
+        if self.in_turn(child)? {
+            return Ok(());
+        }
+        let (_, superseded) = self.apply_unreleased(child, settings)?;
+        if superseded {
+            self.end_review_wait(child)?;
+        }
+        let line = self.applied_line(child)?;
+        self.live_entry(child).applied_settings = Some(line);
+        Ok(())
+    }
+
+    /// Applies the pending settings of every session onto its record, as
+    /// [`apply_now`](Self::apply_now) does for a child without an agent: at load no agent is
+    /// attached, and the turn they waited for ended when Partitur closed. Each changed
+    /// session list is saved. A session whose settings cannot be applied, for a backend no
+    /// longer configured for instance, keeps them pending.
+    pub(super) fn apply_pending_at_load(&mut self) {
+        let pending: Vec<(SessionId, ChildSettings)> = self
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                session
+                    .pending_settings
+                    .clone()
+                    .map(|settings| (session.id.clone(), settings))
+            })
+            .collect();
+        for (child, settings) in pending {
+            // A refusal keeps the settings pending, as the docs above say.
+            let _ = self.apply_now(&child, settings);
+        }
+    }
+
+    /// The line that tells the orchestrator what `child` runs after its pending settings
+    /// applied, as its session records them:
+    /// `settings applied: <backend> · <model> · <effort> · review <mode>`, with
+    /// `agent default` for a model or effort left to the agent.
+    fn applied_line(&self, child: &SessionId) -> Result<String, AppError> {
+        let session = self.session(child)?;
+        let named = |value: &Option<ConfigValueId>| {
+            value
+                .as_ref()
+                .map_or_else(|| "agent default".to_owned(), ToString::to_string)
+        };
+        Ok(format!(
+            "settings applied: {} · {} · {} · review {}",
+            session.backend,
+            named(&session.model),
+            named(&session.effort),
+            session.review.label()
+        ))
+    }
+
+    /// [`apply_now`](Self::apply_now) without releasing the child from a review the new
+    /// settings superseded; returns the outcome and whether an open review was superseded.
+    fn apply_unreleased(
+        &mut self,
+        child: &SessionId,
+        settings: ChildSettings,
+    ) -> Result<(ConfigOutcome, bool), AppError> {
         let ChildSettings {
             backend,
             model,
@@ -280,14 +362,12 @@ impl App {
         if self.session(child)?.pending_settings.is_some() {
             self.change_session(child.clone(), |applied| applied.pending_settings = None)?;
         }
-        if superseded {
-            self.release_from_review(child)?;
-        }
-        Ok(if starting {
+        let outcome = if starting {
             ConfigOutcome::Applied
         } else {
             ConfigOutcome::Recorded
-        })
+        };
+        Ok((outcome, superseded))
     }
 
     /// The settings `child` runs once its pending change applies: the pending settings when
@@ -347,6 +427,17 @@ impl App {
     /// turn takes the oldest generated prompt the review held back. Nothing is reported to
     /// its orchestrator, which hears from the child again after its next turn.
     fn release_from_review(&mut self, child: &SessionId) -> Result<(), AppError> {
+        self.end_review_wait(child)?;
+        if self.in_turn(child)? {
+            return Ok(());
+        }
+        self.deliver_next(child)
+    }
+
+    /// Makes `child`, which waited for you only for its superseded review,
+    /// [`Done`](Status::Done), as [`release_from_review`](Self::release_from_review)
+    /// describes; sends nothing.
+    fn end_review_wait(&mut self, child: &SessionId) -> Result<(), AppError> {
         let waited_only_for_the_review = self.session(child)?.status == Status::WaitingForYou
             && self.gate_open(child).is_none()
             && !self.question_open(child)
@@ -355,10 +446,7 @@ impl App {
         if waited_only_for_the_review {
             self.set_status(child.clone(), Status::Done)?;
         }
-        if self.in_turn(child)? {
-            return Ok(());
-        }
-        self.deliver_next(child)
+        Ok(())
     }
 
     /// Switches `child`'s model and effort on its own backend to `model` and `effort` where

@@ -644,6 +644,7 @@ pub(crate) fn result_text(
         origin,
         outcome,
         &ChildState::default(),
+        None,
         text,
     )
 }

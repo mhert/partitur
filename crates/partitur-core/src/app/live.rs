@@ -153,6 +153,9 @@ pub(super) struct LiveSession {
     /// until the user prompts it, so settling requests that outlasted that turn, or came
     /// after it, sends no deferred prompt.
     pub(super) stopped: bool,
+    /// The line naming the settings that applied when the session's latest turn ended, for
+    /// the result of that turn; taken when the result is made. Kept in memory only.
+    pub(super) applied_settings: Option<String>,
 }
 
 impl LiveState for HashMap<SessionId, LiveSession> {
