@@ -724,6 +724,8 @@ mod tests {
             question: None,
             wait_reported: None,
             seen_branch: None,
+            pending_settings: None,
+            review_note: false,
             unread: false,
             resolved_cwd: None,
             reported: Vec::new(),
@@ -791,7 +793,7 @@ mod tests {
     }
 
     #[test]
-    fn a_queued_append_raises_a_format_1_folder_to_format_3() {
+    fn a_queued_append_raises_a_format_1_folder_to_format_4() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("format.json"), "{\"format\": 1}").unwrap();
         let (writer, mut receiver) = start(dir.path());
@@ -801,14 +803,14 @@ mod tests {
         assert_eq!(events(&writer, &mut receiver), []);
         assert_eq!(
             fs::read_to_string(dir.path().join("format.json")).unwrap(),
-            "{\n  \"format\": 3\n}"
+            "{\n  \"format\": 4\n}"
         );
     }
 
     #[test]
     fn a_queued_append_into_a_newer_format_fails() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("format.json"), "{\"format\": 4}").unwrap();
+        fs::write(dir.path().join("format.json"), "{\"format\": 5}").unwrap();
         let (writer, mut receiver) = start(dir.path());
         let (project, session) = (ProjectId::new(), SessionId::new());
 

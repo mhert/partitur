@@ -11,6 +11,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::child_settings::ConfiguredChild;
 use crate::ids::{
     BackendId, BackendSessionId, ConfigId, ConfigValueId, PermissionId, PermissionOptionId,
     RepositoryId, RequestId, SessionId, ToolCallId,
@@ -272,6 +273,8 @@ pub enum Decision {
         /// What the user told the orchestrator about the rejection, if anything.
         note: Option<String>,
     },
+    /// The user approved these settings changes of running children.
+    Configured(Vec<ConfiguredChild>),
     /// A prompt of the user, or a newer proposal of the same session, replaced the proposal
     /// before the user decided it.
     Superseded,

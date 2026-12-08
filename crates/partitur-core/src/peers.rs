@@ -189,9 +189,24 @@ pub(crate) fn entry_text(entry: &Entry) -> Option<String> {
                 None => "undecided",
                 Some(Decision::Approved(_)) => "approved",
                 Some(Decision::Rejected { .. }) => "rejected",
+                Some(Decision::Configured(_)) => "configured",
                 Some(Decision::Superseded) => "superseded",
             };
             format!("proposed: {} · {decision}", children.join(", "))
+        }
+        Entry::Settings {
+            children, decision, ..
+        } => {
+            let decision = match decision {
+                None => "undecided",
+                Some(Decision::Rejected { .. }) => "rejected",
+                Some(Decision::Configured(_) | Decision::Approved(_)) => "configured",
+                Some(Decision::Superseded) => "superseded",
+            };
+            format!(
+                "proposed settings for {} children · {decision}",
+                children.len()
+            )
         }
         Entry::Question { question, .. } => format!("question: {}", question.text),
         Entry::OrchestratorPrompt(text) => format!("orchestrator: {text}"),

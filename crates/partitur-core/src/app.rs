@@ -1138,6 +1138,8 @@ impl App {
             question: None,
             wait_reported: None,
             seen_branch: None,
+            pending_settings: None,
+            review_note: false,
             unread: false,
             review: choices.review,
             review_state: None,
@@ -1233,6 +1235,10 @@ impl App {
         let live = self.live_entry(id);
         for (proposal, children) in transcript.pending_proposals() {
             live.proposals.insert(proposal.clone(), children.to_vec());
+        }
+        for (proposal, children) in transcript.pending_settings_proposals() {
+            live.configurations
+                .insert(proposal.clone(), children.to_vec());
         }
         live.transcript = TranscriptState::Loaded(transcript);
         self.notices_loaded(id);

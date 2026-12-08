@@ -335,6 +335,8 @@ pub(crate) fn stored_session(project: &Project, title: &str, created_at: u64) ->
         question: None,
         wait_reported: None,
         seen_branch: None,
+        pending_settings: None,
+        review_note: false,
         unread: false,
         review: crate::ReviewMode::None,
         review_state: None,
@@ -725,7 +727,9 @@ impl App {
 
     /// Whether no session has an undecided proposal.
     pub(crate) fn no_proposals(&self) -> bool {
-        self.live.values().all(|live| live.proposals.is_empty())
+        self.live
+            .values()
+            .all(|live| live.proposals.is_empty() && live.configurations.is_empty())
     }
 
     /// Whether no prompt is deferred for any session.

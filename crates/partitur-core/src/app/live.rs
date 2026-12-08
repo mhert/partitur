@@ -38,6 +38,7 @@ use super::scheduler::Generated;
 use super::tools::DELETED_SESSION;
 use super::{App, AppError, PermissionCall, QueuedPrompt, Request};
 use crate::backend::{ChildOutcome, ConfigOption, PermissionOption, ProposedChild, TurnOrigin};
+use crate::child_settings::ProposedSettings;
 use crate::context::SessionContext;
 use crate::files::FilesRequestId;
 use crate::ids::{
@@ -129,6 +130,9 @@ pub(super) struct LiveSession {
     /// The proposals the user has not decided yet, with their children: the ones made in this
     /// process and the undecided ones of the transcript loaded from the store.
     pub(super) proposals: HashMap<ProposalId, Vec<ProposedChild>>,
+    /// The settings proposals the user has not decided yet, with their settings: the ones made
+    /// in this process and the undecided ones of the transcript loaded from the store.
+    pub(super) configurations: HashMap<ProposalId, Vec<ProposedSettings>>,
     /// The latest git reading of the session, once the Env tab showed it.
     pub(super) env_git: Option<EnvGit>,
     /// The cleanup lines of the latest delete sheet of the top-level session, as far as git

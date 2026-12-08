@@ -5,6 +5,7 @@ mod age;
 mod app;
 mod archive;
 mod backend;
+mod child_settings;
 mod clock;
 pub mod config_file;
 mod context;
@@ -65,6 +66,7 @@ pub use backend::{
     SentAttachment, SessionFailure, StopReason, TitleProposal, ToolContent, ToolKind, ToolStatus,
     TurnOrigin, Widget, WidgetSlot,
 };
+pub use child_settings::{ChildSettings, ConfigOutcome, ConfiguredChild, ProposedSettings};
 pub use clock::{Clock, SystemClock};
 pub use config_file::{
     AppliedConfig, BackendEntry, ConfigEdit, ConfigEvent, ConfigFile, ConfigFileError,

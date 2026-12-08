@@ -265,6 +265,7 @@ impl App {
         let waited_only_for_the_gate = rebuilt.as_ref().is_none_or(|view| view.gate.is_none())
             && self.session(session)?.status == Status::WaitingForYou
             && transcript.pending_proposals().next().is_none()
+            && transcript.pending_settings_proposals().next().is_none()
             && self.session(session)?.question.is_none()
             && !self.in_turn(session)?;
         self.change_session(session.clone(), |stale| {

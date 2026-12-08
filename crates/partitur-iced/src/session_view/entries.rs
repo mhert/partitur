@@ -387,6 +387,8 @@ pub(super) fn entry<'a>(
         } => timeline::child_prompted(model, child, prompt, *decision),
         Entry::TitleProposal(proposal) => timeline::title_proposal(proposal),
         Entry::Workflow { at, event, row } => workflow_rows::row(*at, event, row.as_ref()),
+        // Settings proposals have no card yet.
+        Entry::Settings { .. } => Space::new().into(),
         Entry::Proposal {
             id,
             decision: Some(decision),

@@ -13,6 +13,7 @@ use crate::backend::{
     ProposedChild, SentAttachment, StopReason, TitleProposal, ToolContent, ToolKind, ToolStatus,
     TurnOrigin, WidgetSlot,
 };
+use crate::child_settings::ProposedSettings;
 use crate::ids::{
     ConfigId, ConfigValueId, PermissionId, PermissionOptionId, ProposalId, QuestionId,
     RepositoryId, ReviewId, SessionId, ToolCallId,
@@ -156,6 +157,14 @@ pub enum TranscriptRecord {
         id: ProposalId,
         /// The proposed children.
         children: Vec<ProposedChild>,
+    },
+    /// An orchestrator proposed new settings for running children; the proposal waits for the
+    /// user's decision, which [`ProposalDecided`](Self::ProposalDecided) records.
+    SettingsProposed {
+        /// Identifies the proposal when deciding it.
+        id: ProposalId,
+        /// The proposed settings, one per child.
+        children: Vec<ProposedSettings>,
     },
     /// The user decided a proposal.
     ProposalDecided {
@@ -429,6 +438,7 @@ impl TryFrom<TranscriptRecord> for AgentUpdate {
             | TranscriptRecord::UserAttachments(_)
             | TranscriptRecord::PermissionAnswered { .. }
             | TranscriptRecord::ChildrenProposed { .. }
+            | TranscriptRecord::SettingsProposed { .. }
             | TranscriptRecord::ProposalDecided { .. }
             | TranscriptRecord::QuestionAsked { .. }
             | TranscriptRecord::QuestionClosed { .. }
@@ -499,6 +509,7 @@ mod tests {
             TranscriptRecord::TurnEnded(_) => "TurnEnded",
             TranscriptRecord::Failed(_) => "Failed",
             TranscriptRecord::ChildrenProposed { .. } => "ChildrenProposed",
+            TranscriptRecord::SettingsProposed { .. } => "SettingsProposed",
             TranscriptRecord::ProposalDecided { .. } => "ProposalDecided",
             TranscriptRecord::QuestionAsked { .. } => "QuestionAsked",
             TranscriptRecord::QuestionClosed { .. } => "QuestionClosed",
@@ -519,8 +530,8 @@ mod tests {
     const FORMAT_3_HISTORY: &str = include_str!("../tests/fixtures/format_3_history.jsonl");
 
     /// How many kinds [`kind`] names: every one of them is in the v0.4.0 fixture or in the
-    /// format 3 one.
-    const KINDS: usize = 30;
+    /// format 3 and format 4 ones.
+    const KINDS: usize = 31;
 
     /// How many of them the v0.4.0 fixture holds.
     const V0_4_0_KINDS: usize = 27;
@@ -539,11 +550,19 @@ mod tests {
         assert_eq!(kinds.len(), V0_4_0_KINDS, "{kinds:?}");
     }
 
+    /// One history line of each kind format 4 added, with the line that decides it.
+    const FORMAT_4_HISTORY: &str = include_str!("../tests/fixtures/format_4_history.jsonl");
+
     #[test]
     fn format_3_history_parses() {
         assert_eq!(FORMAT_3_HISTORY.lines().count(), 4);
+        assert_eq!(FORMAT_4_HISTORY.lines().count(), 2);
         let mut kinds = std::collections::BTreeSet::new();
-        for line in V0_4_0_HISTORY.lines().chain(FORMAT_3_HISTORY.lines()) {
+        for line in V0_4_0_HISTORY
+            .lines()
+            .chain(FORMAT_3_HISTORY.lines())
+            .chain(FORMAT_4_HISTORY.lines())
+        {
             let record: TranscriptRecord = serde_json::from_str(line).unwrap();
             assert_eq!(serde_json::to_string(&record).unwrap(), line);
             let kind = kind(&record);
@@ -551,7 +570,7 @@ mod tests {
             kinds.insert(kind);
         }
         assert_eq!(kinds.len(), KINDS, "{kinds:?}");
-        for line in FORMAT_3_HISTORY.lines() {
+        for line in FORMAT_3_HISTORY.lines().chain(FORMAT_4_HISTORY.lines()) {
             let record: TranscriptRecord = serde_json::from_str(line).unwrap();
             assert_eq!(AgentUpdate::try_from(record.clone()), Err(record), "{line}");
         }
@@ -563,6 +582,28 @@ mod tests {
             })
             .collect();
         assert_eq!(closed, [Decider::User, Decider::Orchestrator]);
+    }
+
+    #[test]
+    fn settings_proposed_round_trips() {
+        let record = TranscriptRecord::SettingsProposed {
+            id: ProposalId::new(),
+            children: vec![ProposedSettings {
+                child: SessionId::new(),
+                suggested: crate::Suggested {
+                    model: Some("opus".into()),
+                    review: Some(crate::ReviewMode::AtEnd),
+                    ..crate::Suggested::default()
+                },
+            }],
+        };
+        let json = serde_json::to_string(&record).unwrap();
+        assert_eq!(
+            serde_json::from_str::<TranscriptRecord>(&json).unwrap(),
+            record
+        );
+        assert_eq!(kind(&record), "SettingsProposed");
+        assert_eq!(AgentUpdate::try_from(record.clone()), Err(record));
     }
 
     #[test]

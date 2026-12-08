@@ -102,6 +102,7 @@ fn shown(record: &TranscriptRecord) -> Shown {
         | TranscriptRecord::TurnEnded(_)
         | TranscriptRecord::Failed(_)
         | TranscriptRecord::ChildrenProposed { .. }
+        | TranscriptRecord::SettingsProposed { .. }
         | TranscriptRecord::QuestionAsked { .. }
         | TranscriptRecord::OrchestratorPrompt(_)
         | TranscriptRecord::PartiturPrompt(_)

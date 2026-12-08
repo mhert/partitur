@@ -43,6 +43,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::archive::Archived;
+use crate::child_settings::ChildSettings;
 use crate::history_marks::HistoryMarks;
 use crate::review::{ReviewMode, ReviewState};
 
@@ -451,6 +452,10 @@ impl Role {
 /// every other field keeps its name, place and attributes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "SessionWire", into = "SessionWire")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each flag is a field of its own in the session's JSON"
+)]
 pub struct Session {
     /// Stable identity.
     pub id: SessionId,
@@ -541,6 +546,12 @@ pub struct Session {
     /// order they were reported. Partitur does not act on them. Sessions saved before reports
     /// were kept load with none.
     pub reported: Vec<ReportedWorkspace>,
+    /// Settings the user approved while the child was mid-turn; they apply when the turn
+    /// ends. `None` in sessions saved before it was kept.
+    pub pending_settings: Option<ChildSettings>,
+    /// Whether the child's review mode changed since the agent was told; the agent is told
+    /// with its next prompt. `false` in sessions saved before it was kept.
+    pub review_note: bool,
     /// Whether an agent message arrived since the user last showed the session; `false` in
     /// sessions saved before it was kept.
     pub unread: bool,
@@ -647,6 +658,10 @@ struct SessionWire {
     review_state: Option<ReviewState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     reported: Vec<ReportedWorkspace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_settings: Option<ChildSettings>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    review_note: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unread: bool,
 }
@@ -692,6 +707,8 @@ impl From<SessionWire> for Session {
             review: wire.review,
             review_state: wire.review_state,
             reported: wire.reported,
+            pending_settings: wire.pending_settings,
+            review_note: wire.review_note,
             unread: wire.unread,
         }
     }
@@ -733,6 +750,8 @@ impl From<Session> for SessionWire {
             review: session.review,
             review_state: session.review_state,
             reported: session.reported,
+            pending_settings: session.pending_settings,
+            review_note: session.review_note,
             unread: session.unread,
         }
     }
@@ -915,6 +934,32 @@ mod tests {
         let json = serde_json::to_string(&session).unwrap();
         assert!(json.ends_with(",\"unread\":true}"), "{json}");
         assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
+    }
+
+    #[test]
+    fn pending_settings_round_trip() {
+        let mut session: Session = serde_json::from_str(V0_4_0_SESSION).unwrap();
+        session.pending_settings = Some(ChildSettings {
+            backend: BackendId::try_from("claude").unwrap(),
+            model: Some(ConfigValueId::new("opus")),
+            effort: None,
+            review: ReviewMode::EachUnit,
+        });
+        session.review_note = true;
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(json.contains("\"pending_settings\""), "{json}");
+        assert!(json.contains("\"review_note\":true"), "{json}");
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
+    }
+
+    #[test]
+    fn old_session_json_loads_without_pending_settings() {
+        let session: Session = serde_json::from_str(V0_4_0_SESSION).unwrap();
+        assert_eq!(session.pending_settings, None);
+        assert!(!session.review_note);
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(!json.contains("pending_settings"), "{json}");
+        assert!(!json.contains("review_note"), "{json}");
     }
 
     #[test]

@@ -1035,6 +1035,7 @@ impl App {
         let undecided = (session, proposal);
         if let Some(live) = self.live_mut(&undecided.0) {
             live.proposals.remove(&undecided.1);
+            live.configurations.remove(&undecided.1);
         }
         let (session, _) = undecided;
         let waited_for_proposals = self.session(&session)?.status == Status::WaitingForYou
@@ -1111,7 +1112,7 @@ impl App {
     /// Whether the session has a proposal the user has not decided yet.
     pub(super) fn awaits_decision(&self, session: &SessionId) -> bool {
         self.live(session)
-            .is_some_and(|live| !live.proposals.is_empty())
+            .is_some_and(|live| !live.proposals.is_empty() || !live.configurations.is_empty())
     }
 }
 

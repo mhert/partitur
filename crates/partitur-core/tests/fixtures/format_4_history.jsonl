@@ -1,0 +1,2 @@
+{"SettingsProposed":{"id":"3b9c1d2e-8a7b-4c5d-9e3f-2a1b0c9d8e7f","children":[{"child":"5e8d2f10-7a6b-4c3d-8e2f-1a0b9c8d7e6f","backend":"claude","model":"opus","review":"each_unit"}]}}
+{"ProposalDecided":{"id":"3b9c1d2e-8a7b-4c5d-9e3f-2a1b0c9d8e7f","decision":{"Configured":[{"child":"5e8d2f10-7a6b-4c3d-8e2f-1a0b9c8d7e6f","title":"API endpoint","settings":{"backend":"claude","model":"opus","effort":null,"review":"each_unit"},"outcome":"after_turn"}]}}}

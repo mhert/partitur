@@ -275,6 +275,8 @@ pub fn imported_session(c: &Candidate, placement: &Placement) -> Session {
         question: None,
         wait_reported: None,
         seen_branch: None,
+        pending_settings: None,
+        review_note: false,
         unread: false,
         review: ReviewMode::None,
         review_state: None,

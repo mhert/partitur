@@ -1284,6 +1284,8 @@ impl Draft {
             question: None,
             wait_reported: None,
             seen_branch: None,
+            pending_settings: None,
+            review_note: false,
             unread: false,
             review: settings.review(),
             review_state: None,

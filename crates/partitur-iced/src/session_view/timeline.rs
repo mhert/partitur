@@ -372,6 +372,8 @@ pub(super) fn decided<'a>(
                 .wrap()
                 .into()
         }
+        // Settings decisions have no line yet.
+        Decision::Configured(_) => Space::new().into(),
         Decision::Rejected { note } => {
             let rejected = if model.siblings.is_some() {
                 "You rejected the session."

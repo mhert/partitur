@@ -9,6 +9,7 @@ use crate::backend::{
     SentAttachment, StopReason, TitleProposal, ToolContent, ToolKind, ToolStatus, TurnOrigin,
     WidgetSlot,
 };
+use crate::child_settings::ProposedSettings;
 use crate::drawing::Drawing;
 use crate::ids::{
     PermissionId, PermissionOptionId, ProposalId, QuestionId, RepositoryId, ReviewId, SessionId,
@@ -89,6 +90,16 @@ pub enum Entry {
         id: ProposalId,
         /// The proposed children.
         children: Vec<ProposedChild>,
+        /// `None` while the user has not decided.
+        decision: Option<Decision>,
+    },
+    /// An orchestrator's proposal of new settings for running children and, once decided,
+    /// the decision.
+    Settings {
+        /// Identifies the proposal.
+        id: ProposalId,
+        /// The proposed settings, one per child.
+        children: Vec<ProposedSettings>,
         /// `None` while the user has not decided.
         decision: Option<Decision>,
     },
@@ -343,6 +354,13 @@ impl Transcript {
                     decision: None,
                 });
             }
+            TranscriptRecord::SettingsProposed { id, children } => {
+                self.entries.push(Entry::Settings {
+                    id: id.clone(),
+                    children: children.clone(),
+                    decision: None,
+                });
+            }
             TranscriptRecord::ProposalDecided { id, decision } => {
                 self.decide_proposal(id, decision);
             }
@@ -463,6 +481,19 @@ impl Transcript {
         })
     }
 
+    /// The settings of the latest undecided settings proposal `id`, `None` when every
+    /// settings proposal with that id is decided or there is none.
+    pub fn pending_settings_proposal(&self, id: &ProposalId) -> Option<&[ProposedSettings]> {
+        self.entries.iter().rev().find_map(|entry| match entry {
+            Entry::Settings {
+                id: existing,
+                children,
+                decision: None,
+            } if existing == id => Some(children.as_slice()),
+            _ => None,
+        })
+    }
+
     /// The latest question the user has not closed yet.
     pub fn open_question(&self) -> Option<(&QuestionId, &Question)> {
         self.entries.iter().rev().find_map(|entry| match entry {
@@ -498,6 +529,20 @@ impl Transcript {
         })
     }
 
+    /// The settings proposals the user has not decided yet, oldest first, with their settings.
+    pub fn pending_settings_proposals(
+        &self,
+    ) -> impl Iterator<Item = (&ProposalId, &[ProposedSettings])> {
+        self.entries.iter().filter_map(|entry| match entry {
+            Entry::Settings {
+                id,
+                children,
+                decision: None,
+            } => Some((id, children.as_slice())),
+            _ => None,
+        })
+    }
+
     /// Settles the latest unanswered permission request `id` with `option`; does nothing
     /// when none is open.
     fn answer_permission(&mut self, id: PermissionId, option: Option<PermissionOptionId>) {
@@ -519,6 +564,11 @@ impl Transcript {
     fn decide_proposal(&mut self, id: &ProposalId, decision: &Decision) {
         let open = self.entries.iter_mut().rev().find_map(|entry| match entry {
             Entry::Proposal {
+                id: existing,
+                decision,
+                ..
+            }
+            | Entry::Settings {
                 id: existing,
                 decision,
                 ..
@@ -1172,6 +1222,43 @@ mod tests {
         });
         assert_eq!(transcript.entries(), decided);
         assert_eq!(transcript.pending_proposal(&unknown), None);
+    }
+
+    #[test]
+    fn a_settings_proposal_is_pending_until_decided() {
+        let id = ProposalId::new();
+        let children = vec![ProposedSettings {
+            child: SessionId::new(),
+            suggested: crate::Suggested::default(),
+        }];
+        let mut transcript = Transcript::from_updates(&[TranscriptRecord::SettingsProposed {
+            id: id.clone(),
+            children: children.clone(),
+        }]);
+        assert_eq!(
+            transcript.pending_settings_proposal(&id),
+            Some(children.as_slice())
+        );
+        assert_eq!(
+            transcript.pending_settings_proposals().collect::<Vec<_>>(),
+            vec![(&id, children.as_slice())]
+        );
+        assert_eq!(transcript.pending_proposal(&id), None);
+
+        transcript.apply(&TranscriptRecord::ProposalDecided {
+            id: id.clone(),
+            decision: Decision::Configured(vec![]),
+        });
+
+        assert_eq!(transcript.pending_settings_proposal(&id), None);
+        assert_eq!(transcript.pending_settings_proposals().count(), 0);
+        assert!(matches!(
+            transcript.entries(),
+            [Entry::Settings {
+                decision: Some(Decision::Configured(_)),
+                ..
+            }]
+        ));
     }
 
     #[test]
