@@ -16,8 +16,8 @@ use partitur_core::{
     ConfigChoice, ConfigId, ConfigOption, ConfigValueId, ModuleEvent, OrchestratorTool,
     PROPOSAL_RECORDED, PartiturTool, PermissionId, PermissionKind, PermissionOption,
     PermissionOptionId, PromptContent, ProposedChild, RepositoryId, RequestId, SessionFailure,
-    SessionId, StopReason, SuperpowersV7Event, ToolCall, ToolCallId, ToolContent, ToolKind,
-    ToolRole, ToolStatus, Widget, WidgetSlot,
+    SessionId, SessionSetup, StopReason, SuperpowersV7Event, ToolCall, ToolCallId, ToolContent,
+    ToolKind, ToolRole, ToolStatus, Widget, WidgetSlot,
 };
 use partitur_mcp::{SessionEndpoints, ToolServer};
 use tokio::runtime::Runtime;
@@ -119,7 +119,13 @@ impl Fake {
     fn create_as(&mut self, role: ToolRole) -> SessionId {
         let session = SessionId::new();
         self.backend
-            .new_session(RequestId(1), session.clone(), &claude(), cwd(), role)
+            .new_session(
+                RequestId(1),
+                session.clone(),
+                &claude(),
+                cwd(),
+                SessionSetup::for_role(role),
+            )
             .expect("the create is queued");
         assert_eq!(
             self.next(),
@@ -143,7 +149,13 @@ impl Fake {
         backend_session: &str,
     ) {
         self.backend
-            .new_session(request, session.clone(), backend, cwd(), ToolRole::Plain)
+            .new_session(
+                request,
+                session.clone(),
+                backend,
+                cwd(),
+                SessionSetup::for_role(ToolRole::Plain),
+            )
             .expect("the create is queued");
         assert_eq!(
             self.next(),
@@ -392,7 +404,7 @@ fn an_open_sent_before_the_backends_resolve_runs_once_they_do() {
             session.clone(),
             &claude(),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
     let early = fake
@@ -435,7 +447,7 @@ fn a_session_without_modes_is_reported_without_a_mode_switch_and_with_a_notice()
             session.clone(),
             &claude(),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
     // A mode switch would have announced effort `high`.
@@ -729,7 +741,7 @@ fn resume_replays_and_drops_history() {
             &claude(),
             &BackendSessionId::new("fake-1"),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the load is queued");
     assert_eq!(
@@ -759,7 +771,7 @@ fn a_failing_load_reports_request_failed() {
             &claude(),
             &BackendSessionId::new("gone"),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the load is queued");
     let event = fake.next();
@@ -810,7 +822,7 @@ fn a_dying_agent_reports_request_failed_for_the_create() {
             session.clone(),
             &claude(),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
     let event = fake.next();
@@ -842,7 +854,7 @@ fn a_create_refused_for_want_of_a_login_asks_for_one() {
             session.clone(),
             &claude(),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
     let event = fake.next();
@@ -921,7 +933,7 @@ fn shutdown_abandons_an_agent_that_never_answers() {
             SessionId::new(),
             &claude(),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
     let Fake {
@@ -1069,7 +1081,7 @@ fn an_unknown_backend_id_fails_the_request() {
             session.clone(),
             &missing,
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
     fake.backend
@@ -1079,7 +1091,7 @@ fn an_unknown_backend_id_fails_the_request() {
             &missing,
             &BackendSessionId::new("fake-1"),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the load is queued");
     let failed = |request| BackendEvent::RequestFailed {
@@ -1171,7 +1183,7 @@ fn closing_a_session_still_being_opened_drops_its_report() {
             opening.clone(),
             &claude(),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
 
@@ -1337,7 +1349,7 @@ fn a_loaded_orchestrator_session_registers_the_tools_again() {
             &claude(),
             &BackendSessionId::new("fake-1"),
             cwd(),
-            ToolRole::Orchestrator,
+            SessionSetup::for_role(ToolRole::Orchestrator),
         )
         .expect("the load is queued");
     assert_eq!(
@@ -1715,7 +1727,13 @@ fn create_on_copilot(fake: &mut Fake) -> (SessionId, Vec<ConfigOption>) {
 fn create_on_copilot_as(fake: &mut Fake, role: ToolRole) -> (SessionId, Vec<ConfigOption>) {
     let session = SessionId::new();
     fake.backend
-        .new_session(RequestId(1), session.clone(), &claude(), cwd(), role)
+        .new_session(
+            RequestId(1),
+            session.clone(),
+            &claude(),
+            cwd(),
+            SessionSetup::for_role(role),
+        )
         .expect("the create is queued");
     let BackendEvent::SessionCreated {
         request,
@@ -1812,7 +1830,7 @@ fn a_v1_session_without_asking_settings_is_reported_with_the_notice() {
             session.clone(),
             &claude(),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
     let created = fake.next();
@@ -1977,7 +1995,7 @@ fn a_v1_load_replays_into_a_closed_gate() {
             &claude(),
             &BackendSessionId::new("cp-1"),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the load is queued");
     let loaded = fake.next();
@@ -2009,7 +2027,7 @@ fn a_failing_v1_load_reports_request_failed() {
             &claude(),
             &BackendSessionId::new("gone"),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the load is queued");
     let event = fake.next();
@@ -3052,7 +3070,7 @@ fn real_adapter_round_trip() {
             session.clone(),
             &claude(),
             &std::env::temp_dir(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
     let created = real.next_within(E2E_WAIT);
@@ -3170,7 +3188,7 @@ fn the_tool_guard_outlives_a_running_adapter() {
             SessionId::new(),
             &claude(),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
     assert!(matches!(
@@ -3202,7 +3220,7 @@ fn opening_log(name: Option<&str>, role: ToolRole) -> Vec<String> {
             &claude(),
             &BackendSessionId::new("fake-1"),
             cwd(),
-            role,
+            SessionSetup::for_role(role),
         )
         .expect("the load is queued");
     assert!(matches!(fake.next(), BackendEvent::SessionLoaded { .. }));

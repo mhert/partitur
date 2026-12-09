@@ -64,8 +64,8 @@ pub use backend::{
     AgentUpdate, ApprovedChild, Backend, BackendError, BackendEvent, ChildOutcome, ChildState,
     ChildWait, ConfigCategory, ConfigChoice, ConfigOption, Decision, GateDecision,
     OrchestratorTool, PermissionKind, PermissionOption, PromptContent, ProposedChild,
-    SentAttachment, SessionFailure, StopReason, TitleProposal, ToolContent, ToolKind, ToolStatus,
-    TurnOrigin, Widget, WidgetSlot,
+    SentAttachment, SessionFailure, SessionSetup, StopReason, TitleProposal, ToolContent, ToolKind,
+    ToolStatus, TurnOrigin, Widget, WidgetSlot,
 };
 pub use child_settings::{ChildSettings, ConfigOutcome, ConfiguredChild, ProposedSettings};
 pub use clock::{Clock, SystemClock};

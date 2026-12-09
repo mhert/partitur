@@ -74,7 +74,7 @@ use super::workspace::{
     Branching, Context, Make, Planned, RepoState, Target, create_steps, workspace_of,
 };
 use super::{App, AppError, NEW_SESSION_TITLE, Request};
-use crate::backend::{AgentUpdate, BackendEvent, ConfigCategory, ConfigOption};
+use crate::backend::{AgentUpdate, BackendEvent, ConfigCategory, ConfigOption, SessionSetup};
 use crate::files::FilesRequestId;
 use crate::git::{GitAnswer, GitError, GitQuery};
 use crate::history_marks::HistoryMarks;
@@ -1075,11 +1075,11 @@ impl App {
             id.clone(),
             &settings.backend,
             &settings.cwd,
-            if settings.orchestrator {
+            SessionSetup::for_role(if settings.orchestrator {
                 ToolRole::Orchestrator
             } else {
                 ToolRole::Plain
-            },
+            }),
         );
         let phase = match queued {
             Ok(()) => Phase::Loading,

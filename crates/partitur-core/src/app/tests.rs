@@ -7747,3 +7747,141 @@ fn tool_notes_carry_each_sessions_project_rules() {
         Some("Backends you may suggest: claude-work, copilot-private.")
     );
 }
+
+/// The newest setup the backend was handed for `session`.
+fn newest_setup(backend: &RecordingBackend, session: &SessionId) -> crate::SessionSetup {
+    backend
+        .setups()
+        .into_iter()
+        .rev()
+        .find_map(|(id, setup)| (&id == session).then_some(setup))
+        .unwrap()
+}
+
+/// The system-prompt text of a child of the orchestrator `parent` titled `title`.
+fn child_instructions(parent: &SessionId, title: Option<&str>) -> String {
+    format!(
+        "{}\n\n{}",
+        crate::tool_call::tool_instructions(ToolRole::Child),
+        crate::orchestrator::child_block(parent, title)
+    )
+}
+
+#[test]
+fn a_child_is_opened_with_its_orchestrators_block() {
+    let crate::app::test_support::Family {
+        mut fixture,
+        parent,
+        ..
+    } = crate::app::test_support::family();
+    fixture.app.rename_session(parent.clone(), "Plan").unwrap();
+    let id = crate::app::test_support::propose_now(
+        &mut fixture,
+        &parent,
+        vec![crate::app::test_support::proposed(
+            "api",
+            "Add the endpoint",
+            "API endpoint",
+        )],
+    );
+
+    let approval = fixture
+        .app
+        .approve_proposal(
+            parent.clone(),
+            id,
+            vec![crate::app::test_support::choice(
+                "api",
+                "Add the endpoint",
+                "API endpoint",
+                false,
+            )],
+        )
+        .unwrap();
+
+    let Approval::Started(children) = approval else {
+        panic!("the approval waits for git");
+    };
+    let setup = newest_setup(&fixture.backend, &children[0]);
+    assert_eq!(setup.role, ToolRole::Child);
+    assert_eq!(
+        setup.instructions,
+        child_instructions(&parent, Some("Plan"))
+    );
+    answer_files(&mut fixture);
+}
+
+#[test]
+fn a_plain_session_is_opened_with_its_roles_instructions() {
+    let mut fixture = fixture();
+    let dir = project_dir(&[]);
+    let project = fixture.open(dir.path());
+
+    let session = fixture.app.new_session(project, Scope::Project).unwrap();
+
+    assert_eq!(
+        newest_setup(&fixture.backend, &session),
+        crate::SessionSetup {
+            role: ToolRole::Plain,
+            instructions: crate::tool_call::tool_instructions(ToolRole::Plain),
+        }
+    );
+}
+
+#[test]
+fn a_reloaded_child_gets_its_orchestrators_current_title() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let mut parent = stored_session(&project, "Plan", 1);
+    parent.role = Role::Orchestrator;
+    parent.backend = backend_id("a");
+    let mut child = stored_session(&project, "child", 2);
+    child.role = Role::Child {
+        parent: parent.id.clone(),
+    };
+    child.backend = backend_id("a");
+    let mut fixture = fixture_a_and_b(&project, &[parent.clone(), child.clone()]);
+    fixture
+        .app
+        .rename_session(parent.id.clone(), "Ship it")
+        .unwrap();
+    select(&mut fixture.app, &fixture.store, child.id.clone());
+
+    fixture
+        .app
+        .switch_backend(child.id.clone(), backend_id("b"))
+        .unwrap();
+
+    let setup = newest_setup(&fixture.backend, &child.id);
+    assert_eq!(
+        setup.instructions,
+        child_instructions(&parent.id, Some("Ship it"))
+    );
+}
+
+#[test]
+fn a_child_without_its_parent_still_gets_the_block() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let parent = SessionId::new();
+    let mut child = stored_session(&project, "child", 2);
+    child.role = Role::Child {
+        parent: parent.clone(),
+    };
+    let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&child)));
+    select(&mut fixture.app, &fixture.store, child.id.clone());
+
+    fixture.app.submit_prompt("hi").unwrap();
+    answer_files(&mut fixture);
+
+    let setup = newest_setup(&fixture.backend, &child.id);
+    assert_eq!(setup.role, ToolRole::Child);
+    assert!(
+        setup
+            .instructions
+            .contains(&format!("orchestrator session {parent}")),
+        "{}",
+        setup.instructions
+    );
+    assert_eq!(setup.instructions, child_instructions(&parent, None));
+}

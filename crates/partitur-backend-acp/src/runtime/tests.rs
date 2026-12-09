@@ -170,7 +170,7 @@ fn commands_after_shutdown_return_unavailable() {
         session.clone(),
         &claude(),
         cwd,
-        ToolRole::Plain,
+        SessionSetup::for_role(ToolRole::Plain),
     ));
     assert_unavailable(&backend.load_session(
         RequestId(2),
@@ -178,7 +178,7 @@ fn commands_after_shutdown_return_unavailable() {
         &claude(),
         &BackendSessionId::new("b"),
         cwd,
-        ToolRole::Plain,
+        SessionSetup::for_role(ToolRole::Plain),
     ));
     assert_unavailable(&backend.prompt(session.clone(), vec![PromptContent::Text("hi".into())]));
     assert_unavailable(&backend.cancel(session.clone()));
@@ -238,7 +238,7 @@ fn an_agent_that_cannot_start_fails_the_request() {
             created.clone(),
             &claude(),
             Path::new("/work"),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .unwrap();
     backend
@@ -248,7 +248,7 @@ fn an_agent_that_cannot_start_fails_the_request() {
             &claude(),
             &BackendSessionId::new("b-1"),
             Path::new("/work"),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .unwrap();
     let failed: Vec<_> = (0..2).map(|_| next_event(&mut events)).collect();
@@ -358,7 +358,7 @@ fn opening_a_session_on_an_unknown_backend_fails_its_request() {
         session: session.clone(),
         open: Open::New,
         cwd: PathBuf::from("/work"),
-        role: ToolRole::Plain,
+        setup: SessionSetup::for_role(ToolRole::Plain),
     };
     assert_eq!(
         not_configured(&BackendId::try_from("gone").unwrap(), start),
@@ -848,7 +848,7 @@ fn every_session_is_opened_with_the_url_the_lookup_gives_for_its_role() {
             orchestrator.clone(),
             &claude(),
             cwd,
-            ToolRole::Orchestrator,
+            SessionSetup::for_role(ToolRole::Orchestrator),
         )
         .unwrap();
     let plain = SessionId::new();
@@ -859,12 +859,18 @@ fn every_session_is_opened_with_the_url_the_lookup_gives_for_its_role() {
             &claude(),
             &BackendSessionId::new("b"),
             cwd,
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .unwrap();
     let child = SessionId::new();
     backend
-        .new_session(RequestId(3), child.clone(), &claude(), cwd, ToolRole::Child)
+        .new_session(
+            RequestId(3),
+            child.clone(),
+            &claude(),
+            cwd,
+            SessionSetup::for_role(ToolRole::Child),
+        )
         .unwrap();
     for (session, role) in [
         (orchestrator, "Orchestrator"),
@@ -911,7 +917,7 @@ fn create(backend: &AcpBackend, request: u64, session: &SessionId) {
             session.clone(),
             &claude(),
             Path::new("/work"),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .unwrap();
 }

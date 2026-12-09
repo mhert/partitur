@@ -56,7 +56,9 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{App, AppError};
-use crate::backend::{AgentUpdate, Backend, BackendEvent, ConfigCategory, ConfigOption};
+use crate::backend::{
+    AgentUpdate, Backend, BackendEvent, ConfigCategory, ConfigOption, SessionSetup,
+};
 use crate::ids::{BackendId, ConfigId, ConfigValueId, ProjectId, RepositoryId, SessionId};
 use crate::proposal_settings::{CACHE_TTL, ModelCache};
 use crate::session::Scope;
@@ -366,7 +368,7 @@ impl App {
             id.clone(),
             &demand.backend,
             &folder,
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         ) {
             Ok(()) => Phase::Starting,
             Err(_) => Phase::Failed { open: false },

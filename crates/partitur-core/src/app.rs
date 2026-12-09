@@ -31,7 +31,7 @@ use crate::archive::Archived;
 use crate::backend::{
     AgentUpdate, Backend, BackendError, BackendEvent, ChildOutcome, ConfigCategory, ConfigChoice,
     ConfigOption, PermissionKind, PermissionOption, PromptContent, ProposedChild, SentAttachment,
-    StopReason, ToolKind, TurnOrigin,
+    SessionSetup, StopReason, ToolKind, TurnOrigin,
 };
 use crate::clock::Clock;
 use crate::config_file::{ConfigFile, NoConfigFile};
@@ -1154,7 +1154,7 @@ impl App {
             session.id.clone(),
             &session.backend,
             &session.cwd,
-            session.tool_role(),
+            self.setup_of(&session),
         )?;
         let id = session.id.clone();
         let project = session.project.clone();
@@ -2686,6 +2686,7 @@ impl App {
         }
         let request = self.next_request();
         let session = self.session(&id)?;
+        let setup = self.setup_of(session);
         let kind = if let Some(backend_session) = &session.backend_session {
             self.backend.load_session(
                 request,
@@ -2693,21 +2694,34 @@ impl App {
                 &session.backend,
                 backend_session,
                 &session.cwd,
-                session.tool_role(),
+                setup,
             )?;
             Request::Load
         } else {
-            self.backend.new_session(
-                request,
-                id.clone(),
-                &session.backend,
-                &session.cwd,
-                session.tool_role(),
-            )?;
+            self.backend
+                .new_session(request, id.clone(), &session.backend, &session.cwd, setup)?;
             Request::Create
         };
         self.requests.pending.insert(request, (id, kind));
         Ok(())
+    }
+
+    /// What `session` is opened with: a child's tool instructions are followed by the block
+    /// naming its orchestrator, by title while the orchestrator is known; every other session
+    /// gets its role's tool instructions alone.
+    fn setup_of(&self, session: &Session) -> SessionSetup {
+        let role = session.tool_role();
+        match session.role.parent() {
+            Some(parent) => {
+                let orchestrator = self.session(parent).ok().map(|p| p.title.as_str());
+                let block = crate::orchestrator::child_block(parent, orchestrator);
+                SessionSetup {
+                    role,
+                    instructions: crate::tool_call::session_instructions(role, Some(&block)),
+                }
+            }
+            None => SessionSetup::for_role(role),
+        }
     }
 
     /// Takes the answered `request` off the pending ones and returns what it asked for, or

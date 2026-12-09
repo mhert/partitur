@@ -19,7 +19,7 @@ use crate::ids::{
 use crate::proposal_settings::Suggested;
 use crate::question::Question;
 use crate::session::{BranchMode, TitleSource};
-use crate::tool_call::ToolRole;
+use crate::tool_call::{ToolRole, tool_instructions};
 
 /// What a tool call does, used to pick an icon and a permission wording.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -622,6 +622,28 @@ pub enum BackendError {
     Send(String),
 }
 
+/// What a session is opened with: the tools it is offered and the text appended to its
+/// system prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSetup {
+    /// The tools the session is offered.
+    pub role: ToolRole,
+    /// The text appended to the session's system prompt.
+    pub instructions: String,
+}
+
+impl SessionSetup {
+    /// The setup of a session in `role` with nothing but the role's
+    /// [tool instructions](tool_instructions).
+    #[must_use]
+    pub fn for_role(role: ToolRole) -> Self {
+        Self {
+            role,
+            instructions: tool_instructions(role),
+        }
+    }
+}
+
 /// A synchronous command port to an agent backend.
 ///
 /// Every method returns as soon as the command is queued; outcomes arrive as
@@ -629,7 +651,7 @@ pub enum BackendError {
 /// is used as `Box<dyn Backend>`.
 pub trait Backend: Send {
     /// Asks the configured backend `backend` to start a new session working in `cwd`;
-    /// `role` picks the tools the session is offered.
+    /// `setup` picks the tools the session is offered and the text its system prompt gets.
     ///
     /// # Errors
     ///
@@ -640,11 +662,11 @@ pub trait Backend: Send {
         session: SessionId,
         backend: &BackendId,
         cwd: &Path,
-        role: ToolRole,
+        setup: SessionSetup,
     ) -> Result<(), BackendError>;
 
     /// Asks the configured backend `backend` to resume a session it created earlier;
-    /// `role` picks the tools the session is offered.
+    /// `setup` picks the tools the session is offered and the text its system prompt gets.
     ///
     /// # Errors
     ///
@@ -656,7 +678,7 @@ pub trait Backend: Send {
         backend: &BackendId,
         backend_session: &BackendSessionId,
         cwd: &Path,
-        role: ToolRole,
+        setup: SessionSetup,
     ) -> Result<(), BackendError>;
 
     /// Sends a user prompt to a session.
@@ -733,6 +755,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_setup_for_a_role_carries_the_roles_tool_instructions() {
+        assert_eq!(
+            SessionSetup::for_role(ToolRole::Orchestrator),
+            SessionSetup {
+                role: ToolRole::Orchestrator,
+                instructions: tool_instructions(ToolRole::Orchestrator),
+            }
+        );
+    }
+
     /// Logs the name of every command it receives.
     struct Recorder(Mutex<Vec<&'static str>>);
 
@@ -749,7 +782,7 @@ mod tests {
             _: SessionId,
             _: &BackendId,
             _: &Path,
-            _: ToolRole,
+            _: SessionSetup,
         ) -> Result<(), BackendError> {
             self.log("new_session");
             Ok(())
@@ -762,7 +795,7 @@ mod tests {
             _: &BackendId,
             _: &BackendSessionId,
             _: &Path,
-            _: ToolRole,
+            _: SessionSetup,
         ) -> Result<(), BackendError> {
             self.log("load_session");
             Ok(())
@@ -837,7 +870,13 @@ mod tests {
             let cwd = Path::new("/work");
             let claude = BackendId::try_from("claude").unwrap();
             backend
-                .new_session(RequestId(1), session.clone(), &claude, cwd, ToolRole::Plain)
+                .new_session(
+                    RequestId(1),
+                    session.clone(),
+                    &claude,
+                    cwd,
+                    SessionSetup::for_role(ToolRole::Plain),
+                )
                 .unwrap();
             backend
                 .load_session(
@@ -846,7 +885,7 @@ mod tests {
                     &claude,
                     &BackendSessionId::new("b-1"),
                     cwd,
-                    ToolRole::Orchestrator,
+                    SessionSetup::for_role(ToolRole::Orchestrator),
                 )
                 .unwrap();
             backend.prompt(session.clone(), Vec::new()).unwrap();

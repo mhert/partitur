@@ -47,7 +47,7 @@ use futures::channel::mpsc as event_channel;
 use partitur_core::{
     AgentUpdate, Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId,
     ConfigValueId, PermissionId, PermissionOptionId, PromptContent, RequestId, SessionFailure,
-    SessionId, ToolEndpoint, ToolEndpoints, ToolRole,
+    SessionId, SessionSetup, ToolEndpoint, ToolEndpoints, ToolRole,
 };
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
@@ -607,7 +607,7 @@ impl AcpBackend {
     /// use std::path::Path;
     ///
     /// use partitur_backend_acp::{AcpBackend, AcpConfig};
-    /// use partitur_core::{Backend, BackendId, RequestId, SessionId, ToolEndpoint, ToolRole};
+    /// use partitur_core::{Backend, BackendId, RequestId, SessionId, SessionSetup, ToolEndpoint, ToolRole};
     ///
     /// let claude = BackendId::try_from("claude")?;
     /// let backends = HashMap::from([(claude.clone(), AcpConfig::default())]);
@@ -628,7 +628,7 @@ impl AcpBackend {
     ///     SessionId::new(),
     ///     &claude,
     ///     Path::new("/work"),
-    ///     ToolRole::Plain,
+    ///     SessionSetup::for_role(ToolRole::Plain),
     /// )?;
     /// // `events` yields `SessionCreated`, then the session's updates.
     /// # drop(events);
@@ -756,7 +756,7 @@ impl AcpBackend {
 
     /// Queues opening `start` on `backend`, with the place of its tools.
     fn open(&self, backend: &BackendId, start: SessionStart) -> Result<(), BackendError> {
-        let tools = self.tool_endpoint.endpoint(&start.session, start.role);
+        let tools = self.tool_endpoint.endpoint(&start.session, start.setup.role);
         self.send(Command::Open {
             backend: backend.clone(),
             start,
@@ -803,7 +803,7 @@ impl Backend for AcpBackend {
         session: SessionId,
         backend: &BackendId,
         cwd: &Path,
-        role: ToolRole,
+        setup: SessionSetup,
     ) -> Result<(), BackendError> {
         self.open(
             backend,
@@ -812,7 +812,7 @@ impl Backend for AcpBackend {
                 session,
                 open: Open::New,
                 cwd: cwd.to_path_buf(),
-                role,
+                setup,
             },
         )
     }
@@ -824,7 +824,7 @@ impl Backend for AcpBackend {
         backend: &BackendId,
         backend_session: &BackendSessionId,
         cwd: &Path,
-        role: ToolRole,
+        setup: SessionSetup,
     ) -> Result<(), BackendError> {
         self.open(
             backend,
@@ -833,7 +833,7 @@ impl Backend for AcpBackend {
                 session,
                 open: Open::Load(backend_session.clone()),
                 cwd: cwd.to_path_buf(),
-                role,
+                setup,
             },
         )
     }

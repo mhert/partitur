@@ -292,6 +292,17 @@ pub fn tool_instructions(role: ToolRole) -> String {
     )
 }
 
+/// The text appended to the system prompt of a session in `role`: its
+/// [tool instructions](tool_instructions), then a blank line and `orchestrator`, the block
+/// naming a child's orchestrator, when there is one.
+pub(crate) fn session_instructions(role: ToolRole, orchestrator: Option<&str>) -> String {
+    let tools = tool_instructions(role);
+    match orchestrator {
+        Some(block) => format!("{tools}\n\n{block}"),
+        None => tools,
+    }
+}
+
 impl From<OrchestratorTool> for PartiturTool {
     fn from(tool: OrchestratorTool) -> Self {
         Self::Orchestrator(tool)
@@ -534,6 +545,18 @@ mod tests {
             .into(),
             reply: reply.clone(),
         }
+    }
+
+    #[test]
+    fn session_instructions_append_the_orchestrator_block_after_a_blank_line() {
+        assert_eq!(
+            session_instructions(ToolRole::Child, Some("<block>")),
+            format!("{}\n\n<block>", tool_instructions(ToolRole::Child))
+        );
+        assert_eq!(
+            session_instructions(ToolRole::Plain, None),
+            tool_instructions(ToolRole::Plain)
+        );
     }
 
     #[test]

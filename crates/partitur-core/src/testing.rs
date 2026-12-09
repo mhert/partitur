@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::app::{App, AppError};
-use crate::backend::{Backend, BackendError, PromptContent};
+use crate::backend::{Backend, BackendError, PromptContent, SessionSetup};
 use crate::clock::Clock;
 use crate::git::{
     CommitInfo, Diff, Git, GitAnswer, GitError, GitEvent, GitQuery, GitStep, Head, LocalBranch,
@@ -218,6 +218,8 @@ impl Call {
 #[derive(Debug, Default)]
 struct Recording {
     calls: Vec<Call>,
+    /// The setup of every session opened, oldest first.
+    setups: Vec<(SessionId, SessionSetup)>,
     /// The error a command fails with, after how many more succeed.
     fail_next: Option<(usize, BackendError)>,
 }
@@ -241,6 +243,12 @@ impl RecordingBackend {
         locked(&self.state).calls.clone()
     }
 
+    /// The setup every session was created or loaded with, oldest first, including opens that
+    /// were made to fail.
+    pub fn setups(&self) -> Vec<(SessionId, SessionSetup)> {
+        locked(&self.state).setups.clone()
+    }
+
     /// Makes the next command return [`BackendError::Unavailable`]; later ones succeed again.
     pub fn fail_next_call(&self) {
         self.fail_next_call_with(BackendError::Unavailable("recording backend".into()));
@@ -256,6 +264,17 @@ impl RecordingBackend {
     pub fn fail_call_after(&self, calls: usize) {
         let error = BackendError::Unavailable("recording backend".into());
         locked(&self.state).fail_next = Some((calls, error));
+    }
+
+    /// Records `setup` as the one `session` is opened with, then records `call`.
+    fn record_open(
+        &self,
+        session: &SessionId,
+        setup: SessionSetup,
+        call: Call,
+    ) -> Result<(), BackendError> {
+        locked(&self.state).setups.push((session.clone(), setup));
+        self.record(call)
     }
 
     fn record(&self, call: Call) -> Result<(), BackendError> {
@@ -279,15 +298,16 @@ impl Backend for RecordingBackend {
         session: SessionId,
         backend: &BackendId,
         cwd: &Path,
-        role: ToolRole,
+        setup: SessionSetup,
     ) -> Result<(), BackendError> {
-        self.record(Call::NewSession {
+        let call = Call::NewSession {
             request,
-            session,
+            session: session.clone(),
             backend: backend.clone(),
             cwd: cwd.to_path_buf(),
-            role,
-        })
+            role: setup.role,
+        };
+        self.record_open(&session, setup, call)
     }
 
     fn load_session(
@@ -297,16 +317,17 @@ impl Backend for RecordingBackend {
         backend: &BackendId,
         backend_session: &BackendSessionId,
         cwd: &Path,
-        role: ToolRole,
+        setup: SessionSetup,
     ) -> Result<(), BackendError> {
-        self.record(Call::LoadSession {
+        let call = Call::LoadSession {
             request,
-            session,
+            session: session.clone(),
             backend: backend.clone(),
             backend_session: backend_session.clone(),
             cwd: cwd.to_path_buf(),
-            role,
-        })
+            role: setup.role,
+        };
+        self.record_open(&session, setup, call)
     }
 
     fn prompt(&self, session: SessionId, content: Vec<PromptContent>) -> Result<(), BackendError> {
@@ -1831,7 +1852,7 @@ mod tests {
                 session.clone(),
                 &claude,
                 Path::new("/a"),
-                ToolRole::Orchestrator,
+                SessionSetup::for_role(ToolRole::Orchestrator),
             )
             .unwrap();
         backend
@@ -1841,7 +1862,10 @@ mod tests {
                 &work,
                 &backend_session,
                 Path::new("/b"),
-                ToolRole::Plain,
+                SessionSetup {
+                    role: ToolRole::Plain,
+                    instructions: "loaded".into(),
+                },
             )
             .unwrap();
         backend
@@ -1856,6 +1880,22 @@ mod tests {
             .respond_permission(session.clone(), PermissionId(7), None)
             .unwrap();
 
+        assert_eq!(
+            backend.setups(),
+            vec![
+                (
+                    session.clone(),
+                    SessionSetup::for_role(ToolRole::Orchestrator)
+                ),
+                (
+                    session.clone(),
+                    SessionSetup {
+                        role: ToolRole::Plain,
+                        instructions: "loaded".into(),
+                    }
+                ),
+            ]
+        );
         assert_eq!(
             backend.calls(),
             vec![

@@ -49,7 +49,7 @@ use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, ErrorCode, UntypedM
 use partitur_core::{
     AgentUpdate, BackendEvent, BackendSessionId, ConfigId, ConfigOption, ConfigValueId,
     PermissionId, PermissionOptionId, PromptContent, RequestId, SessionFailure, SessionId,
-    StopReason, TOOL_SERVER, ToolCallId, ToolEndpoint, ToolKind, ToolRole,
+    SessionSetup, StopReason, TOOL_SERVER, ToolCallId, ToolEndpoint, ToolKind, ToolRole,
 };
 use tokio::sync::mpsc;
 
@@ -103,8 +103,8 @@ pub(crate) struct SessionStart {
     pub(crate) open: Open,
     /// The directory the agent works in.
     pub(crate) cwd: PathBuf,
-    /// The tools the session is offered.
-    pub(crate) role: ToolRole,
+    /// The tools the session is offered and the text its system prompt gets.
+    pub(crate) setup: SessionSetup,
 }
 
 /// A command for an open session.

@@ -215,9 +215,10 @@ pub(crate) async fn run_session(
         request,
         open,
         cwd,
-        role,
+        setup,
         ..
     } = start;
+    let role = setup.role;
     let gate: Arc<Mutex<Gate>> = Arc::default();
     let v2 = Arc::new(Shared::new(
         reporter.clone(),
