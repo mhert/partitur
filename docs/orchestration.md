@@ -43,7 +43,12 @@ is no orchestrator.
   the orchestrator to weigh such a title against a child's proposal.
 - A child never renames itself: its `rename_session` is refused, and it gets
   `propose_title(title)` instead. Its first prompt starts with a note naming its title and
-  telling it to propose a new one with `propose_title` when its work drifts from it. The tool
+  telling it to propose a new one with `propose_title` when its work drifts from it. A block
+  after that note names its orchestrator by title and session id (by session id alone when
+  the title is not known): the orchestrator started the child and decides for it, the child's
+  final message reaches it as the result, a gate or `ask_user` ends the child's turn and the
+  orchestrator answers with the next prompt, and `read_session` with the orchestrator's id
+  shows what it does. The child's system prompt carries the same block. The tool
   answers `sent to the orchestrator` at once and leaves the child's title as it is. The
   proposal, cleaned like a renamed title, reaches the orchestrator as a prompt marked
   `title proposal · <repository> · <title>`, followed by the child's session id, the

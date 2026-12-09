@@ -187,14 +187,19 @@ env = { COPILOT_HOME = "~/.copilot-work", COPILOT_GITHUB_TOKEN = "<token>" }
   case.
 - `thinking` applies to Claude Code only; on Copilot it has no effect.
 - Partitur's instructions for its tools differ by the session's role: a plain session, an
-  orchestrator and a child are each told about the tools they are offered. They reach Claude
-  Code through the system prompt. Copilot reads them from a folder instead: Partitur writes
-  them to `agent-instructions/<role>/partitur.instructions.md` in its data folder, with one
-  folder each for `plain`, `orchestrator` and `child`, and starts every adapter with
-  `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` naming the folder of its session's role. A file left
-  directly in `agent-instructions` by an earlier version is removed (and left, with a warning
-  in the log, when it cannot be: no agent reads it any more). A value the backend's
-  `env` or the inherited environment already sets is kept, with the folder appended after a
+  orchestrator and a child are each told about the tools they are offered, and a child is
+  told its orchestrator's title and session id. They reach Claude Code through the system
+  prompt. Copilot reads them from a folder instead: Partitur writes them to
+  `agent-instructions/sessions/<session-id>.<n>/partitur.instructions.md` in its data folder,
+  one folder for each open connection of a session, and starts that adapter with
+  `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` naming it. The folder is removed when the connection
+  ends, and Partitur empties `sessions` when it first prepares the folder after starting; a
+  folder it prepares again, when the backends are reloaded, keeps the folders of open
+  connections. The folders named for a role (`plain`,
+  `orchestrator`, `child`) and a file left directly in `agent-instructions` by an earlier
+  version are removed too (and left, with a warning in the log, when they cannot be: no agent
+  reads them any more). A value the backend's `env` or the inherited environment already sets
+  is kept, with the folder appended after a
   comma. Copilot adds the file to the repository's own `AGENTS.md` or `CLAUDE.md`. When the
   files cannot be written, every session opened on a backend given that folder, Claude Code's
   included, says so in its transcript:
@@ -264,7 +269,7 @@ args = ["acp"]
   as that tool. The entry carries the session's token in an `Authorization` header, without
   which the tool server refuses the call, and sets `oauth` to `false`, since opencode would
   otherwise try OAuth against it. An `mcp.partitur` of your own is replaced. It names the
-  instructions file of the session's role in `instructions`.
+  instructions file of the session's folder in `instructions`.
 - A value of `OPENCODE_CONFIG_CONTENT` in the backend's `env`, or else in Partitur's own
   environment, is kept: its `permission` follows Partitur's catch-all and reading rules, so it
   decides over them, and its `permissions` rules come before Partitur's six; an agent under
@@ -313,11 +318,12 @@ env = { GEMINI_API_KEY = "<key>" }
 - The model comes from Gemini CLI's own settings. `thinking` applies to Claude Code only; on
   Gemini CLI it has no effect.
 - Partitur's instructions reach Gemini CLI through two files Partitur writes beside the
-  instructions of each role, in `agent-instructions/<role>/` in its data folder:
-  `gemini-settings.json` and `gemini-policy.toml`. Every adapter starts with
-  `GEMINI_CLI_SYSTEM_SETTINGS_PATH` naming the `gemini-settings.json` of its session's role,
-  which Gemini CLI reads as its system settings, the settings that win over yours and the
-  repository's. That file adds the role's folder to `context.includeDirectories`, turns on
+  session's instructions, in the folder of the session's connection
+  (`agent-instructions/sessions/<session-id>.<n>/` in its data folder, see
+  [GitHub Copilot](#github-copilot)): `gemini-settings.json` and `gemini-policy.toml`. Every
+  adapter starts with `GEMINI_CLI_SYSTEM_SETTINGS_PATH` naming the `gemini-settings.json` in
+  that folder, which Gemini CLI reads as its system settings, the settings that win over yours
+  and the repository's. That file adds the folder to `context.includeDirectories`, turns on
   `context.loadMemoryFromIncludeDirectories` and lists `GEMINI.md`, `AGENTS.md` and
   `partitur.instructions.md` in `context.fileName`, so the instructions load as memory beside
   the repository's own `GEMINI.md`. Gemini CLI's own system prompt is left as it is. Nothing is
@@ -325,7 +331,7 @@ env = { GEMINI_API_KEY = "<key>" }
 - `context.fileName` replaces Gemini CLI's list of memory file names rather than adding to it.
   So a list of your own in `~/.gemini/settings.json` or in the repository's settings is
   replaced too: name your files in the platform's system settings (below) to keep them.
-- The files are written once for each role, not for each backend. So a
+- The files are Partitur's, written for each connection, not for each backend. So a
   `GEMINI_CLI_SYSTEM_SETTINGS_PATH` in a backend's `env` is replaced, and the file it named is
   not read. One in Partitur's own environment is replaced too, but the file it names is kept:
   Partitur builds each `gemini-settings.json` over it, with its own keys set over that file's,
@@ -333,10 +339,11 @@ env = { GEMINI_API_KEY = "<key>" }
   platform's own system settings file (`/etc/gemini-cli/settings.json` on Linux,
   `/Library/Application Support/GeminiCli/settings.json` on macOS,
   `C:\ProgramData\gemini-cli\settings.json` on Windows) is kept the same way, as Gemini CLI
-  would read it. A value naming a `gemini-settings.json` Partitur wrote for a role, as a
-  Partitur started inside another's session inherits, counts as none. A file that cannot be
-  read or holds no JSON object is left out, with a warning in the log. Partitur reads it when
-  it writes the files, as its backends start, so a change to it takes effect only then.
+  would read it. A value naming a `gemini-settings.json` Partitur wrote for a connection (or,
+  in an earlier version, for a role), as a Partitur started inside another's session inherits,
+  counts as none. A file that cannot be read or holds no JSON object is left out, with a
+  warning in the log when the backends start. Partitur reads it each time it writes a
+  connection's files, so a change to it takes effect with the next session started.
 - Gemini CLI asks before it edits files or runs commands because of the policy in
   `gemini-policy.toml`, which `adminPolicyPaths` in the settings names: `replace`,
   `write_file` and `run_shell_command` ask (`ask_user`) in a plain session and a child, and are
