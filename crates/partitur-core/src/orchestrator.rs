@@ -791,20 +791,13 @@ Repositories:
     #[test]
     fn child_block_without_a_title_names_only_the_id() {
         let id = SessionId::new();
-        let block = child_block(&id, None);
-        let mut lines = block.lines();
 
-        assert_eq!(lines.next(), Some("<partitur-orchestrator>"));
         assert_eq!(
-            lines.next(),
-            Some(
-                format!(
-                    "You are a child session of the orchestrator session {id}. It started you and decides for you."
-                )
-                .as_str()
+            child_block(&id, None),
+            format!(
+                "<partitur-orchestrator>\nYou are a child session of the orchestrator session {id}. It started you and decides for you.\n- Your final message of each turn reaches it as your result; write it for the orchestrator.\n- When your workflow opens a gate or you ask with ask_user, end your turn: it decides and answers in your next prompt.\n- To see what it is working on, read it with read_session(\"{id}\").\n</partitur-orchestrator>"
             )
         );
-        assert!(block.ends_with("</partitur-orchestrator>"));
     }
 
     #[test]

@@ -9,8 +9,8 @@
 //!   report reasoning.
 //! - [`AgentProfile::session_meta`]: every `session/new` and `session/resume` carries the
 //!   `_meta` that appends the session's system-prompt text, the instructions of its
-//!   [`SessionSetup`], to the adapter's own system prompt, `systemPrompt.append`. It must be an object with `append`: a plain
-//!   string would replace the whole prompt. The adapter keeps nothing between processes, so
+//!   [`SessionSetup`], to the adapter's own system prompt, `systemPrompt.append`. It must be an
+//!   object with `append`: a plain string would replace the whole prompt. The adapter keeps nothing between processes, so
 //!   every opening request sends it.
 //! - [`AgentProfile::adapt_update`]: the adapter names a tool call's tool in
 //!   `_meta.claudeCode.toolName` rather than in its `name`, so a tool call update without a

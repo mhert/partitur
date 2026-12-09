@@ -329,12 +329,10 @@ is no orchestrator.
   not verified.
 - A child never waits for you (see
   [Workflow reporting](workflows.md#orchestrators-and-children)). Its first prompt carries,
-  after the note on its title, the note `You work for an orchestrator. When your workflow
-  opens a gate or you ask with ask_user, end your turn: the orchestrator decides and answers
-  in your next prompt.` The orchestrator's preamble tells it
-  that its children's gates and questions reach it as `child waits` prompts, to decide them
-  with `send_to_child`, to ask you with `ask_user` when you should decide and pass the answer
-  on, and never to ask you to open a child.
+  after the note on its title, the block naming its orchestrator (see above). The
+  orchestrator's preamble tells it that its children's gates and questions reach it as
+  `child waits` prompts, to decide them with `send_to_child`, to ask you with `ask_user` when
+  you should decide and pass the answer on, and never to ask you to open a child.
 - A child's turn that ends at a gate, or with a question open (one it asked with `ask_user`),
   reaches the orchestrator at once, through the same queue as the child results, as a prompt
   marked `child waits`. It reads like a child result, with the line of where the child stands
