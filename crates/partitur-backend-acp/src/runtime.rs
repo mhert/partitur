@@ -103,9 +103,11 @@ pub(crate) type Generation = u64;
 pub(crate) const SESSIONS_FOLDER: &str = "sessions";
 /// The file in a run folder its Partitur holds an exclusive lock on while it runs.
 pub(crate) const LOCK_FILE: &str = ".lock";
-/// How often [`lock_afresh`] creates and locks the lock file of this process's run folder
-/// before it gives up on a lock file that keeps being removed or locked by another.
-const LOCK_ATTEMPTS: usize = 5;
+/// How often [`hold_run_folder`] tries to create and lock the lock file of this process's run
+/// folder before it gives up on a lock file that keeps being removed or locked by another; it
+/// waits 1 ms after the first failed attempt and twice as long after each next one, 127 ms in
+/// all.
+const LOCK_ATTEMPTS: u32 = 8;
 
 /// The locked lock files of this process's run folders, by canonical instructions folder,
 /// each held until the process exits: the run folder is named after the process, so letting
@@ -432,15 +434,23 @@ pub fn prepare_instructions(dir: &Path) -> Result<(), AcpError> {
 /// a lock file, which no running Partitur leaves, is removed; a folder whose lock another
 /// holds is kept. A lock file that cannot be tried, and what cannot be removed, are logged and
 /// kept.
+///
+/// On Unix the lock taken is held until the folder is removed: a Partitur starting meanwhile
+/// that created the lock file cannot lock it before it is gone, and then finds its lock file
+/// no longer in place ([`is_in_place`]) and creates it anew. Windows cannot remove an open
+/// file, so the lock is released first; a starting Partitur's lock file is safe there anyway,
+/// as it is opened without sharing deletion ([`open_own_lock`]).
 fn remove_unless_running(entry: &Path) {
     let shown = entry.display();
+    let mut taken: Option<File> = None;
     let stale = match fs::symlink_metadata(entry) {
         Ok(metadata) if metadata.is_dir() => {
             match File::options().read(true).open(entry.join(LOCK_FILE)) {
                 Ok(lock) => match lock.try_lock() {
-                    // The lock is released as the file is closed, which Windows needs before
-                    // the folder can be removed.
-                    Ok(()) => true,
+                    Ok(()) => {
+                        taken = Some(lock);
+                        true
+                    }
                     Err(TryLockError::WouldBlock) => false,
                     Err(TryLockError::Error(error)) => {
                         tracing::warn!(folder = %shown, error = %error, "failed to try the lock of instructions, keeping them");
@@ -457,77 +467,101 @@ fn remove_unless_running(entry: &Path) {
         Ok(_) => true,
         Err(_) => false,
     };
+    if cfg!(windows) {
+        drop(taken.take());
+    }
     if stale && let Some(error) = remove_any(entry) {
         tracing::warn!(folder = %shown, error = %error, "failed to remove stale instructions");
     }
+    drop(taken);
 }
 
 /// Creates this process's run folder under the instructions folder `dir` and its lock file,
-/// and locks it exclusively ([`lock_afresh`]), unless this process holds that lock already and
-/// its lock file is still in its place. A run folder this process locks for the first time is
-/// emptied of everything but its lock file, which a process of the same id left there earlier.
-/// Only files are read and written while [`HELD`] is locked; nothing sleeps.
+/// and locks it exclusively ([`lock_once`]), unless this process holds that lock already and
+/// its lock file is still in its place. Another Partitur preparing the same instructions folder
+/// may remove the run folder between its creation and the lock, holding the lock while it does
+/// so; then the folder is created and locked once more, up to [`LOCK_ATTEMPTS`] times, with a
+/// short wait growing between the attempts. [`HELD`] is locked only to look up and record the
+/// lock, never across a wait, so a lock another thread of this process took meanwhile is found
+/// and kept. A run folder this process locks for the first time is emptied of everything but
+/// its lock file, which a process of the same id left there earlier.
 ///
 /// # Errors
 ///
 /// Returns [`AcpError::Instructions`] when the run folder or its lock file cannot be created
-/// or locked.
+/// or locked, or kept being removed or locked by another.
 fn hold_run_folder(dir: &Path) -> Result<(), AcpError> {
     let folder = run_folder(dir);
     let lock_path = folder.join(LOCK_FILE);
     fs::create_dir_all(&folder).map_err(AcpError::Instructions)?;
     let key = fs::canonicalize(dir).map_err(AcpError::Instructions)?;
-    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-    let first = match held.get(&key) {
-        // A lock file removed under this process is locked afresh, keeping what is left.
-        Some(file) if is_in_place(file, &lock_path).map_err(AcpError::Instructions)? => {
+    for attempt in 0..LOCK_ATTEMPTS {
+        let first = match HELD
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&key)
+        {
+            // A lock file removed under this process is locked afresh, keeping what is left.
+            Some(file) if is_in_place(file, &lock_path).map_err(AcpError::Instructions)? => {
+                return Ok(());
+            }
+            Some(_) => false,
+            None => true,
+        };
+        if let Some(file) = lock_once(&folder).map_err(AcpError::Instructions)? {
+            if first {
+                empty_but_the_lock(&folder).map_err(AcpError::Instructions)?;
+            }
+            HELD.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key, file);
             return Ok(());
         }
-        Some(_) => false,
-        None => true,
-    };
-    let file = lock_afresh(&folder).map_err(AcpError::Instructions)?;
-    if first {
-        let left = fs::read_dir(&folder).map_err(AcpError::Instructions)?;
-        for entry in left.flatten() {
-            let path = entry.path();
-            if entry.file_name() != LOCK_FILE
-                && let Some(error) = remove_any(&path)
-            {
-                let shown = path.display();
-                tracing::warn!(folder = %shown, error = %error, "failed to remove stale instructions");
-            }
+        if attempt + 1 < LOCK_ATTEMPTS {
+            std::thread::sleep(Duration::from_millis(1 << attempt));
         }
     }
-    held.insert(key, file);
-    Ok(())
+    Err(AcpError::Instructions(io::Error::other(
+        "the lock file of the run folder kept being removed or locked",
+    )))
 }
 
-/// Creates the run folder `folder` and its lock file, locks that exclusively and returns it,
-/// once the file locked is still the one at the lock file's place. Another Partitur preparing
-/// the same instructions folder may remove the run folder between its creation and the lock,
-/// as it finds the lock free; the folder is then created and locked once more, up to
-/// [`LOCK_ATTEMPTS`] times. Nothing sleeps between the attempts.
+/// Removes from this process's run folder `folder` everything but its lock file, logging
+/// what cannot be removed.
 ///
 /// # Errors
 ///
-/// Returns the error of creating or locking, or an error saying the lock file kept being
-/// removed or locked when no attempt succeeded.
-fn lock_afresh(folder: &Path) -> io::Result<File> {
-    let lock_path = folder.join(LOCK_FILE);
-    for _ in 0..LOCK_ATTEMPTS {
-        fs::create_dir_all(folder)?;
-        let file = open_own_lock(&lock_path)?;
-        match file.try_lock() {
-            Ok(()) if is_in_place(&file, &lock_path)? => return Ok(file),
-            // Removed after it was opened, or locked by one about to remove it.
-            Ok(()) | Err(TryLockError::WouldBlock) => std::thread::yield_now(),
-            Err(TryLockError::Error(error)) => return Err(error),
+/// Returns the error of reading the folder.
+fn empty_but_the_lock(folder: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(folder)?.flatten() {
+        let path = entry.path();
+        if entry.file_name() != LOCK_FILE
+            && let Some(error) = remove_any(&path)
+        {
+            let shown = path.display();
+            tracing::warn!(folder = %shown, error = %error, "failed to remove stale instructions");
         }
     }
-    Err(io::Error::other(
-        "the lock file of the run folder kept being removed or locked",
-    ))
+    Ok(())
+}
+
+/// Creates the run folder `folder` and its lock file and tries once to lock that exclusively:
+/// returns the file when it is locked and still the one at the lock file's place, `None` when
+/// another holds its lock, as one removing the folder does, or it was removed after it was
+/// opened.
+///
+/// # Errors
+///
+/// Returns the error of creating, opening or locking.
+fn lock_once(folder: &Path) -> io::Result<Option<File>> {
+    let lock_path = folder.join(LOCK_FILE);
+    fs::create_dir_all(folder)?;
+    let file = open_own_lock(&lock_path)?;
+    match file.try_lock() {
+        Ok(()) if is_in_place(&file, &lock_path)? => Ok(Some(file)),
+        Ok(()) | Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
 }
 
 /// Opens, creating it when it is not there, the lock file at `path` for this process's lock.
@@ -598,6 +632,11 @@ fn is_in_place(_file: &File, path: &Path) -> io::Result<bool> {
         Err(error) => Err(error),
     }
 }
+
+// Elsewhere there is no known way to tell that a lock file is still the one at its path, so
+// two Partiturs starting at once could leave one's run folder without a lock.
+#[cfg(not(any(unix, windows)))]
+compile_error!("the run folder lock needs a check that its lock file is in place on this target");
 
 /// Writes a connection's `folder` for a session opened with `setup`, creating the folder
 /// first: the setup's instructions to [`INSTRUCTIONS_FILE`], and beside them Gemini CLI's

@@ -803,6 +803,29 @@ fn a_lock_file_removed_under_this_process_is_locked_afresh() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn a_run_folder_removed_while_its_lock_is_held_is_created_and_locked_anew() {
+    // Another Partitur sweeping the folder holds the lock of this process's freshly created
+    // lock file while it removes the run folder; this process waits, then finds the file it
+    // opened gone from its place and creates the folder anew.
+    let dir = fresh_dir();
+    let run = dir.join("sessions").join(std::process::id().to_string());
+    fs::create_dir_all(&run).unwrap();
+    let probe = fs::File::create(run.join(LOCK_FILE)).unwrap();
+    probe.lock().unwrap();
+    let preparing = {
+        let dir = dir.clone();
+        std::thread::spawn(move || prepare_instructions(&dir))
+    };
+    std::thread::sleep(Duration::from_millis(5));
+    fs::remove_dir_all(&run).unwrap();
+    drop(probe);
+    preparing.join().unwrap().unwrap();
+    assert!(holds_run_lock(&dir));
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_lock_file_is_in_place_only_while_it_is_the_file_at_its_path() {
     let dir = fresh_dir();
