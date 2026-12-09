@@ -24,7 +24,7 @@
 //! adapter that says so in its `initialize` answer serves widgets, which the session then
 //! lists once it is admitted.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -37,7 +37,7 @@ use agent_client_protocol::v2::schema::{
 };
 use agent_client_protocol::v2::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, ConnectTo, UntypedMessage};
-use partitur_core::{PermissionOptionId, ToolEndpoint, ToolRole};
+use partitur_core::{PermissionOptionId, SessionSetup, ToolEndpoint};
 use tokio::sync::mpsc;
 
 use crate::agent::{dropped, for_agent, initialize_meta, restart_args};
@@ -48,7 +48,9 @@ use crate::connection::{
 use crate::permissions::{Answer, PermissionIds};
 use crate::protocol::v1::V1Client;
 use crate::protocol::{OpenSession, Opened, Protocol, drive};
-use crate::runtime::{AcpConfig, Reporter, lock};
+use crate::runtime::{
+    AcpConfig, Reporter, lock, remove_session_folder, session_folder, write_session_folder,
+};
 
 impl Answer for Responder<RequestPermissionResponse> {
     fn answer(
@@ -158,7 +160,8 @@ impl ConnectTo<Agent> for V2Client {
                 let profile = for_agent(Some(initialized.info.name.as_str()));
                 tracing::debug!(profile = profile.label(), "agent profile");
                 *lock(&shared.profile) = profile;
-                if let Some(args) = restart_args(profile, opening.role, opening.uninstructed, &args)
+                if let Some(args) =
+                    restart_args(profile, opening.setup.role, opening.uninstructed, &args)
                 {
                     opening.end(Ending::Restart(args));
                     return Ok(());
@@ -168,7 +171,7 @@ impl ConnectTo<Agent> for V2Client {
                 let v2 = V2 {
                     cx,
                     shared: Arc::clone(&shared),
-                    role: opening.role,
+                    setup: Arc::clone(&opening.setup),
                 };
                 let ending = drive(v2, &shared, &opening, commands, profile, &args).await?;
                 opening.end(ending);
@@ -196,7 +199,13 @@ pub(crate) fn initialize_request() -> InitializeRequest {
 /// it ended and forgets the session, all through `reporter`, the session's current
 /// connection when the runtime opened this one. Its permission requests take their ids from
 /// `permission_ids`. The session is opened with the tool server at `tools`, and when
-/// `uninstructed` the user is told its instructions folder could not be written.
+/// `uninstructed`, the backend's instructions folder not prepared, the user is told its
+/// instructions could not be written.
+///
+/// With an instructions folder, the session's files are written to a folder of this
+/// connection's own ([`session_folder`]) before the adapter starts, which is named to it, and
+/// that folder is removed once the connection ended. A folder that cannot be written is
+/// logged, names nothing to the adapter, and tells the user as `uninstructed` does.
 ///
 /// The connection starts with ACP v2; an agent that answers with v1 continues on the same
 /// process with the v1 client. When either client ends the connection with
@@ -219,6 +228,17 @@ pub(crate) async fn run_session(
         ..
     } = start;
     let role = setup.role;
+    let session = reporter.session();
+    let folder = config
+        .instructions_dir
+        .as_deref()
+        .map(|dir| session_folder(dir, session, reporter.generation()));
+    let written = match &folder {
+        Some(folder) => write_connection_folder(folder, &setup).await,
+        None => true,
+    };
+    let instructions: Option<Arc<Path>> = folder.as_deref().filter(|_| written).map(Arc::from);
+    let setup = Arc::new(setup);
     let gate: Arc<Mutex<Gate>> = Arc::default();
     let v2 = Arc::new(Shared::new(
         reporter.clone(),
@@ -231,11 +251,10 @@ pub(crate) async fn run_session(
         open,
         cwd,
         tools,
-        role,
-        uninstructed,
+        Arc::clone(&setup),
+        uninstructed || !written,
         commands,
     ));
-    let session = reporter.session();
     let result = loop {
         let (v2, v1) = (Arc::clone(&v2), Arc::clone(&v1));
         let (v2_opening, v1_opening) = (Arc::clone(&opening), Arc::clone(&opening));
@@ -243,6 +262,7 @@ pub(crate) async fn run_session(
         let v2_args = Arc::clone(&args);
         let spawned = Arc::clone(&config);
         let tools = opening.tools.clone();
+        let instructions = instructions.clone();
         let connected = Client
             .protocol_connector()
             .with_v2(move || V2Client {
@@ -255,7 +275,7 @@ pub(crate) async fn run_session(
                 opening: Arc::clone(&v1_opening),
                 args: Arc::clone(&args),
             })
-            .connect_to(move || transport(&spawned, role, &tools))
+            .connect_to(move || transport(&spawned, role, &tools, instructions.as_deref()))
             .await;
         // The discarded process's exit, however it went, is no ending of the session.
         let ending = opening.ending();
@@ -268,10 +288,40 @@ pub(crate) async fn run_session(
             ..AcpConfig::clone(&config)
         });
     };
+    if let Some(folder) = folder {
+        remove_connection_folder(folder).await;
+    }
     // An agent that failed may name its tool server in the text it ended with.
     let ended = opening.tools.redacted(&format!("{result:?}"));
     tracing::info!(%session, result = %ended, "ACP session ended");
     reporter.retire(|live| ending_event(request, session.clone(), live, result));
+}
+
+/// Writes the files of a session opened with `setup` to the connection's `folder` on a
+/// blocking thread, so a slow data folder holds up none of the runtime's other tasks, and
+/// returns whether it did; a failure is logged.
+async fn write_connection_folder(folder: &Path, setup: &SessionSetup) -> bool {
+    let (target, setup) = (folder.to_path_buf(), setup.clone());
+    let written = tokio::task::spawn_blocking(move || write_session_folder(&target, &setup))
+        .await
+        .unwrap_or_else(|error| Err(std::io::Error::other(error)));
+    written
+        .inspect_err(|error| {
+            let shown = folder.display();
+            tracing::error!(folder = %shown, error = %error, "failed to write the session's instructions");
+        })
+        .is_ok()
+}
+
+/// Removes the connection's `folder` on a blocking thread; a failure is logged.
+async fn remove_connection_folder(folder: PathBuf) {
+    let shown = folder.display().to_string();
+    let removed = tokio::task::spawn_blocking(move || remove_session_folder(&folder))
+        .await
+        .unwrap_or_else(|error| Err(std::io::Error::other(error)));
+    if let Err(error) = removed {
+        tracing::warn!(folder = %shown, error = %error, "failed to remove the session's instructions");
+    }
 }
 
 /// The v2 requests of an open session, over the connection `cx`.
@@ -281,8 +331,8 @@ struct V2 {
     cx: ConnectionTo<Agent>,
     /// The state its handlers and command loop share.
     shared: Arc<Shared>,
-    /// The tools the session is offered, whose instructions it is opened with.
-    role: ToolRole,
+    /// What the session is opened with, its instructions among it.
+    setup: Arc<SessionSetup>,
 }
 
 impl Protocol for V2 {
@@ -294,7 +344,7 @@ impl Protocol for V2 {
         } = request;
         Ok(match open {
             Open::New => {
-                let meta = lock(&self.shared.profile).session_meta(self.role);
+                let meta = lock(&self.shared.profile).session_meta(&self.setup);
                 let request = new_session_request(cwd, mcp_servers, meta);
                 let response = self.cx.send_request(request).block_task().await?;
                 Opened {
@@ -304,7 +354,7 @@ impl Protocol for V2 {
             }
             Open::Load(id) => {
                 let id = schema::SessionId::new(id.as_str().to_owned());
-                let meta = lock(&self.shared.profile).session_meta(self.role);
+                let meta = lock(&self.shared.profile).session_meta(&self.setup);
                 let request = resume_session_request(id.clone(), cwd, mcp_servers, meta);
                 let response = self.cx.send_request(request).block_task().await?;
                 Opened {
@@ -445,7 +495,11 @@ mod tests {
     #[test]
     fn both_opening_requests_carry_the_profiles_session_meta() {
         let cwd = PathBuf::from("/work");
-        let expected = Claude.session_meta(partitur_core::ToolRole::Orchestrator);
+        let setup = partitur_core::SessionSetup {
+            role: partitur_core::ToolRole::Orchestrator,
+            instructions: "the session's text".to_owned(),
+        };
+        let expected = Claude.session_meta(&setup);
         let id = || schema::SessionId::new("b-1");
         let new = new_session_request(cwd.clone(), Vec::new(), expected.clone());
         let resume = resume_session_request(id(), cwd.clone(), Vec::new(), expected.clone());

@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use partitur_core::{ToolEndpoint, ToolRole, workflow};
+use partitur_core::{SessionSetup, ToolEndpoint, ToolRole, workflow};
 
 use super::copilot::{Copilot, EXCLUDED_FOR_ORCHESTRATOR, INSTRUCTIONS_DIRS_VAR};
 use super::generic::Generic;
@@ -62,6 +62,7 @@ fn generic_has_no_ways() {
         config: &config,
         role: ToolRole::Orchestrator,
         tools: &tools(),
+        instructions: Some(Path::new("/data/agent-instructions/sessions/s.1")),
         inherited: &|_| None,
     };
     assert!(p.registers_tools_in_session());
@@ -164,14 +165,25 @@ fn only_a_profile_with_a_subagent_marker_drops_an_update() {
     assert!(!dropped(&Generic, &update));
 }
 
-/// What a process for `config` is started with, with `inherited` as Partitur's own value of
-/// every variable.
+/// What a process for `config` is started with, its session's instructions in
+/// [`session_dir`], with `inherited` as Partitur's own value of every variable.
 fn started_with(config: &AcpConfig, inherited: Option<&str>) -> Vec<(String, String)> {
+    started_in(config, Some(&session_dir()), inherited)
+}
+
+/// What a process for `config` is started with, its session's instructions in
+/// `instructions`, with `inherited` as Partitur's own value of every variable.
+fn started_in(
+    config: &AcpConfig,
+    instructions: Option<&Path>,
+    inherited: Option<&str>,
+) -> Vec<(String, String)> {
     let inherited = |_: &str| inherited.map(str::to_owned);
     process_env(&ProcessStart {
         config,
         role: ToolRole::Plain,
         tools: &tools(),
+        instructions,
         inherited: &inherited,
     })
 }
@@ -184,9 +196,11 @@ fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.as_str())
 }
 
-/// The plain role's instructions folder under `instructed`'s, joined as the platform joins it.
-fn plain_dir() -> PathBuf {
-    Path::new("/data/agent-instructions").join("plain")
+/// The folder a session's instructions were written to, joined as the platform joins it.
+fn session_dir() -> PathBuf {
+    Path::new("/data/agent-instructions")
+        .join("sessions")
+        .join("s.1")
 }
 
 fn instructed() -> AcpConfig {
@@ -211,20 +225,20 @@ fn the_process_gets_every_profiles_variables() {
             ),
             (
                 INSTRUCTIONS_DIRS_VAR.to_owned(),
-                plain_dir().display().to_string()
+                session_dir().display().to_string()
             ),
             (
                 CONFIG_CONTENT_VAR.to_owned(),
                 config_content(
                     None,
                     ToolRole::Plain,
-                    Some(&plain_dir().join("partitur.instructions.md")),
+                    Some(&session_dir().join("partitur.instructions.md")),
                     Some(&tools())
                 )
             ),
             (
                 "GEMINI_CLI_SYSTEM_SETTINGS_PATH".to_owned(),
-                plain_dir()
+                session_dir()
                     .join("gemini-settings.json")
                     .display()
                     .to_string()
@@ -256,7 +270,7 @@ fn a_configured_instructions_folder_is_kept_first() {
     let env = started_with(&config, Some("/inherited"));
     assert_eq!(
         value(&env, INSTRUCTIONS_DIRS_VAR),
-        Some(format!("/mine,{}", plain_dir().display()).as_str())
+        Some(format!("/mine,{}", session_dir().display()).as_str())
     );
 }
 
@@ -265,18 +279,18 @@ fn an_inherited_instructions_folder_is_kept_first() {
     let env = started_with(&instructed(), Some("/inherited"));
     assert_eq!(
         value(&env, INSTRUCTIONS_DIRS_VAR),
-        Some(format!("/inherited,{}", plain_dir().display()).as_str())
+        Some(format!("/inherited,{}", session_dir().display()).as_str())
     );
 }
 
 #[test]
 fn without_a_folder_no_instructions_variable_is_set() {
-    let config = AcpConfig {
-        instructions_dir: None,
-        ..instructed()
-    };
-    let env = started_with(&config, Some("/inherited"));
+    // The config's folder alone names nothing: only the session's written folder does.
+    let env = started_in(&instructed(), None, Some("/inherited"));
     assert_eq!(value(&env, INSTRUCTIONS_DIRS_VAR), None);
+    let content: serde_json::Value =
+        serde_json::from_str(value(&env, CONFIG_CONTENT_VAR).unwrap()).unwrap();
+    assert!(content.get("instructions").is_none(), "{content}");
 }
 
 #[test]
@@ -321,6 +335,7 @@ fn a_variable_is_configured_by_the_last_entry_else_inherited() {
         config: &config,
         role: ToolRole::Plain,
         tools: &tools(),
+        instructions: None,
         inherited: &inherited,
     };
     assert_eq!(start.configured("V").as_deref(), Some("b"));
@@ -357,7 +372,10 @@ fn a_profile_has_no_preamble_and_no_args_notice_by_default() {
         .iter()
         .filter(|profile| profile.label() != "antigravity")
     {
-        assert_eq!(profile.prompt_preamble(ToolRole::Plain), None);
+        assert_eq!(
+            profile.prompt_preamble(&SessionSetup::for_role(ToolRole::Plain)),
+            None
+        );
         assert_eq!(profile.args_notice(&[]), None);
     }
 }
@@ -368,7 +386,11 @@ fn antigravity_is_chosen_by_a_name_containing_it_and_has_both() {
         assert_eq!(for_agent(Some(name)).label(), "antigravity", "{name}");
     }
     let profile = for_agent(Some("antigravity"));
-    assert!(profile.prompt_preamble(ToolRole::Plain).is_some());
+    assert!(
+        profile
+            .prompt_preamble(&SessionSetup::for_role(ToolRole::Plain))
+            .is_some()
+    );
     assert!(profile.args_notice(&[]).is_some());
 }
 

@@ -8,9 +8,9 @@
 //! what it gets is text, and what keeps its orchestrator from acting is its own plan mode. The
 //! hooks it overrides are these:
 //!
-//! - [`AgentProfile::prompt_preamble`]: the role's instructions
-//!   ([`partitur_core::tool_instructions`]) are put ahead of the first prompt of each session
-//!   it creates, and ahead of none of a session it loads, whose history already holds them.
+//! - [`AgentProfile::prompt_preamble`]: the session's instructions
+//!   ([`partitur_core::SessionSetup::instructions`]) are put ahead of the first prompt of each
+//!   session it creates, and ahead of none of a session it loads, whose history already holds them.
 //! - [`AgentProfile::orchestrator_restart_args`]: an orchestrator's agent is started again with
 //!   `--mode plan` in place of any other `--mode`, so that it cannot edit files or run
 //!   commands; it is not restarted when the last mode its arguments select is `plan`. Were `--mode` not
@@ -45,7 +45,7 @@
 //!   reads.
 
 use agent_client_protocol::v2::schema as two;
-use partitur_core::{TOOL_SERVER, ToolRole, tool_instructions};
+use partitur_core::{SessionSetup, TOOL_SERVER};
 
 use super::{AgentProfile, last_selection, partiturs_tool_names, without_flag};
 
@@ -72,8 +72,8 @@ impl AgentProfile for Antigravity {
         name.to_ascii_lowercase().contains(NAME)
     }
 
-    fn prompt_preamble(&self, role: ToolRole) -> Option<String> {
-        Some(tool_instructions(role))
+    fn prompt_preamble(&self, setup: &SessionSetup) -> Option<String> {
+        Some(setup.instructions.clone())
     }
 
     fn orchestrator_restart_args(&self, args: &[String]) -> Option<Vec<String>> {

@@ -559,10 +559,12 @@ fn opencode_is_kept_asking_at_start() {
 }
 
 /// What the process of a session at `tools_url` in `role` on `config` gets from opencode's
-/// profile, with `inherited` as Partitur's own value of every variable.
+/// profile, its instructions in the folder `instructions`, with `inherited` as Partitur's own
+/// value of every variable.
 fn process_env_of(
     config: &AcpConfig,
     role: ToolRole,
+    instructions: Option<&Path>,
     inherited: Option<&str>,
 ) -> Vec<(String, String)> {
     let inherited = |_: &str| inherited.map(str::to_owned);
@@ -570,8 +572,16 @@ fn process_env_of(
         config,
         role,
         tools: &at("http://tools/s"),
+        instructions,
         inherited: &inherited,
     })
+}
+
+/// The folder a session's instructions were written to, joined as the platform joins it.
+fn session_dir() -> PathBuf {
+    Path::new("/data/agent-instructions")
+        .join("sessions")
+        .join("s.1")
 }
 
 #[test]
@@ -580,11 +590,10 @@ fn the_process_gets_the_config_content() {
         instructions_dir: Some(PathBuf::from("/data/agent-instructions")),
         ..AcpConfig::default()
     };
-    let file = &Path::new("/data/agent-instructions")
-        .join("orchestrator")
-        .join("partitur.instructions.md");
+    // The session's own folder is named, not one under the configured folder.
+    let file = &session_dir().join("partitur.instructions.md");
     assert_eq!(
-        process_env_of(&config, ToolRole::Orchestrator, None),
+        process_env_of(&config, ToolRole::Orchestrator, Some(&session_dir()), None),
         [(
             CONFIG_CONTENT_VAR.to_owned(),
             config_content(
@@ -613,12 +622,18 @@ fn the_configured_content_wins_over_the_inherited_one() {
         ],
         ..AcpConfig::default()
     };
-    let env = process_env_of(&config, ToolRole::Plain, Some(r#"{"model":"inherited"}"#));
+    let env = process_env_of(
+        &config,
+        ToolRole::Plain,
+        None,
+        Some(r#"{"model":"inherited"}"#),
+    );
     assert_eq!(parsed(&env[0].1)["model"], "mine");
     assert!(parsed(&env[0].1).get("instructions").is_none());
     let env = process_env_of(
         &AcpConfig::default(),
         ToolRole::Plain,
+        None,
         Some(r#"{"model":"i"}"#),
     );
     assert_eq!(parsed(&env[0].1)["model"], "i");

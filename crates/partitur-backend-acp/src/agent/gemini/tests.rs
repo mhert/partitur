@@ -157,18 +157,32 @@ fn without_a_variable_of_ones_own_the_base_settings_are_the_platforms() {
         base_settings_path(Some(std::ffi::OsString::new())),
         platform_settings_path()
     );
-    // A settings file Partitur wrote for a role, which a Partitur started inside a session of
-    // another one inherits, is no base of one's own.
-    for role in ["plain", "orchestrator", "child"] {
-        let written = Path::new("/data/agent-instructions")
+    // A settings file Partitur wrote for a connection, which a Partitur started inside a
+    // session of another one inherits, is no base of one's own; nor is one an earlier version
+    // wrote for a role.
+    let written = Path::new("/data/agent-instructions")
+        .join("sessions")
+        .join("s.3")
+        .join(SETTINGS_FILE);
+    let old = ["plain", "orchestrator", "child"].map(|role| {
+        Path::new("/data/agent-instructions")
             .join(role)
-            .join(SETTINGS_FILE);
+            .join(SETTINGS_FILE)
+    });
+    for path in std::iter::once(written).chain(old) {
         assert_eq!(
-            base_settings_path(Some(written.into_os_string())),
+            base_settings_path(Some(path.clone().into_os_string())),
             platform_settings_path(),
-            "{role}"
+            "{}",
+            path.display()
         );
     }
+    // A file of one's own in a folder merely named `sessions` is one.
+    let near = Path::new("/srv/sessions").join(SETTINGS_FILE);
+    assert_eq!(
+        base_settings_path(Some(near.clone().into_os_string())),
+        near
+    );
 }
 
 #[test]
@@ -248,30 +262,37 @@ fn gemini_is_chosen_by_its_name() {
     assert_eq!(crate::agent::for_agent(Some("Gemini")).label(), "generic");
 }
 
-/// What Gemini's profile starts a process for `config` in `role` with.
-fn process_env_of(config: &AcpConfig, role: ToolRole) -> Vec<(String, String)> {
+/// What Gemini's profile starts a process for `config` in `role` with, its files written to
+/// `instructions`.
+fn process_env_of(
+    config: &AcpConfig,
+    role: ToolRole,
+    instructions: Option<&Path>,
+) -> Vec<(String, String)> {
     let configured = |_: &str| Some("/inherited/settings.json".to_owned());
     Gemini.process_env(&ProcessStart {
         config,
         role,
         tools: &partitur_core::ToolEndpoint::default(),
+        instructions,
         inherited: &configured,
     })
 }
 
 #[test]
-fn the_process_gets_the_roles_settings_file() {
+fn the_process_gets_the_settings_file_of_the_sessions_folder() {
     let config = AcpConfig {
         instructions_dir: Some(PathBuf::from("/data/agent-instructions")),
         env: vec![(SETTINGS_VAR.to_owned(), "/mine/settings.json".to_owned())],
         ..AcpConfig::default()
     };
-    let file = Path::new("/data/agent-instructions")
-        .join("child")
-        .join("gemini-settings.json");
+    let folder = Path::new("/data/agent-instructions")
+        .join("sessions")
+        .join("s.1");
+    let file = folder.join("gemini-settings.json");
     // A configured or inherited value is replaced.
     assert_eq!(
-        process_env_of(&config, ToolRole::Child),
+        process_env_of(&config, ToolRole::Child, Some(&folder)),
         [(
             "GEMINI_CLI_SYSTEM_SETTINGS_PATH".to_owned(),
             file.display().to_string()
@@ -281,12 +302,12 @@ fn the_process_gets_the_roles_settings_file() {
 }
 
 #[test]
-fn no_instructions_folder_means_no_settings() {
+fn no_written_folder_means_no_settings() {
     let config = AcpConfig {
-        instructions_dir: None,
+        instructions_dir: Some(PathBuf::from("/data/agent-instructions")),
         ..AcpConfig::default()
     };
-    assert!(process_env_of(&config, ToolRole::Plain).is_empty());
+    assert!(process_env_of(&config, ToolRole::Plain, None).is_empty());
 }
 
 #[test]

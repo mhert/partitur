@@ -45,7 +45,14 @@
 //! carries every profile's `_meta` keys ([`initialize_meta`]). Each agent is expected to ignore
 //! the others'. So every agent's process, and every command it runs, inherits opencode's
 //! `OPENCODE_CONFIG_CONTENT`, with that session's tools URL in it, and Gemini CLI's
-//! `GEMINI_CLI_SYSTEM_SETTINGS_PATH`, naming the settings file of that session's role.
+//! `GEMINI_CLI_SYSTEM_SETTINGS_PATH`, naming the settings file in that session's folder.
+//!
+//! A session's system-prompt text comes from the core, in its [`SessionSetup`]. An agent that
+//! takes it in the requests opening the session gets it there
+//! ([`AgentProfile::session_meta`]); one that reads it from a file gets the folder the runtime
+//! wrote it to for the session's connection ([`ProcessStart::instructions`]), named in its
+//! process environment; one that takes neither gets it ahead of its first prompt
+//! ([`AgentProfile::prompt_preamble`]).
 
 pub(crate) mod antigravity;
 pub(crate) mod claude;
@@ -55,7 +62,9 @@ pub(crate) mod generic;
 pub(crate) mod opencode;
 
 use agent_client_protocol::v2::schema as two;
-use partitur_core::{TOOL_SERVER, ToolEndpoint, ToolName, ToolRole, workflow};
+use std::path::Path;
+
+use partitur_core::{SessionSetup, TOOL_SERVER, ToolEndpoint, ToolName, ToolRole, workflow};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -88,6 +97,9 @@ pub(crate) struct ProcessStart<'a> {
     pub(crate) role: ToolRole,
     /// Where the session reaches its tools, and with which token.
     pub(crate) tools: &'a ToolEndpoint,
+    /// The folder the session's instructions were written to for this connection; `None`
+    /// without an instructions folder or when they could not be written.
+    pub(crate) instructions: Option<&'a Path>,
     /// The value a variable has in Partitur's own environment.
     pub(crate) inherited: &'a dyn Fn(&str) -> Option<String>,
 }
@@ -161,9 +173,9 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
         TokenPlace::Url
     }
 
-    /// The `_meta` of `session/new` and `session/resume` for a session in `role` (Claude's
-    /// `systemPrompt.append` with the instructions of the role).
-    fn session_meta(&self, _role: ToolRole) -> Option<two::Meta> {
+    /// The `_meta` of `session/new` and `session/resume` for a session opened with `setup`
+    /// (Claude's `systemPrompt.append` with the setup's instructions).
+    fn session_meta(&self, _setup: &SessionSetup) -> Option<two::Meta> {
         None
     }
 
@@ -228,9 +240,9 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
         None
     }
 
-    /// The instructions for a session in `role`, if this agent gets them as text ahead of the
-    /// first prompt of a session it creates, as it has no `_meta` to take them in.
-    fn prompt_preamble(&self, _role: ToolRole) -> Option<String> {
+    /// The instructions of a session opened with `setup`, if this agent gets them as text ahead
+    /// of the first prompt of a session it creates, as it has no `_meta` to take them in.
+    fn prompt_preamble(&self, _setup: &SessionSetup) -> Option<String> {
         None
     }
 

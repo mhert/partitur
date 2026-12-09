@@ -24,10 +24,11 @@
 //! PARTITUR_E2E_COMMAND=opencode PARTITUR_E2E_ARGS=acp cargo run -p partitur --example orchestrate
 //! ```
 //!
-//! Partitur's tool instructions are written to `agent-instructions/<role>/partitur.instructions.md`
-//! in the throwaway data folder, one folder per role, and the adapter is given that folder as
-//! the app gives it its own, so an agent that reads them from a folder (GitHub Copilot CLI)
-//! gets them here too.
+//! Each session's system-prompt text is written to
+//! `agent-instructions/sessions/<session>.<connection>/partitur.instructions.md` in the
+//! throwaway data folder, one folder per connection, and the adapter is given that folder as
+//! the app gives it its own, so an agent that reads it from a folder (GitHub Copilot CLI) gets
+//! it here too.
 //!
 //! Environment:
 //! - `PARTITUR_E2E_COMMAND`: the adapter command line, split on whitespace (default
@@ -56,7 +57,7 @@ use futures::channel::mpsc::UnboundedReceiver;
 use futures::executor::block_on;
 use futures::future;
 use futures::stream;
-use partitur_backend_acp::{ADAPTER_COMMAND, AcpBackend, AcpConfig, write_instructions};
+use partitur_backend_acp::{ADAPTER_COMMAND, AcpBackend, AcpConfig, prepare_instructions};
 use partitur_core::{
     AgentUpdate, App, Approval, BackendEvent, BackendId, BackendInfo, BranchChoice, ChildChoice,
     ChildOutcome, Entry, FilesEvent, GlobalSettings, ModuleEvent, OrchestratorTool, PartiturTool,
@@ -139,10 +140,10 @@ fn run(started: Instant) -> Result<(), BoxError> {
     );
 
     let backend_id = BackendId::try_from(BACKEND)?;
-    // The folder the app uses under its data folder; written here so the line below can name
-    // it, and left alone by the backend since it already holds the instructions.
+    // The folder the app uses under its data folder; prepared here so the line below can name
+    // it, and prepared again by the backend, which finds nothing to clear.
     let instructions_dir = data_dir.path().join("agent-instructions");
-    write_instructions(&instructions_dir)?;
+    prepare_instructions(&instructions_dir)?;
     say(
         started,
         format!("instructions {}", instructions_dir.display()),

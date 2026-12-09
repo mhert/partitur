@@ -24,7 +24,7 @@
 //! agent's, or at once when the agent's turn already ended; then it cancels the agent's turn.
 //! Any other agent gets every prompt at once.
 //!
-//! An agent whose profile has a [`AgentProfile::prompt_preamble`] for the session's role gets it
+//! An agent whose profile has a [`AgentProfile::prompt_preamble`] for the session's setup gets it
 //! as its own text block ahead of the first prompt actually sent on a session created, not
 //! loaded, here; a held prompt carries it only if it is the first one sent. Right after the
 //! session is reported, the profile's [`AgentProfile::args_notice`] for the arguments the agent
@@ -210,7 +210,7 @@ pub(crate) async fn drive<P: Protocol, R: Answer>(
             .update(AgentUpdate::Notice(notice.to_owned()));
     }
     let preamble = match opening.open {
-        Open::New => profile.prompt_preamble(opening.role),
+        Open::New => profile.prompt_preamble(&opening.setup),
         Open::Load(_) => None,
     };
     let prompter = Prompter {
@@ -761,7 +761,7 @@ mod tests {
             self.hold
         }
 
-        fn prompt_preamble(&self, _role: partitur_core::ToolRole) -> Option<String> {
+        fn prompt_preamble(&self, _setup: &partitur_core::SessionSetup) -> Option<String> {
             Some("P".to_owned())
         }
 

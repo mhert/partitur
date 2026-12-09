@@ -6,17 +6,16 @@
 //! (`default`, `autoEdit`, `yolo`, and `plan` where enabled) only as the legacy session `modes`,
 //! which the v1 client shows as a `mode` config option, and it reads its instructions from
 //! memory files rather than from `_meta`. So what keeps it asking is a policy, and what brings
-//! it the instructions is a settings file, both of which Partitur writes for each role. The
-//! hooks it overrides are these:
+//! it the instructions is a settings file, both of which Partitur writes into the folder of
+//! each session's connection. The hooks it overrides are these:
 //!
-//! - [`AgentProfile::process_env`]: when the backend has an instructions folder, the process
-//!   starts with [`SETTINGS_VAR`] naming the [`SETTINGS_FILE`] of the session's role, which
-//!   Gemini CLI then reads as its system settings. Since one file is written per role and not
-//!   per backend, a value the backend's environment, or Partitur's own, gives the variable is
-//!   replaced. The file Partitur's own value names is kept beneath Partitur's keys instead, or,
+//! - [`AgentProfile::process_env`]: when the session's folder was written, the process starts
+//!   with [`SETTINGS_VAR`] naming the [`SETTINGS_FILE`] in it, which Gemini CLI then reads as
+//!   its system settings. Since the file is Partitur's, a value the backend's environment, or
+//!   Partitur's own, gives the variable is replaced. The file Partitur's own value names is kept beneath Partitur's keys instead, or,
 //!   without one, the platform's own system settings file ([`base_settings_path`],
-//!   [`settings_content`]); a backend's value is not. Without an instructions folder the
-//!   variable is left alone.
+//!   [`settings_content`]); a backend's value is not. Without a written folder the variable is
+//!   left alone.
 //! - [`AgentProfile::drops_update`]: a message whose text starts with `[MODE_UPDATE] `, which
 //!   Gemini CLI sends into its own history when its approval mode changes, is not shown.
 //! - [`AgentProfile::adapt_update`]: a thought whose text starts with `[Retry ` or whose
@@ -55,15 +54,15 @@
 //!
 //! ## The files
 //!
-//! This module builds the contents of two files; `write_instructions` writes them beside
-//! [`INSTRUCTIONS_FILE`] in each role's folder, as [`SETTINGS_FILE`] and [`POLICY_FILE`], and
+//! This module builds the contents of two files; `write_session_folder` writes them beside
+//! [`INSTRUCTIONS_FILE`] in each connection's folder, as [`SETTINGS_FILE`] and [`POLICY_FILE`], and
 //! nothing is written into the user's repository or into `~/.gemini`.
 //!
 //! - [`settings_content`] is the base settings file ([`base_settings_path`]: the one
 //!   [`SETTINGS_VAR`] names in Partitur's own environment, else the platform's own,
 //!   [`platform_settings_path`]), when there is one, with Partitur's keys set over it. Gemini CLI
 //!   merges its system settings last, so they win for scalars. `context.includeDirectories` is
-//!   the role's folder and `context.loadMemoryFromIncludeDirectories` is on, so the folder's
+//!   the connection's folder and `context.loadMemoryFromIncludeDirectories` is on, so the folder's
 //!   [`INSTRUCTIONS_FILE`] is found as a memory file; `context.fileName` replaces Gemini CLI's
 //!   list of memory file names, so it names `GEMINI.md`, `AGENTS.md` and [`INSTRUCTIONS_FILE`]
 //!   and then every name the platform settings give. `adminPolicyPaths` gets [`POLICY_FILE`]
@@ -83,7 +82,7 @@
 //! admin policy folder (`/etc/gemini-cli/policies`, `/Library/Application
 //! Support/GeminiCli/policies` or `C:\ProgramData\gemini-cli\policies`) already holds `.toml`
 //! files: an administrator's own policies then govern, and [`POLICY_FILE`] has no effect.
-//! `write_instructions` logs a warning when it finds such files ([`platform_policies_dir`]).
+//! `prepare_instructions` logs a warning when it finds such files ([`platform_policies_dir`]).
 //!
 //! ## Not verified
 //!
@@ -112,7 +111,7 @@ use partitur_core::{TOOL_SERVER, ToolRole};
 use serde_json::{Map, Value, json};
 
 use super::{AgentProfile, ProcessStart, last_selection, partiturs_tool_names, without_flag};
-use crate::runtime::{INSTRUCTIONS_FILE, role_folder};
+use crate::runtime::{INSTRUCTIONS_FILE, ROLE_FOLDERS, SESSIONS_FOLDER};
 
 /// The name Gemini CLI gives itself in its `initialize` answer.
 pub(crate) const GEMINI_NAME: &str = "gemini-cli";
@@ -124,9 +123,9 @@ const APPROVAL_MODE: &str = "--approval-mode";
 /// The approval mode in which Gemini CLI edits no file and runs no command.
 const PLAN: &str = "plan";
 
-/// The file in a role's folder that holds the system settings for Gemini CLI.
+/// The file in a connection's folder that holds the system settings for Gemini CLI.
 pub(crate) const SETTINGS_FILE: &str = "gemini-settings.json";
-/// The file in a role's folder that holds the policy, named by [`SETTINGS_FILE`].
+/// The file in a connection's folder that holds the policy, named by [`SETTINGS_FILE`].
 pub(crate) const POLICY_FILE: &str = "gemini-policy.toml";
 
 /// What starts the text of a message Gemini CLI sends when its approval mode changed, for its
@@ -153,11 +152,10 @@ impl AgentProfile for Gemini {
 
     fn process_env(&self, start: &ProcessStart<'_>) -> Vec<(String, String)> {
         start
-            .config
-            .instructions_dir
+            .instructions
             .iter()
-            .map(|dir| {
-                let file = dir.join(role_folder(start.role)).join(SETTINGS_FILE);
+            .map(|folder| {
+                let file = folder.join(SETTINGS_FILE);
                 (SETTINGS_VAR.to_owned(), file.to_string_lossy().into_owned())
             })
             .collect()
@@ -283,10 +281,10 @@ pub(crate) fn platform_settings_path_for(os: &str) -> PathBuf {
     }
 }
 
-/// The settings file Partitur builds each role's settings over, given `inherited`, the value of
-/// [`SETTINGS_VAR`] in Partitur's own environment: the file it names, when it is set, not empty
-/// and not a settings file Partitur wrote for a role (one named [`SETTINGS_FILE`] in a folder
-/// named after a role, which a Partitur started inside a session of another one inherits);
+/// The settings file Partitur builds each session's settings over, given `inherited`, the value
+/// of [`SETTINGS_VAR`] in Partitur's own environment: the file it names, when it is set, not
+/// empty and not a settings file Partitur wrote ([`partiturs_settings`], which a Partitur
+/// started inside a session of another one inherits);
 /// else the platform's own ([`platform_settings_path`]), as Gemini CLI reads it.
 #[must_use]
 pub(crate) fn base_settings_path(inherited: Option<OsString>) -> PathBuf {
@@ -297,14 +295,16 @@ pub(crate) fn base_settings_path(inherited: Option<OsString>) -> PathBuf {
         .unwrap_or_else(platform_settings_path)
 }
 
-/// Whether `path` names a settings file Partitur writes for a role: [`SETTINGS_FILE`] in a
-/// folder named after a role ([`role_folder`]).
+/// Whether `path` names a settings file Partitur writes: [`SETTINGS_FILE`] in a connection's
+/// folder under [`SESSIONS_FOLDER`], or in a folder named after a role ([`ROLE_FOLDERS`]),
+/// where earlier versions wrote it.
 fn partiturs_settings(path: &Path) -> bool {
-    let folder = path.parent().and_then(Path::file_name);
+    let folder = path.parent();
+    let name = folder.and_then(Path::file_name);
+    let above = folder.and_then(Path::parent).and_then(Path::file_name);
     path.file_name() == Some(SETTINGS_FILE.as_ref())
-        && [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child]
-            .into_iter()
-            .any(|role| folder == Some(role_folder(role).as_ref()))
+        && (above == Some(SESSIONS_FOLDER.as_ref())
+            || ROLE_FOLDERS.iter().any(|role| name == Some(role.as_ref())))
 }
 
 /// The folder of the system admin policies on this platform. When it holds `.toml` files,
@@ -326,7 +326,7 @@ pub(crate) fn platform_policies_dir_for(os: &str) -> PathBuf {
     }
 }
 
-/// The settings for a role whose files are in `folder`: `base`, the platform's system settings
+/// The settings for a connection whose files are in `folder`: `base`, the platform's system settings
 /// when it is a JSON object, with Partitur's keys set over it, as pretty JSON.
 #[must_use]
 pub(crate) fn settings_content(base: Option<&Value>, folder: &Path) -> String {

@@ -865,7 +865,7 @@ fn the_adapter_process_gets_the_configured_command_and_environment() {
         thinking_display: ThinkingDisplay::Omitted,
         instructions_dir: None,
     };
-    let agent = transport(&config, ToolRole::Plain, &tools());
+    let agent = transport(&config, ToolRole::Plain, &tools(), None);
     let spawned = agent.config();
     assert_eq!(spawned.command(), PathBuf::from("/opt/agent"));
     assert_eq!(spawned.arguments(), ["--stdio"]);
@@ -896,29 +896,21 @@ fn the_adapter_process_names_the_instructions_folder() {
         instructions_dir: Some(PathBuf::from("/p")),
         ..AcpConfig::default()
     };
-    let agent = transport(&config, ToolRole::Orchestrator, &tools());
+    let folder = std::path::Path::new("/p").join("sessions").join("s.1");
+    let agent = transport(&config, ToolRole::Orchestrator, &tools(), Some(&folder));
     let env = agent.config().environment();
     assert_eq!(
         env.get(INSTRUCTIONS_DIRS_VAR).map(String::as_str),
-        Some(
-            format!(
-                "/a,/b,{}",
-                std::path::Path::new("/p").join("orchestrator").display()
-            )
-            .as_str()
-        )
+        Some(format!("/a,/b,{}", folder.display()).as_str())
     );
     // Without a configured value, the folder still goes last, after whatever Partitur
     // inherited (`agent::tests` pins the merge with a fixed inherited value).
     config.env.remove(0);
-    let agent = transport(&config, ToolRole::Plain, &tools());
+    let agent = transport(&config, ToolRole::Plain, &tools(), Some(&folder));
     let env = agent.config().environment();
     let value = env.get(INSTRUCTIONS_DIRS_VAR).map(String::as_str);
-    let plain = std::path::Path::new("/p")
-        .join("plain")
-        .display()
-        .to_string();
-    assert!(value.is_some_and(|value| value == plain || value.ends_with(&format!(",{plain}"))));
+    let shown = folder.display().to_string();
+    assert!(value.is_some_and(|value| value == shown || value.ends_with(&format!(",{shown}"))));
 }
 
 #[test]

@@ -6,7 +6,7 @@
 )]
 
 use futures::StreamExt;
-use partitur_core::SessionFailure;
+use partitur_core::{SessionFailure, ToolRole};
 
 use super::*;
 
@@ -670,95 +670,54 @@ fn fresh_dir() -> PathBuf {
 }
 
 #[test]
-fn the_role_folders_are_named_after_the_roles() {
-    assert_eq!(role_folder(ToolRole::Plain), "plain");
-    assert_eq!(role_folder(ToolRole::Orchestrator), "orchestrator");
-    assert_eq!(role_folder(ToolRole::Child), "child");
+fn a_session_folder_is_named_after_the_session_and_its_connection() {
+    let dir = Path::new("/data/agent-instructions");
+    let session = SessionId::new();
+    let first = session_folder(dir, &session, 1);
+    assert_eq!(first, dir.join("sessions").join(format!("{session}.1")));
+    // A newer connection of the session gets a folder of its own.
+    assert_ne!(session_folder(dir, &session, 2), first);
 }
 
 #[test]
-fn instructions_are_written_per_role() {
-    let dir = fresh_dir().join("agent-instructions");
-    write_instructions(&dir).unwrap();
-    for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
-        let file = dir.join(role_folder(role)).join(INSTRUCTIONS_FILE);
-        assert_eq!(
-            fs::read_to_string(&file).unwrap(),
-            partitur_core::tool_instructions(role),
-            "{role:?}"
-        );
-    }
-    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
-}
-
-#[test]
-fn the_old_shared_file_is_removed() {
+fn preparing_clears_stale_session_and_role_folders() {
     let dir = fresh_dir();
-    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir_all(dir.join("sessions").join("old.3")).unwrap();
+    fs::write(dir.join("sessions").join("old.3").join("x"), "x").unwrap();
+    fs::write(dir.join("sessions").join("stray"), "x").unwrap();
+    fs::create_dir_all(dir.join("plain")).unwrap();
+    fs::write(dir.join("plain").join(INSTRUCTIONS_FILE), "old").unwrap();
+    fs::create_dir_all(dir.join("child")).unwrap();
     fs::write(dir.join(INSTRUCTIONS_FILE), "old").unwrap();
-    write_instructions(&dir).unwrap();
-    assert!(!dir.join(INSTRUCTIONS_FILE).exists());
-    // Without one there is nothing to remove, and no error.
-    write_instructions(&dir).unwrap();
+    prepare_instructions(&dir).unwrap();
+    assert!(dir.join("sessions").is_dir());
+    assert_eq!(fs::read_dir(dir.join("sessions")).unwrap().count(), 0);
+    for gone in ["plain", "orchestrator", "child", INSTRUCTIONS_FILE] {
+        assert!(!dir.join(gone).exists(), "{gone}");
+    }
+    // Without anything stale there is nothing to remove, and no error.
+    prepare_instructions(&dir).unwrap();
     fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn write_instructions_rewrites_only_on_change() {
-    let dir = fresh_dir().join("agent-instructions");
-    write_instructions(&dir).unwrap();
-    let file = dir.join("child").join("partitur.instructions.md");
-    // Back-dated, so a rewrite would show in the modification time.
-    let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
-    fs::File::options()
-        .write(true)
-        .open(&file)
-        .unwrap()
-        .set_modified(long_ago)
-        .unwrap();
-    write_instructions(&dir).unwrap();
-    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), long_ago);
-    // Stale instructions are replaced.
-    fs::write(&file, "stale").unwrap();
-    write_instructions(&dir).unwrap();
-    assert_eq!(
-        fs::read_to_string(&file).unwrap(),
-        partitur_core::tool_instructions(ToolRole::Child)
-    );
-    fs::remove_dir_all(dir.parent().unwrap()).unwrap();
-}
-
-#[test]
-fn instructions_that_cannot_be_written_are_an_error() {
+fn preparing_fails_when_the_folder_cannot_be_created() {
     let blocker = fresh_dir();
     fs::write(&blocker, "a file, not a folder").unwrap();
-    let error = write_instructions(&blocker.join("agent-instructions")).unwrap_err();
+    let error = prepare_instructions(&blocker.join("agent-instructions")).unwrap_err();
     assert!(matches!(error, AcpError::Instructions(_)), "{error:?}");
     assert_eq!(error.to_string(), "failed to write Partitur's instructions");
     assert!(std::error::Error::source(&error).is_some());
-    // A folder whose file cannot be replaced fails too, and leaves nothing beside it.
-    let dir = fresh_dir();
-    fs::create_dir_all(dir.join("plain").join(INSTRUCTIONS_FILE)).unwrap();
-    assert!(matches!(
-        write_instructions(&dir),
-        Err(AcpError::Instructions(_))
-    ));
-    let left: Vec<_> = fs::read_dir(dir.join("plain"))
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    assert_eq!(left, [INSTRUCTIONS_FILE]);
-    // So does a role folder that cannot be created.
+    // So does a sessions folder that cannot be created.
     let no_room = fresh_dir();
     fs::create_dir_all(&no_room).unwrap();
-    fs::write(no_room.join("orchestrator"), "a file, not a folder").unwrap();
+    fs::write(no_room.join("sessions"), "a file, not a folder").unwrap();
     assert!(matches!(
-        write_instructions(&no_room),
+        prepare_instructions(&no_room),
         Err(AcpError::Instructions(_))
     ));
     fs::remove_dir_all(no_room).unwrap();
     fs::remove_file(blocker).unwrap();
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -766,9 +725,70 @@ fn an_old_shared_file_that_cannot_be_removed_is_no_error() {
     // A folder in the old file's place cannot be removed as a file.
     let dir = fresh_dir();
     fs::create_dir_all(dir.join(INSTRUCTIONS_FILE)).unwrap();
-    write_instructions(&dir).unwrap();
+    prepare_instructions(&dir).unwrap();
     assert!(dir.join(INSTRUCTIONS_FILE).is_dir());
-    assert!(dir.join("plain").join(INSTRUCTIONS_FILE).is_file());
+    assert!(dir.join("sessions").is_dir());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stale_entry_that_cannot_be_removed_is_no_error() {
+    use std::os::unix::fs::PermissionsExt;
+    // An entry in a folder that may not be changed stays, and preparing still succeeds.
+    let dir = fresh_dir();
+    let stuck = dir.join("sessions").join("old.1");
+    fs::create_dir_all(&stuck).unwrap();
+    fs::write(stuck.join("x"), "x").unwrap();
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
+    let removable = fs::remove_file(stuck.join("x")).is_ok();
+    if !removable {
+        prepare_instructions(&dir).unwrap();
+        assert!(stuck.join("x").exists());
+    }
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_session_folder_is_written_and_removed() {
+    let dir = fresh_dir();
+    prepare_instructions(&dir).unwrap();
+    let folder = session_folder(&dir, &SessionId::new(), 4);
+    let setup = SessionSetup {
+        role: ToolRole::Child,
+        instructions: "the session's text".to_owned(),
+    };
+    write_session_folder(&folder, &setup).unwrap();
+    assert_eq!(
+        fs::read_to_string(folder.join(INSTRUCTIONS_FILE)).unwrap(),
+        "the session's text"
+    );
+    remove_session_folder(&folder).unwrap();
+    assert!(!folder.exists());
+    // A folder that is gone already is no error.
+    remove_session_folder(&folder).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_session_folder_that_cannot_be_written_or_removed_is_an_error() {
+    let dir = fresh_dir();
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("sessions"), "a file, not a folder").unwrap();
+    let folder = session_folder(&dir, &SessionId::new(), 1);
+    let setup = SessionSetup::for_role(ToolRole::Plain);
+    assert!(write_session_folder(&folder, &setup).is_err());
+    assert!(remove_session_folder(&folder).is_err());
+    // A file that cannot be replaced fails too, and leaves nothing beside it.
+    fs::remove_file(dir.join("sessions")).unwrap();
+    fs::create_dir_all(folder.join(INSTRUCTIONS_FILE)).unwrap();
+    assert!(write_session_folder(&folder, &setup).is_err());
+    let left: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [INSTRUCTIONS_FILE]);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -785,7 +805,23 @@ fn only_a_file_that_is_there_and_stays_is_worth_a_warning() {
 }
 
 #[test]
-fn every_instructions_folder_is_written_once_and_the_failed_ones_are_returned() {
+fn only_an_entry_that_is_there_and_stays_is_worth_a_warning() {
+    let dir = fresh_dir();
+    fs::create_dir_all(dir.join("folder").join("inner")).unwrap();
+    fs::write(dir.join("file"), "old").unwrap();
+    assert!(remove_any(&dir.join("folder")).is_none());
+    assert!(!dir.join("folder").exists());
+    assert!(remove_any(&dir.join("file")).is_none());
+    assert!(!dir.join("file").exists());
+    assert!(remove_any(&dir.join("missing")).is_none());
+    // A path through a file is no entry that could be removed.
+    fs::write(dir.join("blocker"), "a file, not a folder").unwrap();
+    assert!(remove_any(&dir.join("blocker").join("x")).is_some());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn every_instructions_folder_is_prepared_once_and_the_failed_ones_are_returned() {
     let good = fresh_dir();
     let blocker = fresh_dir();
     fs::write(&blocker, "a file, not a folder").unwrap();
@@ -809,8 +845,21 @@ fn every_instructions_folder_is_written_once_and_the_failed_ones_are_returned() 
             Err(SessionFailure::Unresolved("missing".to_owned())),
         ),
     ]);
-    assert_eq!(write_every_instructions(&backends), HashSet::from([bad]));
-    assert!(good.join("plain").join(INSTRUCTIONS_FILE).is_file());
+    let mut prepared = HashSet::new();
+    assert_eq!(
+        prepare_every_instructions(&backends, &mut prepared),
+        HashSet::from([bad])
+    );
+    assert!(good.join("sessions").is_dir());
+    assert_eq!(prepared, HashSet::from([good.clone()]));
+    // A folder this run prepared before keeps the folders of its open connections.
+    let open = good.join("sessions").join("open.1");
+    fs::create_dir_all(&open).unwrap();
+    prepare_every_instructions(&backends, &mut prepared);
+    assert!(open.is_dir());
+    // One it did not empties them.
+    prepare_every_instructions(&backends, &mut HashSet::new());
+    assert!(!open.exists());
     fs::remove_dir_all(good).unwrap();
     fs::remove_file(blocker).unwrap();
 }
@@ -1071,7 +1120,7 @@ fn a_reconfigure_after_the_runtime_stopped_does_nothing() {
 }
 
 #[test]
-fn a_reconfigure_writes_the_new_instructions_folders_before_later_opens() {
+fn a_reconfigure_prepares_the_new_instructions_folders_before_later_opens() {
     let dir = fresh_dir();
     let (backend, mut events) = AcpBackend::start(
         missing_agent(),
@@ -1086,7 +1135,7 @@ fn a_reconfigure_writes_the_new_instructions_folders_before_later_opens() {
         .reconfigure(HashMap::from([(claude(), Ok(config))]));
     let session = SessionId::new();
     create(&backend, 1, &session);
-    // The adapter cannot start, so the open fails; the folder was written before it ran.
+    // The adapter cannot start, so the open fails; the folder was prepared before it ran.
     assert!(matches!(
         next_event(&mut events),
         Some(BackendEvent::RequestFailed {
@@ -1094,7 +1143,7 @@ fn a_reconfigure_writes_the_new_instructions_folders_before_later_opens() {
             ..
         })
     ));
-    assert!(dir.join("plain").join(INSTRUCTIONS_FILE).is_file());
+    assert!(dir.join("sessions").is_dir());
     backend.shutdown();
     fs::remove_dir_all(dir).unwrap();
 }
@@ -1113,11 +1162,12 @@ fn a_poisoned_lock_still_yields_its_data() {
 }
 
 #[test]
-fn instructions_come_with_geminis_files() {
+fn a_session_folder_comes_with_geminis_files() {
     let dir = fresh_dir().join("agent-instructions");
-    write_instructions(&dir).unwrap();
+    prepare_instructions(&dir).unwrap();
     for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
-        let folder = dir.join(role_folder(role));
+        let folder = session_folder(&dir, &SessionId::new(), 1);
+        write_session_folder(&folder, &SessionSetup::for_role(role)).unwrap();
         let settings: serde_json::Value =
             serde_json::from_slice(&fs::read(folder.join("gemini-settings.json")).unwrap())
                 .unwrap();
@@ -1131,9 +1181,10 @@ fn instructions_come_with_geminis_files() {
             crate::agent::gemini::policy_content(role),
             "{role:?}"
         );
+        if role == ToolRole::Orchestrator {
+            assert!(policy.contains(r#"decision = "deny""#));
+        }
     }
-    let orchestrator = fs::read_to_string(dir.join("orchestrator/gemini-policy.toml")).unwrap();
-    assert!(orchestrator.contains(r#"decision = "deny""#));
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
@@ -1312,7 +1363,7 @@ fn closing_a_session_forgets_its_token_before_the_close_is_queued() {
             session.clone(),
             &claude(),
             Path::new("/work"),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .unwrap();
     assert!(lock(&endpoints.0).is_empty(), "an open forgot a token");

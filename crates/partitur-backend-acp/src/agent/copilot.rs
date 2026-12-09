@@ -29,10 +29,10 @@
 //!   exclusion added ([`with_exclusion`]).
 //! - [`AgentProfile::holds_prompts`]: a prompt is held while an earlier one is unanswered, as
 //!   Copilot cancels the earlier one when a prompt arrives before it was answered.
-//! - [`AgentProfile::process_env`]: when the config has an instructions folder, the process
-//!   starts with the folder of its session's role in it named in [`INSTRUCTIONS_DIRS_VAR`]
-//!   (`role_folder`), after the folders the configured
-//!   environment, else Partitur's own, already names there ([`instructions_dirs`]).
+//! - [`AgentProfile::process_env`]: when the session's instructions were written to a folder
+//!   of its connection ([`ProcessStart::instructions`]), the process starts with that folder
+//!   named in [`INSTRUCTIONS_DIRS_VAR`], after the folders the configured environment, else
+//!   Partitur's own, already names there ([`instructions_dirs`]).
 //! - [`AgentProfile::initialize_meta`]: the `initialize` carries the opt-in ([`opt_in`]), the
 //!   `_meta` of the client capabilities that asks Copilot for its session events.
 //!
@@ -49,7 +49,6 @@ use agent_client_protocol::v2::schema as two;
 use serde_json::Value;
 
 use super::{AgentProfile, ProcessStart, partitur_tool_name};
-use crate::runtime::role_folder;
 
 /// The name GitHub Copilot CLI gives itself in its `initialize` answer.
 const COPILOT_AGENT_NAME: &str = "Copilot";
@@ -88,14 +87,14 @@ impl AgentProfile for Copilot {
     }
 
     fn process_env(&self, start: &ProcessStart<'_>) -> Vec<(String, String)> {
-        let Some(dir) = &start.config.instructions_dir else {
+        let Some(folder) = start.instructions else {
             return Vec::new();
         };
         let var = INSTRUCTIONS_DIRS_VAR;
         let configured = start.configured(var);
         vec![(
             var.to_owned(),
-            instructions_dirs(configured.as_deref(), &dir.join(role_folder(start.role))),
+            instructions_dirs(configured.as_deref(), folder),
         )]
     }
 

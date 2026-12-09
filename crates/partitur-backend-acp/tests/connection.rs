@@ -117,15 +117,15 @@ impl Fake {
     /// Creates a session in `role` and checks that it was reported with the fake's id and
     /// config.
     fn create_as(&mut self, role: ToolRole) -> SessionId {
+        self.create_with(SessionSetup::for_role(role))
+    }
+
+    /// Creates a session with `setup` and checks that it was reported with the fake's id and
+    /// config.
+    fn create_with(&mut self, setup: SessionSetup) -> SessionId {
         let session = SessionId::new();
         self.backend
-            .new_session(
-                RequestId(1),
-                session.clone(),
-                &claude(),
-                cwd(),
-                SessionSetup::for_role(role),
-            )
+            .new_session(RequestId(1), session.clone(), &claude(), cwd(), setup)
             .expect("the create is queued");
         assert_eq!(
             self.next(),
@@ -1014,7 +1014,7 @@ fn a_running_session_keeps_its_adapter_across_a_reconfigure() {
             later.clone(),
             &backend("a"),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
     assert_eq!(fake.next(), not_configured(RequestId(2), &later, "a"));
@@ -1043,7 +1043,7 @@ fn a_reconfigure_before_the_deferred_resolution_wins() {
             session.clone(),
             &backend("a"),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
     assert_eq!(fake.next(), not_configured(RequestId(2), &session, "a"));
@@ -2664,6 +2664,25 @@ fn unwritable_dir() -> (PathBuf, PathBuf) {
     (blocker.join("agent-instructions"), blocker)
 }
 
+/// The folder under `dir` that holds the instructions of `session`'s connection `generation`,
+/// the backend counting its connections from 0.
+fn session_folder(dir: &Path, session: &SessionId, generation: u64) -> PathBuf {
+    dir.join("sessions").join(format!("{session}.{generation}"))
+}
+
+/// Waits until `path` is gone, failing the test when it is still there after [`WAIT`].
+fn wait_until_gone(path: &Path) {
+    let started = Instant::now();
+    while path.exists() {
+        assert!(
+            started.elapsed() < WAIT,
+            "{} is still there",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn the_instructions_folder_reaches_the_agent() {
     let root = fresh_dir();
@@ -2674,7 +2693,7 @@ fn the_instructions_folder_reaches_the_agent() {
     let mut fake = Fake::with(only_claude(config));
     let (session, _) = create_on_copilot(&mut fake);
     fake.prompt(&session);
-    let dir = dir.join("plain");
+    let dir = session_folder(&dir, &session, 0);
     let dir = dir.display();
     assert_eq!(
         fake.take(3),
@@ -2752,10 +2771,80 @@ fn a_written_instructions_folder_brings_no_notice() {
     let (session, _) = create_on_copilot(&mut fake);
     assert_nothing_more(&mut fake, &session);
     assert!(
-        root.join("agent-instructions")
-            .join("plain")
+        session_folder(&root.join("agent-instructions"), &session, 0)
             .join("partitur.instructions.md")
             .is_file()
+    );
+    std::fs::remove_dir_all(root).expect("the folder is removed");
+}
+
+#[test]
+fn a_session_folder_holds_the_setups_instructions_while_open() {
+    let root = fresh_dir();
+    let dir = root.join("agent-instructions");
+    let mut agent = fake_agent("happy", Vec::new());
+    agent.instructions_dir = Some(dir.clone());
+    let mut fake = Fake::with(only_claude(agent));
+    let session = fake.create_with(SessionSetup {
+        role: ToolRole::Child,
+        instructions: "the session's own text".to_owned(),
+    });
+    let folder = session_folder(&dir, &session, 0);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("partitur.instructions.md"))
+            .expect("the session's instructions are written"),
+        "the session's own text"
+    );
+    fake.backend
+        .close_session(session)
+        .expect("the close is queued");
+    wait_until_gone(&folder);
+    assert!(dir.join("sessions").is_dir());
+    std::fs::remove_dir_all(root).expect("the folder is removed");
+}
+
+#[test]
+fn an_ending_connection_leaves_a_newer_ones_folder() {
+    let root = fresh_dir();
+    let dir = root.join("agent-instructions");
+    let mut agent = fake_agent("happy", Vec::new());
+    agent.instructions_dir = Some(dir.clone());
+    let mut fake = Fake::with(only_claude(agent));
+    let session = SessionId::new();
+    fake.create_on(RequestId(1), &session, &claude(), "fake-1");
+    let first = session_folder(&dir, &session, 0);
+    assert!(first.join("partitur.instructions.md").is_file());
+    // Reopening the session replaces its connection, which closes the first one.
+    fake.create_on(RequestId(2), &session, &claude(), "fake-1");
+    wait_until_gone(&first);
+    assert_eq!(
+        std::fs::read_to_string(session_folder(&dir, &session, 1).join("partitur.instructions.md"))
+            .expect("the newer connection's instructions stay"),
+        partitur_core::tool_instructions(ToolRole::Plain)
+    );
+    std::fs::remove_dir_all(root).expect("the folder is removed");
+}
+
+#[test]
+fn an_unwritable_session_folder_marks_the_session_uninstructed() {
+    let root = fresh_dir();
+    let dir = root.join("agent-instructions");
+    let mut agent = fake_agent("happy", Vec::new());
+    agent.instructions_dir = Some(dir.clone());
+    let mut fake = Fake::with(only_claude(agent));
+    // The first session shows the folder was prepared, and brings no notice.
+    let prepared = fake.create();
+    assert_nothing_more_on_v2(&mut fake, &prepared);
+    let sessions = dir.join("sessions");
+    std::fs::remove_dir_all(&sessions).expect("the sessions folder is removed");
+    std::fs::write(&sessions, "a file, not a folder").expect("the blocker is written");
+    let session = fake.create();
+    assert_eq!(
+        fake.next(),
+        update(
+            &session,
+            AgentUpdate::Notice(UNINSTRUCTED_NOTICE.to_owned())
+        )
     );
     std::fs::remove_dir_all(root).expect("the folder is removed");
 }
@@ -2901,7 +2990,7 @@ fn generic_v1_agent_still_gets_the_instructions_folder() {
     let mut fake = Fake::with(only_claude(config));
     let (session, _) = create_on_copilot(&mut fake);
     fake.prompt(&session);
-    let dir = dir.join("plain");
+    let dir = session_folder(&dir, &session, 0);
     let dir = dir.display();
     assert_eq!(
         fake.take(3),
@@ -3204,15 +3293,16 @@ fn the_tool_guard_outlives_a_running_adapter() {
 }
 
 /// What the fake agent playing `records-opening` under the name `name`, or under its own when
-/// `None`, logs when a session in `role` is created on it, and then when one is loaded on it.
-fn opening_log(name: Option<&str>, role: ToolRole) -> Vec<String> {
+/// `None`, logs when a session with `setup` is created on it, and then when one is loaded on
+/// it.
+fn opening_log(name: Option<&str>, setup: &SessionSetup) -> Vec<String> {
     let log = method_log();
     let mut env = vec![(LOG_VAR.to_owned(), log.display().to_string())];
     if let Some(name) = name {
         env.push((AGENT_NAME_VAR.to_owned(), name.to_owned()));
     }
     let mut fake = Fake::with(only_claude(fake_agent("records-opening", env)));
-    fake.create_as(role);
+    fake.create_with(setup.clone());
     fake.backend
         .load_session(
             RequestId(2),
@@ -3220,7 +3310,7 @@ fn opening_log(name: Option<&str>, role: ToolRole) -> Vec<String> {
             &claude(),
             &BackendSessionId::new("fake-1"),
             cwd(),
-            SessionSetup::for_role(role),
+            setup.clone(),
         )
         .expect("the load is queued");
     assert!(matches!(fake.next(), BackendEvent::SessionLoaded { .. }));
@@ -3232,24 +3322,25 @@ fn opening_log(name: Option<&str>, role: ToolRole) -> Vec<String> {
 #[test]
 fn a_generic_agent_is_opened_without_a_system_prompt() {
     assert_eq!(
-        opening_log(Some("Other"), ToolRole::Plain),
+        opening_log(Some("Other"), &SessionSetup::for_role(ToolRole::Plain)),
         ["session/new", "session/resume"]
     );
 }
 
 #[test]
-fn claudes_adapter_is_opened_with_the_instructions_of_the_sessions_role() {
-    for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
-        let append = format!(
-            "systemPrompt.append {}",
-            serde_json::json!(partitur_core::tool_instructions(role))
-        );
-        assert_eq!(
-            opening_log(None, role),
-            ["session/new", &append, "session/resume", &append],
-            "{role:?}"
-        );
-    }
+fn claudes_adapter_is_opened_with_the_sessions_text() {
+    let setup = SessionSetup {
+        role: ToolRole::Child,
+        instructions: "the child's own text".to_owned(),
+    };
+    let append = format!(
+        "systemPrompt.append {}",
+        serde_json::json!("the child's own text")
+    );
+    assert_eq!(
+        opening_log(None, &setup),
+        ["session/new", &append, "session/resume", &append]
+    );
 }
 
 /// The line the fake v1 agent's `opencode-` scripts log their `OPENCODE_CONFIG_CONTENT` on.
@@ -3593,7 +3684,7 @@ fn google(script: &str, log: &Path, env: Vec<(String, String)>) -> Fake {
 /// Like [`google`], with `args` as the backend's arguments, the script's name first.
 fn google_with_args(args: &[&str], log: &Path, env: Vec<(String, String)>) -> Fake {
     let dir = instructions_beside(log);
-    partitur_backend_acp::write_instructions(&dir).expect("the instructions are written");
+    partitur_backend_acp::prepare_instructions(&dir).expect("the instructions folder is prepared");
     google_instructed_in(args, log, env, dir)
 }
 
@@ -3634,7 +3725,13 @@ fn create_on_gemini(fake: &mut Fake) -> (SessionId, Vec<ConfigOption>) {
 fn create_on_google_as(fake: &mut Fake, role: ToolRole) -> (SessionId, Vec<ConfigOption>) {
     let session = SessionId::new();
     fake.backend
-        .new_session(RequestId(1), session.clone(), &claude(), cwd(), role)
+        .new_session(
+            RequestId(1),
+            session.clone(),
+            &claude(),
+            cwd(),
+            SessionSetup::for_role(role),
+        )
         .expect("the create is queued");
     let BackendEvent::SessionCreated {
         request,
@@ -3742,7 +3839,7 @@ fn gemini_is_switched_to_asking_without_a_notice() {
 }
 
 #[test]
-fn gemini_gets_its_roles_settings() {
+fn gemini_gets_the_settings_of_its_sessions_folder() {
     let log = method_log();
     let mut fake = google("gemini-asks", &log, vec![]);
     create_on_gemini(&mut fake);
@@ -3751,8 +3848,19 @@ fn gemini_gets_its_roles_settings() {
         .iter()
         .find_map(|line| line.strip_prefix(GEMINI_SETTINGS_PATH_LINE))
         .expect("the settings path is logged");
-    let file = Path::new("plain").join("gemini-settings.json");
-    assert!(Path::new(path).ends_with(&file), "{path}");
+    // The settings file is the one in the connection's own folder.
+    let path = Path::new(path);
+    assert_eq!(
+        path.file_name(),
+        Some("gemini-settings.json".as_ref()),
+        "{}",
+        path.display()
+    );
+    let above = path
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name);
+    assert_eq!(above, Some("sessions".as_ref()), "{}", path.display());
     let content = lines
         .iter()
         .find_map(|line| line.strip_prefix(GEMINI_SETTINGS_LINE))
@@ -4000,7 +4108,7 @@ fn a_resumed_antigravity_session_gets_no_instructions() {
             &claude(),
             &BackendSessionId::new("gm-1"),
             cwd(),
-            ToolRole::Plain,
+            SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the load is queued");
     let loaded = fake.next();

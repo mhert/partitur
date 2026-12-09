@@ -27,11 +27,15 @@
 //! guard of whoever does and drops it only after every adapter was told to stop and the runtime
 //! thread ended.
 //!
-//! Once the backends are known, and before any session's adapter starts, the runtime writes
-//! Partitur's tool instructions into each backend's instructions folder, once per folder, with
-//! [`write_instructions`]. A folder that cannot be written is logged, and every session opened
-//! on a backend using it is told so with a notice once it is reported. The file earlier
-//! versions shared directly in the folder is removed, and only logged when it cannot be.
+//! Once the backends are known, and before any session's adapter starts, the runtime prepares
+//! each backend's instructions folder, once per folder, with [`prepare_instructions`]: it
+//! empties the folder's `sessions/` of what an earlier run left there and removes the
+//! per-role folders and the shared file earlier versions wrote, only logging what cannot be
+//! removed. Each connection then writes its session's system-prompt text to a folder of its
+//! own under `sessions/` ([`session_folder`]) before its adapter starts, names it to the
+//! adapter, and removes it once it ended, so a newer connection of the same session keeps its
+//! own. A folder that cannot be prepared, or a connection's folder that cannot be written, is
+//! logged, and the session is told so with a notice once it is reported.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -47,7 +51,7 @@ use futures::channel::mpsc as event_channel;
 use partitur_core::{
     AgentUpdate, Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigId,
     ConfigValueId, PermissionId, PermissionOptionId, PromptContent, RequestId, SessionFailure,
-    SessionId, SessionSetup, ToolEndpoint, ToolEndpoints, ToolRole,
+    SessionId, SessionSetup, ToolEndpoint, ToolEndpoints,
 };
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
@@ -89,7 +93,12 @@ type Backends = HashMap<BackendId, Result<Arc<AcpConfig>, SessionFailure>>;
 
 /// The number the runtime gives every connection it opens, so a session's newer connection
 /// is told apart from the one it replaced.
-type Generation = u64;
+pub(crate) type Generation = u64;
+
+/// The folder under an instructions folder that holds one folder per open connection.
+pub(crate) const SESSIONS_FOLDER: &str = "sessions";
+/// The per-role folders earlier versions wrote under an instructions folder.
+pub(crate) const ROLE_FOLDERS: [&str; 3] = ["plain", "orchestrator", "child"];
 
 /// A session's current connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,6 +212,11 @@ impl Reporter {
     /// The session this connection belongs to.
     pub(crate) fn session(&self) -> &SessionId {
         &self.session
+    }
+
+    /// This connection's number.
+    pub(crate) fn generation(&self) -> Generation {
+        self.generation
     }
 
     /// This connection's entry in `registry`, while it is the session's current one.
@@ -336,56 +350,56 @@ pub enum AcpError {
     Instructions(#[source] io::Error),
 }
 
-/// The folder under the instructions folder that holds the instructions of a session in `role`.
+/// The folder under the instructions folder `dir` that holds the instructions of `session`'s
+/// connection `generation`: `sessions/<session>.<generation>`.
 #[must_use]
-pub(crate) fn role_folder(role: ToolRole) -> &'static str {
-    match role {
-        ToolRole::Plain => "plain",
-        ToolRole::Orchestrator => "orchestrator",
-        ToolRole::Child => "child",
-    }
+pub(crate) fn session_folder(dir: &Path, session: &SessionId, generation: Generation) -> PathBuf {
+    dir.join(SESSIONS_FOLDER)
+        .join(format!("{session}.{generation}"))
 }
 
-/// Writes Partitur's tool instructions for each role to [`INSTRUCTIONS_FILE`] in that role's
-/// folder under `dir` ([`role_folder`]), creating the folders first, and then removes the file
-/// all roles once shared directly in `dir`. Beside it go Gemini CLI's settings and policy for
-/// the role (`gemini::SETTINGS_FILE`, `gemini::POLICY_FILE`), the settings built over the file
-/// `GEMINI_CLI_SYSTEM_SETTINGS_PATH` names in Partitur's own environment, else the platform's
-/// own Gemini CLI system settings (`gemini::base_settings_path`), when that file is there and
-/// holds JSON. A warning is logged when the platform's system admin policies folder holds
-/// `.toml` files, as Gemini CLI then ignores the policy written here. A file
-/// that already holds its contents is left alone, so its modification time tells when they
-/// last changed; a changed one is written beside it and renamed over it, so an agent starting
-/// meanwhile never reads half of it. An old shared file that cannot be removed is only logged:
-/// no agent is pointed at it any more.
+/// Prepares the instructions folder `dir` for the sessions' folders: creates its `sessions/`
+/// and empties it of every connection's folder an earlier run left behind, then removes the
+/// per-role folders and the file all roles once shared directly in `dir`, which earlier
+/// versions wrote. What cannot be removed is only logged: no agent is pointed at it any more.
+/// It also logs a warning when the platform's Gemini CLI system settings cannot be used, and
+/// when the platform's system admin policies folder holds `.toml` files, as Gemini CLI then
+/// ignores the policy written into a session's folder ([`write_session_folder`]).
 ///
 /// # Errors
 ///
-/// Returns [`AcpError::Instructions`] when a folder cannot be created or a file cannot be
-/// written.
-pub fn write_instructions(dir: &Path) -> Result<(), AcpError> {
+/// Returns [`AcpError::Instructions`] when `sessions/` cannot be created or read.
+pub fn prepare_instructions(dir: &Path) -> Result<(), AcpError> {
+    prepare_folder(dir, true)
+}
+
+/// Prepares the instructions folder `dir` as [`prepare_instructions`] does, emptying its
+/// `sessions/` only when `clear` says so.
+///
+/// # Errors
+///
+/// Returns [`AcpError::Instructions`] when `sessions/` cannot be created or read.
+fn prepare_folder(dir: &Path, clear: bool) -> Result<(), AcpError> {
     let path = gemini::base_settings_path(std::env::var_os(gemini::SETTINGS_VAR));
-    let platform = platform_settings(&path, fs::read(&path));
+    platform_settings(&path, fs::read(&path));
     warn_of_admin_policies(&gemini::platform_policies_dir());
-    for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
-        let folder = dir.join(role_folder(role));
-        fs::create_dir_all(&folder).map_err(AcpError::Instructions)?;
-        let files = [
-            (
-                INSTRUCTIONS_FILE,
-                partitur_core::tool_instructions(role).clone(),
-            ),
-            (
-                gemini::SETTINGS_FILE,
-                gemini::settings_content(platform.as_ref(), &folder),
-            ),
-            (gemini::POLICY_FILE, gemini::policy_content(role)),
-        ];
-        for (name, contents) in files {
-            let file = folder.join(name);
-            if fs::read(&file).ok().as_deref() != Some(contents.as_bytes()) {
-                replace(&file, contents.as_bytes()).map_err(AcpError::Instructions)?;
+    let sessions = dir.join(SESSIONS_FOLDER);
+    fs::create_dir_all(&sessions).map_err(AcpError::Instructions)?;
+    if clear {
+        let stale = fs::read_dir(&sessions).map_err(AcpError::Instructions)?;
+        for entry in stale.flatten() {
+            let path = entry.path();
+            if let Some(error) = remove_any(&path) {
+                let shown = path.display();
+                tracing::warn!(folder = %shown, error = %error, "failed to remove stale instructions");
             }
+        }
+    }
+    for role in ROLE_FOLDERS {
+        let folder = dir.join(role);
+        if let Some(error) = remove_any(&folder) {
+            let shown = folder.display();
+            tracing::warn!(folder = %shown, error = %error, "failed to remove old instructions");
         }
     }
     let old = dir.join(INSTRUCTIONS_FILE);
@@ -394,6 +408,62 @@ pub fn write_instructions(dir: &Path) -> Result<(), AcpError> {
         tracing::warn!(file = %shown, error = %error, "failed to remove the old shared instructions");
     }
     Ok(())
+}
+
+/// Writes a connection's `folder` for a session opened with `setup`, creating the folder
+/// first: the setup's instructions to [`INSTRUCTIONS_FILE`], and beside them Gemini CLI's
+/// settings and policy for the setup's role (`gemini::SETTINGS_FILE`, `gemini::POLICY_FILE`).
+/// The settings are built over the file `GEMINI_CLI_SYSTEM_SETTINGS_PATH` names in Partitur's
+/// own environment, else the platform's own Gemini CLI system settings
+/// (`gemini::base_settings_path`), when that file is there and holds a JSON object; what is
+/// wrong with it was logged when the instructions folder was prepared. Each file is written
+/// beside its place and renamed into it, so an agent never reads half of it.
+///
+/// # Errors
+///
+/// Returns the error of creating the folder or writing a file.
+pub(crate) fn write_session_folder(folder: &Path, setup: &SessionSetup) -> io::Result<()> {
+    fs::create_dir_all(folder)?;
+    let path = gemini::base_settings_path(std::env::var_os(gemini::SETTINGS_VAR));
+    let platform = settings_in(fs::read(&path)).ok().flatten();
+    let files = [
+        (INSTRUCTIONS_FILE, setup.instructions.clone()),
+        (
+            gemini::SETTINGS_FILE,
+            gemini::settings_content(platform.as_ref(), folder),
+        ),
+        (gemini::POLICY_FILE, gemini::policy_content(setup.role)),
+    ];
+    for (name, contents) in files {
+        replace(&folder.join(name), contents.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Removes a connection's `folder` with everything in it; one that is gone already is no
+/// error.
+///
+/// # Errors
+///
+/// Returns the error of removing a folder that is there.
+pub(crate) fn remove_session_folder(folder: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
+/// Removes `path`, a folder with everything in it or a file, and returns why it could not
+/// when it is there.
+fn remove_any(path: &Path) -> Option<io::Error> {
+    let removed = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(error) => Err(error),
+    };
+    removed
+        .err()
+        .filter(|error| error.kind() != io::ErrorKind::NotFound)
 }
 
 /// The platform's Gemini CLI system settings from `read`, the result of reading them from
@@ -474,9 +544,13 @@ fn replace(file: &Path, contents: &[u8]) -> io::Result<()> {
     written
 }
 
-/// Writes the instructions into every folder the configs in `backends` name, once each, and
-/// returns the folders that could not be written, each logged.
-fn write_every_instructions(backends: &Backends) -> HashSet<PathBuf> {
+/// Prepares every instructions folder the configs in `backends` name, once each, emptying the
+/// `sessions/` only of a folder not in `prepared`, the folders this run prepared before, and
+/// adds each folder prepared to it. Returns the folders that could not be prepared, each logged.
+fn prepare_every_instructions(
+    backends: &Backends,
+    prepared: &mut HashSet<PathBuf>,
+) -> HashSet<PathBuf> {
     let folders: HashSet<&PathBuf> = backends
         .values()
         .filter_map(|config| config.as_ref().ok()?.instructions_dir.as_ref())
@@ -484,7 +558,11 @@ fn write_every_instructions(backends: &Backends) -> HashSet<PathBuf> {
     folders
         .into_iter()
         .filter(|dir| {
-            write_instructions(dir)
+            let clear = !prepared.contains(*dir);
+            prepare_folder(dir, clear)
+                .inspect(|()| {
+                    prepared.insert((*dir).clone());
+                })
                 .inspect_err(|error| {
                     let shown = dir.display();
                     let source = std::error::Error::source(error);
@@ -492,7 +570,7 @@ fn write_every_instructions(backends: &Backends) -> HashSet<PathBuf> {
                         dir = %shown,
                         error = %error,
                         source = ?source,
-                        "failed to write Partitur's instructions"
+                        "failed to prepare Partitur's instructions folder"
                     );
                 })
                 .is_err()
@@ -756,7 +834,9 @@ impl AcpBackend {
 
     /// Queues opening `start` on `backend`, with the place of its tools.
     fn open(&self, backend: &BackendId, start: SessionStart) -> Result<(), BackendError> {
-        let tools = self.tool_endpoint.endpoint(&start.session, start.setup.role);
+        let tools = self
+            .tool_endpoint
+            .endpoint(&start.session, start.setup.role);
         self.send(Command::Open {
             backend: backend.clone(),
             start,
@@ -922,7 +1002,7 @@ impl Sessions {
     /// which silences an older one, routes the session's commands to a new task running
     /// the connection, and remembers the task's owner. Replacing the older connection's
     /// route drops its sender, which closes it. `uninstructed` says the backend's
-    /// instructions folder could not be written, so the session tells the user.
+    /// instructions folder could not be prepared, so the session tells the user.
     fn spawn_session(
         &mut self,
         connections: &Connections,
@@ -968,13 +1048,16 @@ struct Held {
 /// The runtime's main loop: spawns a task per opened session, routes commands to it and
 /// settles tasks as they end. Opens are held until `resolution` delivers the backends and
 /// then run in the order they arrived; a sender dropped without a resolution resolves no
-/// backend. The backends' instructions folders are written as soon as they are known, on a
+/// backend. The backends' instructions folders are prepared as soon as they are known, on a
 /// blocking thread so a slow data folder holds up none of the runtime's other tasks, and a
-/// session on a backend whose folder could not be written is opened to tell the user so.
-/// [`Command::Reconfigure`] replaces the backends, and their folders, for every later open; it
-/// also ends the wait for a pending resolution, which is then ignored. After
-/// [`Command::Shutdown`] (or once the backend is gone) it closes every session and waits up to
-/// [`SHUTDOWN_GRACE`] for their tasks; no task runs before the backends are resolved, so a shutdown before then ends the loop at once and drops the held opens.
+/// session on a backend whose folder could not be prepared is opened to tell the user so.
+/// A folder's `sessions/` is emptied only the first time the runtime prepares it, so that the
+/// folders of connections still open survive. [`Command::Reconfigure`] replaces the backends,
+/// and their folders, for every later open; it also ends the wait for a pending resolution,
+/// which is then ignored. After [`Command::Shutdown`] (or once the backend is gone) it closes
+/// every session and waits up to [`SHUTDOWN_GRACE`] for their tasks; no task runs before the
+/// backends are resolved, so a shutdown before then ends the loop at once and drops the held
+/// opens.
 async fn run(
     mut commands: mpsc::UnboundedReceiver<Command>,
     mut resolution: oneshot::Receiver<Resolution>,
@@ -982,8 +1065,10 @@ async fn run(
     connections: Connections,
 ) {
     let mut backends: Option<Backends> = None;
-    // The instructions folders that could not be written, known with the backends.
+    // The instructions folders that could not be prepared, known with the backends.
     let mut unwritten = HashSet::new();
+    // The instructions folders this run prepared, whose `sessions/` it empties no more.
+    let mut prepared = HashSet::new();
     let mut held = VecDeque::new();
     let mut sessions = Sessions::default();
     // Set once shutdown began: the moment the remaining sessions are abandoned.
@@ -1031,7 +1116,7 @@ async fn run(
                     tracing::error!("resolving the ACP backends failed, none is configured");
                     Resolution::new()
                 });
-                let (resolved, failed) = take_backends(resolved).await;
+                let (resolved, failed) = take_backends(resolved, &mut prepared).await;
                 unwritten = failed;
                 backends = Some(resolved);
             }
@@ -1041,7 +1126,7 @@ async fn run(
                 }
                 Some(Command::Reconfigure(resolution)) => {
                     // Known backends end the wait for a pending resolution, which is ignored.
-                    let (resolved, failed) = take_backends(resolution).await;
+                    let (resolved, failed) = take_backends(resolution, &mut prepared).await;
                     unwritten = failed;
                     backends = Some(resolved);
                 }
@@ -1065,19 +1150,29 @@ async fn run(
     }
 }
 
-/// Turns `resolution` into the backends the runtime keeps and writes their instructions
+/// Turns `resolution` into the backends the runtime keeps and prepares their instructions
 /// folders, on a blocking thread so a slow data folder holds up none of the runtime's other
-/// tasks; returns the backends and the folders that could not be written.
-async fn take_backends(resolution: Resolution) -> (Backends, HashSet<PathBuf>) {
+/// tasks; `prepared` holds the folders this run prepared before, whose open connections'
+/// folders are kept, and gains the ones prepared now. Returns the backends and the folders that
+/// could not be prepared.
+async fn take_backends(
+    resolution: Resolution,
+    prepared: &mut HashSet<PathBuf>,
+) -> (Backends, HashSet<PathBuf>) {
     let backends: Backends = resolution
         .into_iter()
         .map(|(id, config)| (id, config.map(Arc::new)))
         .collect();
     let written = backends.clone();
-    // The writes cannot panic, so the blocking task always returns its folders.
-    let unwritten = tokio::task::spawn_blocking(move || write_every_instructions(&written))
-        .await
-        .unwrap_or_default();
+    let mut known = prepared.clone();
+    // Preparing cannot panic, so the blocking task always returns its folders.
+    let (unwritten, known) = tokio::task::spawn_blocking(move || {
+        let unwritten = prepare_every_instructions(&written, &mut known);
+        (unwritten, known)
+    })
+    .await
+    .unwrap_or_else(|_| (HashSet::new(), prepared.clone()));
+    *prepared = known;
     (backends, unwritten)
 }
 

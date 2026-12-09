@@ -169,30 +169,32 @@ fn copilots_initialize_carries_the_opt_in() {
 }
 
 #[test]
-fn the_instructions_folder_follows_the_role() {
+fn the_sessions_instructions_folder_is_named() {
     let config = crate::runtime::AcpConfig {
         instructions_dir: Some(std::path::PathBuf::from("/data/agent-instructions")),
         ..crate::runtime::AcpConfig::default()
     };
     let inherited = |_: &str| Some("/mine".to_owned());
-    let env = Copilot.process_env(&ProcessStart {
+    let tools = partitur_core::ToolEndpoint::default();
+    let folder = Path::new("/data/agent-instructions")
+        .join("sessions")
+        .join("s.1");
+    let start = |instructions| ProcessStart {
         config: &config,
         role: partitur_core::ToolRole::Child,
-        tools: &partitur_core::ToolEndpoint::default(),
+        tools: &tools,
+        instructions,
         inherited: &inherited,
-    });
+    };
     assert_eq!(
-        env,
+        Copilot.process_env(&start(Some(&folder))),
         [(
             INSTRUCTIONS_DIRS_VAR.to_owned(),
-            format!(
-                "/mine,{}",
-                Path::new("/data/agent-instructions")
-                    .join("child")
-                    .display()
-            )
+            format!("/mine,{}", folder.display())
         )]
     );
+    // Without a written folder none is named, whatever the config's folder.
+    assert!(Copilot.process_env(&start(None)).is_empty());
 }
 
 #[test]

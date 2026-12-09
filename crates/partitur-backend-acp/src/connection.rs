@@ -37,7 +37,7 @@
 
 use std::collections::HashMap;
 use std::future::ready;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use agent_client_protocol::v2::schema::{
@@ -529,16 +529,23 @@ pub(crate) fn logged(tools: &ToolEndpoint, line: &str) -> String {
     tools.redacted(line)
 }
 
-/// The adapter process for one session in `role` with its tools at `tools`, with its
-/// child's stderr and the wire logged at `debug`, the session's token taken out of every line
-/// ([`logged`]). Its environment is decided before the agent is known, as every profile needs it
+/// The adapter process for one session in `role` with its tools at `tools` and its
+/// instructions written to the folder `instructions`, if any, with its child's stderr and the
+/// wire logged at `debug`, the session's token taken out of every line ([`logged`]). Its
+/// environment is decided before the agent is known, as every profile needs it
 /// ([`process_env`]), with Partitur's own environment as the inherited one.
-pub(crate) fn transport(config: &AcpConfig, role: ToolRole, tools: &ToolEndpoint) -> AcpAgent {
+pub(crate) fn transport(
+    config: &AcpConfig,
+    role: ToolRole,
+    tools: &ToolEndpoint,
+    instructions: Option<&Path>,
+) -> AcpAgent {
     let inherited = |name: &str| std::env::var(name).ok();
     let env = process_env(&ProcessStart {
         config,
         role,
         tools,
+        instructions,
         inherited: &inherited,
     });
     let agent_config = AcpAgentConfig::new(&config.command)
@@ -590,10 +597,10 @@ pub(crate) struct Opening {
     pub(crate) cwd: PathBuf,
     /// Where the session reaches its tools, and with which token.
     pub(crate) tools: ToolEndpoint,
-    /// The tools the session is offered.
-    pub(crate) role: ToolRole,
-    /// Whether the session's instructions folder could not be written, which the user is told
-    /// once the session is reported.
+    /// What the session is opened with: the tools it is offered and its instructions.
+    pub(crate) setup: Arc<SessionSetup>,
+    /// Whether the session's instructions could not be written to a folder, which the user is
+    /// told once the session is reported.
     pub(crate) uninstructed: bool,
     /// The session's commands, until a client takes them.
     commands: Mutex<Option<mpsc::UnboundedReceiver<SessionCommand>>>,
@@ -603,14 +610,14 @@ pub(crate) struct Opening {
 
 impl Opening {
     /// The opening of the session `request` asks for, as `open` says, in `cwd`, with the tools
-    /// at `tools` offered to `role`, and its `commands`; `uninstructed` when its
+    /// at `tools` and the instructions of `setup`, and its `commands`; `uninstructed` when its
     /// instructions folder could not be written.
     pub(crate) fn new(
         request: RequestId,
         open: Open,
         cwd: PathBuf,
         tools: ToolEndpoint,
-        role: ToolRole,
+        setup: Arc<SessionSetup>,
         uninstructed: bool,
         commands: mpsc::UnboundedReceiver<SessionCommand>,
     ) -> Self {
@@ -619,7 +626,7 @@ impl Opening {
             open,
             cwd,
             tools,
-            role,
+            setup,
             uninstructed,
             commands: Mutex::new(Some(commands)),
             ending: Mutex::new(None),
@@ -662,7 +669,7 @@ impl Opening {
                 url: tools_url.to_owned(),
                 token: "token".to_owned(),
             },
-            role: ToolRole::Plain,
+            setup: Arc::new(SessionSetup::for_role(ToolRole::Plain)),
             uninstructed,
             commands: Mutex::new(None),
             ending: Mutex::new(None),

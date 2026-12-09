@@ -614,7 +614,7 @@ fn open_failure(
         SessionId::new(),
         backend,
         dir,
-        ToolRole::Plain,
+        partitur_core::SessionSetup::for_role(ToolRole::Plain),
     )
     .unwrap();
     loop {

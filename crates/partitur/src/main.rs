@@ -16,10 +16,11 @@
 //!   not be read, and the settings dialog opens showing the error.
 //! - Projects, sessions and transcripts are kept in the platform's data folder (on Linux
 //!   `~/.local/share/partitur`, on macOS the same folder as the configuration, on Windows
-//!   `%APPDATA%\mhert\partitur\data`). Its `agent-instructions` folder holds Partitur's tool
-//!   instructions, one folder per role, for agents, such as GitHub Copilot CLI, that read them
-//!   from a folder named in `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`; the backend writes it once the
-//!   backends are known.
+//!   `%APPDATA%\mhert\partitur\data`). Its `agent-instructions` folder holds each open
+//!   session's system-prompt text, one folder per connection under `sessions/`, for agents,
+//!   such as GitHub Copilot CLI, that read it from a folder named in
+//!   `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`; the backend clears it once the backends are known and
+//!   writes a session's folder before its agent starts.
 //! - Started on macOS without a terminal, from the Finder or the Dock, Partitur reads the login
 //!   shell's environment in the background ([`shell_env`]) while the window opens. Adapters,
 //!   git and link openers wait for it on their own threads; the backends are resolved once it
