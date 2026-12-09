@@ -674,29 +674,135 @@ fn a_session_folder_is_named_after_the_session_and_its_connection() {
     let dir = Path::new("/data/agent-instructions");
     let session = SessionId::new();
     let first = session_folder(dir, &session, 1);
-    assert_eq!(first, dir.join("sessions").join(format!("{session}.1")));
+    let run = dir.join("sessions").join(std::process::id().to_string());
+    assert_eq!(first, run.join(format!("{session}.1")));
     // A newer connection of the session gets a folder of its own.
     assert_ne!(session_folder(dir, &session, 2), first);
+}
+
+/// The names of the entries in `folder`, sorted.
+fn entries_of(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
 }
 
 #[test]
 fn preparing_clears_stale_session_and_role_folders() {
     let dir = fresh_dir();
-    fs::create_dir_all(dir.join("sessions").join("old.3")).unwrap();
-    fs::write(dir.join("sessions").join("old.3").join("x"), "x").unwrap();
-    fs::write(dir.join("sessions").join("stray"), "x").unwrap();
+    let sessions = dir.join("sessions");
+    // A connection's folder of the layout before run folders, and a stray file, have no lock.
+    fs::create_dir_all(sessions.join("old.3")).unwrap();
+    fs::write(sessions.join("old.3").join("x"), "x").unwrap();
+    fs::write(sessions.join("stray"), "x").unwrap();
+    // The run folder of a Partitur that is gone has a lock file nobody holds.
+    fs::create_dir_all(sessions.join("4711").join("s.1")).unwrap();
+    fs::write(sessions.join("4711").join(LOCK_FILE), "").unwrap();
     fs::create_dir_all(dir.join("plain")).unwrap();
     fs::write(dir.join("plain").join(INSTRUCTIONS_FILE), "old").unwrap();
     fs::create_dir_all(dir.join("child")).unwrap();
     fs::write(dir.join(INSTRUCTIONS_FILE), "old").unwrap();
-    prepare_instructions(&dir).unwrap();
-    assert!(dir.join("sessions").is_dir());
-    assert_eq!(fs::read_dir(dir.join("sessions")).unwrap().count(), 0);
+    let lock = prepare_instructions(&dir).unwrap();
+    // Only this process's own run folder, holding only its lock file, is left.
+    let own = std::process::id().to_string();
+    assert_eq!(entries_of(&sessions), [own.as_str()]);
+    assert_eq!(entries_of(&sessions.join(&own)), [LOCK_FILE]);
     for gone in ["plain", "orchestrator", "child", INSTRUCTIONS_FILE] {
         assert!(!dir.join(gone).exists(), "{gone}");
     }
     // Without anything stale there is nothing to remove, and no error.
-    prepare_instructions(&dir).unwrap();
+    let again = prepare_instructions(&dir).unwrap();
+    drop((lock, again));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Waits until `held`, a lock file, can be locked: a child process another test forks shares
+/// this process's handles, and with them a lock just released, until it runs its program.
+fn lock_soon(held: &fs::File) {
+    let started = std::time::Instant::now();
+    while let Err(fs::TryLockError::WouldBlock) = held.try_lock() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the lock stays held"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_live_runs_folder_survives_preparing() {
+    let dir = fresh_dir();
+    let other = dir.join("sessions").join("other");
+    fs::create_dir_all(other.join("s.1")).unwrap();
+    let held = fs::File::create(other.join(LOCK_FILE)).unwrap();
+    held.lock().unwrap();
+    // Another Partitur holds the lock, so its folder and its connections' folders stay.
+    let lock = prepare_instructions(&dir).unwrap();
+    assert!(other.join("s.1").is_dir());
+    // Once it is gone, its lock is free, and the folder is removed. A child process another
+    // test forks may share the lock a moment longer, until it runs its program.
+    drop(held);
+    let started = std::time::Instant::now();
+    while other.exists() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the folder stays"
+        );
+        drop(prepare_instructions(&dir).unwrap());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(lock);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn preparing_keeps_this_runs_own_folder() {
+    let dir = fresh_dir();
+    let backends: Backends = HashMap::from([(
+        BackendId::try_from("a").unwrap(),
+        Ok(Arc::new(AcpConfig {
+            instructions_dir: Some(dir.clone()),
+            ..AcpConfig::default()
+        })),
+    )]);
+    // As the runtime does, which keeps the locks until it ends.
+    let (unwritten, mut locks) = prepare_every_instructions(&backends);
+    assert!(unwritten.is_empty());
+    let open = session_folder(&dir, &SessionId::new(), 1);
+    write_session_folder(&open, &SessionSetup::for_role(ToolRole::Plain)).unwrap();
+    let (unwritten, again) = prepare_every_instructions(&backends);
+    assert!(unwritten.is_empty());
+    locks.extend(again);
+    assert!(open.join(INSTRUCTIONS_FILE).is_file());
+    drop(locks);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_run_folder_locked_afresh_is_emptied_of_what_an_earlier_process_of_its_id_left() {
+    let dir = fresh_dir();
+    let left = session_folder(&dir, &SessionId::new(), 1);
+    fs::create_dir_all(&left).unwrap();
+    let lock = prepare_instructions(&dir).unwrap();
+    assert!(!left.exists());
+    assert!(left.parent().unwrap().join(LOCK_FILE).is_file());
+    drop(lock);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_run_folder_that_cannot_be_locked_fails_preparing() {
+    let dir = fresh_dir();
+    // A folder in the lock file's place cannot be opened as a file.
+    let run = dir.join("sessions").join(std::process::id().to_string());
+    fs::create_dir_all(run.join(LOCK_FILE)).unwrap();
+    assert!(matches!(
+        prepare_instructions(&dir),
+        Err(AcpError::Instructions(_))
+    ));
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -704,7 +810,9 @@ fn preparing_clears_stale_session_and_role_folders() {
 fn preparing_fails_when_the_folder_cannot_be_created() {
     let blocker = fresh_dir();
     fs::write(&blocker, "a file, not a folder").unwrap();
-    let error = prepare_instructions(&blocker.join("agent-instructions")).unwrap_err();
+    let Err(error) = prepare_instructions(&blocker.join("agent-instructions")) else {
+        panic!("a folder under a file was prepared");
+    };
     assert!(matches!(error, AcpError::Instructions(_)), "{error:?}");
     assert_eq!(error.to_string(), "failed to write Partitur's instructions");
     assert!(std::error::Error::source(&error).is_some());
@@ -725,7 +833,7 @@ fn an_old_shared_file_that_cannot_be_removed_is_no_error() {
     // A folder in the old file's place cannot be removed as a file.
     let dir = fresh_dir();
     fs::create_dir_all(dir.join(INSTRUCTIONS_FILE)).unwrap();
-    prepare_instructions(&dir).unwrap();
+    let _lock = prepare_instructions(&dir).unwrap();
     assert!(dir.join(INSTRUCTIONS_FILE).is_dir());
     assert!(dir.join("sessions").is_dir());
     fs::remove_dir_all(dir).unwrap();
@@ -743,7 +851,7 @@ fn a_stale_entry_that_cannot_be_removed_is_no_error() {
     fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
     let removable = fs::remove_file(stuck.join("x")).is_ok();
     if !removable {
-        prepare_instructions(&dir).unwrap();
+        let _lock = prepare_instructions(&dir).unwrap();
         assert!(stuck.join("x").exists());
     }
     fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
@@ -753,7 +861,7 @@ fn a_stale_entry_that_cannot_be_removed_is_no_error() {
 #[test]
 fn a_session_folder_is_written_and_removed() {
     let dir = fresh_dir();
-    prepare_instructions(&dir).unwrap();
+    let _lock = prepare_instructions(&dir).unwrap();
     let folder = session_folder(&dir, &SessionId::new(), 4);
     let setup = SessionSetup {
         role: ToolRole::Child,
@@ -845,21 +953,11 @@ fn every_instructions_folder_is_prepared_once_and_the_failed_ones_are_returned()
             Err(SessionFailure::Unresolved("missing".to_owned())),
         ),
     ]);
-    let mut prepared = HashSet::new();
-    assert_eq!(
-        prepare_every_instructions(&backends, &mut prepared),
-        HashSet::from([bad])
-    );
+    let (unwritten, locks) = prepare_every_instructions(&backends);
+    assert_eq!(unwritten, HashSet::from([bad]));
     assert!(good.join("sessions").is_dir());
-    assert_eq!(prepared, HashSet::from([good.clone()]));
-    // A folder this run prepared before keeps the folders of its open connections.
-    let open = good.join("sessions").join("open.1");
-    fs::create_dir_all(&open).unwrap();
-    prepare_every_instructions(&backends, &mut prepared);
-    assert!(open.is_dir());
-    // One it did not empties them.
-    prepare_every_instructions(&backends, &mut HashSet::new());
-    assert!(!open.exists());
+    assert_eq!(locks.keys().collect::<Vec<_>>(), [&good]);
+    drop(locks);
     fs::remove_dir_all(good).unwrap();
     fs::remove_file(blocker).unwrap();
 }
@@ -1143,8 +1241,19 @@ fn a_reconfigure_prepares_the_new_instructions_folders_before_later_opens() {
             ..
         })
     ));
-    assert!(dir.join("sessions").is_dir());
+    // The runtime holds the lock of its run folder until it ends.
+    let lock_file = dir
+        .join("sessions")
+        .join(std::process::id().to_string())
+        .join(LOCK_FILE);
+    let probe = fs::File::open(&lock_file).unwrap();
+    assert!(matches!(
+        probe.try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
     backend.shutdown();
+    lock_soon(&probe);
+    drop(probe);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1164,7 +1273,7 @@ fn a_poisoned_lock_still_yields_its_data() {
 #[test]
 fn a_session_folder_comes_with_geminis_files() {
     let dir = fresh_dir().join("agent-instructions");
-    prepare_instructions(&dir).unwrap();
+    let _lock = prepare_instructions(&dir).unwrap();
     for role in [ToolRole::Plain, ToolRole::Orchestrator, ToolRole::Child] {
         let folder = session_folder(&dir, &SessionId::new(), 1);
         write_session_folder(&folder, &SessionSetup::for_role(role)).unwrap();

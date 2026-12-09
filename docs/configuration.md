@@ -190,14 +190,16 @@ env = { COPILOT_HOME = "~/.copilot-work", COPILOT_GITHUB_TOKEN = "<token>" }
   orchestrator and a child are each told about the tools they are offered, and a child is
   told its orchestrator's title and session id. They reach Claude Code through the system
   prompt. Copilot reads them from a folder instead: Partitur writes them to
-  `agent-instructions/sessions/<session-id>.<n>/partitur.instructions.md` in its data folder,
-  one folder for each open connection of a session, and starts that adapter with
+  `agent-instructions/sessions/<process>/<session-id>.<n>/partitur.instructions.md` in its
+  data folder, one folder for each open connection of a session in a folder of the running
+  Partitur, named after its process id, and starts that adapter with
   `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` naming it. The folder is removed when the connection
-  ends, and Partitur empties `sessions` when it first prepares the folder after starting; a
-  folder it prepares again, when the backends are reloaded, keeps the folders of open
-  connections. The folders named for a role (`plain`,
-  `orchestrator`, `child`) and a file left directly in `agent-instructions` by an earlier
-  version are removed too (and left, with a warning in the log, when they cannot be: no agent
+  ends. When Partitur prepares `agent-instructions`, as the backends start or are reloaded, it
+  removes from `sessions` what a Partitur no longer running left there, and keeps the folders
+  of every Partitur still running, such as one started inside a session of another on the same
+  data folder: a running Partitur holds a lock on its folder's `.lock` file. The folders named
+  for a role (`plain`, `orchestrator`, `child`) and a file left directly in
+  `agent-instructions` by an earlier version are removed too (and left, with a warning in the log, when they cannot be: no agent
   reads them any more). A value the backend's `env` or the inherited environment already sets
   is kept, with the folder appended after a comma. Copilot adds the file to the repository's own
   `AGENTS.md` or `CLAUDE.md`. When the files
@@ -319,7 +321,7 @@ env = { GEMINI_API_KEY = "<key>" }
   Gemini CLI it has no effect.
 - Partitur's instructions reach Gemini CLI through two files Partitur writes beside the
   session's instructions, in the folder of the session's connection
-  (`agent-instructions/sessions/<session-id>.<n>/` in its data folder, see
+  (`agent-instructions/sessions/<process>/<session-id>.<n>/` in its data folder, see
   [GitHub Copilot](#github-copilot)): `gemini-settings.json` and `gemini-policy.toml`. Every
   adapter starts with `GEMINI_CLI_SYSTEM_SETTINGS_PATH` naming the `gemini-settings.json` in
   that folder, which Gemini CLI reads as its system settings, the settings that win over yours
@@ -353,7 +355,8 @@ env = { GEMINI_API_KEY = "<key>" }
   (`/etc/gemini-cli/policies`, `/Library/Application Support/GeminiCli/policies` or
   `C:\ProgramData\gemini-cli\policies`) already holds `.toml` files, Gemini CLI ignores the
   admin policies of the settings: the administrator's policies then govern, and Partitur's
-  does not apply. Partitur logs a warning when it finds such files as it writes its own.
+  does not apply. Partitur logs a warning when it finds such files as the backends start or are
+  reloaded, when it prepares its instructions folder.
 - On top of the policy, the session's Mode (`default`, `autoEdit`, `yolo`) is switched to
   `default`, as every agent is kept asking. YOLO mode is disabled
   (`security.disableYoloMode`), so choosing `yolo` in the picker is refused and the session

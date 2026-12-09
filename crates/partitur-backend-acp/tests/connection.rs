@@ -2665,9 +2665,12 @@ fn unwritable_dir() -> (PathBuf, PathBuf) {
 }
 
 /// The folder under `dir` that holds the instructions of `session`'s connection `generation`,
-/// the backend counting its connections from 0.
+/// the backend counting its connections from 0: in the run folder of this process, which the
+/// backend runs in. It follows `runtime::session_folder`, which is not public.
 fn session_folder(dir: &Path, session: &SessionId, generation: u64) -> PathBuf {
-    dir.join("sessions").join(format!("{session}.{generation}"))
+    dir.join("sessions")
+        .join(std::process::id().to_string())
+        .join(format!("{session}.{generation}"))
 }
 
 /// Waits until `path` is gone, failing the test when it is still there after [`WAIT`].
@@ -3684,7 +3687,10 @@ fn google(script: &str, log: &Path, env: Vec<(String, String)>) -> Fake {
 /// Like [`google`], with `args` as the backend's arguments, the script's name first.
 fn google_with_args(args: &[&str], log: &Path, env: Vec<(String, String)>) -> Fake {
     let dir = instructions_beside(log);
-    partitur_backend_acp::prepare_instructions(&dir).expect("the instructions folder is prepared");
+    // The backend shares this lock while it starts, and holds its own once it prepared the
+    // folder.
+    let _lock = partitur_backend_acp::prepare_instructions(&dir)
+        .expect("the instructions folder is prepared");
     google_instructed_in(args, log, env, dir)
 }
 
@@ -3856,8 +3862,10 @@ fn gemini_gets_the_settings_of_its_sessions_folder() {
         "{}",
         path.display()
     );
+    // It lies in the connection's folder in this process's run folder under `sessions`.
     let above = path
         .parent()
+        .and_then(Path::parent)
         .and_then(Path::parent)
         .and_then(Path::file_name);
     assert_eq!(above, Some("sessions".as_ref()), "{}", path.display());

@@ -203,8 +203,9 @@ pub(crate) fn initialize_request() -> InitializeRequest {
 /// instructions could not be written.
 ///
 /// With an instructions folder, the session's files are written to a folder of this
-/// connection's own ([`session_folder`]) before the adapter starts, which is named to it, and
-/// that folder is removed once the connection ended. A folder that cannot be written is
+/// connection's own in this process's run folder (`sessions/<process id>/`,
+/// [`session_folder`]) before the adapter starts, which is named to it, and that folder is
+/// removed once the connection ended. A folder that cannot be written is
 /// logged, names nothing to the adapter, and tells the user as `uninstructed` does.
 ///
 /// The connection starts with ACP v2; an agent that answers with v1 continues on the same

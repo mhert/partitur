@@ -162,6 +162,7 @@ fn without_a_variable_of_ones_own_the_base_settings_are_the_platforms() {
     // wrote for a role.
     let written = Path::new("/data/agent-instructions")
         .join("sessions")
+        .join("4711")
         .join("s.3")
         .join(SETTINGS_FILE);
     let old = ["plain", "orchestrator", "child"].map(|role| {
@@ -177,12 +178,16 @@ fn without_a_variable_of_ones_own_the_base_settings_are_the_platforms() {
             path.display()
         );
     }
-    // A file of one's own in a folder merely named `sessions` is one.
-    let near = Path::new("/srv/sessions").join(SETTINGS_FILE);
-    assert_eq!(
-        base_settings_path(Some(near.clone().into_os_string())),
-        near
-    );
+    // A file of one's own in a folder merely named `sessions`, or in a folder of one, is one.
+    for near in [
+        Path::new("/srv/sessions").join(SETTINGS_FILE),
+        Path::new("/srv/sessions/mine").join(SETTINGS_FILE),
+    ] {
+        assert_eq!(
+            base_settings_path(Some(near.clone().into_os_string())),
+            near
+        );
+    }
 }
 
 #[test]

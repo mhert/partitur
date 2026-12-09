@@ -55,8 +55,9 @@
 //! ## The files
 //!
 //! This module builds the contents of two files; `write_session_folder` writes them beside
-//! [`INSTRUCTIONS_FILE`] in each connection's folder, as [`SETTINGS_FILE`] and [`POLICY_FILE`], and
-//! nothing is written into the user's repository or into `~/.gemini`.
+//! [`INSTRUCTIONS_FILE`] in each connection's folder (`sessions/<process>/<session>.<n>/` in
+//! the instructions folder), as [`SETTINGS_FILE`] and [`POLICY_FILE`], and nothing is written
+//! into the user's repository or into `~/.gemini`.
 //!
 //! - [`settings_content`] is the base settings file ([`base_settings_path`]: the one
 //!   [`SETTINGS_VAR`] names in Partitur's own environment, else the platform's own,
@@ -82,7 +83,8 @@
 //! admin policy folder (`/etc/gemini-cli/policies`, `/Library/Application
 //! Support/GeminiCli/policies` or `C:\ProgramData\gemini-cli\policies`) already holds `.toml`
 //! files: an administrator's own policies then govern, and [`POLICY_FILE`] has no effect.
-//! `prepare_instructions` logs a warning when it finds such files ([`platform_policies_dir`]).
+//! `prepare_instructions`, which runs as the backends start or are reloaded, logs a warning when
+//! it finds such files ([`platform_policies_dir`]).
 //!
 //! ## Not verified
 //!
@@ -296,14 +298,18 @@ pub(crate) fn base_settings_path(inherited: Option<OsString>) -> PathBuf {
 }
 
 /// Whether `path` names a settings file Partitur writes: [`SETTINGS_FILE`] in a connection's
-/// folder under [`SESSIONS_FOLDER`], or in a folder named after a role ([`ROLE_FOLDERS`]),
-/// where earlier versions wrote it.
+/// folder, which lies in the folder of a running Partitur under [`SESSIONS_FOLDER`]
+/// (`sessions/<process>/<session>.<n>/`), or in a folder named after a role
+/// ([`ROLE_FOLDERS`]), where earlier versions wrote it.
 fn partiturs_settings(path: &Path) -> bool {
     let folder = path.parent();
     let name = folder.and_then(Path::file_name);
-    let above = folder.and_then(Path::parent).and_then(Path::file_name);
+    let sessions = folder
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+        .and_then(Path::file_name);
     path.file_name() == Some(SETTINGS_FILE.as_ref())
-        && (above == Some(SESSIONS_FOLDER.as_ref())
+        && (sessions == Some(SESSIONS_FOLDER.as_ref())
             || ROLE_FOLDERS.iter().any(|role| name == Some(role.as_ref())))
 }
 

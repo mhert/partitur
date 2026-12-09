@@ -28,22 +28,26 @@
 //! thread ended.
 //!
 //! Once the backends are known, and before any session's adapter starts, the runtime prepares
-//! each backend's instructions folder, once per folder, with [`prepare_instructions`]: it
-//! empties the folder's `sessions/` of what an earlier run left there and removes the
-//! per-role folders and the shared file earlier versions wrote, only logging what cannot be
-//! removed. Each connection then writes its session's system-prompt text to a folder of its
-//! own under `sessions/` ([`session_folder`]) before its adapter starts, names it to the
-//! adapter, and removes it once it ended, so a newer connection of the same session keeps its
-//! own. A folder that cannot be prepared, or a connection's folder that cannot be written, is
-//! logged, and the session is told so with a notice once it is reported.
+//! each backend's instructions folder, once per folder, with [`prepare_instructions`]: every
+//! Partitur process keeps its connections' folders in a run folder of its own,
+//! `sessions/<process id>/`, and holds a lock on the run folder's lock file for as long as its
+//! runtime runs. Preparing removes from `sessions/` the run folders whose lock nobody holds any
+//! more, and whatever else lies there, but keeps those of a Partitur still running, such as one
+//! started inside a session of another on the same data folder. It also removes the per-role
+//! folders and the shared file earlier versions wrote, only logging what cannot be removed.
+//! Each connection then writes its session's system-prompt text to a folder of its own in the
+//! run folder ([`session_folder`]) before its adapter starts, names it to the adapter, and
+//! removes it once it ended, so a newer connection of the same session keeps its own. A folder
+//! that cannot be prepared, or a connection's folder that cannot be written, is logged, and the
+//! session is told so with a notice once it is reported.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::fs;
+use std::fs::{self, File, TryLockError};
 use std::hash::BuildHasher;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -95,8 +99,19 @@ type Backends = HashMap<BackendId, Result<Arc<AcpConfig>, SessionFailure>>;
 /// is told apart from the one it replaced.
 pub(crate) type Generation = u64;
 
-/// The folder under an instructions folder that holds one folder per open connection.
+/// The folder under an instructions folder that holds a run folder per running Partitur, each
+/// with one folder per open connection.
 pub(crate) const SESSIONS_FOLDER: &str = "sessions";
+/// The file in a run folder its Partitur holds an exclusive lock on while its runtime runs.
+pub(crate) const LOCK_FILE: &str = ".lock";
+/// How long [`lock_own`] waits for the lock of this process's own run folder.
+const OWN_LOCK_PATIENCE: Duration = Duration::from_secs(2);
+
+/// The lock files of the run folders this process holds, by run folder, each held for as long
+/// as an [`InstructionsLock`] of it lives. A second handle of a lock file conflicts with the
+/// first even in the same process, so whoever prepares a folder this process holds already
+/// shares the lock held.
+static HELD: Mutex<Vec<(PathBuf, Weak<File>)>> = Mutex::new(Vec::new());
 /// The per-role folders earlier versions wrote under an instructions folder.
 pub(crate) const ROLE_FOLDERS: [&str; 3] = ["plain", "orchestrator", "child"];
 
@@ -351,48 +366,74 @@ pub enum AcpError {
 }
 
 /// The folder under the instructions folder `dir` that holds the instructions of `session`'s
-/// connection `generation`: `sessions/<session>.<generation>`.
+/// connection `generation`, in this process's run folder ([`run_folder`]):
+/// `sessions/<process id>/<session>.<generation>`.
 #[must_use]
 pub(crate) fn session_folder(dir: &Path, session: &SessionId, generation: Generation) -> PathBuf {
+    run_folder(dir).join(format!("{session}.{generation}"))
+}
+
+/// The run folder of this process under the instructions folder `dir`, which holds its
+/// connections' folders: `sessions/<process id>`.
+#[must_use]
+fn run_folder(dir: &Path) -> PathBuf {
     dir.join(SESSIONS_FOLDER)
-        .join(format!("{session}.{generation}"))
+        .join(std::process::id().to_string())
+}
+
+/// The exclusive lock this process holds on its run folder in an instructions folder, which
+/// tells every other Partitur preparing that folder to keep the run folder. The lock is
+/// released once every `InstructionsLock` of the folder is dropped.
+#[must_use = "the run folder may be removed by another Partitur once its lock is dropped"]
+#[derive(Debug)]
+pub struct InstructionsLock {
+    /// The run folder's lock file, locked, shared with every other holder in this process;
+    /// `None` only while it is dropped.
+    file: Option<Arc<File>>,
+}
+
+impl Drop for InstructionsLock {
+    /// Lets go of the lock file while the process's list of held locks is locked, so that the
+    /// file is closed, and its lock released, before anyone in this process can find it gone
+    /// and lock it afresh.
+    fn drop(&mut self) {
+        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+        drop(self.file.take());
+        held.retain(|(_, file)| file.strong_count() > 0);
+    }
 }
 
 /// Prepares the instructions folder `dir` for the sessions' folders: creates its `sessions/`
-/// and empties it of every connection's folder an earlier run left behind, then removes the
-/// per-role folders and the file all roles once shared directly in `dir`, which earlier
-/// versions wrote. What cannot be removed is only logged: no agent is pointed at it any more.
-/// It also logs a warning when the platform's Gemini CLI system settings cannot be used, and
-/// when the platform's system admin policies folder holds `.toml` files, as Gemini CLI then
-/// ignores the policy written into a session's folder ([`write_session_folder`]).
+/// and removes from it every run folder (`sessions/<process id>`) whose lock nobody holds,
+/// its Partitur being gone, and every entry without a lock file, but keeps the run folders of
+/// every Partitur still running; then removes the per-role folders and the file all roles once
+/// shared directly in `dir`, which earlier versions wrote. What cannot be removed is only
+/// logged: no agent is pointed at it any more. Last it creates this process's own run folder
+/// and locks it, unless this process holds its lock already. It also logs a warning when the
+/// platform's Gemini CLI system settings cannot be used, and when the platform's system admin
+/// policies folder holds `.toml` files, as Gemini CLI then ignores the policy written into a
+/// session's folder ([`write_session_folder`]).
+///
+/// The run folder is kept only while the returned lock lives, so keep it for as long as
+/// sessions may be opened on the folder.
 ///
 /// # Errors
 ///
-/// Returns [`AcpError::Instructions`] when `sessions/` cannot be created or read.
-pub fn prepare_instructions(dir: &Path) -> Result<(), AcpError> {
-    prepare_folder(dir, true)
-}
-
-/// Prepares the instructions folder `dir` as [`prepare_instructions`] does, emptying its
-/// `sessions/` only when `clear` says so.
-///
-/// # Errors
-///
-/// Returns [`AcpError::Instructions`] when `sessions/` cannot be created or read.
-fn prepare_folder(dir: &Path, clear: bool) -> Result<(), AcpError> {
+/// Returns [`AcpError::Instructions`] when `sessions/` cannot be created or read, or the run
+/// folder cannot be created or locked.
+pub fn prepare_instructions(dir: &Path) -> Result<InstructionsLock, AcpError> {
     let path = gemini::base_settings_path(std::env::var_os(gemini::SETTINGS_VAR));
     platform_settings(&path, fs::read(&path));
     warn_of_admin_policies(&gemini::platform_policies_dir());
     let sessions = dir.join(SESSIONS_FOLDER);
     fs::create_dir_all(&sessions).map_err(AcpError::Instructions)?;
-    if clear {
-        let stale = fs::read_dir(&sessions).map_err(AcpError::Instructions)?;
-        for entry in stale.flatten() {
-            let path = entry.path();
-            if let Some(error) = remove_any(&path) {
-                let shown = path.display();
-                tracing::warn!(folder = %shown, error = %error, "failed to remove stale instructions");
-            }
+    let own = std::process::id().to_string();
+    let entries = fs::read_dir(&sessions).map_err(AcpError::Instructions)?;
+    for entry in entries.flatten() {
+        // A second handle of our own lock file would conflict with the one held, so our own
+        // run folder is never tried.
+        if entry.file_name() != own.as_str() {
+            remove_unless_running(&entry.path());
         }
     }
     for role in ROLE_FOLDERS {
@@ -407,7 +448,105 @@ fn prepare_folder(dir: &Path, clear: bool) -> Result<(), AcpError> {
         let shown = old.display();
         tracing::warn!(file = %shown, error = %error, "failed to remove the old shared instructions");
     }
-    Ok(())
+    hold_run_folder(dir)
+}
+
+/// Removes `entry` of a `sessions/` folder unless it is the run folder of a Partitur still
+/// running: a folder whose lock file can be locked, as its owner is gone, and anything without
+/// a lock file, which no running Partitur leaves, is removed; a folder whose lock another
+/// holds is kept. A lock file that cannot be tried, and what cannot be removed, are logged and
+/// kept.
+fn remove_unless_running(entry: &Path) {
+    let shown = entry.display();
+    let stale = match fs::symlink_metadata(entry) {
+        Ok(metadata) if metadata.is_dir() => {
+            match File::options().read(true).open(entry.join(LOCK_FILE)) {
+                Ok(lock) => match lock.try_lock() {
+                    // The lock is released as the file is closed, which Windows needs before
+                    // the folder can be removed.
+                    Ok(()) => true,
+                    Err(TryLockError::WouldBlock) => false,
+                    Err(TryLockError::Error(error)) => {
+                        tracing::warn!(folder = %shown, error = %error, "failed to try the lock of instructions, keeping them");
+                        false
+                    }
+                },
+                Err(error) if error.kind() == io::ErrorKind::NotFound => true,
+                Err(error) => {
+                    tracing::warn!(folder = %shown, error = %error, "failed to open the lock of instructions, keeping them");
+                    false
+                }
+            }
+        }
+        Ok(_) => true,
+        Err(_) => false,
+    };
+    if stale && let Some(error) = remove_any(entry) {
+        tracing::warn!(folder = %shown, error = %error, "failed to remove stale instructions");
+    }
+}
+
+/// Creates this process's run folder under the instructions folder `dir` and its lock file,
+/// and locks it exclusively, unless this process holds that lock already, which the returned
+/// lock then shares. A run folder locked afresh is emptied of everything but its lock file,
+/// which a process of the same id left there earlier.
+///
+/// # Errors
+///
+/// Returns [`AcpError::Instructions`] when the run folder or its lock file cannot be created
+/// or locked.
+fn hold_run_folder(dir: &Path) -> Result<InstructionsLock, AcpError> {
+    let folder = run_folder(dir);
+    fs::create_dir_all(&folder).map_err(AcpError::Instructions)?;
+    let key = fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
+    let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(file) = held
+        .iter()
+        .find(|(path, _)| *path == key)
+        .and_then(|(_, file)| file.upgrade())
+    {
+        return Ok(InstructionsLock { file: Some(file) });
+    }
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join(LOCK_FILE))
+        .map_err(AcpError::Instructions)?;
+    lock_own(&file).map_err(AcpError::Instructions)?;
+    let left = fs::read_dir(&folder).map_err(AcpError::Instructions)?;
+    for entry in left.flatten() {
+        let path = entry.path();
+        if entry.file_name() != LOCK_FILE
+            && let Some(error) = remove_any(&path)
+        {
+            let shown = path.display();
+            tracing::warn!(folder = %shown, error = %error, "failed to remove stale instructions");
+        }
+    }
+    let file = Arc::new(file);
+    held.push((key, Arc::downgrade(&file)));
+    Ok(InstructionsLock { file: Some(file) })
+}
+
+/// Locks `file`, the lock file of this process's own run folder, exclusively, trying again for
+/// up to [`OWN_LOCK_PATIENCE`] while it is held: a run folder named after this process is held
+/// by nobody else for long, but a child process this process forks shares the handles of its
+/// parent until it runs its program, and with them the lock of one just closed.
+///
+/// # Errors
+///
+/// Returns the error of locking, or [`io::ErrorKind::WouldBlock`] when the lock stayed held.
+fn lock_own(file: &File) -> io::Result<()> {
+    let started = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Err(TryLockError::WouldBlock) if started.elapsed() < OWN_LOCK_PATIENCE => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            locked => return locked.map_err(io::Error::from),
+        }
+    }
 }
 
 /// Writes a connection's `folder` for a session opened with `setup`, creating the folder
@@ -544,39 +683,37 @@ fn replace(file: &Path, contents: &[u8]) -> io::Result<()> {
     written
 }
 
-/// Prepares every instructions folder the configs in `backends` name, once each, emptying the
-/// `sessions/` only of a folder not in `prepared`, the folders this run prepared before, and
-/// adds each folder prepared to it. Returns the folders that could not be prepared, each logged.
-fn prepare_every_instructions(
-    backends: &Backends,
-    prepared: &mut HashSet<PathBuf>,
-) -> HashSet<PathBuf> {
+/// The locks of the instructions folders a runtime prepared, by folder.
+type Locks = HashMap<PathBuf, InstructionsLock>;
+
+/// Prepares every instructions folder the configs in `backends` name, once each. Returns the
+/// folders that could not be prepared, each logged, and the locks of those that were.
+fn prepare_every_instructions(backends: &Backends) -> (HashSet<PathBuf>, Locks) {
     let folders: HashSet<&PathBuf> = backends
         .values()
         .filter_map(|config| config.as_ref().ok()?.instructions_dir.as_ref())
         .collect();
-    folders
-        .into_iter()
-        .filter(|dir| {
-            let clear = !prepared.contains(*dir);
-            prepare_folder(dir, clear)
-                .inspect(|()| {
-                    prepared.insert((*dir).clone());
-                })
-                .inspect_err(|error| {
-                    let shown = dir.display();
-                    let source = std::error::Error::source(error);
-                    tracing::error!(
-                        dir = %shown,
-                        error = %error,
-                        source = ?source,
-                        "failed to prepare Partitur's instructions folder"
-                    );
-                })
-                .is_err()
-        })
-        .cloned()
-        .collect()
+    let mut unwritten = HashSet::new();
+    let mut locks = Locks::new();
+    for dir in folders {
+        match prepare_instructions(dir) {
+            Ok(lock) => {
+                locks.insert(dir.clone(), lock);
+            }
+            Err(error) => {
+                let shown = dir.display();
+                let source = std::error::Error::source(&error);
+                tracing::error!(
+                    dir = %shown,
+                    error = %error,
+                    source = ?source,
+                    "failed to prepare Partitur's instructions folder"
+                );
+                unwritten.insert(dir.clone());
+            }
+        }
+    }
+    (unwritten, locks)
 }
 
 /// A request from [`AcpBackend`] to its runtime thread.
@@ -1051,8 +1188,8 @@ struct Held {
 /// backend. The backends' instructions folders are prepared as soon as they are known, on a
 /// blocking thread so a slow data folder holds up none of the runtime's other tasks, and a
 /// session on a backend whose folder could not be prepared is opened to tell the user so.
-/// A folder's `sessions/` is emptied only the first time the runtime prepares it, so that the
-/// folders of connections still open survive. [`Command::Reconfigure`] replaces the backends,
+/// The runtime keeps the lock of every folder it prepared until it ends, so the folders of its
+/// connections survive any other Partitur preparing the folder. [`Command::Reconfigure`] replaces the backends,
 /// and their folders, for every later open; it also ends the wait for a pending resolution,
 /// which is then ignored. After [`Command::Shutdown`] (or once the backend is gone) it closes
 /// every session and waits up to [`SHUTDOWN_GRACE`] for their tasks; no task runs before the
@@ -1067,8 +1204,8 @@ async fn run(
     let mut backends: Option<Backends> = None;
     // The instructions folders that could not be prepared, known with the backends.
     let mut unwritten = HashSet::new();
-    // The instructions folders this run prepared, whose `sessions/` it empties no more.
-    let mut prepared = HashSet::new();
+    // The locks of the instructions folders this run prepared, held until it ends.
+    let mut locks = Locks::new();
     let mut held = VecDeque::new();
     let mut sessions = Sessions::default();
     // Set once shutdown began: the moment the remaining sessions are abandoned.
@@ -1116,7 +1253,7 @@ async fn run(
                     tracing::error!("resolving the ACP backends failed, none is configured");
                     Resolution::new()
                 });
-                let (resolved, failed) = take_backends(resolved, &mut prepared).await;
+                let (resolved, failed) = take_backends(resolved, &mut locks).await;
                 unwritten = failed;
                 backends = Some(resolved);
             }
@@ -1126,7 +1263,7 @@ async fn run(
                 }
                 Some(Command::Reconfigure(resolution)) => {
                     // Known backends end the wait for a pending resolution, which is ignored.
-                    let (resolved, failed) = take_backends(resolution, &mut prepared).await;
+                    let (resolved, failed) = take_backends(resolution, &mut locks).await;
                     unwritten = failed;
                     backends = Some(resolved);
                 }
@@ -1152,27 +1289,20 @@ async fn run(
 
 /// Turns `resolution` into the backends the runtime keeps and prepares their instructions
 /// folders, on a blocking thread so a slow data folder holds up none of the runtime's other
-/// tasks; `prepared` holds the folders this run prepared before, whose open connections'
-/// folders are kept, and gains the ones prepared now. Returns the backends and the folders that
-/// could not be prepared.
-async fn take_backends(
-    resolution: Resolution,
-    prepared: &mut HashSet<PathBuf>,
-) -> (Backends, HashSet<PathBuf>) {
+/// tasks; `locks` gains the locks of the folders prepared now, which a folder prepared before
+/// shares. Returns the backends and the folders that could not be prepared.
+async fn take_backends(resolution: Resolution, locks: &mut Locks) -> (Backends, HashSet<PathBuf>) {
     let backends: Backends = resolution
         .into_iter()
         .map(|(id, config)| (id, config.map(Arc::new)))
         .collect();
     let written = backends.clone();
-    let mut known = prepared.clone();
     // Preparing cannot panic, so the blocking task always returns its folders.
-    let (unwritten, known) = tokio::task::spawn_blocking(move || {
-        let unwritten = prepare_every_instructions(&written, &mut known);
-        (unwritten, known)
-    })
-    .await
-    .unwrap_or_else(|_| (HashSet::new(), prepared.clone()));
-    *prepared = known;
+    let (unwritten, taken) =
+        tokio::task::spawn_blocking(move || prepare_every_instructions(&written))
+            .await
+            .unwrap_or_else(|_| (HashSet::new(), Locks::new()));
+    locks.extend(taken);
     (backends, unwritten)
 }
 
