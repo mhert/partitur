@@ -1019,7 +1019,7 @@ mod request {
 
         let prompt = first_prompt(&mut family, &child);
 
-        let role = prompt.find(crate::orchestrator::CHILD_ROLE).unwrap();
+        let role = prompt.find("<partitur-orchestrator>").unwrap();
         let review = prompt.find("<partitur-review>").unwrap();
         assert!(role < review, "{prompt}");
         assert!(prompt.ends_with("</partitur-review>\n\nDo it"), "{prompt}");

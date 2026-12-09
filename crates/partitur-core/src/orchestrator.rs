@@ -49,9 +49,20 @@ const WORKFLOW_FOLDERS_HEADING: &str =
 /// The closing sentences of the prompt that tells an orchestrator its children started.
 const CHILDREN_STARTED_FOOTER: &str = "Each child's final message will reach you as a prompt marked \"child result\", and a child that waits at a gate or with a question as a prompt marked \"child waits\". Use send_to_child(session_id, prompt) for follow-ups.";
 
-/// The note a child's first prompt carries after the note that names its title: it works
-/// for an orchestrator, which decides its gates and answers its questions.
-pub(crate) const CHILD_ROLE: &str = "You work for an orchestrator. When your workflow opens a gate or you ask with ask_user, end your turn: the orchestrator decides and answers in your next prompt.";
+/// The block that tells a child session which orchestrator started it and how that
+/// orchestrator works with it: it names the orchestrator by `title` (or by `id` alone when
+/// the orchestrator's session is unknown), says that its final message of each turn is its
+/// result and that a gate or question ends its turn, and points to `read_session`. It ends
+/// without a newline.
+pub(crate) fn child_block(id: &SessionId, title: Option<&str>) -> String {
+    let who = match title {
+        Some(title) => format!("the orchestrator \"{title}\" (session {id})"),
+        None => format!("the orchestrator session {id}"),
+    };
+    format!(
+        "<partitur-orchestrator>\nYou are a child session of {who}. It started you and decides for you.\n- Your final message of each turn reaches it as your result; write it for the orchestrator.\n- When your workflow opens a gate or you ask with ask_user, end your turn: it decides and answers in your next prompt.\n- To see what it is working on, read it with read_session(\"{id}\").\n</partitur-orchestrator>"
+    )
+}
 
 /// The text an orchestrator session starts its first prompt with: its role, Partitur's
 /// tools, how its children's gates and questions reach it, the workflow folders it may edit
@@ -766,11 +777,34 @@ Repositories:
     }
 
     #[test]
-    fn a_child_is_told_that_its_orchestrator_decides() {
+    fn child_block_names_the_orchestrator() {
+        let id = SessionId::new();
+
         assert_eq!(
-            CHILD_ROLE,
-            "You work for an orchestrator. When your workflow opens a gate or you ask with ask_user, end your turn: the orchestrator decides and answers in your next prompt."
+            child_block(&id, Some("Plan")),
+            format!(
+                "<partitur-orchestrator>\nYou are a child session of the orchestrator \"Plan\" (session {id}). It started you and decides for you.\n- Your final message of each turn reaches it as your result; write it for the orchestrator.\n- When your workflow opens a gate or you ask with ask_user, end your turn: it decides and answers in your next prompt.\n- To see what it is working on, read it with read_session(\"{id}\").\n</partitur-orchestrator>"
+            )
         );
+    }
+
+    #[test]
+    fn child_block_without_a_title_names_only_the_id() {
+        let id = SessionId::new();
+        let block = child_block(&id, None);
+        let mut lines = block.lines();
+
+        assert_eq!(lines.next(), Some("<partitur-orchestrator>"));
+        assert_eq!(
+            lines.next(),
+            Some(
+                format!(
+                    "You are a child session of the orchestrator session {id}. It started you and decides for you."
+                )
+                .as_str()
+            )
+        );
+        assert!(block.ends_with("</partitur-orchestrator>"));
     }
 
     #[test]

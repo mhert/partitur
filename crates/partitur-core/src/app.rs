@@ -2932,8 +2932,8 @@ impl App {
     }
 
     /// Sends `prompt` to the session's attached backend session, with the instruction chain
-    /// (and an orchestrator's preamble, or a child's title note and the note that its
-    /// orchestrator decides for it, after it) before the text when
+    /// (and an orchestrator's preamble, or a child's title note and the block that names its
+    /// orchestrator, after it) before the text when
     /// the session has not received it yet, both from the session's latest context. A session
     /// that received them and whose review mode changed since gets the
     /// [note of its new mode](review::review_note) before the text instead; either way the
@@ -2963,11 +2963,12 @@ impl App {
             };
             let text = if session.role.is_orchestrator() {
                 format!("{}\n\n{body}", preamble(project, &context))
-            } else if session.role.parent().is_some() {
+            } else if let Some(parent) = session.role.parent() {
+                let orchestrator = self.session(parent).ok().map(|p| p.title.as_str());
                 format!(
                     "{}\n\n{}\n\n{}",
                     titles::child_title_note(&session.title),
-                    crate::orchestrator::CHILD_ROLE,
+                    crate::orchestrator::child_block(parent, orchestrator),
                     body
                 )
             } else {

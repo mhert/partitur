@@ -479,7 +479,7 @@ fn assert_started(fixture: &Fixture, parent: &SessionId, child: &ApprovedChild) 
 }
 
 /// Asserts that `child` was sent its prompt after its repository's instruction chain, the
-/// note that tells it its title and the note that tells it its orchestrator decides.
+/// note that tells it its title and the block that names its orchestrator.
 fn assert_prompted_with_instructions(
     fixture: &Fixture,
     project: &ProjectId,
@@ -491,13 +491,24 @@ fn assert_prompted_with_instructions(
         .iter()
         .find(|repository| repository.id == child.repository)
         .unwrap();
+    let parent = fixture
+        .app
+        .session(&child.session)
+        .unwrap()
+        .role
+        .parent()
+        .unwrap()
+        .clone();
+    let orchestrator = fixture.app.session(&parent).unwrap().title.clone();
     assert_eq!(
         prompts(&fixture.backend, &child.session),
         [inject(
             &disk_chain(project, Some(repository)),
             &format!(
-                "Your session is titled \"{}\". If your work drifts from that title, propose a new one with propose_title.\n\nYou work for an orchestrator. When your workflow opens a gate or you ask with ask_user, end your turn: the orchestrator decides and answers in your next prompt.\n\n{}",
-                child.title, child.prompt
+                "Your session is titled \"{}\". If your work drifts from that title, propose a new one with propose_title.\n\n{}\n\n{}",
+                child.title,
+                crate::orchestrator::child_block(&parent, Some(&orchestrator)),
+                child.prompt
             )
         )]
     );
