@@ -200,9 +200,11 @@ pub(crate) fn initialize_request() -> InitializeRequest {
 /// connection when the runtime opened this one. Its permission requests take their ids from
 /// `permission_ids`. The session is opened with the tool server at `tools`, and when
 /// `uninstructed`, the backend's instructions folder not prepared, the user is told its
-/// instructions could not be written.
+/// instructions could not be written, and no folder is written for the connection: its run
+/// folder would hold no lock, so another Partitur preparing the folder could remove it at
+/// any time.
 ///
-/// With an instructions folder, the session's files are written to a folder of this
+/// With an instructions folder that was prepared, the session's files are written to a folder of this
 /// connection's own in this process's run folder (`sessions/<process id>/`,
 /// [`session_folder`]) before the adapter starts, which is named to it, and that folder is
 /// removed once the connection ended. A folder that cannot be written is
@@ -233,6 +235,7 @@ pub(crate) async fn run_session(
     let folder = config
         .instructions_dir
         .as_deref()
+        .filter(|_| !uninstructed)
         .map(|dir| session_folder(dir, session, reporter.generation()));
     let written = match &folder {
         Some(folder) => write_connection_folder(folder, &setup).await,

@@ -30,8 +30,7 @@
 //! Once the backends are known, and before any session's adapter starts, the runtime prepares
 //! each backend's instructions folder, once per folder, with [`prepare_instructions`]: every
 //! Partitur process keeps its connections' folders in a run folder of its own,
-//! `sessions/<process id>/`, and holds a lock on the run folder's lock file for as long as its
-//! runtime runs. Preparing removes from `sessions/` the run folders whose lock nobody holds any
+//! `sessions/<process id>/`, and holds a lock on the run folder's lock file until it exits. Preparing removes from `sessions/` the run folders whose lock nobody holds any
 //! more, and whatever else lies there, but keeps those of a Partitur still running, such as one
 //! started inside a session of another on the same data folder. It also removes the per-role
 //! folders and the shared file earlier versions wrote, only logging what cannot be removed.
@@ -47,7 +46,7 @@ use std::fs::{self, File, TryLockError};
 use std::hash::BuildHasher;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -102,16 +101,17 @@ pub(crate) type Generation = u64;
 /// The folder under an instructions folder that holds a run folder per running Partitur, each
 /// with one folder per open connection.
 pub(crate) const SESSIONS_FOLDER: &str = "sessions";
-/// The file in a run folder its Partitur holds an exclusive lock on while its runtime runs.
+/// The file in a run folder its Partitur holds an exclusive lock on while it runs.
 pub(crate) const LOCK_FILE: &str = ".lock";
-/// How long [`lock_own`] waits for the lock of this process's own run folder.
-const OWN_LOCK_PATIENCE: Duration = Duration::from_secs(2);
+/// How often [`lock_afresh`] creates and locks the lock file of this process's run folder
+/// before it gives up on a lock file that keeps being removed or locked by another.
+const LOCK_ATTEMPTS: usize = 5;
 
-/// The lock files of the run folders this process holds, by run folder, each held for as long
-/// as an [`InstructionsLock`] of it lives. A second handle of a lock file conflicts with the
-/// first even in the same process, so whoever prepares a folder this process holds already
-/// shares the lock held.
-static HELD: Mutex<Vec<(PathBuf, Weak<File>)>> = Mutex::new(Vec::new());
+/// The locked lock files of this process's run folders, by canonical instructions folder,
+/// each held until the process exits: the run folder is named after the process, so letting
+/// go of its lock any earlier gains nothing. A second handle of a lock file conflicts with the
+/// first even in the same process, so a folder is locked only once.
+static HELD: LazyLock<Mutex<HashMap<PathBuf, File>>> = LazyLock::new(Mutex::default);
 /// The per-role folders earlier versions wrote under an instructions folder.
 pub(crate) const ROLE_FOLDERS: [&str; 3] = ["plain", "orchestrator", "child"];
 
@@ -381,47 +381,23 @@ fn run_folder(dir: &Path) -> PathBuf {
         .join(std::process::id().to_string())
 }
 
-/// The exclusive lock this process holds on its run folder in an instructions folder, which
-/// tells every other Partitur preparing that folder to keep the run folder. The lock is
-/// released once every `InstructionsLock` of the folder is dropped.
-#[must_use = "the run folder may be removed by another Partitur once its lock is dropped"]
-#[derive(Debug)]
-pub struct InstructionsLock {
-    /// The run folder's lock file, locked, shared with every other holder in this process;
-    /// `None` only while it is dropped.
-    file: Option<Arc<File>>,
-}
-
-impl Drop for InstructionsLock {
-    /// Lets go of the lock file while the process's list of held locks is locked, so that the
-    /// file is closed, and its lock released, before anyone in this process can find it gone
-    /// and lock it afresh.
-    fn drop(&mut self) {
-        let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-        drop(self.file.take());
-        held.retain(|(_, file)| file.strong_count() > 0);
-    }
-}
-
 /// Prepares the instructions folder `dir` for the sessions' folders: creates its `sessions/`
 /// and removes from it every run folder (`sessions/<process id>`) whose lock nobody holds,
 /// its Partitur being gone, and every entry without a lock file, but keeps the run folders of
 /// every Partitur still running; then removes the per-role folders and the file all roles once
 /// shared directly in `dir`, which earlier versions wrote. What cannot be removed is only
 /// logged: no agent is pointed at it any more. Last it creates this process's own run folder
-/// and locks it, unless this process holds its lock already. It also logs a warning when the
+/// and locks it, unless this process holds its lock already; the lock is held until the
+/// process exits, which tells every other Partitur to keep the run folder. It also logs a warning when the
 /// platform's Gemini CLI system settings cannot be used, and when the platform's system admin
 /// policies folder holds `.toml` files, as Gemini CLI then ignores the policy written into a
 /// session's folder ([`write_session_folder`]).
-///
-/// The run folder is kept only while the returned lock lives, so keep it for as long as
-/// sessions may be opened on the folder.
 ///
 /// # Errors
 ///
 /// Returns [`AcpError::Instructions`] when `sessions/` cannot be created or read, or the run
 /// folder cannot be created or locked.
-pub fn prepare_instructions(dir: &Path) -> Result<InstructionsLock, AcpError> {
+pub fn prepare_instructions(dir: &Path) -> Result<(), AcpError> {
     let path = gemini::base_settings_path(std::env::var_os(gemini::SETTINGS_VAR));
     platform_settings(&path, fs::read(&path));
     warn_of_admin_policies(&gemini::platform_policies_dir());
@@ -487,65 +463,139 @@ fn remove_unless_running(entry: &Path) {
 }
 
 /// Creates this process's run folder under the instructions folder `dir` and its lock file,
-/// and locks it exclusively, unless this process holds that lock already, which the returned
-/// lock then shares. A run folder locked afresh is emptied of everything but its lock file,
-/// which a process of the same id left there earlier.
+/// and locks it exclusively ([`lock_afresh`]), unless this process holds that lock already and
+/// its lock file is still in its place. A run folder this process locks for the first time is
+/// emptied of everything but its lock file, which a process of the same id left there earlier.
+/// Only files are read and written while [`HELD`] is locked; nothing sleeps.
 ///
 /// # Errors
 ///
 /// Returns [`AcpError::Instructions`] when the run folder or its lock file cannot be created
 /// or locked.
-fn hold_run_folder(dir: &Path) -> Result<InstructionsLock, AcpError> {
+fn hold_run_folder(dir: &Path) -> Result<(), AcpError> {
     let folder = run_folder(dir);
+    let lock_path = folder.join(LOCK_FILE);
     fs::create_dir_all(&folder).map_err(AcpError::Instructions)?;
-    let key = fs::canonicalize(&folder).unwrap_or_else(|_| folder.clone());
+    let key = fs::canonicalize(dir).map_err(AcpError::Instructions)?;
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(file) = held
-        .iter()
-        .find(|(path, _)| *path == key)
-        .and_then(|(_, file)| file.upgrade())
-    {
-        return Ok(InstructionsLock { file: Some(file) });
-    }
-    let file = File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(folder.join(LOCK_FILE))
-        .map_err(AcpError::Instructions)?;
-    lock_own(&file).map_err(AcpError::Instructions)?;
-    let left = fs::read_dir(&folder).map_err(AcpError::Instructions)?;
-    for entry in left.flatten() {
-        let path = entry.path();
-        if entry.file_name() != LOCK_FILE
-            && let Some(error) = remove_any(&path)
-        {
-            let shown = path.display();
-            tracing::warn!(folder = %shown, error = %error, "failed to remove stale instructions");
+    let first = match held.get(&key) {
+        // A lock file removed under this process is locked afresh, keeping what is left.
+        Some(file) if is_in_place(file, &lock_path).map_err(AcpError::Instructions)? => {
+            return Ok(());
+        }
+        Some(_) => false,
+        None => true,
+    };
+    let file = lock_afresh(&folder).map_err(AcpError::Instructions)?;
+    if first {
+        let left = fs::read_dir(&folder).map_err(AcpError::Instructions)?;
+        for entry in left.flatten() {
+            let path = entry.path();
+            if entry.file_name() != LOCK_FILE
+                && let Some(error) = remove_any(&path)
+            {
+                let shown = path.display();
+                tracing::warn!(folder = %shown, error = %error, "failed to remove stale instructions");
+            }
         }
     }
-    let file = Arc::new(file);
-    held.push((key, Arc::downgrade(&file)));
-    Ok(InstructionsLock { file: Some(file) })
+    held.insert(key, file);
+    Ok(())
 }
 
-/// Locks `file`, the lock file of this process's own run folder, exclusively, trying again for
-/// up to [`OWN_LOCK_PATIENCE`] while it is held: a run folder named after this process is held
-/// by nobody else for long, but a child process this process forks shares the handles of its
-/// parent until it runs its program, and with them the lock of one just closed.
+/// Creates the run folder `folder` and its lock file, locks that exclusively and returns it,
+/// once the file locked is still the one at the lock file's place. Another Partitur preparing
+/// the same instructions folder may remove the run folder between its creation and the lock,
+/// as it finds the lock free; the folder is then created and locked once more, up to
+/// [`LOCK_ATTEMPTS`] times. Nothing sleeps between the attempts.
 ///
 /// # Errors
 ///
-/// Returns the error of locking, or [`io::ErrorKind::WouldBlock`] when the lock stayed held.
-fn lock_own(file: &File) -> io::Result<()> {
-    let started = std::time::Instant::now();
-    loop {
+/// Returns the error of creating or locking, or an error saying the lock file kept being
+/// removed or locked when no attempt succeeded.
+fn lock_afresh(folder: &Path) -> io::Result<File> {
+    let lock_path = folder.join(LOCK_FILE);
+    for _ in 0..LOCK_ATTEMPTS {
+        fs::create_dir_all(folder)?;
+        let file = open_own_lock(&lock_path)?;
         match file.try_lock() {
-            Err(TryLockError::WouldBlock) if started.elapsed() < OWN_LOCK_PATIENCE => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            locked => return locked.map_err(io::Error::from),
+            Ok(()) if is_in_place(&file, &lock_path)? => return Ok(file),
+            // Removed after it was opened, or locked by one about to remove it.
+            Ok(()) | Err(TryLockError::WouldBlock) => std::thread::yield_now(),
+            Err(TryLockError::Error(error)) => return Err(error),
         }
+    }
+    Err(io::Error::other(
+        "the lock file of the run folder kept being removed or locked",
+    ))
+}
+
+/// Opens, creating it when it is not there, the lock file at `path` for this process's lock.
+///
+/// # Errors
+///
+/// Returns the error of opening.
+#[cfg(not(windows))]
+fn open_own_lock(path: &Path) -> io::Result<File> {
+    File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+}
+
+/// Opens, creating it when it is not there, the lock file at `path` for this process's lock.
+/// Others may open it to read and write, which is all trying its lock needs, but not delete it
+/// while it is open, so the file at `path` stays the one opened ([`is_in_place`]).
+///
+/// # Errors
+///
+/// Returns the error of opening.
+#[cfg(windows)]
+fn open_own_lock(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    /// `FILE_SHARE_READ | FILE_SHARE_WRITE`, without `FILE_SHARE_DELETE`.
+    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+    File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .share_mode(SHARE_READ_WRITE)
+        .open(path)
+}
+
+/// Whether `file`, an open lock file, is still the file at `path`: on Unix the same device
+/// and inode. A file removed under it is not, and neither is a file at `path` that replaced
+/// it.
+///
+/// # Errors
+///
+/// Returns the error of reading either file's metadata, except that `path` is not there.
+#[cfg(unix)]
+fn is_in_place(file: &File, path: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let open = file.metadata()?;
+    match fs::metadata(path) {
+        Ok(there) => Ok(open.dev() == there.dev() && open.ino() == there.ino()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether `file`, an open lock file, is still the file at `path`. Windows lets nobody delete
+/// or replace a file this process opened without sharing deletion ([`open_own_lock`]), so it
+/// is whenever `path` is there; stable std offers no file id to compare, and a creation time
+/// is no proof, as Windows gives a file created in a removed one's place its creation time.
+///
+/// # Errors
+///
+/// Returns the error of reading the metadata of `path`, except that it is not there.
+#[cfg(windows)]
+fn is_in_place(_file: &File, path: &Path) -> io::Result<bool> {
+    match fs::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -683,23 +733,17 @@ fn replace(file: &Path, contents: &[u8]) -> io::Result<()> {
     written
 }
 
-/// The locks of the instructions folders a runtime prepared, by folder.
-type Locks = HashMap<PathBuf, InstructionsLock>;
-
 /// Prepares every instructions folder the configs in `backends` name, once each. Returns the
-/// folders that could not be prepared, each logged, and the locks of those that were.
-fn prepare_every_instructions(backends: &Backends) -> (HashSet<PathBuf>, Locks) {
+/// folders that could not be prepared, each logged.
+fn prepare_every_instructions(backends: &Backends) -> HashSet<PathBuf> {
     let folders: HashSet<&PathBuf> = backends
         .values()
         .filter_map(|config| config.as_ref().ok()?.instructions_dir.as_ref())
         .collect();
     let mut unwritten = HashSet::new();
-    let mut locks = Locks::new();
     for dir in folders {
         match prepare_instructions(dir) {
-            Ok(lock) => {
-                locks.insert(dir.clone(), lock);
-            }
+            Ok(()) => {}
             Err(error) => {
                 let shown = dir.display();
                 let source = std::error::Error::source(&error);
@@ -713,7 +757,7 @@ fn prepare_every_instructions(backends: &Backends) -> (HashSet<PathBuf>, Locks) 
             }
         }
     }
-    (unwritten, locks)
+    unwritten
 }
 
 /// A request from [`AcpBackend`] to its runtime thread.
@@ -1188,9 +1232,10 @@ struct Held {
 /// backend. The backends' instructions folders are prepared as soon as they are known, on a
 /// blocking thread so a slow data folder holds up none of the runtime's other tasks, and a
 /// session on a backend whose folder could not be prepared is opened to tell the user so.
-/// The runtime keeps the lock of every folder it prepared until it ends, so the folders of its
-/// connections survive any other Partitur preparing the folder. [`Command::Reconfigure`] replaces the backends,
-/// and their folders, for every later open; it also ends the wait for a pending resolution,
+/// Preparing a folder locks this process's run folder in it until the process exits, so the
+/// folders of its connections survive any other Partitur preparing the folder; a session on a
+/// backend whose folder could not be prepared writes no folder of its own.
+/// [`Command::Reconfigure`] replaces the backends, and their folders, for every later open; it also ends the wait for a pending resolution,
 /// which is then ignored. After [`Command::Shutdown`] (or once the backend is gone) it closes
 /// every session and waits up to [`SHUTDOWN_GRACE`] for their tasks; no task runs before the
 /// backends are resolved, so a shutdown before then ends the loop at once and drops the held
@@ -1204,8 +1249,6 @@ async fn run(
     let mut backends: Option<Backends> = None;
     // The instructions folders that could not be prepared, known with the backends.
     let mut unwritten = HashSet::new();
-    // The locks of the instructions folders this run prepared, held until it ends.
-    let mut locks = Locks::new();
     let mut held = VecDeque::new();
     let mut sessions = Sessions::default();
     // Set once shutdown began: the moment the remaining sessions are abandoned.
@@ -1253,7 +1296,7 @@ async fn run(
                     tracing::error!("resolving the ACP backends failed, none is configured");
                     Resolution::new()
                 });
-                let (resolved, failed) = take_backends(resolved, &mut locks).await;
+                let (resolved, failed) = take_backends(resolved).await;
                 unwritten = failed;
                 backends = Some(resolved);
             }
@@ -1263,7 +1306,7 @@ async fn run(
                 }
                 Some(Command::Reconfigure(resolution)) => {
                     // Known backends end the wait for a pending resolution, which is ignored.
-                    let (resolved, failed) = take_backends(resolution, &mut locks).await;
+                    let (resolved, failed) = take_backends(resolution).await;
                     unwritten = failed;
                     backends = Some(resolved);
                 }
@@ -1289,20 +1332,17 @@ async fn run(
 
 /// Turns `resolution` into the backends the runtime keeps and prepares their instructions
 /// folders, on a blocking thread so a slow data folder holds up none of the runtime's other
-/// tasks; `locks` gains the locks of the folders prepared now, which a folder prepared before
-/// shares. Returns the backends and the folders that could not be prepared.
-async fn take_backends(resolution: Resolution, locks: &mut Locks) -> (Backends, HashSet<PathBuf>) {
+/// tasks. Returns the backends and the folders that could not be prepared.
+async fn take_backends(resolution: Resolution) -> (Backends, HashSet<PathBuf>) {
     let backends: Backends = resolution
         .into_iter()
         .map(|(id, config)| (id, config.map(Arc::new)))
         .collect();
     let written = backends.clone();
     // Preparing cannot panic, so the blocking task always returns its folders.
-    let (unwritten, taken) =
-        tokio::task::spawn_blocking(move || prepare_every_instructions(&written))
-            .await
-            .unwrap_or_else(|_| (HashSet::new(), Locks::new()));
-    locks.extend(taken);
+    let unwritten = tokio::task::spawn_blocking(move || prepare_every_instructions(&written))
+        .await
+        .unwrap_or_default();
     (backends, unwritten)
 }
 

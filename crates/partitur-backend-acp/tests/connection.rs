@@ -2737,6 +2737,36 @@ fn a_backend_without_an_instructions_folder_names_none() {
 }
 
 #[test]
+fn a_session_on_an_unprepared_folder_writes_no_folder_of_its_own() {
+    // A folder in the lock file's place keeps the folder from being prepared, though a
+    // connection's folder beside it could still be written.
+    let root = fresh_dir();
+    let dir = root.join("agent-instructions");
+    let run = dir.join("sessions").join(std::process::id().to_string());
+    std::fs::create_dir_all(run.join(".lock")).expect("the blocker is created");
+    let mut agent = fake_agent("happy", Vec::new());
+    agent.instructions_dir = Some(dir.clone());
+    let mut fake = Fake::with(only_claude(agent));
+    let session = fake.create();
+    assert_eq!(
+        fake.next(),
+        update(
+            &session,
+            AgentUpdate::Notice(UNINSTRUCTED_NOTICE.to_owned())
+        )
+    );
+    // Its run folder holds no lock, so the session runs uninstructed rather than from a folder
+    // another Partitur could remove.
+    assert!(!session_folder(&dir, &session, 0).exists());
+    let left: Vec<_> = std::fs::read_dir(&run)
+        .expect("the run folder is read")
+        .map(|entry| entry.expect("the entry is read").file_name())
+        .collect();
+    assert_eq!(left, [".lock"]);
+    std::fs::remove_dir_all(root).expect("the folder is removed");
+}
+
+#[test]
 fn an_unwritable_instructions_folder_is_noticed_on_every_session() {
     let (dir, blocker) = unwritable_dir();
     let mut copilot = fake_copilot("happy", vec![]);
@@ -3687,10 +3717,7 @@ fn google(script: &str, log: &Path, env: Vec<(String, String)>) -> Fake {
 /// Like [`google`], with `args` as the backend's arguments, the script's name first.
 fn google_with_args(args: &[&str], log: &Path, env: Vec<(String, String)>) -> Fake {
     let dir = instructions_beside(log);
-    // The backend shares this lock while it starts, and holds its own once it prepared the
-    // folder.
-    let _lock = partitur_backend_acp::prepare_instructions(&dir)
-        .expect("the instructions folder is prepared");
+    partitur_backend_acp::prepare_instructions(&dir).expect("the instructions folder is prepared");
     google_instructed_in(args, log, env, dir)
 }
 

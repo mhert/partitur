@@ -202,9 +202,10 @@ env = { COPILOT_HOME = "~/.copilot-work", COPILOT_GITHUB_TOKEN = "<token>" }
   `agent-instructions` by an earlier version are removed too (and left, with a warning in the log, when they cannot be: no agent
   reads them any more). A value the backend's `env` or the inherited environment already sets
   is kept, with the folder appended after a comma. Copilot adds the file to the repository's own
-  `AGENTS.md` or `CLAUDE.md`. When the files
-  cannot be written, every session opened on a backend given that folder, Claude Code's
-  included, says so in its transcript:
+  `AGENTS.md` or `CLAUDE.md`. When the files cannot be written, or `agent-instructions`
+  cannot be prepared (Partitur then writes no session's folder, as nothing would keep another
+  Partitur from removing it), every session opened on a backend given that folder, Claude
+  Code's included, says so in its transcript:
   `Partitur's instructions could not be written; workflows and questions will not work on
   agents that read them from a folder`.
 - Copilot updates itself unless `COPILOT_AUTO_UPDATE=false` is set; Partitur leaves that to

@@ -141,9 +141,9 @@ fn run(started: Instant) -> Result<(), BoxError> {
 
     let backend_id = BackendId::try_from(BACKEND)?;
     // The folder the app uses under its data folder; prepared here so the line below can name
-    // it, and prepared again by the backend, which shares the lock kept here until the end.
+    // it, and prepared again by the backend, which finds nothing to clear.
     let instructions_dir = data_dir.path().join("agent-instructions");
-    let _instructions_lock = prepare_instructions(&instructions_dir)?;
+    prepare_instructions(&instructions_dir)?;
     say(
         started,
         format!("instructions {}", instructions_dir.display()),
