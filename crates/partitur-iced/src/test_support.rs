@@ -2,7 +2,8 @@
 //! longer configured, an orchestrator with a child it started (also one whose review waits
 //! for the user), a plain running session, a count of the texts on screen, and the answers
 //! of an in-memory git, the backend's events and the sessions' tool calls fed through the
-//! application, and the outcome of reading a session's document.
+//! application, the outcome of reading a session's document, an orchestrator with many
+//! children, and a restart on the same store.
 
 #![allow(
     clippy::unwrap_used,
@@ -156,6 +157,8 @@ pub(crate) struct Orchestrated {
     pub(crate) orchestrator: SessionId,
     /// The child the orchestrator started; its turn is running.
     pub(crate) child: SessionId,
+    /// Every child the orchestrator started, in start order; the first is [`child`](Self::child).
+    pub(crate) children: Vec<SessionId>,
     /// The backend, which records the commands both sessions send.
     pub(crate) backend: RecordingBackend,
     /// The store the application saves to, for loading it again.
@@ -335,6 +338,12 @@ pub(crate) fn orchestrated_after(prompt: Option<&str>) -> Orchestrated {
     orchestrated_with(prompt, ReviewMode::None, single_claude())
 }
 
+/// As [`orchestrated`], with `count` children in `api`: the first titled `API endpoint`, the
+/// others `Child 2` to `Child {count}`, all attached and running.
+pub(crate) fn orchestrated_with_children(count: usize) -> Orchestrated {
+    orchestrated_with_count(None, ReviewMode::None, single_claude(), count)
+}
+
 /// As [`orchestrated`], with the backends of [`two_backends`] configured; both sessions run on
 /// `claude-main`.
 pub(crate) fn orchestrated_on_two_backends() -> Orchestrated {
@@ -348,6 +357,17 @@ fn orchestrated_with(
     prompt: Option<&str>,
     review: ReviewMode,
     backends: (Vec<BackendInfo>, BackendId),
+) -> Orchestrated {
+    orchestrated_with_count(prompt, review, backends, 1)
+}
+
+/// As [`orchestrated_with`], with `count` children as [`orchestrated_with_children`] titles
+/// them.
+fn orchestrated_with_count(
+    prompt: Option<&str>,
+    review: ReviewMode,
+    backends: (Vec<BackendInfo>, BackendId),
+    count: usize,
 ) -> Orchestrated {
     let dir = temp_dir();
     for name in ["api", "web"] {
@@ -384,46 +404,50 @@ fn orchestrated_with(
 
     let api = RepositoryId::try_from("api").unwrap();
     let id = ProposalId::new();
+    let titles: Vec<String> = (1..=count).map(child_title).collect();
     let proposed = TranscriptRecord::ChildrenProposed {
         id: id.clone(),
-        children: vec![ProposedChild {
-            suggested: partitur_core::Suggested::default(),
-            repository: api.clone(),
-            prompt: "Add the endpoint".into(),
-            title: "API endpoint".into(),
-            title_source: partitur_core::TitleSource::Given,
-            base: None,
-        }],
+        children: titles
+            .iter()
+            .map(|title| ProposedChild {
+                suggested: partitur_core::Suggested::default(),
+                repository: api.clone(),
+                prompt: "Add the endpoint".into(),
+                title: title.clone(),
+                title_source: partitur_core::TitleSource::Given,
+                base: None,
+            })
+            .collect(),
     };
     feed(&mut state, &orchestrator, proposed);
-    let choice = ChildChoice {
-        repository: api,
-        prompt: "Add the endpoint".into(),
-        title: "API endpoint".into(),
-        auto_allow: false,
-        review,
-        branch: BranchChoice::default(),
-        backend: state.app.default_backend().clone(),
-        model: None,
-        effort: None,
-        suggested: partitur_core::Suggested::default(),
-        picked: partitur_core::Picked::default(),
-    };
-    let Approval::Started(started) = state
+    let backend_id = state.app.default_backend().clone();
+    let choices = titles
+        .iter()
+        .map(|title| child_choice(&api, title, review, &backend_id))
+        .collect();
+    let Approval::Started(children) = state
         .app
-        .approve_proposal(orchestrator.clone(), id, vec![choice])
+        .approve_proposal(orchestrator.clone(), id, choices)
         .unwrap()
     else {
         panic!("a checked-out child starts at once");
     };
-    let child = started.first().cloned().unwrap();
-    attach(&mut state, &backend, &child, "b-child");
+    for (n, child) in children.iter().enumerate() {
+        let name = if n == 0 {
+            "b-child".to_owned()
+        } else {
+            format!("b-child-{}", n + 1)
+        };
+        attach(&mut state, &backend, child, &name);
+    }
+    let child = children.first().cloned().unwrap();
     settle_files(&mut state, &files);
     assert_eq!(state.error, None);
     Orchestrated {
         state,
         orchestrator,
         child,
+        children,
         backend,
         _drained: Drained(store.clone()),
         store,
@@ -456,6 +480,38 @@ pub(crate) fn restart(fixture: &mut Orchestrated) {
     fixture.state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
     fixture.state.search = Box::new(fixture.search.clone());
     settle_store(&mut fixture.state, &fixture.store);
+}
+
+/// The title of the `n`th child of [`orchestrated_with_children`], counted from 1.
+fn child_title(n: usize) -> String {
+    if n == 1 {
+        "API endpoint".to_owned()
+    } else {
+        format!("Child {n}")
+    }
+}
+
+/// The approved choice of the child titled `title` in `repository`, reviewed as `review` and
+/// run on `backend`.
+fn child_choice(
+    repository: &RepositoryId,
+    title: &str,
+    review: ReviewMode,
+    backend: &BackendId,
+) -> ChildChoice {
+    ChildChoice {
+        repository: repository.clone(),
+        prompt: "Add the endpoint".into(),
+        title: title.to_owned(),
+        auto_allow: false,
+        review,
+        branch: BranchChoice::default(),
+        backend: backend.clone(),
+        model: None,
+        effort: None,
+        suggested: partitur_core::Suggested::default(),
+        picked: partitur_core::Picked::default(),
+    }
 }
 
 /// Answers the request of `backend` that created `session` with the backend session

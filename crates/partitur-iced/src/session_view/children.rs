@@ -1,13 +1,14 @@
 //! The strip of an orchestrator's children on the Session tab.
 
 use iced::widget::{Column, Row, Space, button, column, container, row, text};
-use iced::{Alignment, Element, Length};
+use iced::{Alignment, Border, Element, Length, Theme};
 use partitur_core::{SessionNode, SessionViewModel, Status, background_shown};
 
 use super::SessionMessage;
 use crate::app::Message;
 use crate::ellipsis::keep_start;
 use crate::icon::{Icon, icon};
+use crate::theme::{Tint, Tokens};
 use crate::{badge, style, theme, tokens_label};
 
 /// The most cards of children one line of the strip holds.
@@ -16,6 +17,9 @@ pub(crate) const CARDS_PER_LINE: usize = 3;
 /// The space between two cards of the strip, side by side and line to line, and between the
 /// summary line and the cards.
 pub(crate) const CARD_GAP: f32 = 12.0;
+
+/// The height of the bar that shows the children's progress, in logical pixels.
+const BAR_HEIGHT: f32 = 4.0;
 
 /// The id of the strip's summary line.
 pub(crate) const CHILDREN_SUMMARY: &str = "children-summary";
@@ -189,10 +193,46 @@ fn summary<'a>(
                 ))),
         );
     }
-    container(line)
+    container(column![bar(tally), line].spacing(6))
         .id(CHILDREN_SUMMARY)
         .width(Length::Fill)
         .into()
+}
+
+/// The bar of a strip whose children count as `tally`: one segment, found by
+/// `children-bar-<state>`, for each state that has children, as wide as its share and in the
+/// colour of the state's pill.
+fn bar<'a>(tally: &Tally) -> Element<'a, Message> {
+    let segments = tally
+        .by_state()
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(state, count)| {
+            let pick = tint(state);
+            container(Space::new())
+                .id(format!("children-bar-{}", word(state)))
+                .width(Length::FillPortion(
+                    u16::try_from(count).unwrap_or(u16::MAX),
+                ))
+                .height(BAR_HEIGHT)
+                .style(move |theme: &Theme| container::Style {
+                    background: Some(pick(theme::tokens(theme)).fg.into()),
+                    border: Border::default().rounded(BAR_HEIGHT / 2.0),
+                    ..container::Style::default()
+                })
+                .into()
+        });
+    Row::with_children(segments).spacing(2).into()
+}
+
+/// The tint of the pill of a child in `state`, whose letters colour its bar segment.
+fn tint(state: ChildState) -> fn(&Tokens) -> Tint {
+    match state {
+        ChildState::Finished => |tokens| tokens.done,
+        ChildState::Running => |tokens| tokens.running,
+        ChildState::Waiting | ChildState::Interrupted => |tokens| tokens.asks_you,
+        ChildState::Failed => |tokens| tokens.failed,
+    }
 }
 
 /// The `children`'s cards, at most [`CARDS_PER_LINE`] on a line and all of the same width.

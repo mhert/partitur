@@ -3475,6 +3475,37 @@ fn the_toggle_survives_opening_a_child_and_is_forgotten_with_its_orchestrator() 
 }
 
 #[test]
+fn the_bar_has_a_segment_only_for_states_with_children() {
+    let mut fixture = orchestrated();
+    fixture.state.tab = Tab::Session;
+    let mut ui = simulator(view(&fixture.state));
+    ui.find(Id::from("children-bar-running")).unwrap();
+    assert!(ui.find(Id::from("children-bar-finished")).is_err());
+    drop(ui);
+
+    crate::test_support::end_turn(&mut fixture.state, &fixture.child);
+    let mut ui = simulator(view(&fixture.state));
+    ui.find(Id::from("children-bar-finished")).unwrap();
+    assert!(ui.find(Id::from("children-bar-running")).is_err());
+}
+
+#[test]
+fn the_bars_segments_are_as_wide_as_their_share() {
+    let mut fixture = crate::test_support::orchestrated_with_children(3);
+    fixture.state.tab = Tab::Session;
+    crate::test_support::end_turn(&mut fixture.state, &fixture.children[0]);
+    let mut ui = simulator(view(&fixture.state));
+    ui.find("1 finished · 2 running").unwrap();
+    let finished = ui.find(Id::from("children-bar-finished")).unwrap().bounds();
+    let running = ui.find(Id::from("children-bar-running")).unwrap().bounds();
+    assert!(finished.width > 0.0, "{finished:?}");
+    assert!(
+        (running.width - 2.0 * finished.width).abs() <= 1.0,
+        "{finished:?} {running:?}"
+    );
+}
+
+#[test]
 fn the_summary_stays_on_one_line_in_a_narrow_window() {
     let mut fixture = orchestrated();
     fixture.state.tab = Tab::Session;
