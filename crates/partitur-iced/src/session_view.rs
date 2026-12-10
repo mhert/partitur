@@ -64,6 +64,7 @@ const LOADING: &str = "Loading…";
 const LOAD_FAILED: &str =
     "This session's history could not be read. Select the session again to retry.";
 
+pub(crate) mod children;
 mod composer;
 mod entries;
 mod prompt_keys;

@@ -3246,6 +3246,16 @@ fn the_breadcrumb_row_counts_the_children_that_are_done() {
     ui.find("1 of 1 children done").unwrap();
     drop(ui);
 
+    // A child that finished before Partitur restarted is idle, and still done.
+    crate::test_support::restart(&mut fixture);
+    fixture.state.tab = Tab::Session;
+    let model = fixture.state.app.session_view().unwrap();
+    assert_eq!(model.children[0].status, Status::Idle);
+    drop(model);
+    let mut ui = simulator(view(&fixture.state));
+    ui.find("1 of 1 children done").unwrap();
+    drop(ui);
+
     // A session without children says nothing about them.
     apply(
         &mut fixture.state,

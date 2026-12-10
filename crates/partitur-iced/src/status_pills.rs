@@ -4,9 +4,10 @@
 
 use iced::Element;
 use iced::widget::text;
-use partitur_core::{SessionNode, SessionViewModel, Status, background_shown};
+use partitur_core::{SessionNode, SessionViewModel, Status};
 
 use crate::app::Message;
+use crate::session_view::children::Tally;
 use crate::{badge, style, theme};
 
 /// The pill that marks a session with a session below it that waits for the user.
@@ -14,18 +15,13 @@ pub(crate) const CHILD_ASKS_YOU: &str = "child asks you";
 
 /// What follows the breadcrumb: the pills (`orchestrator` for an orchestrator, the
 /// session's status, outlined while it is idle, and a mark when a session below it waits for the
-/// user) and, for a session with children, how many of them are done.
+/// user) and, for a session with children, how many of them are finished: done or idle,
+/// with no background task running.
 pub(crate) fn trailing<'a>(
     model: &SessionViewModel<'_>,
 ) -> impl Iterator<Item = Element<'a, Message>> {
     let progress = (!model.children.is_empty()).then(|| {
-        let done = model
-            .children
-            .iter()
-            .filter(|child| {
-                child.status == Status::Done && !background_shown(child.status, child.background)
-            })
-            .count();
+        let done = Tally::of(&model.children).finished;
         format!("{done} of {} children done", model.children.len())
     });
     let small = |words: String| text(words).size(theme::SMALL);

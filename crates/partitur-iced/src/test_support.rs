@@ -435,6 +435,29 @@ fn orchestrated_with(
     }
 }
 
+/// Closes the fixture's Partitur and starts it again on the same store, with the orchestrator
+/// selected: a session that ended its turn starts idle, one that was in a turn interrupted.
+pub(crate) fn restart(fixture: &mut Orchestrated) {
+    settle_store(&mut fixture.state, &fixture.store);
+    let (backends, default) = single_claude();
+    let mut app = App::load(
+        Box::new(fixture.backend.clone()),
+        Box::new(fixture.store.clone()),
+        Box::new(fixture.store.clone()),
+        Box::new(fixture.git.clone()),
+        Box::new(fixture.files.clone()),
+        backends,
+        default,
+        GlobalSettings::default(),
+        Box::new(partitur_core::testing::FixedClock::default()),
+    )
+    .unwrap();
+    app.select_session(fixture.orchestrator.clone()).unwrap();
+    fixture.state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+    fixture.state.search = Box::new(fixture.search.clone());
+    settle_store(&mut fixture.state, &fixture.store);
+}
+
 /// Answers the request of `backend` that created `session` with the backend session
 /// `backend_session`.
 pub(crate) fn attach(
