@@ -1,6 +1,6 @@
 //! The strip of an orchestrator's children on the Session tab.
 
-use iced::widget::{Column, Row, Space, button, column, container, row, text};
+use iced::widget::{Column, Row, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Border, Element, Length, Theme};
 use partitur_core::{SessionNode, SessionViewModel, Status, background_shown};
 
@@ -20,6 +20,24 @@ pub(crate) const CARD_GAP: f32 = 12.0;
 
 /// The height of the bar that shows the children's progress, in logical pixels.
 const BAR_HEIGHT: f32 = 4.0;
+
+/// The most lines of cards the strip shows at once; it scrolls through the others.
+pub(crate) const CARDS_MAX_LINES: usize = 4;
+
+/// The height of one card: a line of text and the card's padding above and below.
+const CARD_HEIGHT: f32 = 34.0;
+
+/// The tallest the area of the cards grows: [`CARDS_MAX_LINES`] lines and the gaps between
+/// them.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a handful of lines is exact as a float"
+)]
+const CARDS_MAX_HEIGHT: f32 =
+    CARDS_MAX_LINES as f32 * CARD_HEIGHT + (CARDS_MAX_LINES - 1) as f32 * CARD_GAP;
+
+/// The id of the area of the strip's cards.
+pub(crate) const CHILDREN_CARDS: &str = "children-cards";
 
 /// The id of the strip's summary line.
 pub(crate) const CHILDREN_SUMMARY: &str = "children-summary";
@@ -151,7 +169,11 @@ pub(crate) fn strip<'a>(
     }
     let mut strip = column![summary(model, &tally, finished_shown)].spacing(CARD_GAP);
     if !cards.is_empty() {
-        strip = strip.push(grid(&cards));
+        strip = strip.push(
+            container(scrollable(grid(&cards)))
+                .id(CHILDREN_CARDS)
+                .max_height(CARDS_MAX_HEIGHT),
+        );
     }
     strip.into()
 }

@@ -30,7 +30,9 @@ use partitur_core::{
 };
 use tempfile::TempDir;
 
-use super::children::{CHILDREN_SUMMARY, HIDE_FINISHED, card_title_budget, show_finished};
+use super::children::{
+    CARD_GAP, CHILDREN_SUMMARY, HIDE_FINISHED, card_title_budget, show_finished,
+};
 use super::entries::EXCERPT_BUDGET;
 use super::*;
 use crate::app::{Message, State, Tab, boot, update, view};
@@ -3502,6 +3504,33 @@ fn the_bars_segments_are_as_wide_as_their_share() {
     assert!(
         (running.width - 2.0 * finished.width).abs() <= 1.0,
         "{finished:?} {running:?}"
+    );
+}
+
+#[test]
+fn many_cards_scroll_inside_a_capped_area_above_the_transcript() {
+    let mut fixture = crate::test_support::orchestrated_with_children(15);
+    fixture.state.tab = Tab::Session;
+    for child in fixture.children.clone() {
+        crate::test_support::end_turn(&mut fixture.state, &child);
+    }
+    apply(&mut fixture.state, [toggle_finished(&fixture.orchestrator)]);
+    let mut ui = iced_test::Simulator::with_size(
+        crate::settings(),
+        Size::new(1400.0, 900.0),
+        view(&fixture.state),
+    );
+    let card = ui
+        .find(Id::from(format!("child-{}", fixture.children[0])))
+        .unwrap()
+        .bounds();
+    let area = ui.find(Id::from("children-cards")).unwrap().bounds();
+    let cap = 4.0 * card.height + 3.0 * CARD_GAP + 1.0;
+    assert!(area.height <= cap, "{area:?} cap {cap}");
+    let transcript = ui.find(Id::new("transcript")).unwrap().bounds();
+    assert!(
+        transcript.y >= area.y + area.height,
+        "{transcript:?} {area:?}"
     );
 }
 

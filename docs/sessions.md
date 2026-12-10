@@ -528,7 +528,8 @@ and the archive and delete sheets. The pill turns to `done` when the last one en
 - The session takes prompts at once: its turn is over, and a prompt does not wait for the
   background work.
 - It counts as working: a parent shows `running`, it sorts with the running sessions, and a
-  parent does not count it among its children done. A command that never ends on its own,
+  parent does not count it among its children done but as running, and does not fold its
+  card away with the finished ones. A command that never ends on its own,
   such as a dev server or a watcher, keeps the session working for as long as it runs.
 - Stopping the session's turn also stops its subagents. Background commands and monitors
   keep running: Claude Code spares them on purpose, and Partitur has no Stop for them yet.

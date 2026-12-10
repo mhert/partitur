@@ -262,8 +262,15 @@ is no orchestrator.
   image they were sent with, which opens the picture, and the names of other files) and the
   prompts Partitur wrote, with the orchestrator's thoughts and tool calls in between. Its
   last line names the children it waits for, a child that waits for its decision among
-  them, and the ones that ask you. Above the transcript a strip shows one card per child
-  (repository, title, status, context usage) that opens the child.
+  them, and the ones that ask you.
+- Above the transcript a strip sums up the children. A bar splits into one segment per state,
+  as wide as its share, over a line that counts them (`51 finished · 1 running`; also
+  `waiting`, `interrupted` and `failed`). A child is finished when its status is `done` or
+  `idle` and no background task of it runs; the header's `N of M children done` counts the
+  same. Each child still at work gets a card (repository, title, status, context usage) that
+  opens it. The finished ones fold behind `Show finished (N)`, which `Hide finished` undoes;
+  the choice holds per orchestrator until Partitur quits. The cards show at most four lines
+  at once and scroll through the rest, so the transcript keeps its room.
 - `Stop children`, under an orchestrator's prompt while a child is in a turn, stops the turn
   of every child, as `Stop` does for one session: a child that waits for a permission answer
   has the request cancelled and its turn stopped. Each stopped child reports its turn to the
