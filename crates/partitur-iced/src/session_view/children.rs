@@ -1,6 +1,32 @@
 //! The strip of an orchestrator's children on the Session tab.
 
-use partitur_core::{SessionNode, Status, background_shown};
+use iced::widget::{Column, Row, Space, button, column, container, row, text};
+use iced::{Alignment, Element, Length};
+use partitur_core::{SessionNode, SessionViewModel, Status, background_shown};
+
+use super::SessionMessage;
+use crate::app::Message;
+use crate::ellipsis::keep_start;
+use crate::icon::{Icon, icon};
+use crate::{badge, style, theme, tokens_label};
+
+/// The most cards of children one line of the strip holds.
+pub(crate) const CARDS_PER_LINE: usize = 3;
+
+/// The space between two cards of the strip, side by side and line to line, and between the
+/// summary line and the cards.
+pub(crate) const CARD_GAP: f32 = 12.0;
+
+/// The id of the strip's summary line.
+pub(crate) const CHILDREN_SUMMARY: &str = "children-summary";
+
+/// What the toggle says while the finished children are shown.
+pub(crate) const HIDE_FINISHED: &str = "Hide finished";
+
+/// What the toggle says while the `count` finished children are folded away.
+pub(crate) fn show_finished(count: usize) -> String {
+    format!("Show finished ({count})")
+}
 
 /// Where a child stands as its orchestrator's strip counts it: finished, or still at work in
 /// one of the other states.
@@ -69,10 +95,6 @@ impl Tally {
         ]
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the strip uses it from the next commit")
-    )]
     /// The counts as the strip says them, e.g. `51 finished · 1 running`: only the states
     /// that have children, joined by ` · `; empty without children.
     pub(crate) fn summary(&self) -> String {
@@ -104,6 +126,154 @@ pub(crate) fn word(state: ChildState) -> &'static str {
         ChildState::Waiting => "waiting",
         ChildState::Interrupted => "interrupted",
         ChildState::Failed => "failed",
+    }
+}
+
+/// The strip of the orchestrator `model`'s children: the summary line, then a card for each
+/// child still at work and, when `finished_shown`, for each finished one after them.
+pub(crate) fn strip<'a>(
+    model: &SessionViewModel<'_>,
+    finished_shown: bool,
+) -> Element<'a, Message> {
+    let tally = Tally::of(&model.children);
+    // The view model lists the newest child first; the cards come oldest first.
+    let (finished, mut cards): (Vec<&SessionNode>, Vec<&SessionNode>) = model
+        .children
+        .iter()
+        .rev()
+        .partition(|child| child_state(child) == ChildState::Finished);
+    if finished_shown {
+        cards.extend(finished);
+    }
+    let mut strip = column![summary(model, &tally, finished_shown)].spacing(CARD_GAP);
+    if !cards.is_empty() {
+        strip = strip.push(grid(&cards));
+    }
+    strip.into()
+}
+
+/// The summary line of a strip whose children count as `tally`: the counts and, while any
+/// child is finished, the toggle that shows or hides them.
+fn summary<'a>(
+    model: &SessionViewModel<'_>,
+    tally: &Tally,
+    finished_shown: bool,
+) -> Element<'a, Message> {
+    let counts = text(tally.summary())
+        .size(theme::SMALL)
+        .wrapping(text::Wrapping::None)
+        .style(style::muted);
+    let mut line = row![container(counts).width(Length::Fill).clip(true)]
+        .spacing(10)
+        .align_y(Alignment::Center);
+    if tally.finished > 0 {
+        let (label, chevron) = if finished_shown {
+            (HIDE_FINISHED.to_owned(), Icon::ChevronDown)
+        } else {
+            (show_finished(tally.finished), Icon::ChevronRight)
+        };
+        let label = row![
+            text(label)
+                .size(theme::SMALL)
+                .wrapping(text::Wrapping::None),
+            icon(chevron, |tokens| tokens.text_soft),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center);
+        line = line.push(
+            button(label)
+                .padding(0)
+                .style(style::soft_link_button)
+                .on_press(Message::Session(SessionMessage::ToggleFinished(
+                    model.id.clone(),
+                ))),
+        );
+    }
+    container(line)
+        .id(CHILDREN_SUMMARY)
+        .width(Length::Fill)
+        .into()
+}
+
+/// The `children`'s cards, at most [`CARDS_PER_LINE`] on a line and all of the same width.
+fn grid<'a>(children: &[&SessionNode]) -> Element<'a, Message> {
+    let per_line = children.len().min(CARDS_PER_LINE);
+    let lines = children.chunks(CARDS_PER_LINE).map(|line| {
+        let cards = line.iter().map(|child| child_card(child, per_line));
+        // A line that is not full keeps the width of its cards: empty room stands in for
+        // the missing ones.
+        let missing = per_line.saturating_sub(line.len());
+        let room = (0..missing).map(|_| Space::new().width(Length::Fill).into());
+        Row::with_children(cards.chain(room))
+            .spacing(CARD_GAP)
+            .into()
+    });
+    Column::with_children(lines).spacing(CARD_GAP).into()
+}
+
+/// The card of `child`, found by `child-<id>`, in a strip with `per_line` cards on a line:
+/// the repository it works in, its title, its status and, at the right, how many tokens of
+/// its context it has used, once that is known. A click opens the child.
+///
+/// Everything but the title keeps its one line at its own width; the title takes the room
+/// that is left and is cut off at its edge, so a narrow card neither wraps its pill nor
+/// pushes its usage out.
+fn child_card<'a>(child: &SessionNode, per_line: usize) -> Element<'a, Message> {
+    let title = text(keep_start(&child.title, card_title_budget(per_line)))
+        .size(theme::SMALL)
+        .wrapping(text::Wrapping::None)
+        .style(style::muted);
+    let mut line = row![
+        text(child_name(child).to_owned())
+            .font(theme::UI_MEDIUM)
+            .wrapping(text::Wrapping::None),
+        container(title).width(Length::Fill).clip(true),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .push(badge::session(
+        child.status,
+        child.background,
+        child.delegated,
+        child.awaits_review,
+    ));
+    if let Some((used, _)) = child.usage {
+        line = line.push(
+            text(tokens_label::compact(used))
+                .font(theme::MONO)
+                .size(theme::SMALL)
+                .wrapping(text::Wrapping::None)
+                .style(style::muted),
+        );
+    }
+    let card = button(line)
+        .padding([8, 12])
+        .width(Length::Fill)
+        .style(style::event_row_button)
+        .on_press(crate::app::Message::SelectSession(child.id.clone()));
+    container(card)
+        .id(format!("child-{}", child.id))
+        .width(Length::Fill)
+        .into()
+}
+
+/// The most characters of a child's title its card shows when `per_line` cards share a
+/// line: the narrower the card, the less of the title fits beside the rest.
+pub(crate) fn card_title_budget(per_line: usize) -> usize {
+    match per_line {
+        0 | 1 => 60,
+        2 => 28,
+        _ => 10,
+    }
+}
+
+/// What a child is called beside its siblings: the repository it works in, which tells
+/// them apart, or its title when it works in none.
+pub(crate) fn child_name(child: &SessionNode) -> &str {
+    if child.scope_label.is_empty() {
+        &child.title
+    } else {
+        &child.scope_label
     }
 }
 

@@ -30,6 +30,7 @@ use partitur_core::{
 };
 use tempfile::TempDir;
 
+use super::children::{CHILDREN_SUMMARY, HIDE_FINISHED, card_title_budget, show_finished};
 use super::entries::EXCERPT_BUDGET;
 use super::*;
 use crate::app::{Message, State, Tab, boot, update, view};
@@ -3392,6 +3393,106 @@ fn a_cards_title_gets_less_room_the_more_cards_share_a_line() {
     assert!(card_title_budget(1) >= card_title_budget(0));
 }
 
+/// The message the finished toggle of `orchestrator`'s strip sends.
+fn toggle_finished(orchestrator: &SessionId) -> Message {
+    Message::Session(SessionMessage::ToggleFinished(orchestrator.clone()))
+}
+
+#[test]
+fn a_running_child_keeps_its_card_and_no_toggle_shows() {
+    let mut fixture = orchestrated();
+    fixture.state.tab = Tab::Session;
+    let mut ui = simulator(view(&fixture.state));
+    ui.find(Id::from(format!("child-{}", fixture.child)))
+        .unwrap();
+    ui.find("1 running").unwrap();
+    assert!(ui.find(show_finished(1).as_str()).is_err());
+}
+
+#[test]
+fn finished_children_fold_behind_the_toggle_until_it_is_clicked() {
+    let mut fixture = orchestrated();
+    fixture.state.tab = Tab::Session;
+    crate::test_support::end_turn(&mut fixture.state, &fixture.child);
+    let card = Id::from(format!("child-{}", fixture.child));
+    let mut ui = simulator(view(&fixture.state));
+    assert!(ui.find(card.clone()).is_err());
+    ui.find("1 finished").unwrap();
+    ui.click(show_finished(1).as_str()).unwrap();
+    let messages: Vec<Message> = ui.into_messages().collect();
+    assert_eq!(messages, [toggle_finished(&fixture.orchestrator)]);
+
+    apply(&mut fixture.state, messages);
+    let mut ui = simulator(view(&fixture.state));
+    ui.find(card).unwrap();
+    ui.find(HIDE_FINISHED).unwrap();
+}
+
+#[test]
+fn with_every_child_finished_the_summary_stands_alone() {
+    let mut fixture = orchestrated();
+    fixture.state.tab = Tab::Session;
+    crate::test_support::end_turn(&mut fixture.state, &fixture.child);
+    let mut ui = simulator(view(&fixture.state));
+    let summary = ui.find(Id::from(CHILDREN_SUMMARY)).unwrap().bounds();
+    let transcript = ui.find(Id::new("transcript")).unwrap().bounds();
+    let gap = transcript.y - (summary.y + summary.height);
+    assert!(
+        (0.0..=TRANSCRIPT_TOP.1 + 1.0).contains(&gap),
+        "{summary:?} {transcript:?}"
+    );
+}
+
+#[test]
+fn the_toggle_survives_opening_a_child_and_is_forgotten_with_its_orchestrator() {
+    let mut fixture = orchestrated();
+    fixture.state.tab = Tab::Session;
+    crate::test_support::end_turn(&mut fixture.state, &fixture.child);
+    apply(
+        &mut fixture.state,
+        [
+            toggle_finished(&fixture.orchestrator),
+            crate::app::Message::SelectSession(fixture.child.clone()),
+            crate::app::Message::SelectSession(fixture.orchestrator.clone()),
+        ],
+    );
+    fixture.state.tab = Tab::Session;
+    let mut ui = simulator(view(&fixture.state));
+    ui.find(HIDE_FINISHED).unwrap();
+    drop(ui);
+
+    fixture
+        .state
+        .session
+        .forget(std::slice::from_ref(&fixture.orchestrator));
+    assert!(
+        !fixture
+            .state
+            .session
+            .finished_shown
+            .contains(&fixture.orchestrator)
+    );
+}
+
+#[test]
+fn the_summary_stays_on_one_line_in_a_narrow_window() {
+    let mut fixture = orchestrated();
+    fixture.state.tab = Tab::Session;
+    crate::test_support::end_turn(&mut fixture.state, &fixture.child);
+    let mut ui = iced_test::Simulator::with_size(
+        crate::settings(),
+        Size::new(300.0, 800.0),
+        view(&fixture.state),
+    );
+    let summary = ui.find(Id::from(CHILDREN_SUMMARY)).unwrap().bounds();
+    let toggle = ui.find(show_finished(1).as_str()).unwrap().bounds();
+    assert!(toggle.height < 20.0, "{toggle:?}");
+    assert!(
+        toggle.x + toggle.width <= summary.x + summary.width,
+        "{toggle:?} {summary:?}"
+    );
+}
+
 #[test]
 fn the_prompt_box_of_an_orchestrator_says_what_a_prompt_is_good_for() {
     let mut fixture = orchestrated();
@@ -3985,7 +4086,9 @@ fn the_last_row_tells_which_children_work_and_which_ask() {
     let mut ui = simulator(view(state));
     assert!(ui.find("Waiting for api.").is_err());
     assert!(ui.find("asks you.").is_err());
-    assert_eq!(shown(&mut ui, "api"), 1);
+    // The child is finished, so its card folds away.
+    assert_eq!(shown(&mut ui, "api"), 0);
+    ui.find("1 finished").unwrap();
 }
 
 #[test]

@@ -2,8 +2,9 @@
 //!
 //! Under the breadcrumb row, which names the session and carries its pills (orchestrator,
 //! status, a child that asks the user) and how many of its children are done, and under the
-//! flow rail of a session that reports a workflow, sits one centered column. A session with children starts it with a strip of cards, one per
-//! child, that tell where the child stands and open it. Then comes the transcript, which
+//! flow rail of a session that reports a workflow, sits one centered column. A session with children starts it with a strip
+//! ([`children`]): a summary line that counts them by state, then a card for each child still
+//! at work, and for the finished ones only once the user shows them. Then comes the transcript, which
 //! stays pinned to its end while the agent streams. While the session's history loads in
 //! the background, the transcript's place says `Loading…` in the theme's text colour, as an
 //! empty tab does; when it could not be read, the same place says so in the theme's error
@@ -99,19 +100,18 @@ use std::time::Duration;
 
 use iced::time::Instant;
 use iced::widget::{
-    Column, Id, Row, Space, button, column, container, keyed_column, markdown, operation,
-    pick_list, row, scrollable, space, stack, text, text_editor, toggler,
+    Id, Row, Space, button, column, container, keyed_column, markdown, operation, pick_list, row,
+    scrollable, space, stack, text, text_editor, toggler,
 };
 use iced::{Alignment, Border, Element, Length, Padding, Pixels, Task, Theme};
 use partitur_core::{
     App, AppError, BackendId, ChoiceView, ConfigValueId, Entry, PermissionId, PermissionOptionId,
-    Prepared, ProposalId, QuestionId, RepositoryId, SessionId, SessionNode, SessionViewModel,
+    Prepared, ProposalId, QuestionId, RepositoryId, SessionId, SessionViewModel,
 };
 
 use crate::app::{self, Message, State};
 use crate::background::off_loop;
 use crate::controls::{BackendChoice, Choice, usage_fill, with_chevron};
-use crate::ellipsis::keep_start;
 use crate::icon::{Icon, icon};
 use crate::layout::{FRAME_WIDTH, MARGIN_X};
 use crate::markdown_cache::MarkdownCache;
@@ -140,12 +140,6 @@ const PROMPT_MAX_HEIGHT: f32 = 200.0;
 /// The space above the transcript, and the smaller one that parts it from the children's
 /// strip when there is one.
 const TRANSCRIPT_TOP: (f32, f32) = (24.0, 16.0);
-
-/// The most cards of children one line of the strip holds.
-const CARDS_PER_LINE: usize = 3;
-
-/// The space between two cards of the strip, side by side and line to line.
-const CARD_GAP: f32 = 12.0;
 
 /// What the prompt box of an orchestrator says while one of its proposals is undecided.
 const CHANGE_THE_SPLIT: &str = "Change the split, or ask the orchestrator…";
@@ -255,6 +249,8 @@ pub struct SessionState {
     /// The text a copy button in the transcript copied last and when, until
     /// [`COPIED_FOR`] has passed.
     pub(crate) copied: Option<(String, Instant)>,
+    /// The orchestrators whose strip shows their finished children too; in memory only.
+    pub(crate) finished_shown: HashSet<SessionId>,
 }
 
 impl Default for SessionState {
@@ -282,6 +278,7 @@ impl Default for SessionState {
             recall: None,
             picker_open: false,
             copied: None,
+            finished_shown: HashSet::new(),
         }
     }
 }
@@ -354,9 +351,18 @@ impl SessionState {
         self.composers.get(session)
     }
 
+    /// Shows the finished children in the strip of `orchestrator` when they are hidden, and
+    /// hides them when they are shown.
+    fn toggle_finished(&mut self, orchestrator: SessionId) {
+        if !self.finished_shown.remove(&orchestrator) {
+            self.finished_shown.insert(orchestrator);
+        }
+    }
+
     /// Forgets what the tab remembers about `sessions`, which left the tree: their composers,
     /// expanded entries, approval card drafts, question drafts, parsed answers, image
-    /// previews, measured row heights and the rows of their transcripts.
+    /// previews, measured row heights, the rows of their transcripts and whether their strip shows
+    /// finished children.
     pub(crate) fn forget(&mut self, sessions: &[SessionId]) {
         self.composers
             .retain(|session, _| !sessions.contains(session));
@@ -371,6 +377,8 @@ impl SessionState {
             .retain(|(session, _), _| !sessions.contains(session));
         self.question_drafts
             .retain(|(session, _), _| !sessions.contains(session));
+        self.finished_shown
+            .retain(|session| !sessions.contains(session));
         self.previews.forget(sessions);
         if self
             .recall
@@ -460,6 +468,8 @@ pub enum SessionMessage {
     Question(QuestionId, QuestionMessage),
     /// The user asked to stop the turns of the current session's children.
     StopChildren,
+    /// The user showed or hid the finished children in the strip of this orchestrator.
+    ToggleFinished(SessionId),
     /// The transcript's viewport moved or changed its size.
     Scrolled(Visible),
     /// A row of the session's transcript was laid out with this extent: its height and the
@@ -504,7 +514,7 @@ pub fn view<'a>(
         alone
     } else {
         page = page.push(centered(
-            children_strip(model),
+            children::strip(model, state.finished_shown.contains(&model.id)),
             Padding::ZERO.top(under_strip),
         ));
         under_strip
@@ -592,91 +602,6 @@ fn text_width(visible: Option<Visible>) -> f32 {
 /// `content` in the frame every tab shares, with `padding` above and below.
 fn centered(content: Element<'_, Message>, padding: Padding) -> Element<'_, Message> {
     layout::framed(content, padding).into()
-}
-
-/// The strip of the session's children: one card each, in the order they were started, at
-/// most [`CARDS_PER_LINE`] on a line and all of the same width.
-fn children_strip<'a>(model: &SessionViewModel<'_>) -> Element<'a, Message> {
-    // The view model lists the newest child first.
-    let children: Vec<&SessionNode> = model.children.iter().rev().collect();
-    let per_line = children.len().min(CARDS_PER_LINE);
-    let lines = children.chunks(CARDS_PER_LINE).map(|line| {
-        let cards = line.iter().map(|child| child_card(child, per_line));
-        // A line that is not full keeps the width of its cards: empty room stands in for
-        // the missing ones.
-        let missing = per_line.saturating_sub(line.len());
-        let room = (0..missing).map(|_| Space::new().width(Length::Fill).into());
-        Row::with_children(cards.chain(room))
-            .spacing(CARD_GAP)
-            .into()
-    });
-    Column::with_children(lines).spacing(CARD_GAP).into()
-}
-
-/// The card of `child`, found by `child-<id>`, in a strip with `per_line` cards on a line:
-/// the repository it works in, its title, its status and, at the right, how many tokens of
-/// its context it has used, once that is known. A click opens the child.
-///
-/// Everything but the title keeps its one line at its own width; the title takes the room
-/// that is left and is cut off at its edge, so a narrow card neither wraps its pill nor
-/// pushes its usage out.
-fn child_card<'a>(child: &SessionNode, per_line: usize) -> Element<'a, Message> {
-    let title = text(keep_start(&child.title, card_title_budget(per_line)))
-        .size(theme::SMALL)
-        .wrapping(text::Wrapping::None)
-        .style(style::muted);
-    let mut line = row![
-        text(child_name(child).to_owned())
-            .font(theme::UI_MEDIUM)
-            .wrapping(text::Wrapping::None),
-        container(title).width(Length::Fill).clip(true),
-    ]
-    .spacing(10)
-    .align_y(Alignment::Center)
-    .push(badge::session(
-        child.status,
-        child.background,
-        child.delegated,
-        child.awaits_review,
-    ));
-    if let Some((used, _)) = child.usage {
-        line = line.push(
-            text(tokens_label::compact(used))
-                .font(theme::MONO)
-                .size(theme::SMALL)
-                .wrapping(text::Wrapping::None)
-                .style(style::muted),
-        );
-    }
-    let card = button(line)
-        .padding([8, 12])
-        .width(Length::Fill)
-        .style(style::event_row_button)
-        .on_press(crate::app::Message::SelectSession(child.id.clone()));
-    container(card)
-        .id(format!("child-{}", child.id))
-        .width(Length::Fill)
-        .into()
-}
-
-/// The most characters of a child's title its card shows when `per_line` cards share a
-/// line: the narrower the card, the less of the title fits beside the rest.
-fn card_title_budget(per_line: usize) -> usize {
-    match per_line {
-        0 | 1 => 60,
-        2 => 28,
-        _ => 10,
-    }
-}
-
-/// What a child is called beside its siblings: the repository it works in, which tells
-/// them apart, or its title when it works in none.
-fn child_name(child: &SessionNode) -> &str {
-    if child.scope_label.is_empty() {
-        &child.title
-    } else {
-        &child.scope_label
-    }
 }
 
 /// The display name of `repository` in the session's project, or its id when the project
@@ -800,6 +725,7 @@ fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage)
         SessionMessage::StopChildren => {
             on_current_session(state, |app, session| app.stop_children(&session));
         }
+        SessionMessage::ToggleFinished(orchestrator) => session.toggle_finished(orchestrator),
         SessionMessage::ToLatest => return to_the_end(session),
         SessionMessage::Copy(text) => return copy(session, text),
         SessionMessage::CopyFade => fade_copied(session),

@@ -37,9 +37,10 @@ use partitur_core::{
     TurnOrigin,
 };
 
+use super::children::child_name;
 use super::entries::{self, ENTRY_GAP, Ink, LINE, PART_GAP, TranscriptRow};
 use super::window::RowKey;
-use super::{SessionMessage, SessionState, child_name, repository_name};
+use super::{SessionMessage, SessionState, repository_name};
 use crate::app::Message;
 use crate::ellipsis::keep_start;
 use crate::previews::Previews;
