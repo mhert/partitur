@@ -3532,6 +3532,15 @@ fn many_cards_scroll_inside_a_capped_area_above_the_transcript() {
         transcript.y >= area.y + area.height,
         "{transcript:?} {area:?}"
     );
+    // The scrollbar, 10 pixels wide at the area's right edge, keeps clear of the cards.
+    let right = ui
+        .find(Id::from(format!("child-{}", fixture.children[2])))
+        .unwrap()
+        .bounds();
+    assert!(
+        right.x + right.width <= area.x + area.width - 10.0,
+        "{right:?} {area:?}"
+    );
 }
 
 #[test]

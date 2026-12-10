@@ -36,6 +36,10 @@ const CARD_HEIGHT: f32 = 34.0;
 const CARDS_MAX_HEIGHT: f32 =
     CARDS_MAX_LINES as f32 * CARD_HEIGHT + (CARDS_MAX_LINES - 1) as f32 * CARD_GAP;
 
+/// The room between the cards and the scrollbar of their area, so the bar never covers a
+/// card.
+const SCROLLBAR_GAP: f32 = 4.0;
+
 /// The id of the area of the strip's cards.
 pub(crate) const CHILDREN_CARDS: &str = "children-cards";
 
@@ -170,9 +174,13 @@ pub(crate) fn strip<'a>(
     let mut strip = column![summary(model, &tally, finished_shown)].spacing(CARD_GAP);
     if !cards.is_empty() {
         strip = strip.push(
-            container(scrollable(grid(&cards)))
-                .id(CHILDREN_CARDS)
-                .max_height(CARDS_MAX_HEIGHT),
+            container(
+                scrollable(grid(&cards)).direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::default().spacing(SCROLLBAR_GAP),
+                )),
+            )
+            .id(CHILDREN_CARDS)
+            .max_height(CARDS_MAX_HEIGHT),
         );
     }
     strip.into()
