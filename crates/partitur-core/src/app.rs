@@ -98,6 +98,7 @@ use crate::store::{LoadId, Store, StoreCommand, StoreError, StoreEvent, StoreQue
 use crate::tool_call::ToolCall;
 use crate::tool_notes::ToolNotes;
 use crate::transcript::Transcript;
+use crate::updates::{NoUpdates, Updates};
 use crate::view_model::{
     ChildPermission, EnvViewModel, Live, SessionSummary, SessionViewModel, TreeModel, at_work,
     scope_label,
@@ -420,6 +421,8 @@ pub struct App {
     notices: SessionNotices,
     /// The check for a newer release of Partitur, off until [`App::set_updates`].
     updates: UpdateCheck,
+    /// Where checks for a newer release go; [`NoUpdates`] until [`App::set_updates`].
+    updates_port: Box<dyn Updates>,
     /// Every session's unsent prompt that is not empty, by session.
     prompt_drafts: HashMap<SessionId, PromptDraft>,
     /// The sessions whose draft changed since it was last queued for saving.
@@ -534,7 +537,7 @@ impl App {
             .iter()
             .map(|project| (project.id.clone(), read_settings(&*store, &project.id)))
             .collect();
-        let updates = UpdateCheck::load(store.as_ref());
+        let updates = UpdateCheck::new(store.load_dismissed_update().ok().flatten());
         let prompt_drafts = prompt_drafts::saved(store.as_ref(), &sessions);
         Ok(Self {
             queue,
@@ -576,6 +579,7 @@ impl App {
             notifications: notifications::Notifications::new(),
             notices: SessionNotices::new(interrupted),
             updates,
+            updates_port: Box::new(NoUpdates),
             prompt_drafts,
             unsaved_drafts: HashSet::new(),
             config: Box::new(NoConfigFile),

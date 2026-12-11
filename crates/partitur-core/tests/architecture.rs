@@ -55,7 +55,6 @@ const UNCONVERTED: &[&str] = &[
     "titles.rs",
     "tools.rs",
     "unread.rs",
-    "updates.rs",
     "workflow.rs",
 ];
 

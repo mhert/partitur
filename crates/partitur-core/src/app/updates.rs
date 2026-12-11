@@ -18,18 +18,23 @@
 //! so it does not pop up later for the same release. Dismissing the notice withdraws the
 //! notification.
 //!
-//! The dismissed version is kept through the store: [`App::load`] reads it, and dismissing
-//! queues a write of it. A version that cannot be read, or is no version, counts as none
-//! dismissed, and a failed write shows in the error bar while the dismissal still holds.
+//! The dismissed version is kept through the store: [`App::load`] reads it and hands the text
+//! to [`UpdateCheck::new`], and dismissing returns a write of it. A version that cannot be read,
+//! or is no version, counts as none dismissed, and a failed write shows in the error bar while
+//! the dismissal still holds.
+//!
+//! The check sees no port and no clock: it is handed the time in Unix seconds and returns
+//! [`UpdateEffect`]s, which the router in `app/route/updates.rs` performs in order.
+//!
+//! [`App::set_updates`]: super::App::set_updates
+//! [`App::set_update_check`]: super::App::set_update_check
+//! [`App::tick`]: super::App::tick
+//! [`App::load`]: super::App::load
 
 use semver::Version;
 
-use super::App;
-use crate::link_opener::LinkOpener;
-use crate::notifications::FocusRule;
 use crate::notifier::{Notice, NoticeKey};
-use crate::store::{Store, StoreCommand};
-use crate::updates::{NoUpdates, Release, UpdateNotice, Updates, UpdatesEvent};
+use crate::updates::{Release, UpdateNotice, UpdatesEvent};
 
 /// Seconds from switching the check on to its first check.
 pub const FIRST_CHECK_AFTER: u64 = 60;
@@ -38,13 +43,24 @@ pub const CHECK_EVERY: u64 = 86_400;
 /// Seconds from a failed check to the next one.
 pub const RETRY_AFTER: u64 = 3_600;
 
+/// What the check asks to happen outside it, in the order it returns them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum UpdateEffect {
+    /// Ask the port for the latest release.
+    Check,
+    /// Queue the write of the dismissed version.
+    SaveDismissed(String),
+    /// Post this notice, shown when the window is away.
+    Post(Notice),
+    /// Withdraw the update's notification.
+    Withdraw,
+}
+
 /// What the app remembers of the check for a newer release.
 pub(super) struct UpdateCheck {
-    /// Where checks go.
-    port: Box<dyn Updates>,
     /// The running version, or `None` while there is no way to check.
     running: Option<Version>,
-    /// Whether the user wants the check. It starts on, so [`App::set_updates`] alone checks.
+    /// Whether the user wants the check. It starts on, so [`UpdateCheck::start`] alone checks.
     enabled: bool,
     /// When the next check is due, in Unix seconds.
     due: u64,
@@ -59,36 +75,99 @@ pub(super) struct UpdateCheck {
 }
 
 impl UpdateCheck {
-    /// A check that is off.
-    pub(super) fn new() -> Self {
+    /// A check that is not started, on, with nothing known. `dismissed` is the stored text of
+    /// the dismissed version; text that is no version counts as none.
+    pub(super) fn new(dismissed: Option<String>) -> Self {
         Self {
-            port: Box::new(NoUpdates),
             running: None,
             enabled: true,
             due: 0,
             in_flight: false,
             known: None,
-            dismissed: None,
+            dismissed: dismissed.and_then(|text| Version::parse(&text).ok()),
             announced: None,
         }
     }
 
-    /// A check that is off, with the dismissal the store holds. A dismissal that cannot be
-    /// read, or is no version, counts as none.
-    pub(super) fn load(store: &dyn Store) -> Self {
-        let dismissed = store
-            .load_dismissed_update()
-            .ok()
-            .flatten()
-            .and_then(|text| Version::parse(&text).ok());
-        Self {
-            dismissed,
-            ..Self::new()
+    /// Starts the check for the `running` version at `now`. The first check is due
+    /// [`FIRST_CHECK_AFTER`] seconds from `now`, and a check in flight is given up.
+    pub(super) fn start(&mut self, running: Version, now: u64) {
+        self.running = Some(running);
+        self.due = now + FIRST_CHECK_AFTER;
+        self.in_flight = false;
+    }
+
+    /// Switches the check on or off at `now`, as `enabled` says. Switching it on from off
+    /// makes the first check due [`FIRST_CHECK_AFTER`] seconds from `now`. Switching it off
+    /// forgets the known release, so no notice shows, gives up on a check in flight and
+    /// withdraws the notification. Setting the state it already has changes nothing.
+    pub(super) fn set_enabled(&mut self, enabled: bool, now: u64) -> Vec<UpdateEffect> {
+        if enabled == self.enabled {
+            return Vec::new();
+        }
+        self.enabled = enabled;
+        if enabled {
+            self.due = now + FIRST_CHECK_AFTER;
+            Vec::new()
+        } else {
+            self.known = None;
+            self.in_flight = false;
+            vec![UpdateEffect::Withdraw]
         }
     }
 
+    /// Starts the check when one is due at `now` and none is in flight.
+    pub(super) fn tick(&mut self, now: u64) -> Vec<UpdateEffect> {
+        if self.running.is_none() || !self.enabled || self.in_flight || now < self.due {
+            return Vec::new();
+        }
+        self.in_flight = true;
+        vec![UpdateEffect::Check]
+    }
+
+    /// Takes up the outcome of a check that arrived at `now`, as the module describes.
+    pub(super) fn answered(&mut self, event: UpdatesEvent, now: u64) -> Vec<UpdateEffect> {
+        let Some(running) = self.running.clone() else {
+            return Vec::new();
+        };
+        if !self.enabled {
+            return Vec::new();
+        }
+        self.in_flight = false;
+        let release = match event {
+            UpdatesEvent::Latest(release) => {
+                self.due = now + CHECK_EVERY;
+                release
+            }
+            UpdatesEvent::Failed(_) => {
+                self.due = now + RETRY_AFTER;
+                return Vec::new();
+            }
+        };
+        if release.version <= running || !release.version.pre.is_empty() {
+            return Vec::new();
+        }
+        self.known = Some(release);
+        let Some(notice) = self.notice() else {
+            return Vec::new();
+        };
+        if self
+            .announced
+            .as_ref()
+            .is_some_and(|announced| notice.version <= *announced)
+        {
+            return Vec::new();
+        }
+        self.announced = Some(notice.version.clone());
+        vec![UpdateEffect::Post(Notice {
+            key: NoticeKey::Update,
+            summary: format!("Partitur {} is available", notice.version),
+            body: "Click to open the release page.".to_owned(),
+        })]
+    }
+
     /// The known release, unless the user dismissed it.
-    fn notice(&self) -> Option<UpdateNotice> {
+    pub(super) fn notice(&self) -> Option<UpdateNotice> {
         let release = self.known.as_ref()?;
         if self
             .dismissed
@@ -102,123 +181,16 @@ impl UpdateCheck {
             url: release.url.clone(),
         })
     }
-}
 
-impl App {
-    /// Provides the check for a newer release, for the running `running` version. The
-    /// first check is due [`FIRST_CHECK_AFTER`] seconds from now.
-    pub fn set_updates(&mut self, updates: Box<dyn Updates>, running: Version) {
-        self.updates.port = updates;
-        self.updates.running = Some(running);
-        self.updates.due = self.clock.now() + FIRST_CHECK_AFTER;
-        self.updates.in_flight = false;
-    }
-
-    /// Switches the check on or off while the app runs, as `update_check` says. Switching it
-    /// on from off makes the first check due [`FIRST_CHECK_AFTER`] seconds from now. Switching
-    /// it off forgets the known release, so no notice shows, withdraws the notification and
-    /// gives up on a check in flight. Setting the state it already has changes nothing.
-    pub fn set_update_check(&mut self, enabled: bool) {
-        if enabled == self.updates.enabled {
-            return;
-        }
-        self.updates.enabled = enabled;
-        if enabled {
-            self.updates.due = self.clock.now() + FIRST_CHECK_AFTER;
-        } else {
-            self.updates.known = None;
-            self.updates.in_flight = false;
-            let effects = self.notifications.withdraw(&NoticeKey::Update);
-            self.perform_notifier(effects);
-        }
-    }
-
-    /// Starts the check when one is due and none is in flight. The UI calls it on a timer.
-    pub fn tick(&mut self) {
-        if self.updates.running.is_none()
-            || !self.updates.enabled
-            || self.updates.in_flight
-            || self.clock.now() < self.updates.due
-        {
-            return;
-        }
-        self.updates.in_flight = true;
-        self.updates.port.check();
-    }
-
-    /// Takes up the outcome of a check, as the module describes.
-    pub fn apply_updates_event(&mut self, event: UpdatesEvent) {
-        let Some(running) = self.updates.running.clone() else {
-            return;
+    /// Hides the notice for the release it shows, and every older one: saves the dismissed
+    /// version, then withdraws the notification. Does nothing while no notice shows.
+    pub(super) fn dismiss(&mut self) -> Vec<UpdateEffect> {
+        let Some(notice) = self.notice() else {
+            return Vec::new();
         };
-        if !self.updates.enabled {
-            return;
-        }
-        self.updates.in_flight = false;
-        let release = match event {
-            UpdatesEvent::Latest(release) => {
-                self.updates.due = self.clock.now() + CHECK_EVERY;
-                release
-            }
-            UpdatesEvent::Failed(_) => {
-                self.updates.due = self.clock.now() + RETRY_AFTER;
-                return;
-            }
-        };
-        if release.version <= running || !release.version.pre.is_empty() {
-            return;
-        }
-        self.updates.known = Some(release);
-        let Some(notice) = self.updates.notice() else {
-            return;
-        };
-        if self
-            .updates
-            .announced
-            .as_ref()
-            .is_some_and(|announced| notice.version <= *announced)
-        {
-            return;
-        }
-        self.updates.announced = Some(notice.version.clone());
-        let effects = self.notifications.post(
-            Notice {
-                key: NoticeKey::Update,
-                summary: format!("Partitur {} is available", notice.version),
-                body: "Click to open the release page.".to_owned(),
-            },
-            FocusRule::WhenAway,
-        );
-        self.perform_notifier(effects);
-    }
-
-    /// The newer release to tell the user about, unless they dismissed it.
-    #[must_use]
-    pub fn update_notice(&self) -> Option<UpdateNotice> {
-        self.updates.notice()
-    }
-
-    /// Hides the notice for the release it shows, and every older one, and withdraws its
-    /// notification. Does nothing while no notice shows.
-    pub fn dismiss_update(&mut self) {
-        let Some(notice) = self.updates.notice() else {
-            return;
-        };
-        self.queue.send(StoreCommand::SaveDismissedUpdate(
-            notice.version.to_string(),
-        ));
-        self.updates.dismissed = Some(notice.version);
-        let effects = self.notifications.withdraw(&NoticeKey::Update);
-        self.perform_notifier(effects);
-    }
-
-    /// What opens the release page of the notice: the global link opener, else the system's
-    /// handler, and the page's address. `None` while no notice shows.
-    #[must_use]
-    pub fn update_link(&self) -> Option<(LinkOpener, String)> {
-        let notice = self.updates.notice()?;
-        let opener = self.global.layer.link_opener().cloned().unwrap_or_default();
-        Some((opener, notice.url))
+        let save = UpdateEffect::SaveDismissed(notice.version.to_string());
+        self.dismissed = Some(notice.version);
+        vec![save, UpdateEffect::Withdraw]
     }
 }
 
