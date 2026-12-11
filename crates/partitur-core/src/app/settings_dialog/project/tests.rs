@@ -1254,7 +1254,8 @@ fn a_write_in_flight_outlives_its_closed_project() {
         pages
             .fixture
             .app
-            .settings_dialog
+            .settings_editor
+            .dialog
             .as_ref()
             .unwrap()
             .projects
@@ -1274,7 +1275,8 @@ fn a_closed_project_without_a_write_loses_its_page_at_once() {
         pages
             .fixture
             .app
-            .settings_dialog
+            .settings_editor
+            .dialog
             .as_ref()
             .unwrap()
             .projects
@@ -1300,7 +1302,7 @@ fn closing_the_dialog_keeps_only_the_pages_with_a_write_in_flight() {
     pages.app().close_settings();
 
     assert!(pages.fixture.app.settings().is_none());
-    let dialog = pages.fixture.app.settings_dialog.as_ref().unwrap();
+    let dialog = pages.fixture.app.settings_editor.dialog.as_ref().unwrap();
     assert_eq!(dialog.projects.keys().collect::<Vec<_>>(), [&project]);
     assert_eq!(dialog.projects[&project].unsaved(), 0);
     let values = at_api(LayerValues {
@@ -1310,7 +1312,7 @@ fn closing_the_dialog_keeps_only_the_pages_with_a_write_in_flight() {
     pages.answer_written(snapshot(&project, 2, values.clone()));
 
     assert_eq!(pages.kept(), Some(Ok(settings_of(&values))));
-    assert!(pages.fixture.app.settings_dialog.is_none());
+    assert!(pages.fixture.app.settings_editor.dialog.is_none());
     // Edits to a closed dialog do nothing.
     pages.set(&api(), SettingField::FileOpener, "code");
     pages.choose(&api(), false);
@@ -1430,7 +1432,8 @@ fn backends_and_models_include_waiting_rules() {
     let page = pages
         .fixture
         .app
-        .settings_dialog
+        .settings_editor
+        .dialog
         .as_mut()
         .unwrap()
         .projects
@@ -1526,7 +1529,8 @@ fn a_waiting_rules_edit_goes_out_while_the_file_lets_its_keys_be_edited() {
         let page = pages
             .fixture
             .app
-            .settings_dialog
+            .settings_editor
+            .dialog
             .as_mut()
             .unwrap()
             .projects

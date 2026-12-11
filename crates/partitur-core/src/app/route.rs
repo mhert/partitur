@@ -3,6 +3,7 @@
 mod notices;
 mod probes;
 mod prompt_drafts;
+mod settings_dialog;
 mod updates;
 
 pub(super) use prompt_drafts::saved as saved_drafts;

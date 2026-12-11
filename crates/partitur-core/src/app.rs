@@ -472,10 +472,9 @@ pub struct App {
     /// Where each project's `settings.toml` is read and written; [`NoProjectSettingsFile`]
     /// until [`set_project_settings_file`](Self::set_project_settings_file).
     project_files: Box<dyn ProjectSettingsFile>,
-    /// The settings dialog, while it shows or its writes are still out.
-    settings_dialog: Option<settings_dialog::SettingsDialog>,
-    /// The error bar text of a configuration that could not be read, until the UI takes it.
-    config_error: Option<String>,
+    /// The settings dialog while it shows or its writes are still out, and the error bar text
+    /// of a configuration that could not be read.
+    settings_editor: settings_dialog::SettingsEditor,
 }
 
 impl App {
@@ -618,8 +617,7 @@ impl App {
             prompt_drafts,
             config: Box::new(NoConfigFile),
             project_files: Box::new(NoProjectSettingsFile),
-            settings_dialog: None,
-            config_error: None,
+            settings_editor: settings_dialog::SettingsEditor::new(),
         }
         .apply_pending_at_load())
     }

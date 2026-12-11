@@ -309,7 +309,8 @@ impl App {
             models.as_deref(),
             self.settings.backends(),
         );
-        let Some(page) = shown_page(&mut self.settings_dialog, project).filter(|_| editable) else {
+        let Some(page) = shown_page(&mut self.settings_editor.dialog, project).filter(|_| editable)
+        else {
             return;
         };
         match checked {

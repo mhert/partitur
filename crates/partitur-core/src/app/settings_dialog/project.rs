@@ -506,7 +506,7 @@ impl App {
         field: SettingField,
         value: String,
     ) {
-        if let Some(page) = shown_page(&mut self.settings_dialog, project) {
+        if let Some(page) = shown_page(&mut self.settings_editor.dialog, project) {
             page.set_draft(scope, field, value);
         }
     }
@@ -520,7 +520,8 @@ impl App {
         field: SettingField,
     ) {
         let editable = self.project_editable(project, scope, ProjectKey::of(field));
-        let Some(page) = shown_page(&mut self.settings_dialog, project).filter(|_| editable) else {
+        let Some(page) = shown_page(&mut self.settings_editor.dialog, project).filter(|_| editable)
+        else {
             return;
         };
         if let Some(edit) = page.commit_text(scope, field) {
@@ -568,7 +569,7 @@ impl App {
 
     /// Reads `project`'s file again; its answer commits every draft afresh.
     pub fn reload_project_settings(&mut self, project: &ProjectId) {
-        let Some(page) = shown_page(&mut self.settings_dialog, project) else {
+        let Some(page) = shown_page(&mut self.settings_editor.dialog, project) else {
             return;
         };
         let request = self.ids.config();
@@ -588,7 +589,7 @@ impl App {
     }
 
     /// Reads the file of every open project into its page, as the dialog opens.
-    pub(super) fn read_project_pages(&mut self) {
+    pub(in crate::app) fn read_project_pages(&mut self) {
         let open: Vec<ProjectId> = self
             .projects
             .iter()
@@ -604,14 +605,15 @@ impl App {
     /// write in flight is answered.
     pub(crate) fn drop_project_page(&mut self, project: &ProjectId) {
         if let Some(page) = self
-            .settings_dialog
+            .settings_editor
+            .dialog
             .as_mut()
             .and_then(|dialog| dialog.projects.get_mut(project))
         {
             page.close();
             drop(page.writes.take_waiting());
         }
-        self.forget_closed_dialog();
+        self.settings_editor.forget_closed_dialog();
     }
 
     /// The page of `project`, while it shows.
@@ -622,7 +624,7 @@ impl App {
     /// Gives `project` a page that shows, keeping the write in flight of one it had, and reads
     /// its file.
     fn read_page(&mut self, project: &ProjectId) {
-        if let Some(dialog) = shown(&mut self.settings_dialog) {
+        if let Some(dialog) = shown(&mut self.settings_editor.dialog) {
             let request = self.ids.config();
             let page = dialog
                 .projects
@@ -637,7 +639,8 @@ impl App {
     /// Queues the `notify` edit of `scope`'s section to `events`, when it can be edited.
     fn queue_notify(&mut self, project: &ProjectId, scope: &Scope, events: Option<Vec<String>>) {
         let editable = self.project_editable(project, scope, ProjectKey::Notify);
-        let Some(page) = shown_page(&mut self.settings_dialog, project).filter(|_| editable) else {
+        let Some(page) = shown_page(&mut self.settings_editor.dialog, project).filter(|_| editable)
+        else {
             return;
         };
         page.writes.push(ProjectWaiting::new(ProjectEdit::Notify {

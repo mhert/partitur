@@ -53,10 +53,8 @@ const UNCONVERTED: &[&str] = &[
     "resume.rs",
     "review.rs",
     "scheduler.rs",
-    "settings_dialog/backends.rs",
     "settings_dialog/project/events.rs",
     "settings_dialog/project.rs",
-    "settings_dialog.rs",
     "settings_dialog/rules.rs",
     "split.rs",
     "titles.rs",
@@ -74,7 +72,7 @@ const ID_ALLOCATOR_MAY: &str = "SessionId::new";
 
 /// The most entries [`UNCONVERTED`] may hold. It is lowered whenever an entry is removed and
 /// never raised.
-const UNCONVERTED_AT_MOST: usize = 28;
+const UNCONVERTED_AT_MOST: usize = 26;
 
 /// The router files that still hold a rule that depends on domain state, as paths relative to
 /// `app/` and joined onto it, so `../app.rs` is `app.rs` itself. A source scan cannot tell a

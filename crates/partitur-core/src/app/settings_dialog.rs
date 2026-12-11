@@ -1,12 +1,13 @@
 //! The settings dialog's state: what `config.toml` holds, the drafts the user types, and the
-//! writes that carry them to the file through the [`ConfigFile`] port.
+//! writes that carry them to the file. [`SettingsEditor`] owns the dialog and returns the reads,
+//! writes and command checks the router performs on the config port, and the file to apply.
 //!
 //! [`App::open_settings`] reads the file afresh. Every control has a draft: a text field keeps
 //! what was typed until [`App::commit_setting`] validates it with the rules the file's loading
 //! uses; an invalid draft stays a draft with its reason, a valid one is queued as a
 //! [`ConfigEdit`]. Toggles, [`App::make_default`] and [`App::remove_backend`] queue at once. A
-//! backend is queued only once it is complete and its command was found by
-//! [`ConfigFile::check_command`].
+//! backend is queued only once it is complete and its command was found by the config port's
+//! command check.
 //!
 //! One write is in flight at a time; the edits queued meanwhile go out in order, each with the
 //! fingerprint of the answer before it, so a hand edit between two writes is noticed. A write
@@ -15,21 +16,27 @@
 //! A write refused for any other reason marks the draft it came from with the reason and
 //! `not saved`.
 //!
-//! Every read and write whose file applies is applied to the running app: the global settings
-//! layer, the backends, the default backend and the update check. A file that does not apply
-//! lets only the setting its problem lies in be edited, and a file that cannot be read none.
-//! Closing the dialog drops its drafts, but a write in flight and the edits behind it still go
-//! out and apply, and so does a backend whose command check is out once its command is found;
-//! a dialog opened again meanwhile keeps them.
+//! Every read and write whose file applies is applied to the running app, through
+//! [`ConfigEffect::Apply`]: the global settings layer, the backends, the default backend and the
+//! update check. A read applies before the drafts are committed afresh on top of it. A file that
+//! does not apply lets only the setting its problem lies in be edited, and a file that cannot be
+//! read none. Closing the dialog drops its drafts, but a write in flight and the edits behind it
+//! still go out and apply, and so does a backend whose command check is out once its command is
+//! found; a dialog opened again meanwhile keeps them.
+//!
+//! [`App::open_settings`]: crate::App::open_settings
+//! [`App::commit_setting`]: crate::App::commit_setting
+//! [`App::make_default`]: crate::App::make_default
+//! [`App::remove_backend`]: crate::App::remove_backend
+//! [`App::reload_settings`]: crate::App::reload_settings
 
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::App;
+use super::ids::Ids;
 use crate::config_file::{
-    AppliedConfig, BackendEntry, ConfigEdit, ConfigEvent, ConfigFile, ConfigFileError,
-    ConfigProblem, ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, ProblemAt,
-    WriteRefusal,
+    AppliedConfig, BackendEntry, ConfigEdit, ConfigEvent, ConfigFileError, ConfigProblem,
+    ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, ProblemAt, WriteRefusal,
 };
 use crate::file_opener::FileOpener;
 use crate::ids::{BackendId, ProjectId};
@@ -250,6 +257,8 @@ impl SettingsDialog {
 
     /// Whether a write was refused because the file changed outside Partitur; nothing is
     /// written until [`App::reload_settings`].
+    ///
+    /// [`App::reload_settings`]: crate::App::reload_settings
     #[must_use]
     pub fn conflict(&self) -> bool {
         self.writes.conflict()
@@ -513,88 +522,144 @@ impl SettingsDialog {
     }
 }
 
-impl App {
-    /// Gives the app the port `config.toml` is read and written through.
-    pub fn set_config_file(&mut self, port: Box<dyn ConfigFile>) {
-        self.config = port;
-    }
+/// What the router performs after a call to [`SettingsEditor`], in the order given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ConfigEffect {
+    /// Read `config.toml` as `request`.
+    Read {
+        /// The request the answer carries.
+        request: ConfigRequestId,
+    },
+    /// Write `edit` to `config.toml` as `request`, unless the file no longer has `fingerprint`.
+    Write {
+        /// The request the answer carries.
+        request: ConfigRequestId,
+        /// The change to make.
+        edit: ConfigEdit,
+        /// The fingerprint the file must still have.
+        fingerprint: Fingerprint,
+    },
+    /// Look for `command` on the `PATH` as `request`.
+    CheckCommand {
+        /// The request the answer carries.
+        request: ConfigRequestId,
+        /// The command to look for.
+        command: String,
+    },
+    /// Run the app with the file a read or write answered, which applies: its global settings
+    /// layer, backends, default backend and update check.
+    Apply(AppliedConfig),
+}
 
-    /// Opens the settings dialog and reads the file afresh, and the file of every open
-    /// project into its page.
-    pub fn open_settings(&mut self) {
-        let request = self.ids.config();
-        let dialog = self.settings_dialog.get_or_insert_with(SettingsDialog::new);
-        dialog.open = true;
-        dialog.reading = Some(request);
-        self.config.read(request);
-        self.read_project_pages();
-        self.sync_probes();
-    }
+/// The settings dialog while it shows or its writes are still out, and the error bar text of a
+/// configuration that could not be read.
+#[derive(Debug)]
+pub(super) struct SettingsEditor {
+    /// The settings dialog, while it shows or its writes are still out.
+    dialog: Option<SettingsDialog>,
+    /// The error bar text of a configuration that could not be read, until the UI takes it.
+    config_error: Option<String>,
+}
 
-    /// Closes the settings dialog and drops its drafts, the project pages' included. A write
-    /// in flight and the edits waiting behind it still go out.
-    pub fn close_settings(&mut self) {
-        if let Some(dialog) = &mut self.settings_dialog {
-            dialog.close();
+impl SettingsEditor {
+    /// An editor with no dialog and no error.
+    pub(super) fn new() -> Self {
+        Self {
+            dialog: None,
+            config_error: None,
         }
-        self.forget_closed_dialog();
-        self.sync_probes();
-    }
-
-    /// Reads the file again; its answer commits every draft and waiting edit afresh.
-    pub fn reload_settings(&mut self) {
-        let Some(dialog) = shown(&mut self.settings_dialog) else {
-            return;
-        };
-        let request = self.ids.config();
-        dialog.reading = Some(request);
-        self.config.read(request);
     }
 
     /// The settings dialog, while it shows.
-    #[must_use]
-    pub fn settings(&self) -> Option<&SettingsDialog> {
-        self.settings_dialog.as_ref().filter(|dialog| dialog.open)
+    pub(super) fn shown(&self) -> Option<&SettingsDialog> {
+        self.dialog.as_ref().filter(|dialog| dialog.open)
+    }
+
+    /// Whether a dialog is kept, showing or closed with its writes or checks still out; only
+    /// the tests ask.
+    #[cfg(test)]
+    pub(super) fn kept(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    /// The error bar text [`config_failed`](Self::config_failed) set, until the UI takes it.
+    pub(super) fn take_config_error(&mut self) -> Option<String> {
+        self.config_error.take()
+    }
+
+    /// Opens the dialog, a fresh one unless one is kept, and reads the file afresh with the
+    /// next config id.
+    pub(super) fn open(&mut self, ids: &mut Ids) -> Vec<ConfigEffect> {
+        let request = ids.config();
+        let dialog = self.dialog.get_or_insert_with(SettingsDialog::new);
+        dialog.open = true;
+        dialog.reading = Some(request);
+        vec![ConfigEffect::Read { request }]
+    }
+
+    /// Closes the dialog and drops its drafts, the project pages' included. A write in flight
+    /// and the edits waiting behind it still go out.
+    pub(super) fn close(&mut self) -> Vec<ConfigEffect> {
+        if let Some(dialog) = &mut self.dialog {
+            dialog.close();
+        }
+        self.forget_closed_dialog();
+        Vec::new()
+    }
+
+    /// Reads the file again, while the dialog shows; its answer commits every draft and
+    /// waiting edit afresh.
+    pub(super) fn reload(&mut self, ids: &mut Ids) -> Vec<ConfigEffect> {
+        let Some(dialog) = shown(&mut self.dialog) else {
+            return Vec::new();
+        };
+        let request = ids.config();
+        dialog.reading = Some(request);
+        vec![ConfigEffect::Read { request }]
     }
 
     /// Stores `value` as the draft of `field`, without validating it.
-    pub fn edit_setting(&mut self, field: SettingField, value: String) {
-        if let Some(dialog) = shown(&mut self.settings_dialog) {
+    pub(super) fn edit_setting(&mut self, field: SettingField, value: String) -> Vec<ConfigEffect> {
+        if let Some(dialog) = shown(&mut self.dialog) {
             *dialog.draft_mut(field) = Some(Draft { value, error: None });
         }
+        Vec::new()
     }
 
     /// Validates the draft of `field`: an invalid one stays a draft with its reason, a valid
-    /// one is written. An emptied field removes its key.
-    pub fn commit_setting(&mut self, field: SettingField) {
-        let Some(dialog) = editable(&mut self.settings_dialog, EditTarget::Setting(field.key()))
-        else {
-            return;
+    /// one is queued. An emptied field removes its key. Then sends the next waiting edit.
+    pub(super) fn commit_setting(
+        &mut self,
+        field: SettingField,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        let Some(dialog) = editable(&mut self.dialog, EditTarget::Setting(field.key())) else {
+            return Vec::new();
         };
         if let Some(edit) = dialog.commit_text(field) {
             dialog.writes.push(Waiting::new(edit));
         }
-        self.pump();
+        self.pump(ids).into_iter().collect()
     }
 
-    /// Turns the check for updates over and writes it.
-    pub fn toggle_update_check(&mut self) {
-        let Some(dialog) = editable(&mut self.settings_dialog, EditTarget::UpdateCheck) else {
-            return;
+    /// Turns the check for updates over and queues it, then sends the next waiting edit.
+    pub(super) fn toggle_update_check(&mut self, ids: &mut Ids) -> Vec<ConfigEffect> {
+        let Some(dialog) = editable(&mut self.dialog, EditTarget::UpdateCheck) else {
+            return Vec::new();
         };
         let on = !dialog.update_check();
         dialog
             .writes
             .push(Waiting::new(ConfigEdit::UpdateCheck(on)));
-        self.pump();
+        self.pump(ids).into_iter().collect()
     }
 
-    /// Turns `event` over in the notified events and writes them: every event removes the
-    /// key, any other choice lists the events in [`NotifyEvent::ALL`] order.
-    pub fn toggle_notify(&mut self, event: NotifyEvent) {
-        let Some(dialog) = editable(&mut self.settings_dialog, EditTarget::Setting("notify"))
-        else {
-            return;
+    /// Turns `event` over in the notified events and queues them: every event removes the
+    /// key, any other choice lists the events in [`NotifyEvent::ALL`] order. Then sends the
+    /// next waiting edit.
+    pub(super) fn toggle_notify(&mut self, event: NotifyEvent, ids: &mut Ids) -> Vec<ConfigEffect> {
+        let Some(dialog) = editable(&mut self.dialog, EditTarget::Setting("notify")) else {
+            return Vec::new();
         };
         let notified = dialog.notified();
         let names: Vec<String> = NotifyEvent::ALL
@@ -604,93 +669,90 @@ impl App {
             .collect();
         let edit = (names.len() < NotifyEvent::ALL.len()).then_some(names);
         dialog.writes.push(Waiting::new(ConfigEdit::Notify(edit)));
-        self.pump();
+        self.pump(ids).into_iter().collect()
+    }
+
+    /// Keeps the error bar text that the configuration could not be read, for `error`, and
+    /// opens the dialog to show it.
+    pub(super) fn config_failed(&mut self, error: &str, ids: &mut Ids) -> Vec<ConfigEffect> {
+        self.config_error = Some(format!("{CONFIG_FAILED}{error}"));
+        self.open(ids)
     }
 
     /// Takes up the answer of a request made through the config port, as the module
-    /// describes. An answer to a request the dialog no longer waits for is ignored.
-    pub fn apply_config_event(&mut self, event: ConfigEvent) {
-        match event {
-            ConfigEvent::Read { request, outcome } => self.config_read(request, outcome),
+    /// describes, then sends the next waiting edit and forgets a closed dialog that has nothing
+    /// out any more. An answer to a request the dialog no longer waits for is ignored.
+    pub(super) fn answered(&mut self, event: ConfigEvent, ids: &mut Ids) -> Vec<ConfigEffect> {
+        let mut effects = match event {
+            ConfigEvent::Read { request, outcome } => self.config_read(request, outcome, ids),
             ConfigEvent::Written { request, snapshot } => self.config_written(request, snapshot),
-            ConfigEvent::Refused { request, reason } => self.config_refused(request, reason),
+            ConfigEvent::Refused { request, reason } => {
+                self.config_refused(request, reason);
+                Vec::new()
+            }
             ConfigEvent::CommandChecked {
                 request,
                 command,
                 found,
-            } => self.command_checked(request, &command, found),
-        }
-        self.pump();
-        self.forget_closed_dialog();
-        self.sync_probes();
-    }
-
-    /// Says in the error bar that the configuration could not be read, for `error`, and opens
-    /// the dialog to show it.
-    pub fn config_failed(&mut self, error: &str) {
-        self.config_error = Some(format!("{CONFIG_FAILED}{error}"));
-        self.open_settings();
-    }
-
-    /// The error bar text [`config_failed`](Self::config_failed) set, until the UI takes it.
-    pub fn take_config_error(&mut self) -> Option<String> {
-        self.config_error.take()
-    }
-
-    /// Sends the next waiting edit, when it can go out.
-    fn pump(&mut self) {
-        let Some((waiting, fingerprint)) = self
-            .settings_dialog
-            .as_mut()
-            .and_then(SettingsDialog::next_write)
-        else {
-            return;
+            } => {
+                self.command_checked(request, &command, found);
+                Vec::new()
+            }
         };
-        let request = self.ids.config();
-        self.config
-            .write(request, waiting.edit.clone(), fingerprint);
-        if let Some(dialog) = &mut self.settings_dialog {
-            dialog.writes.sent(request, waiting);
-        }
+        effects.extend(self.pump(ids));
+        self.forget_closed_dialog();
+        effects
+    }
+
+    /// The write of the next waiting edit, when it can go out, with the next config id; the
+    /// edit is then in flight.
+    fn pump(&mut self, ids: &mut Ids) -> Option<ConfigEffect> {
+        let dialog = self.dialog.as_mut()?;
+        let (waiting, fingerprint) = dialog.next_write()?;
+        let request = ids.config();
+        let edit = waiting.edit.clone();
+        dialog.writes.sent(request, waiting);
+        Some(ConfigEffect::Write {
+            request,
+            edit,
+            fingerprint,
+        })
     }
 
     /// Forgets the project pages that no longer show once nothing they wrote is in flight,
     /// and a closed dialog once nothing it wrote or checked is.
     fn forget_closed_dialog(&mut self) {
-        if let Some(dialog) = &mut self.settings_dialog {
+        if let Some(dialog) = &mut self.dialog {
             dialog.projects.retain(|_, page| !page.forgettable());
         }
-        if self.settings_dialog.as_ref().is_some_and(|dialog| {
+        if self.dialog.as_ref().is_some_and(|dialog| {
             !dialog.open
                 && dialog.writes.idle()
                 && dialog.checking.is_empty()
                 && dialog.projects.is_empty()
         }) {
-            self.settings_dialog = None;
+            self.dialog = None;
         }
     }
 
-    /// Runs with the file a read or write answered, when it applies.
-    fn apply_config(&mut self, applied: AppliedConfig) {
-        let on = self.settings.apply(applied);
-        self.set_update_check(on);
-    }
-
-    /// Takes up a read: the file applies and becomes the dialog's, and every draft and
-    /// waiting edit is committed afresh on top of it.
+    /// Takes up a read: the file applies, when it does, and becomes the dialog's, and every
+    /// draft and waiting edit is committed afresh on top of it.
     fn config_read(
         &mut self,
         request: ConfigRequestId,
         outcome: Result<ConfigSnapshot, ConfigFileError>,
-    ) {
-        let Some(mut dialog) = self
-            .settings_dialog
-            .take_if(|dialog| dialog.reading == Some(request))
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        let Some(dialog) = self
+            .dialog
+            .as_mut()
+            .filter(|dialog| dialog.reading == Some(request))
         else {
-            return;
+            return Vec::new();
         };
+        let mut effects = Vec::new();
         if let Ok(Ok(applied)) = outcome.as_ref().map(|snapshot| &snapshot.applied) {
-            self.apply_config(applied.clone());
+            effects.push(ConfigEffect::Apply(applied.clone()));
         }
         dialog.reading = None;
         dialog.writes.resolve();
@@ -717,37 +779,39 @@ impl App {
             }
         }
         let rows = dialog.backends.len();
-        self.settings_dialog = Some(dialog);
-        self.commit_setting(SettingField::WorktreePath);
-        self.commit_setting(SettingField::LinkOpener);
-        self.commit_setting(SettingField::FileOpener);
+        effects.extend(self.commit_setting(SettingField::WorktreePath, ids));
+        effects.extend(self.commit_setting(SettingField::LinkOpener, ids));
+        effects.extend(self.commit_setting(SettingField::FileOpener, ids));
         for index in 0..rows {
-            self.commit_backend(index);
+            effects.extend(self.commit_backend(index, ids));
         }
+        effects
     }
 
-    /// Takes up a written file: it applies and becomes the dialog's.
-    fn config_written(&mut self, request: ConfigRequestId, snapshot: ConfigSnapshot) {
-        let Some(dialog) = &mut self.settings_dialog else {
-            return;
+    /// Takes up a written file: it becomes the dialog's, and applies when it does.
+    fn config_written(
+        &mut self,
+        request: ConfigRequestId,
+        snapshot: ConfigSnapshot,
+    ) -> Vec<ConfigEffect> {
+        let Some(dialog) = &mut self.dialog else {
+            return Vec::new();
         };
         let Some(waiting) = dialog.writes.answered(request) else {
-            return;
+            return Vec::new();
         };
         if let ConfigEdit::PutBackend { id, entry, .. } = &waiting.edit {
             dialog.written_backend(id, entry);
         }
         let applied = snapshot.applied.clone().ok();
         dialog.take(snapshot);
-        if let Some(applied) = applied {
-            self.apply_config(applied);
-        }
+        applied.map(ConfigEffect::Apply).into_iter().collect()
     }
 
     /// Takes up a refused write: a conflict keeps the edit waiting for reload, any other
     /// refusal marks what it came from.
     fn config_refused(&mut self, request: ConfigRequestId, reason: WriteRefusal) {
-        let Some(dialog) = &mut self.settings_dialog else {
+        let Some(dialog) = &mut self.dialog else {
             return;
         };
         let Some(waiting) = dialog.writes.answered(request) else {

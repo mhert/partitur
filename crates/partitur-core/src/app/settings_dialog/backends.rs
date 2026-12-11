@@ -8,8 +8,8 @@
 
 use std::collections::BTreeSet;
 
-use super::{EditTarget, Waiting, editable, shown};
-use crate::app::App;
+use super::{ConfigEffect, EditTarget, SettingsEditor, Waiting, editable, shown};
+use crate::app::ids::Ids;
 use crate::config_file::{BackendEntry, ConfigEdit, ConfigRequestId, ConfigValues, Thinking};
 use crate::ids::BackendId;
 
@@ -25,6 +25,8 @@ const REMOVE_DEFAULT: &str = "make another backend the default first";
 const REMOVE_LAST: &str = "the last backend cannot be removed";
 
 /// A part of a backend draft that [`App::edit_backend`] changes.
+///
+/// [`App::edit_backend`]: crate::App::edit_backend
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendPart {
     /// The backend's name, its id.
@@ -229,73 +231,99 @@ impl BackendDraft {
     }
 }
 
-impl App {
-    /// Adds a new, empty backend row.
-    pub fn add_backend(&mut self) {
-        if let Some(dialog) = shown(&mut self.settings_dialog) {
+impl SettingsEditor {
+    /// Adds a new, empty backend row, while the dialog shows.
+    pub(in crate::app) fn add_backend(&mut self) -> Vec<ConfigEffect> {
+        if let Some(dialog) = shown(&mut self.dialog) {
             dialog.backends.push(BackendDraft::blank());
         }
+        Vec::new()
     }
 
     /// Changes `part` of the backend row at `index` to `value`, without validating it.
-    pub fn edit_backend(&mut self, index: usize, part: BackendPart, value: String) {
-        if let Some(row) =
-            shown(&mut self.settings_dialog).and_then(|dialog| dialog.backends.get_mut(index))
+    pub(in crate::app) fn edit_backend(
+        &mut self,
+        index: usize,
+        part: BackendPart,
+        value: String,
+    ) -> Vec<ConfigEffect> {
+        if let Some(row) = shown(&mut self.dialog).and_then(|dialog| dialog.backends.get_mut(index))
         {
             row.edit(part, value);
         }
+        Vec::new()
     }
 
-    /// Validates the backend row at `index` and looks for its command; the row is written
-    /// once the command is found. A row that says what the file says is only unmarked.
-    pub fn commit_backend(&mut self, index: usize) {
-        let Some(dialog) = editable(&mut self.settings_dialog, EditTarget::Backends) else {
-            return;
+    /// Validates the backend row at `index` and looks for its command with the next config
+    /// id; the row is written once the command is found. A row that says what the file says is
+    /// only unmarked.
+    pub(in crate::app) fn commit_backend(
+        &mut self,
+        index: usize,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        let Some(dialog) = editable(&mut self.dialog, EditTarget::Backends) else {
+            return Vec::new();
         };
         let values = dialog.snapshot.as_ref().map(|snapshot| &snapshot.values);
         let Some(row) = dialog.backends.get_mut(index) else {
-            return;
+            return Vec::new();
         };
         row.check = None;
         row.error = None;
         if !row.changed() {
-            return;
+            return Vec::new();
         }
         if let Err(reason) = row.put(values) {
             row.error = Some(reason);
-            return;
+            return Vec::new();
         }
-        let request = self.ids.config();
+        let request = ids.config();
         row.check = Some(request);
-        self.config.check_command(request, row.command.clone());
+        vec![ConfigEffect::CheckCommand {
+            request,
+            command: row.command.clone(),
+        }]
     }
 
     /// Sets the thinking of the backend row at `index` and commits the row.
-    pub fn set_backend_thinking(&mut self, index: usize, thinking: Thinking) {
-        if let Some(row) =
-            shown(&mut self.settings_dialog).and_then(|dialog| dialog.backends.get_mut(index))
+    pub(in crate::app) fn set_backend_thinking(
+        &mut self,
+        index: usize,
+        thinking: Thinking,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        if let Some(row) = shown(&mut self.dialog).and_then(|dialog| dialog.backends.get_mut(index))
         {
             row.thinking = thinking;
         }
-        self.commit_backend(index);
+        self.commit_backend(index, ids)
     }
 
-    /// Makes `id` the default backend.
-    pub fn make_default(&mut self, id: &BackendId) {
-        let Some(dialog) = editable(&mut self.settings_dialog, EditTarget::Backends) else {
-            return;
+    /// Queues making `id` the default backend, then sends the next waiting edit.
+    pub(in crate::app) fn make_default(
+        &mut self,
+        id: &BackendId,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        let Some(dialog) = editable(&mut self.dialog, EditTarget::Backends) else {
+            return Vec::new();
         };
         dialog
             .writes
             .push(Waiting::new(ConfigEdit::SetDefault(id.clone())));
-        self.pump();
+        self.pump(ids).into_iter().collect()
     }
 
-    /// Removes the backend `id`, unless it is the default or the last one; then its row is
-    /// marked with the reason instead.
-    pub fn remove_backend(&mut self, id: &BackendId) {
-        let Some(dialog) = editable(&mut self.settings_dialog, EditTarget::Backends) else {
-            return;
+    /// Queues removing the backend `id`, unless it is the default or the last one; then its
+    /// row is marked with the reason instead. Then sends the next waiting edit.
+    pub(in crate::app) fn remove_backend(
+        &mut self,
+        id: &BackendId,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        let Some(dialog) = editable(&mut self.dialog, EditTarget::Backends) else {
+            return Vec::new();
         };
         let (default, count) = dialog.values().map_or((None, 0), |values| {
             (values.default.clone(), values.backends.len())
@@ -305,7 +333,7 @@ impl App {
             .iter_mut()
             .find(|row| row.original() == Some(id))
         else {
-            return;
+            return Vec::new();
         };
         if default.as_ref() == Some(id) {
             row.error = Some(REMOVE_DEFAULT.to_owned());
@@ -316,34 +344,7 @@ impl App {
                 .writes
                 .push(Waiting::new(ConfigEdit::RemoveBackend(id.clone())));
         }
-        self.pump();
-    }
-
-    /// The names of the projects whose settings name the backend `id` in `backends`, or as
-    /// `<id>/…` in `models`, in the order they were first opened.
-    #[must_use]
-    pub fn projects_naming(&self, id: &BackendId) -> Vec<String> {
-        self.projects
-            .iter()
-            .filter(|project| {
-                self.settings
-                    .project(&project.id)
-                    .and_then(|settings| settings.as_ref().ok())
-                    .is_some_and(|settings| {
-                        let layer = &settings.project;
-                        layer
-                            .backends()
-                            .unwrap_or_default()
-                            .iter()
-                            .any(|name| name == id.as_str())
-                            || layer.models().unwrap_or_default().iter().any(|model| {
-                                model.split_once('/').map(|(backend, _)| backend)
-                                    == Some(id.as_str())
-                            })
-                    })
-            })
-            .map(|project| project.name.clone())
-            .collect()
+        self.pump(ids).into_iter().collect()
     }
 
     /// Takes up a command check: a found command queues the row's write, a missing one marks
@@ -351,7 +352,7 @@ impl App {
     /// dialog is dropped with the answer: its write is queued as it is, and a missing command
     /// or an invalid row has nowhere left to be shown.
     pub(super) fn command_checked(&mut self, request: ConfigRequestId, command: &str, found: bool) {
-        let Some(dialog) = &mut self.settings_dialog else {
+        let Some(dialog) = &mut self.dialog else {
             return;
         };
         let asked = |row: &BackendDraft| row.check == Some(request) && row.command == command;

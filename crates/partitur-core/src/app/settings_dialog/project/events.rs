@@ -40,7 +40,7 @@ impl App {
             }
         };
         self.pump_project(&project);
-        self.forget_closed_dialog();
+        self.settings_editor.forget_closed_dialog();
         self.sync_probes();
     }
 
@@ -49,7 +49,8 @@ impl App {
     /// found the file broken, is dropped with the page's failure saying so.
     pub(in crate::app::settings_dialog) fn pump_project(&mut self, project: &ProjectId) {
         let Some(page) = self
-            .settings_dialog
+            .settings_editor
+            .dialog
             .as_mut()
             .and_then(|dialog| dialog.projects.get_mut(project))
         else {
@@ -88,7 +89,8 @@ impl App {
         outcome: Result<ProjectSnapshot, ConfigFileError>,
     ) {
         let Some(page) = self
-            .settings_dialog
+            .settings_editor
+            .dialog
             .as_mut()
             .and_then(|dialog| dialog.projects.get_mut(project))
             .filter(|page| page.reading == Some(request))
@@ -142,7 +144,8 @@ impl App {
     /// the page's.
     fn project_written(&mut self, request: ConfigRequestId, snapshot: ProjectSnapshot) {
         let Some(page) = self
-            .settings_dialog
+            .settings_editor
+            .dialog
             .as_mut()
             .and_then(|dialog| dialog.projects.get_mut(&snapshot.project))
         else {
@@ -168,7 +171,8 @@ impl App {
         reason: &WriteRefusal,
     ) {
         let Some(page) = self
-            .settings_dialog
+            .settings_editor
+            .dialog
             .as_mut()
             .and_then(|dialog| dialog.projects.get_mut(project))
         else {
