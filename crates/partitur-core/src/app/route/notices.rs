@@ -185,8 +185,8 @@ impl App {
             Scope::Project => None,
             Scope::Repository(repository) => Some(repository),
         };
-        match self.settings.get(&session.project) {
-            Some(Ok(settings)) => settings.notify(&self.global.layer, repository),
+        match self.settings.project(&session.project) {
+            Some(Ok(settings)) => settings.notify(&self.settings.global().layer, repository),
             Some(Err(_)) | None => NotifyEvents::default(),
         }
     }

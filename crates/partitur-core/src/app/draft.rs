@@ -245,7 +245,7 @@ impl App {
             scope,
             cwd: place.cwd,
             orchestrator: place.orchestrator,
-            backend: self.default.clone(),
+            backend: self.settings.default_backend().clone(),
             model: None,
             effort: None,
             auto_allow: false,
@@ -278,7 +278,7 @@ impl App {
             scopes: scope_choices(project),
             orchestrator: settings.orchestrator,
             backend: settings.backend.clone(),
-            backends: self.backends.clone(),
+            backends: self.settings.backends().to_vec(),
             model: draft.choice(&ConfigCategory::Model, settings.model.as_ref()),
             effort: draft.choice(&ConfigCategory::Effort, settings.effort.as_ref()),
             auto_allow: settings.auto_allow,
@@ -970,7 +970,7 @@ impl App {
         let exists = |folder: &Path| self.folders.exists(folder);
         branch.refresh(&Context {
             sessions: &self.sessions,
-            global: &self.global,
+            global: self.settings.global(),
             busy: &busy,
             exists: &exists,
         });

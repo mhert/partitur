@@ -672,10 +672,8 @@ impl App {
 
     /// Runs with the file a read or write answered, when it applies.
     fn apply_config(&mut self, applied: AppliedConfig) {
-        self.global.layer = applied.global;
-        self.backends = applied.backends;
-        self.default = applied.default;
-        self.set_update_check(applied.update_check);
+        let on = self.settings.apply(applied);
+        self.set_update_check(on);
     }
 
     /// Takes up a read: the file applies and becomes the dialog's, and every draft and

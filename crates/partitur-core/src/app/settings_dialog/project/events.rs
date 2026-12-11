@@ -57,7 +57,13 @@ impl App {
         };
         let fingerprint = page.snapshot.as_ref().map(|snapshot| snapshot.fingerprint);
         while let Some((waiting, fingerprint)) = page.writes.next(fingerprint) {
-            if edit_allowed(&self.projects, &self.backends, project, page, &waiting.edit) {
+            if edit_allowed(
+                &self.projects,
+                self.settings.backends(),
+                project,
+                page,
+                &waiting.edit,
+            ) {
                 let request = self.ids.config();
                 self.project_files.write(
                     request,
@@ -94,7 +100,8 @@ impl App {
             .ok()
             .and_then(|snapshot| snapshot.applied.as_ref().ok());
         if let Some(applied) = applied {
-            self.settings.insert(project.clone(), Ok(applied.clone()));
+            self.settings
+                .set_project(project.clone(), Ok(applied.clone()));
         }
         let refresh = applied.is_some();
         page.reading = None;
@@ -144,7 +151,7 @@ impl App {
         if page.writes.answered(request).is_none() {
             return;
         }
-        self.settings.insert(
+        self.settings.set_project(
             snapshot.project.clone(),
             snapshot.applied.clone().map_err(|problem| problem.reason),
         );

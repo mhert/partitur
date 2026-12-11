@@ -392,7 +392,7 @@ impl App {
     pub fn project_problem(&self, project: &ProjectId) -> Option<ProjectProblem> {
         problem_in(
             &self.projects,
-            &self.backends,
+            self.settings.backends(),
             project,
             self.project_page(project)?,
         )
@@ -406,7 +406,14 @@ impl App {
     #[must_use]
     pub fn project_editable(&self, project: &ProjectId, scope: &Scope, key: ProjectKey) -> bool {
         self.project_page(project).is_some_and(|page| {
-            editable_in(&self.projects, &self.backends, project, page, scope, key)
+            editable_in(
+                &self.projects,
+                self.settings.backends(),
+                project,
+                page,
+                scope,
+                key,
+            )
         })
     }
 
@@ -435,7 +442,7 @@ impl App {
                 from: FallbackFrom::Project,
             };
         }
-        let global = &self.global.layer;
+        let global = &self.settings.global().layer;
         let configured = match field {
             SettingField::WorktreePath => global
                 .worktree_path()
@@ -472,7 +479,13 @@ impl App {
         let events = if let Some(names) = from_project {
             named(&names)
         } else {
-            let global = self.global.layer.notify().cloned().unwrap_or_default();
+            let global = self
+                .settings
+                .global()
+                .layer
+                .notify()
+                .cloned()
+                .unwrap_or_default();
             NotifyEvent::ALL
                 .into_iter()
                 .filter(|event| global.contains(*event))

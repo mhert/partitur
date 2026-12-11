@@ -86,7 +86,7 @@ impl App {
     ) -> Result<ProposalOptions, AppError> {
         let rules = self.rules_of(session)?;
         let backends = rules
-            .allowed_backends(&self.backends)
+            .allowed_backends(self.settings.backends())
             .into_iter()
             .cloned()
             .collect();
@@ -147,7 +147,7 @@ impl App {
         let mut notes = Vec::new();
         let wanted = &child.suggested;
         if let Some(name) = wanted.backend.as_deref().filter(|_| !child.picked.backend) {
-            let same = configured_backend(&self.backends, name)
+            let same = configured_backend(self.settings.backends(), name)
                 .is_some_and(|info| info.id == child.backend);
             if !same {
                 notes.push(format!("asked for backend \"{name}\""));
@@ -215,7 +215,7 @@ impl App {
         Ok(suggested
             .backend
             .as_deref()
-            .and_then(|name| configured_backend(&self.backends, name))
+            .and_then(|name| configured_backend(self.settings.backends(), name))
             .filter(|info| rules.allows_backend(&info.id))
             .map_or_else(|| current.backend.clone(), |info| info.id.clone()))
     }
@@ -285,7 +285,7 @@ impl App {
         let wanted = suggested
             .backend
             .as_deref()
-            .and_then(|name| configured_backend(&self.backends, name))
+            .and_then(|name| configured_backend(self.settings.backends(), name))
             .filter(|info| rules.allows_backend(&info.id));
         if let Some(info) = wanted {
             return Ok(info.id.clone());
@@ -310,7 +310,7 @@ impl App {
             return Ok(default);
         }
         Ok(rules
-            .allowed_backends(&self.backends)
+            .allowed_backends(self.settings.backends())
             .first()
             .map_or(default, |info| info.id.clone()))
     }

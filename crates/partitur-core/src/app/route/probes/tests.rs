@@ -767,7 +767,7 @@ fn a_failed_check_keeps_the_rows() {
     fixture
         .app
         .settings
-        .insert(project, Ok(proposal_settings(Some(&["gone"]), None)));
+        .set_project(project, Ok(proposal_settings(Some(&["gone"]), None)));
 
     let failed = rows(&mut fixture, &session, &[]);
 

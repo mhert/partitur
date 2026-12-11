@@ -94,12 +94,12 @@ impl App {
         let mut keys: Vec<String> = Vec::new();
         let mut rows = Vec::new();
         for entry in listed {
-            let key = backend_key(&self.backends, &entry);
+            let key = backend_key(self.settings.backends(), &entry);
             if keys.contains(&key) {
                 continue;
             }
             keys.push(key);
-            let info = configured_backend(&self.backends, &entry);
+            let info = configured_backend(self.settings.backends(), &entry);
             rows.push(BackendRow {
                 name: info.map_or_else(|| entry.clone(), |info| info.name.clone()),
                 checked: true,
@@ -108,7 +108,8 @@ impl App {
             });
         }
         rows.extend(
-            self.backends
+            self.settings
+                .backends()
                 .iter()
                 .filter(|info| !keys.iter().any(|key| key == info.id.as_str()))
                 .map(|info| BackendRow {
@@ -130,7 +131,7 @@ impl App {
         let restricted = self.page_backends(project).is_some();
         let models = self.page_models(project).unwrap_or_default();
         let mut blocks = self.configured_blocks(project, restricted, &models);
-        blocks.extend(unconfigured_blocks(&self.backends, &models));
+        blocks.extend(unconfigured_blocks(self.settings.backends(), &models));
         blocks
     }
 
@@ -145,13 +146,13 @@ impl App {
         self.project_backend_rows(project)
             .iter()
             .filter(|row| row.checked || !restricted)
-            .filter_map(|row| configured_backend(&self.backends, &row.entry))
+            .filter_map(|row| configured_backend(self.settings.backends(), &row.entry))
             .map(|info| ModelBlock {
                 backend: info.id.clone(),
                 name: info.name.clone(),
                 rows: model_rows(
                     self.cached_models(&info.id),
-                    &entries_of(&self.backends, models, &info.id),
+                    &entries_of(self.settings.backends(), models, &info.id),
                 ),
                 cached: self.cached_models(&info.id).is_some(),
                 configured: true,
@@ -197,14 +198,14 @@ impl App {
     /// it with the `models` entries of its backend.
     pub fn toggle_project_backend(&mut self, project: &ProjectId, entry: &str) {
         let mut backends = self.page_backends(project).unwrap_or_default();
-        let key = backend_key(&self.backends, entry);
+        let key = backend_key(self.settings.backends(), entry);
         let before = backends.len();
-        backends.retain(|each| backend_key(&self.backends, each) != key);
+        backends.retain(|each| backend_key(self.settings.backends(), each) != key);
         let mut models = self.page_models(project).unwrap_or_default();
         if backends.len() == before {
             backends.push(entry.to_owned());
         } else {
-            models.retain(|each| backend_key(&self.backends, split_entry(each).0) != key);
+            models.retain(|each| backend_key(self.settings.backends(), split_entry(each).0) != key);
         }
         self.queue_rules(project, backends, models);
         self.sync_probes();
@@ -214,10 +215,10 @@ impl App {
     /// one at the end it moves towards, or not checked, stays.
     pub fn move_project_backend(&mut self, project: &ProjectId, entry: &str, shift: Shift) {
         let mut backends = self.page_backends(project).unwrap_or_default();
-        let key = backend_key(&self.backends, entry);
+        let key = backend_key(self.settings.backends(), entry);
         let Some(at) = backends
             .iter()
-            .position(|each| backend_key(&self.backends, each) == key)
+            .position(|each| backend_key(self.settings.backends(), each) == key)
         else {
             return;
         };
@@ -278,7 +279,7 @@ impl App {
     /// case, or as the same choice among the backend's cached models.
     fn names_model(&self, entry: &str, backend: &BackendId, model: &str) -> bool {
         let (name, written) = split_entry(entry);
-        if backend_key(&self.backends, name) != backend.as_str() {
+        if backend_key(self.settings.backends(), name) != backend.as_str() {
             return false;
         }
         let choices = self.cached_models(backend).unwrap_or_default();
@@ -294,7 +295,7 @@ impl App {
         let backends = (!backends.is_empty()).then_some(backends);
         let models: Vec<String> = models
             .into_iter()
-            .filter(|entry| allowed(&self.backends, backends.as_deref(), entry))
+            .filter(|entry| allowed(self.settings.backends(), backends.as_deref(), entry))
             .collect();
         let models = (!models.is_empty()).then_some(models);
         if self.page_backends(project) == backends && self.page_models(project) == models {
@@ -303,7 +304,11 @@ impl App {
         let editable = self.project_editable(project, &Scope::Project, ProjectKey::Backends);
         // While the rules can be edited, a problem of the file can only lie in them.
         let fixing = self.project_problem(project).is_some();
-        let checked = check(backends.as_deref(), models.as_deref(), &self.backends);
+        let checked = check(
+            backends.as_deref(),
+            models.as_deref(),
+            self.settings.backends(),
+        );
         let Some(page) = shown_page(&mut self.settings_dialog, project).filter(|_| editable) else {
             return;
         };

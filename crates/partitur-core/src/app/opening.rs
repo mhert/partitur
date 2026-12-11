@@ -174,7 +174,7 @@ impl App {
             Stage::Reading { project } => {
                 let settings = read_settings_answer(answers.next());
                 let id = project.id.clone();
-                self.settings.insert(id.clone(), settings);
+                self.settings.set_project(id.clone(), settings);
                 self.projects.push(project);
                 self.save_projects();
                 self.refresh_tool_notes();

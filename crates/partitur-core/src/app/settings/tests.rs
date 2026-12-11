@@ -1,0 +1,99 @@
+#![allow(clippy::unwrap_used)]
+
+use std::path::PathBuf;
+
+use super::*;
+use crate::settings::{Level, SettingsLayer};
+
+fn backend(name: &str) -> BackendInfo {
+    BackendInfo {
+        id: BackendId::try_from(name).unwrap(),
+        name: name.into(),
+        command: format!("agent-{name}"),
+    }
+}
+
+/// A layer whose link opener is `opener`.
+fn layer(opener: &str) -> SettingsLayer {
+    let mut layer = SettingsLayer::default();
+    layer.set(Level::Global, "link_opener", opener).unwrap();
+    layer
+}
+
+/// Settings with the link opener `open`, the home `/home/me`, the temporary folder `/tmp`, and
+/// the one backend `claude`, which is the default.
+fn settings() -> Settings {
+    Settings::new(
+        GlobalSettings {
+            layer: layer("open"),
+            home: Some(PathBuf::from("/home/me")),
+            temp_dirs: vec![PathBuf::from("/tmp")],
+        },
+        vec![backend("claude")],
+        BackendId::try_from("claude").unwrap(),
+    )
+}
+
+fn applied(update_check: bool) -> AppliedConfig {
+    AppliedConfig {
+        global: layer("xdg-open"),
+        backends: vec![backend("codex"), backend("gemini")],
+        default: BackendId::try_from("gemini").unwrap(),
+        update_check,
+    }
+}
+
+#[test]
+fn apply_replaces_layer_backends_and_default_and_keeps_home_and_temp_dirs() {
+    let mut settings = settings();
+    settings.apply(applied(true));
+    assert_eq!(
+        settings.global(),
+        &GlobalSettings {
+            layer: layer("xdg-open"),
+            home: Some(PathBuf::from("/home/me")),
+            temp_dirs: vec![PathBuf::from("/tmp")],
+        }
+    );
+    assert_eq!(settings.backends(), &[backend("codex"), backend("gemini")]);
+    assert_eq!(
+        settings.default_backend(),
+        &BackendId::try_from("gemini").unwrap()
+    );
+}
+
+#[test]
+fn apply_returns_the_update_check_of_the_file() {
+    assert!(settings().apply(applied(true)));
+    assert!(!settings().apply(applied(false)));
+}
+
+#[test]
+fn has_backend_knows_only_configured_backends() {
+    let mut settings = settings();
+    assert!(settings.has_backend(&BackendId::try_from("claude").unwrap()));
+    assert!(!settings.has_backend(&BackendId::try_from("codex").unwrap()));
+    settings.apply(applied(true));
+    assert!(!settings.has_backend(&BackendId::try_from("claude").unwrap()));
+    assert!(settings.has_backend(&BackendId::try_from("codex").unwrap()));
+}
+
+#[test]
+fn a_project_without_settings_is_none_and_a_bad_file_keeps_its_error() {
+    let mut settings = settings();
+    let (good, bad, unread) = (ProjectId::new(), ProjectId::new(), ProjectId::new());
+    let project = ProjectSettings {
+        project: layer("firefox"),
+        ..ProjectSettings::default()
+    };
+    settings.set_project(good.clone(), Ok(project.clone()));
+    settings.set_project(bad.clone(), Err("invalid key".into()));
+    assert_eq!(settings.project(&good), Some(&Ok(project)));
+    assert_eq!(settings.project(&bad), Some(&Err("invalid key".into())));
+    assert_eq!(settings.project(&unread), None);
+    settings.set_project(bad.clone(), Ok(ProjectSettings::default()));
+    assert_eq!(
+        settings.project(&bad),
+        Some(&Ok(ProjectSettings::default()))
+    );
+}

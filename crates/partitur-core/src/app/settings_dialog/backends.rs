@@ -327,7 +327,7 @@ impl App {
             .iter()
             .filter(|project| {
                 self.settings
-                    .get(&project.id)
+                    .project(&project.id)
                     .and_then(|settings| settings.as_ref().ok())
                     .is_some_and(|settings| {
                         let layer = &settings.project;

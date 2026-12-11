@@ -177,6 +177,7 @@ mod resume;
 mod review;
 mod route;
 mod scheduler;
+mod settings;
 pub(crate) mod settings_dialog;
 mod split;
 #[cfg(test)]
@@ -412,16 +413,8 @@ pub struct App {
     workspace_reports: HashMap<crate::ids::GitRequestId, reported::PendingReport>,
     /// The load of the Review tab's commits and diff, the latest one only.
     review_load: Option<review::ReviewLoad>,
-    /// The global settings layer from `config.toml` and the home folder a worktree path's
-    /// leading `~` expands to.
-    global: GlobalSettings,
     /// The git requests queued and not answered yet, with what each was made for.
     git_work: GitWork,
-    /// The configured backends, in the order `load` received them (sorted by id, as the
-    /// binary passes them).
-    backends: Vec<BackendInfo>,
-    /// The backend new sessions run on; always one of `backends`.
-    default: BackendId,
     /// The projects, open and closed, in the order they were first opened.
     projects: Vec<Project>,
     /// The sessions of every project, in the order they were created. A closed project's
@@ -430,9 +423,9 @@ pub struct App {
     /// What this process keeps about each session beyond what is stored; a session without
     /// an entry has no transcript loaded and nothing else kept.
     live: HashMap<SessionId, LiveSession>,
-    /// Every project's `settings.toml`, read once when the project was loaded or opened. An
-    /// unreadable or invalid file is kept as the error's text, which every use reports.
-    settings: HashMap<ProjectId, Result<ProjectSettings, String>>,
+    /// The global settings, the configured backends with the one new sessions run on, and
+    /// every project's `settings.toml`.
+    settings: settings::Settings,
     /// Backend requests that have not been answered yet.
     requests: Requests,
     /// Permission requests waiting for the user's answer.
@@ -579,10 +572,10 @@ impl App {
             }
             sessions.extend(loaded);
         }
-        let settings = projects
-            .iter()
-            .map(|project| (project.id.clone(), read_settings(&*store, &project.id)))
-            .collect();
+        let mut settings = settings::Settings::new(global, backends, default);
+        for project in &projects {
+            settings.set_project(project.id.clone(), read_settings(&*store, &project.id));
+        }
         let updates = UpdateCheck::new(store.load_dismissed_update().ok().flatten());
         let prompt_drafts = PromptDrafts::new(route::saved_drafts(store.as_ref(), &sessions));
         Ok(Self {
@@ -601,10 +594,7 @@ impl App {
             review_requests: HashMap::new(),
             workspace_reports: HashMap::new(),
             review_load: None,
-            global,
             git_work: GitWork::default(),
-            backends,
-            default,
             projects,
             sessions,
             live: HashMap::new(),
@@ -676,12 +666,12 @@ impl App {
     /// The configured backends, in the order [`load`](Self::load) received them (sorted by
     /// id, as the binary passes them).
     pub fn backends(&self) -> &[BackendInfo] {
-        &self.backends
+        self.settings.backends()
     }
 
     /// The backend new sessions run on.
     pub fn default_backend(&self) -> &BackendId {
-        &self.default
+        self.settings.default_backend()
     }
 
     /// Closes a project: stops its sessions' turns, takes it out of the tree, deselects its
@@ -1149,7 +1139,7 @@ impl App {
     /// the command (no session is created then).
     pub fn new_session(&mut self, project: ProjectId, scope: Scope) -> Result<SessionId, AppError> {
         let choices = SessionChoices {
-            backend: self.default.clone(),
+            backend: self.settings.default_backend().clone(),
             model: None,
             effort: None,
             auto_allow: false,
@@ -1946,7 +1936,7 @@ impl App {
             Scope::Project => None,
             Scope::Repository(repository) => Some(repository),
         };
-        Ok(settings.link_opener(&self.global.layer, repository))
+        Ok(settings.link_opener(&self.settings.global().layer, repository))
     }
 
     /// The command a file or folder clicked in the session's transcript is opened with.
@@ -1965,7 +1955,7 @@ impl App {
             Scope::Project => None,
             Scope::Repository(repository) => Some(repository),
         };
-        Ok(settings.file_opener(&self.global.layer, repository))
+        Ok(settings.file_opener(&self.settings.global().layer, repository))
     }
 
     /// The settings the app holds for `project`: read when it was loaded or opened, then
@@ -1981,7 +1971,7 @@ impl App {
         project: &ProjectId,
     ) -> Result<&ProjectSettings, StoreError> {
         self.settings
-            .get(project)
+            .project(project)
             .ok_or_else(|| StoreError::Unavailable(format!("{project} has no settings read")))?
             .as_ref()
             .map_err(|reason| StoreError::Unavailable(reason.clone()))
@@ -2172,7 +2162,7 @@ impl App {
             session,
             transcript,
             self.config_of(&session.id),
-            &self.backends,
+            self.settings.backends(),
         );
         view.loading = self.loading(&session.id);
         view.load_failed = self.load_failed_for(&session.id);
@@ -2206,7 +2196,7 @@ impl App {
                 .map(|context| context.chain.clone()),
             transcript,
             self.config_of(&session.id),
-            &self.backends,
+            self.settings.backends(),
         );
         if let Some(card) = model.git.as_mut() {
             card.live = self.env_live(&session.id);
@@ -2230,7 +2220,7 @@ impl App {
     /// and the session's attachment folder ignored; and the home folder. Nothing is resolved
     /// here, so the view never waits on the file system.
     fn boundary(&self, session: &Session) -> Boundary {
-        let mut ignored = self.global.temp_dirs.clone();
+        let mut ignored = self.settings.global().temp_dirs.clone();
         ignored.extend(
             self.store
                 .attachment_dir(session.project.clone(), session.id.clone())
@@ -2242,7 +2232,7 @@ impl App {
         Boundary {
             inside,
             ignored,
-            home: self.global.home.clone(),
+            home: self.settings.global().home.clone(),
         }
     }
 
@@ -2735,7 +2725,7 @@ impl App {
 
     /// Whether `backend` is one of the configured backends.
     fn is_configured(&self, backend: &BackendId) -> bool {
-        self.backends.iter().any(|info| &info.id == backend)
+        self.settings.has_backend(backend)
     }
 
     fn config_of(&self, session: &SessionId) -> &[ConfigOption] {
@@ -3636,7 +3626,7 @@ impl App {
             let note = by_project.entry(project).or_insert_with(|| {
                 self.proposal_rules(project)
                     .ok()
-                    .map(|rules| rules.note(&self.backends))
+                    .map(|rules| rules.note(self.settings.backends()))
             });
             if let Some(note) = note {
                 notes.insert(session.clone(), note.clone());
@@ -3655,7 +3645,8 @@ impl App {
         let settings = self
             .project_settings(project)
             .map_err(|error| error.to_string())?;
-        ProposalRules::new(&settings.project, &self.backends).map_err(|error| error.to_string())
+        ProposalRules::new(&settings.project, self.settings.backends())
+            .map_err(|error| error.to_string())
     }
 
     /// Why a proposal in `project` may not suggest `suggested`, whose model is meant for
@@ -3668,7 +3659,7 @@ impl App {
         suggested: &Suggested,
     ) -> Option<String> {
         let rules = self.proposal_rules(project).ok()?;
-        rules.refusal(&self.backends, default, suggested, |backend| {
+        rules.refusal(self.settings.backends(), default, suggested, |backend| {
             self.cached_models(backend)
         })
     }

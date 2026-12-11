@@ -414,7 +414,7 @@ impl App {
         if self.is_configured(backend) {
             Ok(backend.clone())
         } else {
-            Ok(self.default.clone())
+            Ok(self.settings.default_backend().clone())
         }
     }
 
@@ -647,7 +647,7 @@ impl App {
         let exists = |folder: &Path| self.folders.exists(folder);
         let context = Context {
             sessions: &self.sessions,
-            global: &self.global,
+            global: self.settings.global(),
             busy: &busy,
             exists: &exists,
         };
@@ -912,7 +912,7 @@ impl App {
                     child.effort.clone(),
                 )
             } else {
-                (self.default.clone(), None, None)
+                (self.settings.default_backend().clone(), None, None)
             };
             let id = self.create_session(
                 project.clone(),

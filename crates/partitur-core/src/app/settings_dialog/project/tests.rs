@@ -13,7 +13,9 @@ use super::{Fallback, FallbackFrom, NotifyChoice, ProjectPage, ProjectWaiting, S
 use crate::app::App;
 use crate::app::settings_dialog::{Draft, SettingField};
 use crate::app::test_support::{Fixture, fixture, project_dir, repository};
-use crate::config_file::{ConfigFileError, ConfigRequestId, Fingerprint, WriteRefusal};
+use crate::config_file::{
+    AppliedConfig, ConfigFileError, ConfigRequestId, Fingerprint, WriteRefusal,
+};
 use crate::file_opener::FileOpener;
 use crate::ids::ProjectId;
 use crate::notify_event::NotifyEvent;
@@ -141,6 +143,18 @@ fn every_name() -> Vec<String> {
         .into_iter()
         .map(|event| event.name().to_owned())
         .collect()
+}
+
+/// Makes `layer` the app's global settings layer, as a `config.toml` that applies with the
+/// backends the app has does.
+fn set_global_layer(app: &mut App, layer: SettingsLayer) {
+    let applied = AppliedConfig {
+        global: layer,
+        backends: app.settings.backends().to_vec(),
+        default: app.settings.default_backend().clone(),
+        update_check: true,
+    };
+    app.settings.apply(applied);
 }
 
 fn layer_with(key: &str, value: &str) -> SettingsLayer {
@@ -335,9 +349,9 @@ impl Pages {
             .map_err(|error| error.to_string())
     }
 
-    /// The settings `App::settings` keeps for the project.
+    /// The settings `App`'s settings component keeps for the project.
     fn kept(&self) -> Option<Result<ProjectSettings, String>> {
-        self.fixture.app.settings.get(&self.project).cloned()
+        self.fixture.app.settings.project(&self.project).cloned()
     }
 }
 
@@ -888,7 +902,7 @@ fn the_fallback_names_where_it_comes_from() {
         link_opener: Some("project-open".into()),
         ..LayerValues::default()
     }));
-    pages.app().global.layer = layer_with("link_opener", "global-open");
+    set_global_layer(pages.app(), layer_with("link_opener", "global-open"));
 
     assert_eq!(
         pages.fallback(&api(), SettingField::LinkOpener),
@@ -918,7 +932,10 @@ fn the_fallback_names_where_it_comes_from() {
             from: FallbackFrom::Default
         }
     );
-    pages.app().global.layer = layer_with("worktree_path", "/wt/{repo}/{branch}");
+    set_global_layer(
+        pages.app(),
+        layer_with("worktree_path", "/wt/{repo}/{branch}"),
+    );
     assert_eq!(
         pages.fallback(&api(), SettingField::WorktreePath),
         Fallback {
@@ -944,7 +961,7 @@ fn the_fallback_names_where_it_comes_from() {
             from: FallbackFrom::Default
         }
     );
-    pages.app().global.layer = layer_with("file_opener", "code");
+    set_global_layer(pages.app(), layer_with("file_opener", "code"));
     assert_eq!(
         pages.fallback(&api(), SettingField::FileOpener),
         Fallback {
@@ -957,13 +974,13 @@ fn the_fallback_names_where_it_comes_from() {
 #[test]
 fn choosing_events_writes_the_inherited_set() {
     let mut pages = opened_on(ProjectValues::default());
-    pages.app().global.layer = {
+    set_global_layer(pages.app(), {
         let mut layer = SettingsLayer::default();
         layer
             .set_list(Level::Global, "notify", &names(&["done"]))
             .unwrap();
         layer
-    };
+    });
     assert_eq!(
         pages.notify(&Scope::Project),
         NotifyChoice {

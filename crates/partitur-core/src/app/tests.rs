@@ -7492,10 +7492,31 @@ fn assert_git_failed(fixture: &Fixture) {
     );
 }
 
+/// Gives the app's global settings the temporary folders `temp_dirs`, keeping the rest of its
+/// settings and every project's.
+fn with_temp_dirs(fixture: &mut Fixture, temp_dirs: Vec<PathBuf>) {
+    let kept = &fixture.app.settings;
+    let global = GlobalSettings {
+        temp_dirs,
+        ..kept.global().clone()
+    };
+    let mut settings = settings::Settings::new(
+        global,
+        kept.backends().to_vec(),
+        kept.default_backend().clone(),
+    );
+    for project in &fixture.app.projects {
+        if let Some(read) = kept.project(&project.id) {
+            settings.set_project(project.id.clone(), read.clone());
+        }
+    }
+    fixture.app.settings = settings;
+}
+
 #[test]
 fn the_git_card_counts_only_files_outside_the_folder_and_its_usual_places() {
     let (mut fixture, dir, id) = repository_session_with(|_| Workspace::CheckedOut);
-    fixture.app.global.temp_dirs = vec![std::env::temp_dir()];
+    with_temp_dirs(&mut fixture, vec![std::env::temp_dir()]);
     let scratch = std::env::temp_dir().join("scratch.txt");
     for (n, path) in [
         dir.path().join("api").join("a.rs"),
