@@ -1,24 +1,21 @@
 //! Routes the settings dialog: hands the UI's input and the answers of the config port and the
-//! project settings port to [`SettingsEditor`], performs the reads, writes and command checks it
+//! project settings port to `SettingsEditor`, performs the reads, writes and command checks it
 //! returns on those ports, and passes a file that applies on to the settings, the update check
-//! and the proposal tools' notes.
-//!
-//! [`SettingsEditor`]: crate::app::settings_dialog::SettingsEditor
+//! and the proposal tools' notes. What the dialog shows is read through the queries of
+//! `settings_view`.
 
-use crate::app::App;
 use crate::app::probes::ModelDemand;
 use crate::app::settings_dialog::{
-    BackendPart, BackendRow, ConfigEffect, Fallback, FallbackFrom, ModelBlock, NotifyChoice,
-    ProjectPage, SettingField, SettingsDialog, SettingsGroup, Shift, backend_key, default_text,
-    editable_in, entries_of, model_rows, named, problem_in, text_of, unconfigured_blocks,
+    BackendPart, BackendRow, ConfigEffect, Fallback, ModelBlock, NotifyChoice, SettingField,
+    SettingsDialog, SettingsGroup, Shift,
 };
+use crate::app::{App, settings_view};
 use crate::config_file::{ConfigEvent, ConfigFile, Thinking};
 use crate::ids::{BackendId, ProjectId};
 use crate::notify_event::NotifyEvent;
 use crate::project_settings_file::{
     ProjectKey, ProjectProblem, ProjectSettingsEvent, ProjectSettingsFile,
 };
-use crate::proposal_settings::configured_backend;
 use crate::session::Scope;
 
 impl App {
@@ -82,9 +79,9 @@ impl App {
         self.perform_config(effects);
     }
 
-    /// Takes up the answer of a request made through the config port, as
-    /// [the module](crate::app::settings_dialog) describes. An answer to a request the dialog
-    /// no longer waits for is ignored.
+    /// Takes up the answer of a request made through the config port, as the module
+    /// `settings_dialog` describes. An answer to a request the dialog no longer waits for is
+    /// ignored.
     pub fn apply_config_event(&mut self, event: ConfigEvent) {
         let effects = self.settings_editor.answered(event, &mut self.ids);
         self.perform_config(effects);
@@ -149,45 +146,13 @@ impl App {
     /// `<id>/…` in `models`, in the order they were first opened.
     #[must_use]
     pub fn projects_naming(&self, id: &BackendId) -> Vec<String> {
-        self.projects
-            .iter()
-            .filter(|project| {
-                self.settings
-                    .project(&project.id)
-                    .and_then(|settings| settings.as_ref().ok())
-                    .is_some_and(|settings| {
-                        let layer = &settings.project;
-                        layer
-                            .backends()
-                            .unwrap_or_default()
-                            .iter()
-                            .any(|name| name == id.as_str())
-                            || layer.models().unwrap_or_default().iter().any(|model| {
-                                model.split_once('/').map(|(backend, _)| backend)
-                                    == Some(id.as_str())
-                            })
-                    })
-            })
-            .map(|project| project.name.clone())
-            .collect()
+        settings_view::projects_naming(&self.settings, &self.projects, id)
     }
 
     /// The open projects the dialog lists, in the tree's order, each with every repository.
     #[must_use]
     pub fn settings_groups(&self) -> Vec<SettingsGroup> {
-        self.projects
-            .iter()
-            .filter(|project| !project.closed)
-            .map(|project| SettingsGroup {
-                project: project.id.clone(),
-                name: project.name.clone(),
-                repositories: project
-                    .repositories
-                    .iter()
-                    .map(|repository| repository.id.clone())
-                    .collect(),
-            })
-            .collect()
+        settings_view::settings_groups(&self.projects)
     }
 
     /// Why the file of `project`'s page does not apply: the problem its reading found, else
@@ -197,11 +162,11 @@ impl App {
     /// that repository.
     #[must_use]
     pub fn project_problem(&self, project: &ProjectId) -> Option<ProjectProblem> {
-        problem_in(
+        settings_view::project_problem(
+            &self.settings_editor,
+            &self.settings,
             &self.projects,
-            self.settings.backends(),
             project,
-            self.project_page(project)?,
         )
     }
 
@@ -212,16 +177,14 @@ impl App {
     /// edited, as one edit writes them together.
     #[must_use]
     pub fn project_editable(&self, project: &ProjectId, scope: &Scope, key: ProjectKey) -> bool {
-        self.project_page(project).is_some_and(|page| {
-            editable_in(
-                &self.projects,
-                self.settings.backends(),
-                project,
-                page,
-                scope,
-                key,
-            )
-        })
+        settings_view::project_editable(
+            &self.settings_editor,
+            &self.settings,
+            &self.projects,
+            project,
+            scope,
+            key,
+        )
     }
 
     /// What `field` of `scope`'s section falls back to while it is unset: on a repository
@@ -234,74 +197,19 @@ impl App {
         scope: &Scope,
         field: SettingField,
     ) -> Fallback {
-        let from_project = match scope {
-            Scope::Repository(_) => text_of(
-                self.project_page(project)
-                    .and_then(ProjectPage::values)
-                    .map(|values| &values.project),
-                field,
-            ),
-            Scope::Project => None,
-        };
-        if let Some(value) = from_project {
-            return Fallback {
-                value,
-                from: FallbackFrom::Project,
-            };
-        }
-        let global = &self.settings.global().layer;
-        let configured = match field {
-            SettingField::WorktreePath => global
-                .worktree_path()
-                .map(|pattern| pattern.as_str().to_owned()),
-            SettingField::LinkOpener => global.link_opener().map(ToString::to_string),
-            SettingField::FileOpener => global.file_opener().map(ToString::to_string),
-        };
-        match configured {
-            Some(value) => Fallback {
-                value,
-                from: FallbackFrom::Config,
-            },
-            None => Fallback {
-                value: default_text(field),
-                from: FallbackFrom::Default,
-            },
-        }
+        settings_view::project_fallback(
+            &self.settings_editor,
+            &self.settings,
+            project,
+            scope,
+            field,
+        )
     }
 
     /// The `notify` choice of `scope`'s section, the waiting edits included.
     #[must_use]
     pub fn project_notify(&self, project: &ProjectId, scope: &Scope) -> NotifyChoice {
-        let page = self.project_page(project);
-        if let Some(names) = page.and_then(|page| page.notify(scope)) {
-            return NotifyChoice {
-                inherited: false,
-                events: named(&names),
-            };
-        }
-        let from_project = match scope {
-            Scope::Repository(_) => page.and_then(|page| page.notify(&Scope::Project)),
-            Scope::Project => None,
-        };
-        let events = if let Some(names) = from_project {
-            named(&names)
-        } else {
-            let global = self
-                .settings
-                .global()
-                .layer
-                .notify()
-                .cloned()
-                .unwrap_or_default();
-            NotifyEvent::ALL
-                .into_iter()
-                .filter(|event| global.contains(*event))
-                .collect()
-        };
-        NotifyChoice {
-            inherited: true,
-            events,
-        }
+        settings_view::project_notify(&self.settings_editor, &self.settings, project, scope)
     }
 
     /// The backend checklist of `project`'s page, the waiting edits included: the checked
@@ -309,36 +217,7 @@ impl App {
     /// `config.toml`'s order.
     #[must_use]
     pub fn project_backend_rows(&self, project: &ProjectId) -> Vec<BackendRow> {
-        let listed = self.page_backends(project).unwrap_or_default();
-        let mut keys: Vec<String> = Vec::new();
-        let mut rows = Vec::new();
-        for entry in listed {
-            let key = backend_key(self.settings.backends(), &entry);
-            if keys.contains(&key) {
-                continue;
-            }
-            keys.push(key);
-            let info = configured_backend(self.settings.backends(), &entry);
-            rows.push(BackendRow {
-                name: info.map_or_else(|| entry.clone(), |info| info.name.clone()),
-                checked: true,
-                configured: info.is_some(),
-                entry,
-            });
-        }
-        rows.extend(
-            self.settings
-                .backends()
-                .iter()
-                .filter(|info| !keys.iter().any(|key| key == info.id.as_str()))
-                .map(|info| BackendRow {
-                    entry: info.id.as_str().to_owned(),
-                    name: info.name.clone(),
-                    checked: false,
-                    configured: true,
-                }),
-        );
-        rows
+        settings_view::project_backend_rows(&self.settings_editor, &self.settings, project)
     }
 
     /// The model blocks of `project`'s page, the waiting edits included: one per configured
@@ -347,70 +226,25 @@ impl App {
     /// in the order `models` first names them, so its entries can be unchecked.
     #[must_use]
     pub fn project_model_blocks(&self, project: &ProjectId) -> Vec<ModelBlock> {
-        let restricted = self.page_backends(project).is_some();
-        let models = self.page_models(project).unwrap_or_default();
-        let mut blocks = self.configured_blocks(project, restricted, &models);
-        blocks.extend(unconfigured_blocks(self.settings.backends(), &models));
-        blocks
+        settings_view::project_model_blocks(
+            &self.settings_editor,
+            &self.settings,
+            &self.probes,
+            self.clock.now(),
+            project,
+        )
     }
 
-    /// The model blocks of the configured backends `project` allows, as
-    /// [`App::project_model_blocks`] describes.
-    fn configured_blocks(
-        &self,
-        project: &ProjectId,
-        restricted: bool,
-        models: &[String],
-    ) -> Vec<ModelBlock> {
-        self.project_backend_rows(project)
-            .iter()
-            .filter(|row| row.checked || !restricted)
-            .filter_map(|row| configured_backend(self.settings.backends(), &row.entry))
-            .map(|info| ModelBlock {
-                backend: info.id.clone(),
-                name: info.name.clone(),
-                rows: model_rows(
-                    self.cached_models(&info.id),
-                    &entries_of(self.settings.backends(), models, &info.id),
-                ),
-                cached: self.cached_models(&info.id).is_some(),
-                configured: true,
-                loading: self.cached_models(&info.id).is_none()
-                    && self.probe_finds_models(&info.id),
-            })
-            .collect()
-    }
-
-    /// What the open settings dialog's project pages want: one [`ModelDemand`] per configured
-    /// backend each page's model blocks show, for the pages whose file was read, in the order
-    /// of the dialog's groups and then of the blocks. A probe starts in the project's first
-    /// repository and asks for the model list only, never for efforts. Nothing is wanted
-    /// while the dialog does not show.
+    /// What the open settings dialog's project pages want, as `settings_view::settings_demand`
+    /// describes.
     pub(in crate::app) fn settings_demand(&self) -> Vec<ModelDemand> {
-        if self.settings().is_none() {
-            return Vec::new();
-        }
-        self.settings_groups()
-            .into_iter()
-            .filter(|group| {
-                self.project_page(&group.project)
-                    .and_then(ProjectPage::path)
-                    .is_some()
-            })
-            .filter_map(|group| Some((group.repositories.first()?.clone(), group.project)))
-            .flat_map(|(repository, project)| {
-                self.project_model_blocks(&project)
-                    .into_iter()
-                    .filter(|block| block.configured)
-                    .map(|block| ModelDemand {
-                        backend: block.backend,
-                        project: project.clone(),
-                        repository: repository.clone(),
-                        model: None,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+        settings_view::settings_demand(
+            &self.settings_editor,
+            &self.settings,
+            &self.projects,
+            &self.probes,
+            self.clock.now(),
+        )
     }
 
     /// Gives the app the port each project's `settings.toml` is read and written through.
@@ -583,9 +417,8 @@ impl App {
         self.perform_config(effects);
     }
 
-    /// Takes up the answer of a request made through the project settings port, as
-    /// [the module](crate::app::settings_dialog) describes. An answer to a request no page
-    /// waits for is ignored.
+    /// Takes up the answer of a request made through the project settings port, as the module
+    /// `settings_dialog` describes. An answer to a request no page waits for is ignored.
     pub fn apply_project_settings_event(&mut self, event: ProjectSettingsEvent) {
         let effects = self.settings_editor.project_answered(
             event,
@@ -608,21 +441,6 @@ impl App {
             &mut self.ids,
         );
         self.perform_config(effects);
-    }
-
-    /// The backends `project`'s page lists, the waiting edits included.
-    fn page_backends(&self, project: &ProjectId) -> Option<Vec<String>> {
-        self.project_page(project).and_then(ProjectPage::backends)
-    }
-
-    /// The models `project`'s page lists, the waiting edits included.
-    fn page_models(&self, project: &ProjectId) -> Option<Vec<String>> {
-        self.project_page(project).and_then(ProjectPage::models)
-    }
-
-    /// The page of `project`, while it shows.
-    pub(in crate::app) fn project_page(&self, project: &ProjectId) -> Option<&ProjectPage> {
-        self.settings().and_then(|dialog| dialog.project(project))
     }
 
     /// Performs each effect of the settings editor, in order: the reads, writes and command

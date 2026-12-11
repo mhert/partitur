@@ -10,9 +10,8 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 
 use crate::app::App;
-use crate::app::settings_dialog::{Draft, SettingField};
 use crate::app::settings_dialog::{
-    Fallback, FallbackFrom, NotifyChoice, ProjectPage, SettingsGroup,
+    Draft, Fallback, FallbackFrom, NotifyChoice, ProjectPage, SettingField, SettingsGroup,
 };
 use crate::app::test_support::{Fixture, fixture, project_dir, repository};
 use crate::config_file::{

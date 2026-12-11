@@ -12,11 +12,11 @@
 //! top of the file read again.
 //!
 //! Every answered write replaces the project's entry in the app's settings with the file it
-//! left, valid or not, through [`ConfigEffect::ApplyProject`], so new worktrees, link and file clicks, notifications and proposals
-//! use it at once; running sessions are never touched. A read replaces it only with a file
-//! that applies. A file that does not apply lets only the setting its problem lies in be
-//! edited, and a file that cannot be read, or whose problem lies in the file as a whole or in
-//! a repository the project does not have, none.
+//! left, valid or not, through [`ConfigEffect::ApplyProject`], so new worktrees, link and file
+//! clicks, notifications and proposals use it at once; running sessions are never touched. A
+//! read replaces it only with a file that applies. A file that does not apply lets only the
+//! setting its problem lies in be edited, and a file that cannot be read, or whose problem lies
+//! in the file as a whole or in a repository the project does not have, none.
 //!
 //! A waiting edit that the file, as read or written meanwhile, no longer lets be made is
 //! dropped instead of written, and the page's failure says so.
@@ -587,7 +587,7 @@ impl SettingsEditor {
 /// `global` settings, as [`App::project_notify`] describes.
 ///
 /// [`App::project_notify`]: crate::App::project_notify
-fn notify_choice(
+pub(in crate::app) fn notify_choice(
     page: Option<&ProjectPage>,
     global: &GlobalSettings,
     scope: &Scope,
@@ -737,7 +737,7 @@ pub(in crate::app) fn default_text(field: SettingField) -> String {
 }
 
 /// The events `names` lists, in [`NotifyEvent::ALL`] order.
-pub(in crate::app) fn named(names: &[String]) -> Vec<NotifyEvent> {
+fn named(names: &[String]) -> Vec<NotifyEvent> {
     NotifyEvent::ALL
         .into_iter()
         .filter(|event| names.iter().any(|name| name == event.name()))

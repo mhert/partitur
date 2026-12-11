@@ -179,6 +179,7 @@ mod route;
 mod scheduler;
 mod settings;
 pub(crate) mod settings_dialog;
+mod settings_view;
 mod split;
 #[cfg(test)]
 pub(crate) mod test_support;
