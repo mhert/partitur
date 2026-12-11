@@ -12,8 +12,10 @@
 //!
 //! A fetch is stopped once it runs longer than [`GitCli::FETCH_LIMIT`], or the limit set with
 //! [`GitCli::with_fetch_limit`], and every command of a query once it runs longer than
-//! [`GitCli::READ_LIMIT`], or the limit set with [`GitCli::with_read_limit`]; either is
-//! reported as [`GitError::TimedOut`].
+//! [`GitCli::READ_LIMIT`], or the limit set with [`GitCli::with_read_limit`], and every other
+//! command of a step once it runs longer than [`GitCli::STEP_LIMIT`], or the limit set with
+//! [`GitCli::with_step_limit`]; each is reported as [`GitError::TimedOut`]. A git older than
+//! 2.36 is refused with [`GitError::TooOld`].
 //!
 //! The steps of [`Git::run`] requests that change one repository run one request after
 //! another: before its first step a request takes a lock for every repository its steps name,
@@ -80,6 +82,11 @@ impl GitCli {
     /// How long one command of a query may run before it is stopped.
     pub const READ_LIMIT: Duration = Duration::from_secs(30);
 
+    /// How long a command that changes a repository other than by fetching may run before it
+    /// is stopped: long enough for a checkout of a large repository and its hooks, yet an end
+    /// for a hook that never returns.
+    pub const STEP_LIMIT: Duration = Duration::from_secs(600);
+
     /// Starts the port, running the program `git`; every outcome arrives on the returned
     /// receiver.
     pub fn start() -> (Self, UnboundedReceiver<GitEvent>) {
@@ -90,6 +97,8 @@ impl GitCli {
             env: Vec::new(),
             fetch_limit: Self::FETCH_LIMIT,
             read_limit: Self::READ_LIMIT,
+            step_limit: Self::STEP_LIMIT,
+            version: Arc::default(),
         };
         let port = Self {
             runner: Arc::new(runner),
@@ -140,6 +149,18 @@ impl GitCli {
     pub fn with_read_limit(self, limit: Duration) -> Self {
         let mut runner = Arc::unwrap_or_clone(self.runner);
         runner.read_limit = limit;
+        Self {
+            runner: Arc::new(runner),
+            ..self
+        }
+    }
+
+    /// Stops a command that changes a repository other than by fetching once it runs longer
+    /// than `limit`, instead of [`Self::STEP_LIMIT`].
+    #[must_use]
+    pub fn with_step_limit(self, limit: Duration) -> Self {
+        let mut runner = Arc::unwrap_or_clone(self.runner);
+        runner.step_limit = limit;
         Self {
             runner: Arc::new(runner),
             ..self

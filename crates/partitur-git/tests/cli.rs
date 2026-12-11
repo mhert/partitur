@@ -1202,3 +1202,89 @@ fn diff_ignores_the_users_prefix_and_quoting_settings() {
     assert_eq!(diff.files[0].status, FileStatus::Added);
     assert_eq!(diff.files[0].hunks.len(), 1);
 }
+
+#[test]
+fn a_diff_and_a_log_read_the_same_whatever_the_repository_configures() {
+    let mut fixture = fixture();
+    let lines = |changed: &str| {
+        (1..=20)
+            .map(|n| {
+                if n == 10 {
+                    changed.to_owned()
+                } else {
+                    format!("line {n}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
+    };
+    commit(&fixture.api, "long.txt", &lines("before"));
+    let first = git(&fixture.api, &["rev-parse", "HEAD"]);
+    commit(&fixture.api, "long.txt", &lines("after"));
+    let second = git(&fixture.api, &["rev-parse", "HEAD"]);
+    let read = |fixture: &mut Fixture| {
+        let diff = fixture.ask_one(GitQuery::Diff {
+            folder: fixture.api.clone(),
+            from: Some(first.clone()),
+            to: second.clone(),
+        });
+        let log = fixture.ask_one(GitQuery::Log {
+            folder: fixture.api.clone(),
+            from: first.clone(),
+            to: second.clone(),
+        });
+        (diff, log)
+    };
+    let plain = read(&mut fixture);
+
+    for (key, value) in [
+        ("diff.context", "0"),
+        ("diff.interHunkContext", "9"),
+        ("diff.algorithm", "patience"),
+        ("diff.submodule", "log"),
+        ("diff.relative", "true"),
+        ("color.ui", "always"),
+        ("color.diff", "always"),
+        ("log.showSignature", "true"),
+        ("i18n.logOutputEncoding", "ISO-8859-1"),
+    ] {
+        git(&fixture.api, &["config", key, value]);
+    }
+    let configured = read(&mut fixture);
+
+    assert_eq!(configured, plain);
+    let (Ok(GitAnswer::Diff(diff)), Ok(GitAnswer::Log(log))) = plain else {
+        panic!("expected a diff and a log, got {plain:?}");
+    };
+    assert_eq!(log.len(), 1);
+    // Three lines of context on either side of the one changed line.
+    assert_eq!(diff.files[0].hunks.len(), 1);
+    assert_eq!(diff.files[0].hunks[0].lines.len(), 8);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_step_whose_hook_hangs_is_stopped_at_the_step_limit() {
+    let fixture = fixture();
+    slow_checkout_hook(&fixture.root, &fixture.api, 30);
+    let mut fixture = Fixture {
+        cli: fixture.cli.with_step_limit(Duration::from_millis(500)),
+        ..fixture
+    };
+    let started = Instant::now();
+
+    let outcome = fixture.apply(vec![create_branch(&fixture.api, "feat/slow")]);
+
+    assert_eq!(
+        outcome,
+        (
+            0,
+            Err(GitError::TimedOut {
+                command: "switch".into(),
+                seconds: 0
+            })
+        )
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+}

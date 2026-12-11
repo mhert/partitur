@@ -349,6 +349,14 @@ pub enum GitError {
         /// The value that looks like an option.
         value: String,
     },
+    /// Git was not run, because the installed git is older than the commands need.
+    #[error("git {found} is too old: Partitur needs git {minimum} or newer")]
+    TooOld {
+        /// The version of the installed git.
+        found: String,
+        /// The oldest version whose commands work.
+        minimum: String,
+    },
 }
 
 /// What [`GitQuery::Inspect`] learns about a repository.

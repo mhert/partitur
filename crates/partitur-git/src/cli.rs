@@ -9,14 +9,25 @@
 //! command that talks to another machine, is stopped once it runs longer than the fetch limit,
 //! and every command a query runs once it runs longer than the read limit, so a git that hangs
 //! on a dead mount or a lock never leaves a reading waiting. A step that changes a repository
-//! other than by fetching runs to its end, since stopping it halfway could leave the repository
-//! half changed. A stopped command is reported as [`GitError::TimedOut`]. Every git process
+//! other than by fetching gets the far longer step limit: stopping it halfway could leave the
+//! repository half changed, but a hook that never returns would otherwise hold the repository's
+//! lock for good. A stopped command is reported as [`GitError::TimedOut`]. Every git process
 //! starts in a process group of its own, so stopping one also stops every process it started,
 //! such as the ssh of a fetch.
 //!
 //! The variables that point git at a repository other than the one `-C` names, such as
 //! `GIT_DIR` set by a git hook Partitur was started from, are removed from every process's
 //! environment, so a command can never act on another repository than the one it names.
+//!
+//! What git prints is parsed, so it must not depend on who runs it: every process runs with
+//! `LC_ALL=C` and with the settings of [`PINNED`] given as `-c` options, which win over the
+//! user's and the repository's configuration, and a diff also names its context, algorithm
+//! and submodule format itself.
+//!
+//! The commands need git [`MIN_VERSION`] or newer (`worktree list -z`). The runner asks
+//! `git version` before its first command and, once it knows the answer, not again: an older
+//! git is refused with [`GitError::TooOld`] before any command runs. A git whose version
+//! cannot be told is let through.
 //!
 //! The process environment the runner was given is added to every git process's inherited
 //! environment, after waiting until it is known; the runner's own variables are added after it
@@ -33,6 +44,7 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -55,6 +67,32 @@ const BRANCHES: [&str; 2] = ["--format=%(refname)%00%(upstream:remotename)", "re
 /// The arguments of `for-each-ref` that list the remote branches for
 /// [`parse_remote_branches`].
 const REMOTE_BRANCHES: [&str; 2] = ["--format=%(refname)", "refs/remotes"];
+
+/// The settings every git process is given as `-c` options, so that neither the user's nor
+/// the repository's configuration changes what the parsers read: no signature check in a log,
+/// no color, and commit messages in UTF-8.
+pub(crate) const PINNED: [&str; 3] = [
+    "log.showSignature=false",
+    "color.ui=false",
+    "i18n.logOutputEncoding=UTF-8",
+];
+
+/// The oldest git the runner's commands work with, as major and minor version: `worktree list
+/// -z` came with 2.36, `switch` with 2.23.
+pub(crate) const MIN_VERSION: (u32, u32) = (2, 36);
+
+/// The major and minor version in what `git version` prints, such as `git version 2.43.0`,
+/// `git version 2.39.3 (Apple Git-146)` or `git version 2.45.1.windows.1`; `None` when the
+/// text is not of that form.
+pub(crate) fn parse_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().strip_prefix("git version ")?.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?;
+    let digits = minor
+        .find(|letter: char| !letter.is_ascii_digit())
+        .unwrap_or(minor.len());
+    Some((major, minor.get(..digits)?.parse().ok()?))
+}
 
 /// The variables that would make git act on another repository, index or object store than
 /// the one found from `-C`.
@@ -83,9 +121,44 @@ pub(crate) struct Runner {
     pub(crate) fetch_limit: Duration,
     /// How long one command of a query may run before it is stopped.
     pub(crate) read_limit: Duration,
+    /// How long a command that changes a repository other than by fetching may run before it
+    /// is stopped.
+    pub(crate) step_limit: Duration,
+    /// The version of the git program, once `git version` told it.
+    pub(crate) version: Arc<OnceLock<(u32, u32)>>,
 }
 
 impl Runner {
+    /// Refuses a git older than [`MIN_VERSION`]. The version is asked for once; a git that
+    /// does not tell it, or cannot be started, is let through, so the command itself reports
+    /// what is wrong, and is asked again the next time.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GitError::TooOld`] naming the version found and the oldest that works.
+    fn check_version(&self) -> Result<(), GitError> {
+        let found = if let Some(found) = self.version.get() {
+            *found
+        } else {
+            let told = self
+                .within(Path::new("."), "version", &[], self.read_limit)
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| parse_version(&String::from_utf8_lossy(&output.stdout)));
+            let Some(found) = told else {
+                return Ok(());
+            };
+            *self.version.get_or_init(|| found)
+        };
+        if found < MIN_VERSION {
+            return Err(GitError::TooOld {
+                found: format!("{}.{}", found.0, found.1),
+                minimum: format!("{}.{}", MIN_VERSION.0, MIN_VERSION.1),
+            });
+        }
+        Ok(())
+    }
+
     /// Answers `query`.
     pub(crate) fn query(&self, query: &GitQuery) -> Result<GitAnswer, GitError> {
         match query {
@@ -99,6 +172,7 @@ impl Runner {
             | GitQuery::Toplevel(_)
             | GitQuery::Head(_) => {}
         }
+        self.check_version()?;
         match query {
             GitQuery::Inspect(repository) => self.inspect(repository).map(GitAnswer::Repo),
             GitQuery::Changes(worktree) => self.changes(worktree, "--untracked-files=all"),
@@ -143,13 +217,18 @@ impl Runner {
             }
             GitQuery::Diff { folder, from, to } => {
                 let from = from.as_deref().unwrap_or(EMPTY_TREE);
-                // The prefixes and textconv are pinned so the user's diff configuration cannot
-                // change what the parser reads.
+                // The prefixes, textconv, context, algorithm and submodule format are pinned so
+                // the user's diff configuration cannot change what the parser reads.
                 let args = [
                     "-M",
                     "--no-color",
                     "--no-ext-diff",
                     "--no-textconv",
+                    "--no-relative",
+                    "--unified=3",
+                    "--inter-hunk-context=0",
+                    "--diff-algorithm=myers",
+                    "--submodule=short",
                     "--src-prefix=a/",
                     "--dst-prefix=b/",
                     from,
@@ -186,6 +265,7 @@ impl Runner {
             GitStep::RemoveWorktree { path, .. } => plain_path("worktree remove", path)?,
             GitStep::DeleteBranch { branch, .. } => plain("branch", [branch])?,
         }
+        self.check_version()?;
         match step {
             GitStep::Fetch { repository, remote } => self.fetch(repository, remote),
             GitStep::CreateBranch {
@@ -311,7 +391,7 @@ impl Runner {
             }
             let left = limit.saturating_sub(started.elapsed());
             if left.is_zero() {
-                // Git's own children, such as the ssh of a fetch, are stopped with it.
+                // Git's own children, such as the ssh of a fetch or a hook, are stopped with it.
                 kill_tree(&mut child);
                 return Err(GitError::TimedOut {
                     command: command.into(),
@@ -334,17 +414,11 @@ impl Runner {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
-    /// Runs `git -C <dir> <command> <args>` and returns its output when it succeeds.
+    /// Runs `git -C <dir> <command> <args>` for a step that changes the repository and
+    /// returns its output when it succeeds within the step limit.
     fn text(&self, dir: &Path, command: &str, args: &[&OsStr]) -> Result<String, GitError> {
-        let output = checked(command, self.output(dir, command, args)?)?;
+        let output = checked(command, self.within(dir, command, args, self.step_limit)?)?;
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-
-    /// Runs `git -C <dir> <command> <args>` to its end, whatever its exit status.
-    fn output(&self, dir: &Path, command: &str, args: &[&OsStr]) -> Result<Output, GitError> {
-        self.command(dir, command, args)
-            .output()
-            .map_err(|error| GitError::Spawn(error.to_string()))
     }
 
     /// The git process for `git -C <dir> <command> <args>`; `command` holds the subcommand's
@@ -354,7 +428,8 @@ impl Runner {
         no_window(&mut git);
         own_group(&mut git);
         git.envs(self.base.wait().iter().map(|(key, value)| (key, value)));
-        git.arg("-C")
+        git.args(PINNED.iter().flat_map(|setting| ["-c", setting]))
+            .arg("-C")
             .arg(dir)
             .args(command.split(' '))
             .args(args)
@@ -362,7 +437,9 @@ impl Runner {
             .envs(self.env.iter().map(|(key, value)| (key, value)))
             .env("GIT_TERMINAL_PROMPT", "0")
             // A reading such as `status` must not lock the index the agent's git may need.
-            .env("GIT_OPTIONAL_LOCKS", "0");
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            // What git prints is parsed, in whatever language the user reads.
+            .env("LC_ALL", "C");
         for key in REPOSITORY_ENV {
             git.env_remove(key);
         }
@@ -453,6 +530,8 @@ mod tests {
             env: Vec::new(),
             fetch_limit: Duration::from_secs(1),
             read_limit: Duration::from_secs(1),
+            step_limit: Duration::from_secs(1),
+            version: Arc::default(),
         }
     }
 
@@ -488,9 +567,7 @@ mod tests {
                 "GIT_CONFIG_GLOBAL".into(),
                 config.to_string_lossy().into_owned(),
             )]),
-            env: Vec::new(),
-            fetch_limit: Duration::from_secs(1),
-            read_limit: Duration::from_secs(1),
+            ..missing_program()
         };
 
         let result = runner
@@ -516,6 +593,140 @@ mod tests {
             .and_then(|(_, value)| value);
 
         assert_eq!(locks, Some(OsStr::new("0")));
+    }
+
+    #[test]
+    fn every_git_process_is_pinned_against_configuration_and_locale() {
+        let git = missing_program().command(Path::new("repo"), "worktree list", &[]);
+
+        let args: Vec<_> = git.get_args().map(|arg| arg.to_string_lossy()).collect();
+        assert_eq!(
+            args,
+            [
+                "-c",
+                "log.showSignature=false",
+                "-c",
+                "color.ui=false",
+                "-c",
+                "i18n.logOutputEncoding=UTF-8",
+                "-C",
+                "repo",
+                "worktree",
+                "list"
+            ]
+        );
+        let locale = git
+            .get_envs()
+            .find(|(key, _)| *key == "LC_ALL")
+            .and_then(|(_, value)| value);
+        assert_eq!(locale, Some(OsStr::new("C")));
+    }
+
+    #[test]
+    fn a_version_is_read_from_what_git_prints() {
+        for (text, version) in [
+            ("git version 2.43.0\n", Some((2, 43))),
+            ("git version 2.39.3 (Apple Git-146)\n", Some((2, 39))),
+            ("git version 2.45.1.windows.1\r\n", Some((2, 45))),
+            ("git version 2.36.rc0", Some((2, 36))),
+            ("git version 3.0", Some((3, 0))),
+            ("git version 2.36-rc1", Some((2, 36))),
+            ("git version 2", None),
+            ("git version two.one", None),
+            ("git version 2.x", None),
+            ("version 2.43.0", None),
+            ("", None),
+        ] {
+            assert_eq!(parse_version(text), version, "{text:?}");
+        }
+    }
+
+    /// A git program that answers `version` with `version`, noting each such call as a line of
+    /// the file `calls` beside it, and succeeds at anything else without printing.
+    #[cfg(unix)]
+    fn versioned_program(dir: &Path, version: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join("versioned-git");
+        let script = format!(
+            "#!/bin/sh\nfor word in \"$@\"; do\n  if [ \"$word\" = version ]; then\n    \
+             echo asked >> '{calls}'\n    echo '{version}'\n    exit 0\n  fi\ndone\n",
+            calls = dir.join("calls").display()
+        );
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program.to_string_lossy().into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_git_that_is_too_old_is_refused_and_asked_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner {
+            program: versioned_program(dir.path(), "git version 2.35.9"),
+            ..missing_program()
+        };
+        let too_old = Err(GitError::TooOld {
+            found: "2.35".into(),
+            minimum: "2.36".into(),
+        });
+
+        let answer = runner.query(&GitQuery::Changes(PathBuf::from(".")));
+        let stepped = runner.clone().step(&GitStep::DeleteBranch {
+            repository: PathBuf::from("."),
+            branch: "old".into(),
+        });
+
+        assert_eq!(answer, too_old.clone());
+        assert_eq!(stepped, too_old.map(drop));
+        let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_oldest_git_that_works_and_one_that_tells_no_version_are_let_through() {
+        for version in ["git version 2.36.0", "git version 10.1.0", "something else"] {
+            let dir = tempfile::tempdir().unwrap();
+            let runner = Runner {
+                program: versioned_program(dir.path(), version),
+                ..missing_program()
+            };
+
+            let answer = runner.query(&GitQuery::Changes(PathBuf::from(".")));
+
+            assert_eq!(answer, Ok(GitAnswer::Changes(0)), "{version}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hanging_step_is_stopped_at_the_step_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner {
+            program: hanging_program(dir.path()),
+            read_limit: Duration::from_millis(100),
+            step_limit: Duration::from_millis(200),
+            ..missing_program()
+        };
+        let started = Instant::now();
+
+        let stepped = runner.step(&GitStep::DeleteBranch {
+            repository: PathBuf::from("."),
+            branch: "gone".into(),
+        });
+
+        assert_eq!(
+            stepped,
+            Err(GitError::TimedOut {
+                command: "branch".into(),
+                seconds: 0
+            })
+        );
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(4),
+            "stopped after {elapsed:?}"
+        );
     }
 
     /// A git program that hangs for five seconds whatever it is asked.

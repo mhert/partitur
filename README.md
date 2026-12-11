@@ -168,8 +168,9 @@ and `xdg-desktop-portal`, which apt installs by default. You need:
   Antigravity CLI backends, Antigravity CLI, with `agy` on `PATH`. Neither is bundled. See
   [Gemini CLI configuration](docs/configuration.md#gemini-cli) and
   [Antigravity CLI configuration](docs/configuration.md#antigravity-cli).
-- git. On macOS, the Xcode command line tools (`xcode-select --install`) or Homebrew's. On
-  Windows, Git for Windows (`winget install Git.Git`), with `git` on `PATH`.
+- git 2.36 or newer; an older one is refused with a message that says so. On macOS, the
+  Xcode command line tools (`xcode-select --install`) or Homebrew's. On Windows, Git for
+  Windows (`winget install Git.Git`), with `git` on `PATH`.
 - The superpowers skills or the BMAD Method (6.12) in your agent, for the spec-driven
   workflow.
 
