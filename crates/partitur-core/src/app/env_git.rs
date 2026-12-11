@@ -69,7 +69,10 @@ impl App {
             GitQuery::Changes(folder.clone()),
             GitQuery::Toplevel(folder),
         ];
-        let (request, live) = match self.git_work.query(&*self.git, work, queries) {
+        let (request, live) = match self
+            .git_work
+            .query(&*self.git, &mut self.ids, work, queries)
+        {
             Ok(request) => (Some(request), LiveGit::Checking),
             Err(error) => (None, LiveGit::Failed(error.to_string())),
         };

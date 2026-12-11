@@ -324,8 +324,7 @@ impl App {
 
     /// Queues the load of the records of `session`, a session of `project`, and returns its id.
     pub(super) fn queue_load(&mut self, project: ProjectId, session: SessionId) -> LoadId {
-        self.next_load = self.next_load.saturating_add(1);
-        let request = LoadId(self.next_load);
+        let request = self.ids.load();
         self.queue.send(StoreCommand::Load {
             request,
             project,

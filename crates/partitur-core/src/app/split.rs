@@ -358,9 +358,13 @@ impl App {
             .flatten()
             .filter_map(|planned| planned.make.new_worktree().map(Path::to_path_buf))
             .collect();
-        let request =
-            self.git_work
-                .query_holding(&*self.git, Work::ApprovalCheck(approving), read, held)?;
+        let request = self.git_work.query_holding(
+            &*self.git,
+            &mut self.ids,
+            Work::ApprovalCheck(approving),
+            read,
+            held,
+        )?;
         let checking = worktrees
             .iter()
             .map(|worktree| self.ask_folder_now(worktree))
@@ -528,7 +532,10 @@ impl App {
                 proposal: proposal.clone(),
                 repositories: unread.clone(),
             };
-            let state = match self.git_work.query(&*self.git, work, queries) {
+            let state = match self
+                .git_work
+                .query(&*self.git, &mut self.ids, work, queries)
+            {
                 Ok(request) => RepoState::Loading(request),
                 Err(error) => RepoState::Failed(error.to_string()),
             };
@@ -686,7 +693,7 @@ impl App {
             return;
         };
         if !split.checking.is_empty() {
-            let hold = self.git_work.hold(pressed.repositories());
+            let hold = self.git_work.hold(&mut self.ids, pressed.repositories());
             if let Some(split) = self.splits.get_mut(&proposal) {
                 split.checked = Some((pressed, answers, hold));
             }
@@ -713,7 +720,7 @@ impl App {
         };
         let (steps, fetches) = split_steps(&approving.plans);
         let work = Work::Approve { approving, fetches };
-        match self.git_work.run(&*self.git, work, steps) {
+        match self.git_work.run(&*self.git, &mut self.ids, work, steps) {
             Ok(request) => {
                 if let Some(split) = self.splits.get_mut(&proposal) {
                     split.approving = Some(request);

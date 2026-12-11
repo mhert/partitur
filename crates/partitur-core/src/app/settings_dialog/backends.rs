@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{EditTarget, Waiting, editable, next_request, shown};
+use super::{EditTarget, Waiting, editable, shown};
 use crate::app::App;
 use crate::config_file::{BackendEntry, ConfigEdit, ConfigRequestId, ConfigValues, Thinking};
 use crate::ids::BackendId;
@@ -265,7 +265,7 @@ impl App {
             row.error = Some(reason);
             return;
         }
-        let request = next_request(&mut self.next_config);
+        let request = self.ids.config();
         row.check = Some(request);
         self.config.check_command(request, row.command.clone());
     }

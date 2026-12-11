@@ -2053,6 +2053,7 @@ fn keep_busy(fixture: &mut Fixture, repository: &Path) {
         .git_work
         .run(
             &fixture.git,
+            &mut fixture.app.ids,
             Work::Undo {
                 repositories: vec!["api".into()],
             },

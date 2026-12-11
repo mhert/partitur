@@ -242,8 +242,7 @@ impl App {
 
     /// The id of the next request to the files port.
     pub(super) fn files_request(&mut self) -> FilesRequestId {
-        self.next_files += 1;
-        FilesRequestId(self.next_files)
+        self.ids.files()
     }
 }
 

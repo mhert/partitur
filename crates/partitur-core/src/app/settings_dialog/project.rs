@@ -27,7 +27,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Draft, Held, SettingField, SettingsDialog, held, next_request, shown, typed};
+use super::{Draft, Held, SettingField, SettingsDialog, held, shown, typed};
 use crate::app::App;
 use crate::config_file::{ConfigFileError, ConfigRequestId};
 use crate::file_opener::FileOpener;
@@ -558,7 +558,7 @@ impl App {
         let Some(page) = shown_page(&mut self.settings_dialog, project) else {
             return;
         };
-        let request = next_request(&mut self.next_config);
+        let request = self.ids.config();
         page.reading = Some(request);
         self.project_files.read(request, project.clone());
     }
@@ -610,7 +610,7 @@ impl App {
     /// its file.
     fn read_page(&mut self, project: &ProjectId) {
         if let Some(dialog) = shown(&mut self.settings_dialog) {
-            let request = next_request(&mut self.next_config);
+            let request = self.ids.config();
             let page = dialog
                 .projects
                 .entry(project.clone())

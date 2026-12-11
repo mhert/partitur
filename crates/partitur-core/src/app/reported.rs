@@ -117,7 +117,9 @@ impl App {
         let work = Work::WorkspaceReport {
             session: session.clone(),
         };
-        let request = self.git_work.query(&*self.git, work, queries)?;
+        let request = self
+            .git_work
+            .query(&*self.git, &mut self.ids, work, queries)?;
         self.workspace_reports.insert(request, pending);
         Ok(None)
     }

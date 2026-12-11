@@ -204,7 +204,10 @@ impl App {
         let work = Work::CleanupCheck {
             session: session.clone(),
         };
-        let request = self.git_work.query(&*self.git, work, queries).ok();
+        let request = self
+            .git_work
+            .query(&*self.git, &mut self.ids, work, queries)
+            .ok();
         if request.is_none() {
             for line in &mut lines {
                 line.offer = Some(Offer::default());
@@ -341,7 +344,10 @@ impl App {
             let held = vec![removal.repository.path.clone()];
             let queries = removal_queries(&removal);
             let work = Work::RemoveCheck(removal);
-            if let Err(error) = self.git_work.query_holding(&*self.git, work, queries, held) {
+            if let Err(error) =
+                self.git_work
+                    .query_holding(&*self.git, &mut self.ids, work, queries, held)
+            {
                 failures.push(AppError::Cleanup { repository, error });
             }
         }
@@ -418,7 +424,7 @@ impl App {
                 project: removal.project.clone(),
                 repository: repository.clone(),
             };
-            if let Err(error) = self.git_work.run(&*self.git, work, steps) {
+            if let Err(error) = self.git_work.run(&*self.git, &mut self.ids, work, steps) {
                 if kept.is_empty() {
                     return Err(AppError::Cleanup { repository, error });
                 }

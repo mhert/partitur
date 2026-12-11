@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::cleanup::Removal;
+use super::ids::Ids;
 use super::split::Approving;
 use super::workspace::{Planned, workspace_of};
 use crate::git::{Git, GitAnswer, GitError, GitQuery, GitStep, Head};
@@ -145,8 +146,6 @@ pub(super) enum Work {
 /// keeps busy.
 #[derive(Debug, Default)]
 pub(super) struct GitWork {
-    /// The number of the last request queued.
-    last: u64,
     pending: HashMap<GitRequestId, (Work, Vec<PathBuf>)>,
     /// How many requests in flight change each repository.
     busy: HashMap<PathBuf, usize>,
@@ -161,10 +160,11 @@ impl GitWork {
     pub(super) fn query(
         &mut self,
         git: &dyn Git,
+        ids: &mut Ids,
         work: Work,
         queries: Vec<GitQuery>,
     ) -> Result<GitRequestId, GitError> {
-        self.query_holding(git, work, queries, Vec::new())
+        self.query_holding(git, ids, work, queries, Vec::new())
     }
 
     /// Queues read-only `queries` through `git` for `work`, and keeps `held` busy until the
@@ -176,11 +176,12 @@ impl GitWork {
     pub(super) fn query_holding(
         &mut self,
         git: &dyn Git,
+        ids: &mut Ids,
         work: Work,
         queries: Vec<GitQuery>,
         held: Vec<PathBuf>,
     ) -> Result<GitRequestId, GitError> {
-        let request = self.next_request();
+        let request = ids.git();
         git.query(request, queries)?;
         self.track(request, work, held);
         Ok(request)
@@ -195,10 +196,11 @@ impl GitWork {
     pub(super) fn run(
         &mut self,
         git: &dyn Git,
+        ids: &mut Ids,
         work: Work,
         steps: Vec<GitStep>,
     ) -> Result<GitRequestId, GitError> {
-        let request = self.next_request();
+        let request = ids.git();
         let repositories = steps
             .iter()
             .map(|step| step.repository().to_path_buf())
@@ -210,8 +212,8 @@ impl GitWork {
 
     /// Keeps `repositories` busy, as the request it returns, until it is
     /// [finished](Self::finish); no git request is queued.
-    pub(super) fn hold(&mut self, repositories: Vec<PathBuf>) -> GitRequestId {
-        let request = self.next_request();
+    pub(super) fn hold(&mut self, ids: &mut Ids, repositories: Vec<PathBuf>) -> GitRequestId {
+        let request = ids.git();
         self.track(request, Work::Waiting, repositories);
         request
     }
@@ -294,12 +296,6 @@ impl GitWork {
             .filter(|(_, (work, _))| matches!(work, Work::Waiting))
             .map(|(request, _)| *request)
     }
-
-    /// A request id no earlier request had.
-    fn next_request(&mut self) -> GitRequestId {
-        self.last += 1;
-        GitRequestId(self.last)
-    }
 }
 
 #[cfg(test)]
@@ -320,6 +316,7 @@ mod tests {
     #[test]
     fn the_readings_for_a_session_and_the_holds_are_found() {
         let mut work = GitWork::default();
+        let mut ids = Ids::new();
         let (shown, deleted, other) = (SessionId::new(), SessionId::new(), SessionId::new());
         let folder = PathBuf::from("/p/api");
         work.track(
@@ -337,7 +334,7 @@ mod tests {
             },
             Vec::new(),
         );
-        let hold = work.hold(vec![folder]);
+        let hold = work.hold(&mut ids, vec![folder]);
 
         assert!(work.reads_for(&shown));
         assert!(work.reads_for(&deleted));
@@ -349,16 +346,20 @@ mod tests {
     fn a_query_makes_nothing_busy() {
         let git = MemoryGit::new();
         let mut work = GitWork::default();
+        let mut ids = Ids::new();
         let api = PathBuf::from("/p/api");
 
         let first = work
             .query(
                 &git,
+                &mut ids,
                 Work::DraftInspect,
                 vec![GitQuery::Inspect(api.clone())],
             )
             .unwrap();
-        let second = work.query(&git, Work::DraftInspect, Vec::new()).unwrap();
+        let second = work
+            .query(&git, &mut ids, Work::DraftInspect, Vec::new())
+            .unwrap();
 
         assert_ne!(first, second);
         assert!(!work.is_busy(&api));
@@ -371,9 +372,10 @@ mod tests {
     fn a_query_the_port_refuses_is_not_remembered() {
         let git = MemoryGit::new();
         let mut work = GitWork::default();
+        let mut ids = Ids::new();
         git.refuse_next_request();
 
-        let refused = work.query(&git, Work::DraftInspect, Vec::new());
+        let refused = work.query(&git, &mut ids, Work::DraftInspect, Vec::new());
 
         assert!(matches!(refused, Err(GitError::Unavailable(_))));
         assert!(work.pending.is_empty());
@@ -421,9 +423,12 @@ mod tests {
     fn a_run_keeps_its_repositories_busy_until_it_finishes() {
         let git = MemoryGit::new();
         let mut work = GitWork::default();
+        let mut ids = Ids::new();
         let (api, web) = (PathBuf::from("/p/api"), PathBuf::from("/p/web"));
 
-        let request = work.run(&git, undo(), vec![delete_in(&api)]).unwrap();
+        let request = work
+            .run(&git, &mut ids, undo(), vec![delete_in(&api)])
+            .unwrap();
 
         assert_eq!(git.waiting(), 1);
         assert!(work.is_busy(&api));
@@ -437,10 +442,15 @@ mod tests {
     fn two_runs_in_one_repository_count_separately() {
         let git = MemoryGit::new();
         let mut work = GitWork::default();
+        let mut ids = Ids::new();
         let api = PathBuf::from("/p/api");
 
-        let first = work.run(&git, undo(), vec![delete_in(&api)]).unwrap();
-        let second = work.run(&git, undo(), vec![delete_in(&api)]).unwrap();
+        let first = work
+            .run(&git, &mut ids, undo(), vec![delete_in(&api)])
+            .unwrap();
+        let second = work
+            .run(&git, &mut ids, undo(), vec![delete_in(&api)])
+            .unwrap();
 
         assert_ne!(first, second);
         work.finish(first);
@@ -453,10 +463,11 @@ mod tests {
     fn a_run_the_port_refuses_is_not_remembered() {
         let git = MemoryGit::new();
         let mut work = GitWork::default();
+        let mut ids = Ids::new();
         let api = PathBuf::from("/p/api");
         git.refuse_next_request();
 
-        let refused = work.run(&git, undo(), vec![delete_in(&api)]);
+        let refused = work.run(&git, &mut ids, undo(), vec![delete_in(&api)]);
 
         assert!(matches!(refused, Err(GitError::Unavailable(_))));
         assert!(work.pending.is_empty());

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use super::{NOT_EDITABLE, edit_allowed};
 use crate::app::App;
-use crate::app::settings_dialog::{NOT_SAVED, SettingField, next_request};
+use crate::app::settings_dialog::{NOT_SAVED, SettingField};
 use crate::config_file::{ConfigFileError, ConfigRequestId, WriteRefusal};
 use crate::ids::ProjectId;
 use crate::project_settings_file::{ProjectSettingsEvent, ProjectSnapshot};
@@ -58,7 +58,7 @@ impl App {
         let fingerprint = page.snapshot.as_ref().map(|snapshot| snapshot.fingerprint);
         while let Some((waiting, fingerprint)) = page.writes.next(fingerprint) {
             if edit_allowed(&self.projects, &self.backends, project, page, &waiting.edit) {
-                let request = next_request(&mut self.next_config);
+                let request = self.ids.config();
                 self.project_files.write(
                     request,
                     project.clone(),

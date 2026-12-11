@@ -112,6 +112,7 @@ mod draft;
 mod env_git;
 mod folders;
 mod git_work;
+mod ids;
 mod live;
 mod lookups;
 mod notices;
@@ -344,8 +345,6 @@ pub struct App {
     files: Box<dyn Files>,
     /// The folders being opened as projects, in the order they were picked.
     opening: Vec<opening::Opening>,
-    /// The number of the latest request to `files`.
-    next_files: u64,
     /// Whether the folders new worktrees would go to exist.
     folders: folders::Folders,
     /// What the user interface asked of `files`.
@@ -366,8 +365,6 @@ pub struct App {
     workspace_reports: HashMap<crate::ids::GitRequestId, reported::PendingReport>,
     /// The load of the Review tab's commits and diff, the latest one only.
     review_load: Option<review::ReviewLoad>,
-    /// The id of the latest load queued.
-    next_load: u64,
     /// The global settings layer from `config.toml` and the home folder a worktree path's
     /// leading `~` expands to.
     global: GlobalSettings,
@@ -410,7 +407,8 @@ pub struct App {
     settings_cards: HashMap<ProposalId, configure::SettingsCard>,
     /// Whether the UI shows the Env tab, so a turn's end reads git again for its card.
     env_open: bool,
-    next_request: u64,
+    /// Where every request id comes from.
+    ids: ids::Ids,
     current: Option<SessionId>,
     /// The drawing the last tool call asked to show, until the UI takes it.
     drawing: Option<Drawing>,
@@ -427,8 +425,6 @@ pub struct App {
     /// Where `config.toml` is read and written; [`NoConfigFile`] until
     /// [`set_config_file`](Self::set_config_file).
     config: Box<dyn ConfigFile>,
-    /// The number of the latest request to `config`.
-    next_config: u64,
     /// Where each project's `settings.toml` is read and written; [`NoProjectSettingsFile`]
     /// until [`set_project_settings_file`](Self::set_project_settings_file).
     project_files: Box<dyn ProjectSettingsFile>,
@@ -545,7 +541,6 @@ impl App {
             git,
             files,
             opening: Vec::new(),
-            next_files: 0,
             folders: folders::Folders::default(),
             lookups: lookups::Lookups::default(),
             clock,
@@ -556,7 +551,6 @@ impl App {
             review_requests: HashMap::new(),
             workspace_reports: HashMap::new(),
             review_load: None,
-            next_load: 0,
             global,
             git_work: GitWork::default(),
             backends,
@@ -573,7 +567,7 @@ impl App {
             probes: probes::Probes::new(),
             settings_cards: HashMap::new(),
             env_open: false,
-            next_request: 0,
+            ids: ids::Ids::new(),
             current: None,
             drawing: None,
             notifications: Notifications::new(Box::new(NoNotifier)),
@@ -582,7 +576,6 @@ impl App {
             prompt_drafts,
             unsaved_drafts: HashSet::new(),
             config: Box::new(NoConfigFile),
-            next_config: 0,
             project_files: Box::new(NoProjectSettingsFile),
             settings_dialog: None,
             config_error: None,
@@ -2360,10 +2353,12 @@ impl App {
             }
         }
         let named = named.join(", ");
-        match self
-            .git_work
-            .run(&*self.git, Work::Undo { repositories }, steps)
-        {
+        match self.git_work.run(
+            &*self.git,
+            &mut self.ids,
+            Work::Undo { repositories },
+            steps,
+        ) {
             Ok(_) => Ok(()),
             Err(error) => Err(AppError::Undo {
                 repository: named,
@@ -2712,8 +2707,7 @@ impl App {
     }
 
     fn next_request(&mut self) -> RequestId {
-        self.next_request = self.next_request.saturating_add(1);
-        RequestId(self.next_request)
+        self.ids.request()
     }
 
     /// Asks the session's backend to load its stored backend session, or to create one when

@@ -522,7 +522,7 @@ impl App {
     /// Opens the settings dialog and reads the file afresh, and the file of every open
     /// project into its page.
     pub fn open_settings(&mut self) {
-        let request = next_request(&mut self.next_config);
+        let request = self.ids.config();
         let dialog = self.settings_dialog.get_or_insert_with(SettingsDialog::new);
         dialog.open = true;
         dialog.reading = Some(request);
@@ -546,7 +546,7 @@ impl App {
         let Some(dialog) = shown(&mut self.settings_dialog) else {
             return;
         };
-        let request = next_request(&mut self.next_config);
+        let request = self.ids.config();
         dialog.reading = Some(request);
         self.config.read(request);
     }
@@ -646,7 +646,7 @@ impl App {
         else {
             return;
         };
-        let request = next_request(&mut self.next_config);
+        let request = self.ids.config();
         self.config
             .write(request, waiting.edit.clone(), fingerprint);
         if let Some(dialog) = &mut self.settings_dialog {
@@ -775,12 +775,6 @@ fn shown(slot: &mut Option<SettingsDialog>) -> Option<&mut SettingsDialog> {
 /// The dialog in `slot`, while it shows and `target` can be edited.
 fn editable(slot: &mut Option<SettingsDialog>, target: EditTarget) -> Option<&mut SettingsDialog> {
     shown(slot).filter(|dialog| dialog.editable(target))
-}
-
-/// The next id of `counter`.
-fn next_request(counter: &mut u64) -> ConfigRequestId {
-    *counter = counter.saturating_add(1);
-    ConfigRequestId(*counter)
 }
 
 /// What a typed text sets: `None`, which removes the key, when it is blank.

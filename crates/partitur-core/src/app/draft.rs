@@ -621,9 +621,13 @@ impl App {
         let worktree = planned.make.new_worktree().map(Path::to_path_buf);
         let read = vec![GitQuery::Inspect(planned.repository.path.clone())];
         let held = vec![planned.repository.path.clone()];
-        let request =
-            self.git_work
-                .query_holding(&*self.git, Work::DraftCheck { planned }, read, held)?;
+        let request = self.git_work.query_holding(
+            &*self.git,
+            &mut self.ids,
+            Work::DraftCheck { planned },
+            read,
+            held,
+        )?;
         let checking = worktree.map(|worktree| self.ask_folder_now(&worktree));
         if let Some(draft) = self.draft.as_mut() {
             draft.creating = Some(request);
@@ -716,7 +720,9 @@ impl App {
             return;
         };
         if draft.checking.is_some() {
-            let hold = self.git_work.hold(vec![pressed.repository.path.clone()]);
+            let hold = self
+                .git_work
+                .hold(&mut self.ids, vec![pressed.repository.path.clone()]);
             draft.checked = Some((request, pressed.clone(), answers, hold));
             self.draft = Some(draft);
             return;
@@ -730,7 +736,7 @@ impl App {
             Ok(Ok(Some(fresh))) if fresh.same_work(pressed) => {
                 let steps = create_steps(&fresh);
                 let work = Work::DraftCreate { planned: fresh };
-                match self.git_work.run(&*self.git, work, steps) {
+                match self.git_work.run(&*self.git, &mut self.ids, work, steps) {
                     Ok(run) => draft.creating = Some(run),
                     Err(error) => draft.failure = Some(error.to_string()),
                 }
@@ -1032,7 +1038,10 @@ impl App {
         let cwd = self.working_directory(project, scope)?;
         let found = self.project(project)?.clone();
         let target = Target::read(&found, scope, orchestrator, |queries| {
-            match self.git_work.query(&*self.git, Work::DraftInspect, queries) {
+            match self
+                .git_work
+                .query(&*self.git, &mut self.ids, Work::DraftInspect, queries)
+            {
                 Ok(request) => RepoState::Loading(request),
                 Err(error) => RepoState::Failed(error.to_string()),
             }
