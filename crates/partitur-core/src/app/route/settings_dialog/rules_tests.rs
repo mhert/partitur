@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use tempfile::TempDir;
 
-use super::{BackendRow, ModelBlock, ModelRow, Shift};
+use crate::app::settings_dialog::{BackendRow, ModelBlock, ModelRow, Shift};
 use crate::app::split::ChildChoice;
 use crate::app::test_support::{
     Fixture, attached_session, backend_id, choice, closed, fixture_on, project_dir, proposal_id,

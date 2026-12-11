@@ -10,13 +10,20 @@ use std::path::PathBuf;
 
 use super::{BackendPart, ConfigEffect, SettingField, SettingsEditor};
 use crate::app::ids::Ids;
-use crate::app::test_support::backend_id;
+use crate::app::settings::Settings;
+use crate::app::test_support::{backend_id, repository};
 use crate::config_file::{
     AppliedConfig, BackendEntry, ConfigEdit, ConfigEvent, ConfigRequestId, ConfigSnapshot,
     ConfigValues, Fingerprint, Thinking, WriteRefusal,
 };
-use crate::ids::BackendInfo;
-use crate::settings::SettingsLayer;
+use crate::ids::{BackendInfo, ProjectId};
+use crate::project::{Project, Repository};
+use crate::project_settings_file::{
+    LayerValues, ProjectEdit, ProjectKey, ProjectProblem, ProjectProblemAt, ProjectSettingsEvent,
+    ProjectSnapshot, ProjectValues,
+};
+use crate::session::{Fold, Scope};
+use crate::settings::{GlobalSettings, ProjectSettings, SettingsLayer};
 
 const PATH: &str = "/home/me/.config/partitur/config.toml";
 const WORKTREES: &str = "~/wt/{branch}";
@@ -383,4 +390,338 @@ fn an_answer_nobody_waits_for_does_nothing() {
     let shown = editor.editor.shown().unwrap();
     assert_eq!(shown.values(), Some(&values()));
     assert!(!shown.conflict());
+}
+
+/// A project named `name` with the one repository `api`, open unless `closed`.
+fn project(name: &str, closed: bool) -> Project {
+    let root = PathBuf::from(format!("/work/{name}"));
+    Project {
+        id: ProjectId::new(),
+        repositories: vec![Repository {
+            id: repository("api"),
+            path: root.join("api"),
+            name: "api".into(),
+            instruction_files: Vec::new(),
+            is_root: false,
+        }],
+        root,
+        name: name.into(),
+        instruction_files: Vec::new(),
+        closed,
+        fold: Fold::default(),
+    }
+}
+
+/// A read or written file of `project` with `fingerprint` that holds nothing and applies.
+fn project_snapshot(project: &ProjectId, fingerprint: u64) -> ProjectSnapshot {
+    ProjectSnapshot {
+        project: project.clone(),
+        path: PathBuf::from(format!("/work/{project}/.partitur/settings.toml")),
+        fingerprint: Fingerprint(fingerprint),
+        values: ProjectValues::default(),
+        applied: Ok(ProjectSettings::default()),
+    }
+}
+
+/// A file of `project` with `fingerprint` whose problem lies at `key` of its `[project]`
+/// section, so it does not apply.
+fn broken_project(project: &ProjectId, fingerprint: u64, key: ProjectKey) -> ProjectSnapshot {
+    ProjectSnapshot {
+        applied: Err(ProjectProblem {
+            at: ProjectProblemAt::Setting {
+                scope: Scope::Project,
+                key,
+            },
+            message: "it is broken".into(),
+            reason: "settings.toml is corrupt: it is broken".into(),
+        }),
+        ..project_snapshot(project, fingerprint)
+    }
+}
+
+/// The editor with the projects and the settings it reads, for the project pages.
+struct Pages {
+    editor: Editor,
+    projects: Vec<Project>,
+    settings: Settings,
+}
+
+impl Pages {
+    /// The editor over `projects`, with the one backend `claude`, opened on a global file that
+    /// applies (request 1) and every open project's page read (requests 2 on) with an empty
+    /// file that applies.
+    fn opened(projects: Vec<Project>) -> Self {
+        let backends = applied(&values()).backends;
+        let settings = Settings::new(GlobalSettings::default(), backends, backend_id("claude"));
+        let mut pages = Self {
+            editor: opened(snapshot(1, values())),
+            projects,
+            settings,
+        };
+        let reads = pages
+            .editor
+            .editor
+            .read_project_pages(&pages.projects, &mut pages.editor.ids);
+        for read in reads {
+            let ConfigEffect::ReadProject { request, project } = read else {
+                panic!("not a read: {read:?}");
+            };
+            let effects = pages.answer(ProjectSettingsEvent::Read {
+                request,
+                project: project.clone(),
+                path: PathBuf::from(format!("/work/{project}/.partitur/settings.toml")),
+                outcome: Ok(project_snapshot(&project, 1)),
+            });
+            assert_eq!(
+                effects,
+                [ConfigEffect::ApplyProject {
+                    project,
+                    settings: Ok(ProjectSettings::default()),
+                }]
+            );
+        }
+        pages
+    }
+
+    /// The id of the project at `index`.
+    fn id(&self, index: usize) -> ProjectId {
+        self.projects[index].id.clone()
+    }
+
+    fn answer(&mut self, event: ProjectSettingsEvent) -> Vec<ConfigEffect> {
+        self.editor.editor.project_answered(
+            event,
+            &self.projects,
+            &self.settings,
+            &mut self.editor.ids,
+        )
+    }
+
+    /// Types `value` into the link opener of `project`'s own section and commits it.
+    fn type_link_opener(&mut self, project: &ProjectId, value: &str) -> Vec<ConfigEffect> {
+        let edited = self.editor.editor.edit_project_setting(
+            project,
+            Scope::Project,
+            SettingField::LinkOpener,
+            value.into(),
+        );
+        assert_eq!(edited, []);
+        self.editor.editor.commit_project_setting(
+            project,
+            &Scope::Project,
+            SettingField::LinkOpener,
+            &self.projects,
+            &self.settings,
+            &mut self.editor.ids,
+        )
+    }
+
+    /// Makes `project`'s own section choose its events instead of inheriting them.
+    fn choose_events(&mut self, project: &ProjectId) -> Vec<ConfigEffect> {
+        self.editor.editor.set_project_notify_inherited(
+            project,
+            &Scope::Project,
+            false,
+            &self.projects,
+            &self.settings,
+            &mut self.editor.ids,
+        )
+    }
+}
+
+/// The edit that sets the link opener of the `[project]` section to `value`.
+fn link_opener(value: &str) -> ProjectEdit {
+    ProjectEdit::Text {
+        scope: Scope::Project,
+        field: SettingField::LinkOpener,
+        value: Some(value.into()),
+    }
+}
+
+#[test]
+fn opening_reads_every_open_project_after_the_global_file() {
+    let projects = vec![
+        project("shop", false),
+        project("old", true),
+        project("blog", false),
+    ];
+    let mut editor = Editor::new();
+
+    let global = editor.open();
+    let pages = editor.editor.read_project_pages(&projects, &mut editor.ids);
+
+    assert_eq!(
+        global,
+        [ConfigEffect::Read {
+            request: ConfigRequestId(1)
+        }]
+    );
+    assert_eq!(
+        pages,
+        [
+            ConfigEffect::ReadProject {
+                request: ConfigRequestId(2),
+                project: projects[0].id.clone(),
+            },
+            ConfigEffect::ReadProject {
+                request: ConfigRequestId(3),
+                project: projects[2].id.clone(),
+            },
+        ]
+    );
+    let shown = editor.editor.shown().unwrap();
+    assert!(shown.project(&projects[0].id).is_some());
+    assert!(shown.project(&projects[1].id).is_none());
+}
+
+#[test]
+fn a_project_write_applies_that_project_only() {
+    let mut pages = Pages::opened(vec![project("shop", false), project("blog", false)]);
+    let shop = pages.id(0);
+
+    let sent = pages.type_link_opener(&shop, BROWSER);
+
+    assert_eq!(
+        sent,
+        [ConfigEffect::WriteProject {
+            request: ConfigRequestId(4),
+            project: shop.clone(),
+            edit: link_opener(BROWSER),
+            fingerprint: Fingerprint(1),
+        }]
+    );
+
+    let written = ProjectSnapshot {
+        values: ProjectValues {
+            project: LayerValues {
+                link_opener: Some(BROWSER.into()),
+                ..LayerValues::default()
+            },
+            ..ProjectValues::default()
+        },
+        ..project_snapshot(&shop, 2)
+    };
+    let effects = pages.answer(ProjectSettingsEvent::Written {
+        request: ConfigRequestId(4),
+        snapshot: written,
+    });
+
+    assert_eq!(
+        effects,
+        [ConfigEffect::ApplyProject {
+            project: shop,
+            settings: Ok(ProjectSettings::default()),
+        }]
+    );
+}
+
+#[test]
+fn a_waiting_edit_that_is_no_longer_allowed_is_not_sent() {
+    let mut pages = Pages::opened(vec![project("shop", false)]);
+    let shop = pages.id(0);
+    assert_eq!(pages.type_link_opener(&shop, BROWSER).len(), 1);
+    assert_eq!(pages.choose_events(&shop), []);
+
+    // The write leaves a file broken at its link opener, which no longer lets `notify` be
+    // edited.
+    let effects = pages.answer(ProjectSettingsEvent::Written {
+        request: ConfigRequestId(3),
+        snapshot: broken_project(&shop, 2, ProjectKey::LinkOpener),
+    });
+
+    assert_eq!(
+        effects,
+        [ConfigEffect::ApplyProject {
+            project: shop.clone(),
+            settings: Err("settings.toml is corrupt: it is broken".into()),
+        }]
+    );
+    let page = pages.editor.editor.shown().unwrap().project(&shop).unwrap();
+    assert_eq!(
+        page.failure(),
+        Some("settings.toml changed and no longer lets this change be made — not saved")
+    );
+}
+
+#[test]
+fn a_page_that_is_dropped_keeps_its_write_in_flight_until_answered() {
+    let mut pages = Pages::opened(vec![project("shop", false)]);
+    let shop = pages.id(0);
+    assert_eq!(pages.type_link_opener(&shop, BROWSER).len(), 1);
+    assert_eq!(pages.choose_events(&shop), []);
+
+    assert_eq!(pages.editor.editor.drop_project_page(&shop), []);
+
+    assert!(
+        pages
+            .editor
+            .editor
+            .shown()
+            .unwrap()
+            .project(&shop)
+            .is_none()
+    );
+    assert!(
+        pages
+            .editor
+            .editor
+            .kept_pages()
+            .unwrap()
+            .contains_key(&shop)
+    );
+
+    let effects = pages.answer(ProjectSettingsEvent::Written {
+        request: ConfigRequestId(3),
+        snapshot: project_snapshot(&shop, 2),
+    });
+
+    // The write applies, nothing that waited behind it goes out, and the page is gone.
+    assert_eq!(
+        effects,
+        [ConfigEffect::ApplyProject {
+            project: shop,
+            settings: Ok(ProjectSettings::default()),
+        }]
+    );
+    assert!(pages.editor.editor.kept_pages().unwrap().is_empty());
+}
+
+#[test]
+fn a_bad_project_file_applies_its_error_text() {
+    let mut pages = Pages::opened(vec![project("shop", false)]);
+    let shop = pages.id(0);
+    pages.type_link_opener(&shop, BROWSER);
+
+    let written = pages.answer(ProjectSettingsEvent::Written {
+        request: ConfigRequestId(3),
+        snapshot: broken_project(&shop, 2, ProjectKey::FileOpener),
+    });
+
+    assert_eq!(
+        written,
+        [ConfigEffect::ApplyProject {
+            project: shop.clone(),
+            settings: Err("settings.toml is corrupt: it is broken".into()),
+        }]
+    );
+
+    // A read of a bad file keeps what applied before.
+    let reload = pages
+        .editor
+        .editor
+        .reload_project_settings(&shop, &mut pages.editor.ids);
+    assert_eq!(
+        reload,
+        [ConfigEffect::ReadProject {
+            request: ConfigRequestId(4),
+            project: shop.clone(),
+        }]
+    );
+    let read = pages.answer(ProjectSettingsEvent::Read {
+        request: ConfigRequestId(4),
+        project: shop.clone(),
+        path: PathBuf::from("settings.toml"),
+        outcome: Ok(broken_project(&shop, 3, ProjectKey::FileOpener)),
+    });
+    assert_eq!(read, []);
 }

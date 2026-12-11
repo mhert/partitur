@@ -19,17 +19,18 @@
 //! each configured backend its blocks show, as a source of the probes' demand: ticking a
 //! backend starts its probe at once, unticking closes it.
 
-use crate::app::App;
-use crate::app::probes::ModelDemand;
+use crate::app::ids::Ids;
+use crate::app::settings::Settings;
 use crate::backend::ConfigChoice;
 use crate::ids::{BackendId, BackendInfo, ProjectId};
+use crate::project::Project;
 use crate::project_settings_file::{ProjectEdit, ProjectKey, ProjectProblem, ProjectProblemAt};
 use crate::proposal_settings::{ProposalRules, configured_backend, find_choice};
 use crate::session::Scope;
 use crate::settings::{Level, ProjectSettings, SettingsLayer};
 
-use super::NOT_SAVED;
-use super::project::{ProjectPage, ProjectWaiting, shown_page};
+use super::project::{ProjectPage, ProjectWaiting, editable_in, problem_in, shown_page};
+use super::{ConfigEffect, NOT_SAVED, SettingsEditor};
 
 /// One row of a project's backend checklist.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,185 +85,110 @@ pub enum Shift {
     Down,
 }
 
-impl App {
-    /// The backend checklist of `project`'s page, the waiting edits included: the checked
-    /// backends in the `backends` order, each once, then the unchecked configured ones in
-    /// `config.toml`'s order.
-    #[must_use]
-    pub fn project_backend_rows(&self, project: &ProjectId) -> Vec<BackendRow> {
-        let listed = self.page_backends(project).unwrap_or_default();
-        let mut keys: Vec<String> = Vec::new();
-        let mut rows = Vec::new();
-        for entry in listed {
-            let key = backend_key(self.settings.backends(), &entry);
-            if keys.contains(&key) {
-                continue;
-            }
-            keys.push(key);
-            let info = configured_backend(self.settings.backends(), &entry);
-            rows.push(BackendRow {
-                name: info.map_or_else(|| entry.clone(), |info| info.name.clone()),
-                checked: true,
-                configured: info.is_some(),
-                entry,
-            });
-        }
-        rows.extend(
-            self.settings
-                .backends()
-                .iter()
-                .filter(|info| !keys.iter().any(|key| key == info.id.as_str()))
-                .map(|info| BackendRow {
-                    entry: info.id.as_str().to_owned(),
-                    name: info.name.clone(),
-                    checked: false,
-                    configured: true,
-                }),
-        );
-        rows
-    }
-
-    /// The model blocks of `project`'s page, the waiting edits included: one per configured
-    /// backend the project allows, every one while `backends` is unset, in the order of the
-    /// backend rows; then one per backend `models` names that `config.toml` does not have,
-    /// in the order `models` first names them, so its entries can be unchecked.
-    #[must_use]
-    pub fn project_model_blocks(&self, project: &ProjectId) -> Vec<ModelBlock> {
-        let restricted = self.page_backends(project).is_some();
-        let models = self.page_models(project).unwrap_or_default();
-        let mut blocks = self.configured_blocks(project, restricted, &models);
-        blocks.extend(unconfigured_blocks(self.settings.backends(), &models));
-        blocks
-    }
-
-    /// The model blocks of the configured backends `project` allows, as
-    /// [`App::project_model_blocks`] describes.
-    fn configured_blocks(
-        &self,
-        project: &ProjectId,
-        restricted: bool,
-        models: &[String],
-    ) -> Vec<ModelBlock> {
-        self.project_backend_rows(project)
-            .iter()
-            .filter(|row| row.checked || !restricted)
-            .filter_map(|row| configured_backend(self.settings.backends(), &row.entry))
-            .map(|info| ModelBlock {
-                backend: info.id.clone(),
-                name: info.name.clone(),
-                rows: model_rows(
-                    self.cached_models(&info.id),
-                    &entries_of(self.settings.backends(), models, &info.id),
-                ),
-                cached: self.cached_models(&info.id).is_some(),
-                configured: true,
-                loading: self.cached_models(&info.id).is_none()
-                    && self.probe_finds_models(&info.id),
-            })
-            .collect()
-    }
-
-    /// What the open settings dialog's project pages want: one [`ModelDemand`] per configured
-    /// backend each page's model blocks show, for the pages whose file was read, in the order
-    /// of the dialog's groups and then of the blocks. A probe starts in the project's first
-    /// repository and asks for the model list only, never for efforts. Nothing is wanted
-    /// while the dialog does not show.
-    pub(in crate::app) fn settings_demand(&self) -> Vec<ModelDemand> {
-        if self.settings().is_none() {
-            return Vec::new();
-        }
-        self.settings_groups()
-            .into_iter()
-            .filter(|group| {
-                self.project_page(&group.project)
-                    .and_then(ProjectPage::path)
-                    .is_some()
-            })
-            .filter_map(|group| Some((group.repositories.first()?.clone(), group.project)))
-            .flat_map(|(repository, project)| {
-                self.project_model_blocks(&project)
-                    .into_iter()
-                    .filter(|block| block.configured)
-                    .map(|block| ModelDemand {
-                        backend: block.backend,
-                        project: project.clone(),
-                        repository: repository.clone(),
-                        model: None,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect()
-    }
-
+impl SettingsEditor {
     /// Checks `entry` in `project`'s backends, appending it to the checked ones, or unchecks
     /// it with the `models` entries of its backend.
-    pub fn toggle_project_backend(&mut self, project: &ProjectId, entry: &str) {
+    pub(in crate::app) fn toggle_project_backend(
+        &mut self,
+        project: &ProjectId,
+        entry: &str,
+        projects: &[Project],
+        settings: &Settings,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
         let mut backends = self.page_backends(project).unwrap_or_default();
-        let key = backend_key(self.settings.backends(), entry);
+        let key = backend_key(settings.backends(), entry);
         let before = backends.len();
-        backends.retain(|each| backend_key(self.settings.backends(), each) != key);
+        backends.retain(|each| backend_key(settings.backends(), each) != key);
         let mut models = self.page_models(project).unwrap_or_default();
         if backends.len() == before {
             backends.push(entry.to_owned());
         } else {
-            models.retain(|each| backend_key(self.settings.backends(), split_entry(each).0) != key);
+            models.retain(|each| backend_key(settings.backends(), split_entry(each).0) != key);
         }
-        self.queue_rules(project, backends, models);
-        self.sync_probes();
+        self.queue_rules(project, backends, models, projects, settings, ids)
     }
 
     /// Moves the checked backend `entry` one place towards `shift` in `project`'s backends;
     /// one at the end it moves towards, or not checked, stays.
-    pub fn move_project_backend(&mut self, project: &ProjectId, entry: &str, shift: Shift) {
+    pub(in crate::app) fn move_project_backend(
+        &mut self,
+        project: &ProjectId,
+        entry: &str,
+        shift: Shift,
+        projects: &[Project],
+        settings: &Settings,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
         let mut backends = self.page_backends(project).unwrap_or_default();
-        let key = backend_key(self.settings.backends(), entry);
+        let key = backend_key(settings.backends(), entry);
         let Some(at) = backends
             .iter()
-            .position(|each| backend_key(self.settings.backends(), each) == key)
+            .position(|each| backend_key(settings.backends(), each) == key)
         else {
-            return;
+            return Vec::new();
         };
         let to = match shift {
             Shift::Up => at.checked_sub(1),
             Shift::Down => Some(at.saturating_add(1)).filter(|to| *to < backends.len()),
         };
         let Some(to) = to else {
-            return;
+            return Vec::new();
         };
         backends.swap(at, to);
         let models = self.page_models(project).unwrap_or_default();
-        self.queue_rules(project, backends, models);
+        self.queue_rules(project, backends, models, projects, settings, ids)
     }
 
     /// Checks `model` of `backend` in `project`'s models, or unchecks every entry that names
-    /// it.
-    pub fn toggle_project_model(&mut self, project: &ProjectId, backend: &BackendId, model: &str) {
+    /// it; `cached` are the models the app has cached for `backend`.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app) fn toggle_project_model(
+        &mut self,
+        project: &ProjectId,
+        backend: &BackendId,
+        model: &str,
+        cached: Option<&[ConfigChoice]>,
+        projects: &[Project],
+        settings: &Settings,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
         let models = self.page_models(project).unwrap_or_default();
         let (named, mut rest): (Vec<String>, Vec<String>) = models
             .into_iter()
-            .partition(|entry| self.names_model(entry, backend, model));
+            .partition(|entry| names_model(settings.backends(), cached, entry, backend, model));
         if named.is_empty() {
             rest.push(format!("{backend}/{model}"));
         }
         let backends = self.page_backends(project).unwrap_or_default();
-        self.queue_rules(project, backends, rest);
+        self.queue_rules(project, backends, rest, projects, settings, ids)
     }
 
-    /// Checks `model` of `backend` in `project`'s models. A blank model and one already
-    /// checked change nothing.
-    pub fn add_project_model(&mut self, project: &ProjectId, backend: &BackendId, model: &str) {
+    /// Checks `model` of `backend` in `project`'s models; `cached` are the models the app has
+    /// cached for `backend`. A blank model and one already checked change nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::app) fn add_project_model(
+        &mut self,
+        project: &ProjectId,
+        backend: &BackendId,
+        model: &str,
+        cached: Option<&[ConfigChoice]>,
+        projects: &[Project],
+        settings: &Settings,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
         let model = model.trim();
         let mut models = self.page_models(project).unwrap_or_default();
         if model.is_empty()
             || models
                 .iter()
-                .any(|entry| self.names_model(entry, backend, model))
+                .any(|entry| names_model(settings.backends(), cached, entry, backend, model))
         {
-            return;
+            return Vec::new();
         }
         models.push(format!("{backend}/{model}"));
         let backends = self.page_backends(project).unwrap_or_default();
-        self.queue_rules(project, backends, models);
+        self.queue_rules(project, backends, models, projects, settings, ids)
     }
 
     /// The backends `project`'s page lists, the waiting edits included.
@@ -275,53 +201,74 @@ impl App {
         self.project_page(project).and_then(ProjectPage::models)
     }
 
-    /// Whether the `models` entry `entry` names `model` of `backend`: as written, ignoring
-    /// case, or as the same choice among the backend's cached models.
-    fn names_model(&self, entry: &str, backend: &BackendId, model: &str) -> bool {
-        let (name, written) = split_entry(entry);
-        if backend_key(self.settings.backends(), name) != backend.as_str() {
-            return false;
-        }
-        let choices = self.cached_models(backend).unwrap_or_default();
-        written.eq_ignore_ascii_case(model)
-            || find_choice(choices, written)
-                .zip(find_choice(choices, model))
-                .is_some_and(|(one, other)| one.id == other.id)
-    }
-
     /// Queues the edit that writes `backends` and `models` to `project`'s file, as the module
-    /// describes. An edit that changes nothing is not queued.
-    fn queue_rules(&mut self, project: &ProjectId, backends: Vec<String>, models: Vec<String>) {
+    /// describes, then sends the page's next waiting edit. An edit that changes nothing is not
+    /// queued.
+    fn queue_rules(
+        &mut self,
+        project: &ProjectId,
+        backends: Vec<String>,
+        models: Vec<String>,
+        projects: &[Project],
+        settings: &Settings,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        let configured = settings.backends();
         let backends = (!backends.is_empty()).then_some(backends);
         let models: Vec<String> = models
             .into_iter()
-            .filter(|entry| allowed(self.settings.backends(), backends.as_deref(), entry))
+            .filter(|entry| allowed(configured, backends.as_deref(), entry))
             .collect();
         let models = (!models.is_empty()).then_some(models);
         if self.page_backends(project) == backends && self.page_models(project) == models {
-            return;
+            return Vec::new();
         }
-        let editable = self.project_editable(project, &Scope::Project, ProjectKey::Backends);
-        // While the rules can be edited, a problem of the file can only lie in them.
-        let fixing = self.project_problem(project).is_some();
-        let checked = check(
-            backends.as_deref(),
-            models.as_deref(),
-            self.settings.backends(),
-        );
-        let Some(page) = shown_page(&mut self.settings_editor.dialog, project).filter(|_| editable)
-        else {
-            return;
+        let Some(page) = shown_page(&mut self.dialog, project).filter(|page| {
+            editable_in(
+                projects,
+                configured,
+                project,
+                page,
+                &Scope::Project,
+                ProjectKey::Backends,
+            )
+        }) else {
+            return Vec::new();
         };
-        match checked {
-            Err(reason) if !fixing => page.failure = Some(format!("{reason}{NOT_SAVED}")),
+        // While the rules can be edited, a problem of the file can only lie in them.
+        let fixing = problem_in(projects, configured, project, page).is_some();
+        match check(backends.as_deref(), models.as_deref(), configured) {
+            Err(reason) if !fixing => {
+                page.failure = Some(format!("{reason}{NOT_SAVED}"));
+                Vec::new()
+            }
             _ => {
                 page.writes
                     .push(ProjectWaiting::new(ProjectEdit::Rules { backends, models }));
-                self.pump_project(project);
+                self.pump_project(project, projects, settings, ids)
             }
         }
     }
+}
+
+/// Whether the `models` entry `entry` names `model` of `backend`: as written, ignoring case,
+/// or as the same choice among the backend's `cached` models, over the `configured` backends.
+fn names_model(
+    configured: &[BackendInfo],
+    cached: Option<&[ConfigChoice]>,
+    entry: &str,
+    backend: &BackendId,
+    model: &str,
+) -> bool {
+    let (name, written) = split_entry(entry);
+    if backend_key(configured, name) != backend.as_str() {
+        return false;
+    }
+    let choices = cached.unwrap_or_default();
+    written.eq_ignore_ascii_case(model)
+        || find_choice(choices, written)
+            .zip(find_choice(choices, model))
+            .is_some_and(|(one, other)| one.id == other.id)
 }
 
 /// Why `settings`' `backends` and `models` do not fit the `configured` backends, as a problem
@@ -362,7 +309,7 @@ fn check(
 
 /// What tells the backend `name` names apart from the others: the configured backend's id,
 /// or else the name in lower case.
-fn backend_key(configured: &[BackendInfo], name: &str) -> String {
+pub(in crate::app) fn backend_key(configured: &[BackendInfo], name: &str) -> String {
     configured_backend(configured, name).map_or_else(
         || name.to_ascii_lowercase(),
         |info| info.id.as_str().to_owned(),
@@ -386,7 +333,7 @@ fn allowed(configured: &[BackendInfo], backends: Option<&[String]>, entry: &str)
 }
 
 /// The models the `models` entries name for `backend`, as written.
-fn entries_of<'a>(
+pub(in crate::app) fn entries_of<'a>(
     configured: &[BackendInfo],
     models: &'a [String],
     backend: &BackendId,
@@ -402,7 +349,10 @@ fn entries_of<'a>(
 /// The blocks of the backends the `models` entries name that are not `configured`, in the
 /// order the entries first name them, each with its entries as checked rows. A name that
 /// cannot be a backend id gets none.
-fn unconfigured_blocks(configured: &[BackendInfo], models: &[String]) -> Vec<ModelBlock> {
+pub(in crate::app) fn unconfigured_blocks(
+    configured: &[BackendInfo],
+    models: &[String],
+) -> Vec<ModelBlock> {
     let mut blocks: Vec<ModelBlock> = Vec::new();
     for entry in models {
         let name = split_entry(entry).0;
@@ -429,7 +379,10 @@ fn unconfigured_blocks(configured: &[BackendInfo], models: &[String]) -> Vec<Mod
 
 /// The rows of a model block: the `cached` choices, checked where one of `entries` names
 /// them, then each of `entries` they lack.
-fn model_rows(cached: Option<&[ConfigChoice]>, entries: &[&str]) -> Vec<ModelRow> {
+pub(in crate::app) fn model_rows(
+    cached: Option<&[ConfigChoice]>,
+    entries: &[&str],
+) -> Vec<ModelRow> {
     let choices = cached.unwrap_or_default();
     let mut rows: Vec<ModelRow> = choices
         .iter()
@@ -453,6 +406,3 @@ fn model_rows(cached: Option<&[ConfigChoice]>, entries: &[&str]) -> Vec<ModelRow
     );
     rows
 }
-
-#[cfg(test)]
-mod tests;

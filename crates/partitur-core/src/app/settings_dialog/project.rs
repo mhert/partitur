@@ -1,5 +1,6 @@
 //! The settings dialog's project pages: one per open project, for its `settings.toml`, read
-//! and written through the [`ProjectSettingsFile`] port.
+//! and written through the project settings port. [`SettingsEditor`] returns the reads and
+//! writes the router performs on that port, and the settings of a project to apply.
 //!
 //! [`App::open_settings`] gives every open project a page and reads its file, and a project
 //! that joins the tree while the dialog shows gets one too. A page works like the Application
@@ -11,7 +12,7 @@
 //! top of the file read again.
 //!
 //! Every answered write replaces the project's entry in the app's settings with the file it
-//! left, valid or not, so new worktrees, link and file clicks, notifications and proposals
+//! left, valid or not, through [`ConfigEffect::ApplyProject`], so new worktrees, link and file clicks, notifications and proposals
 //! use it at once; running sessions are never touched. A read replaces it only with a file
 //! that applies. A file that does not apply lets only the setting its problem lies in be
 //! edited, and a file that cannot be read, or whose problem lies in the file as a whole or in
@@ -24,11 +25,18 @@
 //! page already showed as made; the page goes at once, or once its write in flight is
 //! answered. Closing the dialog drops every page's drafts; a page
 //! whose write is in flight stays until it and the edits behind it are answered.
+//!
+//! [`App::open_settings`]: crate::App::open_settings
+//! [`App::commit_project_setting`]: crate::App::commit_project_setting
+//! [`App::reload_project_settings`]: crate::App::reload_project_settings
 
 use std::path::{Path, PathBuf};
 
-use super::{Draft, Held, SettingField, SettingsDialog, held, shown, typed};
-use crate::app::App;
+use super::{
+    ConfigEffect, Draft, Held, SettingField, SettingsDialog, SettingsEditor, held, shown, typed,
+};
+use crate::app::ids::Ids;
+use crate::app::settings::Settings;
 use crate::config_file::{ConfigFileError, ConfigRequestId};
 use crate::file_opener::FileOpener;
 use crate::ids::{BackendInfo, ProjectId, RepositoryId};
@@ -36,10 +44,11 @@ use crate::link_opener::LinkOpener;
 use crate::notify_event::NotifyEvent;
 use crate::project::Project;
 use crate::project_settings_file::{
-    LayerValues, ProjectEdit, ProjectKey, ProjectProblem, ProjectProblemAt, ProjectSettingsFile,
-    ProjectSnapshot, ProjectValues,
+    LayerValues, ProjectEdit, ProjectKey, ProjectProblem, ProjectProblemAt, ProjectSnapshot,
+    ProjectValues,
 };
 use crate::session::Scope;
+use crate::settings::GlobalSettings;
 use crate::worktree_path::WorktreePattern;
 
 use super::rules::rules_problem;
@@ -176,6 +185,8 @@ impl ProjectPage {
 
     /// Whether a write was refused because the file changed outside Partitur; nothing is
     /// written until [`App::reload_project_settings`].
+    ///
+    /// [`App::reload_project_settings`]: crate::App::reload_project_settings
     #[must_use]
     pub fn conflict(&self) -> bool {
         self.writes.conflict()
@@ -342,6 +353,13 @@ impl ProjectPage {
     pub(super) fn forgettable(&self) -> bool {
         !self.open && self.writes.idle()
     }
+
+    /// Queues `edit` behind the page's writes, as a control of the page would; only the tests
+    /// do.
+    #[cfg(test)]
+    pub(in crate::app) fn queue(&mut self, edit: ProjectEdit) {
+        self.writes.push(ProjectWaiting::new(edit));
+    }
 }
 
 impl SettingsDialog {
@@ -359,253 +377,148 @@ impl SettingsDialog {
     }
 }
 
-impl App {
-    /// Gives the app the port each project's `settings.toml` is read and written through.
-    pub fn set_project_settings_file(&mut self, port: Box<dyn ProjectSettingsFile>) {
-        self.project_files = port;
-    }
-
-    /// The open projects the dialog lists, in the tree's order, each with every repository.
-    #[must_use]
-    pub fn settings_groups(&self) -> Vec<SettingsGroup> {
-        self.projects
-            .iter()
-            .filter(|project| !project.closed)
-            .map(|project| SettingsGroup {
-                project: project.id.clone(),
-                name: project.name.clone(),
-                repositories: project
-                    .repositories
-                    .iter()
-                    .map(|repository| repository.id.clone())
-                    .collect(),
-            })
-            .collect()
-    }
-
-    /// Why the file of `project`'s page does not apply: the problem its reading found, else
-    /// why its `backends` and `models` do not fit the configured backends, which is checked
-    /// anew on every call so a change of `config.toml` shows at once. A problem at a
-    /// repository the project does not have lies in the file as a whole, as no page shows
-    /// that repository.
-    #[must_use]
-    pub fn project_problem(&self, project: &ProjectId) -> Option<ProjectProblem> {
-        problem_in(
-            &self.projects,
-            self.settings.backends(),
-            project,
-            self.project_page(project)?,
-        )
-    }
-
-    /// Whether `key` of `scope`'s section of `project`'s file can be edited now: everything
-    /// the section may set while the file applies, only the setting its problem lies in while
-    /// it does not, and nothing before it was read, while it cannot be read or while its
-    /// problem lies in the file as a whole. A problem at `backends` or `models` lets both be
-    /// edited, as one edit writes them together.
-    #[must_use]
-    pub fn project_editable(&self, project: &ProjectId, scope: &Scope, key: ProjectKey) -> bool {
-        self.project_page(project).is_some_and(|page| {
-            editable_in(
-                &self.projects,
-                self.settings.backends(),
-                project,
-                page,
-                scope,
-                key,
-            )
-        })
-    }
-
-    /// What `field` of `scope`'s section falls back to while it is unset: on a repository
-    /// page the project's own section, then `config.toml`, then the default; on the project
-    /// page `config.toml`, then the default.
-    #[must_use]
-    pub fn project_fallback(
-        &self,
-        project: &ProjectId,
-        scope: &Scope,
-        field: SettingField,
-    ) -> Fallback {
-        let from_project = match scope {
-            Scope::Repository(_) => text_of(
-                self.project_page(project)
-                    .and_then(ProjectPage::values)
-                    .map(|values| &values.project),
-                field,
-            ),
-            Scope::Project => None,
-        };
-        if let Some(value) = from_project {
-            return Fallback {
-                value,
-                from: FallbackFrom::Project,
-            };
-        }
-        let global = &self.settings.global().layer;
-        let configured = match field {
-            SettingField::WorktreePath => global
-                .worktree_path()
-                .map(|pattern| pattern.as_str().to_owned()),
-            SettingField::LinkOpener => global.link_opener().map(ToString::to_string),
-            SettingField::FileOpener => global.file_opener().map(ToString::to_string),
-        };
-        match configured {
-            Some(value) => Fallback {
-                value,
-                from: FallbackFrom::Config,
-            },
-            None => Fallback {
-                value: default_text(field),
-                from: FallbackFrom::Default,
-            },
-        }
-    }
-
-    /// The `notify` choice of `scope`'s section, the waiting edits included.
-    #[must_use]
-    pub fn project_notify(&self, project: &ProjectId, scope: &Scope) -> NotifyChoice {
-        let page = self.project_page(project);
-        if let Some(names) = page.and_then(|page| page.notify(scope)) {
-            return NotifyChoice {
-                inherited: false,
-                events: named(&names),
-            };
-        }
-        let from_project = match scope {
-            Scope::Repository(_) => page.and_then(|page| page.notify(&Scope::Project)),
-            Scope::Project => None,
-        };
-        let events = if let Some(names) = from_project {
-            named(&names)
-        } else {
-            let global = self
-                .settings
-                .global()
-                .layer
-                .notify()
-                .cloned()
-                .unwrap_or_default();
-            NotifyEvent::ALL
-                .into_iter()
-                .filter(|event| global.contains(*event))
-                .collect()
-        };
-        NotifyChoice {
-            inherited: true,
-            events,
-        }
-    }
-
+impl SettingsEditor {
     /// Stores `value` as the draft of `field` in `scope`'s section of `project`'s page,
     /// without validating it.
-    pub fn edit_project_setting(
+    pub(in crate::app) fn edit_project_setting(
         &mut self,
         project: &ProjectId,
         scope: Scope,
         field: SettingField,
         value: String,
-    ) {
-        if let Some(page) = shown_page(&mut self.settings_editor.dialog, project) {
+    ) -> Vec<ConfigEffect> {
+        if let Some(page) = shown_page(&mut self.dialog, project) {
             page.set_draft(scope, field, value);
         }
+        Vec::new()
     }
 
     /// Validates the draft of `field` in `scope`'s section: an invalid one stays a draft with
-    /// its reason, a valid one is written. An emptied field removes its key.
-    pub fn commit_project_setting(
+    /// its reason, a valid one is queued. An emptied field removes its key. Then sends the
+    /// page's next waiting edit.
+    pub(in crate::app) fn commit_project_setting(
         &mut self,
         project: &ProjectId,
         scope: &Scope,
         field: SettingField,
-    ) {
-        let editable = self.project_editable(project, scope, ProjectKey::of(field));
-        let Some(page) = shown_page(&mut self.settings_editor.dialog, project).filter(|_| editable)
-        else {
-            return;
+        projects: &[Project],
+        settings: &Settings,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        let Some(page) = shown_page(&mut self.dialog, project).filter(|page| {
+            editable_in(
+                projects,
+                settings.backends(),
+                project,
+                page,
+                scope,
+                ProjectKey::of(field),
+            )
+        }) else {
+            return Vec::new();
         };
         if let Some(edit) = page.commit_text(scope, field) {
             page.writes.push(ProjectWaiting::new(edit));
         }
-        self.pump_project(project);
+        self.pump_project(project, projects, settings, ids)
     }
 
     /// Switches `scope`'s section between the inherited events, which removes its `notify`,
     /// and chosen ones, which writes the inherited set as its list.
-    pub fn set_project_notify_inherited(
+    pub(in crate::app) fn set_project_notify_inherited(
         &mut self,
         project: &ProjectId,
         scope: &Scope,
         inherited: bool,
-    ) {
-        let choice = self.project_notify(project, scope);
+        projects: &[Project],
+        settings: &Settings,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        let choice = notify_choice(self.project_page(project), settings.global(), scope);
         if choice.inherited == inherited {
-            return;
+            return Vec::new();
         }
         let events = (!inherited).then(|| names_of(choice.events.iter().copied()));
-        self.queue_notify(project, scope, events);
+        self.queue_notify(project, scope, events, projects, settings, ids)
     }
 
-    /// Turns `event` over in the events `scope`'s section chose and writes them in
+    /// Turns `event` over in the events `scope`'s section chose and queues them in
     /// [`NotifyEvent::ALL`] order: every event writes the full list and none an empty one.
     /// A section that inherits its events is left alone.
-    pub fn toggle_project_notify(
+    pub(in crate::app) fn toggle_project_notify(
         &mut self,
         project: &ProjectId,
         scope: &Scope,
         event: NotifyEvent,
-    ) {
-        let choice = self.project_notify(project, scope);
+        projects: &[Project],
+        settings: &Settings,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        let choice = notify_choice(self.project_page(project), settings.global(), scope);
         if choice.inherited {
-            return;
+            return Vec::new();
         }
         let events = names_of(
             NotifyEvent::ALL
                 .into_iter()
                 .filter(|each| (*each == event) != choice.events.contains(each)),
         );
-        self.queue_notify(project, scope, Some(events));
+        self.queue_notify(project, scope, Some(events), projects, settings, ids)
     }
 
-    /// Reads `project`'s file again; its answer commits every draft afresh.
-    pub fn reload_project_settings(&mut self, project: &ProjectId) {
-        let Some(page) = shown_page(&mut self.settings_editor.dialog, project) else {
-            return;
+    /// Reads `project`'s file again with the next config id, while its page shows; its answer
+    /// commits every draft afresh.
+    pub(in crate::app) fn reload_project_settings(
+        &mut self,
+        project: &ProjectId,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        let Some(page) = shown_page(&mut self.dialog, project) else {
+            return Vec::new();
         };
-        let request = self.ids.config();
+        let request = ids.config();
         page.reading = Some(request);
-        self.project_files.read(request, project.clone());
+        vec![ConfigEffect::ReadProject {
+            request,
+            project: project.clone(),
+        }]
     }
 
     /// Gives `project` a page and reads its file, while the dialog shows and has no page for
     /// it that shows.
-    pub(crate) fn read_project_page(&mut self, project: &ProjectId) {
+    pub(in crate::app) fn read_project_page(
+        &mut self,
+        project: &ProjectId,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
         if self
-            .settings()
+            .shown()
             .is_some_and(|dialog| dialog.project(project).is_none())
         {
-            self.read_page(project);
+            self.read_page(project, ids).into_iter().collect()
+        } else {
+            Vec::new()
         }
     }
 
-    /// Reads the file of every open project into its page, as the dialog opens.
-    pub(in crate::app) fn read_project_pages(&mut self) {
-        let open: Vec<ProjectId> = self
-            .projects
+    /// Reads the file of every open project of `projects` into its page, in their order, as
+    /// the dialog opens.
+    pub(in crate::app) fn read_project_pages(
+        &mut self,
+        projects: &[Project],
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        projects
             .iter()
             .filter(|project| !project.closed)
-            .map(|project| project.id.clone())
-            .collect();
-        for project in &open {
-            self.read_page(project);
-        }
+            .filter_map(|project| self.read_page(&project.id, ids))
+            .collect()
     }
 
     /// Drops the drafts and waiting edits of a closed project's page; the page goes once its
     /// write in flight is answered.
-    pub(crate) fn drop_project_page(&mut self, project: &ProjectId) {
+    pub(in crate::app) fn drop_project_page(&mut self, project: &ProjectId) -> Vec<ConfigEffect> {
         if let Some(page) = self
-            .settings_editor
             .dialog
             .as_mut()
             .and_then(|dialog| dialog.projects.get_mut(project))
@@ -613,41 +526,94 @@ impl App {
             page.close();
             drop(page.writes.take_waiting());
         }
-        self.settings_editor.forget_closed_dialog();
+        self.forget_closed_dialog();
+        Vec::new()
     }
 
     /// The page of `project`, while it shows.
     pub(super) fn project_page(&self, project: &ProjectId) -> Option<&ProjectPage> {
-        self.settings().and_then(|dialog| dialog.project(project))
+        self.shown().and_then(|dialog| dialog.project(project))
     }
 
     /// Gives `project` a page that shows, keeping the write in flight of one it had, and reads
-    /// its file.
-    fn read_page(&mut self, project: &ProjectId) {
-        if let Some(dialog) = shown(&mut self.settings_editor.dialog) {
-            let request = self.ids.config();
-            let page = dialog
-                .projects
-                .entry(project.clone())
-                .or_insert_with(ProjectPage::new);
-            page.open = true;
-            page.reading = Some(request);
-            self.project_files.read(request, project.clone());
-        }
+    /// its file with the next config id, while the dialog shows.
+    fn read_page(&mut self, project: &ProjectId, ids: &mut Ids) -> Option<ConfigEffect> {
+        let dialog = shown(&mut self.dialog)?;
+        let request = ids.config();
+        let page = dialog
+            .projects
+            .entry(project.clone())
+            .or_insert_with(ProjectPage::new);
+        page.open = true;
+        page.reading = Some(request);
+        Some(ConfigEffect::ReadProject {
+            request,
+            project: project.clone(),
+        })
     }
 
-    /// Queues the `notify` edit of `scope`'s section to `events`, when it can be edited.
-    fn queue_notify(&mut self, project: &ProjectId, scope: &Scope, events: Option<Vec<String>>) {
-        let editable = self.project_editable(project, scope, ProjectKey::Notify);
-        let Some(page) = shown_page(&mut self.settings_editor.dialog, project).filter(|_| editable)
-        else {
-            return;
+    /// Queues the `notify` edit of `scope`'s section to `events`, when it can be edited, then
+    /// sends the page's next waiting edit.
+    fn queue_notify(
+        &mut self,
+        project: &ProjectId,
+        scope: &Scope,
+        events: Option<Vec<String>>,
+        projects: &[Project],
+        settings: &Settings,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        let Some(page) = shown_page(&mut self.dialog, project).filter(|page| {
+            editable_in(
+                projects,
+                settings.backends(),
+                project,
+                page,
+                scope,
+                ProjectKey::Notify,
+            )
+        }) else {
+            return Vec::new();
         };
         page.writes.push(ProjectWaiting::new(ProjectEdit::Notify {
             scope: scope.clone(),
             events,
         }));
-        self.pump_project(project);
+        self.pump_project(project, projects, settings, ids)
+    }
+}
+
+/// The `notify` choice of `scope`'s section of `page`, the waiting edits included, over the
+/// `global` settings, as [`App::project_notify`] describes.
+///
+/// [`App::project_notify`]: crate::App::project_notify
+fn notify_choice(
+    page: Option<&ProjectPage>,
+    global: &GlobalSettings,
+    scope: &Scope,
+) -> NotifyChoice {
+    if let Some(names) = page.and_then(|page| page.notify(scope)) {
+        return NotifyChoice {
+            inherited: false,
+            events: named(&names),
+        };
+    }
+    let from_project = match scope {
+        Scope::Repository(_) => page.and_then(|page| page.notify(&Scope::Project)),
+        Scope::Project => None,
+    };
+    let events = if let Some(names) = from_project {
+        named(&names)
+    } else {
+        let global = global.layer.notify().cloned().unwrap_or_default();
+        NotifyEvent::ALL
+            .into_iter()
+            .filter(|event| global.contains(*event))
+            .collect()
+    };
+    NotifyChoice {
+        inherited: true,
+        events,
     }
 }
 
@@ -666,7 +632,9 @@ fn has_scope(projects: &[Project], project: &ProjectId, scope: &Scope) -> bool {
 
 /// Why the file of `project`'s `page` does not apply, over the `configured` backends, as
 /// [`App::project_problem`] describes.
-fn problem_in(
+///
+/// [`App::project_problem`]: crate::App::project_problem
+pub(in crate::app) fn problem_in(
     projects: &[Project],
     configured: &[BackendInfo],
     project: &ProjectId,
@@ -692,7 +660,9 @@ fn problem_in(
 
 /// Whether `key` of `scope`'s section can be edited in the file of `project`'s `page`, as
 /// [`App::project_editable`] describes.
-fn editable_in(
+///
+/// [`App::project_editable`]: crate::App::project_editable
+pub(in crate::app) fn editable_in(
     projects: &[Project],
     configured: &[BackendInfo],
     project: &ProjectId,
@@ -747,7 +717,7 @@ pub(super) fn shown_page<'a>(
 }
 
 /// What `layer` says for `field`.
-fn text_of(layer: Option<&LayerValues>, field: SettingField) -> Option<String> {
+pub(in crate::app) fn text_of(layer: Option<&LayerValues>, field: SettingField) -> Option<String> {
     layer
         .and_then(|layer| match field {
             SettingField::WorktreePath => layer.worktree_path.as_ref(),
@@ -758,7 +728,7 @@ fn text_of(layer: Option<&LayerValues>, field: SettingField) -> Option<String> {
 }
 
 /// The built-in default of `field`, as the dialog shows it.
-fn default_text(field: SettingField) -> String {
+pub(in crate::app) fn default_text(field: SettingField) -> String {
     match field {
         SettingField::WorktreePath => WorktreePattern::default().as_str().to_owned(),
         SettingField::LinkOpener => LinkOpener::default().to_string(),
@@ -767,7 +737,7 @@ fn default_text(field: SettingField) -> String {
 }
 
 /// The events `names` lists, in [`NotifyEvent::ALL`] order.
-fn named(names: &[String]) -> Vec<NotifyEvent> {
+pub(in crate::app) fn named(names: &[String]) -> Vec<NotifyEvent> {
     NotifyEvent::ALL
         .into_iter()
         .filter(|event| names.iter().any(|name| name == event.name()))
@@ -780,6 +750,3 @@ fn names_of(events: impl Iterator<Item = NotifyEvent>) -> Vec<String> {
 }
 
 mod events;
-
-#[cfg(test)]
-mod tests;

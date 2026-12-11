@@ -4,108 +4,125 @@
 use std::path::PathBuf;
 
 use super::{NOT_EDITABLE, edit_allowed};
-use crate::app::App;
-use crate::app::settings_dialog::{NOT_SAVED, SettingField};
+use crate::app::ids::Ids;
+use crate::app::settings::Settings;
+use crate::app::settings_dialog::{ConfigEffect, NOT_SAVED, SettingField, SettingsEditor};
 use crate::config_file::{ConfigFileError, ConfigRequestId, WriteRefusal};
 use crate::ids::ProjectId;
+use crate::project::Project;
 use crate::project_settings_file::{ProjectSettingsEvent, ProjectSnapshot};
 use crate::session::Scope;
 
-impl App {
+impl SettingsEditor {
     /// Takes up the answer of a request made through the project settings port, as the
-    /// module describes. An answer to a request no page waits for is ignored.
-    pub fn apply_project_settings_event(&mut self, event: ProjectSettingsEvent) {
-        let project = match event {
-            ProjectSettingsEvent::Read {
-                request,
-                project,
-                path,
-                outcome,
-            } => {
-                self.project_read(request, &project, path, outcome);
-                project
-            }
-            ProjectSettingsEvent::Written { request, snapshot } => {
-                let project = snapshot.project.clone();
-                self.project_written(request, snapshot);
-                project
-            }
-            ProjectSettingsEvent::Refused {
-                request,
-                project,
-                reason,
-            } => {
-                self.project_refused(request, &project, &reason);
-                project
-            }
-        };
-        self.pump_project(&project);
-        self.settings_editor.forget_closed_dialog();
-        self.sync_probes();
+    /// module describes, then sends the project's next waiting edit and forgets what no longer
+    /// shows and has nothing out. An answer to a request no page waits for is ignored.
+    pub(in crate::app) fn project_answered(
+        &mut self,
+        event: ProjectSettingsEvent,
+        projects: &[Project],
+        settings: &Settings,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
+        let (project, mut effects) =
+            match event {
+                ProjectSettingsEvent::Read {
+                    request,
+                    project,
+                    path,
+                    outcome,
+                } => {
+                    let (mut effects, drafts) = self.project_read(request, &project, path, outcome);
+                    for (scope, field) in drafts {
+                        effects.extend(self.commit_project_setting(
+                            &project, &scope, field, projects, settings, ids,
+                        ));
+                    }
+                    (project, effects)
+                }
+                ProjectSettingsEvent::Written { request, snapshot } => {
+                    let project = snapshot.project.clone();
+                    let effects = self.project_written(request, snapshot);
+                    (project, effects)
+                }
+                ProjectSettingsEvent::Refused {
+                    request,
+                    project,
+                    reason,
+                } => {
+                    self.project_refused(request, &project, &reason);
+                    (project, Vec::new())
+                }
+            };
+        effects.extend(self.pump_project(&project, projects, settings, ids));
+        self.forget_closed_dialog();
+        effects
     }
 
-    /// Sends the next waiting edit of `project`'s page, when it can go out. An edit the file
-    /// as the page has it no longer lets be made, as it waited across a read or a write that
-    /// found the file broken, is dropped with the page's failure saying so.
-    pub(in crate::app::settings_dialog) fn pump_project(&mut self, project: &ProjectId) {
+    /// The write of the next waiting edit of `project`'s page, when it can go out, with the
+    /// next config id. An edit the file as the page has it no longer lets be made, as it
+    /// waited across a read or a write that found the file broken, is dropped with the page's
+    /// failure saying so.
+    pub(in crate::app) fn pump_project(
+        &mut self,
+        project: &ProjectId,
+        projects: &[Project],
+        settings: &Settings,
+        ids: &mut Ids,
+    ) -> Vec<ConfigEffect> {
         let Some(page) = self
-            .settings_editor
             .dialog
             .as_mut()
             .and_then(|dialog| dialog.projects.get_mut(project))
         else {
-            return;
+            return Vec::new();
         };
         let fingerprint = page.snapshot.as_ref().map(|snapshot| snapshot.fingerprint);
         while let Some((waiting, fingerprint)) = page.writes.next(fingerprint) {
-            if edit_allowed(
-                &self.projects,
-                self.settings.backends(),
-                project,
-                page,
-                &waiting.edit,
-            ) {
-                let request = self.ids.config();
-                self.project_files.write(
-                    request,
-                    project.clone(),
-                    waiting.edit.clone(),
-                    fingerprint,
-                );
+            if edit_allowed(projects, settings.backends(), project, page, &waiting.edit) {
+                let request = ids.config();
+                let edit = waiting.edit.clone();
                 page.writes.sent(request, waiting);
-                return;
+                return vec![ConfigEffect::WriteProject {
+                    request,
+                    project: project.clone(),
+                    edit,
+                    fingerprint,
+                }];
             }
             page.failure = Some(format!("{NOT_EDITABLE}{NOT_SAVED}"));
         }
+        Vec::new()
     }
 
-    /// Takes up a read: a file that applies replaces the project's settings, the file becomes
-    /// the page's, and every draft is committed afresh on top of it.
+    /// Takes up a read: a file that applies replaces the project's settings and the file
+    /// becomes the page's. Returns that replacement and the drafts to commit afresh on top of
+    /// the file, in the order they were first typed.
     fn project_read(
         &mut self,
         request: ConfigRequestId,
         project: &ProjectId,
         path: PathBuf,
         outcome: Result<ProjectSnapshot, ConfigFileError>,
-    ) {
+    ) -> (Vec<ConfigEffect>, Vec<(Scope, SettingField)>) {
         let Some(page) = self
-            .settings_editor
             .dialog
             .as_mut()
             .and_then(|dialog| dialog.projects.get_mut(project))
             .filter(|page| page.reading == Some(request))
         else {
-            return;
+            return (Vec::new(), Vec::new());
         };
-        let applied = outcome
+        let effects: Vec<ConfigEffect> = outcome
             .as_ref()
             .ok()
-            .and_then(|snapshot| snapshot.applied.as_ref().ok());
-        if let Some(applied) = applied {
-            self.settings
-                .set_project(project.clone(), Ok(applied.clone()));
-        }
-        let refresh = applied.is_some();
+            .and_then(|snapshot| snapshot.applied.as_ref().ok())
+            .map(|applied| ConfigEffect::ApplyProject {
+                project: project.clone(),
+                settings: Ok(applied.clone()),
+            })
+            .into_iter()
+            .collect();
         page.reading = None;
         page.path = Some(path);
         page.writes.resolve();
@@ -132,34 +149,32 @@ impl App {
             .iter()
             .map(|(scope, field, _)| (scope.clone(), *field))
             .collect();
-        if refresh {
-            self.refresh_tool_notes();
-        }
-        for (scope, field) in drafts {
-            self.commit_project_setting(project, &scope, field);
-        }
+        (effects, drafts)
     }
 
     /// Takes up a written file: it replaces the project's settings, valid or not, and becomes
     /// the page's.
-    fn project_written(&mut self, request: ConfigRequestId, snapshot: ProjectSnapshot) {
+    fn project_written(
+        &mut self,
+        request: ConfigRequestId,
+        snapshot: ProjectSnapshot,
+    ) -> Vec<ConfigEffect> {
         let Some(page) = self
-            .settings_editor
             .dialog
             .as_mut()
             .and_then(|dialog| dialog.projects.get_mut(&snapshot.project))
         else {
-            return;
+            return Vec::new();
         };
         if page.writes.answered(request).is_none() {
-            return;
+            return Vec::new();
         }
-        self.settings.set_project(
-            snapshot.project.clone(),
-            snapshot.applied.clone().map_err(|problem| problem.reason),
-        );
+        let apply = ConfigEffect::ApplyProject {
+            project: snapshot.project.clone(),
+            settings: snapshot.applied.clone().map_err(|problem| problem.reason),
+        };
         page.take(snapshot);
-        self.refresh_tool_notes();
+        vec![apply]
     }
 
     /// Takes up a refused write: a conflict keeps the edit waiting for reload, any other
@@ -171,7 +186,6 @@ impl App {
         reason: &WriteRefusal,
     ) {
         let Some(page) = self
-            .settings_editor
             .dialog
             .as_mut()
             .and_then(|dialog| dialog.projects.get_mut(project))

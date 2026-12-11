@@ -9,9 +9,11 @@ use std::path::PathBuf;
 
 use tempfile::TempDir;
 
-use super::{Fallback, FallbackFrom, NotifyChoice, ProjectPage, ProjectWaiting, SettingsGroup};
 use crate::app::App;
 use crate::app::settings_dialog::{Draft, SettingField};
+use crate::app::settings_dialog::{
+    Fallback, FallbackFrom, NotifyChoice, ProjectPage, SettingsGroup,
+};
 use crate::app::test_support::{Fixture, fixture, project_dir, repository};
 use crate::config_file::{
     AppliedConfig, ConfigFileError, ConfigRequestId, Fingerprint, WriteRefusal,
@@ -1255,10 +1257,8 @@ fn a_write_in_flight_outlives_its_closed_project() {
             .fixture
             .app
             .settings_editor
-            .dialog
-            .as_ref()
+            .kept_pages()
             .unwrap()
-            .projects
             .is_empty()
     );
 }
@@ -1276,10 +1276,8 @@ fn a_closed_project_without_a_write_loses_its_page_at_once() {
             .fixture
             .app
             .settings_editor
-            .dialog
-            .as_ref()
+            .kept_pages()
             .unwrap()
-            .projects
             .is_empty()
     );
 }
@@ -1302,9 +1300,9 @@ fn closing_the_dialog_keeps_only_the_pages_with_a_write_in_flight() {
     pages.app().close_settings();
 
     assert!(pages.fixture.app.settings().is_none());
-    let dialog = pages.fixture.app.settings_editor.dialog.as_ref().unwrap();
-    assert_eq!(dialog.projects.keys().collect::<Vec<_>>(), [&project]);
-    assert_eq!(dialog.projects[&project].unsaved(), 0);
+    let kept = pages.fixture.app.settings_editor.kept_pages().unwrap();
+    assert_eq!(kept.keys().collect::<Vec<_>>(), [&project]);
+    assert_eq!(kept[&project].unsaved(), 0);
     let values = at_api(LayerValues {
         link_opener: Some("firefox".into()),
         ..LayerValues::default()
@@ -1312,7 +1310,7 @@ fn closing_the_dialog_keeps_only_the_pages_with_a_write_in_flight() {
     pages.answer_written(snapshot(&project, 2, values.clone()));
 
     assert_eq!(pages.kept(), Some(Ok(settings_of(&values))));
-    assert!(pages.fixture.app.settings_editor.dialog.is_none());
+    assert!(!pages.fixture.app.settings_editor.kept());
     // Edits to a closed dialog do nothing.
     pages.set(&api(), SettingField::FileOpener, "code");
     pages.choose(&api(), false);
@@ -1433,20 +1431,16 @@ fn backends_and_models_include_waiting_rules() {
         .fixture
         .app
         .settings_editor
-        .dialog
-        .as_mut()
-        .unwrap()
-        .projects
-        .get_mut(&project)
+        .kept_page_mut(&project)
         .unwrap();
-    page.writes.push(ProjectWaiting::new(ProjectEdit::Rules {
+    page.queue(ProjectEdit::Rules {
         backends: None,
         models: Some(names(&["claude/opus"])),
-    }));
-    page.writes.push(ProjectWaiting::new(ProjectEdit::Notify {
+    });
+    page.queue(ProjectEdit::Notify {
         scope: Scope::Project,
         events: None,
-    }));
+    });
 
     assert_eq!(pages.page().backends(), None);
     assert_eq!(pages.page().models(), Some(names(&["claude/opus"])));
@@ -1530,13 +1524,9 @@ fn a_waiting_rules_edit_goes_out_while_the_file_lets_its_keys_be_edited() {
             .fixture
             .app
             .settings_editor
-            .dialog
-            .as_mut()
-            .unwrap()
-            .projects
-            .get_mut(&project)
+            .kept_page_mut(&project)
             .unwrap();
-        page.writes.push(ProjectWaiting::new(rules()));
+        page.queue(rules());
         pages.app().pump_project(&project);
     };
     let mut pages = opened_on(ProjectValues::default());

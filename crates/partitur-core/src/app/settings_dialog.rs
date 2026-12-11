@@ -1,6 +1,7 @@
 //! The settings dialog's state: what `config.toml` holds, the drafts the user types, and the
 //! writes that carry them to the file. [`SettingsEditor`] owns the dialog and returns the reads,
-//! writes and command checks the router performs on the config port, and the file to apply.
+//! writes and command checks the router performs on the config port, and the file to apply; and
+//! the same for the project pages, through the project settings port.
 //!
 //! [`App::open_settings`] reads the file afresh. Every control has a draft: a text field keeps
 //! what was typed until [`App::commit_setting`] validates it with the rules the file's loading
@@ -42,6 +43,8 @@ use crate::file_opener::FileOpener;
 use crate::ids::{BackendId, ProjectId};
 use crate::link_opener::LinkOpener;
 use crate::notify_event::NotifyEvent;
+use crate::project_settings_file::ProjectEdit;
+use crate::settings::ProjectSettings;
 use crate::worktree_path::WorktreePattern;
 
 mod backends;
@@ -51,7 +54,9 @@ mod writes;
 
 pub use backends::{BackendDraft, BackendPart};
 pub use project::{Fallback, FallbackFrom, NotifyChoice, ProjectPage, SettingsGroup};
+pub(super) use project::{default_text, editable_in, named, problem_in, text_of};
 pub use rules::{BackendRow, ModelBlock, ModelRow, Shift};
+pub(super) use rules::{backend_key, entries_of, model_rows, unconfigured_blocks};
 use writes::WriteQueue;
 
 /// What follows the reason of a refused write on the draft it came from.
@@ -549,6 +554,33 @@ pub(super) enum ConfigEffect {
     /// Run the app with the file a read or write answered, which applies: its global settings
     /// layer, backends, default backend and update check.
     Apply(AppliedConfig),
+    /// Read `project`'s `settings.toml` as `request`.
+    ReadProject {
+        /// The request the answer carries.
+        request: ConfigRequestId,
+        /// The project whose file to read.
+        project: ProjectId,
+    },
+    /// Write `edit` to `project`'s `settings.toml` as `request`, unless the file no longer has
+    /// `fingerprint`.
+    WriteProject {
+        /// The request the answer carries.
+        request: ConfigRequestId,
+        /// The project whose file to write.
+        project: ProjectId,
+        /// The change to make.
+        edit: ProjectEdit,
+        /// The fingerprint the file must still have.
+        fingerprint: Fingerprint,
+    },
+    /// Run the app with `settings` as `project`'s, from a file of it that was read and applies
+    /// or was written, or the reason a written file cannot be used.
+    ApplyProject {
+        /// The project the file is of.
+        project: ProjectId,
+        /// Its settings, or the reason they cannot be used.
+        settings: Result<ProjectSettings, String>,
+    },
 }
 
 /// The settings dialog while it shows or its writes are still out, and the error bar text of a
@@ -580,6 +612,21 @@ impl SettingsEditor {
     #[cfg(test)]
     pub(super) fn kept(&self) -> bool {
         self.dialog.is_some()
+    }
+
+    /// The project pages a kept dialog holds, showing or kept while their writes are out; only
+    /// the tests ask.
+    #[cfg(test)]
+    pub(super) fn kept_pages(&self) -> Option<&HashMap<ProjectId, ProjectPage>> {
+        self.dialog.as_ref().map(|dialog| &dialog.projects)
+    }
+
+    /// The page of `project` a kept dialog holds, to change in place; only the tests ask.
+    #[cfg(test)]
+    pub(super) fn kept_page_mut(&mut self, project: &ProjectId) -> Option<&mut ProjectPage> {
+        self.dialog
+            .as_mut()
+            .and_then(|dialog| dialog.projects.get_mut(project))
     }
 
     /// The error bar text [`config_failed`](Self::config_failed) set, until the UI takes it.
