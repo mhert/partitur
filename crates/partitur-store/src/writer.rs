@@ -247,8 +247,8 @@ enum CatchUp {
 
 /// Appends to the search file at `search`, which covers the first `covered` bytes of the
 /// history at `history`, what the rest of the history adds, starting a new line, and records
-/// the length then covered. The file must be rebuilt instead when the history is shorter, its
-/// rest does not start at a line boundary or a searched record of it does not parse.
+/// the length then covered. The file must be rebuilt instead when the history is shorter or its
+/// rest does not start at a line boundary.
 fn catch_up(history: &Path, search: &Path, covered: u64) -> Result<CatchUp, StoreError> {
     let mut file = File::open(history).map_err(io_error(history))?;
     let length = file.metadata().map_err(io_error(history))?.len();
@@ -265,9 +265,6 @@ fn catch_up(history: &Path, search: &Path, covered: u64) -> Result<CatchUp, Stor
         }
     }
     let scanned = search_text::scan(&mut BufReader::new(file)).map_err(io_error(history))?;
-    if scanned.broken {
-        return Ok(CatchUp::Rebuild);
-    }
     append_search(search, &scanned.text, covered + scanned.length)?;
     Ok(CatchUp::Done(scanned.open))
 }
@@ -591,15 +588,20 @@ impl Writer {
                 project,
                 session,
             } => {
-                let records = self
-                    .store
-                    .load_records(project.clone(), session.clone())
-                    .map_err(Arc::new);
+                let replay = self.store.replay(project, session);
+                let skipped = replay.as_ref().map_or(0, |replay| replay.skipped);
                 let _ = self.events.unbounded_send(StoreEvent::Loaded {
                     request: *request,
                     session: session.clone(),
-                    records,
+                    records: replay.map(|replay| replay.records).map_err(Arc::new),
                 });
+                if skipped > 0 {
+                    let _ = self.events.unbounded_send(StoreEvent::HistoryDamaged {
+                        session: session.clone(),
+                        path: self.store.paths().history_file(project, session),
+                        skipped,
+                    });
+                }
                 return;
             }
         };
@@ -847,6 +849,45 @@ mod tests {
                     if matches!(**error, StoreError::Corrupt { .. })
             ),
             "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_load_that_skips_a_line_says_so_after_the_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let (writer, mut receiver) = start(dir.path());
+        let (project, session) = (ProjectId::new(), SessionId::new());
+        let history = StatePaths::under(dir.path()).history_file(&project, &session);
+        fs::create_dir_all(history.parent().unwrap()).unwrap();
+        fs::write(
+            &history,
+            "{\"Notice\":\"one\"}\nnot json\n{\"Notice\":\"two\"}\n",
+        )
+        .unwrap();
+
+        writer.send(StoreCommand::Load {
+            request: LoadId(1),
+            project,
+            session: session.clone(),
+        });
+
+        assert_eq!(
+            events(&writer, &mut receiver),
+            [
+                StoreEvent::Loaded {
+                    request: LoadId(1),
+                    session: session.clone(),
+                    records: Ok(vec![
+                        TranscriptRecord::Notice("one".into()),
+                        TranscriptRecord::Notice("two".into()),
+                    ]),
+                },
+                StoreEvent::HistoryDamaged {
+                    session,
+                    path: history,
+                    skipped: 1,
+                },
+            ]
         );
     }
 
@@ -1538,7 +1579,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rest_that_does_not_parse_is_rebuilt_up_to_the_broken_line() {
+    fn a_line_of_the_rest_that_does_not_parse_is_left_out() {
         let dir = tempfile::tempdir().unwrap();
         let old = history(dir.path(), &[user("Old")]);
         write_search(
@@ -1556,7 +1597,7 @@ mod tests {
 
         wait_indexed(&mut receiver);
 
-        assert_eq!(indexed(dir.path(), &old.0, &old.1), "\nU old");
+        assert_eq!(indexed(dir.path(), &old.0, &old.1), "\nU stale\nU after");
     }
 
     #[test]

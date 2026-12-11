@@ -127,9 +127,6 @@ pub(crate) struct Scanned {
     /// How many bytes of the history the scan covers: every line that ends in a newline. A
     /// last line without one is a line a crash cut short and is left out.
     pub(crate) length: u64,
-    /// Whether a searched record's line did not parse. Its line and every line after it add
-    /// nothing then, as a replay of the history stops there too, but they are covered.
-    pub(crate) broken: bool,
 }
 
 /// Reads `history` from a line boundary to its end, line by line, and builds what its lines
@@ -148,15 +145,13 @@ pub(crate) fn scan(history: &mut impl BufRead) -> io::Result<Scanned> {
             return Ok(scanned);
         }
         scanned.length += line.len() as u64;
-        if scanned.broken {
-            continue;
-        }
         if !SEARCHED_TAGS.iter().any(|tag| line.starts_with(tag)) {
             scanned.open = None;
             continue;
         }
+        // A line that is not a record adds nothing, as a replay of the history skips it too.
         let Ok(record) = serde_json::from_slice::<TranscriptRecord>(&line) else {
-            scanned.broken = true;
+            scanned.open = None;
             continue;
         };
         let (text, after) = addition(scanned.open, &record);
@@ -270,7 +265,6 @@ mod tests {
                 text: "\nU do x\nA working\nA done".into(),
                 open: Some('A'),
                 length: bytes.len() as u64,
-                broken: false,
             }
         );
     }
@@ -333,13 +327,12 @@ mod tests {
                 text: "\nU a".into(),
                 open: Some('U'),
                 length: whole,
-                broken: false,
             }
         );
     }
 
     #[test]
-    fn a_searched_line_that_does_not_parse_ends_what_is_added() {
+    fn a_searched_line_that_does_not_parse_adds_nothing_and_the_scan_goes_on() {
         let mut bytes = history(&[TranscriptRecord::UserText("a".into())]);
         bytes.extend_from_slice(b"{\"UserText\":7}\n");
         bytes.extend(history(&[
@@ -350,10 +343,9 @@ mod tests {
         assert_eq!(
             scanned(&bytes),
             Scanned {
-                text: "\nU a".into(),
-                open: Some('U'),
+                text: "\nU a\nU b".into(),
+                open: None,
                 length: bytes.len() as u64,
-                broken: true,
             }
         );
     }

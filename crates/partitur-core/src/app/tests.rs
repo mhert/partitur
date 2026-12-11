@@ -7885,3 +7885,28 @@ fn a_child_without_its_parent_still_gets_the_block() {
     );
     assert_eq!(setup.instructions, child_instructions(&parent, None));
 }
+
+#[test]
+fn a_damaged_history_is_reported_as_a_store_error() {
+    let mut fixture = fixture();
+    let path = PathBuf::from("/data/s/history.jsonl");
+
+    let error = fixture
+        .app
+        .apply_store_event(StoreEvent::HistoryDamaged {
+            session: SessionId::new(),
+            path: path.clone(),
+            skipped: 2,
+        })
+        .unwrap_err();
+
+    assert!(matches!(
+        &error,
+        AppError::Store(StoreError::Corrupt { path: named, .. }) if *named == path
+    ));
+    assert_eq!(
+        error.to_string(),
+        "/data/s/history.jsonl is corrupt: 2 lines could not be read and were skipped; \
+         the rest of the history is shown"
+    );
+}

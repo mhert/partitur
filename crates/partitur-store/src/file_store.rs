@@ -166,6 +166,29 @@ impl FileStore {
         Ok(())
     }
 
+    /// Replays the history of `session`, a session of `project`, and says how many of its
+    /// lines were skipped because they are not records.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] when the history cannot be read or holds no record at all.
+    pub(crate) fn replay(
+        &self,
+        project: &ProjectId,
+        session: &SessionId,
+    ) -> Result<Replay, StoreError> {
+        let path = self.paths.history_file(project, session);
+        let replay = read_history(&path)?;
+        if replay.skipped > 0 {
+            tracing::warn!(
+                path = %path.display(),
+                skipped = replay.skipped,
+                "lines of a history that are not records were skipped"
+            );
+        }
+        Ok(replay)
+    }
+
     /// The layout the store keeps its data in.
     pub(crate) fn paths(&self) -> &StatePaths {
         &self.paths
@@ -283,7 +306,7 @@ impl Store for FileStore {
         project: ProjectId,
         session: SessionId,
     ) -> Result<Vec<TranscriptRecord>, StoreError> {
-        read_history(&self.paths.history_file(&project, &session))
+        self.replay(&project, &session).map(|replay| replay.records)
     }
 
     /// Removes the session's folder with its record and updates; a folder that was never
@@ -417,27 +440,56 @@ fn corrupt(path: &Path) -> impl FnOnce(serde_json::Error) -> StoreError {
     }
 }
 
-/// Replays the history file at `path`: its updates in order, none when it was never written.
-/// A line cut off by a crash ends the replay; a first line that does not parse is corrupt.
-pub(crate) fn read_history(path: &Path) -> Result<Vec<TranscriptRecord>, StoreError> {
+/// What a history file gave when it was replayed.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Replay {
+    /// The file's records in the order they were appended.
+    pub records: Vec<TranscriptRecord>,
+    /// How many complete lines are not records and were left out.
+    pub skipped: usize,
+}
+
+/// Replays the history file at `path`: its records in order, none when it was never written.
+///
+/// Every append writes one record and its newline in a single call, so only a last line
+/// without its newline is a write a crash cut short, and it is left out without a word. A
+/// complete line that is not a record is damage: it is left out and counted in
+/// [`Replay::skipped`], and the replay goes on with the line after it. A file whose lines are
+/// all damaged holds no history at all and is corrupt.
+pub(crate) fn read_history(path: &Path) -> Result<Replay, StoreError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(Replay {
+                records: Vec::new(),
+                skipped: 0,
+            });
+        }
         Err(error) => return Err(io_error(path)(error)),
     };
-    let mut updates = Vec::new();
-    for line in bytes.split(|byte| *byte == b'\n') {
+    let mut records = Vec::new();
+    let mut skipped = 0_usize;
+    let mut first_error = None;
+    let mut lines = bytes.split(|byte| *byte == b'\n').peekable();
+    while let Some(line) = lines.next() {
         if line.is_empty() {
             continue;
         }
+        // The piece after the last newline is a line that never got its own.
+        let torn = lines.peek().is_none();
         match serde_json::from_slice(line) {
-            Ok(update) => updates.push(update),
-            Err(error) if updates.is_empty() => return Err(corrupt(path)(error)),
-            // A line cut off by a crash ends the replay; what came before it is intact.
-            Err(_) => break,
+            Ok(record) => records.push(record),
+            Err(_) if torn => {}
+            Err(error) => {
+                skipped = skipped.saturating_add(1);
+                first_error.get_or_insert(error);
+            }
         }
     }
-    Ok(updates)
+    match first_error {
+        Some(error) if records.is_empty() => Err(corrupt(path)(error)),
+        _ => Ok(Replay { records, skipped }),
+    }
 }
 
 /// The marks of the history file at `path`, for a session stored without them: by v0.4.0, by
@@ -448,7 +500,7 @@ pub(crate) fn read_history(path: &Path) -> Result<Vec<TranscriptRecord>, StoreEr
 fn history_marks(path: &Path) -> Option<HistoryMarks> {
     read_history(path)
         .ok()
-        .map(|records| HistoryMarks::of(&records))
+        .map(|replay| HistoryMarks::of(&replay.records))
 }
 
 /// Writes `session`, whose history marks were just filled in, back to its meta file at
@@ -466,7 +518,7 @@ fn filled_meta(path: &Path, session: &Session) -> Option<Vec<u8>> {
 ///
 /// Every append writes one object and its newline in a single call, so a last line without a
 /// newline is a write a crash or a full disk cut short. Appending after it would glue a valid
-/// update onto the fragment and make the replay stop there for good.
+/// update onto the fragment and turn both into one damaged line.
 fn drop_partial_line(file: &mut File) -> io::Result<()> {
     if file.metadata()?.len() == 0 {
         return Ok(());
@@ -1548,14 +1600,88 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_line_in_the_middle_ends_the_replay() {
+    fn a_malformed_line_in_the_middle_is_skipped_and_the_replay_goes_on() {
         let dir = tempfile::tempdir().unwrap();
         let (store, session, _) =
             transcript_with_tail(dir.path(), "garbage\n{\"UserText\":\"after the break\"}\n");
 
-        let updates = store.load_records(session.project, session.id).unwrap();
+        let replay = store.replay(&session.project, &session.id).unwrap();
 
-        assert_eq!(updates, good_prefix());
+        let mut expected = good_prefix();
+        expected.push(TranscriptRecord::UserText("after the break".into()));
+        assert_eq!(replay.records, expected);
+        assert_eq!(replay.skipped, 1);
+        assert_eq!(
+            store.load_records(session.project, session.id).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn an_append_after_a_malformed_line_is_replayed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, _) = transcript_with_tail(dir.path(), "garbage\n");
+
+        store
+            .append_record(
+                session.project.clone(),
+                session.id.clone(),
+                &TranscriptRecord::Notice("later".into()),
+            )
+            .unwrap();
+
+        let mut expected = good_prefix();
+        expected.push(TranscriptRecord::Notice("later".into()));
+        assert_eq!(
+            store.load_records(session.project, session.id).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_malformed_first_line_is_skipped_when_records_follow() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, file) = transcript_with_tail(dir.path(), "");
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, format!("garbage\n{text}")).unwrap();
+
+        let replay = store.replay(&session.project, &session.id).unwrap();
+
+        assert_eq!(replay.records, good_prefix());
+        assert_eq!(replay.skipped, 1);
+    }
+
+    #[test]
+    fn a_torn_final_line_is_not_counted_as_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, _) =
+            transcript_with_tail(dir.path(), "{\"AgentText\":\"cut off mid-wr");
+
+        let replay = store.replay(&session.project, &session.id).unwrap();
+
+        assert_eq!(replay.records, good_prefix());
+        assert_eq!(replay.skipped, 0);
+    }
+
+    #[test]
+    fn a_workflow_event_of_an_unknown_module_is_replayed_and_not_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, _) = transcript_with_tail(
+            dir.path(),
+            "{\"Workflow\":{\"at\":6,\"event\":{\"later_v9\":{\"start\":{\"n\":1}}}}}\n{\"UserText\":\"after\"}\n",
+        );
+
+        let replay = store.replay(&session.project, &session.id).unwrap();
+
+        assert_eq!(replay.skipped, 0);
+        assert_eq!(replay.records.len(), 4);
+        assert!(matches!(
+            replay.records.get(2),
+            Some(TranscriptRecord::Workflow {
+                at: 6,
+                event: partitur_core::WorkflowEvent::Unknown(_)
+            })
+        ));
     }
 
     #[test]
@@ -1634,7 +1760,7 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_first_line_is_corrupt() {
+    fn a_history_without_a_single_record_is_corrupt() {
         let dir = tempfile::tempdir().unwrap();
         let project = ProjectId::new();
         let session = session(&project, "a");
@@ -1643,7 +1769,7 @@ mod tests {
             .save_sessions(project.clone(), std::slice::from_ref(&session))
             .unwrap();
         let file = StatePaths::under(dir.path()).history_file(&project, &session.id);
-        fs::write(&file, "garbage\n{\"UserText\":\"a\"}\n").unwrap();
+        fs::write(&file, "garbage\n{\"UserText\":7}\n").unwrap();
 
         let result = store.load_records(session.project.clone(), session.id);
 

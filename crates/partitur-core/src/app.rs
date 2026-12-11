@@ -556,16 +556,19 @@ impl App {
 
     /// Applies what the store queue reported. A failed write becomes the
     /// [`AppError::Store`] a failed save has always been, for the UI to show; what it would
-    /// have saved stays as it is in memory. A load answers the `read_session` call it was
+    /// have saved stays as it is in memory. A history with skipped lines becomes one too. A load answers the `read_session` call it was
     /// made for, or brings in the session's transcript, and what waited for it runs then.
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::Store`] for a [`StoreEvent::Failed`] and for a transcript that
-    /// could not be loaded, and the first error of what waited for a loaded transcript.
+    /// Returns [`AppError::Store`] for a [`StoreEvent::Failed`], for a
+    /// [`StoreEvent::HistoryDamaged`] and for a transcript that could not be loaded, and the first error of what waited for a loaded transcript.
     pub fn apply_store_event(&mut self, event: StoreEvent) -> Result<(), AppError> {
         match event {
             StoreEvent::Failed { error, .. } => Err(AppError::Store(owned(error))),
+            StoreEvent::HistoryDamaged { path, skipped, .. } => {
+                Err(AppError::Store(StoreEvent::damaged_history(path, skipped)))
+            }
             StoreEvent::SearchIndexed => {
                 self.search_indexed = true;
                 Ok(())

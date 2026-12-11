@@ -298,11 +298,36 @@ pub enum StoreEvent {
         /// The records in the order they were appended, or why they could not be read.
         records: Result<Vec<TranscriptRecord>, Arc<StoreError>>,
     },
+    /// A [`StoreCommand::Load`] skipped lines of the session's history that are not records.
+    /// It follows the [`Loaded`](Self::Loaded) event that brought the records around them.
+    HistoryDamaged {
+        /// The session whose history was read.
+        session: SessionId,
+        /// The history file.
+        path: PathBuf,
+        /// How many lines were skipped.
+        skipped: usize,
+    },
     /// Every session has its search file, so a search sees all of them.
     SearchIndexed,
 }
 
 impl StoreEvent {
+    /// The error that tells the user of a [`HistoryDamaged`](Self::HistoryDamaged) event:
+    /// the history at `path` had `skipped` lines that are not records.
+    #[must_use]
+    pub fn damaged_history(path: PathBuf, skipped: usize) -> StoreError {
+        let lines = if skipped == 1 {
+            "1 line could not be read and was skipped".to_owned()
+        } else {
+            format!("{skipped} lines could not be read and were skipped")
+        };
+        StoreError::Corrupt {
+            path,
+            detail: format!("{lines}; the rest of the history is shown"),
+        }
+    }
+
     /// The event reporting that `command` failed with `error`: a [`Failed`](Self::Failed) one
     /// for a write, and for a [`Load`](StoreCommand::Load) the [`Loaded`](Self::Loaded) one
     /// that answers it with the error, so whoever waits for the load hears of it.
@@ -361,6 +386,18 @@ impl PartialEq for StoreEvent {
                         _ => false,
                     }
             }
+            (
+                Self::HistoryDamaged {
+                    session,
+                    path,
+                    skipped,
+                },
+                Self::HistoryDamaged {
+                    session: other_session,
+                    path: other_path,
+                    skipped: other_skipped,
+                },
+            ) => session == other_session && path == other_path && skipped == other_skipped,
             (Self::SearchIndexed, Self::SearchIndexed) => true,
             _ => false,
         }

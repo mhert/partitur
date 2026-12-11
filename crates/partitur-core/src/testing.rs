@@ -2133,7 +2133,9 @@ mod tests {
                 StoreEvent::Failed {
                     command, session, ..
                 } => Some((*command, session.clone())),
-                StoreEvent::Loaded { .. } | StoreEvent::SearchIndexed => None,
+                StoreEvent::Loaded { .. }
+                | StoreEvent::HistoryDamaged { .. }
+                | StoreEvent::SearchIndexed => None,
             })
             .collect();
         assert_eq!(
