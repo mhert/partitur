@@ -16,11 +16,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::WorkflowTool;
 use crate::bmad_v6_12::{
     DocKind, EpicPlan, Event, PlanningDoc, Readiness, RetroVerdict, ReviewVerdict, RunOutcome,
     RunPath, StoryOutcome, StoryRef, WorkflowKind,
 };
+use crate::{ParseError, WorkflowTool};
 
 /// The tool that starts the session's workflow.
 const START_WORKFLOW: &str = "bmad_v6_12_start_workflow";
@@ -635,9 +635,10 @@ struct FinishRunArguments {
 ///
 /// # Errors
 ///
-/// Returns `unknown tool {name}` when `name` is none of the tools, or serde's message when an
-/// argument is missing or of the wrong type.
-pub(super) fn parse(name: &str, arguments: Value) -> Result<Event, String> {
+/// Returns [`ParseError::UnknownTool`] when `name` is none of the tools, and
+/// [`ParseError::Arguments`] with serde's message when an argument is missing or of the wrong
+/// type.
+pub(super) fn parse(name: &str, arguments: Value) -> Result<Event, ParseError> {
     let event = match name {
         START_WORKFLOW => {
             let StartArguments {
@@ -710,9 +711,9 @@ pub(super) fn parse(name: &str, arguments: Value) -> Result<Event, String> {
 ///
 /// # Errors
 ///
-/// Returns `unknown tool {name}` when `name` is none of the run-level tools, or serde's
+/// Returns [`ParseError::UnknownTool`] when `name` is none of the run-level tools, or serde's
 /// message when an argument is missing or of the wrong type.
-fn parse_run(name: &str, arguments: Value) -> Result<Event, String> {
+fn parse_run(name: &str, arguments: Value) -> Result<Event, ParseError> {
     let event = match name {
         START_RUN => {
             let StartRunArguments { topic, path } = arguments_of(arguments)?;
@@ -754,7 +755,7 @@ fn parse_run(name: &str, arguments: Value) -> Result<Event, String> {
             let FinishRunArguments { outcome } = arguments_of(arguments)?;
             Event::FinishRun { outcome }
         }
-        _ => return Err(format!("unknown tool {name}")),
+        _ => return Err(ParseError::UnknownTool(name.to_owned())),
     };
     Ok(event)
 }
@@ -763,7 +764,8 @@ fn parse_run(name: &str, arguments: Value) -> Result<Event, String> {
 ///
 /// # Errors
 ///
-/// Returns serde's message when an argument is missing or of the wrong type.
-fn arguments_of<T: DeserializeOwned>(arguments: Value) -> Result<T, String> {
-    serde_json::from_value(arguments).map_err(|error| error.to_string())
+/// Returns [`ParseError::Arguments`] with serde's message when an argument is missing or of
+/// the wrong type.
+fn arguments_of<T: DeserializeOwned>(arguments: Value) -> Result<T, ParseError> {
+    serde_json::from_value(arguments).map_err(|error| ParseError::Arguments(error.to_string()))
 }

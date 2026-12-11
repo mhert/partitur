@@ -542,9 +542,8 @@ fn parse_keeps_todays_error_texts() {
 
 #[test]
 fn a_workflow_event_has_no_tool_name() {
-    let event = crate::workflow::parse("superpowers_v7_start_brainstorming", json!({}), false)
-        .unwrap()
-        .unwrap();
+    let event =
+        crate::workflow::parse("superpowers_v7_start_brainstorming", json!({}), false).unwrap();
     assert_eq!(PartiturTool::Workflow(event).name(), None);
 }
 

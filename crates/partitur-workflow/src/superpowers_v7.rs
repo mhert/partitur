@@ -22,7 +22,7 @@ use serde_json::Value;
 use crate::display::{AtWork, DocRef, GateView, OutlineBlock, RailView, StepCell, WorkflowRow};
 use crate::{
     CHECKPOINT_REACHED, Decider, GATE_REQUESTED, GateChange, GateCloser, GateKind, GateTexts,
-    ModuleId, OpenGate, RECORDED, WorkflowModule, WorkflowTool,
+    ModuleId, OpenGate, ParseError, RECORDED, WorkflowModule, WorkflowTool,
 };
 
 mod display;
@@ -367,7 +367,7 @@ impl WorkflowModule for SuperpowersV7 {
         tools::TOOLS
     }
 
-    fn parse(name: &str, arguments: Value) -> Result<Event, String> {
+    fn parse(name: &str, arguments: Value) -> Result<Event, ParseError> {
         tools::parse(name, arguments)
     }
 
@@ -429,8 +429,9 @@ impl WorkflowModule for SuperpowersV7 {
         GateChange::Keep
     }
 
-    fn gate_closed(state: &mut State, gate: &GateKind, by: GateCloser, at: u64, _waiting: bool) {
-        if by != GateCloser::Approve {
+    fn gate_closed(state: &mut State, gate: &GateKind, by: GateCloser, at: u64, waiting: bool) {
+        // Closing a gate that was not open approves nothing.
+        if by != GateCloser::Approve || !waiting {
             return;
         }
         let document = match Gate::of(gate) {

@@ -743,11 +743,52 @@ fn parse_reports_serdes_message_for_bad_arguments() {
 
     for (name, arguments, message) in cases {
         assert_eq!(
-            SuperpowersV7::parse(name, arguments),
+            SuperpowersV7::parse(name, arguments).map_err(|error| error.to_string()),
             Err(message.to_owned()),
             "for {name}"
         );
     }
+    assert_eq!(
+        SuperpowersV7::parse("superpowers_v7_rename_session", json!({})),
+        Err(ParseError::UnknownTool(
+            "superpowers_v7_rename_session".to_owned()
+        ))
+    );
+    assert_eq!(
+        SuperpowersV7::parse("superpowers_v7_start_task", json!({})),
+        Err(ParseError::Arguments("missing field `n`".to_owned()))
+    );
+}
+
+#[test]
+fn approving_a_gate_that_is_not_open_approves_nothing() {
+    let design = sp(Event::RequestDesignApproval {
+        path: "d.md".into(),
+    });
+    let approved_at = |status: &WorkflowStatus| {
+        let state = superpowers_state(status);
+        (
+            state.design.clone().and_then(|design| design.approved_at),
+            state.plan.clone().and_then(|plan| plan.approved_at),
+        )
+    };
+
+    // The design gate was already closed by a prompt; the approval that follows meets none.
+    let late = fold(&[
+        (1, design.clone()),
+        (2, closed(DESIGN, GateCloser::Prompt)),
+        (3, closed(DESIGN, GateCloser::Approve)),
+    ]);
+    assert_eq!(approved_at(&late), (None, None));
+
+    // The plan gate is the open one, so an approval of the design is not for it.
+    let other = fold(&[
+        (1, design),
+        (2, plan_request(2, Vec::new())),
+        (3, closed(DESIGN, GateCloser::Approve)),
+    ]);
+    assert_eq!(approved_at(&other), (None, None));
+    assert!(other.gate.is_some());
 }
 
 #[test]

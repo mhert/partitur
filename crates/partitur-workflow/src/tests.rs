@@ -401,10 +401,10 @@ fn parse_routes_a_tool_to_its_module() {
                 serde_json::json!({"n": 1}),
                 orchestrator
             ),
-            Some(Ok(ModuleEvent::SuperpowersV7(Event::StartTask {
+            Ok(ModuleEvent::SuperpowersV7(Event::StartTask {
                 n: 1,
                 note: None
-            })))
+            }))
         );
         assert_eq!(
             parse(
@@ -412,7 +412,7 @@ fn parse_routes_a_tool_to_its_module() {
                 serde_json::json!({}),
                 orchestrator
             ),
-            Some(Err("missing field `n`".to_owned()))
+            Err(ParseError::Arguments("missing field `n`".to_owned()))
         );
     }
 }
@@ -427,7 +427,7 @@ fn old_tool_names_are_unknown() {
         for orchestrator in [false, true] {
             assert_eq!(
                 parse(name, serde_json::json!({"n": 1}), orchestrator),
-                None,
+                Err(ParseError::UnknownTool(name.to_owned())),
                 "{name}"
             );
         }

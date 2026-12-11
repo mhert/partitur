@@ -385,8 +385,8 @@ fn parse_tool(
         Some(ToolName::ShowHtml) if !html => Err(HTML_UNAVAILABLE.to_owned()),
         Some(tool) => catalog::parse(tool, arguments, role).map_err(|error| error.to_string()),
         None => workflow::parse(name, arguments, role == ToolRole::Orchestrator)
-            .unwrap_or_else(|| Err(unknown_tool(name)))
-            .map(PartiturTool::Workflow),
+            .map(PartiturTool::Workflow)
+            .map_err(|error| error.to_string()),
     }
 }
 

@@ -31,7 +31,7 @@ use serde_json::Value;
 use crate::display::{AtWork, DocRef, GateView, OutlineBlock, RailView, StepCell, WorkflowRow};
 use crate::{
     Decider, GATE_REQUESTED, GateChange, GateCloser, GateKind, GateTexts, ModuleId, OpenGate,
-    RECORDED, WorkflowModule, WorkflowTool,
+    ParseError, RECORDED, WorkflowModule, WorkflowTool,
 };
 
 mod display;
@@ -738,7 +738,7 @@ impl WorkflowModule for BmadV6_12 {
         tools::TOOLS
     }
 
-    fn parse(name: &str, arguments: Value) -> Result<Event, String> {
+    fn parse(name: &str, arguments: Value) -> Result<Event, ParseError> {
         tools::parse(name, arguments)
     }
 

@@ -1416,15 +1416,14 @@ fn parse_reads_each_workflow_tool() {
         for orchestrator in [false, true] {
             assert_eq!(
                 crate::parse(name, arguments.clone(), orchestrator),
-                Some(Ok(ModuleEvent::BmadV6_12(event.clone()))),
+                Ok(ModuleEvent::BmadV6_12(event.clone())),
                 "{name}"
             );
         }
     }
-    assert_eq!(
-        BmadV6_12::parse("bmad_v6_12_start_sprint", json!({})),
-        Err("unknown tool bmad_v6_12_start_sprint".to_owned())
-    );
+    let unknown = "bmad_v6_12_start_sprint";
+    let refused = BmadV6_12::parse(unknown, json!({}));
+    assert_eq!(refused, Err(ParseError::UnknownTool(unknown.to_owned())));
 }
 
 /// Every run-level tool with arguments and the event they read as.
@@ -1533,14 +1532,18 @@ fn parse_reads_each_run_tool() {
         assert_eq!(BmadV6_12::parse(name, arguments.clone()), Ok(event.clone()));
         assert_eq!(
             crate::parse(name, arguments.clone(), true),
-            Some(Ok(ModuleEvent::BmadV6_12(event.clone()))),
+            Ok(ModuleEvent::BmadV6_12(event.clone())),
             "{name}"
         );
-        assert_eq!(crate::parse(name, arguments, false), None, "{name}");
+        assert_eq!(
+            crate::parse(name, arguments, false),
+            Err(ParseError::UnknownTool(name.to_owned())),
+            "{name}"
+        );
     }
     assert_eq!(
         BmadV6_12::parse("bmad_v6_12_finish_run", json!({})),
-        Err("missing field `outcome`".to_owned())
+        Err(ParseError::Arguments("missing field `outcome`".to_owned()))
     );
 }
 
@@ -1609,6 +1612,8 @@ fn the_run_schemas_follow_the_arguments() {
 #[test]
 fn parse_rejects_an_unknown_kind_with_serdes_message() {
     let error = BmadV6_12::parse("bmad_v6_12_start_workflow", json!({"kind": "epic"})).unwrap_err();
+    assert!(matches!(error, ParseError::Arguments(_)), "{error:?}");
+    let error = error.to_string();
     assert!(
         error.starts_with("unknown variant `epic`, expected one of `brief`, `prfaq`"),
         "{error}"
@@ -1618,7 +1623,7 @@ fn parse_rejects_an_unknown_kind_with_serdes_message() {
             "bmad_v6_12_request_build_plan_approval",
             json!({"story": "1"})
         ),
-        Err("missing field `path`".to_owned())
+        Err(ParseError::Arguments("missing field `path`".to_owned()))
     );
 }
 

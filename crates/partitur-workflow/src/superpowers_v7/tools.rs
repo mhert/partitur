@@ -13,8 +13,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::WorkflowTool;
 use crate::superpowers_v7::{Event, ExecutionMode, Outcome, PlannedTask};
+use crate::{ParseError, WorkflowTool};
 
 /// The tool that starts a session on a topic.
 const START_SESSION: &str = "superpowers_v7_start_session";
@@ -326,9 +326,10 @@ struct OutcomeArguments {
 ///
 /// # Errors
 ///
-/// Returns `unknown tool {name}` when `name` is none of the tools, or serde's message when an
-/// argument is missing or of the wrong type.
-pub(super) fn parse(name: &str, arguments: Value) -> Result<Event, String> {
+/// Returns [`ParseError::UnknownTool`] when `name` is none of the tools, and
+/// [`ParseError::Arguments`] with serde's message when an argument is missing or of the wrong
+/// type.
+pub(super) fn parse(name: &str, arguments: Value) -> Result<Event, ParseError> {
     let event = match name {
         START_SESSION => {
             let TopicArguments { topic } = arguments_of(arguments)?;
@@ -385,7 +386,7 @@ pub(super) fn parse(name: &str, arguments: Value) -> Result<Event, String> {
             let OutcomeArguments { outcome } = arguments_of(arguments)?;
             Event::FinishSession { outcome }
         }
-        _ => return Err(format!("unknown tool {name}")),
+        _ => return Err(ParseError::UnknownTool(name.to_owned())),
     };
     Ok(event)
 }
@@ -394,7 +395,8 @@ pub(super) fn parse(name: &str, arguments: Value) -> Result<Event, String> {
 ///
 /// # Errors
 ///
-/// Returns serde's message when an argument is missing or of the wrong type.
-fn arguments_of<T: DeserializeOwned>(arguments: Value) -> Result<T, String> {
-    serde_json::from_value(arguments).map_err(|error| error.to_string())
+/// Returns [`ParseError::Arguments`] with serde's message when an argument is missing or of
+/// the wrong type.
+fn arguments_of<T: DeserializeOwned>(arguments: Value) -> Result<T, ParseError> {
+    serde_json::from_value(arguments).map_err(|error| ParseError::Arguments(error.to_string()))
 }

@@ -445,9 +445,9 @@ pub trait WorkflowModule {
     ///
     /// # Errors
     ///
-    /// Returns the error result text when `name` is none of the module's tools, or serde's
-    /// message when `arguments` do not fit it.
-    fn parse(name: &str, arguments: Value) -> Result<Self::Event, String>;
+    /// Returns [`ParseError::UnknownTool`] when `name` is none of the module's tools, and
+    /// [`ParseError::Arguments`] when `arguments` do not fit it.
+    fn parse(name: &str, arguments: Value) -> Result<Self::Event, ParseError>;
 
     /// The block appended to every session's system prompt that tells the agent when to call
     /// the module's tools.
@@ -564,29 +564,41 @@ fn module_tools(module: ModuleId) -> &'static [WorkflowTool] {
     }
 }
 
+/// Why a call of a report tool could not be read as an event.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ParseError {
+    /// No module offers the session a tool of this name.
+    #[error("unknown tool {0}")]
+    UnknownTool(String),
+    /// The arguments do not fit the tool; this is serde's message, which names the argument.
+    #[error("{0}")]
+    Arguments(String),
+}
+
 /// Reads a call of the report tool `name` with `arguments`, made by an `orchestrator` or a
-/// plain session, as an event of the module whose prefix the name starts with. `None` when
-/// [`tools`] lists no tool of that name for the session; `Some` of the error result text when
-/// `arguments` do not fit the tool.
-#[must_use]
-pub fn parse(
-    name: &str,
-    arguments: Value,
-    orchestrator: bool,
-) -> Option<Result<ModuleEvent, String>> {
+/// plain session, as an event of the module whose prefix the name starts with.
+///
+/// # Errors
+///
+/// Returns [`ParseError::UnknownTool`] when [`tools`] lists no tool of that name for the
+/// session, and [`ParseError::Arguments`] when `arguments` do not fit the tool.
+pub fn parse(name: &str, arguments: Value, orchestrator: bool) -> Result<ModuleEvent, ParseError> {
+    let unknown = || ParseError::UnknownTool(name.to_owned());
     let module = ModuleId::ALL
         .into_iter()
-        .find(|module| name.starts_with(module.prefix()))?;
+        .find(|module| name.starts_with(module.prefix()))
+        .ok_or_else(unknown)?;
     let listed = module_tools(module)
         .iter()
         .any(|tool| tool.name == name && tool.offered(orchestrator));
     if !listed {
-        return None;
+        return Err(unknown());
     }
-    Some(match module {
+    match module {
         ModuleId::SuperpowersV7 => SuperpowersV7::parse(name, arguments).map(ModuleEvent::from),
         ModuleId::BmadV6_12 => BmadV6_12::parse(name, arguments).map(ModuleEvent::from),
-    })
+    }
 }
 
 /// The block appended to every session's system prompt: every module's instructions, joined
