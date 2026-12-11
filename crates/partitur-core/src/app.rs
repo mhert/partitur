@@ -51,8 +51,13 @@
 //!    its answer leads to a change, the router hands that answer to the component that owns
 //!    the state.
 //!
-//! These rules are checked by `tests/architecture.rs`, whose `UNCONVERTED` list names the
-//! modules that do not follow them yet.
+//! `tests/architecture.rs` checks only that a component module names neither `App`, nor a port,
+//! nor the clock (the naming half of rules 3 and 8), and that its `UNCONVERTED` list, which
+//! names the modules that do not follow the rules yet, only shrinks. The other rules are kept
+//! by review. The test does not scan `app.rs` itself or anything under `app/route/`. Two known
+//! exceptions to rule 1 remain until phase 5: `app.rs`, and the standing rules in
+//! `app/route/notices.rs`. The table of rule 7 that tells which component an id belongs to is
+//! not built yet: `Ids` only hands out ids so far.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -416,7 +421,8 @@ pub struct App {
     notifier: Box<dyn Notifier>,
     /// The hub that decides which notices reach the notifier and when.
     notifications: notifications::Notifications,
-    /// What the sessions' notifications last saw of them.
+    /// The reason and notice each session last showed, which the next update is compared with
+    /// to see what to post, replace or withdraw.
     notices: SessionNotices,
     /// The check for a newer release of Partitur, off until [`App::set_updates`].
     updates: UpdateCheck,

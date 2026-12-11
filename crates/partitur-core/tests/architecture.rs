@@ -56,6 +56,10 @@ const UNCONVERTED: &[&str] = &[
     "workflow.rs",
 ];
 
+/// The most entries [`UNCONVERTED`] may hold. It is lowered whenever an entry is removed and
+/// never raised.
+const UNCONVERTED_AT_MOST: usize = 29;
+
 /// The directory the scan starts in.
 const APP_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/app");
 
@@ -155,4 +159,14 @@ fn every_unconverted_module_still_breaks_a_rule() {
             "{entry} is clean: take it off UNCONVERTED"
         );
     }
+}
+
+/// The list never grows: adding a module to it would hide a rule it breaks.
+#[test]
+fn the_unconverted_list_does_not_grow() {
+    assert!(
+        UNCONVERTED.len() <= UNCONVERTED_AT_MOST,
+        "UNCONVERTED has {} entries, at most {UNCONVERTED_AT_MOST} are allowed",
+        UNCONVERTED.len()
+    );
 }
