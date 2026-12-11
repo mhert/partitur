@@ -88,7 +88,7 @@ use crate::orchestrator::{
 use crate::project::{Project, Repository};
 use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
 use crate::prompt_draft::PromptDraft;
-use crate::proposal_settings::{ModelCache, ProposalRules, Suggested};
+use crate::proposal_settings::{ProposalRules, Suggested};
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
 use crate::review::{ReviewDecision, ReviewMode};
@@ -352,8 +352,6 @@ pub struct App {
     lookups: lookups::Lookups,
     /// The time, for every stamp the app writes.
     clock: Box<dyn Clock>,
-    /// The models and efforts the agents reported while they ran.
-    model_cache: ModelCache,
     /// The note of each session's proposal tools, shared with the tool server.
     tool_notes: ToolNotes,
     /// The `read_session` calls whose loads are queued, by load; their answers are not kept.
@@ -401,7 +399,8 @@ pub struct App {
     /// until it is created.
     draft: Option<Draft>,
     /// The background sessions that find the models and efforts proposal cards need, by
-    /// backend, outside `sessions` and the store.
+    /// backend, outside `sessions` and the store, and the models and efforts the agents
+    /// reported while they ran.
     probes: probes::Probes,
     /// The rows each undecided settings proposal's card shows, by proposal, as its card last
     /// reported them, whose model lists the probes fetch.
@@ -549,7 +548,6 @@ impl App {
             folders: folders::Folders::default(),
             lookups: lookups::Lookups::default(),
             clock,
-            model_cache: ModelCache::default(),
             tool_notes: ToolNotes::default(),
             reads: HashMap::new(),
             search_indexed: false,
@@ -3653,7 +3651,7 @@ impl App {
     /// day ago; `None` when none did, and the proposal's card then offers none.
     #[must_use]
     pub fn cached_models(&self, backend: &BackendId) -> Option<&[ConfigChoice]> {
-        self.model_cache.models(backend, self.clock.now())
+        self.probes.cached_models(backend, self.clock.now())
     }
 
     /// The efforts `model` of `backend` reported, as long as that was less than a day ago.
@@ -3663,7 +3661,7 @@ impl App {
         backend: &BackendId,
         model: &ConfigValueId,
     ) -> Option<&[ConfigChoice]> {
-        self.model_cache.efforts(backend, model, self.clock.now())
+        self.probes.cached_efforts(backend, model, self.clock.now())
     }
 
     /// Adds the options a live `event` reports to the cache of the backend its session runs
@@ -3690,7 +3688,8 @@ impl App {
                 Err(_) => return,
             },
         };
-        self.model_cache.record(&backend, options, self.clock.now());
+        let now = self.clock.now();
+        self.probes.remember(&backend, options, now);
     }
 }
 

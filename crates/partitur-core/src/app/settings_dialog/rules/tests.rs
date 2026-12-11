@@ -1054,8 +1054,8 @@ fn a_cached_backend_starts_no_probe() {
     let now = page.fixture.clock.now();
     page.fixture
         .app
-        .model_cache
-        .record(&work(), &model_options(&["opus"]), now);
+        .probes
+        .remember(&work(), &model_options(&["opus"]), now);
     let read = snapshot(&page.project, 1, Some(list(&["work"])), None);
 
     page.answer_read(read);
@@ -1188,8 +1188,8 @@ fn cached_models_show_while_a_probe_runs() {
     let now = page.fixture.clock.now();
     page.fixture
         .app
-        .model_cache
-        .record(&work(), &model_options(&["opus"]), now);
+        .probes
+        .remember(&work(), &model_options(&["opus"]), now);
 
     let block = &page.blocks()[0];
     assert!(block.cached);

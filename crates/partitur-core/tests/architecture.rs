@@ -36,7 +36,6 @@ const UNCONVERTED: &[&str] = &[
     "lookups.rs",
     "opening.rs",
     "peers.rs",
-    "probes.rs",
     "prompt_drafts.rs",
     "proposal_options.rs",
     "question.rs",

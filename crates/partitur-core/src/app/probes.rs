@@ -52,17 +52,27 @@
 //! A probe never enters the session list, the store, the tool notes, the tree or the error bar:
 //! its events reach it before any other handling, after the cache took the options they
 //! report, and none of them fails. Every other event of a probe is ignored.
+//!
+//! The probes see no port and no clock. They are handed the time in Unix seconds and, with each
+//! demand, the folder its probe would start in; they draw their request ids from [`Ids`] and
+//! return [`ProbeEffect`]s, which the router in `app/route/probes.rs` performs in order. A
+//! create or a model switch the backend refuses is handed back through [`Probes::refused`].
+//! The probes also keep the cache of the models and efforts every agent reported.
+//!
+//! [`App::check_split`]: super::App::check_split
+//! [`App::recheck_split`]: super::App::recheck_split
+//! [`App::sync_settings_rows`]: super::App::sync_settings_rows
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
-use super::{App, AppError};
-use crate::backend::{
-    AgentUpdate, Backend, BackendEvent, ConfigCategory, ConfigOption, SessionSetup,
+use super::AppError;
+use super::ids::Ids;
+use crate::backend::{AgentUpdate, BackendEvent, ConfigCategory, ConfigChoice, ConfigOption};
+use crate::ids::{
+    BackendId, ConfigId, ConfigValueId, ProjectId, RepositoryId, RequestId, SessionId,
 };
-use crate::ids::{BackendId, ConfigId, ConfigValueId, ProjectId, RepositoryId, SessionId};
 use crate::proposal_settings::{CACHE_TTL, ModelCache};
-use crate::session::Scope;
-use crate::tool_call::ToolRole;
 
 #[cfg(test)]
 mod tests;
@@ -80,12 +90,61 @@ pub(super) struct ModelDemand {
     pub(super) model: Option<ConfigValueId>,
 }
 
-/// The probes, by backend.
-pub(super) type Probes = HashMap<BackendId, Probe>;
+/// A demand with the folder a probe for it would start in, `None` when it cannot be resolved.
+pub(super) struct Wanted {
+    /// What wants the lists.
+    pub(super) demand: ModelDemand,
+    /// The folder of the demand's repository, `None` when it cannot be found.
+    pub(super) folder: Option<PathBuf>,
+}
+
+/// What the probes ask to happen outside them, in the order they return them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ProbeEffect {
+    /// Create the probe's session on `backend` in `folder`, with the plain session's tools.
+    Start {
+        /// The request the create is made under.
+        request: RequestId,
+        /// The probe's session.
+        session: SessionId,
+        /// The backend the probe runs on.
+        backend: BackendId,
+        /// The folder the probe runs in.
+        folder: PathBuf,
+    },
+    /// Switch the probe's model option to `model`.
+    SetModel {
+        /// The probe's session.
+        session: SessionId,
+        /// The agent's model option.
+        option: ConfigId,
+        /// The model to switch to.
+        model: ConfigValueId,
+    },
+    /// Close the probe's session; a close that cannot be queued is ignored.
+    Close {
+        /// The probe's session.
+        session: SessionId,
+    },
+    /// The probe's session is gone for good; events for it are to be ignored from now on.
+    Dropped {
+        /// The probe's session.
+        session: SessionId,
+    },
+}
+
+/// The probes, by backend, and the cache of what the agents reported.
+#[derive(Debug, Default)]
+pub(super) struct Probes {
+    /// Each backend's probe.
+    by_backend: HashMap<BackendId, Probe>,
+    /// The models and efforts the agents reported while they ran.
+    cache: ModelCache,
+}
 
 /// One backend's probe.
 #[derive(Debug)]
-pub(super) struct Probe {
+struct Probe {
     /// The probe's session id, which no session of the app has.
     id: SessionId,
     /// How far the probe got.
@@ -199,187 +258,219 @@ impl Probe {
         false
     }
 
-    /// Switches the probe of `backend`, when it is ready and waits for no answer, through
-    /// `port` to the first model of `demand` whose efforts `cache` lacks at `now` and that it
-    /// was not switched to before; a switch that cannot be queued fails it.
+    /// The switch of the probe of `backend`, when it is ready and waits for no answer, to the
+    /// first model `wanted` wants whose efforts `cache` lacks at `now` and that it was not
+    /// switched to before. The model counts as asked and as waited for from now on, until
+    /// [`Probes::refused`] says the switch could not be queued.
     fn ask(
         &mut self,
         backend: &BackendId,
-        demand: &[ModelDemand],
-        port: &dyn Backend,
+        wanted: &[Wanted],
         cache: &ModelCache,
         now: u64,
-    ) {
+    ) -> Option<ProbeEffect> {
         let Phase::Ready {
             model: option,
             asking: asking @ None,
             ..
         } = &mut self.phase
         else {
-            return;
+            return None;
         };
         let asked = &mut self.asked;
-        let Some(model) = demand
+        let model = wanted
             .iter()
-            .filter(|wanted| wanted.backend == *backend)
-            .filter_map(|wanted| wanted.model.as_ref())
+            .filter(|want| want.demand.backend == *backend)
+            .filter_map(|want| want.demand.model.as_ref())
             .find(|model| cache.efforts(backend, model, now).is_none() && !asked.contains(*model))
-            .cloned()
-        else {
-            return;
-        };
-        match port.set_config(self.id.clone(), option, &model) {
-            Ok(()) => {
-                asked.insert(model.clone());
-                *asking = Some(model);
-            }
-            Err(_) => self.phase = Phase::Failed { open: true },
-        }
+            .cloned()?;
+        asked.insert(model.clone());
+        *asking = Some(model.clone());
+        Some(ProbeEffect::SetModel {
+            session: self.id.clone(),
+            option: option.clone(),
+            model,
+        })
     }
 }
 
-impl App {
-    /// Starts, asks and closes the probes for what wants model lists now, as the module
-    /// describes.
-    pub(super) fn sync_probes(&mut self) {
-        let demand = self.model_demand();
-        self.sync_to(&demand);
+impl Probes {
+    /// No probes and an empty cache.
+    pub(super) fn new() -> Self {
+        Self::default()
     }
 
-    /// What wants model lists now, in the order the module describes.
-    fn model_demand(&self) -> Vec<ModelDemand> {
-        let mut demand = self.card_demand();
-        demand.extend(self.settings_card_demand());
-        demand.extend(self.settings_demand());
-        demand
-    }
-
-    /// Starts, asks and closes the probes for `demand`, as the module describes.
-    fn sync_to(&mut self, demand: &[ModelDemand]) {
+    /// Starts, asks and closes the probes for `wanted` at `now`, as the module describes. The
+    /// effects come in the order the backend is to get them: first the probes no demand wants
+    /// any more, then one pass over `wanted`. A probe started is starting until
+    /// [`Probes::refused`] says its create could not be queued.
+    pub(super) fn sync(&mut self, wanted: &[Wanted], ids: &mut Ids, now: u64) -> Vec<ProbeEffect> {
+        let mut effects = Vec::new();
         let unwanted: Vec<BackendId> = self
-            .probes
+            .by_backend
             .keys()
-            .filter(|backend| !demand.iter().any(|wanted| wanted.backend == **backend))
+            .filter(|backend| !wanted.iter().any(|want| want.demand.backend == **backend))
             .cloned()
             .collect();
         for backend in unwanted {
-            self.drop_probe(&backend);
+            self.drop_probe(&backend, &mut effects);
         }
-        let now = self.clock.now();
-        for wanted in demand {
-            let stale = self
-                .probes
-                .get(&wanted.backend)
-                .map(|probe| probe.stale(now));
-            if stale == Some(true) && self.needs_probe(&wanted.backend, demand) {
-                self.drop_probe(&wanted.backend);
-                self.start_probe(wanted);
-            } else if let Some(probe) = self.probes.get_mut(&wanted.backend) {
-                probe.ask(
-                    &wanted.backend,
-                    demand,
-                    &*self.backend,
-                    &self.model_cache,
-                    now,
-                );
-            } else if self.needs_probe(&wanted.backend, demand) {
-                self.start_probe(wanted);
+        for want in wanted {
+            let backend = &want.demand.backend;
+            let stale = self.by_backend.get(backend).map(|probe| probe.stale(now));
+            if stale == Some(true) && self.needs_probe(backend, wanted, now) {
+                self.drop_probe(backend, &mut effects);
+                self.start(want, ids, &mut effects);
+            } else if let Some(probe) = self.by_backend.get_mut(backend) {
+                effects.extend(probe.ask(backend, wanted, &self.cache, now));
+            } else if self.needs_probe(backend, wanted, now) {
+                self.start(want, ids, &mut effects);
             }
+        }
+        effects
+    }
+
+    /// The backend refused `effect`: a create fails its probe, which never started, and a model
+    /// switch fails its probe, whose agent still runs, and no longer counts as asked. A refused
+    /// close, and an effect of a probe that is gone, change nothing.
+    pub(super) fn refused(&mut self, effect: &ProbeEffect) {
+        match effect {
+            ProbeEffect::Start { session, .. } => {
+                if let Some(probe) = self.probe_mut(session) {
+                    probe.phase = Phase::Failed { open: false };
+                }
+            }
+            ProbeEffect::SetModel { session, model, .. } => {
+                if let Some(probe) = self.probe_mut(session) {
+                    probe.asked.remove(model);
+                    probe.phase = Phase::Failed { open: true };
+                }
+            }
+            ProbeEffect::Close { .. } | ProbeEffect::Dropped { .. } => {}
         }
     }
 
-    /// Closes `backend`'s probe, unless its agent never started or already stopped, and
-    /// forgets it, remembering it as deleted.
-    fn drop_probe(&mut self, backend: &BackendId) {
-        if let Some(probe) = self.probes.remove(backend) {
-            if probe.open() {
-                self.backend.close_session(probe.id.clone()).ok();
-            }
-            self.deleted.insert(probe.id);
+    /// Applies `event` of a probe at `now`, as the module describes, and returns the close of
+    /// a probe whose agent answered its create with no model option.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the event's session is no probe's.
+    pub(super) fn event(
+        &mut self,
+        event: BackendEvent,
+        now: u64,
+    ) -> Result<Vec<ProbeEffect>, AppError> {
+        let session = super::event_session(&event).clone();
+        let Some(probe) = self.probe_mut(&session) else {
+            return Err(AppError::UnknownSession(session));
+        };
+        if probe.apply(event, now) {
+            return Ok(vec![ProbeEffect::Close { session }]);
         }
+        Ok(Vec::new())
     }
 
     /// Whether `session` is a probe's.
     pub(super) fn is_probe(&self, session: &SessionId) -> bool {
-        self.probe_backend_of(session).is_some()
+        self.backend_of(session).is_some()
     }
 
     /// The backend the probe `session` runs on, `None` when it is no probe's.
-    pub(super) fn probe_backend_of(&self, session: &SessionId) -> Option<&BackendId> {
-        self.probes
+    pub(super) fn backend_of(&self, session: &SessionId) -> Option<&BackendId> {
+        self.by_backend
             .iter()
             .find(|(_, probe)| probe.id == *session)
             .map(|(backend, _)| backend)
     }
 
-    /// Applies `event` of a probe, as the module describes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when the event's session is no probe's.
-    pub(super) fn probe_event(&mut self, event: BackendEvent) -> Result<(), AppError> {
-        let now = self.clock.now();
-        let session = super::event_session(&event);
-        let probe = self
-            .probes
-            .values_mut()
-            .find(|probe| probe.id == *session)
-            .ok_or_else(|| AppError::UnknownSession(session.clone()))?;
-        if probe.apply(event, now) {
-            self.backend.close_session(probe.id.clone()).ok();
-        }
-        Ok(())
-    }
-
     /// Whether `backend`'s probe is finding its models, as the module describes.
-    pub(super) fn probe_finds_models(&self, backend: &BackendId) -> bool {
-        self.probes.get(backend).is_some_and(Probe::finds_models)
+    pub(super) fn finds_models(&self, backend: &BackendId) -> bool {
+        self.by_backend
+            .get(backend)
+            .is_some_and(Probe::finds_models)
     }
 
     /// Whether `backend`'s probe is finding the efforts of `model`, as the module describes.
-    pub(super) fn probe_finds_efforts(&self, backend: &BackendId, model: &ConfigValueId) -> bool {
-        self.probes
+    pub(super) fn finds_efforts(&self, backend: &BackendId, model: &ConfigValueId) -> bool {
+        self.by_backend
             .get(backend)
             .is_some_and(|probe| probe.finds_efforts(model))
     }
 
-    /// Whether the cache lacks `backend`'s models, or the efforts of a model `demand` wants
-    /// on it.
-    fn needs_probe(&self, backend: &BackendId, demand: &[ModelDemand]) -> bool {
-        self.cached_models(backend).is_none()
-            || demand
-                .iter()
-                .filter(|wanted| wanted.backend == *backend)
-                .filter_map(|wanted| wanted.model.as_ref())
-                .any(|model| self.cached_efforts(backend, model).is_none())
+    /// The models `backend` reported, unless that is more than a day before `now`.
+    pub(super) fn cached_models(&self, backend: &BackendId, now: u64) -> Option<&[ConfigChoice]> {
+        self.cache.models(backend, now)
     }
 
-    /// Starts the probe of `demand`'s backend in the folder of its repository, unless that
-    /// folder cannot be found; a create that cannot be queued fails it.
-    fn start_probe(&mut self, demand: &ModelDemand) {
-        let scope = Scope::Repository(demand.repository.clone());
-        let Ok(folder) = self.working_directory(&demand.project, &scope) else {
+    /// The efforts `model` of `backend` reported, unless that is more than a day before `now`.
+    pub(super) fn cached_efforts(
+        &self,
+        backend: &BackendId,
+        model: &ConfigValueId,
+        now: u64,
+    ) -> Option<&[ConfigChoice]> {
+        self.cache.efforts(backend, model, now)
+    }
+
+    /// Remembers the models and efforts `options` of an agent of `backend` report, as heard at
+    /// `now`.
+    pub(super) fn remember(&mut self, backend: &BackendId, options: &[ConfigOption], now: u64) {
+        self.cache.record(backend, options, now);
+    }
+
+    /// The probe whose session is `session`.
+    fn probe_mut(&mut self, session: &SessionId) -> Option<&mut Probe> {
+        self.by_backend
+            .values_mut()
+            .find(|probe| probe.id == *session)
+    }
+
+    /// Closes `backend`'s probe, unless its agent never started or already stopped, and
+    /// forgets it, adding the effects to `effects`.
+    fn drop_probe(&mut self, backend: &BackendId, effects: &mut Vec<ProbeEffect>) {
+        if let Some(probe) = self.by_backend.remove(backend) {
+            if probe.open() {
+                effects.push(ProbeEffect::Close {
+                    session: probe.id.clone(),
+                });
+            }
+            effects.push(ProbeEffect::Dropped { session: probe.id });
+        }
+    }
+
+    /// Whether the cache lacks `backend`'s models at `now`, or the efforts of a model `wanted`
+    /// wants on it.
+    fn needs_probe(&self, backend: &BackendId, wanted: &[Wanted], now: u64) -> bool {
+        self.cache.models(backend, now).is_none()
+            || wanted
+                .iter()
+                .filter(|want| want.demand.backend == *backend)
+                .filter_map(|want| want.demand.model.as_ref())
+                .any(|model| self.cache.efforts(backend, model, now).is_none())
+    }
+
+    /// Starts the probe of `want`'s backend in its folder, unless that folder cannot be found,
+    /// adding the create to `effects`.
+    fn start(&mut self, want: &Wanted, ids: &mut Ids, effects: &mut Vec<ProbeEffect>) {
+        let Some(folder) = &want.folder else {
             return;
         };
         let id = SessionId::new();
-        let request = self.next_request();
-        let phase = match self.backend.new_session(
-            request,
-            id.clone(),
-            &demand.backend,
-            &folder,
-            SessionSetup::for_role(ToolRole::Plain),
-        ) {
-            Ok(()) => Phase::Starting,
-            Err(_) => Phase::Failed { open: false },
-        };
-        self.probes.insert(
-            demand.backend.clone(),
+        let request = ids.request();
+        self.by_backend.insert(
+            want.demand.backend.clone(),
             Probe {
-                id,
-                phase,
+                id: id.clone(),
+                phase: Phase::Starting,
                 asked: HashSet::new(),
             },
         );
+        effects.push(ProbeEffect::Start {
+            request,
+            session: id,
+            backend: want.demand.backend.clone(),
+            folder: folder.clone(),
+        });
     }
 }

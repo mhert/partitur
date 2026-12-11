@@ -3647,8 +3647,8 @@ fn cache(fixture: &mut Fixture, backend: &str, models: &[&str], model: &str, eff
     let now = fixture.clock.now();
     fixture
         .app
-        .model_cache
-        .record(&backend_id(backend), &options, now);
+        .probes
+        .remember(&backend_id(backend), &options, now);
 }
 
 /// A child in `api` that suggests `suggested`.
@@ -4054,7 +4054,7 @@ fn a_row_inherits_what_equals_the_proposers_recorded_settings() {
 fn restricted_models_take_their_names_from_the_cache() {
     let (_dir, mut fixture, parent) = on_two_backends(None, Some(&["claude-work/Opus"]));
     let now = fixture.clock.now();
-    fixture.app.model_cache.record(
+    fixture.app.probes.remember(
         &backend_id("claude-work"),
         &[ConfigOption {
             id: ConfigId::new("model"),
