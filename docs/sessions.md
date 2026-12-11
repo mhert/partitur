@@ -611,7 +611,7 @@ orchestrator gets a dot. The dot survives a restart.
 ## Updates
 
 Partitur looks for a newer release a minute after it starts and then once a day while it
-runs. It asks GitHub's API for the latest release of the Partitur repository
+runs; after a check that failed it looks again an hour later. It asks GitHub's API for the latest release of the Partitur repository
 (`GET /repos/mhert/partitur/releases/latest`). The request carries no more than a
 `User-Agent` naming Partitur's version: nothing about you, your projects or your sessions is
 sent. Set [`update_check = false`](configuration.md#settings) and Partitur never contacts
@@ -632,7 +632,7 @@ applies at once, without a restart.
   when you open the page. This notification does not follow
   [`notify`](configuration.md#settings); only `update_check` governs it.
 - A check that fails, for lack of a network or because GitHub does not answer, is silent: it
-  is only logged, and the next check follows a day later.
+  is only logged, and the next check follows an hour later.
 - Nothing is downloaded or installed. Updating is up to you, through whatever installed
   Partitur.
 

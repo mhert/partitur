@@ -17,7 +17,7 @@ use crate::testing::{
 };
 use crate::updates::{NoUpdates, Release, UpdateNotice, UpdatesEvent};
 
-use super::{CHECK_EVERY, FIRST_CHECK_AFTER};
+use super::{CHECK_EVERY, FIRST_CHECK_AFTER, RETRY_AFTER};
 
 fn version(text: &str) -> Version {
     Version::parse(text).unwrap()
@@ -70,6 +70,7 @@ fn after_first_check(fixture: &mut Fixture) -> RecordingUpdates {
 fn the_schedule_constants() {
     assert_eq!(FIRST_CHECK_AFTER, 60);
     assert_eq!(CHECK_EVERY, 86_400);
+    assert_eq!(RETRY_AFTER, 3_600);
 }
 
 #[test]
@@ -122,13 +123,16 @@ fn only_one_check_is_in_flight() {
 }
 
 #[test]
-fn the_next_check_is_due_a_day_after_the_answer() {
-    for answer in [latest("0.6.0"), UpdatesEvent::Failed("x".into())] {
+fn the_next_check_is_due_a_day_after_an_answer_and_an_hour_after_a_failure() {
+    for (answer, wait) in [
+        (latest("0.6.0"), CHECK_EVERY),
+        (UpdatesEvent::Failed("x".into()), RETRY_AFTER),
+    ] {
         let mut fixture = fixture();
         let updates = after_first_check(&mut fixture);
         fixture.clock.advance(5_000);
         fixture.app.apply_updates_event(answer);
-        fixture.clock.advance(CHECK_EVERY - 1);
+        fixture.clock.advance(wait - 1);
         fixture.app.tick();
         assert_eq!(updates.checks(), 1);
         fixture.clock.advance(1);

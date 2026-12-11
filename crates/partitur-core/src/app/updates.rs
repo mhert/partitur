@@ -1,8 +1,8 @@
 //! The check for a newer release of Partitur.
 //!
 //! Once [`App::set_updates`] provides the check with the running version, the first check
-//! is due a minute after that and each later one a day after the previous one finished,
-//! whether it answered or failed. [`App::set_update_check`] switches it on and off while the
+//! is due a minute after that, each later one a day after the previous one answered, and
+//! an hour after one that failed, so a start without a network does not cost a day. [`App::set_update_check`] switches it on and off while the
 //! app runs; switching on starts the minute again. [`App::tick`] starts a due check, and never while another is
 //! in flight, so an overdue check starts once. While the check is off nothing starts, every
 //! answer is ignored and no release is known.
@@ -33,8 +33,10 @@ use crate::updates::{NoUpdates, Release, UpdateNotice, Updates, UpdatesEvent};
 
 /// Seconds from switching the check on to its first check.
 pub const FIRST_CHECK_AFTER: u64 = 60;
-/// Seconds from a finished check to the next one.
+/// Seconds from an answered check to the next one.
 pub const CHECK_EVERY: u64 = 86_400;
+/// Seconds from a failed check to the next one.
+pub const RETRY_AFTER: u64 = 3_600;
 
 /// What the app remembers of the check for a newer release.
 pub(super) struct UpdateCheck {
@@ -152,9 +154,15 @@ impl App {
             return;
         }
         self.updates.in_flight = false;
-        self.updates.due = self.clock.now() + CHECK_EVERY;
-        let UpdatesEvent::Latest(release) = event else {
-            return;
+        let release = match event {
+            UpdatesEvent::Latest(release) => {
+                self.updates.due = self.clock.now() + CHECK_EVERY;
+                release
+            }
+            UpdatesEvent::Failed(_) => {
+                self.updates.due = self.clock.now() + RETRY_AFTER;
+                return;
+            }
         };
         if release.version <= running || !release.version.pre.is_empty() {
             return;

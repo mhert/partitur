@@ -8,9 +8,9 @@ use std::net::{SocketAddr, TcpListener};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use crate::{UreqUpdates, start};
 use futures::channel::mpsc::{TryRecvError, UnboundedReceiver};
 use partitur_core::{Release, Updates, UpdatesEvent, Version};
-use partitur_update::{UreqUpdates, start};
 
 const URL: &str = "https://github.com/mhert/partitur/releases/tag/v0.7.0";
 const WAIT: Duration = Duration::from_secs(10);
@@ -144,10 +144,14 @@ fn a_malformed_body_is_a_failure() {
 }
 
 #[test]
-fn a_url_outside_the_release_pages_is_a_failure() {
-    assert_failed(
-        &check_once(response("200 OK", &body("https://example.com/x"))),
-        "https://example.com/x",
+fn the_address_github_names_is_not_the_one_the_release_gets() {
+    let event = check_once(response("200 OK", &body("https://example.com/x")));
+    assert_eq!(
+        event,
+        UpdatesEvent::Latest(Release {
+            version: Version::new(0, 7, 0),
+            url: URL.to_owned(),
+        })
     );
 }
 

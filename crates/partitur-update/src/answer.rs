@@ -1,20 +1,20 @@
 //! Reads GitHub's answer for the latest release.
 //!
-//! [`parse`] takes the JSON body of `releases/latest`, reads its `tag_name` and `html_url`,
-//! strips one leading `v` from the tag and parses the rest as a semantic version. The address
-//! is accepted only when it lies under Partitur's own release pages, so a changed or forged
-//! answer can never make the notice point anywhere else.
+//! [`parse`] takes the JSON body of `releases/latest`, reads its `tag_name`, strips one
+//! leading `v` from the tag and parses the rest as a semantic version. The release's address
+//! is not taken from the answer: it is made here, from Partitur's own release pages and the
+//! tag, so a changed or forged answer can never make the notice point anywhere else. A tag
+//! that parsed holds nothing but what a version may, so it stands in the address as it is.
 
 use partitur_core::{Release, Version};
 use serde::Deserialize;
 
-/// The prefix every accepted release address starts with.
-const RELEASE_PAGES: &str = "https://github.com/mhert/partitur/releases/";
+use crate::REPOSITORY;
 
 /// Why GitHub's answer is no release.
 #[derive(Debug, thiserror::Error)]
-pub enum AnswerError {
-    /// The body is not the JSON object with a tag and an address.
+pub(crate) enum AnswerError {
+    /// The body is not the JSON object with a tag.
     #[error("the answer is not a release: {0}")]
     Json(#[source] serde_json::Error),
     /// The tag is no semantic version.
@@ -26,34 +26,33 @@ pub enum AnswerError {
         #[source]
         source: semver::Error,
     },
-    /// The address lies outside Partitur's release pages.
-    #[error("the release address `{0}` is not on Partitur's release pages")]
-    Url(String),
 }
 
 #[derive(Deserialize)]
 struct Latest {
     tag_name: String,
-    html_url: String,
+}
+
+/// The page of the release tagged `tag` on Partitur's release pages.
+fn release_page(tag: &str) -> String {
+    format!("https://github.com/{REPOSITORY}/releases/tag/{tag}")
 }
 
 /// Reads the body of `releases/latest`.
 ///
 /// # Errors
 ///
-/// [`AnswerError`] when the body is not a release object, the tag is no version or the address
-/// is not one of Partitur's release pages.
-pub fn parse(body: &str) -> Result<Release, AnswerError> {
+/// [`AnswerError`] when the body is not a release object or the tag is no version.
+pub(crate) fn parse(body: &str) -> Result<Release, AnswerError> {
     let latest: Latest = serde_json::from_str(body).map_err(AnswerError::Json)?;
     let tag = latest.tag_name;
-    let version = Version::parse(tag.strip_prefix('v').unwrap_or(&tag))
-        .map_err(|source| AnswerError::Version { tag, source })?;
-    if !latest.html_url.starts_with(RELEASE_PAGES) {
-        return Err(AnswerError::Url(latest.html_url));
-    }
+    let version = match Version::parse(tag.strip_prefix('v').unwrap_or(&tag)) {
+        Ok(version) => version,
+        Err(source) => return Err(AnswerError::Version { tag, source }),
+    };
     Ok(Release {
         version,
-        url: latest.html_url,
+        url: release_page(&tag),
     })
 }
 
@@ -94,18 +93,21 @@ mod tests {
     }
 
     #[test]
-    fn a_url_outside_the_release_pages_is_an_error() {
+    fn the_address_is_made_from_the_tag_whatever_the_answer_names() {
         for url in [
             "https://example.com/x",
             "http://github.com/mhert/partitur/releases/tag/v0.7.0",
             "https://github.com/other/partitur/releases/tag/v0.7.0",
+            "https://github.com/mhert/partitur/releases/../../../evil",
         ] {
-            let error = parse(&body("v0.7.0", url)).expect_err("error");
-            assert!(
-                matches!(error, AnswerError::Url(ref found) if found == url),
-                "{url}"
-            );
+            let release = parse(&body("v0.7.0", url)).expect("release");
+            assert_eq!(release.url, URL, "{url}");
         }
+        let release = parse(r#"{"tag_name":"0.8.0-rc.1+build.5"}"#).expect("release");
+        assert_eq!(
+            release.url,
+            "https://github.com/mhert/partitur/releases/tag/0.8.0-rc.1+build.5"
+        );
     }
 
     #[test]
@@ -119,9 +121,7 @@ mod tests {
     fn errors_name_their_cause() {
         let version = parse(&body("nightly", URL)).expect_err("error").to_string();
         assert!(version.contains("nightly"), "{version}");
-        let url = parse(&body("v1.0.0", "https://example.com/x"))
-            .expect_err("error")
-            .to_string();
-        assert!(url.contains("https://example.com/x"), "{url}");
+        let json = parse("not json").expect_err("error").to_string();
+        assert!(json.contains("not a release"), "{json}");
     }
 }

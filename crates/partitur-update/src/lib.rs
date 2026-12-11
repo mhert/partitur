@@ -12,7 +12,9 @@
 //! [`Release`](partitur_core::Release), or a failure naming its cause (a transport error, the
 //! timeout, a status other than 200, an oversized body or an answer that is no release).
 
-pub mod answer;
+mod answer;
+#[cfg(test)]
+mod loopback_tests;
 
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -24,8 +26,11 @@ use partitur_core::{Updates, UpdatesEvent};
 
 use answer::AnswerError;
 
+/// Partitur's repository on GitHub, as owner and name.
+const REPOSITORY: &str = "mhert/partitur";
+
 /// GitHub's API.
-pub const GITHUB: &str = "https://api.github.com";
+const GITHUB: &str = "https://api.github.com";
 
 /// How long one check may take in all.
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -54,7 +59,7 @@ enum CheckError {
 
 /// An [`Updates`] that asks a GitHub-shaped API over HTTP on a thread of its own.
 #[derive(Debug)]
-pub struct UreqUpdates {
+struct UreqUpdates {
     /// Dropping it closes the worker's queue and so ends the worker.
     requests: Sender<()>,
     /// Answers a check that finds no worker to take it.
@@ -65,7 +70,7 @@ impl UreqUpdates {
     /// Starts a checker that asks `base` (GitHub's API address, or a stand-in for tests) with
     /// `timeout` as the limit for a whole request, and returns it with the receiver of its
     /// answers.
-    pub fn start_on(
+    fn start_on(
         base: &str,
         version: &str,
         timeout: Duration,
@@ -89,7 +94,7 @@ impl UreqUpdates {
         let (requests, queue) = mpsc::channel();
         let (events, receiver) = futures::channel::mpsc::unbounded();
         let worker = Worker {
-            url: format!("{base}/repos/mhert/partitur/releases/latest"),
+            url: format!("{base}/repos/{REPOSITORY}/releases/latest"),
             user_agent: format!("partitur/{version}"),
             agent: ureq::Agent::config_builder()
                 .timeout_global(Some(timeout))
