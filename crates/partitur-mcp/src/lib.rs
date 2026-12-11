@@ -36,6 +36,9 @@ pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 /// The name of the thread the server runs on.
 const THREAD_NAME: &str = "partitur-mcp";
 
+/// How many requests the server answers at once; one more waits for one of them to finish.
+const MAX_CONCURRENT_REQUESTS: usize = 64;
+
 /// Why the tool server could not start.
 #[derive(Debug, Error)]
 pub enum McpError {
@@ -59,24 +62,6 @@ pub struct SessionEndpoints {
     tokens: Tokens,
 }
 
-impl SessionEndpoints {
-    /// Where `session` reaches its tools in `role`: the URL `{base}/{session}` for a plain
-    /// session, with `/orchestrator` for an orchestrator and `/child` for a child, and the
-    /// session's token, which is made on the first call and the same for every role and every
-    /// later call.
-    pub fn endpoint(&self, session: &SessionId, role: ToolRole) -> ToolEndpoint {
-        let suffix = match role {
-            ToolRole::Plain => "",
-            ToolRole::Orchestrator => "/orchestrator",
-            ToolRole::Child => "/child",
-        };
-        ToolEndpoint {
-            url: format!("{}/{session}{suffix}", self.base),
-            token: self.tokens.token_of(session),
-        }
-    }
-}
-
 /// Whether the server offers `show_html`, which needs a widget engine to render the page. Off
 /// until [`HtmlOffer::enable`]; clones share the one switch.
 #[derive(Debug, Clone, Default)]
@@ -95,8 +80,20 @@ impl HtmlOffer {
 }
 
 impl ToolEndpoints for SessionEndpoints {
+    /// Where `session` reaches its tools in `role`: the URL `{base}/{session}` for a plain
+    /// session, with `/orchestrator` for an orchestrator and `/child` for a child, and the
+    /// session's token, which is made on the first call and the same for every role and every
+    /// later call.
     fn endpoint(&self, session: &SessionId, role: ToolRole) -> ToolEndpoint {
-        SessionEndpoints::endpoint(self, session, role)
+        let suffix = match role {
+            ToolRole::Plain => "",
+            ToolRole::Orchestrator => "/orchestrator",
+            ToolRole::Child => "/child",
+        };
+        ToolEndpoint {
+            url: format!("{}/{session}{suffix}", self.base),
+            token: self.tokens.token_of(session),
+        }
     }
 
     /// Forgets the token of `session`: the server refuses it from now on, and the session's
@@ -137,13 +134,16 @@ impl ToolServer {
         let (stop, stopped) = oneshot::channel::<()>();
         let html = HtmlOffer::default();
         let notes = ToolNotes::default();
-        let router = server::router(
-            calls,
-            ANSWER_TIMEOUT,
-            html.clone(),
-            notes.clone(),
-            tokens.clone(),
-            host.clone(),
+        let router = server::limited(
+            server::router(
+                calls,
+                ANSWER_TIMEOUT,
+                html.clone(),
+                notes.clone(),
+                tokens.clone(),
+                host.clone(),
+            ),
+            MAX_CONCURRENT_REQUESTS,
         );
         let thread = std::thread::Builder::new()
             .name(THREAD_NAME.to_owned())

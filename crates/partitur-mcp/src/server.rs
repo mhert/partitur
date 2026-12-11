@@ -22,17 +22,25 @@
 //! descriptions of `propose_session` and `propose_children` end with the session's note from
 //! the server's [`ToolNotes`], which names the backends and models its project allows a
 //! proposal to suggest, when it has one. A call of a tool the
-//! URL does not list is an unknown tool. The server holds no tool of its own: every listed
+//! URL does not list is an unknown tool, a JSON-RPC error. The server holds no tool of its own: every listed
 //! schema is core's `ToolName::input_schema` and every call is read by core's `tools::parse` or
 //! `workflow::parse`. A call is parsed, sent on as a [`ToolCall`] and
 //! answered through its reply, or with an error result when no answer arrives in time. A
 //! body is read up to a limit that fits the largest drawing at its worst JSON escaping, so a
 //! drawing over its own limit still reaches the core and gets its answer, not a `413`.
+//!
+//! What cannot be answered with a result is answered with a JSON-RPC error envelope
+//! ([`RpcError`]): a body that is no JSON with `-32700` and one that is no JSON-RPC 2.0
+//! request with `-32600`, both under the status `400`, a method the server does not offer with
+//! `-32601` and a tool it does not offer the session with `-32602`. `initialize` answers with
+//! the client's protocol version when it is one of [`PROTOCOL_VERSIONS`] and with the newest
+//! of them otherwise. [`limited`] bounds how many requests are answered at once.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Json, Path, Request, State};
 use axum::http::{HeaderName, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -46,6 +54,8 @@ use partitur_core::{
     ToolRole,
 };
 use serde_json::{Value, json};
+use thiserror::Error;
+use tower::limit::GlobalConcurrencyLimitLayer;
 
 use crate::HtmlOffer;
 use crate::guard::{self, Refusal};
@@ -54,10 +64,72 @@ use crate::tokens::Tokens;
 
 /// The only JSON-RPC version the server speaks.
 const JSON_RPC_VERSION: &str = "2.0";
-/// The JSON-RPC error code for a method the server does not offer.
-const METHOD_NOT_FOUND: i64 = -32601;
-/// The message of [`METHOD_NOT_FOUND`].
-const METHOD_NOT_FOUND_MESSAGE: &str = "method not found";
+
+/// The MCP protocol versions the server speaks, the newest first. It serves tools over plain
+/// POSTs, which every one of them describes the same way.
+const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+/// The version a client that asks for none of [`PROTOCOL_VERSIONS`] is answered with: the
+/// newest.
+const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
+
+/// Why a message is answered with a JSON-RPC error instead of a result. The display text is
+/// the error's message.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+enum RpcError {
+    /// The body is no JSON.
+    #[error("parse error")]
+    Parse,
+    /// The body is JSON but no JSON-RPC 2.0 request or notification.
+    #[error("invalid request")]
+    InvalidRequest,
+    /// The server does not offer the method.
+    #[error("method not found")]
+    MethodNotFound,
+    /// The session is offered no tool of this name.
+    #[error("unknown tool {0}")]
+    UnknownTool(String),
+}
+
+impl RpcError {
+    /// The error's JSON-RPC code.
+    const fn code(&self) -> i64 {
+        match self {
+            Self::Parse => -32700,
+            Self::InvalidRequest => -32600,
+            Self::MethodNotFound => -32601,
+            Self::UnknownTool(_) => -32602,
+        }
+    }
+
+    /// The HTTP status the error is sent under: `400` for a body that was no request at all,
+    /// `200` for a request that was understood and refused.
+    const fn status(&self) -> StatusCode {
+        match self {
+            Self::Parse | Self::InvalidRequest => StatusCode::BAD_REQUEST,
+            Self::MethodNotFound | Self::UnknownTool(_) => StatusCode::OK,
+        }
+    }
+
+    /// The error's envelope as the answer to the request `id`, which is `null` when the
+    /// request had none that could be read.
+    fn response(&self, id: &Value) -> Response {
+        let envelope = json!({
+            "jsonrpc": JSON_RPC_VERSION,
+            "id": id,
+            "error": { "code": self.code(), "message": self.to_string() },
+        });
+        (self.status(), Json(envelope)).into_response()
+    }
+}
+
+/// Why a tool call reached no tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Refused {
+    /// The session is offered no tool of that name: a protocol error.
+    Unknown,
+    /// The tool is offered but cannot take this call: this is its error result text.
+    Unusable(String),
+}
 
 /// The error result of a call that was not answered within the answer timeout.
 const ANSWER_TIMED_OUT: &str = "Partitur did not answer the tool call in time";
@@ -164,36 +236,36 @@ async fn guarded(State(server): State<Server>, request: Request, next: Next) -> 
 async fn handle_plain(
     State(server): State<Server>,
     Path(session): Path<String>,
-    Json(message): Json<Value>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
-    handle(&server, &session, &message, ToolRole::Plain).await
+    handle(&server, &session, body, ToolRole::Plain).await
 }
 
 /// Answers one JSON-RPC message posted for the orchestrator session `session`.
 async fn handle_orchestrator(
     State(server): State<Server>,
     Path(session): Path<String>,
-    Json(message): Json<Value>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
-    handle(&server, &session, &message, ToolRole::Orchestrator).await
+    handle(&server, &session, body, ToolRole::Orchestrator).await
 }
 
 /// Answers one JSON-RPC message posted for the child session `session`.
 async fn handle_child(
     State(server): State<Server>,
     Path(session): Path<String>,
-    Json(message): Json<Value>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
-    handle(&server, &session, &message, ToolRole::Child).await
+    handle(&server, &session, body, ToolRole::Child).await
 }
 
 /// Answers one JSON-RPC message posted to the plain URL of `session` that ends with `token`.
 async fn handle_plain_with_token(
     State(server): State<Server>,
     Path((session, token)): Path<(String, String)>,
-    Json(message): Json<Value>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
-    handle_with_token(&server, &session, &token, &message, ToolRole::Plain).await
+    handle_with_token(&server, &session, &token, body, ToolRole::Plain).await
 }
 
 /// Answers one JSON-RPC message posted to the orchestrator URL of `session` that ends with
@@ -201,18 +273,18 @@ async fn handle_plain_with_token(
 async fn handle_orchestrator_with_token(
     State(server): State<Server>,
     Path((session, token)): Path<(String, String)>,
-    Json(message): Json<Value>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
-    handle_with_token(&server, &session, &token, &message, ToolRole::Orchestrator).await
+    handle_with_token(&server, &session, &token, body, ToolRole::Orchestrator).await
 }
 
 /// Answers one JSON-RPC message posted to the child URL of `session` that ends with `token`.
 async fn handle_child_with_token(
     State(server): State<Server>,
     Path((session, token)): Path<(String, String)>,
-    Json(message): Json<Value>,
+    body: Result<Json<Value>, JsonRejection>,
 ) -> Response {
-    handle_with_token(&server, &session, &token, &message, ToolRole::Child).await
+    handle_with_token(&server, &session, &token, body, ToolRole::Child).await
 }
 
 /// Answers one JSON-RPC message posted to a URL of `session` that ends with `token`: as
@@ -222,7 +294,7 @@ async fn handle_with_token(
     server: &Server,
     session: &str,
     token: &str,
-    message: &Value,
+    body: Result<Json<Value>, JsonRejection>,
     role: ToolRole,
 ) -> Response {
     let known = session
@@ -231,21 +303,34 @@ async fn handle_with_token(
     if !known {
         return StatusCode::NOT_FOUND.into_response();
     }
-    handle(server, session, message, role).await
+    handle(server, session, body, role).await
 }
 
 /// Answers one JSON-RPC message posted for `session`, which is offered the tools of `role`.
-async fn handle(server: &Server, session: &str, message: &Value, role: ToolRole) -> Response {
+/// `body` is the message, or why the request's body could not be read as JSON: one that is no
+/// JSON is a parse error, and any other refusal, such as a body over the limit or without the
+/// JSON content type, keeps the status axum gives it.
+async fn handle(
+    server: &Server,
+    session: &str,
+    body: Result<Json<Value>, JsonRejection>,
+    role: ToolRole,
+) -> Response {
     let Ok(session) = session.parse::<SessionId>() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if message.get("jsonrpc").and_then(Value::as_str) != Some(JSON_RPC_VERSION) {
-        return StatusCode::BAD_REQUEST.into_response();
-    }
-    let Some(method) = message.get("method").and_then(Value::as_str) else {
-        return StatusCode::BAD_REQUEST.into_response();
+    let message = match body {
+        Ok(Json(message)) => message,
+        Err(JsonRejection::JsonSyntaxError(_)) => return RpcError::Parse.response(&Value::Null),
+        Err(rejection) => return rejection.into_response(),
     };
-    let Some(id) = message.get("id") else {
+    let id = message.get("id");
+    let method = message.get("method").and_then(Value::as_str);
+    let versioned = message.get("jsonrpc").and_then(Value::as_str) == Some(JSON_RPC_VERSION);
+    let (Some(method), true) = (method, versioned) else {
+        return RpcError::InvalidRequest.response(id.unwrap_or(&Value::Null));
+    };
+    let Some(id) = id else {
         return StatusCode::ACCEPTED.into_response();
     };
     let params = message.get("params").unwrap_or(&Value::Null);
@@ -265,25 +350,35 @@ async fn handle(server: &Server, session: &str, message: &Value, role: ToolRole)
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let (text, is_error) = call_tool(session, name, arguments, role, server).await;
-            Ok(json!({
-                "content": [{ "type": "text", "text": text }],
-                "isError": is_error,
-            }))
+            call_tool(session, name, arguments, role, server)
+                .await
+                .map(|(text, is_error)| {
+                    json!({
+                        "content": [{ "type": "text", "text": text }],
+                        "isError": is_error,
+                    })
+                })
         }
-        _ => Err(json!({ "code": METHOD_NOT_FOUND, "message": METHOD_NOT_FOUND_MESSAGE })),
+        _ => Err(RpcError::MethodNotFound),
     };
-    let reply = match outcome {
-        Ok(result) => json!({ "jsonrpc": JSON_RPC_VERSION, "id": id, "result": result }),
-        Err(error) => json!({ "jsonrpc": JSON_RPC_VERSION, "id": id, "error": error }),
-    };
-    Json(reply).into_response()
+    match outcome {
+        Ok(result) => {
+            Json(json!({ "jsonrpc": JSON_RPC_VERSION, "id": id, "result": result })).into_response()
+        }
+        Err(error) => error.response(id),
+    }
 }
 
-/// The `initialize` result: the client's protocol version back, and the tools capability.
+/// The `initialize` result: the protocol version, which is the client's when the server
+/// speaks it and the newest the server speaks otherwise, and the tools capability.
 fn initialize(params: &Value) -> Value {
+    let asked = params.get("protocolVersion").and_then(Value::as_str);
+    let version = PROTOCOL_VERSIONS
+        .into_iter()
+        .find(|version| Some(*version) == asked)
+        .unwrap_or(LATEST_PROTOCOL_VERSION);
     json!({
-        "protocolVersion": params.get("protocolVersion").cloned().unwrap_or(Value::Null),
+        "protocolVersion": version,
         "capabilities": { "tools": {} },
         "serverInfo": { "name": TOOL_SERVER, "version": env!("CARGO_PKG_VERSION") },
     })
@@ -338,16 +433,21 @@ fn tools(role: ToolRole, html: bool, note: Option<&str>) -> Value {
 
 /// Runs the tool `name` for `session` and returns the result text and whether it is an
 /// error. A call that parses is sent on and waits for its answer.
+///
+/// # Errors
+///
+/// Returns [`RpcError::UnknownTool`] when the session is offered no tool named `name`.
 async fn call_tool(
     session: SessionId,
     name: &str,
     arguments: Value,
     role: ToolRole,
     server: &Server,
-) -> (String, bool) {
+) -> Result<(String, bool), RpcError> {
     let tool = match parse_tool(name, arguments, role, server.html.enabled()) {
         Ok(tool) => tool,
-        Err(text) => return (text, true),
+        Err(Refused::Unknown) => return Err(RpcError::UnknownTool(name.to_owned())),
+        Err(Refused::Unusable(text)) => return Ok((text, true)),
     };
     let (reply, answer) = OneshotReply::new();
     let call = ToolCall {
@@ -359,40 +459,50 @@ async fn call_tool(
         // The call is dropped with its reply, which ends the wait below at once.
         tracing::warn!("a tool call arrived with nobody to answer it");
     }
-    match tokio::time::timeout(server.answer_timeout, answer).await {
-        Ok(Ok(Ok(text))) => (text, false),
-        Ok(Ok(Err(text))) => (text, true),
-        // A dropped reply can never deliver, which is a timeout that came early.
-        Ok(Err(_)) | Err(_) => (ANSWER_TIMED_OUT.to_owned(), true),
-    }
+    Ok(
+        match tokio::time::timeout(server.answer_timeout, answer).await {
+            Ok(Ok(Ok(text))) => (text, false),
+            Ok(Ok(Err(text))) => (text, true),
+            // A dropped reply can never deliver, which is a timeout that came early.
+            Ok(Err(_)) | Err(_) => (ANSWER_TIMED_OUT.to_owned(), true),
+        },
+    )
 }
 
 /// Parses a call of the tool `name`.
 ///
 /// # Errors
 ///
-/// Returns the error result text when `name` is a [`ToolName`] not offered to a session in
-/// `role`, or no such tool and no workflow tool offered to it, or `arguments` do not fit it, or
-/// `name` is `show_html` while `html` is not set.
+/// Returns [`Refused::Unknown`] when `name` is a [`ToolName`] not offered to a session in
+/// `role`, or no such tool and no workflow tool offered to it, and [`Refused::Unusable`] with
+/// the error result text when `arguments` do not fit the tool or `name` is `show_html` while
+/// `html` is not set.
 fn parse_tool(
     name: &str,
     arguments: Value,
     role: ToolRole,
     html: bool,
-) -> Result<PartiturTool, String> {
+) -> Result<PartiturTool, Refused> {
     match ToolName::from_name(name) {
-        Some(tool) if !tool.is_offered_to(role) => Err(unknown_tool(name)),
-        Some(ToolName::ShowHtml) if !html => Err(HTML_UNAVAILABLE.to_owned()),
-        Some(tool) => catalog::parse(tool, arguments, role).map_err(|error| error.to_string()),
+        Some(tool) if !tool.is_offered_to(role) => Err(Refused::Unknown),
+        Some(ToolName::ShowHtml) if !html => Err(Refused::Unusable(HTML_UNAVAILABLE.to_owned())),
+        Some(tool) => catalog::parse(tool, arguments, role)
+            .map_err(|error| Refused::Unusable(error.to_string())),
         None => workflow::parse(name, arguments, role == ToolRole::Orchestrator)
             .map(PartiturTool::Workflow)
-            .map_err(|error| error.to_string()),
+            .map_err(|error| match error {
+                workflow::ParseError::Arguments(text) => Refused::Unusable(text),
+                // Any error added later is no tool the server can name either.
+                _ => Refused::Unknown,
+            }),
     }
 }
 
-/// The error result for a tool this server does not offer.
-fn unknown_tool(name: &str) -> String {
-    format!("unknown tool {name}")
+/// `router` answering at most `limit` requests at once, over all its URLs together; a request
+/// beyond that waits for one to finish. The agents are few and each call is answered within
+/// the answer timeout, so only a client gone wrong ever waits.
+pub(crate) fn limited(router: Router, limit: usize) -> Router {
+    router.layer(GlobalConcurrencyLimitLayer::new(limit))
 }
 
 #[cfg(test)]

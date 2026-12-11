@@ -172,6 +172,15 @@ fn tool_result(text: &str, is_error: bool) -> Value {
     })
 }
 
+/// The answer to a call of `name`, a tool the session is not offered.
+fn unknown_tool(name: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "error": {"code": -32602, "message": format!("unknown tool {name}")},
+    })
+}
+
 fn propose_api() -> Value {
     json!({"children": [
         {"repository": "api", "prompt": "Add the endpoint", "title": "API endpoint"}
@@ -193,6 +202,37 @@ fn spawn_post(harness: &Harness, body: Value) -> tokio::task::JoinHandle<Answer>
     let router = harness.router.clone();
     let path = format!("/{}/orchestrator", harness.session);
     tokio::spawn(async move { send(&router, Method::POST, &path, &body.to_string()).await })
+}
+
+#[tokio::test]
+async fn initialize_answers_a_version_the_server_speaks() {
+    let harness = harness();
+    let version_for = async |params: Value| {
+        let body = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": params});
+        post(&harness, &body).await.json()["result"]["protocolVersion"].clone()
+    };
+
+    assert_eq!(PROTOCOL_VERSIONS.first(), Some(&LATEST_PROTOCOL_VERSION));
+    for version in PROTOCOL_VERSIONS {
+        assert_eq!(
+            version_for(json!({"protocolVersion": version})).await,
+            version
+        );
+    }
+    for unknown in [
+        json!({"protocolVersion": "2099-01-01"}),
+        json!({"protocolVersion": "1.0"}),
+        json!({"protocolVersion": null}),
+        json!({"protocolVersion": 3}),
+        json!({}),
+        Value::Null,
+    ] {
+        assert_eq!(
+            version_for(unknown.clone()).await,
+            LATEST_PROTOCOL_VERSION,
+            "{unknown}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -483,10 +523,7 @@ async fn children_and_orchestrators_list_only_list_and_read() {
         post_child(&harness, &body).await,
         post(&harness, &body).await,
     ] {
-        assert_eq!(
-            answer.json(),
-            tool_result("unknown tool propose_session", true)
-        );
+        assert_eq!(answer.json(), unknown_tool("propose_session"));
     }
     assert!(
         harness.calls.try_recv().is_err(),
@@ -738,10 +775,7 @@ async fn orchestration_tools_are_unknown_on_a_plain_url() {
 
     let answer = post_plain(&harness, &call("list_children", &json!({}))).await;
 
-    assert_eq!(
-        answer.json(),
-        tool_result("unknown tool list_children", true)
-    );
+    assert_eq!(answer.json(), unknown_tool("list_children"));
     assert!(
         harness.calls.try_recv().is_err(),
         "the call reached the core"
@@ -770,10 +804,7 @@ async fn run_level_tools_are_unknown_on_a_plain_url() {
             .iter()
             .any(|name| name == "bmad_v6_12_start_run")
     );
-    assert_eq!(
-        answer.json(),
-        tool_result("unknown tool bmad_v6_12_start_run", true)
-    );
+    assert_eq!(answer.json(), unknown_tool("bmad_v6_12_start_run"));
     assert!(
         harness.calls.try_recv().is_err(),
         "the call reached the core"
@@ -815,7 +846,7 @@ async fn an_unversioned_superpowers_name_is_an_unknown_tool() {
     ] {
         assert_eq!(
             answer.json(),
-            tool_result("unknown tool superpowers_start_brainstorming", true)
+            unknown_tool("superpowers_start_brainstorming")
         );
     }
     assert!(
@@ -1139,7 +1170,7 @@ async fn request_review_is_listed_for_plain_and_child_not_orchestrator() {
             false
         )
         .err(),
-        Some(unknown_tool("request_review"))
+        Some(Refused::Unknown)
     );
 }
 
@@ -1222,10 +1253,7 @@ async fn propose_title_is_unknown_off_the_child_url() {
     let orchestrator = post(&harness, &body).await;
 
     for answer in [plain, orchestrator] {
-        assert_eq!(
-            answer.json(),
-            tool_result("unknown tool propose_title", true)
-        );
+        assert_eq!(answer.json(), unknown_tool("propose_title"));
     }
     assert!(
         harness.calls.try_recv().is_err(),
@@ -1239,10 +1267,7 @@ async fn rename_is_unknown_on_the_child_url() {
 
     let answer = post_child(&harness, &call("rename_session", &json!({"title": "Auth"}))).await;
 
-    assert_eq!(
-        answer.json(),
-        tool_result("unknown tool rename_session", true)
-    );
+    assert_eq!(answer.json(), unknown_tool("rename_session"));
     assert!(
         harness.calls.try_recv().is_err(),
         "the call reached the core"
@@ -1255,10 +1280,7 @@ async fn orchestration_tools_are_unknown_on_the_child_url() {
 
     let answer = post_child(&harness, &call("list_children", &json!({}))).await;
 
-    assert_eq!(
-        answer.json(),
-        tool_result("unknown tool list_children", true)
-    );
+    assert_eq!(answer.json(), unknown_tool("list_children"));
     assert!(
         harness.calls.try_recv().is_err(),
         "the call reached the core"
@@ -1484,10 +1506,6 @@ async fn malformed_arguments_are_tool_errors_without_a_call() {
             call("get_child_result", &json!({"session_id": "child-2"})),
             r#"session_id "child-2" is not a session id"#.to_owned(),
         ),
-        (
-            call("rename_child", &json!({})),
-            "unknown tool rename_child".to_owned(),
-        ),
     ];
 
     for (body, text) in cases {
@@ -1598,27 +1616,124 @@ async fn unknown_methods_sessions_and_bodies_are_rejected() {
     )
     .await;
     assert_eq!(other_suffix.status, StatusCode::NOT_FOUND);
+}
 
-    let not_json = send(&harness.router, Method::POST, &path, "{").await;
-    assert_eq!(not_json.status, StatusCode::BAD_REQUEST);
+/// The envelope of the JSON-RPC error `code` with `message` for the request `id`.
+fn rpc_error(id: &Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
 
-    let not_json_rpc = send(
-        &harness.router,
-        Method::POST,
-        &path,
-        &json!({"id": 1, "method": "ping"}).to_string(),
-    )
-    .await;
-    assert_eq!(not_json_rpc.status, StatusCode::BAD_REQUEST);
+#[tokio::test]
+async fn a_body_that_is_no_json_is_a_parse_error() {
+    let harness = harness();
+    let path = format!("/{}", harness.session);
 
-    let no_method = send(
-        &harness.router,
-        Method::POST,
-        &path,
-        &json!({"jsonrpc": "2.0", "id": 1}).to_string(),
-    )
-    .await;
-    assert_eq!(no_method.status, StatusCode::BAD_REQUEST);
+    for body in ["{", "", "{\"jsonrpc\": \"2.0\",", "nonsense"] {
+        let answer = send(&harness.router, Method::POST, &path, body).await;
+
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{body:?}");
+        assert_eq!(answer.content_type.as_deref(), Some("application/json"));
+        assert_eq!(
+            answer.json(),
+            rpc_error(&Value::Null, -32700, "parse error"),
+            "{body:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_body_that_is_no_json_rpc_request_is_an_invalid_request() {
+    let harness = harness();
+    let path = format!("/{}", harness.session);
+
+    for (body, id) in [
+        (json!({"id": 1, "method": "ping"}), json!(1)),
+        (
+            json!({"jsonrpc": "1.0", "id": "a", "method": "ping"}),
+            json!("a"),
+        ),
+        (json!({"jsonrpc": 2.0, "id": 1, "method": "ping"}), json!(1)),
+        (json!({"jsonrpc": "2.0", "id": 1}), json!(1)),
+        (json!({"jsonrpc": "2.0", "id": 1, "method": 5}), json!(1)),
+        (json!({"jsonrpc": "1.0", "method": "ping"}), Value::Null),
+        (json!({"jsonrpc": "2.0"}), Value::Null),
+        (json!([]), Value::Null),
+        (json!("ping"), Value::Null),
+    ] {
+        let answer = send(&harness.router, Method::POST, &path, &body.to_string()).await;
+
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            answer.json(),
+            rpc_error(&id, -32600, "invalid request"),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_body_that_is_no_json_keeps_its_status_where_the_url_or_the_type_is_wrong() {
+    let harness = harness();
+    let path = format!("/{}", harness.session);
+
+    let other_suffix = send(&harness.router, Method::POST, &format!("{path}/other"), "{").await;
+    assert_eq!(other_suffix.status, StatusCode::NOT_FOUND);
+
+    let bearer = format!("Bearer {}", harness.token);
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri(&path)
+        .header("host", HOST)
+        .header("authorization", &bearer)
+        .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+        .unwrap();
+    let untyped = harness.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(untyped.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+}
+
+#[tokio::test]
+async fn an_unknown_tool_is_an_invalid_params_error_under_200() {
+    let harness = harness();
+
+    for name in ["rename_child", "", "superpowers_v7_nothing"] {
+        let answer = post(&harness, &call(name, &json!({}))).await;
+
+        assert_eq!(answer.status, StatusCode::OK, "{name}");
+        assert_eq!(answer.json(), unknown_tool(name), "{name}");
+    }
+    let unnamed = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {}});
+    assert_eq!(post(&harness, &unnamed).await.json(), unknown_tool(""));
+    // Arguments that do not fit a tool the session is offered stay a tool error result.
+    let misfit = post(&harness, &call("superpowers_v7_start_task", &json!({}))).await;
+    assert_eq!(misfit.json(), tool_result("missing field `n`", true));
+}
+
+#[tokio::test]
+async fn a_limited_router_answers_only_so_many_requests_at_once() {
+    let mut harness = harness_with(Duration::from_secs(5));
+    harness.router = limited(harness.router.clone(), 1);
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+
+    let waiting = spawn_post(&harness, call("propose_children", &propose_api()));
+    let held = next_call(&mut harness)
+        .await
+        .expect("the call reached the core");
+    let router = harness.router.clone();
+    let path = format!("/{}", harness.session);
+    let mut second =
+        tokio::spawn(async move { send(&router, Method::POST, &path, &ping.to_string()).await });
+
+    // The one slot is taken by the call that waits for its answer.
+    let early = tokio::time::timeout(Duration::from_millis(150), &mut second).await;
+    assert!(early.is_err(), "the second request did not wait");
+
+    held.reply.send(Ok("done".into()));
+    assert_eq!(waiting.await.unwrap().json(), tool_result("done", false));
+    let answer = tokio::time::timeout(Duration::from_secs(5), second)
+        .await
+        .expect("the second request was answered once the first was done")
+        .unwrap();
+    assert_eq!(answer.status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -1652,7 +1767,7 @@ async fn every_catalog_tool_is_served_for_its_roles() {
             assert!(!tool["inputSchema"].is_null(), "{role:?} {}", name.as_str());
             assert_ne!(
                 parse_tool(name.as_str(), json!({}), role, true).err(),
-                Some(unknown_tool(name.as_str())),
+                Some(Refused::Unknown),
                 "{role:?} {}",
                 name.as_str()
             );
