@@ -31,7 +31,7 @@ use partitur_widget_host::WidgetTheme;
 use partitur_widget_host::{
     Region, ViewId, WidgetCursor, WidgetHost, WidgetHostEvent, WidgetInput, WidgetPage,
 };
-use partitur_widgets::host::{EngineHost, Launch, Patience};
+use partitur_widgets::host::{EngineHost, Launch, Patience, RestartBudget};
 
 /// How long a test waits for what it expects before it fails.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -72,6 +72,7 @@ fn main() -> ExitCode {
         } else {
             default
         },
+        restarts: RestartBudget::default(),
     };
     let tests = tests();
     // The host lives in this block, so that the helper has shut down before the summary.

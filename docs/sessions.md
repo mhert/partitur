@@ -413,9 +413,12 @@ such as a Jira issue card. Partitur shows it in the transcript, right under the 
   says why (`widgets need macOS 13.0 or newer; this is macOS 12.7`, say).
 - When the widget engine stops unexpectedly, each widget says `Restarting the widget engine…`
   in its frame, and so does an open HTML drawing, then reloads from the start once the engine
-  runs again. If it stops again, every widget shows its tool call's text with the reason
+  runs again. It is started again up to three times within ten minutes. If it stops once
+  more within that time, every widget shows its tool call's text with the reason
   (`Widget unavailable: <reason>`), and an HTML drawing says `cannot show the drawing:
-  <reason>`, until Partitur restarts.
+  <reason>`, until Partitur restarts. A single message too large to pass between a widget and
+  Partitur (over 1 MiB from the widget's page, 64 MiB otherwise) is dropped and only that
+  widget fails; the engine and the other widgets keep running.
 - Chromium runs its widget processes in the operating system's sandbox where it can. On Linux
   Partitur first checks that the sandbox starts, and without it Chromium runs unsandboxed and
   Partitur's log says why (`CEF runs without the process sandbox: …`). On macOS each of

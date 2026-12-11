@@ -31,7 +31,7 @@ use std::thread::{self, JoinHandle};
 
 use futures::channel::mpsc::UnboundedReceiver;
 use partitur_widget_host::WidgetHostEvent;
-use partitur_widgets::host::{self, EngineError, EngineHost, Launch, Patience};
+use partitur_widgets::host::{self, EngineError, EngineHost, Launch, Patience, RestartBudget};
 
 /// The platforms whose rules for finding and waiting for the helper differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +192,7 @@ fn launch(
         program,
         args: Vec::new(),
         patience: patience(platform),
+        restarts: RestartBudget::default(),
     })
 }
 

@@ -33,8 +33,11 @@
 //! to their browser process break) and starts a new one with
 //! [`NO_PROBE`] (and [`NO_SANDBOX`] when the crashed one ran without
 //! the sandbox), waiting [`Patience::hello`]. Its hello is reported as
-//! [`WidgetHostEvent::EngineBack`]. When that start fails, or a later helper crashes too, the
-//! host reports [`WidgetHostEvent::EngineStopped`] and starts no more. All of that happens on the
+//! [`WidgetHostEvent::EngineBack`]. When that start fails, or a helper crashes after the
+//! [`RestartBudget`] of the [`Launch`] is used up (three restarts in ten minutes by default),
+//! the host reports [`WidgetHostEvent::EngineStopped`] and starts no more. A command the writer
+//! cannot put on the wire, such as one over the protocol's size limit, is no crash: it is left
+//! out, its view is reported as [`WidgetHostEvent::Failed`], and the writer goes on. All of that happens on the
 //! supervisor, never on the thread of a [`WidgetHost`] method. While no helper runs, `open` fails
 //! with [`WidgetHostError::Unavailable`] and every other command is dropped; so is a command
 //! whose helper's input is already gone. Nothing a crashed helper still sends is handed on.
@@ -46,7 +49,7 @@
 //! crashed one. Every wait for a helper's threads is bounded, since a process the helper
 //! left behind may hold its pipes open.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
@@ -101,6 +104,63 @@ impl Default for Patience {
     }
 }
 
+/// How often a crashed helper is started again: at most [`limit`](Self::limit) times within
+/// any [`window`](Self::window).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestartBudget {
+    /// The restarts allowed within one window.
+    pub limit: usize,
+    /// How long a restart counts against the limit.
+    pub window: Duration,
+}
+
+impl Default for RestartBudget {
+    /// Three restarts in ten minutes: a widget that crashes the helper now and then costs a
+    /// flicker, and one that crashes it every time it is shown stops the helper soon.
+    fn default() -> Self {
+        Self {
+            limit: 3,
+            window: Duration::from_secs(600),
+        }
+    }
+}
+
+/// The restarts made so far that still count against a [`RestartBudget`].
+#[derive(Debug)]
+struct Restarts {
+    /// The budget.
+    budget: RestartBudget,
+    /// When each restart that may still count was made, oldest first.
+    made: VecDeque<Instant>,
+}
+
+impl Restarts {
+    /// No restart made yet, against `budget`.
+    fn new(budget: RestartBudget) -> Self {
+        Self {
+            budget,
+            made: VecDeque::new(),
+        }
+    }
+
+    /// Whether a restart at `now` is within the budget, counting it when it is.
+    fn allow(&mut self, now: Instant) -> bool {
+        let window = self.budget.window;
+        while self
+            .made
+            .front()
+            .is_some_and(|made| now.saturating_duration_since(*made) >= window)
+        {
+            self.made.pop_front();
+        }
+        let allowed = self.made.len() < self.budget.limit;
+        if allowed {
+            self.made.push_back(now);
+        }
+        allowed
+    }
+}
+
 /// How to start the helper.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
@@ -110,6 +170,8 @@ pub struct Launch {
     pub args: Vec<OsString>,
     /// How long to wait for it.
     pub patience: Patience,
+    /// How often it is started again after a crash.
+    pub restarts: RestartBudget,
 }
 
 /// Why the helper did not start.
@@ -236,6 +298,16 @@ impl Shared {
         }
     }
 
+    /// Reports a command for `view` that the writer of the helper of `generation` left out
+    /// because of `error`: the view's failure, while that helper is the one running.
+    fn dropped(&self, view: Option<ViewId>, error: &ProtocolError, generation: u64) {
+        tracing::warn!("a command for the widget engine was dropped: {error}");
+        if let Some(view) = view {
+            let error = error.to_string();
+            self.deliver(FromEngine::Failed { view, error }, generation);
+        }
+    }
+
     /// Paints `frame` into its view's slot, and the event announcing it when the slot's damage
     /// was empty; nothing for a view that is not open or a helper that is not the one running.
     fn painted(&self, frame: &FrameRegions, generation: u64) -> Option<WidgetHostEvent> {
@@ -318,6 +390,7 @@ struct Supervisor {
     program: PathBuf,
     args: Vec<OsString>,
     patience: Patience,
+    restarts: RestartBudget,
     shared: Arc<Shared>,
     notify: Sender<Notice>,
     notices: Receiver<Notice>,
@@ -368,8 +441,11 @@ impl Supervisor {
             }
         })?;
         let (commands, queued) = mpsc::channel();
+        let (writer, generation) = (Arc::clone(&self.shared), self.generation);
         engine.threads.push(spawn("widget-engine-out", move || {
-            write_commands(stdin, &queued);
+            write_commands(stdin, &queued, |view, error| {
+                writer.dropped(view, &error, generation);
+            });
         })?);
         Ok(Started {
             engine,
@@ -431,10 +507,10 @@ impl Supervisor {
         (engine, sandboxed)
     }
 
-    /// The supervisor thread: watches the running helper and restarts it once after a crash,
-    /// until the host is dropped or the engine stops.
+    /// The supervisor thread: watches the running helper and restarts it after a crash while
+    /// the restart budget allows, until the host is dropped or the engine stops.
     fn watch(mut self, mut engine: Engine, mut sandboxed: bool) {
-        let mut restarted = false;
+        let mut restarts = Restarts::new(self.restarts);
         loop {
             let crashed = match self.next(POLL) {
                 Some(Notice::Shutdown) => return self.shut_down(engine),
@@ -447,8 +523,11 @@ impl Supervisor {
             if !crashed {
                 continue;
             }
-            if restarted {
-                let error = "the widget engine crashed again after its restart".to_owned();
+            if !restarts.allow(Instant::now()) {
+                let RestartBudget { limit, window } = self.restarts;
+                let error = format!(
+                    "the widget engine crashed again after {limit} restarts within {window:?}"
+                );
                 tracing::warn!("{error}");
                 self.shared.switch(
                     State::Stopped,
@@ -469,7 +548,6 @@ impl Supervisor {
             match self.launch(&restart_switches(sandboxed), self.patience.hello) {
                 Ok(started) => {
                     (engine, sandboxed) = self.install(started, Some(WidgetHostEvent::EngineBack));
-                    restarted = true;
                 }
                 Err(error) => {
                     tracing::warn!("the widget engine did not restart: {error}");
@@ -519,6 +597,7 @@ pub fn start(
         program,
         args,
         patience,
+        restarts,
     } = launch;
     let (events, receiver) = unbounded();
     let shared = Arc::new(Shared::new(events));
@@ -527,6 +606,7 @@ pub fn start(
         program,
         args,
         patience,
+        restarts,
         shared: Arc::clone(&shared),
         notify: notify.clone(),
         notices,
@@ -605,12 +685,25 @@ fn read_events(stdout: impl Read, generation: u64, shared: &Shared, notify: &Sen
 }
 
 /// The writer thread: writes each queued command until the queue closes or the helper's input
-/// breaks.
-fn write_commands(stdin: impl Write, queued: &Receiver<ToEngine>) {
+/// breaks. A command that cannot be written for what it is, such as one over
+/// [`MAX_MESSAGE`](crate::protocol::MAX_MESSAGE), is left out and handed to `dropped` with its
+/// view and the reason; nothing of it was written, so the commands after it go out as usual.
+fn write_commands(
+    stdin: impl Write,
+    queued: &Receiver<ToEngine>,
+    mut dropped: impl FnMut(Option<ViewId>, ProtocolError),
+) {
     let mut stdin = stdin;
-    let _ = queued
-        .iter()
-        .all(|command| write_to_engine(&mut stdin, &command).is_ok());
+    for command in queued {
+        match write_to_engine(&mut stdin, &command) {
+            Ok(()) => {}
+            Err(error) if error.is_io() => {
+                tracing::warn!("the widget engine's input broke: {error}");
+                return;
+            }
+            Err(error) => dropped(command.view(), error),
+        }
+    }
 }
 
 /// The log thread: hands each line of `stderr` on to Partitur's log.
@@ -1048,6 +1141,7 @@ mod tests {
             program: PathBuf::from("nothing"),
             args: Vec::new(),
             patience: Patience::default(),
+            restarts: RestartBudget::default(),
             shared: Arc::new(Shared::new(events)),
             notify: notify.clone(),
             notices,
@@ -1183,5 +1277,121 @@ mod tests {
         let alive = partitur_process::testing::alive(&member);
         let _ = Command::new("kill").args(["-KILL", &member]).status();
         assert!(alive, "the group of an orderly helper was signalled");
+    }
+
+    /// A command too long to be written.
+    fn oversized(view: ViewId) -> ToEngine {
+        ToEngine::Post {
+            view,
+            json: "a".repeat(crate::protocol::MAX_MESSAGE as usize),
+        }
+    }
+
+    /// Every command in `bytes`.
+    fn commands(bytes: &[u8]) -> Vec<ToEngine> {
+        let mut input = bytes;
+        std::iter::from_fn(|| crate::protocol::read_to_engine(&mut input).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_command_too_long_to_write_fails_its_view_and_the_writer_goes_on() {
+        let (queue, queued) = mpsc::channel();
+        queue.send(oversized(VIEW)).unwrap();
+        queue.send(ToEngine::Close { view: ViewId(9) }).unwrap();
+        drop(queue);
+        let mut written = Vec::new();
+        let mut dropped = Vec::new();
+
+        write_commands(&mut written, &queued, |view, error| {
+            dropped.push((view, error));
+        });
+
+        assert_eq!(commands(&written), [ToEngine::Close { view: ViewId(9) }]);
+        assert!(
+            matches!(
+                dropped.as_slice(),
+                [(Some(VIEW), ProtocolError::TooLong(_))]
+            ),
+            "{dropped:?}"
+        );
+    }
+
+    #[test]
+    fn a_broken_input_ends_the_writer() {
+        struct Broken;
+        impl Write for Broken {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("gone"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (queue, queued) = mpsc::channel();
+        queue.send(ToEngine::Close { view: VIEW }).unwrap();
+        queue.send(ToEngine::Close { view: VIEW }).unwrap();
+        let mut dropped = 0;
+
+        // The queue is still open: only the failed write ends the writer.
+        write_commands(Broken, &queued, |_, _| dropped += 1);
+
+        assert_eq!(dropped, 0);
+        assert_eq!(queued.try_iter().count(), 1);
+    }
+
+    #[test]
+    fn a_dropped_command_is_reported_as_its_views_failure() {
+        let (shared, mut events) = running(7);
+        shared.dropped(Some(VIEW), &ProtocolError::TooLong(9), 7);
+        shared.dropped(None, &ProtocolError::TooLong(9), 7);
+        // A helper that is no longer the running one reports nothing.
+        shared.dropped(Some(VIEW), &ProtocolError::TooLong(9), 6);
+        let heard = received(&mut events);
+        assert!(
+            matches!(
+                heard.as_slice(),
+                [WidgetHostEvent::Failed { view: VIEW, error }] if error.contains("over the limit")
+            ),
+            "{heard:?}"
+        );
+    }
+
+    #[test]
+    fn the_restart_budget_defaults_to_three_in_ten_minutes() {
+        assert_eq!(
+            RestartBudget::default(),
+            RestartBudget {
+                limit: 3,
+                window: Duration::from_secs(600),
+            }
+        );
+    }
+
+    #[test]
+    fn restarts_are_allowed_up_to_the_budget_within_its_window() {
+        let budget = RestartBudget {
+            limit: 2,
+            window: Duration::from_secs(60),
+        };
+        let mut restarts = Restarts::new(budget);
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+
+        assert!(restarts.allow(at(0)));
+        assert!(restarts.allow(at(10)));
+        assert!(!restarts.allow(at(20)));
+        // A refused restart uses nothing up, and the first one has left the window by now.
+        assert!(restarts.allow(at(61)));
+        assert!(!restarts.allow(at(62)));
+        assert!(restarts.allow(at(71)));
+    }
+
+    #[test]
+    fn a_budget_of_none_allows_no_restart() {
+        let budget = RestartBudget {
+            limit: 0,
+            window: Duration::from_secs(60),
+        };
+        assert!(!Restarts::new(budget).allow(Instant::now()));
     }
 }

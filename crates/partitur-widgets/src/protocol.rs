@@ -510,6 +510,49 @@ impl From<WireFromEngine> for FromEngine {
 }
 
 /// Writes one message of `kind` with `body`, as a single write followed by a flush.
+impl ProtocolError {
+    /// Whether the stream itself failed. After any other error of a write nothing was
+    /// written, so the stream is still good for the next message.
+    #[must_use]
+    pub fn is_io(&self) -> bool {
+        matches!(self, Self::Io(_))
+    }
+}
+
+impl ToEngine {
+    /// The view the command is for, `None` for one that is for the engine as a whole.
+    #[must_use]
+    pub fn view(&self) -> Option<ViewId> {
+        match self {
+            Self::Open { view, .. }
+            | Self::Post { view, .. }
+            | Self::Resize { view, .. }
+            | Self::SetVisible { view, .. }
+            | Self::Input { view, .. }
+            | Self::SetTheme { view, .. }
+            | Self::Close { view } => Some(*view),
+            Self::Shutdown => None,
+        }
+    }
+}
+
+impl FromEngine {
+    /// The view the event is about, `None` for one that is about the engine as a whole.
+    #[must_use]
+    pub fn view(&self) -> Option<ViewId> {
+        match self {
+            Self::Frame(frame) => Some(frame.view),
+            Self::Cursor { view, .. }
+            | Self::Message { view, .. }
+            | Self::OpenLink { view, .. }
+            | Self::Failed { view, .. } => Some(*view),
+            Self::Hello { .. } => None,
+        }
+    }
+}
+
+/// Writes one message. Its length is checked before anything is written, so a message that
+/// is refused leaves the stream as it was.
 fn write_message(out: &mut impl Write, kind: u8, body: &[u8]) -> Result<(), ProtocolError> {
     let len = u32::try_from(body.len() + 1).unwrap_or(u32::MAX);
     if len > MAX_MESSAGE {
@@ -1452,5 +1495,35 @@ mod tests {
         assert!(sizes.iter().all(|size| *size <= MAX_MESSAGE as usize));
         assert!(sizes[0] + 4 > MAX_MESSAGE as usize);
         assert_eq!(sizes.len(), 2);
+    }
+
+    #[test]
+    fn a_message_names_its_view_unless_it_is_about_the_engine() {
+        let post = ToEngine::Post {
+            view: VIEW,
+            json: "{}".into(),
+        };
+        assert_eq!(post.view(), Some(VIEW));
+        assert_eq!(ToEngine::Close { view: VIEW }.view(), Some(VIEW));
+        assert_eq!(ToEngine::Shutdown.view(), None);
+        let message = FromEngine::Message {
+            view: VIEW,
+            json: "{}".into(),
+        };
+        assert_eq!(message.view(), Some(VIEW));
+        let hello = FromEngine::Hello {
+            version: VERSION,
+            sandboxed: true,
+        };
+        assert_eq!(hello.view(), None);
+    }
+
+    #[test]
+    fn only_a_failed_stream_is_an_io_error() {
+        assert!(ProtocolError::Io("gone".into()).is_io());
+        assert!(!ProtocolError::TooLong(9).is_io());
+        assert!(!ProtocolError::Malformed("bad".into()).is_io());
+        assert!(!ProtocolError::Truncated.is_io());
+        assert!(!ProtocolError::UnknownKind(9).is_io());
     }
 }

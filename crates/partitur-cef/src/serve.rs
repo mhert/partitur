@@ -145,19 +145,36 @@ fn command(message: ToEngine) -> Command {
     }
 }
 
-/// Writes what `outgoing` hands over to `out` until [`Out::End`], the end of the queue, or a
-/// write that fails.
+/// Writes what `outgoing` hands over to `out` until [`Out::End`], the end of the queue, or an
+/// output that fails. An event that cannot be written for what it is, such as a message over
+/// the protocol's size limit, is no failure of the output: nothing of it was written, so it is
+/// left out, its view is told with a [`FromEngine::Failed`] in its place, and the writer goes
+/// on. Ending here would close the pipe, which Partitur reads as a crash of the whole engine.
 fn write_out(out: &mut impl Write, outgoing: &Receiver<Out>) {
     for item in outgoing {
-        let written = match item {
-            Out::Event(event) => write_from_engine(out, &event),
-            Out::Frame(view, latest) => write_frame(out, view, &latest),
+        let (view, written) = match item {
+            Out::Event(event) => (event.view(), write_from_engine(out, &event)),
+            Out::Frame(view, latest) => (Some(view), write_frame(out, view, &latest)),
             Out::End => break,
+        };
+        let written = match written {
+            Err(error) if !error.is_io() => {
+                tracing::warn!("an event of the widget engine was dropped: {error}");
+                view.map_or(Ok(()), |view| {
+                    let error = error.to_string();
+                    write_from_engine(out, &FromEngine::Failed { view, error })
+                })
+            }
+            written => written,
         }
         .and_then(|()| out.flush().map_err(ProtocolError::from));
-        if let Err(error) = written {
-            tracing::warn!("the widget engine's output could not be written: {error}");
-            break;
+        match written {
+            Ok(()) => {}
+            Err(error) if error.is_io() => {
+                tracing::warn!("the widget engine's output could not be written: {error}");
+                break;
+            }
+            Err(error) => tracing::warn!("a view's failure could not be reported: {error}"),
         }
     }
 }
@@ -369,5 +386,65 @@ mod tests {
         .unwrap();
         write_out(&mut Broken, &outgoing);
         drop(out);
+    }
+
+    struct Broken;
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("gone"))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_event_too_long_to_write_fails_its_view_and_the_writer_goes_on() {
+        let (out, outgoing) = mpsc::channel();
+        let view = ViewId(4);
+        out.send(Out::Event(FromEngine::Message {
+            view,
+            json: "a".repeat(partitur_widgets::protocol::MAX_MESSAGE as usize),
+        }))
+        .unwrap();
+        out.send(Out::Event(FromEngine::Message {
+            view: ViewId(5),
+            json: "next".into(),
+        }))
+        .unwrap();
+        out.send(Out::End).unwrap();
+        let mut written = Vec::new();
+
+        write_out(&mut written, &outgoing);
+
+        let written = messages(&written);
+        assert!(
+            matches!(
+                written.as_slice(),
+                [
+                    FromEngine::Failed { view: failed, error },
+                    FromEngine::Message { view: ViewId(5), .. },
+                ] if *failed == view && error.contains("over the limit")
+            ),
+            "{written:?}"
+        );
+    }
+
+    #[test]
+    fn an_output_that_fails_ends_the_writer() {
+        let (out, outgoing) = mpsc::channel();
+        let message = || {
+            Out::Event(FromEngine::Message {
+                view: ViewId(4),
+                json: "{}".into(),
+            })
+        };
+        out.send(message()).unwrap();
+        out.send(message()).unwrap();
+
+        // The queue is still open: only the failed write ends the writer.
+        write_out(&mut Broken, &outgoing);
+
+        assert_eq!(outgoing.try_iter().count(), 1);
     }
 }

@@ -20,7 +20,7 @@ use partitur_widget_host::{
     LatestFrame, Region, ViewId, WidgetCursor, WidgetHost, WidgetHostError, WidgetHostEvent,
     WidgetInput, WidgetPage,
 };
-use partitur_widgets::host::{EngineError, EngineHost, Launch, Patience, start};
+use partitur_widgets::host::{EngineError, EngineHost, Launch, Patience, RestartBudget, start};
 use partitur_widgets::protocol::{NO_PROBE, NO_SANDBOX, VERSION};
 use tempfile::TempDir;
 
@@ -37,6 +37,7 @@ fn launch(script: &str, log: &Path, extra: &[&str]) -> Launch {
         program: PathBuf::from(env!("CARGO_BIN_EXE_fake-widget-engine")),
         args,
         patience: Patience::default(),
+        restarts: RestartBudget::default(),
     }
 }
 
@@ -50,6 +51,19 @@ struct Fake {
 impl Fake {
     fn start(script: &str) -> Self {
         Self::start_with(script, &[], Patience::default())
+    }
+
+    /// A fake engine that may be restarted as `restarts` says.
+    fn start_budgeted(script: &str, restarts: RestartBudget) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launch = launch(script, &dir.path().join("log"), &[]);
+        launch.restarts = restarts;
+        let (host, events) = start(launch).unwrap();
+        Self {
+            host: Some(host),
+            events,
+            dir,
+        }
     }
 
     fn start_with(script: &str, extra: &[&str], patience: Patience) -> Self {
@@ -342,6 +356,7 @@ fn a_missing_engine_fails_the_start() {
         program: PathBuf::from("/nonexistent"),
         args: Vec::new(),
         patience: Patience::default(),
+        restarts: RestartBudget::default(),
     };
     let (error, text) = logged(|| start(launch).unwrap_err());
     assert!(matches!(error, EngineError::Spawn(_)), "{error:?}");
@@ -500,8 +515,30 @@ fn commands_while_the_engine_is_down_are_dropped_and_opens_refused() {
 }
 
 #[test]
-fn a_second_crash_stops_the_engine() {
-    let mut fake = Fake::start("crash-always");
+fn a_crash_after_the_window_of_the_last_restart_restarts_the_engine_again() {
+    let restarts = RestartBudget {
+        limit: 1,
+        window: Duration::from_millis(200),
+    };
+    let mut fake = Fake::start_budgeted("crash-always", restarts);
+    fake.host().open(VIEW, page()).unwrap();
+    assert_eq!(fake.next(), WidgetHostEvent::EngineLost);
+    assert_eq!(fake.next(), WidgetHostEvent::EngineBack);
+    std::thread::sleep(Duration::from_millis(400));
+    fake.host().open(VIEW, page()).unwrap();
+    assert_eq!(fake.next(), WidgetHostEvent::EngineLost);
+    assert_eq!(fake.next(), WidgetHostEvent::EngineBack);
+    let log = fake.log();
+    assert_eq!(runs(&log).len(), 3, "{log:?}");
+}
+
+#[test]
+fn a_crash_beyond_the_restart_budget_stops_the_engine() {
+    let restarts = RestartBudget {
+        limit: 1,
+        window: Duration::from_secs(600),
+    };
+    let mut fake = Fake::start_budgeted("crash-always", restarts);
     fake.host().open(VIEW, page()).unwrap();
     assert_eq!(fake.next(), WidgetHostEvent::EngineLost);
     assert_eq!(fake.next(), WidgetHostEvent::EngineBack);

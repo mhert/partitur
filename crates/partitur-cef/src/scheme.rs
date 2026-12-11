@@ -199,13 +199,30 @@ fn not_found() -> ResourceHandler {
     respond(404, "Not Found", "text/plain", &[], None)
 }
 
-/// The bytes of a request's body, all its elements joined.
-fn body(request: &Request) -> Vec<u8> {
+/// The longest body the bridge takes from a widget, in bytes. A widget's messages are JSON-RPC
+/// of a few kilobytes; a body beyond this is refused before a byte of it is copied, so a
+/// widget cannot make the engine allocate, or send on, whatever it likes.
+pub(crate) const MAX_BRIDGE_BODY: usize = 1024 * 1024;
+
+/// Whether a body whose elements have these `sizes` is within [`MAX_BRIDGE_BODY`].
+fn fits(sizes: impl IntoIterator<Item = usize>) -> bool {
+    sizes
+        .into_iter()
+        .try_fold(0_usize, usize::checked_add)
+        .is_some_and(|total| total <= MAX_BRIDGE_BODY)
+}
+
+/// The bytes of a request's body, all its elements joined; `None` for a body over
+/// [`MAX_BRIDGE_BODY`], of which nothing is read.
+fn body(request: &Request) -> Option<Vec<u8>> {
     let Some(post_data) = request.post_data() else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let mut elements: Vec<Option<PostDataElement>> = vec![None; post_data.element_count()];
     post_data.elements(Some(&mut elements));
+    if !fits(elements.iter().flatten().map(PostDataElement::bytes_count)) {
+        return None;
+    }
     let mut body = Vec::new();
     for element in elements.into_iter().flatten() {
         let mut bytes = vec![0; element.bytes_count()];
@@ -213,7 +230,7 @@ fn body(request: &Request) -> Vec<u8> {
         bytes.truncate(read);
         body.extend_from_slice(&bytes);
     }
-    body
+    Some(body)
 }
 
 wrap_scheme_handler_factory! {
@@ -249,10 +266,18 @@ wrap_scheme_handler_factory! {
                     Some(PROXY_HTML.as_bytes().to_vec()),
                 ),
                 Route::Bridge(view) => {
-                    if let Ok(json) = String::from_utf8(body(request)) {
-                        self.shared.send(FromEngine::Message { view, json });
+                    if let Some(body) = body(request) {
+                        if let Ok(json) = String::from_utf8(body) {
+                            self.shared.send(FromEngine::Message { view, json });
+                        }
+                        respond(204, "No Content", "text/plain", &[], None)
+                    } else {
+                        tracing::warn!(
+                            ?view,
+                            "a widget's message over {MAX_BRIDGE_BODY} bytes was refused"
+                        );
+                        respond(413, "Content Too Large", "text/plain", &[], None)
                     }
-                    respond(204, "No Content", "text/plain", &[], None)
                 }
                 Route::App(view) => {
                     let page = self
@@ -404,5 +429,18 @@ mod tests {
         assert!(!permitted("blob:partitur-app://view-5/x", view, 0));
         assert!(!permitted("chrome://settings", view, 0));
         assert!(!permitted("no scheme", view, 0));
+    }
+
+    #[test]
+    fn a_bridge_body_is_taken_up_to_a_mebibyte() {
+        assert_eq!(MAX_BRIDGE_BODY, 1024 * 1024);
+        assert!(fits([0]));
+        assert!(fits([]));
+        assert!(fits([MAX_BRIDGE_BODY]));
+        assert!(fits([MAX_BRIDGE_BODY - 1, 1]));
+        assert!(!fits([MAX_BRIDGE_BODY + 1]));
+        assert!(!fits([MAX_BRIDGE_BODY, 1]));
+        // Sizes that do not even add up are too large, not small again.
+        assert!(!fits([usize::MAX, 2]));
     }
 }
