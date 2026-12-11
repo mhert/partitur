@@ -8,7 +8,8 @@
 //! the UI thread whenever the queue was empty, and that task carries out everything queued by
 //! then. Nothing on the UI thread blocks; every wait is a delayed task. Rendering is offscreen,
 //! the cache lives in a temporary folder made fresh for each start (a random name, mode 0700 on
-//! Unix, never a folder that was there before) and removed at shutdown, remote debugging is off,
+//! Unix, never a folder that was there before) and removed at shutdown, and a start first sweeps
+//! the folders that earlier runs left because they ended without a shutdown, remote debugging is off,
 //! and extensions are disabled. The helper's executable is also CEF's helper executable, so
 //! [`subprocess`] must run before anything else in it. It reads only the arguments before a
 //! `--`.
@@ -52,6 +53,7 @@
 //! down.
 
 use std::cell::RefCell;
+use std::fs::{File, TryLockError};
 use std::os::raw::c_int;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -292,10 +294,11 @@ fn sandboxed(asked: bool) -> bool {
     false
 }
 
-/// Runs the widget engine until it is shut down, with the OS process sandbox when `sandbox`
-/// holds and the probe first when `probe` holds and [`probes`] says so; see the module
+/// Runs the widget engine until it is shut down, with the OS process sandbox when `options`
+/// ask for it and the probe first when they do and [`probes`] says so; see the module
 /// documentation. Returns the exit code: 0, 1 when CEF did not start, or [`PROBE_FAILED`].
-pub(crate) fn serve(sandbox: bool, probe: bool) -> i32 {
+pub(crate) fn serve(options: crate::ServeOptions) -> i32 {
+    let crate::ServeOptions { sandbox, probe } = options;
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(error) => {
@@ -664,6 +667,7 @@ impl Loop {
         let _ = self.shared.out.send(Out::Event(FromEngine::Hello {
             version: VERSION,
             sandboxed: self.sandbox,
+            package: partitur_widgets::protocol::PACKAGE.into(),
         }));
         self.shared.probing.store(false, Ordering::SeqCst);
         self.phase = Phase::Serving;
@@ -698,7 +702,8 @@ impl Loop {
     }
 }
 
-/// The temporary folder this run's CEF cache lives in, removed when dropped.
+/// The temporary folder this run's CEF cache lives in, removed when dropped. A run that ends
+/// without dropping it leaves the folder to the next start's [`sweep_stale`].
 ///
 /// It is made fresh for every start under a random name and
 /// with mode 0700 on Unix, and making it fails rather than take a folder that is already
@@ -706,17 +711,80 @@ impl Loop {
 /// taken up again, and no other user can have put one in its place.
 struct CacheDir {
     dir: tempfile::TempDir,
+    /// Held for as long as this run lives, so that a later start does not sweep the folder; the
+    /// system releases it when the process ends, however it ends.
+    _lock: File,
+}
+
+/// What the name of every cache folder starts with.
+const CACHE_PREFIX: &str = "partitur-cef-";
+
+/// The file in a cache folder that its run keeps locked for as long as it lives.
+const CACHE_LOCK: &str = "lock";
+
+/// How long a cache folder is left alone whatever its lock says, so that one a run is just
+/// making, which holds no lock yet, is never swept.
+const CACHE_GRACE: Duration = Duration::from_secs(600);
+
+/// Removes the cache folders in `parent` that earlier runs left behind: a run that is killed,
+/// or ends itself with `process::exit`, never removes its own. A folder is left behind when it
+/// was last changed more than `grace` ago and no run holds its lock; one without a lock file,
+/// as runs before the lock made them, counts as unlocked. Nothing here fails the start: what
+/// cannot be read or removed stays.
+fn sweep_stale(parent: &Path, grace: Duration) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let named = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(CACHE_PREFIX));
+        // Not followed: a link of that name is none of these folders.
+        if !named || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        let settled = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .is_ok_and(|changed| changed.elapsed().is_ok_and(|age| age >= grace));
+        if !settled || held(&path.join(CACHE_LOCK)) {
+            continue;
+        }
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => tracing::info!(
+                "removed the cache folder {} an earlier run left",
+                path.display()
+            ),
+            Err(error) => {
+                tracing::debug!("the cache folder {} stays: {error}", path.display());
+            }
+        }
+    }
+}
+
+/// Whether a run holds the lock file `lock`. A file that is not there is held by nobody; one
+/// that cannot be opened or asked counts as held, so that nothing in doubt is removed.
+fn held(lock: &Path) -> bool {
+    match File::open(lock) {
+        Ok(file) => file.try_lock().is_err(),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 impl CacheDir {
     fn create() -> std::io::Result<Self> {
-        Self::create_in(&std::env::temp_dir())
+        let parent = std::env::temp_dir();
+        sweep_stale(&parent, CACHE_GRACE);
+        Self::create_in(&parent)
     }
 
-    /// A fresh cache folder in `parent`, holding an empty `cache` folder.
+    /// A fresh cache folder in `parent`, holding an empty `cache` folder and the lock file
+    /// this run holds.
     fn create_in(parent: &Path) -> std::io::Result<Self> {
         let mut builder = tempfile::Builder::new();
-        builder.prefix("partitur-cef-");
+        builder.prefix(CACHE_PREFIX);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -724,7 +792,12 @@ impl CacheDir {
         }
         let dir = builder.tempdir_in(parent)?;
         std::fs::create_dir(dir.path().join("cache"))?;
-        Ok(Self { dir })
+        let lock = File::create(dir.path().join(CACHE_LOCK))?;
+        lock.try_lock().map_err(|error| match error {
+            TryLockError::Error(error) => error,
+            TryLockError::WouldBlock => std::io::ErrorKind::WouldBlock.into(),
+        })?;
+        Ok(Self { dir, _lock: lock })
     }
 
     fn path(&self) -> &Path {
@@ -944,7 +1017,13 @@ mod tests {
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name())
                 .collect();
-            assert_eq!(names, ["cache"], "a fresh folder holds only the cache");
+            let mut names = names;
+            names.sort();
+            assert_eq!(
+                names,
+                ["cache", "lock"],
+                "a fresh folder holds only the cache and its lock"
+            );
             assert_eq!(
                 std::fs::read_dir(cache.path().join("cache"))
                     .unwrap()
@@ -969,6 +1048,53 @@ mod tests {
             left_behind.join("cache/old").exists(),
             "another folder stays"
         );
+    }
+
+    #[test]
+    fn a_start_sweeps_the_folders_earlier_runs_left_and_no_others() {
+        let parent = tempfile::tempdir().unwrap();
+        let folder = |name: &str| {
+            let path = parent.path().join(name);
+            std::fs::create_dir_all(path.join("cache")).unwrap();
+            std::fs::write(path.join("cache/old"), b"storage").unwrap();
+            path
+        };
+        // Left by a run before the lock, by a run that was killed, and by a live run.
+        let unlocked = folder("partitur-cef-old");
+        let killed = folder("partitur-cef-killed");
+        std::fs::write(killed.join(CACHE_LOCK), b"").unwrap();
+        let live = CacheDir::create_in(parent.path()).unwrap();
+        let other = folder("another-program");
+        let file = parent.path().join("partitur-cef-file");
+        std::fs::write(&file, b"no folder").unwrap();
+
+        // Within the grace nothing goes, whatever its lock says.
+        sweep_stale(parent.path(), Duration::from_secs(3600));
+        assert!(unlocked.exists() && killed.exists() && live.path().exists());
+
+        sweep_stale(parent.path(), Duration::ZERO);
+        assert!(!unlocked.exists(), "a folder without a lock stayed");
+        assert!(!killed.exists(), "a folder nobody holds stayed");
+        assert!(
+            live.path().join("cache").exists(),
+            "a live run lost its cache"
+        );
+        assert!(other.join("cache/old").exists());
+        assert!(file.exists());
+        sweep_stale(&parent.path().join("missing"), Duration::ZERO);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_named_like_a_cache_folder_is_not_followed() {
+        let parent = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        std::fs::write(target.path().join("kept"), b"x").unwrap();
+        std::os::unix::fs::symlink(target.path(), parent.path().join("partitur-cef-link")).unwrap();
+
+        sweep_stale(parent.path(), Duration::ZERO);
+
+        assert!(target.path().join("kept").exists());
     }
 
     #[test]

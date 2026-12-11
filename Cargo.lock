@@ -4124,6 +4124,7 @@ dependencies = [
  "futures",
  "partitur-process",
  "partitur-widget-host",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "tempfile",

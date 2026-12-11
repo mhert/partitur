@@ -44,16 +44,17 @@
 //!
 //! Dropping the host sends [`ToEngine::Shutdown`] and gives the helper [`Patience::close`] to
 //! exit; a restart under way is broken off. A helper still running then has its whole process
-//! tree ended. A helper that exited in order after that shutdown is the one never ended again,
-//! since its pid may already name another process; a failed start's helper is ended like a
-//! crashed one. Every wait for a helper's threads is bounded, since a process the helper
+//! tree ended. A helper that exited in order after that shutdown, with exit code 0, is the one
+//! never ended again; a failed start's helper is ended like a crashed one. On Unix a helper's
+//! exit is looked at without reaping it, so its process group is always signalled while the
+//! helper's pid is still its own, and only then is the helper reaped. Every wait for a helper's threads is bounded, since a process the helper
 //! left behind may hold its pipes open.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -68,8 +69,8 @@ use partitur_widget_host::{
 use thiserror::Error;
 
 use crate::protocol::{
-    FrameRegions, FromEngine, NO_PROBE, NO_SANDBOX, PROBE_FAILED, ProtocolError, ToEngine, VERSION,
-    read_from_engine, write_to_engine,
+    FrameRegions, FromEngine, NO_PROBE, NO_SANDBOX, PACKAGE, PROBE_FAILED, ProtocolError, ToEngine,
+    VERSION, read_from_engine, write_to_engine,
 };
 
 /// How often the supervisor looks whether the running helper exited.
@@ -368,12 +369,13 @@ struct Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        // A helper that crashed or exited unasked may leave its children behind, and the group's
-        // id cannot name another group while any of them lives. A helper that exited in order
-        // after a shutdown leaves none, and its reaped pid may already name another process.
-        if !self.orderly
-            && let Err(error) = kill_tree(&mut self.child)
-        {
+        // A helper that crashed or exited unasked may leave its children behind. Its exit was
+        // only looked at, never waited for, so its pid still names it and its group is
+        // signalled before it is reaped. A helper that exited in order after a shutdown leaves
+        // no children and is only reaped.
+        if self.orderly {
+            let _ = self.child.try_wait();
+        } else if let Err(error) = kill_tree(&mut self.child) {
             tracing::warn!(%error, "the widget engine's processes may not have ended");
         }
         wait_for_threads(&self.threads, LINGER);
@@ -519,7 +521,7 @@ impl Supervisor {
                 // The running helper's reader ended: its output closed or broke.
                 Some(_) => true,
                 None => exited(&mut engine.child)
-                    .inspect(|status| tracing::warn!("the widget engine exited: {status}"))
+                    .inspect(|exit| tracing::warn!("the widget engine exited: {exit}"))
                     .is_some(),
             };
             if !crashed {
@@ -573,7 +575,10 @@ impl Supervisor {
             // The writer ends once the queue closes, after the commands still in it.
             let _ = commands.send(ToEngine::Shutdown);
         }
-        engine.orderly = wait_for_exit(&mut engine.child, self.patience.close).is_some();
+        // Only a helper that ended with 0 shut CEF down itself; one that gave up on CEF
+        // (`HUNG`) or failed while closing may have left CEF's processes behind.
+        engine.orderly =
+            wait_for_exit(&mut engine.child, self.patience.close) == Some(Exit(Some(0)));
     }
 }
 
@@ -652,7 +657,19 @@ fn greeting(first: Result<Option<FromEngine>, ProtocolError>) -> Result<bool, En
         Ok(Some(FromEngine::Hello {
             version: VERSION,
             sandboxed,
-        })) => Ok(sandboxed),
+            package,
+        })) => {
+            if package != PACKAGE {
+                // The protocol version is raised by hand, so only this tells a helper of
+                // another build, as a development build may leave one behind.
+                tracing::warn!(
+                    helper = %package,
+                    host = PACKAGE,
+                    "the widget engine was built from another version of Partitur"
+                );
+            }
+            Ok(sandboxed)
+        }
         Ok(Some(FromEngine::Hello { version, .. })) => Err(EngineError::Version(version)),
         Ok(Some(_)) => Err(EngineError::NoHello("it spoke before its hello".into())),
         Ok(None) => Err(EngineError::NoHello("it ended before its hello".into())),
@@ -716,13 +733,53 @@ fn forward_log(stderr: impl Read) {
     }
 }
 
-/// How `child` exited, if it has.
-fn exited(child: &mut Child) -> Option<ExitStatus> {
-    child.try_wait().ok().flatten()
+/// How a helper exited: with this code, or with none when a signal ended it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Exit(Option<i32>);
+
+impl std::fmt::Display for Exit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(code) => write!(f, "exit code {code}"),
+            None => f.write_str("ended by a signal"),
+        }
+    }
+}
+
+/// How `child` exited, if it has. On Unix it is looked at without being waited for: until it is
+/// reaped its pid, and with it the id of its process group, stays taken, so the group can still
+/// be signalled and no other process can be met under that id. Dropping its [`Engine`] reaps
+/// it.
+#[cfg(unix)]
+fn exited(child: &mut Child) -> Option<Exit> {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    match waitid(WaitId::Pid(Pid::from_child(child)), options) {
+        Ok(Some(status)) => Some(Exit(status.exit_status())),
+        Ok(None) => None,
+        // It was waited for already; the status kept from then says how it exited.
+        Err(_) => child
+            .try_wait()
+            .ok()
+            .flatten()
+            .map(|status| Exit(status.code())),
+    }
+}
+
+/// How `child` exited, if it has. The handle `child` holds keeps its process id from naming
+/// another process, so here nothing is lost by reaping it.
+#[cfg(not(unix))]
+fn exited(child: &mut Child) -> Option<Exit> {
+    child
+        .try_wait()
+        .ok()
+        .flatten()
+        .map(|status| Exit(status.code()))
 }
 
 /// Waits up to `patience` for `child` to exit, and says how it did.
-fn wait_for_exit(child: &mut Child, patience: Duration) -> Option<ExitStatus> {
+fn wait_for_exit(child: &mut Child, patience: Duration) -> Option<Exit> {
     let deadline = Instant::now() + patience;
     loop {
         let status = exited(child);
@@ -735,7 +792,7 @@ fn wait_for_exit(child: &mut Child, patience: Duration) -> Option<ExitStatus> {
 
 /// Whether `child`, whose start failed, exits within [`EXIT`] with [`PROBE_FAILED`].
 fn probe_failed(child: &mut Child) -> bool {
-    wait_for_exit(child, EXIT).and_then(|status| status.code()) == Some(PROBE_FAILED)
+    wait_for_exit(child, EXIT) == Some(Exit(Some(PROBE_FAILED)))
 }
 
 /// Waits up to `patience` for every one of `threads` to finish. One still running then is left
@@ -863,7 +920,20 @@ mod tests {
 
     #[test]
     fn the_first_message_decides_the_start() {
-        let hello = |version, sandboxed| Ok(Some(FromEngine::Hello { version, sandboxed }));
+        let hello = |version, sandboxed| {
+            Ok(Some(FromEngine::Hello {
+                version,
+                sandboxed,
+                package: PACKAGE.into(),
+            }))
+        };
+        // A helper of another build is greeted all the same; the difference is only logged.
+        let stale = Ok(Some(FromEngine::Hello {
+            version: VERSION,
+            sandboxed: true,
+            package: String::new(),
+        }));
+        assert_eq!(greeting(stale), Ok(true));
         assert_eq!(greeting(hello(VERSION, true)), Ok(true));
         assert_eq!(greeting(hello(VERSION, false)), Ok(false));
         assert_eq!(
@@ -971,6 +1041,7 @@ mod tests {
         let late_hello = FromEngine::Hello {
             version: VERSION,
             sandboxed: true,
+            package: crate::protocol::PACKAGE.into(),
         };
         shared.deliver(late_hello, 1);
         assert_eq!(received(&mut events), []);
@@ -1176,6 +1247,7 @@ mod tests {
         let hello = FromEngine::Hello {
             version: VERSION,
             sandboxed: true,
+            package: crate::protocol::PACKAGE.into(),
         };
         write_from_engine(&mut output, &hello).unwrap();
         let message = FromEngine::Message {
@@ -1244,9 +1316,47 @@ mod tests {
             .unwrap()
             .read_to_string(&mut member)
             .unwrap_or_default();
-        // The leader exits once it has named the member; reap it, as the exit poll does.
+        // The leader exits once it has named the member; its exit is seen, as the exit poll does.
         assert!(wait_for_exit(&mut leader, Duration::from_secs(10)).is_some());
         (leader, member.trim().to_owned())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exit_is_seen_without_reaping_the_helper() {
+        let mut child = shell("exit 7");
+        let pid = child.id().to_string();
+
+        assert_eq!(
+            wait_for_exit(&mut child, Duration::from_secs(10)),
+            Some(Exit(Some(7)))
+        );
+        // Still a process of that id, so its group can be signalled without meeting another.
+        assert!(partitur_process::testing::alive(&pid));
+        assert_eq!(exited(&mut child), Some(Exit(Some(7))));
+
+        drop(Engine {
+            child,
+            threads: Vec::new(),
+            orderly: true,
+        });
+        assert!(!partitur_process::testing::alive(&pid), "it was not reaped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_ended_by_a_signal_or_reaped_already_still_says_how_it_exited() {
+        let mut killed = shell("kill -KILL $$");
+        assert_eq!(
+            wait_for_exit(&mut killed, Duration::from_secs(10)),
+            Some(Exit(None))
+        );
+        assert_eq!(Exit(None).to_string(), "ended by a signal");
+        assert_eq!(Exit(Some(3)).to_string(), "exit code 3");
+
+        let mut reaped = shell("exit 5");
+        reaped.wait().unwrap();
+        assert_eq!(exited(&mut reaped), Some(Exit(Some(5))));
     }
 
     #[cfg(unix)]

@@ -5,8 +5,8 @@
 //! The reader, `widget-engine-in`, decodes each [`ToEngine`] and queues it for the UI thread as a
 //! [`Command`], which posts the task that carries it out there. When its input ends, or cannot be
 //! read, it queues [`Command::Shutdown`] and gives CEF [`CLOSE_PATIENCE`] to shut down; a helper
-//! still running then ends itself with exit code 0. So the helper never outlives Partitur, even
-//! when CEF hangs.
+//! still running then ends itself with the exit code [`HUNG`], which Partitur can tell from a
+//! clean exit. So the helper never outlives Partitur, even when CEF hangs.
 //!
 //! The protocol does not stay on file descriptor 1. Every process CEF starts (the zygote, the
 //! utility processes and the renderers forked from the zygote) inherits it, and a single stray
@@ -38,7 +38,7 @@ use std::thread::{self, JoinHandle};
 
 use partitur_widget_host::{LatestFrame, ViewId};
 use partitur_widgets::protocol::{
-    FromEngine, ProtocolError, ToEngine, frame_regions, read_to_engine, write_from_engine,
+    FromEngine, HUNG, ProtocolError, ToEngine, frame_regions, read_to_engine, write_from_engine,
 };
 
 use crate::engine::{CLOSE_PATIENCE, Commands};
@@ -105,7 +105,7 @@ pub(crate) fn reader(commands: Commands) -> io::Result<JoinHandle<()>> {
                 "CEF did not shut down within {CLOSE_PATIENCE:?} of the end of the input; the \
                  widget engine ends itself"
             );
-            std::process::exit(0);
+            std::process::exit(HUNG);
         })
 }
 
@@ -234,6 +234,7 @@ mod tests {
         out.send(Out::Event(FromEngine::Hello {
             version: 1,
             sandboxed: true,
+            package: partitur_widgets::protocol::PACKAGE.into(),
         }))
         .unwrap();
         out.send(Out::Frame(view, latest.clone())).unwrap();
@@ -252,6 +253,7 @@ mod tests {
                 FromEngine::Hello {
                     version: 1,
                     sandboxed: true,
+                    package: partitur_widgets::protocol::PACKAGE.into(),
                 },
                 FromEngine::Frame(FrameRegions {
                     view,
@@ -289,6 +291,7 @@ mod tests {
         let hello = FromEngine::Hello {
             version: 1,
             sandboxed: true,
+            package: partitur_widgets::protocol::PACKAGE.into(),
         };
         if std::env::var_os(REDIRECT_CHILD).is_some() {
             #[cfg(target_os = "linux")]
@@ -382,6 +385,7 @@ mod tests {
         out.send(Out::Event(FromEngine::Hello {
             version: 1,
             sandboxed: false,
+            package: partitur_widgets::protocol::PACKAGE.into(),
         }))
         .unwrap();
         write_out(&mut Broken, &outgoing);

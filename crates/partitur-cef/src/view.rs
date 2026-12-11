@@ -64,6 +64,16 @@ use cef::{
     wrap_life_span_handler, wrap_load_handler, wrap_render_handler, wrap_request_handler,
     wrap_resource_request_handler,
 };
+use cef::{
+    ContextMenuHandler, ContextMenuParams, DownloadHandler, ImplContextMenuHandler,
+    ImplDownloadHandler, ImplJsdialogCallback, ImplJsdialogHandler, ImplMediaAccessCallback,
+    ImplMenuModel, ImplPermissionHandler, ImplPermissionPromptCallback, ImplRunContextMenuCallback,
+    JsdialogCallback, JsdialogHandler, JsdialogType, MediaAccessCallback, MenuModel,
+    PermissionHandler, PermissionPromptCallback, PermissionRequestResult, RunContextMenuCallback,
+    WrapContextMenuHandler, WrapDownloadHandler, WrapJsdialogHandler, WrapPermissionHandler,
+    wrap_context_menu_handler, wrap_download_handler, wrap_jsdialog_handler,
+    wrap_permission_handler,
+};
 use partitur_widget_host::WidgetTheme;
 use partitur_widget_host::{LatestFrame, Region, ViewId, WidgetCursor, WidgetInput, WidgetPage};
 use partitur_widgets::protocol::FromEngine;
@@ -1081,6 +1091,130 @@ wrap_display_handler! {
     }
 }
 
+// A widget is a picture of a page inside the transcript, not a browser: it is given no camera,
+// microphone or other permission, downloads nothing, and opens neither a dialog nor a menu, none
+// of which Partitur could show or the user could answer.
+
+wrap_permission_handler! {
+    struct DenyPermissions;
+
+    impl PermissionHandler {
+        fn on_request_media_access_permission(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _requesting_origin: Option<&CefString>,
+            _requested_permissions: u32,
+            callback: Option<&mut MediaAccessCallback>,
+        ) -> c_int {
+            if let Some(callback) = callback {
+                callback.cancel();
+            }
+            // Handled: the request was answered here.
+            1
+        }
+
+        fn on_show_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            _prompt_id: u64,
+            _requesting_origin: Option<&CefString>,
+            _requested_permissions: u32,
+            callback: Option<&mut PermissionPromptCallback>,
+        ) -> c_int {
+            if let Some(callback) = callback {
+                callback.cont(PermissionRequestResult::DENY);
+            }
+            1
+        }
+    }
+}
+
+wrap_download_handler! {
+    struct DenyDownloads;
+
+    impl DownloadHandler {
+        fn can_download(
+            &self,
+            _browser: Option<&mut Browser>,
+            _url: Option<&CefString>,
+            _request_method: Option<&CefString>,
+        ) -> c_int {
+            0
+        }
+    }
+}
+
+wrap_jsdialog_handler! {
+    struct DenyDialogs;
+
+    impl JsdialogHandler {
+        fn on_jsdialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            _origin_url: Option<&CefString>,
+            _dialog_type: JsdialogType,
+            _message_text: Option<&CefString>,
+            _default_prompt_text: Option<&CefString>,
+            _callback: Option<&mut JsdialogCallback>,
+            suppress_message: Option<&mut c_int>,
+        ) -> c_int {
+            // Suppressed and not handled: the script goes on as if the dialog was dismissed.
+            if let Some(suppress) = suppress_message {
+                *suppress = 1;
+            }
+            0
+        }
+
+        fn on_before_unload_dialog(
+            &self,
+            _browser: Option<&mut Browser>,
+            _message_text: Option<&CefString>,
+            _is_reload: c_int,
+            callback: Option<&mut JsdialogCallback>,
+        ) -> c_int {
+            // A page cannot hold its view open by asking whether to leave.
+            if let Some(callback) = callback {
+                callback.cont(1, None);
+            }
+            1
+        }
+    }
+}
+
+wrap_context_menu_handler! {
+    struct DenyContextMenus;
+
+    impl ContextMenuHandler {
+        fn on_before_context_menu(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _params: Option<&mut ContextMenuParams>,
+            model: Option<&mut MenuModel>,
+        ) {
+            // An empty menu is not shown.
+            if let Some(model) = model {
+                model.clear();
+            }
+        }
+
+        fn run_context_menu(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _params: Option<&mut ContextMenuParams>,
+            _model: Option<&mut MenuModel>,
+            callback: Option<&mut RunContextMenuCallback>,
+        ) -> c_int {
+            if let Some(callback) = callback {
+                callback.cancel();
+            }
+            1
+        }
+    }
+}
+
 wrap_client! {
     struct ViewClient {
         render: RenderHandler,
@@ -1109,6 +1243,22 @@ wrap_client! {
 
         fn display_handler(&self) -> Option<DisplayHandler> {
             Some(self.display.clone())
+        }
+
+        fn permission_handler(&self) -> Option<PermissionHandler> {
+            Some(DenyPermissions::new())
+        }
+
+        fn download_handler(&self) -> Option<DownloadHandler> {
+            Some(DenyDownloads::new())
+        }
+
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> {
+            Some(DenyDialogs::new())
+        }
+
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> {
+            Some(DenyContextMenus::new())
         }
     }
 }

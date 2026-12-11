@@ -17,9 +17,11 @@
 //! A stream that ends between messages is a clean end ([`None`]); one that ends inside a message
 //! is [`ProtocolError::Truncated`].
 //!
-//! The helper's first event is [`FromEngine::Hello`], naming the [`VERSION`] it speaks. It also
-//! understands two switches of its own, [`NO_SANDBOX`] and [`NO_PROBE`], and exits with
-//! [`PROBE_FAILED`] when its sandbox probe failed without aborting.
+//! The helper's first event is [`FromEngine::Hello`], naming the [`VERSION`] it speaks and the
+//! [`PACKAGE`] it was built from. It also understands two switches of its own, [`NO_SANDBOX`]
+//! and [`NO_PROBE`], and refuses any other with [`BAD_USAGE`]. It exits with [`PROBE_FAILED`]
+//! when its sandbox probe failed without aborting, and with [`HUNG`] when it had to end itself
+//! because CEF did not shut down.
 
 use std::io::{self, Read, Write};
 
@@ -33,11 +35,23 @@ use thiserror::Error;
 /// The version of this protocol, which the helper reports in its [`FromEngine::Hello`].
 pub const VERSION: u32 = 1;
 
+/// The version of the package this side of the protocol was built from. [`VERSION`] is raised
+/// by hand, so a helper left over from an earlier build may speak the same protocol version and
+/// still differ; its [`FromEngine::Hello`] names its package so that this is noticed.
+pub const PACKAGE: &str = env!("CARGO_PKG_VERSION");
+
 /// The longest message accepted or written, counting its kind byte and body.
 pub const MAX_MESSAGE: u32 = 64 * 1024 * 1024;
 
 /// The helper's exit code when its sandbox probe failed without aborting.
 pub const PROBE_FAILED: i32 = 3;
+
+/// The helper's exit code when it was started with a switch it does not know.
+pub const BAD_USAGE: i32 = 2;
+
+/// The helper's exit code when CEF did not shut down in time and the helper ended itself, so
+/// that Partitur can tell that from a clean exit: processes CEF started may be left.
+pub const HUNG: i32 = 4;
 
 /// The helper's switch to run without the sandbox.
 pub const NO_SANDBOX: &str = "--no-sandbox";
@@ -160,6 +174,8 @@ pub enum FromEngine {
         version: u32,
         /// Whether it runs in CEF's sandbox.
         sandboxed: bool,
+        /// The [`PACKAGE`] it was built from; empty from a helper too old to say.
+        package: String,
     },
     /// A view painted.
     Frame(FrameRegions),
@@ -478,17 +494,42 @@ impl From<WireToEngine> for ToEngine {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum WireFromEngine {
-    Hello { version: u32, sandboxed: bool },
-    Cursor { view: u64, cursor: WireCursor },
-    Message { view: u64, json: String },
-    OpenLink { view: u64, url: String },
-    Failed { view: u64, error: String },
+    Hello {
+        version: u32,
+        sandboxed: bool,
+        #[serde(default)]
+        package: String,
+    },
+    Cursor {
+        view: u64,
+        cursor: WireCursor,
+    },
+    Message {
+        view: u64,
+        json: String,
+    },
+    OpenLink {
+        view: u64,
+        url: String,
+    },
+    Failed {
+        view: u64,
+        error: String,
+    },
 }
 
 impl From<WireFromEngine> for FromEngine {
     fn from(message: WireFromEngine) -> Self {
         match message {
-            WireFromEngine::Hello { version, sandboxed } => Self::Hello { version, sandboxed },
+            WireFromEngine::Hello {
+                version,
+                sandboxed,
+                package,
+            } => Self::Hello {
+                version,
+                sandboxed,
+                package,
+            },
             WireFromEngine::Cursor { view, cursor } => Self::Cursor {
                 view: ViewId(view),
                 cursor: cursor.into(),
@@ -651,9 +692,14 @@ pub fn write_from_engine(out: &mut impl Write, message: &FromEngine) -> Result<(
             }
             return write_message(out, FRAME, &frame_body(frame));
         }
-        FromEngine::Hello { version, sandboxed } => WireFromEngine::Hello {
+        FromEngine::Hello {
+            version,
+            sandboxed,
+            package,
+        } => WireFromEngine::Hello {
             version: *version,
             sandboxed: *sandboxed,
+            package: package.clone(),
         },
         FromEngine::Cursor { view, cursor } => WireFromEngine::Cursor {
             view: view.0,
@@ -1001,10 +1047,12 @@ mod tests {
             FromEngine::Hello {
                 version: VERSION,
                 sandboxed: true,
+                package: PACKAGE.into(),
             },
             FromEngine::Hello {
                 version: 2,
                 sandboxed: false,
+                package: PACKAGE.into(),
             },
             FromEngine::Frame(FrameRegions {
                 view: VIEW,
@@ -1514,6 +1562,7 @@ mod tests {
         let hello = FromEngine::Hello {
             version: VERSION,
             sandboxed: true,
+            package: PACKAGE.into(),
         };
         assert_eq!(hello.view(), None);
     }

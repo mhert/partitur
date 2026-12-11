@@ -67,19 +67,49 @@ pub fn subprocess() -> Option<i32> {
     engine::subprocess()
 }
 
+/// How [`serve`] runs CEF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ServeOptions {
+    /// Whether CEF runs in the OS process sandbox.
+    pub sandbox: bool,
+    /// Whether CEF is probed before the engine says hello: on Linux only a sandboxed start is,
+    /// on macOS every start, with the sandbox or without it.
+    pub probe: bool,
+}
+
+impl Default for ServeOptions {
+    /// With the sandbox and the probe, as a first start runs.
+    fn default() -> Self {
+        Self {
+            sandbox: true,
+            probe: true,
+        }
+    }
+}
+
 /// Runs the widget engine on this thread, which must be the process's main thread, until
 /// Partitur shuts it down or its standard input ends, and returns the process's exit code: `0`,
 /// `1` when CEF did not start, or `partitur_widgets::protocol::PROBE_FAILED` when the sandbox
-/// probe failed. CEF runs in the OS process sandbox when `sandbox` holds. When `probe` holds too,
-/// the sandbox is probed first on Linux, and on macOS every start is probed, with the sandbox or
-/// without it; a probe without the sandbox that fails ends with `1`.
-pub fn serve(sandbox: bool, probe: bool) -> i32 {
-    engine::serve(sandbox, probe)
+/// probe failed; a probe without the sandbox that fails ends with `1`. A helper whose CEF does
+/// not shut down ends itself with `partitur_widgets::protocol::HUNG` instead of returning.
+pub fn serve(options: ServeOptions) -> i32 {
+    engine::serve(options)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_start_is_sandboxed_and_probed() {
+        assert_eq!(
+            ServeOptions::default(),
+            ServeOptions {
+                sandbox: true,
+                probe: true
+            }
+        );
+    }
 
     #[test]
     fn a_normal_process_is_no_subprocess() {

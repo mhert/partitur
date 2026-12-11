@@ -121,6 +121,7 @@ impl Fake {
         self.send(&FromEngine::Hello {
             version,
             sandboxed: self.sandboxed,
+            package: partitur_widgets::protocol::PACKAGE.into(),
         });
     }
 

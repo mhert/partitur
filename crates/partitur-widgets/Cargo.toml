@@ -18,6 +18,11 @@ thiserror.workspace = true
 futures = { workspace = true, features = ["std"] }
 tracing.workspace = true
 
+# Looks at an exited helper without reaping it, so its process group is signalled while its pid
+# is still its own.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
 [dev-dependencies]
 # Enables the stand-ins and test helpers for this crate's tests.
 partitur-process = { workspace = true, features = ["testing"] }
