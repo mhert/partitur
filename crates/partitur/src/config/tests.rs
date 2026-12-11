@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use directories::BaseDirs;
-use partitur_backend_acp::{ADAPTER_COMMAND, AcpConfig, ThinkingDisplay};
+use partitur_backend_acp::{ADAPTER_COMMAND, AcpConfig, AgentKind, ThinkingDisplay};
 use partitur_core::{
     BackendId, BackendInfo, LinkOpenerError, NotifyEvent, NotifyEventError, PatternError,
     SessionFailure, SettingError,
@@ -126,6 +126,7 @@ fn the_launcher_wraps_the_adapter_command() {
         env: vec![("CLAUDE_CONFIG_DIR".to_owned(), "/c".to_owned())],
         thinking_display: ThinkingDisplay::Omitted,
         instructions_dir: Some(PathBuf::from("/i")),
+        agent: Some(AgentKind::Claude),
     };
 
     let wrapped = with_launcher(acp, Path::new("/l/partitur.exe"));
@@ -141,6 +142,7 @@ fn the_launcher_wraps_the_adapter_command() {
     );
     assert_eq!(wrapped.thinking_display, ThinkingDisplay::Omitted);
     assert_eq!(wrapped.instructions_dir, Some(PathBuf::from("/i")));
+    assert_eq!(wrapped.agent, Some(AgentKind::Claude));
 }
 
 #[test]
@@ -1702,4 +1704,25 @@ fn a_command_with_a_folder_or_the_default_adapter_is_always_found() {
         None
     ));
     assert!(command_found(&entry(ADAPTER_COMMAND, &[]), &lookup, None));
+}
+
+#[test]
+fn a_backend_is_told_its_agent_by_the_configured_command() {
+    let config = config_of(&[
+        ("claude", entry("claude-agent-acp", &[])),
+        ("copilot", entry("/opt/bin/copilot", &["--acp"])),
+        ("wrapped", entry("/opt/my-agent", &[])),
+    ]);
+    let launch = Launch {
+        launcher: Some(PathBuf::from("/l/partitur.exe")),
+        instructions: None,
+    };
+
+    let each = resolve_each(&config, &Lookup::default(), &home(), &[], None, &launch);
+
+    let agent = |name: &str| each[&id(name)].as_ref().unwrap().agent;
+    // Neither `npx`, which the default adapter falls back to, nor the launcher hides it.
+    assert_eq!(agent("claude"), Some(AgentKind::Claude));
+    assert_eq!(agent("copilot"), Some(AgentKind::Copilot));
+    assert_eq!(agent("wrapped"), None);
 }

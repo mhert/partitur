@@ -7,6 +7,7 @@ mod permissions;
 mod protocol;
 mod runtime;
 
+pub use agent::AgentKind;
 #[doc(hidden)]
 pub use agent::copilot::INSTRUCTIONS_DIRS_VAR;
 pub use map::{

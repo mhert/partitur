@@ -36,8 +36,9 @@
 //! - [`AgentProfile::initialize_meta`]: the `initialize` carries the opt-in ([`opt_in`]), the
 //!   `_meta` of the client capabilities that asks Copilot for its session events.
 //!
-//! Those two go out before the agent says who it is, so every agent gets them
-//! ([`crate::agent::process_env`], [`crate::agent::initialize_meta`]), and one that is not
+//! Those two go out before the agent says who it is, so a backend known to run Copilot gets
+//! them, and so does one whose agent is not known
+//! ([`crate::agent::process_env`], [`crate::agent::initialize_meta`]); one that is not
 //! Copilot ignores them. Where that and the agent's own profile disagree,
 //! what was decided before `initialize` stands for the process it was decided for, and
 //! everything after the answer follows the profile. The restart's arguments are the backend's

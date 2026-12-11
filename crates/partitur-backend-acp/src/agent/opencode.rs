@@ -51,10 +51,11 @@
 //! A subagent's permission requests arrive on its parent's session, also after that answer. A
 //! rejected permission ends opencode's turn as cancelled, which is opencode's own behaviour.
 //!
-//! The environment goes out before the agent says who it is, so every agent's process gets
-//! [`CONFIG_CONTENT_VAR`], with the session's tools URL in it ([`crate::agent::process_env`]),
-//! and so does every command it runs; one that is not opencode is expected to ignore it. An
-//! empty or blank configured value counts as none.
+//! The environment goes out before the agent says who it is. [`CONFIG_CONTENT_VAR`] carries
+//! the session's tools URL and token, so it goes only to a process whose backend is known to
+//! run opencode, and to one whose agent is not known ([`crate::agent::process_env`]), and
+//! with it to every command that process runs; one that is not opencode is expected to
+//! ignore it. An empty or blank configured value counts as none.
 
 use std::path::Path;
 

@@ -40,7 +40,7 @@ use agent_client_protocol::{Agent, Client, ConnectTo, UntypedMessage};
 use partitur_core::{PermissionOptionId, SessionSetup, ToolEndpoint};
 use tokio::sync::mpsc;
 
-use crate::agent::{dropped, for_agent, initialize_meta, restart_args};
+use crate::agent::{AgentKind, dropped, for_agent, initialize_meta, restart_args, start_args};
 use crate::connection::{
     Ending, Gate, Open, Opening, SessionCommand, SessionStart, Shared, ask_permission,
     ending_event, follow, forward, forward_vendor, list_widget_tools, settle_refusal, transport,
@@ -110,6 +110,8 @@ struct V2Client {
     opening: Arc<Opening>,
     /// The arguments the agent process was started with.
     args: Arc<[String]>,
+    /// The agent the backend runs, when it is known before the agent says.
+    agent: Option<AgentKind>,
 }
 
 impl ConnectTo<Agent> for V2Client {
@@ -121,6 +123,7 @@ impl ConnectTo<Agent> for V2Client {
             shared,
             opening,
             args,
+            agent: known,
         } = self;
         let notifications = Arc::clone(&shared);
         let permission_requests = Arc::clone(&shared);
@@ -156,7 +159,10 @@ impl ConnectTo<Agent> for V2Client {
                 agent_client_protocol::on_receive_request!(),
             )
             .connect_with(agent, async |cx: ConnectionTo<Agent>| {
-                let initialized = cx.send_request(initialize_request()).block_task().await?;
+                let initialized = cx
+                    .send_request(initialize_request(known))
+                    .block_task()
+                    .await?;
                 let profile = for_agent(Some(initialized.info.name.as_str()));
                 tracing::debug!(profile = profile.label(), "agent profile");
                 *lock(&shared.profile) = profile;
@@ -181,18 +187,56 @@ impl ConnectTo<Agent> for V2Client {
     }
 }
 
-/// The v2 `initialize`. It carries the `_meta` keys decided before the agent is known
-/// ([`initialize_meta`]): the connector reuses the connection for the v1 client only when the
-/// v1 `initialize` is this one, and that one carries them too. Each agent is expected to
-/// ignore the keys of the other profiles, as it is the other profiles' process environment,
-/// which every agent's process and the commands it runs inherit (opencode's
-/// `OPENCODE_CONFIG_CONTENT` with that session's tools URL among it).
-pub(crate) fn initialize_request() -> InitializeRequest {
+/// The v2 `initialize` of a backend running `agent`. It carries the `_meta` keys decided
+/// before the agent answers ([`initialize_meta`]): those of the backend's profile, or of every
+/// profile when its agent is not known, each agent being expected to ignore the others'. The
+/// connector reuses the connection for the v1 client only when the v1 `initialize` is this
+/// one, and that one carries them too.
+pub(crate) fn initialize_request(agent: Option<AgentKind>) -> InitializeRequest {
     InitializeRequest::new(
         ProtocolVersion::V2,
         Implementation::new("partitur", env!("CARGO_PKG_VERSION")),
     )
-    .capabilities(schema::ClientCapabilities::new().meta(initialize_meta()))
+    .capabilities(schema::ClientCapabilities::new().meta(initialize_meta(agent)))
+}
+
+/// How often an agent's process was started again for other arguments, at most once.
+#[derive(Debug, Default)]
+struct Restarts {
+    /// Whether the one restart was used.
+    used: bool,
+}
+
+/// What follows a connection that ended.
+#[derive(Debug)]
+enum Next {
+    /// The agent is started again with these arguments.
+    Restart(Vec<String>),
+    /// The session ended like this.
+    Ended(Result<Ending, agent_client_protocol::Error>),
+}
+
+impl Restarts {
+    /// What follows a connection that went as `connected` says and whose command loop ended
+    /// with `ending`. An agent that asked for other arguments ([`Ending::Restart`]) is started
+    /// again, its discarded process's exit, however it went, being no ending of the session.
+    /// It is started again once only: every start costs a process, so a second request ends
+    /// the session with an internal error instead.
+    fn next(
+        &mut self,
+        connected: Result<(), agent_client_protocol::Error>,
+        ending: Ending,
+    ) -> Next {
+        match ending {
+            Ending::Restart(args) if !self.used => {
+                self.used = true;
+                Next::Restart(args)
+            }
+            Ending::Restart(_) => Next::Ended(Err(agent_client_protocol::Error::internal_error()
+                .data("the agent asked to be started again a second time"))),
+            ending => Next::Ended(connected.map(|()| ending)),
+        }
+    }
 }
 
 /// Runs one session from spawning its adapter until its connection ends, then reports how
@@ -215,7 +259,7 @@ pub(crate) fn initialize_request() -> InitializeRequest {
 /// [`Ending::Restart`], the adapter is started once more with the arguments it carries, and the
 /// session is opened on that process.
 pub(crate) async fn run_session(
-    mut config: Arc<AcpConfig>,
+    config: Arc<AcpConfig>,
     start: SessionStart,
     commands: mpsc::UnboundedReceiver<SessionCommand>,
     reporter: Reporter,
@@ -259,12 +303,23 @@ pub(crate) async fn run_session(
         uninstructed || !written,
         commands,
     ));
+    // An agent known before it starts is started with what it would be started again with.
+    let mut args = start_args(&config, role, opening.uninstructed, &config.args)
+        .unwrap_or_else(|| config.args.clone());
+    let mut restarts = Restarts::default();
     let result = loop {
+        if args != config.args {
+            tracing::info!(%session, "starting the orchestrator's agent without editing tools");
+        }
         let (v2, v1) = (Arc::clone(&v2), Arc::clone(&v1));
         let (v2_opening, v1_opening) = (Arc::clone(&opening), Arc::clone(&opening));
-        let args: Arc<[String]> = config.args.clone().into();
-        let v2_args = Arc::clone(&args);
-        let spawned = Arc::clone(&config);
+        let spawned = Arc::new(AcpConfig {
+            args: args.clone(),
+            ..AcpConfig::clone(&config)
+        });
+        let agent = spawned.agent;
+        let started: Arc<[String]> = args.into();
+        let v2_args = Arc::clone(&started);
         let tools = opening.tools.clone();
         let instructions = instructions.clone();
         let connected = Client
@@ -273,24 +328,20 @@ pub(crate) async fn run_session(
                 shared: Arc::clone(&v2),
                 opening: Arc::clone(&v2_opening),
                 args: Arc::clone(&v2_args),
+                agent,
             })
             .with_v1(move || V1Client {
                 shared: Arc::clone(&v1),
                 opening: Arc::clone(&v1_opening),
-                args: Arc::clone(&args),
+                args: Arc::clone(&started),
+                agent,
             })
             .connect_to(move || transport(&spawned, role, &tools, instructions.as_deref()))
             .await;
-        // The discarded process's exit, however it went, is no ending of the session.
-        let ending = opening.ending();
-        let Ending::Restart(args) = ending else {
-            break connected.map(|()| ending);
-        };
-        tracing::info!(%session, "restarting the orchestrator's agent without editing tools");
-        config = Arc::new(AcpConfig {
-            args,
-            ..AcpConfig::clone(&config)
-        });
+        match restarts.next(connected, opening.ending()) {
+            Next::Restart(next) => args = next,
+            Next::Ended(result) => break result,
+        }
     };
     if let Some(folder) = folder {
         remove_connection_folder(folder).await;
@@ -446,7 +497,12 @@ impl Protocol for V2 {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic
+    )]
 
     use super::*;
     use crate::agent::AgentProfile;
@@ -513,5 +569,42 @@ mod tests {
         let new = new_session_request(cwd.clone(), Vec::new(), None);
         let resume = resume_session_request(id(), cwd, Vec::new(), None);
         assert_eq!((new.meta, resume.meta), (None, None));
+    }
+
+    #[test]
+    fn an_agent_that_needs_other_arguments_is_started_again_with_them() {
+        let mut restarts = Restarts::default();
+
+        let next = restarts.next(Ok(()), Ending::Restart(vec!["second".to_owned()]));
+
+        assert!(matches!(next, Next::Restart(args) if args == ["second"]));
+        let closed = restarts.next(Ok(()), Ending::Closed);
+        assert!(matches!(closed, Next::Ended(Ok(Ending::Closed))));
+    }
+
+    #[test]
+    fn an_agent_is_started_again_only_once() {
+        let again = || Ending::Restart(vec!["again".to_owned()]);
+        let mut restarts = Restarts::default();
+        assert!(matches!(restarts.next(Ok(()), again()), Next::Restart(_)));
+
+        let second = restarts.next(Ok(()), again());
+
+        let Next::Ended(Err(error)) = second else {
+            panic!("{second:?}");
+        };
+        assert!(format!("{error:?}").contains("started again"), "{error:?}");
+        assert!(matches!(
+            restarts.next(Ok(()), again()),
+            Next::Ended(Err(_))
+        ));
+    }
+
+    #[test]
+    fn a_connection_that_failed_ends_the_session_with_its_error() {
+        let failed = Err(agent_client_protocol::Error::internal_error());
+        let next = Restarts::default().next(failed, Ending::AgentExited);
+
+        assert!(matches!(next, Next::Ended(Err(_))));
     }
 }

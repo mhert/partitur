@@ -57,7 +57,9 @@ use futures::channel::mpsc::UnboundedReceiver;
 use futures::executor::block_on;
 use futures::future;
 use futures::stream;
-use partitur_backend_acp::{ADAPTER_COMMAND, AcpBackend, AcpConfig, prepare_instructions};
+use partitur_backend_acp::{
+    ADAPTER_COMMAND, AcpBackend, AcpConfig, AgentKind, prepare_instructions,
+};
 use partitur_core::{
     AgentUpdate, App, Approval, BackendEvent, BackendId, BackendInfo, BranchChoice, ChildChoice,
     ChildOutcome, Entry, FilesEvent, GlobalSettings, ModuleEvent, OrchestratorTool, PartiturTool,
@@ -267,6 +269,7 @@ fn adapter_config() -> Result<AcpConfig, BoxError> {
         return Ok(AcpConfig::default());
     }
     Ok(AcpConfig {
+        agent: AgentKind::of_command(Path::new(program)),
         command: PathBuf::from(program),
         args,
         ..AcpConfig::default()

@@ -200,6 +200,7 @@ fn fake_agent(script: &str, env: Vec<(String, String)>) -> AcpConfig {
         env,
         thinking_display: ThinkingDisplay::Summarized,
         instructions_dir: None,
+        agent: None,
     }
 }
 
@@ -1693,6 +1694,7 @@ fn fake_copilot(script: &str, args: Vec<String>) -> AcpConfig {
         env: Vec::new(),
         thinking_display: ThinkingDisplay::Summarized,
         instructions_dir: None,
+        agent: None,
     }
 }
 
@@ -1907,6 +1909,29 @@ fn a_copilot_orchestrator_restarts_without_editing_tools() {
     let expected = v1_turn(&session);
     assert_eq!(fake.take(expected.len()), expected);
     assert_nothing_more(&mut fake, &session);
+    let _ = std::fs::remove_file(log);
+}
+
+#[test]
+fn a_backend_known_to_run_copilot_starts_its_orchestrator_once_without_editing_tools() {
+    let log = method_log();
+    let mut config = fake_copilot("records-args", Vec::new());
+    config.env = vec![(LOG_VAR.to_owned(), log.display().to_string())];
+    config.agent = Some(partitur_backend_acp::AgentKind::Copilot);
+    let mut fake = Fake::with(only_claude(config));
+    create_on_copilot_as(&mut fake, ToolRole::Orchestrator);
+    // No process is started only to be discarded: the first one holds no editing tool.
+    assert_eq!(
+        methods(&log),
+        [
+            "records-args",
+            EXCLUDED_FOR_ORCHESTRATOR,
+            "initialize",
+            "session/new",
+            "session/set_config_option",
+            "session/set_config_option",
+        ]
+    );
     let _ = std::fs::remove_file(log);
 }
 
@@ -3288,6 +3313,7 @@ fn the_tool_guard_outlives_a_running_adapter() {
         env: Vec::new(),
         thinking_display: ThinkingDisplay::Summarized,
         instructions_dir: None,
+        agent: None,
     };
     let gone = std::sync::Arc::new(AtomicBool::new(false));
     let guard = AdapterGone {
@@ -3737,6 +3763,7 @@ fn google_instructed_in(
         env,
         thinking_display: ThinkingDisplay::Summarized,
         instructions_dir: Some(dir),
+        agent: None,
     };
     Fake::with(only_claude(config))
 }

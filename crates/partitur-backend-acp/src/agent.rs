@@ -38,14 +38,21 @@
 //! method, to [`AgentProfile::vendor_notification`], so the protocol code names no agent's
 //! vendor notification and no agent's command line.
 //!
-//! What goes out before that answer cannot follow the agent's profile, since the agent is not
-//! known yet. So it is the union of every profile's, in the order of [`PROFILES`]: the process
-//! starts with the configured environment and then every profile's variables
-//! ([`process_env`]), which win over a configured one of the same name, and the `initialize`
-//! carries every profile's `_meta` keys ([`initialize_meta`]). Each agent is expected to ignore
-//! the others'. So every agent's process, and every command it runs, inherits opencode's
-//! `OPENCODE_CONFIG_CONTENT`, with that session's tools URL in it, and Gemini CLI's
-//! `GEMINI_CLI_SYSTEM_SETTINGS_PATH`, naming the settings file in that session's folder.
+//! What goes out before that answer, the process environment and the `initialize`, cannot
+//! follow the answer. It follows the backend's [`AgentKind`] instead, which whoever resolves
+//! the backend sets in [`AcpConfig::agent`] when the configured command names a known agent
+//! ([`AgentKind::of_command`]): the process starts with the configured environment and then
+//! that one profile's variables ([`process_env`]), which win over a configured one of the same
+//! name, the `initialize` carries that profile's `_meta` keys ([`initialize_meta`]), and an
+//! orchestrator's agent is started with the arguments it would otherwise be started again
+//! with ([`start_args`]). So opencode's `OPENCODE_CONFIG_CONTENT`, which carries the session's
+//! tools token, is only in the environment of a process started as opencode.
+//!
+//! Only a backend whose agent is not known, such as one started through a wrapper script,
+//! gets the union of every profile's variables and `_meta` keys, in the order of
+//! [`PROFILES`], each agent being expected to ignore the others'. Such a process, and every
+//! command it runs, does inherit opencode's `OPENCODE_CONFIG_CONTENT` with the session's
+//! tools token and Gemini CLI's `GEMINI_CLI_SYSTEM_SETTINGS_PATH`.
 //!
 //! A session's system-prompt text comes from the core, in its [`SessionSetup`]. An agent that
 //! takes it in the requests opening the session gets it there
@@ -88,6 +95,58 @@ const PROFILES: [&dyn AgentProfile; 6] = [
     &Antigravity,
     &Generic,
 ];
+
+/// The agent a backend runs, as far as it is known before the agent answered `initialize`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AgentKind {
+    /// Claude Code, through its ACP adapter.
+    Claude,
+    /// GitHub Copilot CLI.
+    Copilot,
+    /// opencode.
+    OpenCode,
+    /// Gemini CLI.
+    Gemini,
+    /// Antigravity CLI.
+    Antigravity,
+}
+
+impl AgentKind {
+    /// The agent a backend configured to run `command` runs, told by the command's file name
+    /// without its folder and extension, whatever its case: `claude-agent-acp`, `copilot`,
+    /// `opencode`, `gemini` or `agy`. `None` for any other command, such as a wrapper script,
+    /// whose agent is only known once it answered `initialize`.
+    #[must_use]
+    pub fn of_command(command: &Path) -> Option<Self> {
+        let name = command.file_stem()?.to_str()?.to_ascii_lowercase();
+        match name.as_str() {
+            crate::runtime::ADAPTER_COMMAND => Some(Self::Claude),
+            "copilot" => Some(Self::Copilot),
+            "opencode" => Some(Self::OpenCode),
+            "gemini" => Some(Self::Gemini),
+            "agy" => Some(Self::Antigravity),
+            _ => None,
+        }
+    }
+
+    /// The agent's profile.
+    fn profile(self) -> &'static dyn AgentProfile {
+        match self {
+            Self::Claude => &Claude,
+            Self::Copilot => &Copilot,
+            Self::OpenCode => &OpenCode,
+            Self::Gemini => &Gemini,
+            Self::Antigravity => &Antigravity,
+        }
+    }
+}
+
+/// The profiles whose contributions go out before the agent answered `initialize`: the one
+/// of `agent` when the backend's agent is known, else every profile.
+fn early_profiles(agent: Option<AgentKind>) -> Vec<&'static dyn AgentProfile> {
+    agent.map_or_else(|| PROFILES.to_vec(), |agent| vec![agent.profile()])
+}
 
 /// What a session's process is started for, before the agent is known.
 pub(crate) struct ProcessStart<'a> {
@@ -372,24 +431,39 @@ pub(crate) fn partiturs_tool_names(role: Option<ToolRole>) -> Vec<&'static str> 
     catalog.chain(workflow).collect()
 }
 
-/// The environment of a process started for `start`: the configured variables, then every
-/// profile's [`AgentProfile::process_env`] in the order of [`PROFILES`], so that a profile's
+/// The environment of a process started for `start`: the configured variables, then the
+/// [`AgentProfile::process_env`] of the backend's profile, or of every profile in the order
+/// of [`PROFILES`] when its agent is not known ([`AcpConfig::agent`]), so that a profile's
 /// variable wins over a configured one of the same name.
 pub(crate) fn process_env(start: &ProcessStart<'_>) -> Vec<(String, String)> {
     let configured = start.config.env.iter().cloned();
     configured
         .chain(
-            PROFILES
-                .iter()
+            early_profiles(start.config.agent)
+                .into_iter()
                 .flat_map(|profile| profile.process_env(start)),
         )
         .collect()
 }
 
-/// The `_meta` of the `initialize` client capabilities: the union of every profile's
-/// [`AgentProfile::initialize_meta`] keys, `None` when no profile has any.
-pub(crate) fn initialize_meta() -> Option<two::Meta> {
-    union_of_meta(&PROFILES)
+/// The `_meta` of the `initialize` client capabilities of a backend running `agent`: its
+/// profile's [`AgentProfile::initialize_meta`] keys, or the union of every profile's when the
+/// agent is not known; `None` when there are none.
+pub(crate) fn initialize_meta(agent: Option<AgentKind>) -> Option<two::Meta> {
+    union_of_meta(&early_profiles(agent))
+}
+
+/// The arguments a session in `role` on the backend `config` is started with instead of
+/// `args`: for a backend whose agent is known, what [`restart_args`] would start it again
+/// with, so that it is started once. `None` when `args` stand, as they do for a backend whose
+/// agent is not known, which is started again once it named itself.
+pub(crate) fn start_args(
+    config: &AcpConfig,
+    role: ToolRole,
+    uninstructed: bool,
+    args: &[String],
+) -> Option<Vec<String>> {
+    restart_args(config.agent?.profile(), role, uninstructed, args)
 }
 
 /// The union of the `initialize` `_meta` keys of `profiles`, a later profile's key winning;

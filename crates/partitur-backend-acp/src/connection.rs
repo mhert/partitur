@@ -532,8 +532,9 @@ pub(crate) fn logged(tools: &ToolEndpoint, line: &str) -> String {
 /// The adapter process for one session in `role` with its tools at `tools` and its
 /// instructions written to the folder `instructions`, if any, with its child's stderr and the
 /// wire logged at `debug`, the session's token taken out of every line ([`logged`]). Its
-/// environment is decided before the agent is known, as every profile needs it
-/// ([`process_env`]), with Partitur's own environment as the inherited one.
+/// environment is decided before the agent answers, from the backend's known agent or,
+/// without one, from every profile ([`process_env`]), with Partitur's own environment as the
+/// inherited one.
 pub(crate) fn transport(
     config: &AcpConfig,
     role: ToolRole,

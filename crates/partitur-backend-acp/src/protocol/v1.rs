@@ -76,7 +76,7 @@ use agent_client_protocol::v1::schema as one;
 use agent_client_protocol::v2::schema as two;
 use agent_client_protocol::{Agent, Client, ConnectTo, UntypedMessage};
 
-use crate::agent::{for_agent, restart_args};
+use crate::agent::{AgentKind, for_agent, restart_args};
 use crate::connection::{
     Ending, Open, Opening, Shared, ask_permission, forward, forward_vendor, settle_refusal,
 };
@@ -142,6 +142,8 @@ pub(crate) struct V1Client {
     pub(crate) opening: Arc<Opening>,
     /// The arguments the agent process was started with.
     pub(crate) args: Arc<[String]>,
+    /// The agent the backend runs, when it is known before the agent says.
+    pub(crate) agent: Option<AgentKind>,
 }
 
 impl ConnectTo<Agent> for V1Client {
@@ -153,6 +155,7 @@ impl ConnectTo<Agent> for V1Client {
             shared,
             opening,
             args,
+            agent: known,
         } = self;
         let notifications = Arc::clone(&shared);
         let permission_requests = Arc::clone(&shared);
@@ -217,7 +220,10 @@ impl ConnectTo<Agent> for V1Client {
                 agent_client_protocol::on_receive_request!(),
             )
             .connect_with(agent, async |cx: v1::ConnectionTo<Agent>| {
-                let initialized = cx.send_request(initialize_request()).block_task().await?;
+                let initialized = cx
+                    .send_request(initialize_request(known))
+                    .block_task()
+                    .await?;
                 let agent = initialized.agent_info.as_ref();
                 let profile = for_agent(agent.map(|agent| agent.name.as_str()));
                 tracing::debug!(profile = profile.label(), "agent profile");
@@ -247,8 +253,8 @@ impl ConnectTo<Agent> for V1Client {
 /// ([`translate_initialize`]), so that it reuses the connection the v2 one opened instead of
 /// starting the agent again. Like the v2 one, it carries the opt-in decided before the agent is
 /// known ([`crate::agent::initialize_meta`]).
-pub(crate) fn initialize_request() -> one::InitializeRequest {
-    translate_initialize(&crate::protocol::v2::initialize_request())
+pub(crate) fn initialize_request(agent: Option<AgentKind>) -> one::InitializeRequest {
+    translate_initialize(&crate::protocol::v2::initialize_request(agent))
 }
 
 /// The session's id as a v1 agent knows it.
@@ -488,7 +494,7 @@ mod tests {
 
     #[test]
     fn the_v1_initialize_matches_what_the_connector_derives_from_the_v2_one() {
-        let wire = serde_json::to_value(initialize_request()).unwrap();
+        let wire = serde_json::to_value(initialize_request(None)).unwrap();
         assert_eq!(wire["protocolVersion"], serde_json::json!(1));
         assert_eq!(
             wire["clientInfo"],
@@ -502,10 +508,10 @@ mod tests {
 
     #[test]
     fn the_opt_in_is_sent_on_every_initialize() {
-        let mut v2 = crate::protocol::v2::initialize_request();
+        let mut v2 = crate::protocol::v2::initialize_request(None);
         assert_eq!(v2.capabilities.meta, Some(crate::agent::copilot::opt_in()));
         assert_eq!(
-            initialize_request().client_capabilities.meta,
+            initialize_request(None).client_capabilities.meta,
             Some(crate::agent::copilot::opt_in())
         );
         // Apart from the opt-in and the version, the v2 initialize is the default one.

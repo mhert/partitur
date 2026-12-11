@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use directories::BaseDirs;
-use partitur_backend_acp::{ADAPTER_COMMAND, ADAPTER_PACKAGE, AcpConfig, Resolution};
+use partitur_backend_acp::{ADAPTER_COMMAND, ADAPTER_PACKAGE, AcpConfig, AgentKind, Resolution};
 use partitur_core::{BackendId, SessionFailure};
 
 use super::bundle::{BundledLaunch, bundled_launch};
@@ -120,6 +120,9 @@ fn with_instructions(acp: AcpConfig, dir: &Path) -> AcpConfig {
 /// package name. Each backend's environment is `base` followed by its `env` in name order, so
 /// a configured variable wins over one of `base`, a value of `~` or starting with `~/` having
 /// that `~` replaced by `home`; the adapter's transport sets the thinking variable after them.
+/// Each backend is told the agent its configured command names ([`AgentKind::of_command`]),
+/// so that only that agent's environment and arguments are added to its process; a command
+/// that names none, such as a wrapper script, gets every agent's.
 /// Each resolved backend is logged with its command and whether the fallback applied.
 ///
 /// A backend whose command is exactly the default adapter command first tries the `bundle`:
@@ -275,6 +278,8 @@ fn resolve_entry(
         env,
         thinking_display: entry.thinking,
         instructions_dir: None,
+        // The configured command says which agent it is; what it is started through does not.
+        agent: AgentKind::of_command(&entry.command),
     })
 }
 

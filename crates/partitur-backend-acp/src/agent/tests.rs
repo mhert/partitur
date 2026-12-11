@@ -208,12 +208,14 @@ fn instructed() -> AcpConfig {
         env: vec![("AGENT_LOG".into(), "1".into())],
         thinking_display: ThinkingDisplay::Summarized,
         instructions_dir: Some(PathBuf::from("/data/agent-instructions")),
+        // Not known before it answers `initialize`, so every profile contributes.
+        agent: None,
         ..AcpConfig::default()
     }
 }
 
 #[test]
-fn the_process_gets_every_profiles_variables() {
+fn an_unknown_agents_process_gets_every_profiles_variables() {
     let env = started_with(&instructed(), None);
     assert_eq!(
         env,
@@ -294,8 +296,8 @@ fn without_a_folder_no_instructions_variable_is_set() {
 }
 
 #[test]
-fn initialize_carries_copilots_opt_in() {
-    assert_eq!(initialize_meta(), Some(crate::agent::copilot::opt_in()));
+fn an_unknown_agents_initialize_carries_copilots_opt_in() {
+    assert_eq!(initialize_meta(None), Some(crate::agent::copilot::opt_in()));
 }
 
 #[test]
@@ -435,4 +437,96 @@ fn tools() -> ToolEndpoint {
         url: "http://tools".to_owned(),
         token: "abc".to_owned(),
     }
+}
+
+/// `instructed` with the backend known to run `agent`.
+fn hinted(agent: AgentKind) -> AcpConfig {
+    AcpConfig {
+        agent: Some(agent),
+        ..instructed()
+    }
+}
+
+#[test]
+fn a_known_agents_process_gets_only_its_own_profiles_variables() {
+    assert_eq!(
+        started_with(&hinted(AgentKind::Claude), None),
+        [
+            ("AGENT_LOG".to_owned(), "1".to_owned()),
+            (
+                "CLAUDE_CODE_THINKING_DISPLAY".to_owned(),
+                "summarized".to_owned()
+            ),
+        ]
+    );
+    let opencode = started_with(&hinted(AgentKind::OpenCode), None);
+    assert!(value(&opencode, CONFIG_CONTENT_VAR).is_some());
+    assert_eq!(value(&opencode, "CLAUDE_CODE_THINKING_DISPLAY"), None);
+    assert_eq!(value(&opencode, INSTRUCTIONS_DIRS_VAR), None);
+}
+
+#[test]
+fn only_opencodes_process_is_given_the_sessions_token() {
+    let token = tools().token;
+    for agent in [
+        AgentKind::Claude,
+        AgentKind::Copilot,
+        AgentKind::Gemini,
+        AgentKind::Antigravity,
+    ] {
+        let env = started_with(&hinted(agent), None);
+        assert!(
+            env.iter().all(|(_, value)| !value.contains(&token)),
+            "{agent:?}: {env:?}"
+        );
+    }
+    let opencode = started_with(&hinted(AgentKind::OpenCode), None);
+    assert!(
+        value(&opencode, CONFIG_CONTENT_VAR)
+            .unwrap()
+            .contains(&token)
+    );
+}
+
+#[test]
+fn a_known_agents_initialize_carries_only_its_own_meta() {
+    assert_eq!(
+        initialize_meta(Some(AgentKind::Copilot)),
+        Some(crate::agent::copilot::opt_in())
+    );
+    assert_eq!(initialize_meta(Some(AgentKind::Claude)), None);
+    assert_eq!(initialize_meta(Some(AgentKind::OpenCode)), None);
+}
+
+#[test]
+fn a_known_orchestrators_agent_starts_with_its_restart_arguments() {
+    let args = ["--acp".to_owned()];
+    let copilot = hinted(AgentKind::Copilot);
+    assert_eq!(
+        start_args(&copilot, ToolRole::Orchestrator, false, &args),
+        restart_args(&Copilot, ToolRole::Orchestrator, false, &args)
+    );
+    assert!(start_args(&copilot, ToolRole::Orchestrator, false, &args).is_some());
+    assert_eq!(start_args(&copilot, ToolRole::Plain, false, &args), None);
+    // An agent that is not known is started as configured and restarted once it named itself.
+    assert_eq!(
+        start_args(&instructed(), ToolRole::Orchestrator, false, &args),
+        None
+    );
+}
+
+#[test]
+fn an_agent_is_known_by_the_name_of_its_command() {
+    let of = |command: &str| AgentKind::of_command(Path::new(command));
+    assert_eq!(of("claude-agent-acp"), Some(AgentKind::Claude));
+    assert_eq!(of("copilot"), Some(AgentKind::Copilot));
+    assert_eq!(of("/opt/bin/opencode"), Some(AgentKind::OpenCode));
+    assert_eq!(of("gemini"), Some(AgentKind::Gemini));
+    assert_eq!(of("agy"), Some(AgentKind::Antigravity));
+    assert_eq!(of("Copilot.EXE"), Some(AgentKind::Copilot));
+    assert_eq!(of("gemini.cmd"), Some(AgentKind::Gemini));
+    assert_eq!(of("my-wrapper"), None);
+    assert_eq!(of("copilot-wrapper"), None);
+    assert_eq!(of("npx"), None);
+    assert_eq!(of(""), None);
 }

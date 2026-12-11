@@ -220,10 +220,17 @@ env = { COPILOT_HOME = "~/.copilot-work", COPILOT_GITHUB_TOKEN = "<token>" }
 - Any other agent, also one speaking version 1, is not treated as Copilot: its prompts are
   sent as they come, its subagents' updates are shown, a `partitur-<tool>` title is not taken
   as Partitur's own tool, and its orchestrator starts once. Like every agent it is still kept
-  asking (`allow_all` off where it offers that), and it gets what goes out before the agent
-  says who it is: the `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` above, the request for Copilot's
-  session events, the `OPENCODE_CONFIG_CONTENT` of [opencode](#opencode) and the
-  `GEMINI_CLI_SYSTEM_SETTINGS_PATH` of [Gemini CLI](#gemini-cli), all of which it ignores.
+  asking (`allow_all` off where it offers that).
+- What goes out before the agent says who it is follows the entry's `command`. A command
+  named `claude-agent-acp`, `copilot`, `opencode`, `gemini` or `agy` (whatever its folder
+  and extension) gets only what its agent needs: the `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` above
+  and the request for Copilot's session events for Copilot, the `OPENCODE_CONFIG_CONTENT` of
+  [opencode](#opencode), the `GEMINI_CLI_SYSTEM_SETTINGS_PATH` of [Gemini CLI](#gemini-cli),
+  and an orchestrator's agent is started with its restricting arguments right away. Any
+  other command, such as a wrapper script, gets all of them, since its agent is not known
+  yet, and ignores the others'; its process then also holds `OPENCODE_CONFIG_CONTENT`, which
+  carries the session's tools token. Its orchestrator's agent is started again once it named
+  itself, and at most once.
 
 ## opencode
 
@@ -386,9 +393,10 @@ env = { GEMINI_API_KEY = "<key>" }
   changes (`[MODE_UPDATE] …`) is not shown.
 - Partitur speaks version 1 of the Agent Client Protocol with Gemini CLI and recognises it by
   the name `gemini-cli` in its `initialize` answer; nothing in the entry says it is Gemini CLI.
-  The `GEMINI_CLI_SYSTEM_SETTINGS_PATH` goes to every agent's process, since it starts before
-  the agent says who it is, and to every command the agent runs: a Gemini CLI run as a
-  command inside any session reads that session's settings too.
+  The `GEMINI_CLI_SYSTEM_SETTINGS_PATH` goes to the process of an entry whose command is
+  `gemini`, and of one whose command names no known agent, since it starts before the agent
+  says who it is, and to every command that agent runs: a Gemini CLI run as a command inside
+  such a session reads that session's settings too.
 - Not verified against a running Gemini CLI, only read from its source: that the memory files
   of an include directory load when a session starts (and not only on `/memory reload`), how
   the lists in the system settings merge with yours, that the admin policy's `ask_user` and

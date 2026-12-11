@@ -864,6 +864,8 @@ fn the_adapter_process_gets_the_configured_command_and_environment() {
         ],
         thinking_display: ThinkingDisplay::Omitted,
         instructions_dir: None,
+        // An agent that is not known gets every profile's variables.
+        agent: None,
     };
     let agent = transport(&config, ToolRole::Plain, &tools(), None);
     let spawned = agent.config();
@@ -894,6 +896,7 @@ fn the_adapter_process_names_the_instructions_folder() {
             ("AGENT_LOG".into(), "1".into()),
         ],
         instructions_dir: Some(PathBuf::from("/p")),
+        agent: Some(crate::agent::AgentKind::Copilot),
         ..AcpConfig::default()
     };
     let folder = std::path::Path::new("/p").join("sessions").join("s.1");

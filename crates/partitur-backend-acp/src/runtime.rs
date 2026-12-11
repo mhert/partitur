@@ -61,7 +61,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::{self, JoinError, JoinSet};
 use tokio::time::{Instant, sleep_until};
 
-use crate::agent::gemini;
+use crate::agent::{AgentKind, gemini};
 use crate::connection::{Open, SessionCommand, SessionStart};
 use crate::permissions::PermissionIds;
 
@@ -333,6 +333,11 @@ pub struct AcpConfig {
     /// `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` for agents that read them from there; `None` names
     /// no folder.
     pub instructions_dir: Option<PathBuf>,
+    /// The agent the program runs, when the configured command names one
+    /// ([`AgentKind::of_command`]). Only that agent's environment, `initialize` `_meta` and
+    /// arguments are then applied before the process starts; `None` applies every agent's,
+    /// as the agent is only known once it answered `initialize`.
+    pub agent: Option<AgentKind>,
 }
 
 impl Default for AcpConfig {
@@ -345,6 +350,7 @@ impl Default for AcpConfig {
             env: Vec::new(),
             thinking_display: ThinkingDisplay::Summarized,
             instructions_dir: None,
+            agent: Some(AgentKind::Claude),
         }
     }
 }
