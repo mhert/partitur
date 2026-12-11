@@ -146,6 +146,9 @@ impl App {
         let Some(answers) = self.folder_answered(request, answers) else {
             return Ok(None);
         };
+        let Some(answers) = self.lookup_answered(request, answers) else {
+            return Ok(None);
+        };
         let Some(at) = self
             .opening
             .iter()

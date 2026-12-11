@@ -27,6 +27,7 @@ pub(crate) mod icon;
 pub(crate) mod jump;
 pub(crate) mod layout;
 pub(crate) mod link;
+pub(crate) mod lookups;
 pub(crate) mod markdown_cache;
 pub(crate) mod new_session_sheet;
 mod notices;

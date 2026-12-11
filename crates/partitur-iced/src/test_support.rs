@@ -220,6 +220,28 @@ pub(crate) fn settle_files(state: &mut State, files: &MemoryFiles) {
     }
 }
 
+/// Lets `files` answer the requests it has queued, once, and returns every message the work
+/// started by the answers ends with: a document parsed in the background, or an opener that
+/// could not start.
+pub(crate) fn answer_files(state: &mut State, files: &MemoryFiles) -> Vec<Message> {
+    use futures::StreamExt;
+    use iced_test::runtime;
+
+    let mut messages = Vec::new();
+    for event in files.answer() {
+        let task = update(state, Message::Files(event));
+        let Some(mut actions) = runtime::task::into_stream(task) else {
+            continue;
+        };
+        while let Some(action) = futures::executor::block_on(actions.next()) {
+            if let runtime::Action::Output(message) = action {
+                messages.push(message);
+            }
+        }
+    }
+    messages
+}
+
 /// Lets `git` and `files` answer every request they have queued, and every request those
 /// answers queue in turn on either port, until neither has anything left: for work such as a
 /// worktree Create, which asks the files port whether the folder exists and git to make it.
@@ -283,7 +305,7 @@ pub(crate) fn feed(state: &mut State, session: &SessionId, record: TranscriptRec
         Err(record) => {
             state.app.record(session, &record).unwrap();
             crate::session_view::sync_markdown(state);
-            let _task = flow::sync(state);
+            flow::sync(state);
             let _task = crate::app::follow_up(state);
         }
     }
@@ -564,6 +586,8 @@ pub(crate) struct Plain {
     pub(crate) store: MemoryStore,
     /// The widget engine, which records the commands the state sends it.
     pub(crate) host: RecordingWidgetHost,
+    /// The files port, which answers from the disk when asked to.
+    pub(crate) files: MemoryFiles,
     /// The project folder, which must outlive the state.
     _dir: TempDir,
     _drained: Drained,
@@ -639,6 +663,7 @@ fn plain_of(store: MemoryStore, global: GlobalSettings, repositories: &[&str]) -
         _drained: Drained(store.clone()),
         store,
         host,
+        files,
         _dir: dir,
     }
 }
@@ -682,7 +707,7 @@ pub(crate) fn read_message(
     let workflow = model.workflow.as_ref().unwrap();
     let reported = workflow.document(doc).unwrap().reported.clone().unwrap();
     let path = flow::absolute(&model, &reported);
-    let result = result.map(|text| flow::Parsed::new(text, &path, &[], None));
+    let result = result.map(|text| flow::Parsed::new(text, &path, &[], None, &[]));
     Message::Flow(FlowMessage::Read {
         session: model.id.clone(),
         doc: doc.to_owned(),

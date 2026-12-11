@@ -4228,15 +4228,15 @@ fn a_clicked_path_uses_the_file_opener_and_a_url_the_link_opener() {
         crate::test_support::global_openers("partitur-no-such-link", "partitur-no-such-file");
     let mut fixture = crate::test_support::plain_with(MemoryStore::new(), global);
     let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
-    let mut click = |target: &str| {
-        update(
-            &mut fixture.state,
-            session(SessionMessage::LinkClicked(target.into())),
-        )
+    let click = |state: &mut State, target: &str| {
+        update(state, session(SessionMessage::LinkClicked(target.into())))
     };
 
-    let Message::Error(error) = crate::test_support::first_output(click("src/a.rs:3")) else {
-        panic!("the file opener cannot start");
+    // A path is opened once the files port said which of its places holds it.
+    let _task = click(&mut fixture.state, "src/a.rs:3");
+    let messages = crate::test_support::answer_files(&mut fixture.state, &fixture.files);
+    let [Message::Error(error)] = messages.as_slice() else {
+        panic!("the file opener cannot start: {messages:?}");
     };
     let path = cwd.join("src/a.rs");
     assert!(
@@ -4247,7 +4247,9 @@ fn a_clicked_path_uses_the_file_opener_and_a_url_the_link_opener() {
         "{error}"
     );
 
-    let Message::Error(error) = crate::test_support::first_output(click("https://x.com")) else {
+    let Message::Error(error) =
+        crate::test_support::first_output(click(&mut fixture.state, "https://x.com"))
+    else {
         panic!("the link opener cannot start");
     };
     assert!(
@@ -4255,7 +4257,7 @@ fn a_clicked_path_uses_the_file_opener_and_a_url_the_link_opener() {
         "{error}"
     );
 
-    assert_eq!(click("#top").units(), 0);
+    assert_eq!(click(&mut fixture.state, "#top").units(), 0);
     assert_eq!(fixture.state.error, None);
 }
 
@@ -5774,18 +5776,35 @@ fn answer_links(fixture: &Fixture, index: usize) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn an_update_asks_off_the_loop_whether_the_paths_an_answer_names_exist() {
-    let fixture = fixture([TranscriptRecord::AgentText("edit src/a.rs now".into())]);
-    let mut state = fixture.state;
-
-    // The backend event's update handed the path to the checker already.
-    assert!(state.session.markdown.take_checks().is_empty());
-    assert_eq!(check_paths(&mut state).units(), 0);
+/// The places the files port was asked to resolve, over every request.
+fn resolves(fixture: &Fixture) -> Vec<PathBuf> {
+    fixture
+        .files
+        .queries()
+        .into_iter()
+        .filter_map(|query| match query {
+            partitur_core::FilesQuery::Resolve(paths) => Some(paths),
+            _ => None,
+        })
+        .flatten()
+        .collect()
 }
 
 #[test]
-fn a_path_found_on_disk_becomes_a_link_in_the_answer() {
+fn an_update_asks_the_files_port_whether_the_paths_an_answer_names_exist() {
+    let mut fixture = fixture([TranscriptRecord::AgentText("edit src/a.rs now".into())]);
+    let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
+
+    // The backend event's update handed the path to the port already.
+    assert!(fixture.state.session.markdown.take_checks().is_empty());
+    assert!(resolves(&fixture).contains(&cwd.join("src/a.rs")));
+    let asked = fixture.files.queries().len();
+    check_paths(&mut fixture.state);
+    assert_eq!(fixture.files.queries().len(), asked);
+}
+
+#[test]
+fn a_path_the_files_port_finds_becomes_a_link_in_the_answer() {
     let mut fixture = fixture([TranscriptRecord::AgentText(
         "edit src/a.rs and src/b.rs now".into(),
     )]);
@@ -5796,19 +5815,26 @@ fn a_path_found_on_disk_becomes_a_link_in_the_answer() {
     fixture.state.session.markdown.forget(&fixture.session);
     sync_markdown(&mut fixture.state);
 
-    let checked = crate::test_support::first_output(check_paths(&mut fixture.state));
+    check_paths(&mut fixture.state);
 
-    assert_eq!(
-        checked,
-        session(SessionMessage::PathsChecked(
-            fixture.session.clone(),
-            vec![
-                (PathBuf::from("src/a.rs"), true),
-                (PathBuf::from("src/b.rs"), false)
-            ]
-        ))
-    );
+    // Nothing is known until the port answers.
     assert!(answer_links(&fixture, 0).is_empty());
-    let _task = update(&mut fixture.state, checked);
+    fixture.answer_files();
     assert_eq!(answer_links(&fixture, 0), ["src/a.rs"]);
+}
+
+#[test]
+fn paths_stay_text_when_the_files_port_cannot_tell() {
+    let mut fixture = fixture([TranscriptRecord::AgentText("edit src/a.rs now".into())]);
+    let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
+    std::fs::create_dir_all(cwd.join("src")).unwrap();
+    std::fs::write(cwd.join("src/a.rs"), "").unwrap();
+    fixture.state.session.markdown.forget(&fixture.session);
+    sync_markdown(&mut fixture.state);
+    let checks = vec![(PathBuf::from("src/a.rs"), vec![cwd.join("src/a.rs")])];
+
+    let session = fixture.session.clone();
+    paths_checked(&mut fixture.state, &session, checks, None);
+
+    assert!(answer_links(&fixture, 0).is_empty());
 }

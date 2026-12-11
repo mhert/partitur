@@ -105,15 +105,16 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Element, Length, Padding, Pixels, Task, Theme};
 use partitur_core::{
-    App, AppError, BackendId, ChoiceView, ConfigValueId, Entry, PermissionId, PermissionOptionId,
-    Prepared, ProposalId, QuestionId, RepositoryId, SessionId, SessionViewModel,
+    App, AppError, BackendId, ChoiceView, ConfigValueId, Entry, FilesQuery, PermissionId,
+    PermissionOptionId, Prepared, ProposalId, QuestionId, RepositoryId, SessionId,
+    SessionViewModel,
 };
 
 use crate::app::{self, Message, State};
-use crate::background::off_loop;
 use crate::controls::{BackendChoice, Choice, usage_fill, with_chevron};
 use crate::icon::{Icon, icon};
 use crate::layout::{FRAME_WIDTH, MARGIN_X};
+use crate::lookups::{self, Lookup};
 use crate::markdown_cache::MarkdownCache;
 use crate::previews::Previews;
 use crate::status_pills::{in_turn, trailing};
@@ -450,9 +451,6 @@ pub enum SessionMessage {
     SetEffort(ConfigValueId),
     /// The user clicked a link in an answer.
     LinkClicked(markdown::Uri),
-    /// The background answered whether paths the session's answers name exist, each path as
-    /// an answer wrote it.
-    PathsChecked(SessionId, Vec<(PathBuf, bool)>),
     /// An interaction on the approval card of the current session's proposal.
     Proposal(ProposalId, ProposalMessage),
     /// An interaction on the card of the current session's settings proposal.
@@ -704,12 +702,6 @@ fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage)
             on_current_session(state, |app, session| app.set_effort(session, value));
         }
         SessionMessage::LinkClicked(uri) => return open_link(state, &uri),
-        SessionMessage::PathsChecked(id, answers) => {
-            for (path, exists) in answers {
-                session.markdown.record(&id, path, exists);
-            }
-            sync_markdown(state);
-        }
         SessionMessage::Proposal(id, message) => return proposal::update(state, id, message),
         SessionMessage::Settings(id, message) => {
             return settings_proposal::update(state, id, message);
@@ -861,14 +853,14 @@ pub(crate) fn sync_markdown(state: &mut State) {
 }
 
 /// A path as an answer wrote it, with the places to look for it.
-type PathCheck = (PathBuf, Vec<PathBuf>);
+pub(crate) type PathCheck = (PathBuf, Vec<PathBuf>);
 
-/// Asks, on a thread of its own per session, whether the paths the answers named since the
-/// last call exist; the answers come back as [`SessionMessage::PathsChecked`].
+/// Asks the files port, once per session, whether the paths the answers named since the
+/// last call exist; [`paths_checked`] takes the answer.
 ///
-/// A path exists when one of the places to look for it does. Runs after every update that
-/// is not part of a stream of frames, so the update loop never touches the filesystem.
-pub(crate) fn check_paths(state: &mut State) -> Task<Message> {
+/// Runs after every update that is not part of a stream of frames. The update loop never
+/// touches the file system: the port answers later.
+pub(crate) fn check_paths(state: &mut State) {
     let mut batches: Vec<(SessionId, Vec<PathCheck>)> = Vec::new();
     for (session, path, candidates) in state.session.markdown.take_checks() {
         match batches.iter_mut().find(|(id, _)| *id == session) {
@@ -876,24 +868,38 @@ pub(crate) fn check_paths(state: &mut State) -> Task<Message> {
             None => batches.push((session, vec![(path, candidates)])),
         }
     }
-    Task::batch(batches.into_iter().map(|(session, paths)| {
-        Task::future(off_loop("path-checker", move || {
-            paths
-                .into_iter()
-                .map(|(path, candidates)| {
-                    let exists = candidates.iter().any(|candidate| candidate.exists());
-                    (path, exists)
-                })
-                .collect::<Vec<_>>()
-        }))
-        // When the thread could not start or broke down, the paths stay text.
-        .and_then(move |answers| {
-            Task::done(Message::Session(SessionMessage::PathsChecked(
-                session.clone(),
-                answers,
-            )))
-        })
-    }))
+    for (session, checks) in batches {
+        let places = checks
+            .iter()
+            .flat_map(|(_, candidates)| candidates.iter().cloned())
+            .collect();
+        lookups::ask(
+            state,
+            vec![FilesQuery::Resolve(places)],
+            Lookup::Paths(session, checks),
+        );
+    }
+}
+
+/// Takes in which of the places asked about for `checks` hold something, as `found` names
+/// them: a path the answers of `session` named exists when one of its places does, and
+/// becomes a link then. Without an answer of the port the paths stay text.
+pub(crate) fn paths_checked(
+    state: &mut State,
+    session: &SessionId,
+    checks: Vec<PathCheck>,
+    found: Option<&[PathBuf]>,
+) {
+    let Some(found) = found else {
+        return;
+    };
+    for (path, candidates) in checks {
+        let exists = candidates
+            .iter()
+            .any(|candidate| lookups::holds(found, candidate));
+        state.session.markdown.record(session, path, exists);
+    }
+    sync_markdown(state);
 }
 
 /// Applies `message`, which starts new input, to the composer of the current session `id`;

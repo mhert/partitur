@@ -57,8 +57,9 @@ pub use app::settings_dialog::{
     ModelRow, NotifyChoice, ProjectPage, SettingField, SettingsDialog, SettingsGroup, Shift,
 };
 pub use app::{
-    App, AppError, Approval, ChildChoice, Cleanup, Created, NO_CHILD_LEFT, NotifierOutcome,
-    Prepared, RESUME_PROMPT, REVIEW_APPROVED, REVIEW_CHANGES_PREFIX, SettingsChoice, image_mime,
+    App, AppError, Approval, ChildChoice, Cleanup, Created, FilesAnswers, NO_CHILD_LEFT,
+    NotifierOutcome, Prepared, RESUME_PROMPT, REVIEW_APPROVED, REVIEW_CHANGES_PREFIX,
+    SettingsChoice, image_mime,
 };
 pub use archive::{Archived, day_month};
 pub use attachments::{AttachmentError, Attachments, NoAttachments, PastedImage};

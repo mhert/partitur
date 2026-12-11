@@ -42,6 +42,7 @@ use crate::chrome::{Chrome, Platform, WindowAction, chrome, resize_edges};
 use crate::confirm_sheet::{self, ConfirmMessage, ConfirmSheet};
 use crate::env_view::{self, EnvMessage};
 use crate::jump::{self, JumpMessage, JumpState};
+use crate::lookups::{self, Lookups};
 use crate::new_session_sheet::{self, NewSessionMessage};
 use crate::projects_view::{self, ProjectsMessage, ProjectsState};
 use crate::review_view::{self, ReviewMessage, ReviewState};
@@ -304,6 +305,8 @@ pub struct State {
     /// The port the files attached to a prompt are kept through; one that keeps none until
     /// [`crate::run`] hands over the application's.
     pub(crate) attachments: Arc<dyn Attachments>,
+    /// What the views asked of the files port and still wait for.
+    pub(crate) lookups: Lookups,
     /// The port the search panel searches the sessions' conversations through; one that
     /// answers nothing until [`crate::run`] hands over the application's.
     pub(crate) search: Box<dyn Search>,
@@ -361,6 +364,7 @@ pub fn boot(
         bar_pressed: false,
         widget_host: Box::new(NoWidgetHost),
         attachments: Arc::new(NoAttachments),
+        lookups: Lookups::default(),
         widgets: Widgets::default(),
         search: Box::new(NoSearch),
         next_search: 0,
@@ -396,7 +400,7 @@ pub fn boot(
 /// After every message that is not streamed (those named below), the new-session sheet's
 /// existing-branch picker is kept in step with the branches the sheet offers, and the
 /// sessions' desktop notices are brought up to date (see [`notices::sync`]), and whether
-/// the paths the answers newly named exist is asked off the loop (see
+/// the paths the answers newly named exist is asked of the files port (see
 /// [`session_view::check_paths`]).
 ///
 /// After every message the Session tab brings the window of rows its transcript lays out up
@@ -468,15 +472,15 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     if tab != Tab::Session && state.tab == Tab::Session {
         session_view::shows_the_end(&mut state.session);
     }
-    let (previews, notices, review, paths) = if streaming {
-        (Task::none(), Task::none(), Task::none(), Task::none())
+    let (previews, notices, review) = if streaming {
+        (Task::none(), Task::none(), Task::none())
     } else {
         new_session_sheet::sync(state);
+        session_view::check_paths(state);
         (
             follow_up(state),
             notices::sync(state),
             review_view::follow(state, &reviewed),
-            session_view::check_paths(state),
         )
     };
     env_git(state, tab);
@@ -487,7 +491,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     } else {
         Task::none()
     };
-    Task::batch([task, previews, notices, review, paths, focus])
+    Task::batch([task, previews, notices, review, focus])
 }
 
 /// What the window shows, as far as the prompt box's focus goes: the tab, the current session
@@ -579,12 +583,13 @@ fn git_event(state: &mut State, event: GitEvent) -> Task<Message> {
 /// error bar says why it could not be opened; a session's files are kept for its Env tab and
 /// its first prompt, which goes out then, or the error bar says why it could not. The split
 /// cards take in whether the folders their worktrees would go to exist.
-fn files_event(state: &mut State, event: FilesEvent) {
+fn files_event(state: &mut State, event: FilesEvent) -> Task<Message> {
     if let Err(error) = state.app.apply_files_event(event) {
         tracing::warn!(%error, "an answer of the files port could not be applied");
         state.error = Some(error.to_string());
     }
     session_view::refresh_checks(state);
+    lookups::answered(state)
 }
 
 /// Applies what the store's queue reported: a failed write or load shows in the error bar,
@@ -597,7 +602,8 @@ fn store_event(state: &mut State, event: StoreEvent) -> Task<Message> {
     }
     // A loaded transcript brings its entries, and what waited for it may add more.
     session_view::sync_markdown(state);
-    flow::sync(state)
+    flow::sync(state);
+    Task::none()
 }
 
 /// Reads the time again and lets the core start a check for a newer release that is due.
@@ -621,7 +627,8 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
                 state.error = Some(error.to_string());
             }
             session_view::sync_markdown(state);
-            flow::sync(state)
+            flow::sync(state);
+            Task::none()
         }
         Message::Git(event) => git_event(state, event),
         Message::Store(event) => {
@@ -632,10 +639,7 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
             }
             task
         }
-        Message::Files(event) => {
-            files_event(state, event);
-            Task::none()
-        }
+        Message::Files(event) => files_event(state, event),
         Message::Tool(call) => {
             if let Err(error) = state.app.call_tool(call) {
                 tracing::warn!(%error, "a tool call could not be handled");
@@ -645,7 +649,8 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
                 viewer::show(state, viewer::shown_for(&drawing))
             });
             session_view::sync_markdown(state);
-            Task::batch([shown, flow::sync(state)])
+            flow::sync(state);
+            shown
         }
         Message::SystemTheme(mode) => system_theme(state, mode),
         // A sheet covers the window and keeps the user's attention: no shortcut reaches
@@ -670,15 +675,11 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
         Message::SelectTab(tab) => {
             state.tab = tab;
             if tab == Tab::Spec {
-                return flow::sync(state);
+                flow::sync(state);
             }
             Task::none()
         }
         Message::Key(key) => press(state, key),
-        // Path checks come back on their own, not from a pick, so an open menu stays open.
-        Message::Session(message @ SessionMessage::PathsChecked(..)) => {
-            session_view::update(state, message)
-        }
         // A pick closes a picker's menu without its `on_close`, and every pick is one of
         // these.
         Message::Session(_) | Message::NewSession(_) if state.session.picker_open => {
@@ -2868,15 +2869,16 @@ mod tests {
         let mut fixture = plain();
         fixture.state.tab = Tab::Session;
         let session = fixture.state.app.current_session().unwrap();
-        apply(&mut fixture.state, [Message::Picker(true)]);
-
-        apply(
+        crate::test_support::feed(
             &mut fixture.state,
-            [Message::Session(SessionMessage::PathsChecked(
-                session,
-                vec![(PathBuf::from("src/a.rs"), true)],
-            ))],
+            &session,
+            partitur_core::TranscriptRecord::AgentText("edit src/a.rs now".into()),
         );
+        apply(&mut fixture.state, [Message::Picker(true)]);
+        assert!(fixture.files.waiting() > 0);
+
+        // The files port answers on its own, not from a pick, so an open menu stays open.
+        crate::test_support::settle_files(&mut fixture.state, &fixture.files);
 
         assert!(fixture.state.session.picker_open);
         apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);

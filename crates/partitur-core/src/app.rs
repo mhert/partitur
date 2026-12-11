@@ -79,6 +79,7 @@ mod env_git;
 mod folders;
 mod git_work;
 mod live;
+mod lookups;
 mod notices;
 mod opening;
 mod peers;
@@ -108,6 +109,7 @@ pub use draft::Created;
 use draft::Draft;
 use git_work::{GitWork, Work};
 use live::{LiveSession, Permissions, Requests, TranscriptState, owned};
+pub use lookups::FilesAnswers;
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
 use peers::PeerRead;
@@ -311,6 +313,8 @@ pub struct App {
     next_files: u64,
     /// Whether the folders new worktrees would go to exist.
     folders: folders::Folders,
+    /// What the user interface asked of `files`.
+    lookups: lookups::Lookups,
     /// The time, for every stamp the app writes.
     clock: Box<dyn Clock>,
     /// The models and efforts the agents reported while they ran.
@@ -511,6 +515,7 @@ impl App {
             opening: Vec::new(),
             next_files: 0,
             folders: folders::Folders::default(),
+            lookups: lookups::Lookups::default(),
             clock,
             model_cache: ModelCache::default(),
             tool_notes: ToolNotes::default(),

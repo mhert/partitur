@@ -12,9 +12,10 @@
 //! box held, the cursor at the end and the focus in the box. The gate closes once that
 //! prompt is sent, as it does for any prompt the session is sent.
 //!
-//! The documents the session reported are read and parsed for the Spec tab on a thread of
-//! their own (`document-reader`), so neither a slow disk nor a long document holds up the
-//! window. Bare URLs and paths that exist, looked for as a click would, become links there.
+//! The documents the session reported are read for the Spec tab through the files port and
+//! parsed on a thread of their own (`document-parser`), so neither a slow disk nor a long
+//! document holds up the window. Bare URLs and paths that exist, looked for as a click would
+//! and asked of the files port as well, become links there.
 //! A document is read again whenever the agent reports a new revision of it, or the
 //! user asks to refresh it; until the text arrives the document is shown as being read. A
 //! path is taken relative to the session's working folder unless it is absolute. A text that
@@ -26,14 +27,17 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 use iced::Task;
 use iced::widget::markdown;
-use partitur_core::{LinkOpener, ReportedDoc, SessionId, SessionViewModel, WorkflowView, linkify};
+use partitur_core::{
+    FilesAnswer, FilesAnswers, FilesError, FilesQuery, LinkOpener, ReportedDoc, SessionId,
+    SessionViewModel, WorkflowView, linkify,
+};
 
 use crate::app::{self, Message, State, Tab};
 use crate::background::off_loop;
+use crate::lookups::{self, Lookup};
 use crate::{link, projects_view, session_view};
 
 /// A document as its reader hands it over: its title and its Markdown, parsed already.
@@ -49,12 +53,22 @@ pub struct Parsed {
 
 impl Parsed {
     /// Parses `text`, read from `path`, taking its title out of the Markdown. Bare URLs, and
-    /// paths that exist under one of `bases` (written from `home` with `~`), become links.
-    /// This looks at the disk, so it runs on the reader's thread.
-    pub(crate) fn new(text: String, path: &Path, bases: &[PathBuf], home: Option<&Path>) -> Self {
+    /// paths that `found` holds under one of `bases` (written from `home` with `~`), become
+    /// links. Nothing here looks at the disk: `found` is what the files port found.
+    pub(crate) fn new(
+        text: String,
+        path: &Path,
+        bases: &[PathBuf],
+        home: Option<&Path>,
+        found: &[PathBuf],
+    ) -> Self {
         let title = document_title(&text, path);
         let linked = linkify(&without_title(&text), true, home, &mut |candidate| {
-            Some(bases.iter().any(|base| base.join(candidate).exists()))
+            Some(
+                bases
+                    .iter()
+                    .any(|base| lookups::holds(found, &base.join(candidate))),
+            )
         });
         let items = markdown::Content::parse(&linked).items().to_vec();
         Self { text, title, items }
@@ -234,7 +248,8 @@ pub fn update(state: &mut State, message: FlowMessage) -> Task<Message> {
             if app::tab_enabled(state, Tab::Spec) {
                 state.tab = Tab::Spec;
             }
-            sync(state)
+            sync(state);
+            Task::none()
         }
         FlowMessage::Select(doc) => {
             select(state, doc);
@@ -285,14 +300,15 @@ fn document_bases(path: &Path, cwd: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Starts reading, for the current session, every document it reported whose path and
-/// revision are not read or being read yet. Nothing is read here: each read is a task.
-pub(crate) fn sync(state: &mut State) -> Task<Message> {
+/// Asks the files port, for the current session, for every document it reported whose path
+/// and revision are not read or being read yet. Nothing is read here: [`text_read`] takes
+/// each text when the port answers.
+pub(crate) fn sync(state: &mut State) {
     let Some(model) = state.app.session_view() else {
-        return Task::none();
+        return;
     };
     let Some(workflow) = &model.workflow else {
-        return Task::none();
+        return;
     };
     let mut reads = Vec::new();
     for doc in &workflow.documents {
@@ -313,19 +329,20 @@ pub(crate) fn sync(state: &mut State) -> Task<Message> {
                 path.clone(),
                 reported.rev,
             );
-            let bases = document_bases(&path, &model.cwd);
-            let home = state.home.clone();
-            reads.push(read(
-                model.id.clone(),
-                doc.key.clone(),
+            reads.push(Reading {
+                session: model.id.clone(),
+                doc: doc.key.clone(),
+                bases: document_bases(&path, &model.cwd),
                 path,
-                reported.rev,
-                bases,
-                home,
-            ));
+                rev: reported.rev,
+                home: state.home.clone(),
+            });
         }
     }
-    Task::batch(reads)
+    for reading in reads {
+        let query = FilesQuery::Read(reading.path.clone());
+        lookups::ask(state, vec![query], Lookup::Document(reading));
+    }
 }
 
 /// Where the session `model` keeps the `reported` document: its path taken relative to the
@@ -376,50 +393,98 @@ fn without_title(text: &str) -> String {
     }
 }
 
-/// Reads the document keyed `doc` of `session` from `path` for `rev` in the background; the
-/// outcome arrives as [`FlowMessage::Read`].
-fn read(
+/// A document being read: which session reports it under which key, where and at which
+/// revision, and where the paths it names are looked for.
+#[derive(Debug, Clone)]
+pub(crate) struct Reading {
     session: SessionId,
     doc: String,
     path: PathBuf,
     rev: u32,
+    /// Where a relative path in the document is looked for, in order.
     bases: Vec<PathBuf>,
     home: Option<PathBuf>,
+}
+
+impl Reading {
+    /// The message that hands `result` over as the outcome of this read.
+    fn done(self, result: Result<Parsed, ReadFailure>) -> Message {
+        Message::Flow(FlowMessage::Read {
+            session: self.session,
+            doc: self.doc,
+            path: self.path,
+            rev: self.rev,
+            result,
+        })
+    }
+}
+
+/// Takes the text the files port read for `reading`, or why it could not. A document that
+/// is missing or unreadable says so at once. One that names paths asks the port which of
+/// them exist before it is parsed; any other is parsed right away, in the background.
+pub(crate) fn text_read(
+    state: &mut State,
+    reading: Reading,
+    answers: FilesAnswers,
 ) -> Task<Message> {
+    let failure = match answers.into_iter().next() {
+        Some(Ok(FilesAnswer::Read(Some(text)))) => return read_text(state, reading, text),
+        Some(Ok(FilesAnswer::Read(None))) => ReadFailure::NotFound,
+        // The Spec tab names the path itself, so only the reason is kept.
+        Some(Err(FilesError::Io { message, .. })) => ReadFailure::Other(message),
+        Some(Err(error)) => ReadFailure::Other(error.to_string()),
+        _ => ReadFailure::Other("the files port did not answer".into()),
+    };
+    let key = (reading.session, reading.doc);
+    state
+        .flow
+        .finish(&key, &reading.path, reading.rev, Err(failure));
+    Task::none()
+}
+
+/// Goes on with the `text` read for `reading`: asks which of the paths it names exist, or
+/// parses it right away when it names none.
+fn read_text(state: &mut State, reading: Reading, text: String) -> Task<Message> {
+    let places = named_places(&text, &reading.bases, reading.home.as_deref());
+    if places.is_empty() {
+        return parse(reading, text, Vec::new());
+    }
+    lookups::ask(
+        state,
+        vec![FilesQuery::Resolve(places)],
+        Lookup::DocumentLinks(reading, text),
+    );
+    Task::none()
+}
+
+/// Every place a path named in `text` may be at: each path under each of `bases`.
+fn named_places(text: &str, bases: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
+    let mut places = Vec::new();
+    let _ = linkify(&without_title(text), true, home, &mut |candidate| {
+        places.extend(bases.iter().map(|base| base.join(candidate)));
+        None
+    });
+    places
+}
+
+/// Parses `text`, read for `reading`, on a thread of its own, with the paths among `found`
+/// as links; the document arrives as [`FlowMessage::Read`].
+pub(crate) fn parse(reading: Reading, text: String, found: Vec<PathBuf>) -> Task<Message> {
+    let (path, bases, home) = (
+        reading.path.clone(),
+        reading.bases.clone(),
+        reading.home.clone(),
+    );
     Task::perform(
-        read_in_background(path.clone(), bases, home),
-        move |result| {
-            Message::Flow(FlowMessage::Read {
-                session,
-                doc,
-                path,
-                rev,
-                result,
-            })
+        off_loop("document-parser", move || {
+            Parsed::new(text, &path, &bases, home.as_deref(), &found)
+        }),
+        move |parsed| {
+            reading
+                .clone()
+                .done(parsed.ok_or_else(|| ReadFailure::Other("the parser stopped".into())))
         },
     )
-}
-
-/// Reads and parses the file at `path` on a thread of its own and resolves with the parsed
-/// document, or why it could not be read.
-async fn read_in_background(
-    path: PathBuf,
-    bases: Vec<PathBuf>,
-    home: Option<PathBuf>,
-) -> Result<Parsed, ReadFailure> {
-    off_loop("document-reader", move || {
-        read_file(&path).map(|text| Parsed::new(text, &path, &bases, home.as_deref()))
-    })
-    .await
-    .unwrap_or_else(|| Err(ReadFailure::Other("the reader stopped".into())))
-}
-
-/// The text of the file at `path`, or why it cannot be read.
-fn read_file(path: &Path) -> Result<String, ReadFailure> {
-    fs::read_to_string(path).map_err(|error| match error.kind() {
-        io::ErrorKind::NotFound => ReadFailure::NotFound,
-        _ => ReadFailure::Other(error.to_string()),
-    })
 }
 
 /// Shows the document keyed `doc` on the Spec tab for the current session.
@@ -450,15 +515,17 @@ fn refresh(state: &mut State) -> Task<Message> {
     state
         .flow
         .start(model.id.clone(), doc.clone(), path.clone(), reported.rev);
-    let bases = document_bases(&path, &model.cwd);
-    read(
-        model.id.clone(),
+    let reading = Reading {
+        session: model.id.clone(),
         doc,
+        bases: document_bases(&path, &model.cwd),
         path,
-        reported.rev,
-        bases,
-        state.home.clone(),
-    )
+        rev: reported.rev,
+        home: state.home.clone(),
+    };
+    let query = FilesQuery::Read(reading.path.clone());
+    lookups::ask(state, vec![query], Lookup::Document(reading));
+    Task::none()
 }
 
 /// Opens the document the current session's gate offers with the desktop's opener, in the
@@ -496,7 +563,8 @@ pub(crate) fn next_gate(state: &mut State) -> Task<Message> {
     }
     projects_view::show_current_session(state);
     state.tab = tab;
-    sync(state)
+    sync(state);
+    Task::none()
 }
 
 /// What Enter does on the Session tab when no widget took the key: while a gate is open it
@@ -577,7 +645,7 @@ mod tests {
     use super::*;
     use crate::app::{BareKey, update as apply, view};
     use crate::test_support::{
-        Orchestrated, Plain, composer_of, deliver_tool, end_turn, feed, first_output, orchestrated,
+        Orchestrated, Plain, answer_files, composer_of, deliver_tool, end_turn, feed, orchestrated,
         plain, read_message, shown_composer,
     };
     use iced::widget::text_editor;
@@ -1212,66 +1280,93 @@ mod tests {
         (loaded.path.clone(), loaded.rev, loading)
     }
 
-    #[test]
-    fn reading_a_file_maps_missing_and_unreadable() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let file = dir.path().join("plan.md");
-        std::fs::write(&file, "# Plan\n").unwrap();
-
-        assert_eq!(read_file(&file), Ok("# Plan\n".to_owned()));
-        assert_eq!(
-            read_file(&dir.path().join("gone.md")),
-            Err(ReadFailure::NotFound)
-        );
-        assert!(matches!(read_file(dir.path()), Err(ReadFailure::Other(_))));
-
-        // A report only asks for the read: the entry waits until its result arrives.
-        let mut fixture = plain();
+    /// Reports a design document at `path` for the session of `fixture`, which asks the files
+    /// port for its text.
+    fn report_design(fixture: &mut Plain, path: &str) {
         let session = fixture.session.clone();
-        let state = &mut fixture.state;
-        state
-            .app
-            .call_tool(partitur_core::ToolCall {
-                session: session.clone(),
-                tool: PartiturTool::from(ModuleEvent::from(
-                    SuperpowersV7Event::RequestDesignApproval {
-                        path: PathBuf::from("docs/design.md"),
-                    },
-                )),
-                reply: partitur_core::testing::RecordingReply::new(),
-            })
-            .unwrap();
-        let task = sync(state);
-        assert!(task.units() > 0);
-        let cwd = state.app.session_view().unwrap().cwd;
-        assert_eq!(
-            entry(state, "design"),
-            (cwd.join("docs/design.md"), 1, true)
+        report(
+            &mut fixture.state,
+            &session,
+            SuperpowersV7Event::RequestDesignApproval {
+                path: PathBuf::from(path),
+            },
         );
-        // Asked again for the same revision, nothing is read twice.
-        assert_eq!(sync(state).units(), 0);
+    }
+
+    /// The files the port was asked to read, over every request.
+    fn reads(fixture: &Plain) -> Vec<PathBuf> {
+        fixture
+            .files
+            .queries()
+            .into_iter()
+            .filter_map(|query| match query {
+                FilesQuery::Read(path) => Some(path),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The state of the design document of the session of `fixture`.
+    fn design(fixture: &Plain) -> &DocumentState {
+        fixture
+            .state
+            .flow
+            .document(&fixture.session, "design")
+            .unwrap()
     }
 
     #[test]
-    fn paths_in_a_document_are_linked_against_its_folder_then_the_working_folder() {
-        let cwd = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir_all(cwd.path().join("docs")).unwrap();
-        std::fs::create_dir_all(cwd.path().join("src")).unwrap();
-        std::fs::write(cwd.path().join("docs/a.md"), "").unwrap();
-        std::fs::write(cwd.path().join("docs/b.rs"), "").unwrap();
-        std::fs::write(cwd.path().join("src/c.rs"), "").unwrap();
-        let file = cwd.path().join("docs/a.md");
-        let bases = [cwd.path().join("docs"), cwd.path().to_path_buf()];
+    fn a_report_asks_the_files_port_for_the_document_once() {
+        let mut fixture = plain();
+        let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
+        let before = reads(&fixture).len();
 
-        let parsed = Parsed::new(
-            "# T\n\n`b.rs` `src/c.rs` `nope.rs` https://x.com".to_owned(),
-            &file,
-            &bases,
-            None,
+        // A report only asks for the read: the entry waits until its text arrives.
+        report_design(&mut fixture, "docs/design.md");
+
+        let path = cwd.join("docs/design.md");
+        assert_eq!(
+            reads(&fixture).get(before..),
+            Some([path.clone()].as_slice())
         );
+        assert_eq!(entry(&fixture.state, "design"), (path, 1, true));
+        // Asked again for the same revision, nothing is read twice.
+        sync(&mut fixture.state);
+        assert_eq!(reads(&fixture).len(), before + 1);
+    }
 
-        let targets: Vec<String> = parsed
-            .items
+    #[test]
+    fn a_document_the_files_port_does_not_find_is_missing() {
+        let mut fixture = plain();
+        report_design(&mut fixture, "docs/design.md");
+
+        let messages = answer_files(&mut fixture.state, &fixture.files);
+
+        assert!(messages.is_empty(), "{messages:?}");
+        assert!(matches!(design(&fixture), DocumentState::Missing));
+    }
+
+    #[test]
+    fn a_document_the_files_port_cannot_read_says_why_without_its_path() {
+        let mut fixture = plain();
+        let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
+        // A folder is there but is no text to read.
+        std::fs::create_dir_all(cwd.join("docs/design.md")).unwrap();
+        report_design(&mut fixture, "docs/design.md");
+
+        let _messages = answer_files(&mut fixture.state, &fixture.files);
+
+        let DocumentState::Failed(reason) = design(&fixture) else {
+            panic!("the read did not fail: {:?}", design(&fixture));
+        };
+        // The Spec tab writes `cannot read <path>: <reason>` itself.
+        assert!(!reason.is_empty());
+        assert!(!reason.contains("design.md"), "{reason}");
+    }
+
+    /// The link targets of the paragraphs of `items`.
+    fn targets(items: &[markdown::Item]) -> Vec<String> {
+        items
             .iter()
             .filter_map(|item| match item {
                 markdown::Item::Paragraph(text) => Some(text),
@@ -1283,34 +1378,95 @@ mod tests {
                     .filter_map(|span| span.link.clone())
                     .collect::<Vec<_>>()
             })
-            .collect();
-        assert_eq!(targets, ["b.rs", "src/c.rs", "https://x.com"]);
+            .collect()
     }
 
     #[test]
-    fn a_file_is_read_and_parsed_on_a_thread_of_its_own() {
-        let dir = tempfile::TempDir::new().unwrap();
-        let file = dir.path().join("design.md");
-        std::fs::write(&file, "# Design\nBody").unwrap();
+    fn paths_in_a_document_are_linked_against_its_folder_then_the_working_folder() {
+        let cwd = PathBuf::from("/work");
+        let file = cwd.join("docs/a.md");
+        let bases = [cwd.join("docs"), cwd.clone()];
+        // What the files port found; the parser itself never looks.
+        let found = [cwd.join("docs/b.rs"), cwd.join("src/c.rs")];
 
-        let parsed =
-            futures::executor::block_on(read_in_background(file.clone(), Vec::new(), None))
-                .unwrap();
-        assert_eq!(
-            parsed,
-            Parsed::new("# Design\nBody".to_owned(), &file, &[], None)
+        let parsed = Parsed::new(
+            "# T\n\n`b.rs` `src/c.rs` `nope.rs` https://x.com".to_owned(),
+            &file,
+            &bases,
+            None,
+            &found,
         );
+
+        assert_eq!(
+            targets(&parsed.items),
+            ["b.rs", "src/c.rs", "https://x.com"]
+        );
+    }
+
+    #[test]
+    fn a_document_is_read_through_the_files_port_and_parsed_on_a_thread_of_its_own() {
+        let mut fixture = plain();
+        let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
+        std::fs::create_dir_all(cwd.join("docs")).unwrap();
+        std::fs::write(cwd.join("docs/design.md"), "# Design\nBody").unwrap();
+        report_design(&mut fixture, "docs/design.md");
+
+        let messages = answer_files(&mut fixture.state, &fixture.files);
+
+        // The text names no path, so it is parsed without another question to the port.
+        let [Message::Flow(FlowMessage::Read { result, .. })] = messages.as_slice() else {
+            panic!("expected the parsed document, got {messages:?}");
+        };
+        let parsed = result.clone().unwrap();
         // The thread hands the document over parsed, its title taken out of the Markdown.
         assert_eq!(parsed.title, "Design");
         assert_eq!(parsed.items.len(), 1);
-        assert_eq!(
-            futures::executor::block_on(read_in_background(
-                dir.path().join("gone"),
-                Vec::new(),
-                None
-            )),
-            Err(ReadFailure::NotFound)
-        );
+        assert!(matches!(design(&fixture), DocumentState::Loading));
+        for message in messages {
+            let _task = apply(&mut fixture.state, message);
+        }
+        assert!(matches!(design(&fixture), DocumentState::Ready { .. }));
+    }
+
+    #[test]
+    fn the_paths_a_document_names_become_links_once_the_files_port_found_them() {
+        let mut fixture = plain();
+        let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
+        std::fs::create_dir_all(cwd.join("docs")).unwrap();
+        std::fs::create_dir_all(cwd.join("src")).unwrap();
+        std::fs::write(cwd.join("docs/b.rs"), "").unwrap();
+        std::fs::write(cwd.join("src/c.rs"), "").unwrap();
+        std::fs::write(
+            cwd.join("docs/design.md"),
+            "# T\n\n`b.rs` `src/c.rs` `nope.rs`",
+        )
+        .unwrap();
+        report_design(&mut fixture, "docs/design.md");
+
+        // The text arrives first; which of its paths exist is the port's next answer.
+        let read = answer_files(&mut fixture.state, &fixture.files);
+        assert!(read.is_empty(), "{read:?}");
+        let asked: Vec<PathBuf> = fixture
+            .files
+            .queries()
+            .into_iter()
+            .filter_map(|query| match query {
+                FilesQuery::Resolve(paths) => Some(paths),
+                _ => None,
+            })
+            .next_back()
+            .unwrap();
+        assert!(asked.contains(&cwd.join("docs/b.rs")));
+        assert!(asked.contains(&cwd.join("src/c.rs")));
+        let messages = answer_files(&mut fixture.state, &fixture.files);
+        for message in messages {
+            let _task = apply(&mut fixture.state, message);
+        }
+
+        let DocumentState::Ready { items, .. } = design(&fixture) else {
+            panic!("the document is not ready: {:?}", design(&fixture));
+        };
+        assert_eq!(targets(items), ["b.rs", "src/c.rs"]);
     }
 
     #[test]
@@ -1364,6 +1520,7 @@ mod tests {
                 Path::new("/elsewhere.md"),
                 &[],
                 None,
+                &[],
             )),
         });
         let _task = apply(state, elsewhere);
@@ -1387,7 +1544,13 @@ mod tests {
                 doc: "plan".into(),
                 path: PathBuf::from("/p.md"),
                 rev: 1,
-                result: Ok(Parsed::new("# P\n".into(), Path::new("/p.md"), &[], None)),
+                result: Ok(Parsed::new(
+                    "# P\n".into(),
+                    Path::new("/p.md"),
+                    &[],
+                    None,
+                    &[],
+                )),
             },
         );
 
@@ -1402,10 +1565,13 @@ mod tests {
         let _task = apply(state, read);
         assert!(!entry(state, "plan").2);
 
-        let task = update(state, FlowMessage::Refresh);
+        let before = reads(&fixture).len();
 
-        assert!(task.units() > 0);
-        assert!(entry(state, "plan").2);
+        let _task = update(&mut fixture.state, FlowMessage::Refresh);
+
+        let path = entry(&fixture.state, "plan").0;
+        assert_eq!(reads(&fixture).get(before..), Some([path].as_slice()));
+        assert!(entry(&fixture.state, "plan").2);
 
         // A document not reported yet has nothing to refresh.
         let mut fixture = plain();
@@ -1415,9 +1581,13 @@ mod tests {
             &session,
             SuperpowersV7Event::StartBrainstorming,
         );
-        assert_eq!(update(&mut fixture.state, FlowMessage::Refresh).units(), 0);
+        let before = reads(&fixture).len();
+        let _task = update(&mut fixture.state, FlowMessage::Refresh);
+        assert_eq!(reads(&fixture).len(), before);
         let mut fixture = plain();
-        assert_eq!(update(&mut fixture.state, FlowMessage::Refresh).units(), 0);
+        let before = reads(&fixture).len();
+        let _task = update(&mut fixture.state, FlowMessage::Refresh);
+        assert_eq!(reads(&fixture).len(), before);
     }
 
     #[test]
@@ -1487,9 +1657,11 @@ mod tests {
         std::fs::write(cwd.join("docs/b.rs"), "").unwrap();
 
         for (clicked, reported) in [("b.rs", "docs/b.rs"), ("src/x.rs", "src/x.rs")] {
-            let task = update(&mut fixture.state, FlowMessage::LinkClicked(clicked.into()));
-            let Message::Error(error) = first_output(task) else {
-                panic!("the file opener cannot start");
+            // The click asks the files port which place holds the path; its answer opens it.
+            let _task = update(&mut fixture.state, FlowMessage::LinkClicked(clicked.into()));
+            let messages = answer_files(&mut fixture.state, &fixture.files);
+            let [Message::Error(error)] = messages.as_slice() else {
+                panic!("the file opener cannot start: {messages:?}");
             };
             let path = cwd.join(reported);
             assert!(
