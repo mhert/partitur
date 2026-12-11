@@ -22,6 +22,11 @@
 //! environment, after waiting until it is known; the runner's own variables are added after it
 //! and win.
 //!
+//! A revision, branch, remote or path the port hands over is never put where git could read it
+//! as an option: a value that starts with `-` is refused with [`GitError::Rejected`] before any
+//! git process starts. Such values may come from stored session state, so this is checked here,
+//! for every query and step, and not left to the callers.
+//!
 //! The runner blocks while git runs, so it is used only on the port's request threads.
 
 use std::ffi::OsStr;
@@ -83,6 +88,17 @@ pub(crate) struct Runner {
 impl Runner {
     /// Answers `query`.
     pub(crate) fn query(&self, query: &GitQuery) -> Result<GitAnswer, GitError> {
+        match query {
+            GitQuery::IsMerged { branch, base, .. } => plain("merge-base", [branch, base])?,
+            GitQuery::MergeBase { a, b, .. } => plain("merge-base", [a, b])?,
+            GitQuery::Log { from, to, .. } => plain("log", [from, to])?,
+            GitQuery::Diff { from, to, .. } => plain("diff", from.iter().chain([to]))?,
+            GitQuery::Inspect(_)
+            | GitQuery::Changes(_)
+            | GitQuery::TrackedChanges(_)
+            | GitQuery::Toplevel(_)
+            | GitQuery::Head(_) => {}
+        }
         match query {
             GitQuery::Inspect(repository) => self.inspect(repository).map(GitAnswer::Repo),
             GitQuery::Changes(worktree) => self.changes(worktree, "--untracked-files=all"),
@@ -148,6 +164,28 @@ impl Runner {
 
     /// Runs `step`.
     pub(crate) fn step(&self, step: &GitStep) -> Result<(), GitError> {
+        match step {
+            GitStep::Fetch { remote, .. } => plain("fetch", [remote])?,
+            GitStep::CreateBranch { branch, start, .. } => plain("switch", [branch, start])?,
+            GitStep::AddWorktree {
+                path,
+                branch,
+                start,
+                ..
+            } => {
+                plain("worktree add", [branch, start])?;
+                plain_path("worktree add", path)?;
+            }
+            GitStep::CheckoutWorktree { path, branch, .. } => {
+                plain("worktree add", [branch])?;
+                plain_path("worktree add", path)?;
+            }
+            GitStep::RestoreHead { head, .. } => match head {
+                Head::Branch(name) | Head::Detached(name) => plain("switch", [name])?,
+            },
+            GitStep::RemoveWorktree { path, .. } => plain_path("worktree remove", path)?,
+            GitStep::DeleteBranch { branch, .. } => plain("branch", [branch])?,
+        }
         match step {
             GitStep::Fetch { repository, remote } => self.fetch(repository, remote),
             GitStep::CreateBranch {
@@ -330,6 +368,43 @@ impl Runner {
         }
         git
     }
+}
+
+/// Refuses `values`, the revisions, branches and remotes `command` is to be given, when one
+/// starts with `-`: git reads such a word as an option wherever it stands among its
+/// arguments, and `--output=<file>` or `--upload-pack=<program>` make it write a file or run
+/// a program. The end of a range is checked like its start, though only the start begins the
+/// word. No branch, remote or revision git itself accepts starts that way, so nothing
+/// valid is refused. This holds on every git version, which `--end-of-options` (git 2.24,
+/// and not in every subcommand since) does not.
+///
+/// # Errors
+///
+/// Returns [`GitError::Rejected`] naming `command` and the first such value.
+fn plain<'a>(command: &str, values: impl IntoIterator<Item = &'a String>) -> Result<(), GitError> {
+    match values.into_iter().find(|value| value.starts_with('-')) {
+        Some(value) => Err(GitError::Rejected {
+            command: command.to_owned(),
+            value: value.clone(),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Refuses `path`, a folder `command` is to be given, when it starts with `-`, as [`plain`]
+/// refuses a revision.
+///
+/// # Errors
+///
+/// Returns [`GitError::Rejected`] naming `command` and the path.
+fn plain_path(command: &str, path: &Path) -> Result<(), GitError> {
+    if path.as_os_str().as_encoded_bytes().first() == Some(&b'-') {
+        return Err(GitError::Rejected {
+            command: command.to_owned(),
+            value: path.display().to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Reads `pipe` to its end on a thread of its own and hands back what it read.
@@ -533,5 +608,191 @@ mod tests {
             let _ = Command::new("kill").args(["-KILL", pid]).status();
         }
         assert!(!survived, "git's child {pid} outlived the timeout");
+    }
+
+    /// A value git would take for an option. Were it handed on, `diff` and `log` would write
+    /// the file it names, and `fetch` would run a program of the caller's choosing.
+    const OPTION: &str = "--output=x";
+
+    /// Whether `result` says that `value` was refused, naming it.
+    fn refused<T: std::fmt::Debug>(result: &Result<T, GitError>, value: &str) -> bool {
+        matches!(result, Err(GitError::Rejected { value: named, .. }) if named == value)
+    }
+
+    /// Every query that hands a caller's value on to git, with [`OPTION`] as that value. The
+    /// runner's git does not exist, so anything but a refusal would be a spawn error.
+    #[test]
+    fn a_query_refuses_a_value_git_would_read_as_an_option() {
+        let runner = missing_program();
+        let folder = PathBuf::from(".");
+        let (option, fine) = (OPTION.to_owned(), "main".to_owned());
+        let queries = [
+            GitQuery::IsMerged {
+                repository: folder.clone(),
+                branch: option.clone(),
+                base: fine.clone(),
+            },
+            GitQuery::IsMerged {
+                repository: folder.clone(),
+                branch: fine.clone(),
+                base: option.clone(),
+            },
+            GitQuery::MergeBase {
+                folder: folder.clone(),
+                a: option.clone(),
+                b: fine.clone(),
+            },
+            GitQuery::MergeBase {
+                folder: folder.clone(),
+                a: fine.clone(),
+                b: option.clone(),
+            },
+            GitQuery::Log {
+                folder: folder.clone(),
+                from: option.clone(),
+                to: fine.clone(),
+            },
+            GitQuery::Log {
+                folder: folder.clone(),
+                from: fine.clone(),
+                to: option.clone(),
+            },
+            GitQuery::Diff {
+                folder: folder.clone(),
+                from: Some(option.clone()),
+                to: fine.clone(),
+            },
+            GitQuery::Diff {
+                folder: folder.clone(),
+                from: None,
+                to: option.clone(),
+            },
+        ];
+
+        for query in queries {
+            let answer = runner.query(&query);
+            assert!(refused(&answer, OPTION), "{query:?}: {answer:?}");
+        }
+    }
+
+    #[test]
+    fn a_step_refuses_a_value_git_would_read_as_an_option() {
+        let runner = missing_program();
+        let repository = PathBuf::from(".");
+        let (option, fine) = (OPTION.to_owned(), "main".to_owned());
+        let (dashed, path) = (PathBuf::from(OPTION), PathBuf::from("/tmp/w"));
+        let steps = [
+            GitStep::Fetch {
+                repository: repository.clone(),
+                remote: option.clone(),
+            },
+            GitStep::CreateBranch {
+                repository: repository.clone(),
+                branch: option.clone(),
+                start: fine.clone(),
+            },
+            GitStep::CreateBranch {
+                repository: repository.clone(),
+                branch: fine.clone(),
+                start: option.clone(),
+            },
+            GitStep::AddWorktree {
+                repository: repository.clone(),
+                path: path.clone(),
+                branch: option.clone(),
+                start: fine.clone(),
+            },
+            GitStep::AddWorktree {
+                repository: repository.clone(),
+                path: path.clone(),
+                branch: fine.clone(),
+                start: option.clone(),
+            },
+            GitStep::AddWorktree {
+                repository: repository.clone(),
+                path: dashed.clone(),
+                branch: fine.clone(),
+                start: fine.clone(),
+            },
+            GitStep::CheckoutWorktree {
+                repository: repository.clone(),
+                path: path.clone(),
+                branch: option.clone(),
+            },
+            GitStep::CheckoutWorktree {
+                repository: repository.clone(),
+                path: dashed.clone(),
+                branch: fine.clone(),
+            },
+            GitStep::RestoreHead {
+                repository: repository.clone(),
+                head: Head::Branch(option.clone()),
+            },
+            GitStep::RestoreHead {
+                repository: repository.clone(),
+                head: Head::Detached(option.clone()),
+            },
+            GitStep::RemoveWorktree {
+                repository: repository.clone(),
+                path: dashed,
+            },
+            GitStep::DeleteBranch {
+                repository,
+                branch: option,
+            },
+        ];
+
+        for step in steps {
+            let done = runner.step(&step);
+            assert!(refused(&done, OPTION), "{step:?}: {done:?}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_the_command_and_the_value() {
+        let fetched = missing_program().step(&GitStep::Fetch {
+            repository: PathBuf::from("."),
+            remote: "--upload-pack=touch x".into(),
+        });
+
+        assert_eq!(
+            fetched.unwrap_err().to_string(),
+            "git fetch was not run: \"--upload-pack=touch x\" would be read as an option"
+        );
+    }
+
+    /// With a real git: the diff that would have written the file named by `--output` is
+    /// never run, so the file is not there.
+    #[test]
+    fn an_option_for_a_revision_writes_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = Runner {
+            program: "git".into(),
+            ..missing_program()
+        };
+        let init = runner.text(dir.path(), "init", &[OsStr::new("--quiet")]);
+        assert!(init.is_ok(), "{init:?}");
+        let written = dir.path().join("written");
+
+        let diff = runner.query(&GitQuery::Diff {
+            folder: dir.path().to_path_buf(),
+            from: None,
+            to: format!("--output={}", written.display()),
+        });
+
+        assert!(matches!(diff, Err(GitError::Rejected { .. })), "{diff:?}");
+        assert!(!written.exists());
+    }
+
+    #[test]
+    fn a_value_with_a_dash_inside_is_handed_on() {
+        // Not refused: git is asked, and this runner's git cannot be started.
+        let merged = missing_program().query(&GitQuery::MergeBase {
+            folder: PathBuf::from("."),
+            a: "feature-x".into(),
+            b: "origin/fix-1".into(),
+        });
+
+        assert!(matches!(merged, Err(GitError::Spawn(_))), "{merged:?}");
     }
 }

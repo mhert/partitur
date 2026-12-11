@@ -340,6 +340,15 @@ pub enum GitError {
         /// How long it was allowed to run.
         seconds: u64,
     },
+    /// Git was not run, because a revision, branch, remote or path it was to be given starts
+    /// with `-`, which git would read as an option instead.
+    #[error("git {command} was not run: {value:?} would be read as an option")]
+    Rejected {
+        /// The git subcommand that was not run.
+        command: String,
+        /// The value that looks like an option.
+        value: String,
+    },
 }
 
 /// What [`GitQuery::Inspect`] learns about a repository.
