@@ -55,6 +55,7 @@ impl Registry {
     }
 
     /// Forgets the notification numbered `id`, which the platform closed.
+    #[cfg(any(target_os = "linux", windows, test))]
     pub(crate) fn closed(&mut self, id: u32) {
         if let Some(key) = self.keys.remove(&id) {
             self.ids.remove(&key);

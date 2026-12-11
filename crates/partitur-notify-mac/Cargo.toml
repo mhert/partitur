@@ -1,0 +1,37 @@
+[package]
+name = "partitur-notify-mac"
+description = "macOS's UNUserNotificationCenter behind a safe interface, for Partitur's notifier"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# The workspace lints, repeated because a crate cannot inherit them and change one. The only
+# difference: `unsafe_code` is `deny` instead of `forbid`, so that the Objective-C calls in
+# `center.rs` can carry an `#[expect(unsafe_code)]`: defining the delegate class and messaging
+# the notification centre are unsafe in objc2. Everything else must stay in step with the
+# workspace `[workspace.lints]` table.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+missing_errors_doc = "deny"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+
+[dependencies]
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSArray", "NSBundle", "NSError"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationRequest", "UNNotificationContent", "UNNotificationResponse", "UNNotificationTrigger"] }
+block2 = "0.6"

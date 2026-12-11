@@ -593,11 +593,11 @@ The desktop shows the notifications, so what you see depends on it:
   registers `HKCU\Software\Classes\AppUserModelId\mhert.partitur` when the MSI's
   registration is missing, so its notifications show Partitur's name; they may show a generic
   icon, since the zip has no icon file to name.
-- On macOS the ad hoc signed app may need notifications allowed for it in System Settings,
-  and a notification cannot be withdrawn: it stays until you dismiss it. A change does not
-  replace it either but adds a new one; clicking any of them opens the session until its
-  notification is withdrawn. Run outside `Partitur.app`, as with `cargo run`, Partitur shows
-  no notifications and reports that once in the error bar.
+- On macOS Partitur asks once to be allowed to show notifications; when that is refused, or
+  switched off later in System Settings, the error bar says so. A change replaces the
+  session's notification, and a withdrawn one is taken out of the Notification Center. Run
+  outside `Partitur.app`, as with `cargo run`, Partitur shows no notifications and reports that
+  once in the error bar.
 
 ## Unread sessions
 

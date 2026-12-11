@@ -51,7 +51,9 @@ impl Shown {
             })
     }
 
-    /// Forgets the notice numbered `id`, which the platform no longer shows.
+    /// Forgets the notice numbered `id`, which the platform no longer shows. macOS never tells
+    /// when a notification is gone, so only Windows calls this.
+    #[cfg(any(windows, test))]
     pub(crate) fn ended(&self, id: u32) {
         registry::lock(&self.registry).closed(id);
     }

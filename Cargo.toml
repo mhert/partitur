@@ -10,6 +10,7 @@ members = [
     "crates/partitur-iced",
     "crates/partitur-mcp",
     "crates/partitur-notify",
+    "crates/partitur-notify-mac",
     "crates/partitur-process",
     "crates/partitur-store",
     "crates/partitur-update",
@@ -39,6 +40,7 @@ partitur-mcp = { path = "crates/partitur-mcp" }
 partitur-cef = { path = "crates/partitur-cef" }
 partitur-widgets = { path = "crates/partitur-widgets" }
 partitur-notify = { path = "crates/partitur-notify" }
+partitur-notify-mac = { path = "crates/partitur-notify-mac" }
 partitur-update = { path = "crates/partitur-update" }
 partitur-process = { path = "crates/partitur-process" }
 partitur-widget-host = { path = "crates/partitur-widget-host" }

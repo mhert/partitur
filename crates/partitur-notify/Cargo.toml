@@ -29,8 +29,8 @@ winsafe = { version = "0.0.29", features = ["shell"] }
 thiserror.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-mac-notification-sys = "0.6"
-thiserror.workspace = true
+# `UNUserNotificationCenter`, whose delegate needs unsafe code this crate may not hold.
+partitur-notify-mac.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }

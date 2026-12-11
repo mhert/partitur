@@ -11,14 +11,18 @@
 //!
 //! On Windows the notifier shows toasts under the application id `mhert.partitur`
 //! (`windows::ToastNotifier`): a worker thread, `notify-toast`, makes the calls and ends once the
-//! notifier is dropped. On macOS it posts notifications as the bundle `mhert.partitur`
-//! (`macos::MacNotifier`), each from a thread of its own, `notify-mac`, that waits for its click
-//! and ends when the notification is clicked or gone. Neither of these two runs on Linux; their
-//! modules say what was checked by hand on their platform.
+//! notifier is dropped. On macOS it posts notifications through the notification centre of the
+//! bundle it runs from (`macos::MacNotifier`): a worker thread, `notify-mac`, makes the calls and
+//! ends once the notifier is dropped, a newer notice replaces the one shown for its key and a
+//! withdrawn one is taken away. Neither of these two runs on Linux; their modules say what was
+//! checked by hand on their platform. The macOS worker's rules are in `center`, which is tested
+//! against a fake centre on every host.
 //!
 //! A platform without a backend gets [`NoNotifier`](partitur_core::NoNotifier), which shows
 //! nothing, and a receiver that never yields anything.
 
+#[cfg(any(target_os = "macos", test))]
+mod center;
 #[cfg(target_os = "linux")]
 pub mod linux;
 #[cfg(target_os = "macos")]
