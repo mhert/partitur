@@ -55,6 +55,41 @@ pub struct WidgetPage {
     pub theme: WidgetTheme,
 }
 
+/// A mouse button a view hears of; the other buttons do not reach widgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MouseButton {
+    /// The left button.
+    Left,
+    /// The middle button.
+    Middle,
+    /// The right button.
+    Right,
+}
+
+impl MouseButton {
+    /// The number the button has where a number names it, as between Partitur and its
+    /// engine: 0 for the left button, 1 for the middle one and 2 for the right one.
+    #[must_use]
+    pub fn number(self) -> u8 {
+        match self {
+            Self::Left => 0,
+            Self::Middle => 1,
+            Self::Right => 2,
+        }
+    }
+
+    /// The button of the number [`number`](Self::number) gives, or `None` for another.
+    #[must_use]
+    pub fn from_number(number: u8) -> Option<Self> {
+        match number {
+            0 => Some(Self::Left),
+            1 => Some(Self::Middle),
+            2 => Some(Self::Right),
+            _ => None,
+        }
+    }
+}
+
 /// A pointer event to forward to a widget view. Widgets are read-only, so there is no keyboard.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WidgetInput {
@@ -71,8 +106,8 @@ pub enum WidgetInput {
         x: f32,
         /// Vertical position in view pixels.
         y: f32,
-        /// The button number: 0 for the left button, 1 for the middle one, 2 for the right one.
-        button: u8,
+        /// The button.
+        button: MouseButton,
     },
     /// A button went up.
     Release {
@@ -80,8 +115,8 @@ pub enum WidgetInput {
         x: f32,
         /// Vertical position in view pixels.
         y: f32,
-        /// The button number: 0 for the left button, 1 for the middle one, 2 for the right one.
-        button: u8,
+        /// The button.
+        button: MouseButton,
     },
     /// The wheel turned.
     Wheel {
@@ -992,6 +1027,19 @@ mod tests {
     }
 
     #[test]
+    fn a_mouse_button_is_found_again_by_its_number_and_no_other_number_names_one() {
+        for (button, number) in [
+            (MouseButton::Left, 0),
+            (MouseButton::Middle, 1),
+            (MouseButton::Right, 2),
+        ] {
+            assert_eq!(button.number(), number);
+            assert_eq!(MouseButton::from_number(number), Some(button));
+        }
+        assert_eq!(MouseButton::from_number(3), None);
+    }
+
+    #[test]
     fn latest_frames_are_equal_when_they_are_the_same_slot() {
         let latest = LatestFrame::default();
         assert_eq!(latest, latest.clone());
@@ -1031,7 +1079,7 @@ mod tests {
         let input = WidgetInput::Press {
             x: 1.0,
             y: 2.0,
-            button: 0,
+            button: MouseButton::Left,
         };
         host.open(view, page()).unwrap();
         host.post(view, "{\"a\":1}".into()).unwrap();

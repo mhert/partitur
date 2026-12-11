@@ -95,9 +95,11 @@ impl Frame {
     /// renderer: made from the slot's newest pixels the first time it is asked for.
     fn image(&self) -> &(Handle, (u32, u32)) {
         self.image.get_or_init(|| {
-            let picture = self.latest.picture();
-            let size = (picture.width, picture.height);
-            (Handle::from_rgba(size.0, size.1, picture.to_rgba()), size)
+            // Converted while it is read, so the picture is copied once and not twice.
+            let (size, rgba) = self
+                .latest
+                .read(|picture| ((picture.width, picture.height), picture.to_rgba()));
+            (Handle::from_rgba(size.0, size.1, rgba), size)
         })
     }
 }

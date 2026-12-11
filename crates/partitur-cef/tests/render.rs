@@ -845,10 +845,24 @@ fn click_until(
     while Instant::now() < deadline {
         host.input(view, WidgetInput::Move { x, y })
             .map_err(|e| e.to_string())?;
-        host.input(view, WidgetInput::Press { x, y, button: 0 })
-            .map_err(|e| e.to_string())?;
-        host.input(view, WidgetInput::Release { x, y, button: 0 })
-            .map_err(|e| e.to_string())?;
+        host.input(
+            view,
+            WidgetInput::Press {
+                x,
+                y,
+                button: partitur_widget_host::MouseButton::Left,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        host.input(
+            view,
+            WidgetInput::Release {
+                x,
+                y,
+                button: partitur_widget_host::MouseButton::Left,
+            },
+        )
+        .map_err(|e| e.to_string())?;
         let round = Instant::now() + Duration::from_secs(2);
         while Instant::now() < round {
             match next(events) {

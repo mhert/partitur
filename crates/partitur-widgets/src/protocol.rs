@@ -27,7 +27,7 @@ use std::io::{self, Read, Write};
 
 use partitur_widget_host::WidgetTheme;
 use partitur_widget_host::{
-    Damage, Picture, Region, ViewId, WidgetCursor, WidgetInput, WidgetPage,
+    Damage, MouseButton, Picture, Region, ViewId, WidgetCursor, WidgetInput, WidgetPage,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -243,6 +243,28 @@ struct WirePage {
     theme: WireTheme,
 }
 
+/// The wire form of a [`MouseButton`]: its number. A number no button has is a malformed
+/// message.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+struct WireButton(MouseButton);
+
+impl From<WireButton> for u8 {
+    fn from(button: WireButton) -> Self {
+        button.0.number()
+    }
+}
+
+impl TryFrom<u8> for WireButton {
+    type Error = String;
+
+    fn try_from(number: u8) -> Result<Self, Self::Error> {
+        MouseButton::from_number(number)
+            .map(Self)
+            .ok_or_else(|| format!("no mouse button has the number {number}"))
+    }
+}
+
 /// The wire form of a [`WidgetInput`].
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -254,12 +276,12 @@ enum WireInput {
     Press {
         x: f32,
         y: f32,
-        button: u8,
+        button: WireButton,
     },
     Release {
         x: f32,
         y: f32,
-        button: u8,
+        button: WireButton,
     },
     Wheel {
         x: f32,
@@ -275,8 +297,16 @@ impl From<WidgetInput> for WireInput {
     fn from(input: WidgetInput) -> Self {
         match input {
             WidgetInput::Move { x, y } => Self::Move { x, y },
-            WidgetInput::Press { x, y, button } => Self::Press { x, y, button },
-            WidgetInput::Release { x, y, button } => Self::Release { x, y, button },
+            WidgetInput::Press { x, y, button } => Self::Press {
+                x,
+                y,
+                button: WireButton(button),
+            },
+            WidgetInput::Release { x, y, button } => Self::Release {
+                x,
+                y,
+                button: WireButton(button),
+            },
             WidgetInput::Wheel {
                 x,
                 y,
@@ -299,8 +329,16 @@ impl From<WireInput> for WidgetInput {
     fn from(input: WireInput) -> Self {
         match input {
             WireInput::Move { x, y } => Self::Move { x, y },
-            WireInput::Press { x, y, button } => Self::Press { x, y, button },
-            WireInput::Release { x, y, button } => Self::Release { x, y, button },
+            WireInput::Press { x, y, button } => Self::Press {
+                x,
+                y,
+                button: button.0,
+            },
+            WireInput::Release { x, y, button } => Self::Release {
+                x,
+                y,
+                button: button.0,
+            },
             WireInput::Wheel {
                 x,
                 y,
@@ -956,12 +994,12 @@ mod tests {
             WidgetInput::Press {
                 x: 1.0,
                 y: 2.0,
-                button: 2,
+                button: MouseButton::Right,
             },
             WidgetInput::Release {
                 x: 3.0,
                 y: 4.0,
-                button: 1,
+                button: MouseButton::Middle,
             },
             WidgetInput::Wheel {
                 x: 5.0,
@@ -1220,6 +1258,30 @@ mod tests {
         assert_eq!(
             read_to_engine(&mut framed(2, b"").as_slice()),
             Err(ProtocolError::UnknownKind(2))
+        );
+    }
+
+    #[test]
+    fn a_button_is_a_number_on_the_wire_and_a_number_no_button_has_is_malformed() {
+        let mut bytes = Vec::new();
+        let press = ToEngine::Input {
+            view: VIEW,
+            input: WidgetInput::Press {
+                x: 1.0,
+                y: 2.0,
+                button: MouseButton::Right,
+            },
+        };
+        write_to_engine(&mut bytes, &press).unwrap();
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(text.contains(r#""button":2"#), "{text}");
+
+        let unknown = text.replace(r#""button":2"#, r#""button":3"#).into_bytes();
+        assert_eq!(
+            read_to_engine(&mut unknown.as_slice()),
+            Err(ProtocolError::Malformed(
+                "no mouse button has the number 3".to_owned()
+            ))
         );
     }
 

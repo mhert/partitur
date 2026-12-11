@@ -75,7 +75,9 @@ use cef::{
     wrap_permission_handler,
 };
 use partitur_widget_host::WidgetTheme;
-use partitur_widget_host::{LatestFrame, Region, ViewId, WidgetCursor, WidgetInput, WidgetPage};
+use partitur_widget_host::{
+    LatestFrame, MouseButton, Region, ViewId, WidgetCursor, WidgetInput, WidgetPage,
+};
 use partitur_widgets::protocol::FromEngine;
 
 use crate::engine::Commands;
@@ -590,22 +592,21 @@ fn flag(flag: cef_event_flags_t) -> u32 {
     flag.0
 }
 
-/// CEF's button and its modifier flag for the button number of [`WidgetInput`].
-fn button(number: u8) -> Option<(MouseButtonType, u32)> {
-    match number {
-        0 => Some((
+/// CEF's button and its modifier flag for `button`.
+fn button(button: MouseButton) -> (MouseButtonType, u32) {
+    match button {
+        MouseButton::Left => (
             MouseButtonType::LEFT,
             flag(cef_event_flags_t::EVENTFLAG_LEFT_MOUSE_BUTTON),
-        )),
-        1 => Some((
+        ),
+        MouseButton::Middle => (
             MouseButtonType::MIDDLE,
             flag(cef_event_flags_t::EVENTFLAG_MIDDLE_MOUSE_BUTTON),
-        )),
-        2 => Some((
+        ),
+        MouseButton::Right => (
             MouseButtonType::RIGHT,
             flag(cef_event_flags_t::EVENTFLAG_RIGHT_MOUSE_BUTTON),
-        )),
-        _ => None,
+        ),
     }
 }
 
@@ -640,11 +641,9 @@ fn send_input(
         WidgetInput::Press {
             x,
             y,
-            button: number,
+            button: pressed,
         } => {
-            let Some((kind, flag)) = button(number) else {
-                return;
-            };
+            let (kind, flag) = button(pressed);
             *buttons |= flag;
             let event = at(x, y, *buttons);
             *pointer = (event.x, event.y);
@@ -653,11 +652,9 @@ fn send_input(
         WidgetInput::Release {
             x,
             y,
-            button: number,
+            button: pressed,
         } => {
-            let Some((kind, flag)) = button(number) else {
-                return;
-            };
+            let (kind, flag) = button(pressed);
             let event = at(x, y, *buttons);
             *buttons &= !flag;
             *pointer = (event.x, event.y);
@@ -1371,13 +1368,12 @@ mod tests {
 
     #[test]
     fn buttons_map_to_cef_buttons() {
-        assert_eq!(button(0).map(|(_, flag)| flag), Some(16));
-        assert_eq!(button(1).map(|(_, flag)| flag), Some(32));
-        assert_eq!(button(2).map(|(_, flag)| flag), Some(64));
-        assert!(button(0).is_some_and(|(kind, _)| kind == MouseButtonType::LEFT));
-        assert!(button(1).is_some_and(|(kind, _)| kind == MouseButtonType::MIDDLE));
-        assert!(button(2).is_some_and(|(kind, _)| kind == MouseButtonType::RIGHT));
-        assert!(button(3).is_none());
+        assert_eq!(button(MouseButton::Left).1, 16);
+        assert_eq!(button(MouseButton::Middle).1, 32);
+        assert_eq!(button(MouseButton::Right).1, 64);
+        assert!(button(MouseButton::Left).0 == MouseButtonType::LEFT);
+        assert!(button(MouseButton::Middle).0 == MouseButtonType::MIDDLE);
+        assert!(button(MouseButton::Right).0 == MouseButtonType::RIGHT);
     }
 
     /// What CEF on Windows scrolls for `amount` at `per_notch` lines a notch, as

@@ -382,6 +382,78 @@ pub fn boot(
     (state, Task::batch(tasks))
 }
 
+/// What [`update`] does around handling a message, decided for every kind of message in one
+/// place: a new kind does not compile until it is given its place here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Follows {
+    /// Whether the message can change the sessions in a way their events do not tell of, so
+    /// the split cards are checked again when the sessions seen differ afterwards. The ports'
+    /// events are left out, as are widget messages, which never change the sessions.
+    watched: bool,
+    /// Whether the message is one of those that arrive many times a second and change
+    /// nothing the follow-up work looks at, so that work is left out.
+    streaming: bool,
+}
+
+impl Follows {
+    /// What follows `message`.
+    fn of(message: &Message) -> Self {
+        let (watched, streaming) = match message {
+            Message::Widget(WidgetHostEvent::Frame { .. } | WidgetHostEvent::Cursor { .. })
+            | Message::WidgetView(_, WidgetViewMessage::Input(_)) => (false, true),
+            Message::Backend(_)
+            | Message::Git(_)
+            | Message::Store(_)
+            | Message::Files(_)
+            | Message::Widget(_)
+            | Message::WidgetView(..)
+            | Message::Search(_) => (false, false),
+            Message::Review(ReviewMessage::Scrolled(_)) => (true, true),
+            Message::Tool(_)
+            | Message::SystemTheme(_)
+            | Message::SelectTab(_)
+            | Message::Key(_)
+            | Message::FieldEscape
+            | Message::Picker(_)
+            | Message::Projects(_)
+            | Message::SelectSession(_)
+            | Message::NeighbourSession(_)
+            | Message::Session(_)
+            | Message::Env(_)
+            | Message::Flow(_)
+            | Message::Review(_)
+            | Message::Jump(_)
+            | Message::Settings(_)
+            | Message::Confirm(_)
+            | Message::NewSession(_)
+            | Message::Show(_)
+            | Message::Shown(..)
+            | Message::Preview(..)
+            | Message::Thumbnail(..)
+            | Message::CloseViewer
+            | Message::Error(_)
+            | Message::DismissError
+            | Message::Tick
+            | Message::FrameDrawn
+            | Message::Window(_)
+            | Message::BarPressed
+            | Message::BarMoved
+            | Message::BarReleased
+            | Message::Resized
+            | Message::Maximized(_)
+            | Message::Rescaled(_)
+            | Message::Notifier(_)
+            | Message::Focus(_)
+            | Message::Updates(_)
+            | Message::Config(_)
+            | Message::ProjectSettings(_)
+            | Message::OpenUpdate
+            | Message::DismissUpdate => (true, false),
+        };
+        Self { watched, streaming }
+    }
+}
+
 /// Applies `message` to `state` and returns the follow-up work for the runtime.
 ///
 /// A backend or git event or a tool call the [`App`] rejects is logged and shown in the error
@@ -424,22 +496,7 @@ pub fn boot(
 /// session is selected, when a new review can be decided and when the review shown has no load
 /// yet (see [`review_view::follow`]).
 pub fn update(state: &mut State, message: Message) -> Task<Message> {
-    let watched = !matches!(
-        message,
-        Message::Backend(_)
-            | Message::Git(_)
-            | Message::Store(_)
-            | Message::Files(_)
-            | Message::Widget(_)
-            | Message::WidgetView(..)
-            | Message::Search(_)
-    );
-    let streaming = matches!(
-        message,
-        Message::Widget(WidgetHostEvent::Frame { .. } | WidgetHostEvent::Cursor { .. })
-            | Message::WidgetView(_, WidgetViewMessage::Input(_))
-            | Message::Review(ReviewMessage::Scrolled(_))
-    );
+    let Follows { watched, streaming } = Follows::of(&message);
     if let Message::Backend(event) = &message {
         widgets::observe(&mut state.widgets, event);
     }
@@ -2311,6 +2368,33 @@ mod tests {
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             [Message::Window(WindowAction::Close)]
+        );
+    }
+
+    #[test]
+    fn what_follows_a_message_goes_by_its_kind() {
+        let follows = |message| {
+            let Follows { watched, streaming } = Follows::of(&message);
+            (watched, streaming)
+        };
+        // The user's own messages are watched and followed up.
+        assert_eq!(follows(Message::Tick), (true, false));
+        assert_eq!(follows(Message::SelectTab(Tab::Projects)), (true, false));
+        // A widget message never changes the sessions.
+        assert_eq!(
+            follows(Message::WidgetView(
+                ViewId(1),
+                WidgetViewMessage::Visible(true)
+            )),
+            (false, false)
+        );
+        // Pointer input over a widget arrives many times a second.
+        assert_eq!(
+            follows(Message::WidgetView(
+                ViewId(1),
+                WidgetViewMessage::Input(partitur_widget_host::WidgetInput::Leave)
+            )),
+            (false, true)
         );
     }
 

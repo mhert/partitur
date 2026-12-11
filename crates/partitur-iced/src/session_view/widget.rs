@@ -62,7 +62,7 @@ use iced::{
     overlay, window,
 };
 use partitur_core::{Entry, SessionId};
-use partitur_widget_host::{ViewId, WidgetCursor, WidgetInput};
+use partitur_widget_host::{MouseButton, ViewId, WidgetCursor, WidgetInput};
 
 use super::entries;
 use crate::app::Message;
@@ -364,13 +364,12 @@ fn interaction(cursor: WidgetCursor) -> mouse::Interaction {
     }
 }
 
-/// The number the engine knows `button` by: 0 for the left button, 1 for the middle one
-/// and 2 for the right one. The other buttons do not reach widgets.
-fn button_number(button: mouse::Button) -> Option<u8> {
+/// The button a view hears of for `button`. The other buttons do not reach widgets.
+fn widget_button(button: mouse::Button) -> Option<MouseButton> {
     match button {
-        mouse::Button::Left => Some(0),
-        mouse::Button::Middle => Some(1),
-        mouse::Button::Right => Some(2),
+        mouse::Button::Left => Some(MouseButton::Left),
+        mouse::Button::Middle => Some(MouseButton::Middle),
+        mouse::Button::Right => Some(MouseButton::Right),
         mouse::Button::Back | mouse::Button::Forward | mouse::Button::Other(_) => None,
     }
 }
@@ -509,7 +508,7 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
                 WidgetInput::Leave
             }
             (mouse::Event::ButtonPressed(button), Some(at)) => {
-                let Some(button) = button_number(button) else {
+                let Some(button) = widget_button(button) else {
                     return;
                 };
                 shell.capture_event();
@@ -520,7 +519,7 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
                 }
             }
             (mouse::Event::ButtonReleased(button), Some(at)) => {
-                let Some(button) = button_number(button) else {
+                let Some(button) = widget_button(button) else {
                     return;
                 };
                 shell.capture_event();

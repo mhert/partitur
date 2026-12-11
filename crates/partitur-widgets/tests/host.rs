@@ -228,7 +228,7 @@ fn commands_reach_the_engine_and_events_come_back() {
         WidgetInput::Press {
             x: 1.0,
             y: 2.0,
-            button: 0,
+            button: partitur_widget_host::MouseButton::Left,
         },
     )
     .unwrap();
@@ -279,7 +279,7 @@ fn commands_reach_the_engine_and_events_come_back() {
         [
             r#"Open { view: ViewId(1), page: WidgetPage { html: "<p>hi</p>", csp: "", theme: Light } }"#,
             r#"Post { view: ViewId(1), json: "{\"a\":1}" }"#,
-            "Input { view: ViewId(1), input: Press { x: 1.0, y: 2.0, button: 0 } }",
+            "Input { view: ViewId(1), input: Press { x: 1.0, y: 2.0, button: Left } }",
             "Resize { view: ViewId(1), width: 30, height: 20, scale: 2.0 }",
             "SetVisible { view: ViewId(1), visible: false }",
             "SetTheme { view: ViewId(1), theme: Dark }",
@@ -501,7 +501,7 @@ fn commands_while_the_engine_is_down_are_dropped_and_opens_refused() {
         WidgetInput::Release {
             x: 0.0,
             y: 0.0,
-            button: 0,
+            button: partitur_widget_host::MouseButton::Left,
         },
     )
     .unwrap();

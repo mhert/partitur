@@ -22,6 +22,6 @@ pub use bridge::{
     is_web_link, is_web_origin,
 };
 pub use host::{
-    Damage, LatestFrame, MAX_REGIONS, NoWidgetHost, Picture, Region, ViewId, WidgetCursor,
-    WidgetHost, WidgetHostError, WidgetHostEvent, WidgetInput, WidgetPage,
+    Damage, LatestFrame, MAX_REGIONS, MouseButton, NoWidgetHost, Picture, Region, ViewId,
+    WidgetCursor, WidgetHost, WidgetHostError, WidgetHostEvent, WidgetInput, WidgetPage,
 };

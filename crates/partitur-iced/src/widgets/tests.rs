@@ -173,12 +173,12 @@ fn click(state: &mut State, view: ViewId) {
         WidgetInput::Press {
             x: 5.0,
             y: 5.0,
-            button: 0,
+            button: partitur_widget_host::MouseButton::Left,
         },
         WidgetInput::Release {
             x: 5.0,
             y: 5.0,
-            button: 0,
+            button: partitur_widget_host::MouseButton::Left,
         },
     ] {
         view_says(state, view, WidgetViewMessage::Input(input));
@@ -1196,8 +1196,16 @@ fn pointer_input_reaches_the_view() {
         inputs,
         [
             WidgetInput::Move { x, y },
-            WidgetInput::Press { x, y, button: 2 },
-            WidgetInput::Release { x, y, button: 2 },
+            WidgetInput::Press {
+                x,
+                y,
+                button: partitur_widget_host::MouseButton::Right
+            },
+            WidgetInput::Release {
+                x,
+                y,
+                button: partitur_widget_host::MouseButton::Right
+            },
             WidgetInput::Wheel {
                 x,
                 y,
