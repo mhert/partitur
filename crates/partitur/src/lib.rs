@@ -83,9 +83,11 @@ mod widget_engine;
 
 use std::env;
 use std::io::{self, IsTerminal};
+use std::panic::{self, Location};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::thread;
 use std::time::Instant;
 
 use anyhow::Context;
@@ -93,7 +95,7 @@ use directories::BaseDirs;
 use partitur_config::Config;
 use partitur_core::{App, NoNotifier, Notifier, NotifierEvent, UpdatesEvent, Version};
 use partitur_mcp::HtmlOffer;
-use partitur_store::DiskAttachments;
+use partitur_store::{DiskAttachments, LockError};
 use partitur_widget_host::{NoWidgetHost, WidgetHost};
 use partitur_widgets::host::{EngineError, EngineHost};
 use tracing_subscriber::EnvFilter;
@@ -134,7 +136,9 @@ pub fn run() -> ExitCode {
         };
     }
     if let Command::JobRun { program, args } = &command {
-        return ExitCode::from(u8::try_from(job_run::run(program, args)).unwrap_or(1));
+        // Not an `ExitCode`, which holds only eight bits: a Windows program may end with any
+        // 32-bit code, and the launcher ends with exactly the one its program ended with.
+        std::process::exit(job_run::run(program, args));
     }
     if let Command::Import { dry_run } = &command {
         let result = Folders::open(false).and_then(|folders| {
@@ -166,17 +170,39 @@ pub fn run() -> ExitCode {
         Err(error) => {
             eprintln!("Error: {error:?}");
             if shows_a_failed_start(&command) {
-                show_error(&format!("{error:#}"));
+                if held_by_another(&error) && nobody_reads_stderr() {
+                    // A second start from a launcher has no terminal to read stderr on.
+                    show_dialog(ALREADY_RUNNING);
+                } else {
+                    show_error(&format!("{error:#}"));
+                }
             }
             ExitCode::FAILURE
         }
     }
 }
 
-/// Shows `description` in an error dialog titled "Partitur" and waits until it is closed: on
-/// Windows the program has no console, so stderr reaches nobody.
-#[cfg(windows)]
-fn show_error(description: &str) {
+/// What the dialog says when the data folder is held by another Partitur or an import.
+const ALREADY_RUNNING: &str = "Partitur is already running, or an import is: its data folder is in use. Switch to \
+     the open window, or close it and start Partitur again.";
+
+/// Whether `error` stopped the start because another Partitur or an import holds the data
+/// folder: the one failed start a user causes by simply starting Partitur again.
+fn held_by_another(error: &anyhow::Error) -> bool {
+    matches!(error.downcast_ref::<LockError>(), Some(LockError::Held))
+}
+
+/// Whether an error written to stderr reaches nobody: always on Windows, where the program
+/// has no console, and elsewhere when Partitur was started without a terminal, as from a
+/// launcher.
+fn nobody_reads_stderr() -> bool {
+    cfg!(windows) || !io::stderr().is_terminal()
+}
+
+/// Shows `description` in an error dialog titled "Partitur" and waits until it is closed, on
+/// every platform. Off Windows and macOS the dialog is drawn by `zenity`; where that is not
+/// installed nothing is shown.
+fn show_dialog(description: &str) {
     let _ = rfd::MessageDialog::new()
         .set_title("Partitur")
         .set_level(rfd::MessageLevel::Error)
@@ -185,9 +211,44 @@ fn show_error(description: &str) {
         .show();
 }
 
+/// Shows `description` as [`show_dialog`] does: on Windows the program has no console, so
+/// stderr reaches nobody.
+#[cfg(windows)]
+fn show_error(description: &str) {
+    show_dialog(description);
+}
+
 /// Does nothing: off Windows an error on stderr reaches the terminal or the session's log.
 #[cfg(not(windows))]
 fn show_error(_description: &str) {}
+
+/// What a panic's `message` and `location` read as in the log and the dialog.
+fn panic_text(message: Option<&str>, location: Option<&Location<'_>>) -> String {
+    let message = message.unwrap_or("no message");
+    match location {
+        Some(location) => format!("{message} (at {location})"),
+        None => message.to_owned(),
+    }
+}
+
+/// Makes every panic write itself to the log before the default report, and, when `shown`,
+/// a panic on this thread, the one that runs the window, also show the error dialog: without
+/// a terminal nothing else tells the user why the window closed. A panic on another thread is
+/// only logged: it does not end the program, and a dialog may only be shown from this thread.
+fn install_panic_hook(shown: bool) {
+    let main = thread::current().id();
+    let default = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        let text = panic_text(info.payload_as_str(), info.location());
+        tracing::error!(panic = %text, "Partitur panicked");
+        default(info);
+        if shown && thread::current().id() == main && nobody_reads_stderr() {
+            show_dialog(&format!(
+                "Partitur ran into an internal error and has to close.\n\n{text}"
+            ));
+        }
+    }));
+}
 
 /// The widget host the thread `engine` started, and the receiver of its events.
 ///
@@ -285,6 +346,7 @@ fn spawn_widget_engine() -> Starting<(EngineHost, WidgetEvents)> {
 fn start(command: &Command) -> anyhow::Result<()> {
     let started = Instant::now();
     init_log();
+    install_panic_hook(shows_a_failed_start(command));
     // Started once the log is up, so a lookup that ends at once still logs its outcome, and
     // before the configuration is read, so the shell runs while the window is prepared.
     let shell_asked = shell_env::wanted(cfg!(target_os = "macos"), io::stdin().is_terminal());
@@ -361,4 +423,40 @@ fn start(command: &Command) -> anyhow::Result<()> {
         let _ = process_env.wait();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_held_data_folder_is_another_partitur() {
+        let held = anyhow::Error::from(LockError::Held);
+        let io = anyhow::Error::from(LockError::Io {
+            path: PathBuf::from("data"),
+            source: io::Error::other("no"),
+        });
+
+        assert!(held_by_another(&held));
+        assert!(held_by_another(&held.context("starting")));
+        assert!(!held_by_another(&io));
+        assert!(!held_by_another(&anyhow::anyhow!("another failure")));
+    }
+
+    #[test]
+    fn a_panic_reads_as_its_message_and_where_it_happened() {
+        let here = Location::caller();
+
+        assert_eq!(panic_text(Some("boom"), None), "boom");
+        assert_eq!(panic_text(None, None), "no message");
+        assert_eq!(
+            panic_text(Some("boom"), Some(here)),
+            format!(
+                "boom (at {}:{}:{})",
+                here.file(),
+                here.line(),
+                here.column()
+            )
+        );
+    }
 }

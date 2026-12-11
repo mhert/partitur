@@ -24,7 +24,7 @@ use partitur_config::{
 };
 use partitur_core::{
     App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, ProjectSettingsEvent,
-    Search, SearchEvent, StoreEvent, ToolCall,
+    Search, SearchEvent, SettingsLayer, StoreEvent, ToolCall,
 };
 use partitur_git::GitCli;
 use partitur_mcp::{HtmlOffer, ToolServer};
@@ -92,11 +92,10 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
         process_env,
         exe,
     } = setup;
-    let (config, config_error) = load_config(&config_file);
+    let (config, layer, config_error) = load_config(&config_file);
     let update_check = update_check(&config);
     let global = GlobalSettings {
-        // The built-in configuration sets none, and `load_config` checked the others.
-        layer: global_settings(&config, &config_file)?,
+        layer,
         home: BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
         temp_dirs: both_spellings(std::env::temp_dir()),
     };
@@ -181,19 +180,19 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
     })
 }
 
-/// The configuration `path` holds with the global settings layer it sets checked, or, when
-/// either cannot be used, the built-in configuration and the error. The start goes on with
-/// the built-in one, and the settings dialog shows the error.
-fn load_config(path: &Path) -> (Config, Option<ConfigError>) {
+/// The configuration `path` holds and the global settings layer it sets, or, when either
+/// cannot be used, the built-in configuration, which sets no global setting, and the error.
+/// The start goes on with the built-in one, and the settings dialog shows the error.
+fn load_config(path: &Path) -> (Config, SettingsLayer, Option<ConfigError>) {
     let loaded = Config::load(path).and_then(|config| {
-        global_settings(&config, path)?;
-        Ok(config)
+        let layer = global_settings(&config, path)?;
+        Ok((config, layer))
     });
     match loaded {
-        Ok(config) => (config, None),
+        Ok((config, layer)) => (config, layer, None),
         Err(error) => {
             tracing::error!(error = %chain(&error), "the configuration cannot be used, so the built-in one runs");
-            (Config::builtin(), Some(error))
+            (Config::builtin(), SettingsLayer::default(), Some(error))
         }
     }
 }
@@ -284,9 +283,10 @@ mod tests {
     fn a_broken_config_starts_on_the_builtin_one() {
         let (_folder, path) = file("a = ");
 
-        let (config, error) = load_config(&path);
+        let (config, layer, error) = load_config(&path);
 
         assert_eq!(config, Config::builtin());
+        assert_eq!(layer, SettingsLayer::default());
         assert!(
             matches!(error, Some(ConfigError::Parse { .. })),
             "{error:?}"
@@ -297,9 +297,10 @@ mod tests {
     fn a_config_with_an_invalid_setting_starts_on_the_builtin_one() {
         let (_folder, path) = file("notify = [\"x\"]\n[backends.work]\ncommand = \"/bin/sh\"\n");
 
-        let (config, error) = load_config(&path);
+        let (config, layer, error) = load_config(&path);
 
         assert_eq!(config, Config::builtin());
+        assert_eq!(layer, SettingsLayer::default());
         assert!(
             matches!(error, Some(ConfigError::Setting { key: "notify", .. })),
             "{error:?}"
@@ -308,15 +309,18 @@ mod tests {
 
     #[test]
     fn a_valid_or_missing_config_is_used_as_it_is() {
-        let (folder, path) = file("[backends.work]\ncommand = \"/bin/sh\"\n");
+        let (folder, path) =
+            file("link_opener = \"open-it\"\n[backends.work]\ncommand = \"/bin/sh\"\n");
 
-        let (config, error) = load_config(&path);
+        let (config, layer, error) = load_config(&path);
 
         assert!(error.is_none());
+        assert_eq!(layer, global_settings(&config, &path).unwrap());
+        assert_ne!(layer, SettingsLayer::default());
         assert_eq!(config.backends.len(), 1);
         assert_ne!(config, Config::builtin());
 
-        let (missing, error) = load_config(&folder.path().join("none.toml"));
+        let (missing, _, error) = load_config(&folder.path().join("none.toml"));
         assert!(error.is_none());
         assert_eq!(missing, Config::builtin());
     }
@@ -324,7 +328,7 @@ mod tests {
     #[test]
     fn the_chain_names_every_cause() {
         let (_folder, path) = file("a = ");
-        let (_, error) = load_config(&path);
+        let (_, _, error) = load_config(&path);
 
         let text = chain(&error.unwrap());
 

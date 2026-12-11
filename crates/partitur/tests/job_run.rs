@@ -71,6 +71,14 @@ fn the_launcher_exits_with_the_program_s_code() {
     assert_eq!(exit_with(0).status().unwrap().code(), Some(0));
 }
 
+// Only Windows has exit codes wider than eight bits.
+#[cfg(windows)]
+#[test]
+fn the_launcher_passes_a_code_above_255_through() {
+    let status = launcher("cmd", &["/c", "exit 1000"]).status().unwrap();
+    assert_eq!(status.code(), Some(1000));
+}
+
 #[test]
 fn the_launcher_exits_with_127_when_the_program_cannot_start() {
     let status = launcher("/nonexistent/program", &[]).status().unwrap();
