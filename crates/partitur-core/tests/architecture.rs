@@ -34,7 +34,6 @@ const UNCONVERTED: &[&str] = &[
     "git_work.rs",
     "live.rs",
     "lookups.rs",
-    "notices.rs",
     "opening.rs",
     "peers.rs",
     "probes.rs",
