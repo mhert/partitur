@@ -22,6 +22,7 @@
 
 use std::cell::OnceCell;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::channel::mpsc::UnboundedReceiver;
@@ -29,9 +30,9 @@ use iced::theme::Mode;
 use iced::widget::{column, image, operation};
 use iced::{Element, Event, Subscription, Task, event, keyboard, system, time, window};
 use partitur_core::{
-    App, AppError, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NoSearch, NotifierEvent,
-    ProjectSettingsEvent, Search, SearchEvent, SessionId, StoreEvent, ToolCall, TreeModel,
-    UpdatesEvent,
+    App, AppError, Attachments, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NoAttachments,
+    NoSearch, NotifierEvent, ProjectSettingsEvent, Search, SearchEvent, SessionId, StoreEvent,
+    ToolCall, TreeModel, UpdatesEvent,
 };
 use partitur_process::ProcessEnv;
 use partitur_widget_host::{NoWidgetHost, ViewId, WidgetHost, WidgetHostEvent};
@@ -300,6 +301,9 @@ pub struct State {
     pub(crate) widget_host: Box<dyn WidgetHost>,
     /// The widgets of the shown session.
     pub(crate) widgets: Widgets,
+    /// The port the files attached to a prompt are kept through; one that keeps none until
+    /// [`crate::run`] hands over the application's.
+    pub(crate) attachments: Arc<dyn Attachments>,
     /// The port the search panel searches the sessions' conversations through; one that
     /// answers nothing until [`crate::run`] hands over the application's.
     pub(crate) search: Box<dyn Search>,
@@ -356,6 +360,7 @@ pub fn boot(
         maximized: false,
         bar_pressed: false,
         widget_host: Box::new(NoWidgetHost),
+        attachments: Arc::new(NoAttachments),
         widgets: Widgets::default(),
         search: Box::new(NoSearch),
         next_search: 0,

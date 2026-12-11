@@ -4,6 +4,7 @@
 mod age;
 mod app;
 mod archive;
+mod attachments;
 mod backend;
 mod child_settings;
 mod clock;
@@ -60,6 +61,7 @@ pub use app::{
     Prepared, RESUME_PROMPT, REVIEW_APPROVED, REVIEW_CHANGES_PREFIX, SettingsChoice, image_mime,
 };
 pub use archive::{Archived, day_month};
+pub use attachments::{AttachmentError, Attachments, NoAttachments, PastedImage};
 pub use backend::{
     AgentUpdate, ApprovedChild, Backend, BackendError, BackendEvent, ChildOutcome, ChildState,
     ChildWait, ConfigCategory, ConfigChoice, ConfigOption, Decision, GateDecision,

@@ -59,13 +59,14 @@ mod test_support;
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::sync::Arc;
 
 use futures::channel::mpsc::UnboundedReceiver;
 use iced::widget::space;
 use iced::{Element, Pixels, Settings, Subscription, Task, Theme, window};
 use partitur_core::{
-    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent, ProjectSettingsEvent,
-    Search, SearchEvent, StoreEvent, ToolCall, UpdatesEvent,
+    App, Attachments, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent,
+    ProjectSettingsEvent, Search, SearchEvent, StoreEvent, ToolCall, UpdatesEvent,
 };
 use partitur_process::ProcessEnv;
 use partitur_widget_host::{WidgetHost, WidgetHostEvent};
@@ -111,7 +112,8 @@ pub enum Run {
 /// `app` as it arrives, and every call `tool_calls` yields is handled by it; the backend, the
 /// git port, the store's queue, the files port and the tool server keep the matching senders. A failed write to the store
 /// shows in the error bar. Widgets are shown through `widget_host`, which reports what
-/// its views do through `widget_events`. The search panel searches the sessions'
+/// its views do through `widget_events`. The files attached to a prompt are kept through
+/// `attachments`. The search panel searches the sessions'
 /// conversations through `search`, which answers through `search_events`. The sessions' desktop notices go to the notifier
 /// `app` holds ([`App::set_notifier`]), which reports clicks and failures through
 /// `notifier_events`, the update checker's answers arrive through `updates_events` and the
@@ -156,6 +158,7 @@ pub enum Run {
 /// let (_caller, tool_calls) = futures::channel::mpsc::unbounded();
 /// let widget_host = Box::new(partitur_widget_host::NoWidgetHost);
 /// let (_engine, widget_events) = futures::channel::mpsc::unbounded();
+/// let attachments = std::sync::Arc::new(partitur_core::NoAttachments);
 /// let search = Box::new(partitur_core::NoSearch);
 /// let (_searcher, search_events) = futures::channel::mpsc::unbounded();
 /// let (_notifier, notifier_events) = futures::channel::mpsc::unbounded();
@@ -172,6 +175,7 @@ pub enum Run {
 ///     tool_calls,
 ///     widget_host,
 ///     widget_events,
+///     attachments,
 ///     search,
 ///     search_events,
 ///     notifier_events,
@@ -197,6 +201,7 @@ pub fn run(
     tool_calls: UnboundedReceiver<ToolCall>,
     widget_host: Box<dyn WidgetHost>,
     widget_events: UnboundedReceiver<WidgetHostEvent>,
+    attachments: Arc<dyn Attachments>,
     search: Box<dyn Search>,
     search_events: UnboundedReceiver<SearchEvent>,
     notifier_events: UnboundedReceiver<NotifierEvent>,
@@ -209,7 +214,13 @@ pub fn run(
     let chrome = chrome(Platform::current());
     // iced takes the boot logic as an `Fn`, yet `app` and the receivers can be handed over
     // only once, so the closure moves them out of a cell.
-    let widgets = (widget_host, widget_events, search, search_events);
+    let widgets = (
+        widget_host,
+        widget_events,
+        attachments,
+        search,
+        search_events,
+    );
     let ports = (
         git_events,
         store_events,
@@ -231,11 +242,12 @@ pub fn run(
                 config_events,
                 project_settings_events,
             ) = ports;
-            let (widget_host, widget_events, search, search_events) = widgets;
+            let (widget_host, widget_events, attachments, search, search_events) = widgets;
             let (mut state, task) = app::boot(app, events, tool_calls);
             state.process_env = env;
             state.chrome = chrome;
             state.widget_host = widget_host;
+            state.attachments = attachments;
             state.search = search;
             let git = bridge::git_events(git_events);
             let store = bridge::store_events(store_events);

@@ -87,6 +87,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         tool_calls,
         Box::new(NoWidgetHost),
         widget_events,
+        // Nothing is kept here: a prompt with an image says it cannot be attached.
+        std::sync::Arc::new(partitur_core::NoAttachments),
         Box::new(NoSearch),
         search_events,
         notifier_events,

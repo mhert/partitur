@@ -3988,6 +3988,7 @@ dependencies = [
  "open",
  "partitur-core",
  "partitur-process",
+ "partitur-store",
  "partitur-widget-host",
  "rfd",
  "serde_json",
@@ -4042,6 +4043,8 @@ name = "partitur-store"
 version = "0.7.0"
 dependencies = [
  "futures",
+ "image",
+ "jiff",
  "partitur-core",
  "partitur-process",
  "serde",

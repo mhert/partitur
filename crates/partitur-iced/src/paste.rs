@@ -7,20 +7,16 @@
 //! pastes nothing.
 //!
 //! Neither the read nor the saving of an image runs on the update loop: [`read`] runs the
-//! reader on a thread of its own (`clipboard`) and [`save`] writes the image on another
-//! (`paste-save`), each resolving as a task. A pasted image is saved as a PNG, one uniquely
-//! named file per paste, in the folder it is given; the Session tab passes the `pasted` folder
-//! in the attachment folder of the session pasted into, so a saved draft keeps the image
-//! across restarts. On Unix that folder is created for the user alone, and a folder there
-//! that other users can reach, or a link in its place, is refused.
+//! reader on a thread of its own (`clipboard`) and [`save`] hands the image to the
+//! [`Attachments`] port on another (`paste-save`), each resolving as a task. The port keeps a
+//! pasted image as a file of its own with the attachments of the session pasted into, so a
+//! saved draft keeps the image across restarts; where and how is the port's to decide.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, BufWriter};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use iced::Task;
-use image::ImageEncoder;
-use image::codecs::png::PngEncoder;
+use partitur_core::Attachments;
 
 use crate::background::off_loop;
 
@@ -38,15 +34,7 @@ pub enum Pasted {
 }
 
 /// The pixels of a copied image.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Image {
-    /// The width in pixels.
-    pub width: usize,
-    /// The height in pixels.
-    pub height: usize,
-    /// The pixels, row by row, four bytes (red, green, blue, alpha) each.
-    pub rgba: Vec<u8>,
-}
+pub use partitur_core::PastedImage as Image;
 
 /// Reads the clipboard; blocks, so it runs only through [`read`].
 pub(crate) type Reader = fn() -> Pasted;
@@ -100,115 +88,35 @@ pub(crate) fn file_urls(text: &str) -> Option<Vec<PathBuf>> {
     (!paths.is_empty()).then_some(paths)
 }
 
-/// Saves `image` as a PNG of its own in `dir`, which it creates, and returns its path.
-///
-/// # Errors
-///
-/// Why the image could not be saved: its pixels do not match its size, or the folder or the
-/// file cannot be written.
-pub(crate) fn save_png(dir: &Path, image: &Image) -> Result<PathBuf, String> {
-    let fail = |error: &dyn std::fmt::Display| format!("cannot save the pasted image: {error}");
-    let width = u32::try_from(image.width).map_err(|error| fail(&error))?;
-    let height = u32::try_from(image.height).map_err(|error| fail(&error))?;
-    let expected = image
-        .width
-        .checked_mul(image.height)
-        .and_then(|n| n.checked_mul(4));
-    if expected != Some(image.rgba.len()) {
-        return Err(fail(&format!(
-            "{} bytes do not make a {}×{} image",
-            image.rgba.len(),
-            image.width,
-            image.height
-        )));
-    }
-    private_dir(dir).map_err(|error| fail(&error))?;
-    let (path, file) = new_file(dir).map_err(|error| fail(&error))?;
-    PngEncoder::new(BufWriter::new(file))
-        .write_image(&image.rgba, width, height, image::ExtendedColorType::Rgba8)
-        .map_err(|error| fail(&error))?;
-    Ok(path)
-}
-
-/// Creates `dir` for the user alone (mode `0700`) unless it exists, and makes sure it is a
-/// real folder that no other user can reach, so no one else reads the pasted images or
-/// puts the folder there in their place.
-#[cfg(unix)]
-fn private_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-
-    if let Some(parent) = dir.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    match fs::DirBuilder::new().mode(0o700).create(dir) {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-        _ => {}
-    }
-    let metadata = fs::symlink_metadata(dir)?;
-    #[expect(
-        clippy::verbose_bit_mask,
-        reason = "the group and others permission bits read clearer as a mask"
-    )]
-    let private = metadata.permissions().mode() & 0o077 == 0;
-    if metadata.is_dir() && private {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "{} can be reached by other users",
-            dir.display()
-        )))
-    }
-}
-
-/// Creates `dir` unless it exists; the temporary folder is the user's own on this system.
-#[cfg(not(unix))]
-fn private_dir(dir: &Path) -> io::Result<()> {
-    fs::create_dir_all(dir)
-}
-
-/// A file in `dir` that did not exist before, named after the time.
-fn new_file(dir: &Path) -> io::Result<(PathBuf, fs::File)> {
-    let stem = format!("pasted-{}", jiff::Timestamp::now().as_nanosecond());
-    let mut attempt = 0_u32;
-    loop {
-        let name = if attempt == 0 {
-            format!("{stem}.png")
-        } else {
-            format!("{stem}-{attempt}.png")
-        };
-        let path = dir.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => attempt += 1,
-            Err(error) => return Err(error),
-        }
-    }
-}
-
 /// Runs `reader` on a thread of its own and resolves with what it found; nothing when the
 /// thread cannot run.
 pub(crate) fn read(reader: Reader) -> Task<Pasted> {
     Task::future(off_loop("clipboard", reader)).map(|found| found.unwrap_or(Pasted::Nothing))
 }
 
-/// Removes the saved image `path`, and its folder once that is empty, on a thread of its own
-/// (`paste-discard`); errors are ignored.
-pub(crate) fn discard(path: PathBuf) -> Task<()> {
+/// Removes the saved image `path` through `attachments` on a thread of its own
+/// (`paste-discard`).
+pub(crate) fn discard(attachments: Arc<dyn Attachments>, path: PathBuf) -> Task<()> {
     Task::future(off_loop("paste-discard", move || {
-        let _ = fs::remove_file(&path);
-        if let Some(folder) = path.parent() {
-            // Fails, and keeps the folder, while other images are in it.
-            let _ = fs::remove_dir(folder);
-        }
+        attachments.discard_pasted(&path);
     }))
     .discard()
 }
 
-/// Saves `image` in `dir` on a thread of its own and resolves with the file, or with why it
-/// could not be saved.
-pub(crate) fn save(dir: PathBuf, image: Image) -> Task<Result<PathBuf, String>> {
-    Task::future(off_loop("paste-save", move || save_png(&dir, &image)))
-        .map(|saved| saved.unwrap_or_else(|| Err("cannot save the pasted image".to_owned())))
+/// Saves `image` for the session whose attachment folder is `dir` through `attachments` on a
+/// thread of its own (`paste-save`) and resolves with the file, or with why it could not be
+/// saved.
+pub(crate) fn save(
+    attachments: Arc<dyn Attachments>,
+    dir: PathBuf,
+    image: Image,
+) -> Task<Result<PathBuf, String>> {
+    Task::future(off_loop("paste-save", move || {
+        attachments
+            .save_pasted(&dir, &image)
+            .map_err(|error| error.to_string())
+    }))
+    .map(|saved| saved.unwrap_or_else(|| Err("cannot save the pasted image".to_owned())))
 }
 
 #[cfg(test)]
@@ -222,7 +130,11 @@ mod tests {
 
     use std::path::PathBuf;
 
-    use super::{Image, Pasted, file_urls, read, save_png};
+    use std::sync::Arc;
+
+    use partitur_core::testing::MemoryAttachments;
+
+    use super::{Image, Pasted, discard, file_urls, read, save};
     use crate::test_support::first_output;
 
     #[test]
@@ -285,130 +197,49 @@ mod tests {
     }
 
     #[test]
-    fn save_png_writes_a_png_of_the_image() {
-        let dir = tempfile::tempdir().unwrap();
-        let image = Image {
-            width: 2,
-            height: 1,
-            rgba: vec![255, 0, 0, 255, 0, 0, 255, 255],
-        };
-        let path = save_png(&dir.path().join("partitur-paste"), &image).unwrap();
-        assert_eq!(path.extension().unwrap(), "png");
-        let decoded = image::open(&path).unwrap().into_rgba8();
-        assert_eq!((decoded.width(), decoded.height()), (2, 1));
-        assert_eq!(decoded.into_raw(), image.rgba);
-    }
-
-    #[test]
-    fn save_png_gives_each_paste_its_own_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let image = Image {
-            width: 1,
-            height: 1,
-            rgba: vec![0; 4],
-        };
-        let folder = dir.path().join("partitur-paste");
-        let first = save_png(&folder, &image).unwrap();
-        let second = save_png(&folder, &image).unwrap();
-        assert_ne!(first, second);
-        assert!(first.exists() && second.exists());
-    }
-
-    #[test]
-    fn save_png_refuses_pixels_that_do_not_match_the_size() {
-        let dir = tempfile::tempdir().unwrap();
-        let image = Image {
-            width: 2,
-            height: 2,
-            rgba: vec![0; 4],
-        };
-        let error = save_png(dir.path(), &image).unwrap_err();
-        assert!(error.starts_with("cannot save the pasted image"), "{error}");
-    }
-
-    #[test]
-    fn save_png_reports_a_folder_it_cannot_create() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a-file");
-        std::fs::write(&file, b"").unwrap();
-        let image = Image {
-            width: 1,
-            height: 1,
-            rgba: vec![0; 4],
-        };
-        let error = save_png(&file.join("below"), &image).unwrap_err();
-        assert!(
-            error.starts_with("cannot save the pasted image: "),
-            "{error}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn save_png_creates_its_folder_for_the_user_alone() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("partitur-paste");
-        let image = Image {
-            width: 1,
-            height: 1,
-            rgba: vec![0; 4],
-        };
-        save_png(&folder, &image).unwrap();
-        let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn save_png_refuses_a_folder_other_users_can_reach() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("partitur-paste");
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let image = Image {
-            width: 1,
-            height: 1,
-            rgba: vec![0; 4],
-        };
-        let error = save_png(&folder, &image).unwrap_err();
-        assert!(error.contains("other users"), "{error}");
-        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn save_png_refuses_a_link_in_place_of_its_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("elsewhere");
-        std::fs::create_dir(&target).unwrap();
-        let folder = dir.path().join("partitur-paste");
-        std::os::unix::fs::symlink(&target, &folder).unwrap();
-        let image = Image {
-            width: 1,
-            height: 1,
-            rgba: vec![0; 4],
-        };
-        assert!(save_png(&folder, &image).is_err());
-        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
-    }
-
-    #[test]
     fn read_runs_the_reader_off_the_caller() {
         let task = read(|| Pasted::Text("hi".into()));
         assert_eq!(first_output(task), Pasted::Text("hi".into()));
     }
 
     #[test]
-    fn save_writes_the_image_off_the_caller() {
-        let dir = tempfile::tempdir().unwrap();
+    fn save_hands_the_image_to_the_port_off_the_caller() {
+        let attachments = MemoryAttachments::new();
+        let dir = PathBuf::from("/data/s/attachments");
         let image = Image {
             width: 1,
             height: 1,
             rgba: vec![0; 4],
         };
-        let path = first_output(super::save(dir.path().join("partitur-paste"), image)).unwrap();
-        assert!(path.starts_with(dir.path()));
+
+        let path = first_output(save(Arc::new(attachments.clone()), dir.clone(), image)).unwrap();
+
+        assert!(path.starts_with(&dir));
+        assert_eq!(attachments.files(), std::slice::from_ref(&path));
+
+        let discarding = discard(Arc::new(attachments.clone()), path);
+        let mut actions = iced_test::runtime::task::into_stream(discarding).unwrap();
+        while futures::executor::block_on(futures::StreamExt::next(&mut actions)).is_some() {}
+        assert!(attachments.files().is_empty());
+    }
+
+    #[test]
+    fn a_failed_save_resolves_with_the_ports_reason() {
+        let image = Image {
+            width: 2,
+            height: 2,
+            rgba: vec![0; 4],
+        };
+
+        let failed = first_output(save(
+            Arc::new(MemoryAttachments::new()),
+            PathBuf::from("/data/s/attachments"),
+            image,
+        ));
+
+        assert_eq!(
+            failed,
+            Err("cannot save the pasted image: 4 bytes do not make a 2×2 image".to_owned())
+        );
     }
 }

@@ -52,6 +52,7 @@ use crate::settings::ProjectSettings;
 use crate::store::{Store, StoreCommand, StoreError, StoreEvent, StoreQueue};
 use crate::tool_call::{ToolAnswer, ToolReply, ToolRole};
 
+mod attachments;
 mod config_file;
 mod files;
 mod notifier;
@@ -59,6 +60,7 @@ mod project_settings_file;
 mod search;
 mod updates;
 
+pub use attachments::MemoryAttachments;
 pub use config_file::{ConfigCall, ScriptedConfigFile};
 #[cfg(test)]
 pub(crate) use files::discovered;

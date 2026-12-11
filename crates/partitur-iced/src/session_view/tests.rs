@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
-use futures::channel::mpsc;
 use iced::advanced::renderer::Headless;
 use iced::advanced::widget::Operation;
 use iced::advanced::widget::operation::Scrollable;
@@ -35,7 +34,7 @@ use super::children::{
 };
 use super::entries::EXCERPT_BUDGET;
 use super::*;
-use crate::app::{Message, State, Tab, boot, update, view};
+use crate::app::{Message, State, Tab, update, view};
 use crate::jump::JumpMessage;
 use crate::paste::{Image, Pasted};
 use crate::prose::{COPIED, COPY};
@@ -125,7 +124,7 @@ fn fixture_in(
         Box::new(partitur_core::testing::FixedClock::default()),
     )
     .unwrap();
-    let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+    let mut state = crate::test_support::booted(app);
     let project = partitur_core::testing::open_project(&mut state.app, &files, dir.path()).unwrap();
     let session = state.app.new_session(project, Scope::Project).unwrap();
     let (request, ..) = backend
@@ -2107,7 +2106,7 @@ fn the_prompt_keeps_the_focus_when_a_paste_adds_chips() {
     use iced::advanced::widget::operation::focusable;
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = fixture(Vec::new());
-    fixture.state.session.paste_dir = Some(dir.path().join("partitur-paste"));
+    fixture.store.set_attachment_root(dir.path());
     let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
         iced::Font::DEFAULT,
         iced::Pixels(16.0),
@@ -2193,7 +2192,7 @@ fn pasting_nothing_changes_nothing() {
 fn a_pasted_image_shows_pending_then_becomes_a_chip() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = fixture(Vec::new());
-    fixture.state.session.paste_dir = Some(dir.path().join("partitur-paste"));
+    fixture.store.set_attachment_root(dir.path());
     let task = update(
         &mut fixture.state,
         session(SessionMessage::Pasted(
@@ -2220,7 +2219,7 @@ fn a_pasted_image_shows_pending_then_becomes_a_chip() {
 fn two_images_pasted_in_a_row_both_attach() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = fixture(Vec::new());
-    fixture.state.session.paste_dir = Some(dir.path().join("partitur-paste"));
+    fixture.store.set_attachment_root(dir.path());
     let first = update(
         &mut fixture.state,
         session(SessionMessage::Pasted(
@@ -2336,14 +2335,9 @@ fn a_prompt_is_not_sent_while_a_paste_is_read() {
 fn a_prompt_is_not_sent_while_a_pasted_image_is_saved() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = fixture(Vec::new());
-    fixture.state.session.paste_dir = Some(dir.path().join("partitur-paste"));
-    // The attachment folder lies under a plain file, so its copy cannot be written on any
-    // platform.
-    let blocker = dir.path().join("blocker");
-    std::fs::write(&blocker, []).unwrap();
     fixture
         .store
-        .set_attachment_root(blocker.join("attachments"));
+        .set_attachment_root(dir.path().join("attachments"));
     shown_composer(&mut fixture.state).prompt = text_editor::Content::with_text("look");
     let save = update(
         &mut fixture.state,
@@ -2356,8 +2350,14 @@ fn a_prompt_is_not_sent_while_a_pasted_image_is_saved() {
     assert!(!sent(&fixture));
 
     apply(&mut fixture.state, [first_message(save)]);
-    // The image is attached now, so the prompt goes into preparation. Its copy cannot be
-    // written, so the job fails and nothing is sent.
+    // The image is attached now, so the prompt goes into preparation. The attachment folder
+    // lies under a plain file by then, so its copy cannot be written on any platform: the job
+    // fails and nothing is sent.
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, []).unwrap();
+    fixture
+        .store
+        .set_attachment_root(blocker.join("attachments"));
     let prepare = update(&mut fixture.state, session(SessionMessage::Submit));
     assert!(composer_of(&fixture.state).sending);
     let prepared = first_message(prepare);
@@ -4710,7 +4710,7 @@ fn restarted_and_selected(dir: &TempDir, store: &MemoryStore, corrupt: bool) -> 
     let mut app = load(store);
     store.set_corrupt_updates(corrupt);
     app.select_session(session.clone()).unwrap();
-    let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+    let mut state = crate::test_support::booted(app);
     state.tab = Tab::Session;
     (state, session)
 }
@@ -5147,7 +5147,7 @@ fn an_image_saved_after_a_switch_lands_in_its_session() {
     let (mut fixture, b) = two_sessions();
     let a = fixture.session.clone();
     let dir = temp_dir();
-    fixture.state.session.paste_dir = Some(dir.path().join("partitur-paste"));
+    fixture.store.set_attachment_root(dir.path());
     let saving = update(
         &mut fixture.state,
         session(SessionMessage::Pasted(a.clone(), Pasted::Image(pixel()))),
@@ -5306,7 +5306,7 @@ fn a_saved_draft_shows_when_its_session_opens() {
     drop(app);
 
     let app = load_on(&store, &files);
-    let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+    let mut state = crate::test_support::booted(app);
     select(&mut state, &id);
 
     simulator(view(&state)).find("a.png").unwrap();
@@ -5431,7 +5431,6 @@ fn a_pasted_image_is_saved_in_its_sessions_attachment_folder() {
     let a = fixture.session.clone();
     let root = temp_dir();
     fixture.store.set_attachment_root(root.path());
-    fixture.state.session.paste_dir = None;
     let saving = update(
         &mut fixture.state,
         session(SessionMessage::Pasted(a.clone(), Pasted::Image(pixel()))),
@@ -5461,7 +5460,6 @@ fn a_pasted_image_is_sent_from_the_attachment_folder() {
     let mut fixture = fixture(Vec::new());
     let root = temp_dir();
     fixture.store.set_attachment_root(root.path());
-    fixture.state.session.paste_dir = None;
     let saving = update(
         &mut fixture.state,
         session(SessionMessage::Pasted(
@@ -5654,7 +5652,6 @@ fn an_image_saved_for_a_deleted_session_is_removed_again() {
     let a = fixture.session.clone();
     let root = temp_dir();
     fixture.store.set_attachment_root(root.path());
-    fixture.state.session.paste_dir = None;
     let saving = update(
         &mut fixture.state,
         session(SessionMessage::Pasted(a.clone(), Pasted::Image(pixel()))),

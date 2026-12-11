@@ -103,7 +103,7 @@ pub(crate) fn state_on_removed_backend(dir: &TempDir) -> State {
     )
     .unwrap();
     app.select_session(session).unwrap();
-    boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0
+    booted(app)
 }
 
 /// A state whose current session in the project at `dir` was in a turn when Partitur closed,
@@ -134,7 +134,7 @@ pub(crate) fn state_after_interrupted_turn(dir: &TempDir) -> State {
 
     let mut app = load(&store);
     app.select_session(session).unwrap();
-    let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+    let mut state = booted(app);
     settle_store(&mut state, &store);
     state
 }
@@ -392,7 +392,7 @@ fn orchestrated_with_count(
         Box::new(partitur_core::testing::FixedClock::default()),
     )
     .unwrap();
-    let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+    let mut state = booted(app);
     let search = MemorySearch::new();
     state.search = Box::new(search.clone());
     let project = partitur_core::testing::open_project(&mut state.app, &files, dir.path()).unwrap();
@@ -477,7 +477,7 @@ pub(crate) fn restart(fixture: &mut Orchestrated) {
     )
     .unwrap();
     app.select_session(fixture.orchestrator.clone()).unwrap();
-    fixture.state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+    fixture.state = booted(app);
     fixture.state.search = Box::new(fixture.search.clone());
     settle_store(&mut fixture.state, &fixture.store);
 }
@@ -624,7 +624,7 @@ fn plain_of(store: MemoryStore, global: GlobalSettings, repositories: &[&str]) -
         Box::new(partitur_core::testing::FixedClock::default()),
     )
     .unwrap();
-    let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+    let mut state = booted(app);
     let host = RecordingWidgetHost::new();
     state.widget_host = Box::new(host.clone());
     let project = partitur_core::testing::open_project(&mut state.app, &files, dir.path()).unwrap();
@@ -690,6 +690,14 @@ pub(crate) fn read_message(
         rev: reported.rev,
         result,
     })
+}
+
+/// The state [`boot`] gives for `app` with no event streams, attaching files through the disk
+/// adapter: the tests of the prompt box look at the copies in a real folder.
+pub(crate) fn booted(app: App) -> State {
+    let mut state = boot(app, mpsc::unbounded().1, mpsc::unbounded().1).0;
+    state.attachments = std::sync::Arc::new(partitur_store::DiskAttachments);
+    state
 }
 
 /// The first value `task` produces, driven to completion here.

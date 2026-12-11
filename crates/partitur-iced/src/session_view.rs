@@ -185,9 +185,6 @@ pub(crate) const DRAFT_QUIET: Duration = Duration::from_secs(1);
 /// while one is unsaved.
 pub(crate) const DRAFT_TICK: Duration = Duration::from_millis(250);
 
-/// The folder in a session's attachment folder where images pasted into it are saved.
-const PASTED_DIR: &str = "pasted";
-
 /// The width and the height of the bar that shows the context usage, in logical pixels.
 const USAGE_BAR: (u16, f32) = (80, 4.0);
 
@@ -205,9 +202,6 @@ pub struct SessionState {
     pub(crate) unsaved_since: Option<Instant>,
     /// Reads the clipboard when the user pastes into the prompt.
     pub(crate) clipboard: paste::Reader,
-    /// Where pasted images are saved instead of the `pasted` folder in the attachment folder
-    /// of the session pasted into; set by tests only.
-    pub(crate) paste_dir: Option<PathBuf>,
     /// The transcript entries the user expanded (thoughts and tool calls), by session and
     /// entry index.
     pub(crate) expanded: HashSet<(SessionId, usize)>,
@@ -260,7 +254,6 @@ impl Default for SessionState {
             blank: Composer::default(),
             unsaved_since: None,
             clipboard: paste::system,
-            paste_dir: None,
             expanded: HashSet::new(),
             expanded_tools: HashSet::new(),
             markdown: MarkdownCache::default(),
@@ -674,7 +667,7 @@ fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage)
         SessionMessage::Attached(id, files) => attached(session, &id, files),
         SessionMessage::Pasted(id, pasted) => return pasted_into(state, &id, pasted),
         SessionMessage::PastedText(id, text) => window_text(session, &id, text),
-        SessionMessage::PasteSaved(id, saved) => return image_saved(session, &id, saved),
+        SessionMessage::PasteSaved(id, saved) => return image_saved(state, &id, saved),
         SessionMessage::ToggleEntry(index) => {
             if let Some(current) = state.app.current_session() {
                 toggle(&mut session.expanded, (current, index));
@@ -951,14 +944,13 @@ fn input(state: &mut State, id: &SessionId, message: SessionMessage) -> Task<Mes
 /// Attaches the image pasted into `id` that was saved, or reports why it could not be. An
 /// image saved for a session deleted meanwhile is removed again, so it brings no folder of
 /// the session back.
-fn image_saved(
-    session: &mut SessionState,
-    id: &SessionId,
-    saved: Result<PathBuf, String>,
-) -> Task<Message> {
-    let Some(composer) = session.composers.get_mut(id) else {
+fn image_saved(state: &mut State, id: &SessionId, saved: Result<PathBuf, String>) -> Task<Message> {
+    let Some(composer) = state.session.composers.get_mut(id) else {
         // The session was deleted while the image was saved: nothing will ever send it.
-        return saved.map_or_else(|_| Task::none(), |path| paste::discard(path).discard());
+        return saved.map_or_else(
+            |_| Task::none(),
+            |path| paste::discard(Arc::clone(&state.attachments), path).discard(),
+        );
     };
     composer.pasting = composer.pasting.saturating_sub(1);
     match saved {
@@ -1036,15 +1028,17 @@ fn submit(state: &mut State) -> Task<Message> {
         return Task::none();
     };
     composer_mut(&mut state.session, &state.app, &id).sending = true;
-    prepare::prepare(dir.clone(), files.clone()).map(move |result| {
-        Message::Session(SessionMessage::Prepared {
-            session: id.clone(),
-            text: prompt.clone(),
-            files: files.clone(),
-            dir: dir.clone(),
-            result,
-        })
-    })
+    prepare::prepare(Arc::clone(&state.attachments), dir.clone(), files.clone()).map(
+        move |result| {
+            Message::Session(SessionMessage::Prepared {
+                session: id.clone(),
+                text: prompt.clone(),
+                files: files.clone(),
+                dir: dir.clone(),
+                result,
+            })
+        },
+    )
 }
 
 /// Sends the prompt whose files were prepared, then empties the prompt box of `session`,
@@ -1077,7 +1071,7 @@ fn prepared(
         state.app.submit_prepared(session, text, list),
     );
     if sent.is_none() {
-        return prepare::discard(dir, records).discard();
+        return prepare::discard(Arc::clone(&state.attachments), dir, records).discard();
     }
     if let Some(composer) = state.session.composers.get_mut(session) {
         composer.prompt = text_editor::Content::new();
@@ -1230,13 +1224,12 @@ fn on_current_session(
 /// background, as an attachment. A session deleted meanwhile has no composer, and the paste is
 /// dropped.
 fn pasted_into(state: &mut State, id: &SessionId, pasted: paste::Pasted) -> Task<Message> {
-    let dir = match (&state.session.paste_dir, &pasted) {
-        (Some(dir), _) => Ok(dir.clone()),
-        (None, paste::Pasted::Image(_)) => {
-            state.app.attachment_dir(id).map(|dir| dir.join(PASTED_DIR))
-        }
-        (None, _) => Ok(PathBuf::new()),
+    // Only an image is saved, with the attachments of the session it was pasted into.
+    let dir = match &pasted {
+        paste::Pasted::Image(_) => state.app.attachment_dir(id),
+        _ => Ok(PathBuf::new()),
     };
+    let attachments = Arc::clone(&state.attachments);
     let session = &mut state.session;
     let Some(composer) = session.composers.get_mut(id) else {
         return Task::none();
@@ -1252,7 +1245,7 @@ fn pasted_into(state: &mut State, id: &SessionId, pasted: paste::Pasted) -> Task
             };
             composer.pasting += 1;
             let id = id.clone();
-            return paste::save(dir, image)
+            return paste::save(attachments, dir, image)
                 .map(move |saved| Message::Session(SessionMessage::PasteSaved(id.clone(), saved)));
         }
         // The system clipboard could not be read: the window's own clipboard may still

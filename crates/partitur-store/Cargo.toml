@@ -11,6 +11,10 @@ workspace = true
 
 [dependencies]
 futures = { workspace = true, features = ["std"] }
+# Saves a pasted image as a PNG and the preview of an attached one.
+image.workspace = true
+# Names a pasted image after the time.
+jiff.workspace = true
 partitur-core.workspace = true
 partitur-process.workspace = true
 serde.workspace = true

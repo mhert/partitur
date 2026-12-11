@@ -38,6 +38,8 @@ iced_test.workspace = true
 # Enables the in-memory fakes for the simulator tests and the `shell` example.
 partitur-core = { workspace = true, features = ["testing"] }
 partitur-widget-host = { workspace = true, features = ["testing"] }
+# The attachment adapter, so a test of the prompt box sees the copies in a real folder.
+partitur-store.workspace = true
 tempfile.workspace = true
 # Reads and writes the `transcript_bench` fixture.
 serde_json.workspace = true

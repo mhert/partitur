@@ -92,6 +92,7 @@ use std::error::Error;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Context;
@@ -102,7 +103,7 @@ use partitur_core::{
 };
 use partitur_git::GitCli;
 use partitur_mcp::{HtmlOffer, ToolServer};
-use partitur_store::{DiskFiles, DiskSearch, FileStore, FileWriter, StatePaths};
+use partitur_store::{DiskAttachments, DiskFiles, DiskSearch, FileStore, FileWriter, StatePaths};
 use partitur_widget_host::{NoWidgetHost, WidgetHost};
 use partitur_widgets::host::{EngineError, EngineHost};
 use tracing_subscriber::EnvFilter;
@@ -464,6 +465,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
         tool_calls,
         widget_host,
         widget_events,
+        Arc::new(DiskAttachments),
         Box::new(search),
         search_events,
         notifier_events,

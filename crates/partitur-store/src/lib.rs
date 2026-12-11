@@ -1,6 +1,8 @@
-//! Persistence of Partitur sessions and settings on the local disk, and the reads of the
-//! local file system the [`Files`](partitur_core::Files) port asks for.
+//! Persistence of Partitur sessions and settings on the local disk, the files attached to
+//! prompts, and the reads of the local file system the [`Files`](partitur_core::Files) port
+//! asks for.
 
+pub mod attachments;
 pub mod file_store;
 pub mod files;
 pub mod lock;
@@ -11,6 +13,7 @@ mod search_text;
 mod settings_file;
 pub mod writer;
 
+pub use attachments::DiskAttachments;
 pub use file_store::{FileStore, write_durably};
 pub use files::DiskFiles;
 pub use lock::{DataLock, LockError};
