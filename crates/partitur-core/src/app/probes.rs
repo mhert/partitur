@@ -260,8 +260,8 @@ impl Probe {
 
     /// The switch of the probe of `backend`, when it is ready and waits for no answer, to the
     /// first model `wanted` wants whose efforts `cache` lacks at `now` and that it was not
-    /// switched to before. The model counts as asked and as waited for from now on, until
-    /// [`Probes::refused`] says the switch could not be queued.
+    /// switched to before. The model counts as asked, for good, and as waited for until its
+    /// options arrive. [`Probes::refused`] does not undo that: it only fails the probe.
     fn ask(
         &mut self,
         backend: &BackendId,

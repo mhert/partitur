@@ -27,12 +27,16 @@
 //!    to the components they concern. It decides nothing that depends on domain state.
 //! 2. A component owns its state. It is a struct in its own module under `app/`. Its fields
 //!    are private to that module, and all the rules about that state are its methods.
-//! 3. A component sees no port and no clock. It is never handed a `Backend`, `Git`, `Files`,
-//!    `StoreQueue`, `Store`, `ConfigFile`, `ProjectSettingsFile`, `Updates`, `Notifier` or
-//!    `Clock`. The current time arrives as a value.
+//! 3. A component sees no port, no clock and no randomness. It is never handed a `Backend`,
+//!    `Git`, `Files`, `StoreQueue`, `Store`, `ConfigFile`, `ProjectSettingsFile`, `Updates`,
+//!    `Notifier` or `Clock`. The current time arrives as a value. A new id, random or counted,
+//!    comes from `Ids`.
 //! 4. A component returns effects. What should happen outside the component (a git request, a
 //!    store write, a backend command, a notification) is returned as a value of the
-//!    component's own effect type. Only the router calls a port.
+//!    component's own effect type. Only the router calls a port. An effect says everything the
+//!    router needs to perform it; the router adds no value of its own, such as which focus rule
+//!    a notice gets or which key it is withdrawn under. The effects one call returns do not
+//!    depend on each other: none of them is wrong to perform because another was refused.
 //! 5. Effects are local. Each component has its own small effect type; no effect type is
 //!    shared by all components.
 //! 6. A component never changes another. It may be handed a shared reference to another
@@ -51,13 +55,52 @@
 //!    its answer leads to a change, the router hands that answer to the component that owns
 //!    the state.
 //!
-//! `tests/architecture.rs` checks only that a component module names neither `App`, nor a port,
-//! nor the clock (the naming half of rules 3 and 8), and that its `UNCONVERTED` list, which
-//! names the modules that do not follow the rules yet, only shrinks. The other rules are kept
-//! by review. The test does not scan `app.rs` itself or anything under `app/route/`. Two known
-//! exceptions to rule 1 remain until phase 5: `app.rs`, and the standing rules in
-//! `app/route/notices.rs`. The table of rule 7 that tells which component an id belongs to is
-//! not built yet: `Ids` only hands out ids so far.
+//! # When a port refuses
+//!
+//! A port may refuse an effect at once, and the component has returned by then. The router
+//! hands the failure back to the component that returned the effect, through a method for that
+//! purpose, and performs what that returns; the component treats it as it treats a failure that
+//! arrives later as an event.
+//!
+//! - The effects one call returns are performed in order, all of them, whatever any port
+//!   answers. The router never drops the rest of a batch.
+//! - A step that depends on an acceptance is a second call. The component returns the first
+//!   request alone and remembers what it meant to do next. The router performs it and reports
+//!   back with `accepted(&effect)` or `refused(&effect)`, which return further effects that the
+//!   router performs the same way. The next request, and its id, exist only once `accepted` has
+//!   returned them. A component whose effects never chain has no `accepted`.
+//! - Where the public method returns an error on refusal, the router returns the port's error,
+//!   mapped as before, after it has performed what `refused` returned. Of several refusals in
+//!   one batch the first is returned.
+//! - A refusal the component has no use for is dropped in the router, and the component has no
+//!   arm for it. Closing a probe session is the example.
+//! - A component draws an id in the call that returns the effect carrying it, never earlier.
+//!
+//! A value that is read from a port in the middle of a handler, such as `Store::attachment_dir`,
+//! is fetched by the router and passed in.
+//!
+//! # Request ids
+//!
+//! Every request id comes from one allocator, `Ids`, which `App` owns and hands to components by
+//! `&mut`. It keeps one sequence per kind of id and also hands out new session ids
+//! (`Ids::session`), which are random; that keeps randomness out of the components and lets a
+//! direct test see which ids a component took.
+//!
+//! # What the test checks
+//!
+//! `tests/architecture.rs` reads the sources under `app/`. It fails a component or query module
+//! that names `App`, a port trait, `Clock` or a concrete port type of the crate (`NoUpdates` and
+//! its like), or that contains `SessionId::new` or `Instant::now` outside a comment; `ids.rs`
+//! alone may make session ids. That is the naming half of rules 3 and 8, and the half of rule 3
+//! on randomness and the clock. Its `UNCONVERTED` list names the modules that do not follow the
+//! rules yet; they are exempt, the list has a cap that is lowered with every entry removed and
+//! never raised, and it is empty at the end. The test does not scan `app.rs` itself or anything
+//! under `app/route/`. Its `ROUTER_DEBT` list names the router files that still hold a rule
+//! that depends on domain state, which breaks rule 1: `app.rs` and `app/route/notices.rs`, due
+//! in phase 5. A scan cannot tell a rule from routing, so review keeps that list; the test
+//! checks only that it has a cap it never exceeds and that every file on it exists. The other
+//! rules are kept by review and by the shape of the signatures. The table of rule 7 that tells
+//! which component an id belongs to is not built yet: `Ids` only hands out ids so far.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

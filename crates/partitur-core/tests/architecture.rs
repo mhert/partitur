@@ -2,12 +2,14 @@
 #![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
 //! Checks the rules of `app.rs` ("How the app is built") that a scan of the sources can check:
-//! a module under `app/` that is not a router or a test names no port, no clock and not `App`.
+//! a module under `app/` that is not a router or a test names no port, no concrete port type,
+//! no clock, no way to make a session id or read the time, and not `App`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The names a component module must not use: `App`, the ports and the clock.
+/// The names a component module must not use: `App`, the ports, the clock and the concrete port
+/// types of the crate that are not test doubles (`NoUpdates` and its like).
 const FORBIDDEN: &[&str] = &[
     "App",
     "Backend",
@@ -20,7 +22,15 @@ const FORBIDDEN: &[&str] = &[
     "Updates",
     "Notifier",
     "Clock",
+    "NoConfigFile",
+    "NoProjectSettingsFile",
+    "NoUpdates",
+    "NoNotifier",
 ];
+
+/// The paths a component module must not use: a component gets session ids from `Ids` and the
+/// time as a value. Matched as plain substrings of lines that are not comments.
+const FORBIDDEN_PATHS: &[&str] = &["SessionId::new", "Instant::now"];
 
 /// The modules under `app/` that do not follow the rules yet, as paths relative to `app/`. Each
 /// step of the break-up removes the modules it converts; the list only shrinks.
@@ -56,26 +66,45 @@ const UNCONVERTED: &[&str] = &[
     "workflow.rs",
 ];
 
+/// The allocator `Ids`, which makes the session ids the components ask it for, as a path relative
+/// to `app/`. It is the one module that may name `SessionId::new`.
+const ID_ALLOCATOR: &str = "ids.rs";
+
 /// The most entries [`UNCONVERTED`] may hold. It is lowered whenever an entry is removed and
 /// never raised.
 const UNCONVERTED_AT_MOST: usize = 29;
+
+/// The router files that still hold a rule that depends on domain state, as paths relative to
+/// `app/` and joined onto it, so `../app.rs` is `app.rs` itself. A source scan cannot tell a
+/// rule from routing, so review keeps this list; the tests check only that it does not grow and
+/// that every file on it exists.
+const ROUTER_DEBT: &[&str] = &["../app.rs", "route/notices.rs"];
+
+/// The most entries [`ROUTER_DEBT`] may hold. It is lowered whenever an entry is removed and
+/// never raised.
+const ROUTER_DEBT_AT_MOST: usize = 2;
 
 /// The directory the scan starts in.
 const APP_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/app");
 
 /// The forbidden names that occur as a whole identifier in `source`, outside of comment lines,
-/// in the order of [`FORBIDDEN`].
+/// in the order of [`FORBIDDEN`], followed by the forbidden paths that occur in it, in the order
+/// of [`FORBIDDEN_PATHS`].
 fn forbidden_in(source: &str) -> Vec<&'static str> {
     let code: String = source
         .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
         .join("\n");
-    FORBIDDEN
+    let words = FORBIDDEN
         .iter()
         .copied()
-        .filter(|word| contains_word(&code, word))
-        .collect()
+        .filter(|word| contains_word(&code, word));
+    let paths = FORBIDDEN_PATHS
+        .iter()
+        .copied()
+        .filter(|path| code.contains(path));
+    words.chain(paths).collect()
 }
 
 /// Whether `word` occurs in `text` with no letter, digit or underscore on either side.
@@ -121,8 +150,8 @@ fn longer_names_and_comments_are_not_found() {
     assert!(forbidden_in(text).is_empty());
 }
 
-/// Every module under `app/` that is not a router or a test names no port and not `App`,
-/// unless it is still listed as unconverted.
+/// Every module under `app/` that is not a router or a test names no port and not `App`, makes
+/// no session id and reads no clock (the allocator aside), unless it is still listed as unconverted.
 #[test]
 fn components_name_no_port_and_not_the_app() {
     let root = Path::new(APP_DIR);
@@ -134,7 +163,10 @@ fn components_name_no_port_and_not_the_app() {
         if relative.starts_with("route/") || UNCONVERTED.contains(&relative.as_str()) {
             continue;
         }
-        let words = forbidden_in(&fs::read_to_string(root.join(&file)).unwrap());
+        let mut words = forbidden_in(&fs::read_to_string(root.join(&file)).unwrap());
+        if relative == ID_ALLOCATOR {
+            words.retain(|word| !FORBIDDEN_PATHS.contains(word));
+        }
         if !words.is_empty() {
             broken.push(format!("{relative} names {}", words.join(", ")));
         }
@@ -169,4 +201,44 @@ fn the_unconverted_list_does_not_grow() {
         "UNCONVERTED has {} entries, at most {UNCONVERTED_AT_MOST} are allowed",
         UNCONVERTED.len()
     );
+}
+
+/// A component that makes a session id itself is caught; one that only names the type is not.
+#[test]
+fn a_component_that_makes_a_session_id_is_caught() {
+    assert!(!forbidden_in("let id = SessionId::new();").is_empty());
+    assert!(forbidden_in("fn f(id: &SessionId) {}").is_empty());
+}
+
+/// A component that reads the clock itself is caught.
+#[test]
+fn a_component_that_reads_the_clock_is_caught() {
+    assert!(!forbidden_in("let now = Instant::now();").is_empty());
+}
+
+/// A component that names a concrete port type of the crate is caught.
+#[test]
+fn a_concrete_port_type_is_caught() {
+    assert!(!forbidden_in("let updates = NoUpdates;").is_empty());
+}
+
+/// The router's list never grows: adding a file to it would hide a rule it breaks.
+#[test]
+fn router_debt_does_not_grow() {
+    assert!(
+        ROUTER_DEBT.len() <= ROUTER_DEBT_AT_MOST,
+        "ROUTER_DEBT has {} entries, at most {ROUTER_DEBT_AT_MOST} are allowed",
+        ROUTER_DEBT.len()
+    );
+}
+
+/// A file that is gone must come off the list.
+#[test]
+fn every_router_debt_file_exists() {
+    for entry in ROUTER_DEBT {
+        assert!(
+            Path::new(APP_DIR).join(entry).is_file(),
+            "{entry} is gone: take it off ROUTER_DEBT"
+        );
+    }
 }
