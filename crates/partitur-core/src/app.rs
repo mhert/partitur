@@ -19,6 +19,40 @@
 //!
 //! A child's permission request stays the user's to answer, never its orchestrator's. It
 //! waits in the child's own session and, until it is settled, in its orchestrator's too.
+//!
+//! # How the app is built
+//!
+//! 1. `App` routes. It owns the ports and the components. A public method hands its input to
+//!    the component it belongs to, performs the effects that come back, and passes outcomes on
+//!    to the components they concern. It decides nothing that depends on domain state.
+//! 2. A component owns its state. It is a struct in its own module under `app/`. Its fields
+//!    are private to that module, and all the rules about that state are its methods.
+//! 3. A component sees no port and no clock. It is never handed a `Backend`, `Git`, `Files`,
+//!    `StoreQueue`, `Store`, `ConfigFile`, `ProjectSettingsFile`, `Updates`, `Notifier` or
+//!    `Clock`. The current time arrives as a value.
+//! 4. A component returns effects. What should happen outside the component (a git request, a
+//!    store write, a backend command, a notification) is returned as a value of the
+//!    component's own effect type. Only the router calls a port.
+//! 5. Effects are local. Each component has its own small effect type; no effect type is
+//!    shared by all components.
+//! 6. A component never changes another. It may be handed a shared reference to another
+//!    component and call its read-only methods. It never gets a mutable reference to one, and
+//!    it never performs another component's effects. When its result matters elsewhere, it
+//!    returns an outcome and the router passes it on.
+//! 7. A component owns its pending requests. It records what it is waiting for under the
+//!    request id. The router keeps only which component an id belongs to, and routes the
+//!    answer back.
+//! 8. `impl App` lives only in router modules: `app.rs` and the files under `app/route/`. A
+//!    component module does not name `App`.
+//! 9. A rule that owns no state is a query. What is derived from several components without
+//!    changing any of them (the tree, a view model, which session the scheduler starts next)
+//!    is a pure function in its own module under `app/`. It takes shared references to the
+//!    components it reads and returns a value. It changes nothing and returns no effects; when
+//!    its answer leads to a change, the router hands that answer to the component that owns
+//!    the state.
+//!
+//! These rules are checked by `tests/architecture.rs`, whose `UNCONVERTED` list names the
+//! modules that do not follow them yet.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -91,6 +125,7 @@ mod reported;
 mod resolution;
 mod resume;
 mod review;
+mod route;
 mod scheduler;
 pub(crate) mod settings_dialog;
 mod split;
