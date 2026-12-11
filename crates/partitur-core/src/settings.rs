@@ -379,6 +379,11 @@ pub struct GlobalSettings {
     pub layer: SettingsLayer,
     /// The user's home folder, used to expand a leading `~` in a worktree path.
     pub home: Option<PathBuf>,
+    /// The temporary folder in every spelling a path may name it by: as the system names it
+    /// and, when that differs, with its symbolic links resolved. A file an agent touches
+    /// there never counts as outside its session's folder. Whoever composes the app resolves
+    /// them, since the core reads no disk.
+    pub temp_dirs: Vec<PathBuf>,
 }
 
 #[cfg(test)]

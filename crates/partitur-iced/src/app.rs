@@ -3549,7 +3549,10 @@ mod tests {
             .unwrap();
         let mut fixture = crate::test_support::plain_with(
             MemoryStore::new(),
-            GlobalSettings { layer, home: None },
+            GlobalSettings {
+                layer,
+                ..GlobalSettings::default()
+            },
         );
         let _updates = updating(&mut fixture.state, "0.6.0");
         found(&mut fixture.state, "0.7.0");

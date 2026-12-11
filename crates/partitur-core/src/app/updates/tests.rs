@@ -323,7 +323,10 @@ fn the_link_goes_through_the_global_opener() {
         MemoryStore::new(),
         backends,
         default,
-        GlobalSettings { layer, home: None },
+        GlobalSettings {
+            layer,
+            ..GlobalSettings::default()
+        },
     );
     started(&mut fixture, "0.6.0");
     assert_eq!(fixture.app.update_link(), None);

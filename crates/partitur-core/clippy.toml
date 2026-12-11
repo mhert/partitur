@@ -1,6 +1,6 @@
 # Core does no I/O of its own: files, the clock and the disk's spelling of a path come through the ports
-# (Files, Clock, Store), and it starts no process: the adapters do, through partitur-process. `SystemClock`,
-# `testing` and the test modules opt out locally.
+# (Files, Clock, Store), and it starts no process: the adapters do, through partitur-process. `testing` and
+# the test modules opt out locally.
 disallowed-methods = [
     { path = "std::fs::read", reason = "core does no file I/O; use the Files or Store port" },
     { path = "std::fs::read_to_string", reason = "core does no file I/O; use the Files or Store port" },

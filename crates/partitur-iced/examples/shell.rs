@@ -12,17 +12,28 @@
 //! ```
 
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use partitur_core::testing::{
     MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, single_claude,
 };
-use partitur_core::{App, GlobalSettings, NoSearch};
+use partitur_core::{App, Clock, GlobalSettings, NoSearch};
 use partitur_process::ProcessEnv;
 use partitur_widget_host::NoWidgetHost;
 
 /// How often the fake git port answers what waits, and the store's events are passed on.
 const GIT_ANSWER_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The clock of the running system, as the binary's adapter reads it.
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs())
+    }
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (backends, default) = single_claude();
@@ -38,7 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         backends,
         default,
         GlobalSettings::default(),
-        Box::new(partitur_core::SystemClock),
+        Box::new(SystemClock),
     )?;
     // Nothing reports backend events or calls tools here; keeping the senders alive keeps
     // the streams open.

@@ -2263,6 +2263,7 @@ fn the_global_layer_and_home_folder_apply_without_project_settings() {
     let global = GlobalSettings {
         layer: layer("~/wt/{project}/{repo}/{branch}", Level::Global),
         home: Some(home.clone()),
+        ..GlobalSettings::default()
     };
     let (backends, default) = single_claude();
     let mut fixture = fixture_global(store_with(&project, &[]), backends, default, global);

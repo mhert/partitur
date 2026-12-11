@@ -150,7 +150,7 @@ pub enum Run {
 ///     backends,
 ///     default,
 ///     global,
-///     Box::new(partitur_core::SystemClock),
+///     Box::new(partitur_core::testing::FixedClock::default()),
 /// )?;
 /// let (_sender, events) = futures::channel::mpsc::unbounded();
 /// let (_git_sender, git_events) = futures::channel::mpsc::unbounded();

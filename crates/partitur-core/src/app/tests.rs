@@ -6125,7 +6125,7 @@ fn a_session_opens_links_with_the_opener_of_its_scope() {
             default,
             GlobalSettings {
                 layer: opener_layer("global-open"),
-                home: None,
+                ..GlobalSettings::default()
             },
             Box::new(crate::testing::FixedClock::default()),
         )
@@ -7227,8 +7227,6 @@ fn a_folder_reached_through_a_symlink_is_found_as_git_resolves_it() {
     fixture
         .git
         .set_toplevel(&root.join("link-feat-x"), &root.join("api-feat-x"));
-    // The test's folders lie in the temporary folder, which never counts as outside.
-    fixture.app.temp_dirs.clear();
     send(
         &mut fixture,
         &id,
@@ -7497,6 +7495,7 @@ fn assert_git_failed(fixture: &Fixture) {
 #[test]
 fn the_git_card_counts_only_files_outside_the_folder_and_its_usual_places() {
     let (mut fixture, dir, id) = repository_session_with(|_| Workspace::CheckedOut);
+    fixture.app.global.temp_dirs = vec![std::env::temp_dir()];
     let scratch = std::env::temp_dir().join("scratch.txt");
     for (n, path) in [
         dir.path().join("api").join("a.rs"),

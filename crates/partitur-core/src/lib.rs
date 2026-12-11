@@ -71,7 +71,7 @@ pub use backend::{
     ToolStatus, TurnOrigin, Widget, WidgetSlot,
 };
 pub use child_settings::{ChildSettings, ConfigOutcome, ConfiguredChild, ProposedSettings};
-pub use clock::{Clock, SystemClock};
+pub use clock::Clock;
 pub use config_file::{
     AppliedConfig, BackendEntry, ConfigEdit, ConfigEvent, ConfigFile, ConfigFileError,
     ConfigProblem, ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, NoConfigFile,

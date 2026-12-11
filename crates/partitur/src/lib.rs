@@ -71,6 +71,7 @@
 //!   command.
 
 mod cli;
+mod clock;
 mod compose;
 mod folders;
 mod import;

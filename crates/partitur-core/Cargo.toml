@@ -11,12 +11,13 @@ workspace = true
 
 [features]
 # Exposes the in-memory fakes in `partitur_core::testing` to other crates' tests.
-testing = []
+testing = ["dep:partitur-process"]
 
 [dependencies]
 base64.workspace = true
 jiff.workspace = true
-partitur-process.workspace = true
+# Only the `testing` fakes resolve a path on the disk; the core itself starts no process and reads no disk.
+partitur-process = { workspace = true, optional = true }
 partitur-workflow.workspace = true
 schemars.workspace = true
 semver.workspace = true

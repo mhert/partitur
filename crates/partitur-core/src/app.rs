@@ -375,9 +375,6 @@ pub struct App {
     settings_cards: HashMap<ProposalId, configure::SettingsCard>,
     /// Whether the UI shows the Env tab, so a turn's end reads git again for its card.
     env_open: bool,
-    /// The temporary folder as the environment names it and resolved, once at load, so the
-    /// Git card never resolves it while the UI waits.
-    temp_dirs: Vec<PathBuf>,
     next_request: u64,
     current: Option<SessionId>,
     /// The drawing the last tool call asked to show, until the UI takes it.
@@ -541,7 +538,6 @@ impl App {
             probes: probes::Probes::new(),
             settings_cards: HashMap::new(),
             env_open: false,
-            temp_dirs: env_git::both_spellings(std::env::temp_dir()),
             next_request: 0,
             current: None,
             drawing: None,
@@ -2156,7 +2152,7 @@ impl App {
     /// and the session's attachment folder ignored; and the home folder. Nothing is resolved
     /// here, so the view never waits on the file system.
     fn boundary(&self, session: &Session) -> Boundary {
-        let mut ignored = self.temp_dirs.clone();
+        let mut ignored = self.global.temp_dirs.clone();
         ignored.extend(
             self.store
                 .attachment_dir(session.project.clone(), session.id.clone())

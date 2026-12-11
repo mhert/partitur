@@ -13,6 +13,7 @@
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
+use crate::clock::SystemClock;
 use anyhow::Context;
 use directories::BaseDirs;
 use futures::channel::mpsc::UnboundedReceiver;
@@ -97,6 +98,7 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
         // The built-in configuration sets none, and `load_config` checked the others.
         layer: global_settings(&config, &config_file)?,
         home: BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
+        temp_dirs: both_spellings(std::env::temp_dir()),
     };
     let paths = StatePaths::under(&data_dir);
     // Every write after the start goes through this one thread, in order, so the window
@@ -146,7 +148,7 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
         infos,
         default,
         global,
-        Box::new(partitur_core::SystemClock),
+        Box::new(SystemClock),
     )?;
     // The tool server reads the note of each session's proposal tools, which the app writes.
     app.set_tool_notes(tool_notes);
@@ -194,6 +196,16 @@ fn load_config(path: &Path) -> (Config, Option<ConfigError>) {
             (Config::builtin(), Some(error))
         }
     }
+}
+
+/// `path` as it is named and, when it resolves to another spelling, as it resolves. Start-up
+/// only: the temporary folder is resolved once here, before the window opens, so the core
+/// never reads the disk for it.
+fn both_spellings(path: PathBuf) -> Vec<PathBuf> {
+    let resolved = partitur_process::canonical(&path)
+        .ok()
+        .filter(|resolved| *resolved != path);
+    std::iter::once(path).chain(resolved).collect()
 }
 
 /// `error` and each error that caused it, joined by colons.
@@ -250,6 +262,22 @@ mod tests {
         let path = folder.path().join("config.toml");
         fs::write(&path, text).unwrap();
         (folder, path)
+    }
+
+    #[test]
+    fn a_folder_is_named_as_given_and_as_it_resolves() {
+        let folder = tempfile::tempdir().unwrap();
+        let real = partitur_process::canonical(folder.path()).unwrap();
+        let missing = real.join("missing");
+
+        assert_eq!(both_spellings(real.clone()), std::slice::from_ref(&real));
+        assert_eq!(both_spellings(missing.clone()), [missing]);
+        #[cfg(unix)]
+        {
+            let link = real.join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert_eq!(both_spellings(link.clone()), [link, real]);
+        }
     }
 
     #[test]

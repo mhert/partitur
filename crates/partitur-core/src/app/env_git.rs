@@ -26,7 +26,6 @@ use crate::git::{GitAnswer, GitError, GitQuery, Head, RepoInfo};
 use crate::git_card::LiveGit;
 use crate::ids::{GitRequestId, ProjectId, SessionId};
 use crate::session::{Session, Workspace};
-use partitur_process::canonical;
 
 /// The latest reading of one session's repository: the request in flight, if any, and what
 /// the card shows.
@@ -209,16 +208,6 @@ fn resolve_into(session: &mut Session, top: PathBuf) -> Option<ProjectId> {
     let changed = session.resolved_cwd != resolved;
     session.resolved_cwd = resolved;
     changed.then(|| session.project.clone())
-}
-
-/// `path` as it is named and, when it resolves, as it resolves.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "start-up only: `App::load` resolves the temporary folder once, before the window opens"
-)]
-pub(super) fn both_spellings(path: PathBuf) -> Vec<PathBuf> {
-    let resolved = canonical(&path).ok();
-    std::iter::once(path).chain(resolved).collect()
 }
 
 /// A failed reading for an `answer` that is not the one asked for: the error's text, or a

@@ -607,7 +607,10 @@ pub(crate) fn global_openers(link: &str, file: &str) -> GlobalSettings {
     layer
         .set(partitur_core::Level::Global, "file_opener", file)
         .unwrap();
-    GlobalSettings { layer, home: None }
+    GlobalSettings {
+        layer,
+        ..GlobalSettings::default()
+    }
 }
 
 /// [`plain`] over `store`, which the app reads each project's settings from once, when the

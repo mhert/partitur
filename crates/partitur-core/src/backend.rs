@@ -617,9 +617,6 @@ pub enum BackendError {
     /// The command names a session the backend does not know.
     #[error("unknown session {0}")]
     UnknownSession(SessionId),
-    /// The command could not be handed to the backend.
-    #[error("failed to send command: {0}")]
-    Send(String),
 }
 
 /// What a session is opened with: the tools it is offered and the text appended to its
@@ -928,10 +925,6 @@ mod tests {
         assert_eq!(
             BackendError::UnknownSession(session.clone()).to_string(),
             format!("unknown session {session}")
-        );
-        assert_eq!(
-            BackendError::Send("channel closed".into()).to_string(),
-            "failed to send command: channel closed"
         );
     }
 
