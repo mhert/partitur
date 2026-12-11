@@ -16,7 +16,13 @@
 //! as the current format, which reads the same. The store then remembers that the folder is in its format
 //! and does not check again. A folder whose format is newer than [`FORMAT`] is refused with
 //! [`StoreError::NewerFormat`], on load and on every write, so an older Partitur never reads or
-//! overwrites data it does not understand.
+//! overwrites data it does not understand. The projects, a project's sessions and a session's
+//! history each refuse to load from such a folder; a store checks the format before its first
+//! load and remembers a format it can read.
+//!
+//! A session whose meta file is not a session, because the file was damaged, is left out of
+//! its project's sessions and logged with its path; the file stays where it is, and the other
+//! sessions of the project load.
 //!
 //! The release version whose notice the user dismissed is the small file `update.json`
 //! (`{"dismissed": "0.7.0"}`), replaced atomically like the projects. A folder without it has
@@ -90,6 +96,9 @@ pub struct FileStore {
     metas: Mutex<HashMap<SessionId, Vec<u8>>>,
     /// Whether the data folder is known to be in [`FORMAT`], so writes need not check again.
     format_raised: AtomicBool,
+    /// Whether the data folder is known to be in a format this store reads, so loads need not
+    /// check again.
+    format_read: AtomicBool,
 }
 
 impl FileStore {
@@ -125,7 +134,20 @@ impl FileStore {
             paths,
             metas: Mutex::new(HashMap::new()),
             format_raised: AtomicBool::new(false),
+            format_read: AtomicBool::new(false),
         }
+    }
+
+    /// Makes sure the data folder is in a format this store reads before anything is loaded
+    /// from it. Once that has succeeded, or the store has written the format itself, the
+    /// store remembers it and does not look again.
+    fn readable(&self) -> Result<(), StoreError> {
+        if self.format_read.load(Ordering::Acquire) || self.format_raised.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.check_format()?;
+        self.format_read.store(true, Ordering::Release);
+        Ok(())
     }
 
     /// Checks the data folder's format, which is 1 when `format.json` does not exist.
@@ -171,12 +193,14 @@ impl FileStore {
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError`] when the history cannot be read or holds no record at all.
+    /// Returns [`StoreError`] when the data folder's format is newer than this store reads,
+    /// or the history cannot be read or holds no record at all.
     pub(crate) fn replay(
         &self,
         project: &ProjectId,
         session: &SessionId,
     ) -> Result<Replay, StoreError> {
+        self.readable()?;
         let path = self.paths.history_file(project, session);
         let replay = read_history(&path)?;
         if replay.skipped > 0 {
@@ -201,7 +225,7 @@ impl FileStore {
 
 impl Store for FileStore {
     fn load_projects(&self) -> Result<Vec<Project>, StoreError> {
-        self.check_format()?;
+        self.readable()?;
         read_list(&self.paths.projects_file())
     }
 
@@ -233,6 +257,7 @@ impl Store for FileStore {
     }
 
     fn load_sessions(&self, project: ProjectId) -> Result<Vec<Session>, StoreError> {
+        self.readable()?;
         let dir = self.paths.project_dir(&project);
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
@@ -260,7 +285,19 @@ impl Store for FileStore {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(io_error(&meta)(error)),
             };
-            let mut session: Session = serde_json::from_slice(&bytes).map_err(corrupt(&meta))?;
+            let mut session: Session = match serde_json::from_slice(&bytes) {
+                Ok(session) => session,
+                Err(error) => {
+                    // One damaged file must not take the project's other sessions with it. It
+                    // stays on the disk, where nothing overwrites it.
+                    tracing::warn!(
+                        path = %meta.display(),
+                        %error,
+                        "a session whose meta file is not a session was left out"
+                    );
+                    continue;
+                }
+            };
             let mut known = bytes;
             if session.history.is_none() {
                 session.history = history_marks(&self.paths.history_file(&project, &id));
@@ -1062,10 +1099,8 @@ mod tests {
             Err(StoreError::Corrupt { path, detail })
                 if path == paths.projects_file() && !detail.is_empty()
         ));
-        assert!(matches!(
-            store.load_sessions(project),
-            Err(StoreError::Corrupt { path, .. }) if path == meta_file
-        ));
+        // A damaged session is left out, not an error of its project.
+        assert_eq!(store.load_sessions(project).unwrap(), Vec::new());
     }
 
     /// `Project` as v0.4.0 defines it (`crates/partitur-core/src/project.rs` at the tag), with
@@ -1389,9 +1424,10 @@ mod tests {
         fs::write(paths.format_file(), "{\"format\": 1}").unwrap();
         assert!(store.load_projects().unwrap().is_empty());
 
+        // A store looks once, so the next one finds the changed file.
         fs::write(paths.format_file(), "{\"format\": 0}").unwrap();
         assert!(matches!(
-            store.load_projects(),
+            FileStore::new(paths.clone()).load_projects(),
             Err(StoreError::Corrupt { path, .. }) if path == paths.format_file()
         ));
     }
@@ -2409,23 +2445,70 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_meta_file_is_reported_with_its_path() {
+    fn a_corrupt_meta_file_leaves_out_only_its_session_and_stays_on_the_disk() {
         let dir = tempfile::tempdir().unwrap();
         let project = ProjectId::new();
-        let a = session(&project, "a");
+        let (a, b) = (session(&project, "a"), session(&project, "b"));
         let store = store(dir.path());
         store
-            .save_sessions(project.clone(), std::slice::from_ref(&a))
+            .save_sessions(project.clone(), &[a.clone(), b.clone()])
             .unwrap();
         let meta = StatePaths::under(dir.path()).meta_file(&project, &a.id);
         fs::write(&meta, "[{").unwrap();
 
-        let result = store.load_sessions(project);
+        let loaded = store.load_sessions(project.clone()).unwrap();
 
-        assert!(matches!(
-            result,
-            Err(StoreError::Corrupt { path, .. }) if path == meta
-        ));
+        assert_eq!(loaded, vec![b.clone()]);
+        // Saving what was loaded does not touch the damaged file.
+        store.save_sessions(project, &loaded).unwrap();
+        assert_eq!(fs::read_to_string(&meta).unwrap(), "[{");
+    }
+
+    #[test]
+    fn sessions_and_records_are_not_loaded_from_a_newer_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = ProjectId::new();
+        let a = session(&project, "a");
+        let writer = store(dir.path());
+        writer
+            .save_sessions(project.clone(), std::slice::from_ref(&a))
+            .unwrap();
+        writer
+            .append_record(
+                project.clone(),
+                a.id.clone(),
+                &TranscriptRecord::Notice("x".into()),
+            )
+            .unwrap();
+        fs::write(dir.path().join("format.json"), "{\"format\": 5}").unwrap();
+        let newer = |result: Result<(), StoreError>| {
+            matches!(
+                result,
+                Err(StoreError::NewerFormat {
+                    found: 5,
+                    known: 4,
+                    ..
+                })
+            )
+        };
+
+        let sessions = store(dir.path()).load_sessions(project.clone());
+        assert!(newer(sessions.map(drop)));
+        let records = store(dir.path()).load_records(project, a.id);
+        assert!(newer(records.map(drop)));
+    }
+
+    #[test]
+    fn a_store_checks_the_format_before_its_first_load_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = ProjectId::new();
+        let store = store(dir.path());
+        assert_eq!(store.load_sessions(project.clone()).unwrap(), Vec::new());
+        // Unreadable from now on: a store that has read the format does not look again.
+        fs::create_dir(dir.path().join("format.json")).unwrap();
+
+        assert_eq!(store.load_projects().unwrap(), Vec::new());
+        assert_eq!(store.load_sessions(project).unwrap(), Vec::new());
     }
 
     #[test]

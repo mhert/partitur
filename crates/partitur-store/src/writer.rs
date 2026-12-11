@@ -818,7 +818,12 @@ mod tests {
 
         writer.send(append(&project, &session, "one"));
 
-        assert_eq!(events(&writer, &mut receiver).len(), 1);
+        // The load that waits for the queue is refused like the append.
+        let barrier = writer
+            .store()
+            .load_records(project.clone(), session.clone());
+        assert!(matches!(barrier, Err(StoreError::NewerFormat { .. })));
+        assert_eq!(std::iter::from_fn(|| receiver.try_recv().ok()).count(), 1);
         assert!(
             !StatePaths::under(dir.path())
                 .history_file(&project, &session)
