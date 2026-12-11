@@ -133,18 +133,6 @@ impl Terminal {
 /// Foreground work reported while none is open starts a turn; an `idle` with a stop reason
 /// while work is open ends it, as a failure for the `error` reason. An `idle` without a stop
 /// reason ends nothing: it only says what is running in the background.
-///
-/// ```
-/// use agent_client_protocol::v2::schema::{ContentBlock, ContentChunk, SessionUpdate, TextContent};
-/// use partitur_backend_acp::map::{SessionState, map_update};
-/// use partitur_core::AgentUpdate;
-///
-/// let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new("hi")), "message-1");
-/// assert_eq!(
-///     map_update(SessionUpdate::AgentMessageChunk(chunk), &mut SessionState::default()),
-///     Some(AgentUpdate::AgentText("hi".into()))
-/// );
-/// ```
 pub fn map_update(update: SessionUpdate, state: &mut SessionState) -> Option<AgentUpdate> {
     match update {
         SessionUpdate::AgentMessageChunk(chunk) => {

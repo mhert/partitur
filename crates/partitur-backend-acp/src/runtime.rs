@@ -221,9 +221,9 @@ impl Reporter {
         self
     }
 
-    /// Sends `event` without the token of the session's tools.
-    fn send(&self, event: BackendEvent) {
-        emit(&self.events, without_token(&self.tools, event));
+    /// `event` without the token of the session's tools.
+    fn cleared(&self, event: BackendEvent) -> BackendEvent {
+        without_token(&self.tools, event)
     }
 
     /// The session this connection belongs to.
@@ -245,25 +245,30 @@ impl Reporter {
     }
 
     /// Reports `update` for the session.
+    ///
+    /// The token is cleared from the event before the registry is locked: every connection
+    /// shares that lock, and clearing writes the whole event out as JSON.
     pub(crate) fn update(&self, update: AgentUpdate) {
+        let event = self.cleared(BackendEvent::Update {
+            session: self.session.clone(),
+            update,
+        });
         let mut registry = lock(&self.connections.0);
         if self.current(&mut registry).is_some() {
-            self.send(BackendEvent::Update {
-                session: self.session.clone(),
-                update,
-            });
+            emit(&self.events, event);
         }
     }
 
     /// Makes the session live and sends `opened`, its created or loaded event; returns
     /// whether it did, which a replaced connection does not.
     pub(crate) fn go_live(&self, opened: BackendEvent) -> bool {
+        let opened = self.cleared(opened);
         let mut registry = lock(&self.connections.0);
         let Some(current) = self.current(&mut registry) else {
             return false;
         };
         current.live = true;
-        self.send(opened);
+        emit(&self.events, opened);
         true
     }
 
@@ -277,8 +282,11 @@ impl Reporter {
         };
         let live = current.live;
         registry.current.remove(&self.session);
+        // Cleared and sent under the lock, unlike an update: the event depends on what the
+        // registry held, it must reach the core before a successor's first event, and a
+        // connection ends once.
         if let Some(event) = ending(live) {
-            self.send(event);
+            emit(&self.events, self.cleared(event));
         }
     }
 }
