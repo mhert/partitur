@@ -24,8 +24,10 @@
 //! whatever its action, and when the notification closes, so it is used at most once.
 //!
 //! A connection that cannot be opened, or a call that fails, is reported as
-//! [`NotifierEvent::Failed`]; the worker closes that connection and the next command opens a
-//! new one. A call that gets no answer within ten seconds fails.
+//! [`NotifierEvent::Failed`]. After a failed call the worker closes that connection and opens
+//! a new one straight away, so a click on a notification that still shows is heard without
+//! waiting for the next command; when that fails too, the next command opens one. A call that
+//! gets no answer within ten seconds fails.
 //!
 //! Dropping the notifier closes the command queue and does not wait. The worker finishes the
 //! command it runs, closes its connection, which ends the signal stream and with it the signal
@@ -139,8 +141,8 @@ impl Worker {
         }
     }
 
-    /// Runs one command on the open connection, opening one if there is none, and closes it
-    /// again when the command failed.
+    /// Runs one command on the open connection, opening one if there is none. When the
+    /// command failed, the connection is closed and a new one opened in its place.
     fn handle(&mut self, command: Command) -> Result<(), DbusError> {
         let step = match command {
             Command::Withdraw(key) => match registry::lock(&self.registry).remove(&key) {
@@ -157,10 +159,14 @@ impl Worker {
             Step::Notify(notice) => notify(&link.connection, link.markup, &self.registry, notice),
             Step::Close(id) => close(&link.connection, id),
         };
-        match outcome {
-            Ok(()) => self.link = Some(link),
-            Err(_) => link.close(),
-        }
+        self.link = if outcome.is_ok() {
+            Some(link)
+        } else {
+            link.close();
+            // The command's failure is the one reported; a connection that does not open now
+            // is reported by the command that needs it.
+            Link::open(self.address.as_deref(), &self.registry, &self.events).ok()
+        };
         outcome
     }
 }

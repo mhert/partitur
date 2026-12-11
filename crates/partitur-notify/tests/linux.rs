@@ -664,6 +664,21 @@ fn a_failed_call_reports_failed_and_the_next_show_connects_again() {
 }
 
 #[test]
+fn a_click_after_a_failed_call_is_heard_without_another_command() {
+    let bus = Bus::start();
+    let (mut notifier, mut events) = bus.notifier();
+    let shown = key();
+    notifier.show(notice(&shown, "first"));
+    bus.settle(&mut notifier, 1);
+    bus.fail.store(true, Ordering::SeqCst);
+    notifier.show(notice(&key(), "refused"));
+    let text = failure(next_event(&mut events));
+    assert!(text.starts_with("could not show"), "{text}");
+    bus.emit("ActionInvoked", &(1_u32, "default"));
+    assert_eq!(next_event(&mut events), clicked(shown, None));
+}
+
+#[test]
 fn a_failed_withdraw_reports_failed() {
     let bus = Bus::start();
     let (mut notifier, mut events) = bus.notifier();
