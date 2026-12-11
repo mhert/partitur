@@ -371,8 +371,10 @@ impl Drop for Engine {
         // A helper that crashed or exited unasked may leave its children behind, and the group's
         // id cannot name another group while any of them lives. A helper that exited in order
         // after a shutdown leaves none, and its reaped pid may already name another process.
-        if !self.orderly {
-            kill_tree(&mut self.child);
+        if !self.orderly
+            && let Err(error) = kill_tree(&mut self.child)
+        {
+            tracing::warn!(%error, "the widget engine's processes may not have ended");
         }
         wait_for_threads(&self.threads, LINGER);
     }
@@ -1129,7 +1131,7 @@ mod tests {
             let begun = Instant::now();
             assert!(wait_for_exit(&mut slow, Duration::from_millis(100)).is_none());
             assert!(begun.elapsed() >= Duration::from_millis(100));
-            kill_tree(&mut slow);
+            kill_tree(&mut slow).unwrap();
         }
     }
 

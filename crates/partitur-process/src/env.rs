@@ -3,11 +3,12 @@
 //! A desktop app started from a launcher does not inherit the user's shell environment, and
 //! asking the shell for it takes noticeable time. A `ProcessEnv` is a small handle that is
 //! either known at once or filled in later by a background thread through its
-//! `ProcessEnvSetter`. Threads that start child processes call `wait`, while the UI thread
-//! calls `get`, which never blocks. The variables are added to the inherited environment, with
+//! `ProcessEnvSetter`. Threads that start child processes call `wait`, or `wait_timeout` when
+//! they must not wait for good, while the UI thread calls `get`, which never blocks. The variables are added to the inherited environment, with
 //! later entries winning; they never replace it.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 /// The variables added to a child process's inherited environment.
 type Vars = Arc<[(String, String)]>;
@@ -71,6 +72,18 @@ impl ProcessEnv {
         }
     }
 
+    /// The variables, blocking the calling thread until they are set or `limit` has passed;
+    /// `None` when they are still not known then.
+    #[must_use]
+    pub fn wait_timeout(&self, limit: Duration) -> Option<Vars> {
+        let (guard, _) = self
+            .0
+            .1
+            .wait_timeout_while(lock(&self.0), limit, |vars| vars.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        guard.clone()
+    }
+
     fn fill(&self, vars: Vec<(String, String)>) {
         *lock(&self.0) = Some(vars.into());
         self.0.1.notify_all();
@@ -109,7 +122,6 @@ mod tests {
 
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
     use std::thread;
-    use std::time::Duration;
 
     use super::*;
 
@@ -156,6 +168,25 @@ mod tests {
         );
         setter.set(vars());
         assert_eq!(woken.recv_timeout(WOKEN).unwrap().to_vec(), vars());
+    }
+
+    #[test]
+    fn a_bounded_wait_gives_up_at_its_limit_and_returns_what_is_set_in_time() {
+        let (env, setter) = ProcessEnv::pending();
+        let begun = std::time::Instant::now();
+        assert!(env.wait_timeout(Duration::from_millis(50)).is_none());
+        assert!(begun.elapsed() >= Duration::from_millis(50));
+
+        let (sent, received) = mpsc::channel();
+        let waiting = env.clone();
+        thread::spawn(move || {
+            let _ = sent.send(waiting.wait_timeout(WOKEN));
+        });
+        setter.set(vars());
+        let woken = received.recv_timeout(WOKEN).unwrap();
+        assert_eq!(woken.unwrap().to_vec(), vars());
+        // Known already, so there is nothing to wait for, whatever the limit.
+        assert_eq!(env.wait_timeout(Duration::ZERO).unwrap().to_vec(), vars());
     }
 
     #[test]

@@ -3989,6 +3989,7 @@ dependencies = [
  "partitur-core",
  "partitur-process",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]

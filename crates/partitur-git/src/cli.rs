@@ -392,7 +392,9 @@ impl Runner {
             let left = limit.saturating_sub(started.elapsed());
             if left.is_zero() {
                 // Git's own children, such as the ssh of a fetch or a hook, are stopped with it.
-                kill_tree(&mut child);
+                if let Err(error) = kill_tree(&mut child) {
+                    tracing::warn!(%error, command, "a git that ran too long may not have ended");
+                }
                 return Err(GitError::TimedOut {
                     command: command.into(),
                     seconds: limit.as_secs(),

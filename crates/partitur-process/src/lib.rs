@@ -18,6 +18,7 @@ mod no_window;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
+use std::io;
 use std::process::{Child, Command, Stdio};
 
 pub use canonical::canonical;
@@ -45,9 +46,16 @@ pub fn own_group(command: &mut Command) -> &mut Command {
 }
 
 /// Ends `child` and every process it started, then waits for `child`. `child` must have been
-/// started through [`own_group`]. A process that has already exited leaves nothing to end, so
-/// every failure is ignored.
-pub fn kill_tree(child: &mut Child) {
+/// started through [`own_group`]. `child` is ended and waited for even when its tree could not
+/// be.
+///
+/// # Errors
+///
+/// Returns the error of starting the helper program that ends the tree, in which case the
+/// processes `child` started may still run, or else that of ending or waiting for `child`.
+/// The helper's own exit status is no error: it fails when the tree has already exited, which
+/// leaves nothing to end.
+pub fn kill_tree(child: &mut Child) -> io::Result<()> {
     let pid = child.id();
     #[cfg(unix)]
     let mut killer = {
@@ -62,13 +70,15 @@ pub fn kill_tree(child: &mut Child) {
         killer.args(["/T", "/F", "/PID", &pid.to_string()]);
         killer
     };
-    let _ = killer
+    let tree = killer
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
-    let _ = child.kill();
-    let _ = child.wait();
+        .status()
+        .map(drop);
+    let ended = child.kill();
+    let reaped = child.wait().map(drop);
+    tree.and(ended).and(reaped)
 }
 
 #[cfg(test)]
@@ -105,12 +115,14 @@ mod tests {
         let pid = pid.trim().to_owned();
         assert!(alive(&pid), "the grandchild {pid} never ran");
 
-        kill_tree(&mut child);
+        kill_tree(&mut child).unwrap();
 
         assert!(
             child.try_wait().unwrap().is_some(),
             "the child was not reaped"
         );
+        // Nothing is left to end the second time, which is no failure.
+        kill_tree(&mut child).unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
         while alive(&pid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
