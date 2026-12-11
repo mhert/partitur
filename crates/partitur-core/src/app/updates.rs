@@ -128,7 +128,8 @@ impl App {
         } else {
             self.updates.known = None;
             self.updates.in_flight = false;
-            self.notifications.withdraw(&NoticeKey::Update);
+            let effects = self.notifications.withdraw(&NoticeKey::Update);
+            self.perform_notifier(effects);
         }
     }
 
@@ -180,7 +181,7 @@ impl App {
             return;
         }
         self.updates.announced = Some(notice.version.clone());
-        self.notifications.post(
+        let effects = self.notifications.post(
             Notice {
                 key: NoticeKey::Update,
                 summary: format!("Partitur {} is available", notice.version),
@@ -188,6 +189,7 @@ impl App {
             },
             FocusRule::WhenAway,
         );
+        self.perform_notifier(effects);
     }
 
     /// The newer release to tell the user about, unless they dismissed it.
@@ -206,7 +208,8 @@ impl App {
             notice.version.to_string(),
         ));
         self.updates.dismissed = Some(notice.version);
-        self.notifications.withdraw(&NoticeKey::Update);
+        let effects = self.notifications.withdraw(&NoticeKey::Update);
+        self.perform_notifier(effects);
     }
 
     /// What opens the release page of the notice: the global link opener, else the system's

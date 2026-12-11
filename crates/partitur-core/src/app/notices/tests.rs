@@ -928,3 +928,19 @@ fn post_notice_reaches_the_hub() {
         ]
     );
 }
+
+#[test]
+fn set_notifier_sends_later_notices_to_the_new_one() {
+    let mut fixture = fixture();
+    let old = RecordingNotifier::new();
+    fixture.app.set_notifier(Box::new(old.clone()));
+    let new = RecordingNotifier::new();
+    fixture.app.set_notifier(Box::new(new.clone()));
+    fixture.app.set_window_focused(false);
+    let posted = notice(&SessionId::new(), "Update", "Partitur 1.2 is out".into());
+
+    fixture.app.post_notice(posted.clone(), FocusRule::WhenAway);
+
+    assert!(old.calls().is_empty());
+    assert_eq!(new.calls(), [NotifierCall::Show(posted)]);
+}

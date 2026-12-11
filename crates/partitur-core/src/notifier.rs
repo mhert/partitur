@@ -85,3 +85,33 @@ pub enum NotifierEvent {
     /// Showing notices failed, with the reason.
     Failed(String),
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::indexing_slicing)]
+
+    use super::*;
+
+    #[test]
+    fn tags_round_trip() {
+        let key = NoticeKey::Session(SessionId::new());
+        assert!(key.tag().starts_with("session:"));
+        assert_eq!(NoticeKey::from_tag(&key.tag()), Some(key));
+        assert_eq!(NoticeKey::from_tag("session:nope"), None);
+        assert_eq!(NoticeKey::Update.tag(), "update");
+        assert_eq!(NoticeKey::from_tag("update"), Some(NoticeKey::Update));
+        assert_eq!(NoticeKey::from_tag("updates"), None);
+    }
+
+    #[test]
+    fn no_notifier_does_nothing() {
+        let mut n = NoNotifier;
+        let ids = [SessionId::new()];
+        n.show(Notice {
+            key: NoticeKey::Session(ids[0].clone()),
+            summary: "s0".to_owned(),
+            body: "b0".to_owned(),
+        });
+        n.withdraw(&NoticeKey::Session(ids[0].clone()));
+    }
+}

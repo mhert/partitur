@@ -103,7 +103,7 @@ pub use jump::{JumpEntry, JumpModel, SearchModel, search_scopes, searches_conten
 pub use link_opener::{LinkOpener, LinkOpenerError};
 pub use link_target::{FileTarget, LinkTarget, classify, file_uri_path};
 pub use linkify::linkify;
-pub use notifications::{FocusRule, Notifications};
+pub use notifications::FocusRule;
 pub use notifier::{NoNotifier, Notice, NoticeKey, Notifier, NotifierEvent};
 pub use notify_event::{NotifyEvent, NotifyEventError, NotifyEvents};
 pub use orchestrator::{PROPOSAL_RECORDED, TOOL_SERVER};

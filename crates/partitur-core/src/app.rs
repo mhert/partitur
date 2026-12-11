@@ -81,8 +81,7 @@ use crate::ids::{
 };
 use crate::instructions::{SkippedInstruction, inject};
 use crate::link_opener::LinkOpener;
-use crate::notifications::Notifications;
-use crate::notifier::NoNotifier;
+use crate::notifier::{NoNotifier, Notifier};
 use crate::orchestrator::{
     PathCheck, PathDecision, denial_notice, is_orchestrator, preamble, restrained,
 };
@@ -116,6 +115,7 @@ mod ids;
 mod live;
 mod lookups;
 mod notices;
+mod notifications;
 mod opening;
 mod peers;
 mod probes;
@@ -412,8 +412,10 @@ pub struct App {
     current: Option<SessionId>,
     /// The drawing the last tool call asked to show, until the UI takes it.
     drawing: Option<Drawing>,
-    /// The hub every desktop notification goes through.
-    notifications: Notifications,
+    /// The port every desktop notification goes to.
+    notifier: Box<dyn Notifier>,
+    /// The hub that decides which notices reach the notifier and when.
+    notifications: notifications::Notifications,
     /// What the sessions' notifications last saw of them.
     notices: SessionNotices,
     /// The check for a newer release of Partitur, off until [`App::set_updates`].
@@ -570,7 +572,8 @@ impl App {
             ids: ids::Ids::new(),
             current: None,
             drawing: None,
-            notifications: Notifications::new(Box::new(NoNotifier)),
+            notifier: Box::new(NoNotifier),
+            notifications: notifications::Notifications::new(),
             notices: SessionNotices::new(interrupted),
             updates,
             prompt_drafts,

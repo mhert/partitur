@@ -1,6 +1,6 @@
 //! The desktop notifications of sessions: after each update of the UI the app compares what
 //! every session would notify for now, its reason and the notice it shows for it, with what it
-//! last saw, and posts or withdraws the session's notice through its [`Notifications`] hub.
+//! last saw, and posts or withdraws the session's notice through its notification hub.
 //!
 //! A session's reason is the first of these events that its project's `notify` list switches
 //! on: a permission request of it that waits for the user, a question it has open and a gate
@@ -85,12 +85,13 @@ impl SessionNotices {
 impl App {
     /// Swaps the notifier the app's notices go to; later notices go to the new one.
     pub fn set_notifier(&mut self, notifier: Box<dyn Notifier>) {
-        self.notifications.replace_notifier(notifier);
+        self.notifier = notifier;
     }
 
     /// Records whether the window has the focus. While it has, no session notifies.
     pub fn set_window_focused(&mut self, focused: bool) {
-        self.notifications.set_focused(focused);
+        let effects = self.notifications.set_focused(focused);
+        self.perform_notifier(effects);
     }
 
     /// Whether a notice was shown since the last call, so the UI asks the desktop to draw the
@@ -123,12 +124,14 @@ impl App {
 
     /// Posts a notice of the UI's own under `rule`.
     pub fn post_notice(&mut self, notice: Notice, rule: FocusRule) {
-        self.notifications.post(notice, rule);
+        let effects = self.notifications.post(notice, rule);
+        self.perform_notifier(effects);
     }
 
     /// Withdraws the notice for `key`.
     pub fn withdraw_notice(&mut self, key: &NoticeKey) {
-        self.notifications.withdraw(key);
+        let effects = self.notifications.withdraw(key);
+        self.perform_notifier(effects);
     }
 
     /// Posts or withdraws each session's notice as its reason changed since the last sync,
@@ -137,6 +140,7 @@ impl App {
         let first = !self.notices.started;
         self.notices.started = true;
         self.notices.visited.clear();
+        let mut effects = Vec::new();
         for session in &self.sessions {
             let Some(project) = notifying_project(&self.projects, session) else {
                 continue;
@@ -151,13 +155,13 @@ impl App {
             }
             let kept =
                 previous.flatten().map(|(event, _)| event) == now.as_ref().map(|(event, _)| *event);
-            match now {
+            effects.extend(match now {
                 None => self.notifications.withdraw(&NoticeKey::Session(id.clone())),
                 Some((_, notice)) if kept => {
-                    self.notifications.replace(notice, FocusRule::WhenAway);
+                    self.notifications.replace(notice, FocusRule::WhenAway)
                 }
                 Some((_, notice)) => self.notifications.post(notice, FocusRule::WhenAway),
-            }
+            });
         }
         self.notices.interrupted_at_start.clear();
         let visited = &self.notices.visited;
@@ -165,10 +169,11 @@ impl App {
         self.notices.known.retain(|id, _| {
             let live = visited.contains(id);
             if !live {
-                notifications.withdraw(&NoticeKey::Session(id.clone()));
+                effects.extend(notifications.withdraw(&NoticeKey::Session(id.clone())));
             }
             live
         });
+        self.perform_notifier(effects);
     }
 
     /// Withdraws the notice of `session`, which the user opened, and those of its children's
@@ -184,7 +189,8 @@ impl App {
             .map(|child| child.id.clone())
             .collect();
         for id in std::iter::once(session).chain(&children) {
-            self.notifications.withdraw(&NoticeKey::Session(id.clone()));
+            let effects = self.notifications.withdraw(&NoticeKey::Session(id.clone()));
+            self.perform_notifier(effects);
         }
         self.note_seen(session);
     }
