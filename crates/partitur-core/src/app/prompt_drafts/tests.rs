@@ -1,140 +1,117 @@
-#![allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing
-)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use crate::app::test_support::{project_dir, store_with, stored_session};
-use crate::app::{App, AppError};
-use crate::ids::SessionId;
-use crate::prompt_draft::PromptDraft;
-use crate::settings::GlobalSettings;
-use crate::store::Store as _;
-use crate::testing::{
-    FixedClock, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, discovered, single_claude,
-};
+use std::collections::HashMap;
+
+use super::*;
+use crate::app::test_support::{project_dir, stored_session};
+use crate::testing::discovered;
 
 fn draft(text: &str) -> PromptDraft {
     PromptDraft {
         text: text.into(),
-        attachments: vec!["/tmp/a.png".into()],
+        attachments: Vec::new(),
     }
 }
 
-/// A store holding one project with one session, and that session's id.
-fn one_session() -> (MemoryStore, SessionId) {
+/// Two sessions of one project, in that order.
+fn two_sessions() -> Vec<Session> {
     let dir = project_dir(&[]);
     let project = discovered(dir.path());
-    let session = stored_session(&project, "s", 1);
-    let id = session.id.clone();
-    (store_with(&project, &[session]), id)
+    vec![
+        stored_session(&project, "first", 1),
+        stored_session(&project, "second", 2),
+    ]
 }
 
-/// An app loaded over `store`, owned by the test so it can be dropped.
-fn load(store: &MemoryStore) -> App {
-    let (backends, default) = single_claude();
-    App::load(
-        Box::new(RecordingBackend::new()),
-        Box::new(store.clone()),
-        Box::new(store.clone()),
-        Box::new(MemoryGit::new()),
-        Box::new(MemoryFiles::on_disk().with_settings_from(store.clone())),
-        backends,
-        default,
-        GlobalSettings::default(),
-        Box::new(FixedClock::default()),
-    )
-    .unwrap()
+/// The `Save` effect of `session` holding `draft`.
+fn save_of(session: &Session, draft: PromptDraft) -> DraftEffect {
+    DraftEffect::Save {
+        project: session.project.clone(),
+        session: session.id.clone(),
+        draft,
+    }
 }
 
 #[test]
-fn drafts_saved_before_load_are_there_after_it() {
-    let (store, id) = one_session();
-    let project = store.project_of(&id).unwrap();
-    store
-        .save_prompt_draft(project, id.clone(), &draft("hi"))
-        .unwrap();
+fn an_empty_draft_removes_the_entry_and_is_still_saved() {
+    let sessions = two_sessions();
+    let id = sessions[0].id.clone();
+    let mut drafts = PromptDrafts::new(HashMap::new());
+    drafts.set(&id, draft("hi"));
+    assert_eq!(
+        drafts.save(&sessions),
+        vec![save_of(&sessions[0], draft("hi"))]
+    );
 
-    let app = load(&store);
+    drafts.set(&id, PromptDraft::default());
 
-    assert_eq!(app.prompt_draft(&id), Some(&draft("hi")));
-    assert_eq!(app.prompt_draft(&SessionId::new()), None);
+    assert_eq!(drafts.get(&id), None);
+    assert_eq!(
+        drafts.save(&sessions),
+        vec![save_of(&sessions[0], PromptDraft::default())]
+    );
 }
 
 #[test]
-fn an_unreadable_draft_loads_as_none() {
-    let (store, id) = one_session();
-    let project = store.project_of(&id).unwrap();
-    store
-        .save_prompt_draft(project, id.clone(), &draft("hi"))
-        .unwrap();
-    store.fail_draft_load(id.clone());
+fn save_follows_the_order_of_the_sessions() {
+    let sessions = two_sessions();
+    let mut drafts = PromptDrafts::new(HashMap::new());
+    drafts.set(&sessions[1].id, draft("b"));
+    drafts.set(&sessions[0].id, draft("a"));
 
-    let app = load(&store);
-
-    assert_eq!(app.prompt_draft(&id), None);
+    assert_eq!(
+        drafts.save(&sessions),
+        vec![
+            save_of(&sessions[0], draft("a")),
+            save_of(&sessions[1], draft("b")),
+        ]
+    );
 }
 
 #[test]
-fn setting_a_draft_queues_nothing_until_saved() {
-    let (store, id) = one_session();
-    let mut app = load(&store);
+fn nothing_is_unsaved_after_a_save() {
+    let sessions = two_sessions();
+    let mut drafts = PromptDrafts::new(HashMap::new());
+    drafts.set(&sessions[0].id, draft("a"));
+    assert_eq!(drafts.save(&sessions).len(), 1);
 
-    app.set_prompt_draft(&id, draft("hi")).unwrap();
-    assert_eq!(app.prompt_draft(&id), Some(&draft("hi")));
-    assert_eq!(store.prompt_draft(&id), None);
-    assert_eq!(store.draft_saves(), 0);
-
-    app.save_prompt_drafts();
-    assert_eq!(store.prompt_draft(&id), Some(draft("hi")));
-    assert_eq!(store.draft_saves(), 1);
-
-    app.save_prompt_drafts();
-    drop(app);
-    assert_eq!(store.draft_saves(), 1);
+    assert!(drafts.save(&sessions).is_empty());
+    assert_eq!(drafts.get(&sessions[0].id), Some(&draft("a")));
 }
 
 #[test]
-fn an_emptied_draft_removes_the_saved_one() {
-    let (store, id) = one_session();
-    let mut app = load(&store);
-    app.set_prompt_draft(&id, draft("hi")).unwrap();
-    app.save_prompt_drafts();
+fn a_forgotten_session_is_not_saved() {
+    let sessions = two_sessions();
+    let id = sessions[0].id.clone();
+    let mut drafts = PromptDrafts::new(HashMap::from([(id.clone(), draft("loaded"))]));
+    drafts.set(&id, draft("a"));
+    assert!(drafts.holds(&id));
 
-    app.set_prompt_draft(&id, PromptDraft::default()).unwrap();
-    app.save_prompt_drafts();
+    drafts.forget(&id);
 
-    assert_eq!(store.prompt_draft(&id), None);
-    assert_eq!(app.prompt_draft(&id), None);
+    assert!(!drafts.holds(&id));
+    assert_eq!(drafts.get(&id), None);
+    assert!(drafts.save(&sessions).is_empty());
 }
 
 #[test]
-fn dropping_the_app_saves_unsaved_drafts() {
-    let (store, id) = one_session();
-    let mut app = load(&store);
-    app.set_prompt_draft(&id, draft("hi")).unwrap();
+fn a_session_that_is_gone_is_not_saved_and_not_kept_unsaved() {
+    let sessions = two_sessions();
+    let gone = sessions[0].id.clone();
+    let mut drafts = PromptDrafts::new(HashMap::new());
+    drafts.set(&gone, draft("a"));
 
-    drop(app);
-
-    assert_eq!(store.prompt_draft(&id), Some(draft("hi")));
+    assert!(drafts.save(&sessions[1..]).is_empty());
+    assert!(drafts.save(&sessions).is_empty());
 }
 
 #[test]
-fn a_deleted_session_takes_its_draft_along() {
-    let (store, id) = one_session();
-    let mut app = load(&store);
-    app.set_prompt_draft(&id, draft("hi")).unwrap();
+fn a_loaded_draft_is_held_and_not_unsaved() {
+    let sessions = two_sessions();
+    let id = sessions[0].id.clone();
+    let drafts = PromptDrafts::new(HashMap::from([(id.clone(), draft("x"))]));
 
-    app.delete(id.clone(), &[]).unwrap();
-
-    assert_eq!(app.prompt_draft(&id), None);
-    assert!(!app.holds_anything_for(&id));
-    assert!(matches!(
-        app.set_prompt_draft(&id, draft("late")),
-        Err(AppError::UnknownSession(unknown)) if unknown == id
-    ));
-    drop(app);
-    assert_eq!(store.prompt_draft(&id), None);
-    assert_eq!(store.draft_saves(), 0);
+    assert_eq!(drafts.get(&id), Some(&draft("x")));
+    assert!(drafts.holds(&id));
+    assert!(!drafts.holds(&sessions[1].id));
 }

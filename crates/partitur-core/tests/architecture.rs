@@ -46,7 +46,6 @@ const UNCONVERTED: &[&str] = &[
     "lookups.rs",
     "opening.rs",
     "peers.rs",
-    "prompt_drafts.rs",
     "proposal_options.rs",
     "question.rs",
     "reported.rs",
@@ -70,9 +69,12 @@ const UNCONVERTED: &[&str] = &[
 /// to `app/`. It is the one module that may name `SessionId::new`.
 const ID_ALLOCATOR: &str = "ids.rs";
 
+/// The one forbidden path the allocator may use.
+const ID_ALLOCATOR_MAY: &str = "SessionId::new";
+
 /// The most entries [`UNCONVERTED`] may hold. It is lowered whenever an entry is removed and
 /// never raised.
-const UNCONVERTED_AT_MOST: usize = 29;
+const UNCONVERTED_AT_MOST: usize = 28;
 
 /// The router files that still hold a rule that depends on domain state, as paths relative to
 /// `app/` and joined onto it, so `../app.rs` is `app.rs` itself. A source scan cannot tell a
@@ -105,6 +107,16 @@ fn forbidden_in(source: &str) -> Vec<&'static str> {
         .copied()
         .filter(|path| code.contains(path));
     words.chain(paths).collect()
+}
+
+/// What `source`, the file at `relative` under `app/`, breaks: [`forbidden_in`], except that the
+/// allocator [`ID_ALLOCATOR`] may name `SessionId::new` and nothing else.
+fn broken_in(relative: &str, source: &str) -> Vec<&'static str> {
+    let mut words = forbidden_in(source);
+    if relative == ID_ALLOCATOR {
+        words.retain(|word| *word != ID_ALLOCATOR_MAY);
+    }
+    words
 }
 
 /// Whether `word` occurs in `text` with no letter, digit or underscore on either side.
@@ -163,10 +175,7 @@ fn components_name_no_port_and_not_the_app() {
         if relative.starts_with("route/") || UNCONVERTED.contains(&relative.as_str()) {
             continue;
         }
-        let mut words = forbidden_in(&fs::read_to_string(root.join(&file)).unwrap());
-        if relative == ID_ALLOCATOR {
-            words.retain(|word| !FORBIDDEN_PATHS.contains(word));
-        }
+        let words = broken_in(&relative, &fs::read_to_string(root.join(&file)).unwrap());
         if !words.is_empty() {
             broken.push(format!("{relative} names {}", words.join(", ")));
         }
@@ -208,6 +217,21 @@ fn the_unconverted_list_does_not_grow() {
 fn a_component_that_makes_a_session_id_is_caught() {
     assert!(!forbidden_in("let id = SessionId::new();").is_empty());
     assert!(forbidden_in("fn f(id: &SessionId) {}").is_empty());
+}
+
+/// The allocator may make session ids, but still not read the clock or name a port.
+#[test]
+fn the_allocator_may_only_make_session_ids() {
+    assert!(broken_in(ID_ALLOCATOR, "let id = SessionId::new();").is_empty());
+    assert_eq!(
+        broken_in(ID_ALLOCATOR, "let now = Instant::now();"),
+        vec!["Instant::now"]
+    );
+    assert_eq!(broken_in(ID_ALLOCATOR, "impl App {"), vec!["App"]);
+    assert_eq!(
+        broken_in("other.rs", "let id = SessionId::new();"),
+        vec!["SessionId::new"]
+    );
 }
 
 /// A component that reads the clock itself is caught.

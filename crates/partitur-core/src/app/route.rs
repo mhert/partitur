@@ -2,4 +2,7 @@
 
 mod notices;
 mod probes;
+mod prompt_drafts;
 mod updates;
+
+pub(super) use prompt_drafts::saved as saved_drafts;

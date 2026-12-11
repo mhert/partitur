@@ -108,6 +108,7 @@ use std::sync::LazyLock;
 
 use thiserror::Error;
 
+use self::prompt_drafts::PromptDrafts;
 use self::workflow::Closing;
 use crate::archive::Archived;
 use crate::backend::{
@@ -135,7 +136,6 @@ use crate::orchestrator::{
 };
 use crate::project::{Project, Repository};
 use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
-use crate::prompt_draft::PromptDraft;
 use crate::proposal_settings::{ProposalRules, Suggested};
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
@@ -471,10 +471,8 @@ pub struct App {
     updates: UpdateCheck,
     /// Where checks for a newer release go; [`NoUpdates`] until [`App::set_updates`].
     updates_port: Box<dyn Updates>,
-    /// Every session's unsent prompt that is not empty, by session.
-    prompt_drafts: HashMap<SessionId, PromptDraft>,
-    /// The sessions whose draft changed since it was last queued for saving.
-    unsaved_drafts: HashSet<SessionId>,
+    /// Every session's unsent prompt, and which of them are unsaved.
+    prompt_drafts: PromptDrafts,
     /// Where `config.toml` is read and written; [`NoConfigFile`] until
     /// [`set_config_file`](Self::set_config_file).
     config: Box<dyn ConfigFile>,
@@ -586,7 +584,7 @@ impl App {
             .map(|project| (project.id.clone(), read_settings(&*store, &project.id)))
             .collect();
         let updates = UpdateCheck::new(store.load_dismissed_update().ok().flatten());
-        let prompt_drafts = prompt_drafts::saved(store.as_ref(), &sessions);
+        let prompt_drafts = PromptDrafts::new(route::saved_drafts(store.as_ref(), &sessions));
         Ok(Self {
             queue,
             backend,
@@ -628,7 +626,6 @@ impl App {
             updates,
             updates_port: Box::new(NoUpdates),
             prompt_drafts,
-            unsaved_drafts: HashSet::new(),
             config: Box::new(NoConfigFile),
             project_files: Box::new(NoProjectSettingsFile),
             settings_dialog: None,
@@ -978,8 +975,7 @@ impl App {
             || self.splits.values().any(|split| split.session() == session)
             || self.git_work.reads_for(session)
             || self.is_draft(session)
-            || self.prompt_drafts.contains_key(session)
-            || self.unsaved_drafts.contains(session)
+            || self.prompt_drafts.holds(session)
             || self.current.as_ref() == Some(session)
             || self.folders.shown.keys().any(|owner| {
                 matches!(owner, folders::Owner::Proposal(proposal)
