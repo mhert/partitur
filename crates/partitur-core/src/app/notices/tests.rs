@@ -44,7 +44,10 @@ fn the_first_sync_is_quiet_except_for_sessions_interrupted_at_start() {
     ]);
     assert_eq!(
         changes,
-        vec![NoticeChange::Post(notice(&b, "was interrupted"))]
+        vec![NoticeChange::Post {
+            notice: notice(&b, "was interrupted"),
+            rule: FocusRule::WhenAway
+        }]
     );
 }
 
@@ -54,11 +57,17 @@ fn a_new_event_posts_and_the_same_event_with_new_text_replaces() {
     let mut notices = synced(&a);
     assert_eq!(
         notices.sync(vec![(a.clone(), seen(NotifyEvent::Failed, &a, "failed"))]),
-        vec![NoticeChange::Post(notice(&a, "failed"))]
+        vec![NoticeChange::Post {
+            notice: notice(&a, "failed"),
+            rule: FocusRule::WhenAway
+        }]
     );
     assert_eq!(
         notices.sync(vec![(a.clone(), seen(NotifyEvent::Failed, &a, "again"))]),
-        vec![NoticeChange::Replace(notice(&a, "again"))]
+        vec![NoticeChange::Replace {
+            notice: notice(&a, "again"),
+            rule: FocusRule::WhenAway
+        }]
     );
     assert_eq!(notices.known_event(&a), Some(NotifyEvent::Failed));
 }

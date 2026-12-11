@@ -33,6 +33,7 @@
 
 use semver::Version;
 
+use crate::notifications::FocusRule;
 use crate::notifier::{Notice, NoticeKey};
 use crate::updates::{Release, UpdateNotice, UpdatesEvent};
 
@@ -50,10 +51,15 @@ pub(super) enum UpdateEffect {
     Check,
     /// Queue the write of the dismissed version.
     SaveDismissed(String),
-    /// Post this notice, shown when the window is away.
-    Post(Notice),
-    /// Withdraw the update's notification.
-    Withdraw,
+    /// Post this notice under `rule`.
+    Post {
+        /// The notice to post.
+        notice: Notice,
+        /// When the notice shows.
+        rule: FocusRule,
+    },
+    /// Withdraw the notification under this key.
+    Withdraw(NoticeKey),
 }
 
 /// What the app remembers of the check for a newer release.
@@ -112,7 +118,7 @@ impl UpdateCheck {
         } else {
             self.known = None;
             self.in_flight = false;
-            vec![UpdateEffect::Withdraw]
+            vec![UpdateEffect::Withdraw(NoticeKey::Update)]
         }
     }
 
@@ -159,11 +165,14 @@ impl UpdateCheck {
             return Vec::new();
         }
         self.announced = Some(notice.version.clone());
-        vec![UpdateEffect::Post(Notice {
-            key: NoticeKey::Update,
-            summary: format!("Partitur {} is available", notice.version),
-            body: "Click to open the release page.".to_owned(),
-        })]
+        vec![UpdateEffect::Post {
+            notice: Notice {
+                key: NoticeKey::Update,
+                summary: format!("Partitur {} is available", notice.version),
+                body: "Click to open the release page.".to_owned(),
+            },
+            rule: FocusRule::WhenAway,
+        }]
     }
 
     /// The known release, unless the user dismissed it.
@@ -190,7 +199,7 @@ impl UpdateCheck {
         };
         let save = UpdateEffect::SaveDismissed(notice.version.to_string());
         self.dismissed = Some(notice.version);
-        vec![save, UpdateEffect::Withdraw]
+        vec![save, UpdateEffect::Withdraw(NoticeKey::Update)]
     }
 }
 

@@ -13,6 +13,13 @@ fn each_kind_counts_on_its_own() {
 }
 
 #[test]
+fn session_ids_differ() {
+    let mut ids = Ids::new();
+
+    assert_ne!(ids.session(), ids.session());
+}
+
+#[test]
 fn a_kind_counts_up() {
     let mut ids = Ids::new();
 

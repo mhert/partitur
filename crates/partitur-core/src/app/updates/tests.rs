@@ -32,7 +32,7 @@ fn a_newer_release_is_posted_once() {
     let mut check = started();
     let effects = check.answered(UpdatesEvent::Latest(release("1.1.0")), 2_000);
     assert!(
-        matches!(effects.as_slice(), [UpdateEffect::Post(notice)] if notice.summary == "Partitur 1.1.0 is available")
+        matches!(effects.as_slice(), [UpdateEffect::Post { notice, rule: FocusRule::WhenAway }] if notice.key == NoticeKey::Update && notice.summary == "Partitur 1.1.0 is available")
     );
     assert!(
         check
@@ -49,7 +49,7 @@ fn dismissing_saves_before_it_withdraws() {
         check.dismiss(),
         vec![
             UpdateEffect::SaveDismissed("1.1.0".into()),
-            UpdateEffect::Withdraw
+            UpdateEffect::Withdraw(NoticeKey::Update)
         ]
     );
     assert_eq!(check.notice(), None);
@@ -68,7 +68,7 @@ fn an_answer_is_ignored_while_off_or_not_started() {
     check.tick(1_000 + FIRST_CHECK_AFTER);
     assert_eq!(
         check.set_enabled(false, 1_100),
-        vec![UpdateEffect::Withdraw]
+        vec![UpdateEffect::Withdraw(NoticeKey::Update)]
     );
     assert!(
         check

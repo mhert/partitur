@@ -331,8 +331,8 @@ impl Probes {
     }
 
     /// The backend refused `effect`: a create fails its probe, which never started, and a model
-    /// switch fails its probe, whose agent still runs, and no longer counts as asked. A refused
-    /// close, and an effect of a probe that is gone, change nothing.
+    /// switch fails its probe, whose agent still runs. A refused close, and an effect of a probe
+    /// that is gone, change nothing.
     pub(super) fn refused(&mut self, effect: &ProbeEffect) {
         match effect {
             ProbeEffect::Start { session, .. } => {
@@ -340,12 +340,12 @@ impl Probes {
                     probe.phase = Phase::Failed { open: false };
                 }
             }
-            ProbeEffect::SetModel { session, model, .. } => {
+            ProbeEffect::SetModel { session, .. } => {
                 if let Some(probe) = self.probe_mut(session) {
-                    probe.asked.remove(model);
                     probe.phase = Phase::Failed { open: true };
                 }
             }
+            // The router does not report a refused close or a dropped effect.
             ProbeEffect::Close { .. } | ProbeEffect::Dropped { .. } => {}
         }
     }
@@ -456,7 +456,7 @@ impl Probes {
         let Some(folder) = &want.folder else {
             return;
         };
-        let id = SessionId::new();
+        let id = ids.session();
         let request = ids.request();
         self.by_backend.insert(
             want.demand.backend.clone(),

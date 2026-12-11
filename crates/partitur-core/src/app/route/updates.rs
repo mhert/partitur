@@ -8,8 +8,6 @@ use semver::Version;
 use crate::app::App;
 use crate::app::updates::UpdateEffect;
 use crate::link_opener::LinkOpener;
-use crate::notifications::FocusRule;
-use crate::notifier::NoticeKey;
 use crate::store::StoreCommand;
 use crate::updates::{UpdateNotice, Updates, UpdatesEvent};
 
@@ -82,12 +80,12 @@ impl App {
                 UpdateEffect::SaveDismissed(version) => {
                     self.queue.send(StoreCommand::SaveDismissedUpdate(version));
                 }
-                UpdateEffect::Post(notice) => {
-                    let effects = self.notifications.post(notice, FocusRule::WhenAway);
+                UpdateEffect::Post { notice, rule } => {
+                    let effects = self.notifications.post(notice, rule);
                     self.perform_notifier(effects);
                 }
-                UpdateEffect::Withdraw => {
-                    let effects = self.notifications.withdraw(&NoticeKey::Update);
+                UpdateEffect::Withdraw(key) => {
+                    let effects = self.notifications.withdraw(&key);
                     self.perform_notifier(effects);
                 }
             }

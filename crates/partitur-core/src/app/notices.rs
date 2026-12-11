@@ -35,6 +35,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ids::SessionId;
+use crate::notifications::FocusRule;
 use crate::notifier::{Notice, NoticeKey};
 use crate::notify_event::NotifyEvent;
 
@@ -61,10 +62,20 @@ pub(super) type Seen = Option<(NotifyEvent, Notice)>;
 /// What the session notices ask of the notification hub, in the order they return them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum NoticeChange {
-    /// Post this notice, shown when the window is away.
-    Post(Notice),
-    /// Replace the notice held or on screen under this notice's key with it.
-    Replace(Notice),
+    /// Post this notice under `rule`.
+    Post {
+        /// The notice to post.
+        notice: Notice,
+        /// When the notice shows.
+        rule: FocusRule,
+    },
+    /// Replace the notice held or on screen under this notice's key with it, under `rule`.
+    Replace {
+        /// The notice that takes the place.
+        notice: Notice,
+        /// When the notice shows.
+        rule: FocusRule,
+    },
     /// Withdraw the notice under this key.
     Withdraw(NoticeKey),
 }
@@ -111,8 +122,14 @@ impl SessionNotices {
                 previous.flatten().map(|(event, _)| event) == now.as_ref().map(|(event, _)| *event);
             changes.push(match now {
                 None => NoticeChange::Withdraw(NoticeKey::Session(id)),
-                Some((_, notice)) if kept => NoticeChange::Replace(notice),
-                Some((_, notice)) => NoticeChange::Post(notice),
+                Some((_, notice)) if kept => NoticeChange::Replace {
+                    notice,
+                    rule: FocusRule::WhenAway,
+                },
+                Some((_, notice)) => NoticeChange::Post {
+                    notice,
+                    rule: FocusRule::WhenAway,
+                },
             });
         }
         self.interrupted_at_start.clear();

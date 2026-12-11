@@ -5,7 +5,7 @@
 
 use crate::config_file::ConfigRequestId;
 use crate::files::FilesRequestId;
-use crate::ids::{GitRequestId, RequestId};
+use crate::ids::{GitRequestId, RequestId, SessionId};
 use crate::store::LoadId;
 
 /// The last id drawn of each kind of request.
@@ -33,6 +33,15 @@ impl Ids {
     pub(super) fn request(&mut self) -> RequestId {
         self.request = self.request.saturating_add(1);
         RequestId(self.request)
+    }
+
+    /// The id of a new session. Session ids are random, so this draws from no sequence.
+    #[expect(
+        clippy::unused_self,
+        reason = "session ids come from `Ids` like every other id, so a test can stand in"
+    )]
+    pub(super) fn session(&mut self) -> SessionId {
+        SessionId::new()
     }
 
     /// The next id of a load of a session's records.

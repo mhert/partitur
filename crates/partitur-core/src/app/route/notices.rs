@@ -111,10 +111,8 @@ impl App {
     fn perform_notices(&mut self, changes: Vec<NoticeChange>) {
         for change in changes {
             let effects = match change {
-                NoticeChange::Post(notice) => self.notifications.post(notice, FocusRule::WhenAway),
-                NoticeChange::Replace(notice) => {
-                    self.notifications.replace(notice, FocusRule::WhenAway)
-                }
+                NoticeChange::Post { notice, rule } => self.notifications.post(notice, rule),
+                NoticeChange::Replace { notice, rule } => self.notifications.replace(notice, rule),
                 NoticeChange::Withdraw(key) => self.notifications.withdraw(&key),
             };
             self.perform_notifier(effects);
