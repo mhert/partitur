@@ -9,8 +9,8 @@ use partitur_core::{
 };
 
 use super::{fingerprint, problem, snapshot};
-use crate::config::file::parse;
-use crate::config::{BackendConfig, ConfigError, global_settings};
+use crate::file::parse;
+use crate::{BackendConfig, ConfigError, global_settings};
 
 fn id(name: &str) -> BackendId {
     BackendId::try_from(name).unwrap()

@@ -8,15 +8,15 @@
 
 use std::path::Path;
 
+use crate::{SettingsParseError, parse_settings};
 use partitur_core::{
     ConfigFileError, Fingerprint, LayerValues, ProjectId, ProjectKey, ProjectProblem,
     ProjectProblemAt, ProjectSettings, ProjectSnapshot, ProjectValues, RepositoryId, Scope,
     StoreError,
 };
-use partitur_store::{SettingsParseError, parse_settings};
 use toml_edit::{DocumentMut, Item};
 
-use crate::config::{fingerprint, syntax};
+use crate::toml_text::{fingerprint, syntax};
 
 /// The snapshot of the settings file of `project` at `path` with the text `text`; `None` is a
 /// file that does not exist, which holds nothing and applies the defaults.

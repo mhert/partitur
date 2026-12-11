@@ -339,10 +339,13 @@ jobs:
           # Two exemptions, each with its reason: one file, and lines that carry their own marker.
           # Nothing else is exempt, and any other line added is gated like any other.
 
-          # Every line of the binary: it is a thin edge — wiring and error rendering, exercised by
-          # the manual end-to-end check. The list is generated from the file's own line count, so
-          # it follows the file as it grows.
-          awk -v root="$PWD/" '{ print root FILENAME ":" FNR }' crates/partitur/src/main.rs > allowed.txt
+          # Every line of the program's entry: `main.rs` and the `lib.rs` it calls are a thin
+          # edge — the command line, the window's start and error rendering, exercised by the
+          # manual end-to-end check. The wiring itself is `compose.rs`, which is not exempt: the
+          # headless wiring test runs it. The list is generated from the files' own line counts,
+          # so it follows them as they grow.
+          awk -v root="$PWD/" '{ print root FILENAME ":" FNR }' \
+            crates/partitur/src/main.rs crates/partitur/src/lib.rs > allowed.txt
 
           # Single lines that end in a `// coverage: <reason>` comment: lines that do run, but only
           # in a process killed before it can write its profile (an agent the backend's transport

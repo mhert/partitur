@@ -107,9 +107,11 @@
 //! command is looked up; `resolve` the resolution of the backends into adapter
 //! configurations; `edit` the editing of the file in place, keeping the user's comments and
 //! formatting; `snapshot` what the settings dialog shows of the file and what the app applies
-//! of it; and `bundle` the layout of the adapter bundle a release ships.
+//! of it; and `bundle` the layout of the adapter bundle a release ships. [`config_file`] is the
+//! adapter of core's `ConfigFile` port on the file on the local disk.
 
 mod bundle;
+pub mod config_file;
 pub(crate) mod edit;
 mod file;
 mod lookup;
@@ -118,14 +120,16 @@ mod settings;
 mod snapshot;
 
 pub use bundle::{BundledAdapter, bundled_adapter};
+pub use config_file::{ConfigSetup, DiskConfigFile};
 pub(crate) use edit::apply_edit;
 pub use file::{BackendConfig, Config, ConfigError, listing, parse, update_check};
 pub use lookup::Lookup;
 pub(crate) use lookup::process_lookup;
+pub(crate) use resolve::command_found;
+pub use resolve::expand_home;
 pub use resolve::{Launch, launcher, resolution};
-pub(crate) use resolve::{command_found, expand_home};
 pub use settings::global_settings;
-pub(crate) use snapshot::{fingerprint, snapshot, syntax};
+pub(crate) use snapshot::snapshot;
 
 #[cfg(test)]
 mod tests;

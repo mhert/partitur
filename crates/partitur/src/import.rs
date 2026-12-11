@@ -43,7 +43,7 @@ use partitur_core::{
 use partitur_store::files::scan_folder;
 use partitur_store::{DataLock, FileStore, LockError, StatePaths};
 
-use crate::config::{Config, expand_home};
+use partitur_config::{Config, expand_home};
 
 /// What a refused lock reports: the data folder is in use.
 const RUNNING: &str = "Partitur is running; close it and run the import again";

@@ -23,15 +23,14 @@ use std::io;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, Sender};
 
+use crate::{SETTINGS_TEMPLATE, StatePaths, write_durably};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use partitur_core::{
     ConfigFileError, ConfigRequestId, Fingerprint, ProjectEdit, ProjectId, ProjectSettingsEvent,
     ProjectSettingsFile, ProjectSnapshot, WriteRefusal,
 };
-use partitur_store::{SETTINGS_TEMPLATE, StatePaths, write_durably};
 
-use crate::config::fingerprint;
-use crate::config_file::read_text;
+use crate::toml_text::{fingerprint, read_text};
 use edit::apply_project_edit;
 pub use snapshot::project_snapshot;
 

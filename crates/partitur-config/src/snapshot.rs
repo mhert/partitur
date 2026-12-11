@@ -8,7 +8,6 @@
 //! ([`problem`]). [`fingerprint`] tells the file's contents apart, to notice that it changed.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::hash::{DefaultHasher, Hasher};
 use std::path::{Path, PathBuf};
 
 use partitur_backend_acp::ThinkingDisplay;
@@ -16,22 +15,11 @@ use partitur_core::{
     AppliedConfig, BackendEntry, BackendId, ConfigFileError, ConfigProblem, ConfigSnapshot,
     ConfigValues, Fingerprint, ProblemAt, Thinking,
 };
+use partitur_store::toml_text::{fingerprint, syntax};
 use toml_edit::{DocumentMut, Item, TableLike};
 
 use super::file::parse;
 use super::{BackendConfig, Config, ConfigError, global_settings, listing, update_check};
-
-/// The fingerprint of the file's `bytes`: [`Fingerprint::MISSING`] for `None`, a file that does
-/// not exist; otherwise a 64-bit hash of the bytes that is never zero, the same for the same
-/// bytes.
-#[must_use]
-pub fn fingerprint(bytes: Option<&[u8]>) -> Fingerprint {
-    bytes.map_or(Fingerprint::MISSING, |bytes| {
-        let mut hasher = DefaultHasher::new();
-        hasher.write(bytes);
-        Fingerprint(hasher.finish().max(1))
-    })
-}
 
 /// The snapshot of the file at `path` with the text `text`; `None` is a file that does not
 /// exist, which shows no backends and applies [`Config::builtin`].
@@ -122,21 +110,6 @@ fn apply(config: &Config, path: &Path) -> Result<AppliedConfig, ConfigError> {
         default,
         update_check: update_check(config),
     })
-}
-
-/// The syntax error `error` of `text`, at the line and column its span starts at.
-pub(crate) fn syntax(text: &str, error: &toml_edit::TomlError) -> ConfigFileError {
-    let start = error.span().map_or(0, |span| span.start);
-    let before = text.get(..start).unwrap_or(text);
-    let line_start = before.rfind('\n').map_or(0, |at| at + 1);
-    let column = before
-        .get(line_start..)
-        .map_or(0, |line| line.chars().count());
-    ConfigFileError::Syntax {
-        message: error.message().to_owned(),
-        line: before.matches('\n').count() + 1,
-        column: column + 1,
-    }
 }
 
 /// The values of the document `doc`: every key with the right type, the backends in id order

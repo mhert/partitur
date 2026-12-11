@@ -1,0 +1,32 @@
+[package]
+name = "partitur-config"
+description = "Partitur's configuration file: its format, how its backends are resolved, and the port that reads and edits it on disk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+partitur-backend-acp.workspace = true
+partitur-core.workspace = true
+partitur-process.workspace = true
+# Replaces the file durably and edits its text in place.
+partitur-store.workspace = true
+directories.workspace = true
+# The channel the port reports on.
+futures = { workspace = true, features = ["std"] }
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+futures = { workspace = true, features = ["std", "executor"] }
+tempfile.workspace = true
+# Captures the log a test expects.
+tracing-subscriber.workspace = true

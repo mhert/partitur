@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::{SETTINGS_TEMPLATE, parse_settings};
 use partitur_core::{ProjectEdit, RepositoryId, Scope, SettingField};
-use partitur_store::{SETTINGS_TEMPLATE, parse_settings};
 
 use super::apply_project_edit;
 
@@ -206,7 +206,7 @@ fn a_syntax_error_is_reported() {
     );
     assert!(matches!(
         result,
-        Err(crate::config::edit::EditError::Syntax(_))
+        Err(crate::toml_text::EditError::Syntax(_))
     ));
 }
 

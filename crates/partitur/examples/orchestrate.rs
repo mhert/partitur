@@ -46,7 +46,7 @@ use std::error::Error;
 use std::fmt::Display;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -57,18 +57,15 @@ use futures::channel::mpsc::UnboundedReceiver;
 use futures::executor::block_on;
 use futures::future;
 use futures::stream;
-use partitur_backend_acp::{
-    ADAPTER_COMMAND, AcpBackend, AcpConfig, AgentKind, prepare_instructions,
-};
+use partitur::{Composed, Setup, compose};
+use partitur_backend_acp::ADAPTER_COMMAND;
 use partitur_core::{
-    AgentUpdate, App, Approval, BackendEvent, BackendId, BackendInfo, BranchChoice, ChildChoice,
-    ChildOutcome, Entry, FilesEvent, GlobalSettings, ModuleEvent, OrchestratorTool, PartiturTool,
-    PeerTool, ProjectId, Scope, SessionId, SessionNode, SessionTool, Status, StopReason, ToolCall,
-    ToolStatus,
+    AgentUpdate, App, Approval, BackendEvent, BranchChoice, ChildChoice, ChildOutcome, Entry,
+    FilesEvent, ModuleEvent, OrchestratorTool, PartiturTool, PeerTool, ProjectId, Scope, SessionId,
+    SessionNode, SessionTool, Status, StopReason, ToolCall, ToolStatus,
 };
-use partitur_git::GitCli;
-use partitur_mcp::ToolServer;
-use partitur_store::{DiskFiles, FileStore, FileWriter, StatePaths};
+use partitur_process::ProcessEnv;
+use partitur_store::StatePaths;
 use tracing_subscriber::EnvFilter;
 
 /// How long the whole run may take.
@@ -141,56 +138,39 @@ fn run(started: Instant) -> Result<(), BoxError> {
         ),
     );
 
-    let backend_id = BackendId::try_from(BACKEND)?;
-    // The folder the app uses under its data folder; prepared here so the line below can name
-    // it, and prepared again by the backend, which finds nothing to clear.
-    let instructions_dir = data_dir.path().join("agent-instructions");
-    prepare_instructions(&instructions_dir)?;
-    say(
-        started,
-        format!("instructions {}", instructions_dir.display()),
-    );
-    let config = AcpConfig {
-        instructions_dir: Some(instructions_dir),
-        ..adapter_config()?
-    };
-    say(
-        started,
-        format!(
-            "adapter {} {}",
-            config.command.display(),
-            config.args.join(" ")
-        ),
-    );
-    let info = BackendInfo {
-        id: backend_id.clone(),
-        name: BACKEND.to_owned(),
-        command: config.command.display().to_string(),
-    };
-    let (tool_server, tool_calls) = ToolServer::start()?;
-    let endpoints = tool_server.endpoints();
-    let (backend, events) = AcpBackend::start(
-        HashMap::from([(backend_id.clone(), config)]),
-        endpoints,
-        tool_server,
-    )?;
+    // The adapter is configured as a user would configure it: a `config.toml` in the throwaway
+    // data folder names the one backend, and the application is composed on it as the program
+    // composes itself, without a window.
+    let (command, args) = adapter_command()?;
+    say(started, format!("adapter {command} {}", args.join(" ")));
+    let config_file = data_dir.path().join("config.toml");
+    fs::write(&config_file, config_text(&command, &args))?;
     let paths = StatePaths::under(data_dir.path());
-    let (writer, mut store_events) = FileWriter::start(FileStore::new(paths.clone()))?;
-    // Every child here works on the checked-out repository, so nothing queues git work and
-    // the receiver stays unread.
-    let (git, _git_events) = GitCli::start();
-    let (files, mut files_events) = DiskFiles::start(FileStore::new(paths));
-    let mut app = App::load(
-        Box::new(backend),
-        Box::new(writer.store()),
-        Box::new(writer),
-        Box::new(git),
-        Box::new(files),
-        vec![info],
-        backend_id,
-        GlobalSettings::default(),
-        Box::new(partitur_core::SystemClock),
-    )?;
+    say(
+        started,
+        format!("instructions {}", paths.instructions_dir().display()),
+    );
+    let Composed {
+        mut app,
+        backend_events: events,
+        mut store_events,
+        mut files_events,
+        tool_calls,
+        // Every child here works on the checked-out repository, so nothing queues git work,
+        // and nothing searches or edits a setting: those receivers stay unread, and are kept
+        // so their ports find them open.
+        git_events: _git_events,
+        search_events: _search_events,
+        config_events: _config_events,
+        project_settings_events: _project_settings_events,
+        ..
+    } = compose(Setup {
+        config_file,
+        data_dir: data_dir.path().to_path_buf(),
+        // The adapter inherits the example's environment, with nothing added.
+        process_env: ProcessEnv::ready(Vec::new()),
+        exe: None,
+    })?;
     // As the window does at its start; the data folder is new, so no child waits yet.
     app.report_waiting_at_start()?;
 
@@ -253,33 +233,32 @@ fn create_project(root: &Path) -> Result<(), BoxError> {
     Ok(())
 }
 
-/// How to start the adapter: `PARTITUR_E2E_COMMAND` split on whitespace and followed by
-/// `PARTITUR_E2E_ARGS` split the same way, or the pinned adapter package through `npx` when the
-/// command is the default adapter without arguments and not on `PATH`.
-fn adapter_config() -> Result<AcpConfig, BoxError> {
+/// The adapter's command line: `PARTITUR_E2E_COMMAND` split on whitespace and followed by
+/// `PARTITUR_E2E_ARGS` split the same way. The default adapter without arguments runs the
+/// pinned adapter package through `npx` when it is not on `PATH`, as it does for any backend
+/// configured with it.
+fn adapter_command() -> Result<(String, Vec<String>), BoxError> {
     let line = env::var("PARTITUR_E2E_COMMAND").unwrap_or_else(|_| ADAPTER_COMMAND.to_owned());
     let extra = env::var("PARTITUR_E2E_ARGS").unwrap_or_default();
     let mut words = line.split_whitespace();
     let program = words.next().ok_or("PARTITUR_E2E_COMMAND is empty")?;
-    let args: Vec<String> = words
+    let args = words
         .chain(extra.split_whitespace())
         .map(str::to_owned)
         .collect();
-    if program == ADAPTER_COMMAND && args.is_empty() && !on_path(program) {
-        return Ok(AcpConfig::default());
-    }
-    Ok(AcpConfig {
-        agent: AgentKind::of_command(Path::new(program)),
-        command: PathBuf::from(program),
-        args,
-        ..AcpConfig::default()
-    })
+    Ok((program.to_owned(), args))
 }
 
-/// Whether `program` is a file in one of the folders of `PATH`.
-fn on_path(program: &str) -> bool {
-    env::var_os("PATH")
-        .is_some_and(|path| env::split_paths(&path).any(|folder| folder.join(program).is_file()))
+/// The text of a `config.toml` whose one backend, [`BACKEND`], runs `command` with `args`.
+fn config_text(command: &str, args: &[String]) -> String {
+    let mut backend = toml::Table::new();
+    backend.insert("command".into(), command.into());
+    backend.insert("args".into(), args.to_vec().into());
+    let mut backends = toml::Table::new();
+    backends.insert(BACKEND.into(), backend.into());
+    let mut config = toml::Table::new();
+    config.insert("backends".into(), backends.into());
+    config.to_string()
 }
 
 /// What reaches the main loop: an event of the backend, a call of Partitur's tools or an

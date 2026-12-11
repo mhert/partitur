@@ -494,15 +494,15 @@ fn a_syntax_error_is_reported() {
 
 /// The backends `text` configures, sorted, and its default, as Partitur loads them.
 fn loaded(text: &str) -> (Vec<String>, String) {
-    let config = crate::config::parse(text, std::path::Path::new("config.toml")).unwrap();
-    let (infos, default) = crate::config::listing(&config).unwrap();
+    let config = crate::parse(text, std::path::Path::new("config.toml")).unwrap();
+    let (infos, default) = crate::listing(&config).unwrap();
     let ids = infos.into_iter().map(|info| info.id.to_string()).collect();
     (ids, default.to_string())
 }
 
 #[test]
 fn the_first_backend_keeps_the_built_in_one_as_the_default() {
-    let builtin = crate::config::Config::builtin();
+    let builtin = crate::Config::builtin();
     let (claude, adapter) = builtin.backends.iter().next().unwrap();
 
     let out = edit(
@@ -602,7 +602,7 @@ fn a_default_is_added_only_beside_a_single_backend_without_one() {
 
 #[test]
 fn a_configured_backend_is_spelled_as_the_file_has_it() {
-    let config = crate::config::BackendConfig {
+    let config = crate::BackendConfig {
         command: "agent".into(),
         args: vec!["--acp".into()],
         env: env(&[("A", "1")]),

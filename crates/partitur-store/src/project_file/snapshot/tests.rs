@@ -8,7 +8,7 @@ use partitur_core::{
 };
 
 use super::project_snapshot;
-use crate::config::fingerprint;
+use crate::toml_text::fingerprint;
 
 fn path() -> PathBuf {
     PathBuf::from("/data/p/settings.toml")

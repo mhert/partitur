@@ -4,12 +4,12 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::{SETTINGS_TEMPLATE, StatePaths};
 use futures::channel::mpsc::UnboundedReceiver;
 use partitur_core::{
     ConfigFileError, ConfigRequestId, Fingerprint, ProjectEdit, ProjectId, ProjectSettingsEvent,
     ProjectSettingsFile as _, ProjectSnapshot, Scope, SettingField, WriteRefusal,
 };
-use partitur_store::{SETTINGS_TEMPLATE, StatePaths};
 use tempfile::TempDir;
 
 use super::*;

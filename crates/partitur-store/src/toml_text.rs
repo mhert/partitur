@@ -1,26 +1,18 @@
-//! Editing `config.toml` in place: one [`ConfigEdit`] applied to the file's text, so that only
-//! the changed keys and tables are rewritten and the user's comments, ordering and formatting
-//! survive. The helpers that handle the dotted and inline forms and keep comments also serve
-//! the editing of a project's `settings.toml`.
+//! Editing the text of a TOML settings file in place, as `config.toml` and each project's
+//! `settings.toml` are edited: only the keys an edit names change, and the comments, the
+//! order and the formatting of the rest stay as the user wrote them.
 //!
-//! A value that stays the same keeps its spelling; a value that changes keeps the comment
-//! after it. A setting or field that goes back to its default loses its key, together with
-//! the comment lines right above it; a comment set off from the key by a blank line stays in
-//! the file. A renamed backend keeps its place and its comments, a new one goes after the
-//! last backend (as a `[backends.<id>]` table, or as dotted keys or an inline table when
-//! `backends` itself is written that way), and an existing `env` is edited in the form it
-//! has. A file without `backends` ran on the built-in backend, so the first backend added
-//! there goes beside it, and it becomes the default; a backend added beside the only one of a
-//! file that names no default makes that one the default. A `window_frame` left from an older
-//! version is dropped on every edit.
+//! [`Map`] edits a table or an inline table alike. A comment set off by a blank line above a
+//! key that is removed is [`Kept`] for what follows. [`fingerprint`] tells whether a file
+//! changed since it was read, [`read_text`] reads one, and [`syntax`] says where a text stops
+//! being TOML.
 
-use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hasher};
+use std::io;
+use std::path::Path;
 
-use partitur_backend_acp::ThinkingDisplay;
-use partitur_core::{BackendEntry, BackendId, ConfigEdit, Thinking};
+use partitur_core::{ConfigFileError, Fingerprint};
 use toml_edit::{Array, Decor, DocumentMut, InlineTable, Item, Key, RawString, Table, Value};
-
-use super::{BackendConfig, Config};
 
 /// Why an edit could not be applied.
 #[derive(Debug, thiserror::Error)]
@@ -30,221 +22,52 @@ pub enum EditError {
     Syntax(#[from] toml_edit::TomlError),
 }
 
-/// Applies `edit` to the text of `config.toml` and returns the new text.
+/// The fingerprint of the file's `bytes`: [`Fingerprint::MISSING`] for `None`, a file that does
+/// not exist; otherwise a 64-bit hash of the bytes that is never zero, the same for the same
+/// bytes.
+#[must_use]
+pub fn fingerprint(bytes: Option<&[u8]>) -> Fingerprint {
+    bytes.map_or(Fingerprint::MISSING, |bytes| {
+        let mut hasher = DefaultHasher::new();
+        hasher.write(bytes);
+        Fingerprint(hasher.finish().max(1))
+    })
+}
+
+/// The syntax error `error` of `text`, at the line and column its span starts at.
+#[must_use]
+pub fn syntax(text: &str, error: &toml_edit::TomlError) -> ConfigFileError {
+    let start = error.span().map_or(0, |span| span.start);
+    let before = text.get(..start).unwrap_or(text);
+    let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+    let column = before
+        .get(line_start..)
+        .map_or(0, |line| line.chars().count());
+    ConfigFileError::Syntax {
+        message: error.message().to_owned(),
+        line: before.matches('\n').count() + 1,
+        column: column + 1,
+    }
+}
+
+/// The text of the file at `path`, `None` when it does not exist; a file that is not UTF-8
+/// fails with the conversion's own message.
 ///
 /// # Errors
 ///
-/// Returns [`EditError::Syntax`] when `text` is not valid TOML.
-pub fn apply_edit(text: &str, edit: &ConfigEdit) -> Result<String, EditError> {
-    let mut doc: DocumentMut = text.parse()?;
-    set_top(&mut doc, "window_frame", None);
-    match edit {
-        ConfigEdit::WorktreePath(path) => {
-            set_top(&mut doc, "worktree_path", path.as_deref().map(Value::from));
-        }
-        ConfigEdit::LinkOpener(opener) => {
-            set_top(&mut doc, "link_opener", opener.as_deref().map(Value::from));
-        }
-        ConfigEdit::FileOpener(opener) => {
-            set_top(&mut doc, "file_opener", opener.as_deref().map(Value::from));
-        }
-        ConfigEdit::Notify(events) => {
-            set_top(&mut doc, "notify", events.as_deref().map(strings));
-        }
-        ConfigEdit::UpdateCheck(on) => {
-            set_top(&mut doc, "update_check", (!on).then(|| Value::from(false)));
-        }
-        ConfigEdit::PutBackend {
-            previous,
-            id,
-            entry,
-        } => put_backend(&mut doc, previous.as_ref(), id, entry),
-        ConfigEdit::RemoveBackend(id) => remove_backend(&mut doc, id),
-        ConfigEdit::SetDefault(id) => set_top(&mut doc, "default", Some(Value::from(id.as_str()))),
-    }
-    Ok(doc.to_string())
-}
-
-/// Sets the top-level `key` to `value`, or removes it for `None`.
-///
-/// The first setting of a file that has none goes below the comment heading the file, and a
-/// comment that headed a removed setting is kept for what follows it.
-fn set_top(doc: &mut DocumentMut, key: &str, value: Option<Value>) {
-    let root = doc.as_table_mut();
-    match value {
-        Some(value) => {
-            let first = !root
-                .iter()
-                .any(|(_, item)| item.is_value() || item.as_table().is_some_and(Table::is_dotted));
-            Map::Table(root).set(key, value);
-            if first {
-                let heading = take_heading(doc);
-                if let Some(mut key) = doc.as_table_mut().key_mut(key) {
-                    let decor = key.leaf_decor_mut();
-                    decor.set_prefix(prepend(&heading, &prefix(decor)));
-                }
-            }
-        }
-        None => {
-            if let Some(kept) = Map::Table(root).remove(key) {
-                kept.give(doc);
-            }
-        }
-    }
-}
-
-/// Adds or replaces a backend, renaming it from `previous` first.
-///
-/// A file without `backends` runs on the built-in backend, so the first backend added there
-/// goes beside the built-in one, which becomes the default. A backend added beside the only
-/// one of a file that names no default makes that one the default, so the file stays valid.
-fn put_backend(
-    doc: &mut DocumentMut,
-    previous: Option<&BackendId>,
-    id: &BackendId,
-    entry: &BackendEntry,
-) {
-    if !doc.as_table().contains_key("backends") {
-        let builtin = Config::builtin();
-        for (builtin_id, config) in &builtin.backends {
-            put_one(doc, None, builtin_id, &entry_of(config));
-        }
-        let default = builtin
-            .default
-            .as_ref()
-            .map(|default| default.as_str().into());
-        set_top(doc, "default", default);
-    }
-    if let Some(sole) = sole_undefaulted(doc, previous, id) {
-        set_top(doc, "default", Some(Value::from(sole)));
-    }
-    put_one(doc, previous, id, entry);
-}
-
-/// The only backend of a file that names no default, when the backend `id`, renamed from
-/// `previous`, is added beside it.
-fn sole_undefaulted(
-    doc: &DocumentMut,
-    previous: Option<&BackendId>,
-    id: &BackendId,
-) -> Option<String> {
-    let root = doc.as_table();
-    if root.contains_key("default") {
-        return None;
-    }
-    let backends = root.get("backends")?.as_table_like()?;
-    let mut keys = backends.iter().map(|(key, _)| key);
-    let (Some(sole), None) = (keys.next(), keys.next()) else {
-        return None;
-    };
-    let added = sole != id.as_str() && previous.is_none_or(|old| old.as_str() != sole);
-    added.then(|| sole.to_owned())
-}
-
-/// A backend of the configuration as the file spells it.
-fn entry_of(config: &BackendConfig) -> BackendEntry {
-    BackendEntry {
-        command: config.command.display().to_string(),
-        args: config.args.clone(),
-        env: config.env.clone(),
-        thinking: match config.thinking {
-            ThinkingDisplay::Summarized => Thinking::Summarized,
-            ThinkingDisplay::Omitted => Thinking::Omitted,
-        },
-    }
-}
-
-/// Adds or replaces the backend `id`, renaming it from `previous` first.
-fn put_one(
-    doc: &mut DocumentMut,
-    previous: Option<&BackendId>,
-    id: &BackendId,
-    entry: &BackendEntry,
-) {
-    let root = doc.as_table_mut();
-    if let Some(old) = previous.filter(|old| *old != id) {
-        if root.get("default").and_then(Item::as_str) == Some(old.as_str()) {
-            Map::Table(root).set("default", Value::from(id.as_str()));
-        }
-        if let Some(mut backends) = root.get_mut("backends").and_then(Map::of) {
-            backends.rename(old.as_str(), id.as_str());
-        }
-    }
-    let backends = root.entry("backends").or_insert_with(|| {
-        let mut table = Table::new();
-        table.set_implicit(true);
-        Item::Table(table)
-    });
-    let mut kept = Vec::new();
-    if let Some(mut backends) = Map::of(backends) {
-        if !backends.contains(id.as_str()) {
-            backends.insert_entry(id.as_str());
-        }
-        if let Some(mut backend) = backends.child(id.as_str()) {
-            write_entry(&mut backend, entry, &mut kept);
-        }
-    }
-    for kept in kept {
-        kept.give(doc);
-    }
-}
-
-/// Writes `entry` into an existing backend: its command, its arguments and environment when
-/// it has any, and its thinking when that is not the default. The comments of removed keys
-/// that are to be kept are added to `kept`.
-fn write_entry(backend: &mut Map<'_>, entry: &BackendEntry, kept: &mut Vec<Kept>) {
-    backend.set("command", Value::from(entry.command.as_str()));
-    match entry.args.as_slice() {
-        [] => kept.extend(backend.remove("args")),
-        args => backend.set("args", strings(args)),
-    }
-    write_env(backend, &entry.env, kept);
-    match entry.thinking {
-        Thinking::Summarized => kept.extend(backend.remove("thinking")),
-        Thinking::Omitted => backend.set("thinking", Value::from("omitted")),
-    }
-}
-
-/// Writes the environment of a backend, editing an existing `env` in the form it has. The
-/// comments of removed keys that are to be kept are added to `kept`.
-fn write_env(backend: &mut Map<'_>, env: &BTreeMap<String, String>, kept: &mut Vec<Kept>) {
-    if env.is_empty() {
-        kept.extend(backend.remove("env"));
-        return;
-    }
-    if let Some(mut existing) = backend.child("env") {
-        for name in existing.keys() {
-            if !env.contains_key(&name) {
-                kept.extend(existing.remove(&name));
-            }
-        }
-        for (name, value) in env {
-            existing.set(name, Value::from(value.as_str()));
-        }
-    } else {
-        let table: InlineTable = env
-            .iter()
-            .map(|(name, value)| (name.as_str(), Value::from(value.as_str())))
-            .collect();
-        backend.set("env", Value::InlineTable(table));
-    }
-}
-
-/// Removes a backend; a comment set off above its table by a blank line is kept for the
-/// table that follows.
-fn remove_backend(doc: &mut DocumentMut, id: &BackendId) {
-    let kept = doc
-        .as_table_mut()
-        .get_mut("backends")
-        .and_then(Map::of)
-        .and_then(|mut backends| backends.remove(id.as_str()));
-    if let Some(kept) = kept {
-        kept.give(doc);
+/// Returns the error of the read, or one of kind `InvalidData` for a file that is not UTF-8.
+pub fn read_text(path: &Path) -> io::Result<Option<String>> {
+    match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
 /// A comment set off by a blank line above a removed key, kept for what follows.
-pub(crate) struct Kept {
+pub struct Kept {
     /// The comment, ending with the blank line.
     comment: String,
     /// The position of a table it goes after; `None` for the first table.
@@ -253,18 +76,18 @@ pub(crate) struct Kept {
 
 impl Kept {
     /// Puts the comment before the first table after its position, or at the end of the file.
-    pub(crate) fn give(self, doc: &mut DocumentMut) {
+    pub fn give(self, doc: &mut DocumentMut) {
         give_after(doc, self.after, &self.comment);
     }
 }
 
 /// A list of strings as a TOML array.
-pub(crate) fn strings(items: &[String]) -> Value {
+pub fn strings(items: &[String]) -> Value {
     Value::Array(items.iter().map(String::as_str).collect::<Array>())
 }
 
 /// A table or an inline table of the document, edited alike.
-pub(crate) enum Map<'a> {
+pub enum Map<'a> {
     /// A table: a `[header]` table, a dotted one or the root.
     Table(&'a mut Table),
     /// An inline table.
@@ -273,7 +96,7 @@ pub(crate) enum Map<'a> {
 
 impl<'a> Map<'a> {
     /// The table `item` is, if it is one.
-    pub(crate) fn of(item: &'a mut Item) -> Option<Self> {
+    pub fn of(item: &'a mut Item) -> Option<Self> {
         match item {
             Item::Table(table) => Some(Self::Table(table)),
             Item::Value(Value::InlineTable(table)) => Some(Self::Inline(table)),
@@ -282,7 +105,7 @@ impl<'a> Map<'a> {
     }
 
     /// The keys, in order.
-    fn keys(&self) -> Vec<String> {
+    pub fn keys(&self) -> Vec<String> {
         match self {
             Self::Table(table) => table.iter().map(|(key, _)| key.to_owned()).collect(),
             Self::Inline(table) => table.iter().map(|(key, _)| key.to_owned()).collect(),
@@ -290,7 +113,7 @@ impl<'a> Map<'a> {
     }
 
     /// Whether `key` is there.
-    pub(crate) fn contains(&self, key: &str) -> bool {
+    pub fn contains(&self, key: &str) -> bool {
         match self {
             Self::Table(table) => table.contains_key(key),
             Self::Inline(table) => table.contains_key(key),
@@ -298,7 +121,7 @@ impl<'a> Map<'a> {
     }
 
     /// The table under `key`, if there is one.
-    fn child(&mut self, key: &str) -> Option<Map<'_>> {
+    pub fn child(&mut self, key: &str) -> Option<Map<'_>> {
         match self {
             Self::Table(table) => table.get_mut(key).and_then(Map::of),
             Self::Inline(table) => match table.get_mut(key) {
@@ -310,7 +133,7 @@ impl<'a> Map<'a> {
 
     /// Sets `key` to `value`. A value that is already there keeps its spelling when it is the
     /// same and its comments when it changes.
-    pub(crate) fn set(&mut self, key: &str, value: Value) {
+    pub fn set(&mut self, key: &str, value: Value) {
         let existing = match self {
             Self::Table(table) => table.get_mut(key).and_then(Item::as_value_mut),
             Self::Inline(table) => table.get_mut(key),
@@ -342,7 +165,7 @@ impl<'a> Map<'a> {
 
     /// Adds an empty table under `key` after the other entries: dotted keys in a dotted
     /// table, an inline table in an inline table, and a `[header]` table otherwise.
-    pub(crate) fn insert_entry(&mut self, key: &str) {
+    pub fn insert_entry(&mut self, key: &str) {
         match self {
             Self::Table(table) => {
                 let mut entry = Table::new();
@@ -375,7 +198,7 @@ impl<'a> Map<'a> {
     /// Removes `key` and the comment lines right above it. A comment set off from it by a
     /// blank line goes to the next value; it is returned when there is none, or when `key`
     /// is a `[header]` table, for the table that follows.
-    pub(crate) fn remove(&mut self, key: &str) -> Option<Kept> {
+    pub fn remove(&mut self, key: &str) -> Option<Kept> {
         let keys = self.keys();
         let (removed, item) = self.remove_entry(key)?;
         let Self::Table(table) = self else {
@@ -409,7 +232,7 @@ impl<'a> Map<'a> {
     }
 
     /// Renames `old` to `new`, keeping its place and its comments.
-    fn rename(&mut self, old: &str, new: &str) {
+    pub fn rename(&mut self, old: &str, new: &str) {
         if !self.contains(old) {
             return;
         }
@@ -463,7 +286,8 @@ fn same(a: &Value, b: &Value) -> bool {
 }
 
 /// The text before an item.
-fn prefix(decor: &Decor) -> String {
+#[must_use]
+pub fn prefix(decor: &Decor) -> String {
     decor
         .prefix()
         .and_then(RawString::as_str)
@@ -494,7 +318,7 @@ fn detached_comment(decor: &Decor) -> Option<String> {
 
 /// `block` put before `text`, without the blank lines `text` starts with, since `block` ends
 /// with one.
-pub(crate) fn prepend(block: &str, text: &str) -> String {
+pub fn prepend(block: &str, text: &str) -> String {
     if block.is_empty() {
         return text.to_owned();
     }
@@ -510,7 +334,7 @@ pub(crate) fn prepend(block: &str, text: &str) -> String {
 /// Takes the comment heading the file from where it sits while the file has no settings: the
 /// part of the first table's prefix set off by a blank line, or the whole of a file without
 /// tables.
-fn take_heading(doc: &mut DocumentMut) -> String {
+pub fn take_heading(doc: &mut DocumentMut) -> String {
     if let Some(table) = next_table(doc.as_table_mut(), None) {
         let text = prefix(table.decor());
         let (detached, attached) = split(&text);
@@ -576,6 +400,3 @@ fn table_at(table: &mut Table, position: isize) -> Option<&mut Table> {
     }
     None
 }
-
-#[cfg(test)]
-mod tests;

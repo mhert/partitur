@@ -12,7 +12,7 @@
 use partitur_core::{ProjectEdit, Scope};
 use toml_edit::{DocumentMut, Item, Table, Value};
 
-use crate::config::edit::{EditError, Map, strings};
+use crate::toml_text::{EditError, Map, strings};
 
 /// Applies `edit` to the text of `settings.toml` and returns the new text.
 ///

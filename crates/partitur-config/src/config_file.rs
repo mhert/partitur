@@ -23,7 +23,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
@@ -35,8 +35,10 @@ use partitur_core::{
 use partitur_process::ProcessEnv;
 use partitur_store::write_durably;
 
-use crate::config::{
-    BackendConfig, BundledAdapter, Config, Launch, apply_edit, command_found, fingerprint, parse,
+use partitur_store::toml_text::{fingerprint, read_text};
+
+use crate::{
+    BackendConfig, BundledAdapter, Config, Launch, apply_edit, command_found, parse,
     process_lookup, resolution, snapshot,
 };
 
@@ -258,18 +260,6 @@ impl Worker {
                 &self.setup.launch,
             ));
         }
-    }
-}
-
-/// The text of the file at `path`, `None` when it does not exist; a file that is not UTF-8
-/// fails with the conversion's own message.
-pub(crate) fn read_text(path: &Path) -> io::Result<Option<String>> {
-    match std::fs::read(path) {
-        Ok(bytes) => String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
     }
 }
 

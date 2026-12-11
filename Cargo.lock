@@ -3886,6 +3886,7 @@ dependencies = [
  "directories",
  "futures",
  "partitur-backend-acp",
+ "partitur-config",
  "partitur-core",
  "partitur-git",
  "partitur-iced",
@@ -3897,12 +3898,10 @@ dependencies = [
  "partitur-widget-host",
  "partitur-widgets",
  "rfd",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
  "toml 0.9.12+spec-1.1.0",
- "toml_edit",
  "tracing",
  "tracing-subscriber",
  "win32job",
@@ -3945,6 +3944,25 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "windows-registry",
+]
+
+[[package]]
+name = "partitur-config"
+version = "0.7.0"
+dependencies = [
+ "directories",
+ "futures",
+ "partitur-backend-acp",
+ "partitur-core",
+ "partitur-process",
+ "partitur-store",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 0.9.12+spec-1.1.0",
+ "toml_edit",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -4052,7 +4070,9 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml 0.9.12+spec-1.1.0",
+ "toml_edit",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

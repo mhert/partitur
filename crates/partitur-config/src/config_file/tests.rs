@@ -22,7 +22,9 @@ use partitur_process::ProcessEnv;
 use tempfile::TempDir;
 
 use super::*;
-use crate::config::{apply_edit, fingerprint};
+use partitur_store::toml_text::fingerprint;
+
+use crate::apply_edit;
 
 /// A valid file with one backend.
 const VALID: &str = "# my backends\n[backends.main]\ncommand = \"agent\"\n";
