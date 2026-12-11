@@ -962,7 +962,7 @@ fn next_gate_finds_the_oldest_bmad_gate_across_sessions() {
         fixture
             .app
             .change_session(session.clone(), |gated| {
-                gated.workflow = Some(crate::workflow::apply(None, &event, since));
+                gated.workflow = crate::workflow::apply(None, &event, since);
             })
             .unwrap();
     };

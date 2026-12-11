@@ -236,6 +236,11 @@ pub enum WorkflowEvent {
     /// The agent reported progress.
     #[serde(untagged)]
     Reported(ModuleEvent),
+    /// An event this build does not know, such as a report of a module a newer build added,
+    /// kept as the JSON it was stored as. [`apply`] only counts it, it shows nothing, and it
+    /// is written back as the same JSON value, so the build that knows it still reads it.
+    #[serde(untagged)]
+    Unknown(Value),
 }
 
 impl From<ModuleEvent> for WorkflowEvent {
@@ -618,29 +623,39 @@ pub fn gate_texts(module: ModuleId, gate: &GateKind) -> GateTexts {
     .unwrap_or(GateTexts::FALLBACK)
 }
 
-/// The module `event` belongs to.
-fn module_of(event: &WorkflowEvent) -> ModuleId {
+/// The module `event` belongs to, `None` for an event this build does not know.
+fn module_of(event: &WorkflowEvent) -> Option<ModuleId> {
     match event {
-        WorkflowEvent::GateClosed { module, .. } => *module,
-        WorkflowEvent::Reported(event) => event.module(),
+        WorkflowEvent::GateClosed { module, .. } => Some(*module),
+        WorkflowEvent::Reported(event) => Some(event.module()),
+        WorkflowEvent::Unknown(_) => None,
     }
 }
 
 /// Folds `event`, reported at `at`, into `status`. Without a status the event opens a fresh
-/// one of its module.
+/// one of its module; an [unknown](WorkflowEvent::Unknown) event has no module, so it opens
+/// none and `None` is returned.
 ///
 /// Every event counts in [`applied`](WorkflowStatus::applied) and stamps
 /// [`updated_at`](WorkflowStatus::updated_at). A report that starts its module over, of the
 /// status's module or another one, replaces the state with a fresh one of its module and drops
 /// the gate. Any other report of another module than the status, and an answer to a gate of
-/// another module, change nothing else.
-pub fn apply(status: Option<WorkflowStatus>, event: &WorkflowEvent, at: u64) -> WorkflowStatus {
-    let mut status = status.unwrap_or_else(|| WorkflowStatus {
-        applied: 0,
-        updated_at: 0,
-        gate: None,
-        state: ModuleState::fresh(module_of(event)),
-    });
+/// another module, change nothing else, and neither does an unknown event.
+#[must_use]
+pub fn apply(
+    status: Option<WorkflowStatus>,
+    event: &WorkflowEvent,
+    at: u64,
+) -> Option<WorkflowStatus> {
+    let mut status = match status {
+        Some(status) => status,
+        None => WorkflowStatus {
+            applied: 0,
+            updated_at: 0,
+            gate: None,
+            state: ModuleState::fresh(module_of(event)?),
+        },
+    };
     status.applied = status.applied.saturating_add(1);
     status.updated_at = at;
     match event {
@@ -648,7 +663,7 @@ pub fn apply(status: Option<WorkflowStatus>, event: &WorkflowEvent, at: u64) -> 
             module, gate, by, ..
         } => {
             if *module != status.module() {
-                return status;
+                return Some(status);
             }
             let waiting = status.gate.as_ref().is_some_and(|open| open.kind == *gate);
             if waiting {
@@ -661,7 +676,7 @@ pub fn apply(status: Option<WorkflowStatus>, event: &WorkflowEvent, at: u64) -> 
                 status.state = ModuleState::fresh(event.module());
                 status.gate = None;
             } else if event.module() != status.module() {
-                return status;
+                return Some(status);
             }
             match apply_report(&mut status.state, event, at) {
                 GateChange::Keep => {}
@@ -669,8 +684,9 @@ pub fn apply(status: Option<WorkflowStatus>, event: &WorkflowEvent, at: u64) -> 
                 GateChange::Close => status.gate = None,
             }
         }
+        WorkflowEvent::Unknown(_) => {}
     }
-    status
+    Some(status)
 }
 
 /// Tells `state` that the user answered `gate` at `at`, `by` approving or prompting, and
@@ -715,7 +731,7 @@ pub fn rebuild<'a>(
 ) -> Option<WorkflowStatus> {
     events
         .into_iter()
-        .fold(None, |status, (at, event)| Some(apply(status, event, at)))
+        .fold(None, |status, (at, event)| apply(status, event, at))
 }
 
 /// What the UI shows of the workflow standing at `status`: its rail, its outline, its
@@ -801,5 +817,6 @@ pub fn step_note(event: &WorkflowEvent, time: &str) -> Option<String> {
             SuperpowersV7::step_note(event)
         }
         WorkflowEvent::Reported(ModuleEvent::BmadV6_12(event)) => BmadV6_12::step_note(event),
+        WorkflowEvent::Unknown(_) => None,
     }
 }

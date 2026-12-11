@@ -514,7 +514,7 @@ fn gate_since(fixture: &mut Fixture, session: &SessionId, gate: SuperpowersV7Eve
     fixture
         .app
         .change_session(session.clone(), |gated| {
-            gated.workflow = Some(crate::workflow::apply(None, &superpowers(gate), since));
+            gated.workflow = crate::workflow::apply(None, &superpowers(gate), since);
         })
         .unwrap();
 }

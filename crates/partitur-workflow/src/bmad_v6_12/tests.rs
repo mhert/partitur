@@ -13,9 +13,14 @@ use crate::display::{
     ReportedDoc, StepCell, StepState, TaskList, TaskRowView, WorkflowRow,
 };
 use crate::{
-    GateKind, ModuleEvent, ModuleState, OpenGate, WorkflowEvent, WorkflowStatus, apply, gate_texts,
+    GateKind, ModuleEvent, ModuleState, OpenGate, WorkflowEvent, WorkflowStatus, gate_texts,
     rebuild, step_cell, step_note, transcript_row, view,
 };
+
+/// Folds an event of a known module, which always gives a status.
+fn apply(status: Option<WorkflowStatus>, event: &WorkflowEvent, at: u64) -> WorkflowStatus {
+    crate::apply(status, event, at).unwrap()
+}
 
 fn bm(event: Event) -> WorkflowEvent {
     event.into()

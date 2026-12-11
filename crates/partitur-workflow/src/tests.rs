@@ -10,6 +10,11 @@ use std::path::PathBuf;
 use super::*;
 use crate::superpowers_v7::{CHECKPOINT, DESIGN, Event, PLAN, State, Step};
 
+/// Folds an event of a known module, which always gives a status.
+fn apply(status: Option<WorkflowStatus>, event: &WorkflowEvent, at: u64) -> WorkflowStatus {
+    crate::apply(status, event, at).unwrap()
+}
+
 /// A status of the superpowers workflow stored before workflows were modules: a plan of one
 /// task waits for approval.
 const LEGACY_STATUS: &str = r#"{"workflow":"superpowers","topic":"login","applied":6,"updated_at":6,"step":"plan","brainstorm_at":2,"gate":{"kind":"plan","since":5},"design":null,"plan":{"path":"plans/p.md","rev":1,"at":3,"approved_at":4},"tasks":{"total":1,"done":[],"current":1,"phase":null,"checkpoints":[1]},"mode":null,"outcome":null}"#;
@@ -735,4 +740,55 @@ fn only_superpowers_adds_to_the_orchestrators_preamble() {
             .is_some_and(|note| note.contains("docs/superpowers/"))
     );
     assert_eq!(orchestrator_note(ModuleId::BmadV6_12), None);
+}
+
+/// An event of a module this build does not know, as a newer build stores it.
+const UNKNOWN_EVENT: &str = r#"{"later_v9":{"start_phase":{"n":3,"labels":["a","b"]}}}"#;
+
+#[test]
+fn an_event_of_an_unknown_module_reads_as_unknown_and_is_written_back_unchanged() {
+    let event: WorkflowEvent = serde_json::from_str(UNKNOWN_EVENT).unwrap();
+
+    assert_eq!(
+        event,
+        WorkflowEvent::Unknown(serde_json::from_str(UNKNOWN_EVENT).unwrap())
+    );
+    assert_eq!(
+        serde_json::to_value(&event).unwrap(),
+        serde_json::from_str::<Value>(UNKNOWN_EVENT).unwrap()
+    );
+}
+
+#[test]
+fn an_unknown_event_is_only_counted() {
+    let before = apply(None, &Event::StartBrainstorming.into(), 1);
+    let unknown: WorkflowEvent = serde_json::from_str(UNKNOWN_EVENT).unwrap();
+
+    let after = apply(Some(before.clone()), &unknown, 2);
+
+    assert_eq!(
+        after,
+        WorkflowStatus {
+            applied: before.applied + 1,
+            updated_at: 2,
+            ..before
+        }
+    );
+}
+
+#[test]
+fn an_unknown_event_opens_no_status() {
+    let unknown: WorkflowEvent = serde_json::from_str(UNKNOWN_EVENT).unwrap();
+
+    assert_eq!(crate::apply(None, &unknown, 2), None);
+    assert_eq!(rebuild([(2, &unknown)]), None);
+}
+
+#[test]
+fn an_unknown_event_has_no_row_and_no_note() {
+    let status = apply(None, &Event::StartBrainstorming.into(), 1);
+    let unknown: WorkflowEvent = serde_json::from_str(UNKNOWN_EVENT).unwrap();
+
+    assert_eq!(transcript_row(&status, &unknown), None);
+    assert_eq!(step_note(&unknown, "14:02"), None);
 }

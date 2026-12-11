@@ -1193,7 +1193,7 @@ mod deciding {
         family.fixture.clock.set(300);
         let gated = waiting(&mut family);
         let gate = |since| {
-            Some(crate::workflow::apply(
+            crate::workflow::apply(
                 None,
                 &crate::workflow::WorkflowEvent::from(
                     crate::SuperpowersV7Event::RequestDesignApproval {
@@ -1201,7 +1201,7 @@ mod deciding {
                     },
                 ),
                 since,
-            ))
+            )
         };
         family
             .fixture
@@ -1230,7 +1230,7 @@ mod deciding {
             .fixture
             .app
             .change_session(session.clone(), |both| {
-                both.workflow = Some(crate::workflow::apply(
+                both.workflow = crate::workflow::apply(
                     None,
                     &crate::workflow::WorkflowEvent::from(
                         crate::SuperpowersV7Event::RequestDesignApproval {
@@ -1238,7 +1238,7 @@ mod deciding {
                         },
                     ),
                     1,
-                ));
+                );
             })
             .unwrap();
         assert!(!family.fixture.app.waits_at_review(&session));
@@ -1592,7 +1592,7 @@ mod deciding {
             .fixture
             .app
             .change_session(session.clone(), |gated| {
-                gated.workflow = Some(crate::workflow::apply(
+                gated.workflow = crate::workflow::apply(
                     None,
                     &crate::workflow::WorkflowEvent::from(
                         crate::SuperpowersV7Event::RequestDesignApproval {
@@ -1600,7 +1600,7 @@ mod deciding {
                         },
                     ),
                     5,
-                ));
+                );
             })
             .unwrap();
 

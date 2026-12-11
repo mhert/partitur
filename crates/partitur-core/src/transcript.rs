@@ -397,9 +397,11 @@ impl Transcript {
     /// view of the workflow: the row is worded from the view after the event, so a started
     /// task's row names the latest plan's task of that number.
     fn apply_workflow(&mut self, at: u64, event: &WorkflowEvent) {
-        let status = workflow::apply(self.workflow.take(), event, at);
-        let row = workflow::transcript_row(&status, event);
-        self.workflow = Some(status);
+        self.workflow = workflow::apply(self.workflow.take(), event, at);
+        let row = self
+            .workflow
+            .as_ref()
+            .and_then(|status| workflow::transcript_row(status, event));
         self.entries.push(Entry::Workflow {
             at,
             event: event.clone(),

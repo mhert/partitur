@@ -6,9 +6,12 @@
 )]
 
 use super::*;
-use crate::{
-    GateKind, ModuleState, WorkflowEvent, WorkflowStatus, apply, gate_texts, rebuild, step_note,
-};
+use crate::{GateKind, ModuleState, WorkflowEvent, WorkflowStatus, gate_texts, rebuild, step_note};
+
+/// Folds an event of a known module, which always gives a status.
+fn apply(status: Option<WorkflowStatus>, event: &WorkflowEvent, at: u64) -> WorkflowStatus {
+    crate::apply(status, event, at).unwrap()
+}
 
 fn sp(event: Event) -> WorkflowEvent {
     event.into()

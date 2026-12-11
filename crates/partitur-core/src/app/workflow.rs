@@ -228,7 +228,7 @@ impl App {
             },
         )?;
         self.change_session(session.clone(), move |recorded| {
-            recorded.workflow = Some(workflow::apply(recorded.workflow.take(), &event, at));
+            recorded.workflow = workflow::apply(recorded.workflow.take(), &event, at);
         })
     }
 
