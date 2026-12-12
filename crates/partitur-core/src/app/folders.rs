@@ -19,14 +19,19 @@
 //! dropped, so answers that arrive out of order never undo a newer one. Only the answers
 //! about folders still shown, by the branch box or by a split card whose proposal is
 //! undecided, are kept.
+//!
+//! The folders draw the id of each question from [`Ids`] and return it with its query as a
+//! [`FilesAsk`], which the router sends to the port. Taking an answer in says whether a
+//! question waited for it; the router then checks the branch box and the split cards again
+//! and has the answers about folders nothing shows forgotten.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::App;
-use super::ids::FilesOwner;
+use super::files_ask::FilesAsk;
+use super::ids::{FilesOwner, Ids};
 use crate::files::{FilesAnswer, FilesError, FilesQuery, FilesRequestId};
-use crate::ids::{GitRequestId, ProposalId};
+use crate::ids::ProposalId;
 
 /// What shows the folders new worktrees would go to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -46,7 +51,7 @@ pub(super) struct Folders {
     /// The questions on their way, each with the folder it asks about.
     asked: Vec<(FilesRequestId, PathBuf)>,
     /// The folders each owner shows now.
-    pub(super) shown: HashMap<Owner, Vec<PathBuf>>,
+    shown: HashMap<Owner, Vec<PathBuf>>,
 }
 
 impl Folders {
@@ -55,77 +60,78 @@ impl Folders {
         self.known.get(path).is_some_and(|(_, exists)| *exists)
     }
 
+    /// Whether `owner` shows any folders now.
+    #[cfg(test)]
+    pub(super) fn shows(&self, owner: &Owner) -> bool {
+        self.shown.contains_key(owner)
+    }
+
+    /// The proposals whose split cards show folders now.
+    #[cfg(test)]
+    pub(super) fn proposals(&self) -> impl Iterator<Item = &ProposalId> {
+        self.shown.keys().filter_map(|owner| match owner {
+            Owner::Proposal(proposal) => Some(proposal),
+            Owner::Draft => None,
+        })
+    }
+
     /// Records that `owner` shows the folders `paths` now, and forgets the answers about
     /// folders nothing shows any more.
     pub(super) fn show(&mut self, owner: Owner, paths: Vec<PathBuf>) {
         self.shown.insert(owner, paths);
-        self.prune();
+        self.forget_unshown();
     }
 
     /// Records that `owner` shows no folders any more, as [`show`](Self::show) does.
     pub(super) fn hide(&mut self, owner: &Owner) {
         self.shown.remove(owner);
-        self.prune();
+        self.forget_unshown();
     }
 
     /// Forgets the answers about folders nothing shows.
-    fn prune(&mut self) {
+    pub(super) fn forget_unshown(&mut self) {
         let shown = &self.shown;
         self.known
             .retain(|path, _| shown.values().any(|paths| paths.contains(path)));
     }
-}
 
-impl App {
     /// Asks whether the folder `path` exists, unless that is on its way already; with
-    /// `again` unset, only when it was never answered either.
-    pub(super) fn ask_folder(&mut self, path: &Path, again: bool) {
-        let folders = &self.folders;
-        if folders.asked.iter().any(|(_, asked)| asked == path)
-            || (!again && folders.known.contains_key(path))
+    /// `again` unset, only when it was never answered either. The request to send to the
+    /// port, under the next files id drawn for the folders; `None` when nothing is asked.
+    pub(super) fn ask(&mut self, path: &Path, again: bool, ids: &mut Ids) -> Option<FilesAsk> {
+        if self.asked.iter().any(|(_, asked)| asked == path)
+            || (!again && self.known.contains_key(path))
         {
-            return;
+            return None;
         }
-        self.ask_folder_now(path);
+        Some(self.ask_now(path, ids))
     }
 
-    /// Asks whether the folder `path` exists, even while an answer is on its way; the
-    /// question's request.
-    pub(super) fn ask_folder_now(&mut self, path: &Path) -> FilesRequestId {
-        let request = self.files_request(FilesOwner::Folders);
-        self.files
-            .query(request, vec![FilesQuery::Resolve(vec![path.to_path_buf()])]);
-        self.folders.asked.push((request, path.to_path_buf()));
-        request
-    }
-
-    /// Frees the repositories `hold` kept busy.
-    pub(super) fn release(&mut self, hold: GitRequestId) {
-        if let Some((_, freed)) = self.git_work.finish(hold) {
-            self.forget_failed_reads(&freed);
+    /// Asks whether the folder `path` exists, even while an answer is on its way, under the
+    /// next files id drawn for the folders; the request to send to the port.
+    pub(super) fn ask_now(&mut self, path: &Path, ids: &mut Ids) -> FilesAsk {
+        let request = ids.files(FilesOwner::Folders);
+        self.asked.push((request, path.to_path_buf()));
+        FilesAsk {
+            request,
+            queries: vec![FilesQuery::Resolve(vec![path.to_path_buf()])],
         }
     }
 
-    /// Takes the answer to the question `request` asked about a folder, kept while the folder
-    /// is shown, and checks the branch box of the session being prepared again, without
-    /// asking anything; a Create or an approval that waited for the answer goes on. `None`
-    /// then.
-    /// Answers no question waits for are returned back untouched. A folder the port could
-    /// not tell about counts as missing.
-    pub(super) fn folder_answered(
+    /// Takes the `answers` to the question `request` asked about a folder, and returns
+    /// whether a question waited for them; answers no question waits for change nothing. A
+    /// folder the port could not tell about counts as missing, and an answer to an older
+    /// question than the one known is dropped. Nothing is forgotten here; see
+    /// [`forget_unshown`](Self::forget_unshown).
+    pub(super) fn answered(
         &mut self,
         request: FilesRequestId,
-        answers: Vec<Result<FilesAnswer, FilesError>>,
-    ) -> Option<Vec<Result<FilesAnswer, FilesError>>> {
-        let Some(at) = self
-            .folders
-            .asked
-            .iter()
-            .position(|(asked, _)| *asked == request)
-        else {
-            return Some(answers);
+        answers: &[Result<FilesAnswer, FilesError>],
+    ) -> bool {
+        let Some(at) = self.asked.iter().position(|(asked, _)| *asked == request) else {
+            return false;
         };
-        let (_, path) = self.folders.asked.remove(at);
+        let (_, path) = self.asked.remove(at);
         let exists = matches!(
             answers.first(),
             Some(Ok(FilesAnswer::Resolved(resolved)))
@@ -133,18 +139,13 @@ impl App {
         );
         // An answer to an older question than the one known says less about the folder now.
         if self
-            .folders
             .known
             .get(&path)
             .is_none_or(|(newest, _)| *newest < request)
         {
-            self.folders.known.insert(path, (request, exists));
+            self.known.insert(path, (request, exists));
         }
-        self.recheck_draft();
-        self.draft_folder_checked(request);
-        self.split_folder_checked(request);
-        self.folders.prune();
-        None
+        true
     }
 }
 

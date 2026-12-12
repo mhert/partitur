@@ -4,10 +4,12 @@
 //!
 //! [`Ids`]: crate::app::ids::Ids
 
+use std::path::Path;
+
 use crate::app::files_ask::FilesAsk;
 use crate::app::ids::FilesOwner;
 use crate::app::{App, AppError, FilesAnswers};
-use crate::files::{FilesEvent, FilesQuery, FilesRequestId};
+use crate::files::{FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId};
 use crate::ids::ProjectId;
 
 impl App {
@@ -58,7 +60,7 @@ impl App {
                 self.cleanup_resolved(request, answers);
             }
             FilesOwner::Folders => {
-                self.folder_answered(request, answers);
+                self.folder_answered(request, &answers);
             }
             FilesOwner::Lookups => self.lookups.answered(request, answers),
             FilesOwner::Opening => return self.opening_answered(request, answers),
@@ -72,6 +74,41 @@ impl App {
         self.ids.files(owner)
     }
 
+    /// Asks whether the folder `path` exists, unless that is on its way already; with
+    /// `again` unset, only when it was never answered either.
+    pub(in crate::app) fn ask_folder(&mut self, path: &Path, again: bool) {
+        let ask = self.folders.ask(path, again, &mut self.ids);
+        self.perform_files(ask);
+    }
+
+    /// Asks whether the folder `path` exists, even while an answer is on its way; the
+    /// question's request.
+    pub(in crate::app) fn ask_folder_now(&mut self, path: &Path) -> FilesRequestId {
+        let ask = self.folders.ask_now(path, &mut self.ids);
+        let request = ask.request;
+        self.perform_files([ask]);
+        request
+    }
+
+    /// Takes the answer to the question `request` asked about a folder, kept while the folder
+    /// is shown, and checks the branch box of the session being prepared again, without
+    /// asking anything; a Create or an approval that waited for the answer goes on. Answers
+    /// no question waits for are dropped. A folder the port could not tell about counts as
+    /// missing.
+    pub(in crate::app) fn folder_answered(
+        &mut self,
+        request: FilesRequestId,
+        answers: &[Result<FilesAnswer, FilesError>],
+    ) {
+        if !self.folders.answered(request, answers) {
+            return;
+        }
+        self.recheck_draft();
+        self.draft_folder_checked(request);
+        self.split_folder_checked(request);
+        self.folders.forget_unshown();
+    }
+
     /// Sends each request in `asks` to the files port, in order.
     fn perform_files(&mut self, asks: impl IntoIterator<Item = FilesAsk>) {
         for ask in asks {
@@ -80,5 +117,7 @@ impl App {
     }
 }
 
+#[cfg(test)]
+mod folders_tests;
 #[cfg(test)]
 mod lookups_tests;

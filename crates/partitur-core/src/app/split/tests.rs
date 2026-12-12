@@ -2493,7 +2493,7 @@ fn deleting_an_orchestrator_whose_approval_waits_frees_its_repositories() {
     assert!(!split.fixture.app.holds_anything_for(&split.parent));
     assert!(!split.fixture.app.git_work.is_busy(&api));
     let owner = crate::app::folders::Owner::Proposal(split.id.clone());
-    assert!(!split.fixture.app.folders.shown.contains_key(&owner));
+    assert!(!split.fixture.app.folders.shows(&owner));
 }
 
 #[test]

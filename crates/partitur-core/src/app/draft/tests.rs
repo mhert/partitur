@@ -3446,21 +3446,21 @@ fn create_goes_on_once_the_folder_it_asked_about_is_answered_after_the_reading()
     assert!(made(&fixture), "{:?}", fixture.git.calls());
     // The created session's branch box is gone, and so are the folders it showed.
     assert_eq!(fixture.app.draft(), None);
-    assert!(!fixture.app.folders.shown.contains_key(&Owner::Draft));
+    assert!(!fixture.app.folders.shows(&Owner::Draft));
 }
 
 #[test]
 fn a_session_created_at_once_leaves_no_folders_shown() {
     let (_dir, mut fixture, _api) = api_draft_in(BranchMode::Worktree);
     fixture.app.draft_mode(BranchMode::CheckedOut).unwrap();
-    assert!(fixture.app.folders.shown.contains_key(&Owner::Draft));
+    assert!(fixture.app.folders.shows(&Owner::Draft));
 
     assert!(matches!(
         fixture.app.create_from_draft().unwrap(),
         Created::Session(_)
     ));
 
-    assert!(!fixture.app.folders.shown.contains_key(&Owner::Draft));
+    assert!(!fixture.app.folders.shows(&Owner::Draft));
 }
 
 #[test]

@@ -965,6 +965,13 @@ impl App {
         self.deleted.extend(family.iter().cloned());
     }
 
+    /// Frees the repositories `hold` kept busy.
+    fn release(&mut self, hold: crate::ids::GitRequestId) {
+        if let Some((_, freed)) = self.git_work.finish(hold) {
+            self.forget_failed_reads(&freed);
+        }
+    }
+
     /// Whether anything `App` keeps per session still mentions `session`: the session list,
     /// its live entry, the requests, permissions and splits made for it, the git readings
     /// asked for its Env tab or delete sheet, the draft whose warm session it is, its unsent
@@ -989,10 +996,10 @@ impl App {
             || self.is_draft(session)
             || self.prompt_drafts.holds(session)
             || self.current.as_ref() == Some(session)
-            || self.folders.shown.keys().any(|owner| {
-                matches!(owner, folders::Owner::Proposal(proposal)
-                    if !self.splits.contains_key(proposal))
-            })
+            || self
+                .folders
+                .proposals()
+                .any(|proposal| !self.splits.contains_key(proposal))
             || self
                 .git_work
                 .holds()
