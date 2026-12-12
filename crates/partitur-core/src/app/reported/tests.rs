@@ -11,10 +11,11 @@ use std::sync::Arc;
 
 use super::*;
 use crate::app::test_support::{
-    Family, Fixture, attached_session, family, fixture, project_dir, repository,
+    Family, Fixture, attached_session, family, fixture, next_git_id, only_request, project_dir,
+    repository,
 };
 use crate::git::{Head, LocalBranch, RepoInfo, WorktreeInfo};
-use crate::ids::ProjectId;
+use crate::ids::{GitRequestId, ProjectId};
 use crate::session::{ReportedWorkspace, Role, Scope};
 use crate::testing::{GitCall, GitOp, RecordingReply};
 use crate::tool_call::{PartiturTool, ToolCall};
@@ -492,23 +493,36 @@ fn a_failed_inspect_answers_the_git_error() {
 fn a_git_port_that_cannot_queue_answers_the_error() {
     let mut family = family();
     let child = family.child.clone();
+    let before = next_git_id(&mut family.fixture.app);
     family.fixture.git.refuse_next_request();
     family.fixture.clock.set(NOW);
     let reply = RecordingReply::new();
-
-    let result = family.fixture.app.call_tool(ToolCall {
-        session: child,
+    let call = |reply: &Arc<RecordingReply>| ToolCall {
+        session: child.clone(),
         tool: PartiturTool::ReportWorkspace {
             repository: None,
             branch: "feat/x".into(),
             worktree: None,
         },
         reply: reply.clone(),
-    });
+    };
+
+    let result = family.fixture.app.call_tool(call(&reply));
 
     assert!(matches!(result, Err(AppError::Git(_))), "{result:?}");
     assert_eq!(reply.answers().len(), 1);
     assert!(reply.answers()[0].is_err());
+
+    // The refused reading drew its id: the next one carries the one after it.
+    family
+        .fixture
+        .app
+        .call_tool(call(&RecordingReply::new()))
+        .unwrap();
+    assert_eq!(
+        only_request(&family.fixture.git.answer()),
+        GitRequestId(before.0 + 2)
+    );
 }
 
 #[test]

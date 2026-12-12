@@ -8,8 +8,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The names a component module must not use: `App`, the ports, the clock and the concrete port
-/// types of the crate that are not test doubles (`NoUpdates` and its like).
+/// The names a component module must not use: `App`, the ports, the clock, the concrete port
+/// types of the crate that are not test doubles (`NoUpdates` and its like) and the methods that
+/// take a request's owner out of `Ids` (`files_owner`, `git_owner`, `forget_git`).
 const FORBIDDEN: &[&str] = &[
     "App",
     "Backend",
@@ -26,6 +27,9 @@ const FORBIDDEN: &[&str] = &[
     "NoProjectSettingsFile",
     "NoUpdates",
     "NoNotifier",
+    "files_owner",
+    "git_owner",
+    "forget_git",
 ];
 
 /// The paths a component module must not use: a component gets random ids from `Ids` and the
@@ -69,8 +73,15 @@ const UNCONVERTED: &[&str] = &[
 /// to `app/`. It is the one module that may name the constructors in [`ID_ALLOCATOR_MAY`].
 const ID_ALLOCATOR: &str = "ids.rs";
 
-/// The forbidden paths the allocator may use.
-const ID_ALLOCATOR_MAY: &[&str] = &["SessionId::new", "ProjectId::new"];
+/// The forbidden names and paths the allocator may use: the constructors of session and project
+/// ids and the methods that take an owner out of its own tables.
+const ID_ALLOCATOR_MAY: &[&str] = &[
+    "SessionId::new",
+    "ProjectId::new",
+    "files_owner",
+    "git_owner",
+    "forget_git",
+];
 
 /// The most entries [`UNCONVERTED`] may hold. It is lowered whenever an entry is removed and
 /// never raised.
@@ -251,6 +262,21 @@ fn the_allocator_may_only_make_session_and_project_ids() {
         broken_in("other.rs", "let id = SessionId::new();"),
         vec!["SessionId::new"]
     );
+}
+
+/// A component that takes a request's owner out of `Ids` itself is caught, and the allocator may
+/// name the methods that do it.
+#[test]
+fn a_component_that_takes_an_owner_is_caught() {
+    for word in ["files_owner", "git_owner", "forget_git"] {
+        assert_eq!(forbidden_in(&format!("ids.{word}(request)")), vec![word]);
+        assert!(broken_in(ID_ALLOCATOR, &format!("fn {word}(&mut self) {{}}")).is_empty());
+        assert_eq!(
+            broken_in("other.rs", &format!("ids.{word}(request)")),
+            vec![word]
+        );
+    }
+    assert!(forbidden_in("fn owner_of_files(&self) {}").is_empty());
 }
 
 /// A component that reads the clock itself is caught.

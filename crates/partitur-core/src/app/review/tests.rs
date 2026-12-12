@@ -8,7 +8,8 @@
 
 use super::*;
 use crate::app::test_support::{
-    Family, answer_files, call_propose, choice, family, proposal_id, proposed, select,
+    Family, answer_files, call_propose, choice, family, next_git_id, only_request, proposal_id,
+    proposed, select,
 };
 use crate::git::GitAnswer;
 use crate::review::ReviewMode;
@@ -176,11 +177,19 @@ fn a_git_port_that_cannot_queue_the_reading_is_reported() {
             reviewed.review = ReviewMode::AtEnd;
         })
         .unwrap();
+    let before = next_git_id(&mut family.fixture.app);
     family.fixture.git.refuse_next_request();
 
     let refused = family.fixture.app.queue_start_commit(&child);
 
     assert!(matches!(refused, Err(AppError::Git(_))), "{refused:?}");
+
+    // The refused reading drew its id: the next one carries the one after it.
+    family.fixture.app.queue_start_commit(&child).unwrap();
+    assert_eq!(
+        only_request(&family.fixture.git.answer()),
+        GitRequestId(before.0 + 2)
+    );
 }
 
 #[test]
@@ -749,6 +758,7 @@ mod request {
         family.fixture.git.set_head(&folder, "h1");
         let reply = request(&mut family.fixture, &session, "Done");
         let events = family.fixture.git.answer();
+        let before = next_git_id(&mut family.fixture.app);
         family.fixture.git.refuse_next_request();
 
         let results: Vec<_> = events
@@ -762,6 +772,13 @@ mod request {
         );
         assert!(matches!(reply.answers().as_slice(), [Err(text)] if text.contains("refused")));
         assert_eq!(state(&family, &session).open, None);
+
+        // The refused fallback drew its id: the next request carries the one after it.
+        request(&mut family.fixture, &session, "Again");
+        assert_eq!(
+            only_request(&family.fixture.git.answer()),
+            GitRequestId(before.0 + 2)
+        );
     }
 
     #[test]
@@ -807,6 +824,7 @@ mod request {
     fn a_git_port_that_cannot_queue_the_request_answers_the_call() {
         let mut family = family();
         let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        let before = next_git_id(&mut family.fixture.app);
         family.fixture.git.refuse_next_request();
         let reply = RecordingReply::new();
 
@@ -820,6 +838,13 @@ mod request {
 
         assert!(matches!(refused, Err(AppError::Git(_))), "{refused:?}");
         assert!(matches!(reply.answers().as_slice(), [Err(_)]));
+
+        // The refused reading drew its id: the next one carries the one after it.
+        request(&mut family.fixture, &session, "Again");
+        assert_eq!(
+            only_request(&family.fixture.git.answer()),
+            GitRequestId(before.0 + 2)
+        );
     }
 
     /// Answers `request` with `answers` instead of what git would say.
@@ -1961,12 +1986,45 @@ mod load {
             .show_review(None, ReviewScope::Commit("c1".into()))
             .unwrap();
         let events = family.fixture.git.answer();
+        let before = next_git_id(&mut family.fixture.app);
         family.fixture.git.refuse_next_request();
         for event in events {
             family.fixture.app.apply_git_event(event).unwrap();
         }
 
         assert!(matches!(content(&family), ReviewContent::Failed(_)));
+
+        // The refused retry drew its id: the next load carries the one after it.
+        family.fixture.app.retry_review().unwrap();
+        assert_eq!(
+            only_request(&family.fixture.git.answer()),
+            GitRequestId(before.0 + 2)
+        );
+    }
+
+    #[test]
+    fn a_load_the_port_refuses_is_reported_and_drew_its_id() {
+        let mut family = family();
+        open(&mut family);
+        let before = next_git_id(&mut family.fixture.app);
+        family.fixture.git.refuse_next_request();
+
+        let refused = family.fixture.app.show_review(None, ReviewScope::Round);
+
+        assert!(matches!(refused, Err(AppError::Git(_))), "{refused:?}");
+        assert_eq!(family.fixture.git.waiting(), 0);
+        assert!(family.fixture.app.review_load.is_none());
+
+        // The refused load drew its id: the next one carries the one after it.
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+        assert_eq!(
+            only_request(&family.fixture.git.answer()),
+            GitRequestId(before.0 + 2)
+        );
     }
 
     #[test]

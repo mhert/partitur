@@ -21,8 +21,8 @@ use crate::backend::{
 };
 use crate::git::{GitError, GitStep, Head, RepoInfo, WorktreeInfo};
 use crate::ids::{
-    BackendInfo, BackendSessionId, ConfigId, ConfigValueId, ProjectId, RepositoryId, RequestId,
-    SessionId,
+    BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, ProjectId, RepositoryId,
+    RequestId, SessionId,
 };
 use crate::project::{Project, Repository};
 use crate::record::TranscriptRecord;
@@ -45,7 +45,7 @@ use super::super::tests::agent_options;
 use crate::app::folders::Owner;
 use crate::app::test_support::{
     Fixture, answer_files, backend_id, backends_a_and_b, fixture_global, fixture_on, fixture_with,
-    project_dir, rejected, saved, send, store_with, stored_session,
+    next_git_id, only_request, project_dir, rejected, saved, send, store_with, stored_session,
 };
 use crate::app::workspace::SHARED_FOLDER_NOTE;
 
@@ -2613,11 +2613,12 @@ fn an_unreadable_repository_offers_only_checked_out_and_says_why() {
 #[test]
 fn a_git_port_that_refuses_the_read_fails_it_at_once() {
     let (_dir, mut fixture, project) = open_project(&["api"]);
+    let before = next_git_id(&mut fixture.app);
     fixture.git.refuse_next_request();
 
     fixture
         .app
-        .prepare_session(project, Scope::Repository(api_id()))
+        .prepare_session(project.clone(), Scope::Repository(api_id()))
         .unwrap();
 
     let view = branch(&fixture);
@@ -2629,6 +2630,16 @@ fn a_git_port_that_refuses_the_read_fails_it_at_once() {
             .starts_with("cannot read the git state of api: git is unavailable")
     );
     assert_eq!(fixture.git.waiting(), 0);
+
+    // The refused reading drew its id: the next reading carries the one after it.
+    fixture
+        .app
+        .prepare_session(project, Scope::Repository(api_id()))
+        .unwrap();
+    assert_eq!(
+        only_request(&fixture.git.answer()),
+        GitRequestId(before.0 + 2)
+    );
 }
 
 #[test]
@@ -3225,6 +3236,7 @@ fn a_failed_fetch_creates_nothing() {
 fn a_refused_queue_leaves_the_draft_as_it_was() {
     let (_dir, mut fixture, _api) = api_draft_in(BranchMode::Worktree);
     let view = fixture.app.draft();
+    let before = next_git_id(&mut fixture.app);
     fixture.git.refuse_next_request();
 
     let refused = fixture.app.create_from_draft();
@@ -3236,6 +3248,14 @@ fn a_refused_queue_leaves_the_draft_as_it_was() {
     assert_eq!(fixture.app.draft(), view);
     assert!(can_create(&fixture));
     assert_eq!(fixture.git.waiting(), 0);
+
+    // The refused reading drew its id: the next one carries the one after it.
+    assert_eq!(fixture.app.create_from_draft().unwrap(), Created::Pending);
+    answer_files(&mut fixture);
+    assert_eq!(
+        only_request(&fixture.git.answer()),
+        GitRequestId(before.0 + 2)
+    );
 }
 
 /// Fails the warm-up of the session being prepared, as an agent that does not start does.
@@ -3597,6 +3617,7 @@ fn an_undo_the_port_refuses_is_reported() {
     create_running(&mut fixture);
     fixture.app.discard_draft().unwrap();
     let made = fixture.git.answer();
+    let before = next_git_id(&mut fixture.app);
     fixture.git.refuse_next_request();
 
     let errors: Vec<AppError> = made
@@ -3610,6 +3631,17 @@ fn an_undo_the_port_refuses_is_reported() {
             [AppError::Undo { repository, error: GitError::Unavailable(_) }] if repository == "api"
         ),
         "{errors:?}"
+    );
+
+    // The refused undo drew its id: the next request carries the one after it.
+    let project = project_of(&fixture);
+    fixture
+        .app
+        .prepare_session(project, Scope::Repository(api_id()))
+        .unwrap();
+    assert_eq!(
+        only_request(&fixture.git.answer()),
+        GitRequestId(before.0 + 2)
     );
 }
 
@@ -3751,6 +3783,7 @@ fn a_run_the_port_refuses_after_the_reading_stops_create() {
     let (_dir, mut fixture, _api) = api_draft_in(BranchMode::Worktree);
     create_pending(&mut fixture);
     let read = fixture.git.answer();
+    let before = next_git_id(&mut fixture.app);
     fixture.git.refuse_next_request();
 
     for event in read {
@@ -3761,6 +3794,14 @@ fn a_run_the_port_refuses_after_the_reading_stops_create() {
     assert!(!draft.creating);
     assert!(draft.failure.unwrap().contains("unavailable"));
     assert_eq!(fixture.git.waiting(), 0);
+
+    // The refused run drew its id: the next request carries the one after it.
+    assert_eq!(fixture.app.create_from_draft().unwrap(), Created::Pending);
+    answer_files(&mut fixture);
+    assert_eq!(
+        only_request(&fixture.git.answer()),
+        GitRequestId(before.0 + 2)
+    );
 }
 
 #[test]

@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 use crate::Role;
-use crate::app::test_support::{Guarded, canonical_tempdir, guarded};
+use crate::app::test_support::{Guarded, canonical_tempdir, guarded, next_git_id, only_request};
 use crate::app::{App, AppError, Cleanup};
 use crate::git::{GitAnswer, GitEvent, Head, LocalBranch, RepoInfo, WorktreeInfo};
-use crate::ids::{BackendId, BackendSessionId, ProjectId, RepositoryId, SessionId};
+use crate::ids::{BackendId, BackendSessionId, GitRequestId, ProjectId, RepositoryId, SessionId};
 use crate::project::Project;
 use crate::session::{Scope, Session, Status, Workspace};
 use crate::settings::GlobalSettings;
@@ -680,6 +680,36 @@ fn a_summary_git_cannot_queue_offers_nothing() {
     assert_eq!(fixture.git.waiting(), 0);
 }
 
+/// Asks git for something unrelated to cleaning, the reading of a new session's repository, and
+/// returns the id the request carries.
+fn unrelated_request(fixture: &mut Fixture) -> GitRequestId {
+    let project = fixture.project.clone();
+    fixture
+        .app
+        .prepare_session(
+            project,
+            Scope::Repository(RepositoryId::try_from("web").unwrap()),
+        )
+        .unwrap();
+    only_request(&fixture.git.answer())
+}
+
+#[test]
+fn a_refused_summary_reading_drew_its_request_id() {
+    let (mut fixture, id, _) = read_worktree_session(0, true);
+    let before = next_git_id(&mut fixture.app);
+    fixture.git.refuse_next_request();
+    fixture.app.delete_summary(&id).unwrap();
+    assert_eq!(fixture.git.waiting(), 0);
+
+    fixture.app.delete_summary(&id).unwrap();
+
+    assert_eq!(
+        only_request(&fixture.git.answer()),
+        GitRequestId(before.0 + 2)
+    );
+}
+
 #[test]
 fn an_orchestrator_lists_one_line_per_child() {
     let (wt_a, wt_c) = (PathBuf::from("/wt/a"), PathBuf::from("/wt/c"));
@@ -1113,6 +1143,7 @@ fn a_failed_removal_is_reported_after_the_session_is_gone() {
 #[test]
 fn a_removal_git_cannot_queue_is_reported() {
     let (mut fixture, id, _) = read_worktree_session(0, true);
+    let before = next_git_id(&mut fixture.app);
     fixture.git.refuse_next_request();
 
     let refused = fixture.app.delete(id.clone(), &[both(&id)]);
@@ -1120,9 +1151,12 @@ fn a_removal_git_cannot_queue_is_reported() {
     assert!(matches!(refused, Err(AppError::Cleanup { repository, .. }) if repository == "api"));
     assert!(fixture.app.tree().projects[0].sessions.is_empty());
     assert!(!cleaning(&fixture.app));
+    // The refused fresh reading drew its id: the next request carries the one after it.
+    assert_eq!(unrelated_request(&mut fixture), GitRequestId(before.0 + 2));
 
     let (mut fixture, id, _) = read_worktree_session(0, true);
     fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    let before = next_git_id(&mut fixture.app);
     fixture.git.refuse_next_request();
     let errors = fixture.settle();
     assert!(
@@ -1132,6 +1166,8 @@ fn a_removal_git_cannot_queue_is_reported() {
     assert!(steps(&fixture.git).is_empty());
     assert!(!cleaning(&fixture.app));
     assert!(!fixture.app.git_work.is_busy(&fixture.api));
+    // The refused removal drew its id: the next request carries the one after it.
+    assert_eq!(unrelated_request(&mut fixture), GitRequestId(before.0 + 2));
 }
 
 /// The errors and steps of deleting the session of [`read_worktree_session`] (read with
@@ -1332,6 +1368,7 @@ fn a_run_git_cannot_queue_still_reports_what_was_kept() {
     let (mut fixture, id, _) = read_worktree_session(0, true);
     fixture.git.set_merged(&fixture.api, "feat/x", false);
     fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    let before = next_git_id(&mut fixture.app);
     fixture.git.refuse_next_request();
 
     let errors = fixture.settle();
@@ -1345,6 +1382,8 @@ fn a_run_git_cannot_queue_still_reports_what_was_kept() {
         "{errors:?}"
     );
     assert!(steps(&fixture.git).is_empty());
+    // The refused removal drew its id: the next request carries the one after it.
+    assert_eq!(unrelated_request(&mut fixture), GitRequestId(before.0 + 2));
 }
 
 #[test]

@@ -15,7 +15,8 @@ use super::*;
 use crate::app::test_support::select;
 use crate::app::test_support::{
     Fixture, app_on, backend_id, backends_a_and_b, closed, fixture, fixture_on, fixture_with,
-    new_session_request, project_dir, rejected, saved, send, store_with, stored_session, tree_node,
+    new_session_request, next_git_id, only_request, project_dir, rejected, saved, send, store_with,
+    stored_session, tree_node,
 };
 use crate::app::test_support::{answer_files, disk_chain, disk_preamble};
 use crate::archive::Archived;
@@ -7188,6 +7189,7 @@ fn a_failed_changes_query_is_shown() {
 #[test]
 fn a_refused_check_shows_why_on_the_card() {
     let (mut fixture, _dir, _) = repository_session_with(feat_x_worktree);
+    let before = next_git_id(&mut fixture.app);
     fixture.git.refuse_next_request();
 
     fixture.app.set_env_open(true);
@@ -7196,12 +7198,21 @@ fn a_refused_check_shows_why_on_the_card() {
         panic!("the refused check is not shown");
     };
     assert!(reason.contains("memory git refused"), "{reason}");
+
+    // The refused check drew its id: the next one carries the one after it.
+    fixture.app.set_env_open(false);
+    fixture.app.set_env_open(true);
+    assert_eq!(
+        only_request(&fixture.git.answer()),
+        GitRequestId(before.0 + 2)
+    );
 }
 
 #[test]
 fn a_turn_end_whose_recheck_is_refused_shows_why_on_the_card() {
     let (mut fixture, _dir) = checked_worktree(on("feat/x"));
     let session = fixture.app.current_session().unwrap();
+    let before = next_git_id(&mut fixture.app);
     fixture.git.refuse_next_request();
 
     send(
@@ -7211,6 +7222,17 @@ fn a_turn_end_whose_recheck_is_refused_shows_why_on_the_card() {
     );
 
     assert!(matches!(git_card(&fixture).live, crate::LiveGit::Failed(_)));
+
+    // The refused check drew its id: the next one carries the one after it.
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(
+        only_request(&fixture.git.answer()),
+        GitRequestId(before.0 + 2)
+    );
 }
 
 #[test]

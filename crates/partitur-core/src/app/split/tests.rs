@@ -17,14 +17,15 @@ use crate::app::split::{Approval, ChildChoice};
 use crate::app::{App, AppError};
 use crate::ids::ProposalId;
 
-use crate::app::test_support::disk_chain;
+use crate::app::test_support::{disk_chain, next_git_id, only_request};
 use crate::backend::{
     AgentUpdate, ApprovedChild, BackendEvent, ChildOutcome, Decision, PromptContent, StopReason,
     TurnOrigin,
 };
 use crate::git::Head;
 use crate::ids::{
-    BackendId, BackendSessionId, ConfigId, ConfigValueId, ProjectId, RequestId, SessionId,
+    BackendId, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, ProjectId, RequestId,
+    SessionId,
 };
 use crate::instructions::inject;
 use crate::orchestrator::{PROPOSAL_RECORDED, children_started_prompt};
@@ -2156,6 +2157,7 @@ fn a_child_whose_repository_cannot_be_read_says_why() {
 #[test]
 fn a_reading_git_cannot_queue_fails_its_children() {
     let mut split = git_split(&["api", "web"]);
+    let before = next_git_id(&mut split.fixture.app);
     split.fixture.git.refuse_next_request();
 
     let checks = split.check(&[worktree_in("api", "feat/x")]);
@@ -2166,6 +2168,13 @@ fn a_reading_git_cannot_queue_fails_its_children() {
             "cannot read the git state of api: git is unavailable: memory git refused the request"
                 .into()
         )]
+    );
+
+    // The refused reading drew its id: the next reading carries the one after it.
+    split.check(&[worktree_in("api", "feat/x")]);
+    assert_eq!(
+        only_request(&split.fixture.git.answer()),
+        GitRequestId(before.0 + 2)
     );
 }
 
@@ -2766,6 +2775,7 @@ fn a_run_that_fails_after_the_reading_stops_the_approval() {
     split.checked(&children);
     split.approve(&children).unwrap();
     let events = split.fixture.git.answer();
+    let before = next_git_id(&mut split.fixture.app);
     split.fixture.git.refuse_next_request();
     for event in events {
         split.fixture.app.apply_git_event(event).unwrap();
@@ -2776,6 +2786,13 @@ fn a_run_that_fails_after_the_reading_stops_the_approval() {
         Some("git is unavailable: memory git refused the request".into())
     );
     assert_eq!(split.fixture.git.waiting(), 0);
+
+    // The refused run drew its id: the next request carries the one after it.
+    split.check(&children);
+    assert_eq!(
+        only_request(&split.fixture.git.answer()),
+        GitRequestId(before.0 + 2)
+    );
 }
 
 #[test]
@@ -2783,6 +2800,7 @@ fn a_reading_git_cannot_queue_refuses_the_approval() {
     let mut split = git_split(&["api", "web"]);
     let children = [worktree_in("api", "feat/x")];
     split.checked(&children);
+    let before = next_git_id(&mut split.fixture.app);
     split.fixture.git.refuse_next_request();
 
     let refused = split.approve(&children);
@@ -2790,6 +2808,11 @@ fn a_reading_git_cannot_queue_refuses_the_approval() {
     assert!(matches!(refused, Err(AppError::Git(_))), "{refused:?}");
     assert_eq!(split.approval(), None);
     assert_eq!(split.approve(&children).unwrap(), Approval::Pending);
+    // The refused reading drew its id: the next one carries the one after it.
+    assert_eq!(
+        only_request(&split.fixture.git.answer()),
+        GitRequestId(before.0 + 2)
+    );
 }
 
 #[test]
@@ -2952,6 +2975,7 @@ fn an_undo_git_cannot_queue_names_every_repository() {
         split.fixture.app.apply_git_event(event).unwrap();
     }
     let events = split.fixture.git.answer();
+    let before = next_git_id(&mut split.fixture.app);
     split.fixture.git.refuse_next_request();
 
     let failed: Vec<AppError> = events
@@ -2963,6 +2987,13 @@ fn an_undo_git_cannot_queue_names_every_repository() {
         panic!("{failed:?}");
     };
     assert_eq!(repository, "api, web");
+
+    // The refused undo drew its id: the next request carries the one after it.
+    split.check(&children);
+    assert_eq!(
+        only_request(&split.fixture.git.answer()),
+        GitRequestId(before.0 + 2)
+    );
 }
 
 #[test]

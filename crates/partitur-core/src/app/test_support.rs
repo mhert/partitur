@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
+use crate::GitEvent;
 use crate::Role;
 use crate::app::live::TranscriptState;
 use crate::app::scheduler::Generated;
@@ -32,7 +33,7 @@ use crate::backend::{
     TurnOrigin,
 };
 use crate::ids::{
-    BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, PermissionId,
+    BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, PermissionId,
     PermissionOptionId, ProjectId, ProposalId, RepositoryId, RequestId, SessionId, ToolCallId,
 };
 use crate::orchestrator::{child_result_prompt, title_proposal_prompt};
@@ -48,6 +49,25 @@ use crate::tool_call::{PartiturTool, SessionTool, ToolCall};
 use crate::transcript::{Entry, Transcript};
 use crate::view_model::SessionNode;
 use crate::workflow::{RECORDED, bmad_v6_12};
+
+/// Draws the next id of the git request sequence of `app` without queueing anything, to tell
+/// where the sequence stands. A test that expects one request to be refused calls this before it,
+/// and expects the request after the refused one to carry the id two past the one returned,
+/// because the refused request drew the one in between.
+pub(crate) fn next_git_id(app: &mut App) -> GitRequestId {
+    let request = app.git_work.hold(&mut app.ids, Vec::new());
+    app.git_work.finish(request);
+    request
+}
+
+/// The id of the one request `events` answer, the way a test reads the id the fake recorded for
+/// a request it queued.
+pub(crate) fn only_request(events: &[GitEvent]) -> GitRequestId {
+    let [event] = events else {
+        panic!("expected the answer to one request: {events:?}");
+    };
+    event.request()
+}
 
 /// An app over the in-memory fakes, with the fakes it was loaded with.
 pub(crate) struct Fixture {
