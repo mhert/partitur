@@ -171,7 +171,7 @@ impl App {
                 title: line.title.clone(),
                 repository: line.repository.name.clone(),
                 loading: line.offer.is_none(),
-                busy: self.git_work.is_busy(&line.repository.path),
+                busy: self.git_queue.is_busy(&line.repository.path),
                 worktree: line.offer.as_ref().and_then(|offer| offer.worktree.clone()),
                 branch: line.offer.as_ref().and_then(|offer| offer.branch.clone()),
             })
@@ -205,10 +205,7 @@ impl App {
         let work = Work::CleanupCheck {
             session: session.clone(),
         };
-        let request = self
-            .git_work
-            .query(&*self.git, &mut self.ids, work, queries)
-            .ok();
+        let request = self.git_query(work, queries).ok();
         if request.is_none() {
             for line in &mut lines {
                 line.offer = Some(Offer::default());
@@ -322,7 +319,7 @@ impl App {
             if removing.worktree.is_none() && removing.branch.is_none() {
                 continue;
             }
-            if self.git_work.is_busy(&line.repository.path) {
+            if self.git_queue.is_busy(&line.repository.path) {
                 let repository = line.repository.name.clone();
                 let reason = format!("{repository} is busy with another branch change");
                 failures.push(AppError::CleanupKept { repository, reason });
@@ -345,10 +342,7 @@ impl App {
             let held = vec![removal.repository.path.clone()];
             let queries = removal_queries(&removal);
             let work = Work::RemoveCheck(removal);
-            if let Err(error) =
-                self.git_work
-                    .query_holding(&*self.git, &mut self.ids, work, queries, held)
-            {
+            if let Err(error) = self.git_query_holding(work, queries, held) {
                 failures.push(AppError::Cleanup { repository, error });
             }
         }
@@ -425,7 +419,7 @@ impl App {
                 project: removal.project.clone(),
                 repository: repository.clone(),
             };
-            if let Err(error) = self.git_work.run(&*self.git, &mut self.ids, work, steps) {
+            if let Err(error) = self.git_run(work, steps) {
                 if kept.is_empty() {
                     return Err(AppError::Cleanup { repository, error });
                 }

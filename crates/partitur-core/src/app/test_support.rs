@@ -55,8 +55,8 @@ use crate::workflow::{RECORDED, bmad_v6_12};
 /// and expects the request after the refused one to carry the id two past the one returned,
 /// because the refused request drew the one in between.
 pub(crate) fn next_git_id(app: &mut App) -> GitRequestId {
-    let request = app.git_work.hold(&mut app.ids, Vec::new());
-    app.git_work.finish(request);
+    let request = app.git_queue.hold(Vec::new(), &mut app.ids);
+    app.git_queue.finished(request);
     request
 }
 

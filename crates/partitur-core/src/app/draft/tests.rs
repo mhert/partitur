@@ -2050,10 +2050,7 @@ fn keep_busy(fixture: &mut Fixture, repository: &Path) {
     };
     fixture
         .app
-        .git_work
-        .run(
-            &fixture.git,
-            &mut fixture.app.ids,
+        .git_run(
             Work::Undo {
                 repositories: vec!["api".into()],
             },
@@ -3459,7 +3456,7 @@ fn create_goes_on_once_the_folder_it_asked_about_is_answered_after_the_reading()
     };
     assert!(!made(&fixture));
     // The repository stays busy while the reading waits.
-    assert!(fixture.app.git_work.is_busy(&api));
+    assert!(fixture.app.git_queue.is_busy(&api));
     answer_files(&mut fixture);
     assert!(settle(&mut fixture.app, &fixture.git).is_empty());
 
@@ -3488,12 +3485,12 @@ fn cancelling_a_create_that_waits_for_its_folder_frees_the_repository() {
     let (_dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
     assert_eq!(fixture.app.create_from_draft().unwrap(), Created::Pending);
     assert!(settle(&mut fixture.app, &fixture.git).is_empty());
-    assert!(fixture.app.git_work.is_busy(&api));
+    assert!(fixture.app.git_queue.is_busy(&api));
 
     fixture.app.discard_draft().unwrap();
     answer_files(&mut fixture);
 
-    assert!(!fixture.app.git_work.is_busy(&api));
+    assert!(!fixture.app.git_queue.is_busy(&api));
     assert!(
         !fixture
             .git

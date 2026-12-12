@@ -358,13 +358,7 @@ impl App {
             .flatten()
             .filter_map(|planned| planned.make.new_worktree().map(Path::to_path_buf))
             .collect();
-        let request = self.git_work.query_holding(
-            &*self.git,
-            &mut self.ids,
-            Work::ApprovalCheck(approving),
-            read,
-            held,
-        )?;
+        let request = self.git_query_holding(Work::ApprovalCheck(approving), read, held)?;
         let checking = worktrees
             .iter()
             .map(|worktree| self.ask_folder_now(worktree))
@@ -521,7 +515,7 @@ impl App {
             if let Some(repository) = child_repository(&project, &child.repository)
                 && !split.reads.contains_key(&repository.path)
                 && !unread.contains(&repository.path)
-                && !self.git_work.is_busy(&repository.path)
+                && !self.git_queue.is_busy(&repository.path)
             {
                 unread.push(repository.path.clone());
             }
@@ -532,15 +526,14 @@ impl App {
                 proposal: proposal.clone(),
                 repositories: unread.clone(),
             };
-            let state = match self
-                .git_work
-                .query(&*self.git, &mut self.ids, work, queries)
-            {
+            let state = match self.git_query(work, queries) {
                 Ok(request) => RepoState::Loading(request),
                 Err(error) => RepoState::Failed(error.to_string()),
             };
-            for repository in unread {
-                split.reads.insert(repository, state.clone());
+            if let Some(split) = self.splits.get_mut(proposal) {
+                for repository in unread {
+                    split.reads.insert(repository, state.clone());
+                }
             }
         }
         let checked = self.checked(&project, &settings, proposal, children);
@@ -643,7 +636,7 @@ impl App {
                 },
             })
             .collect();
-        let busy = |repository: &Path| self.git_work.is_busy(repository);
+        let busy = |repository: &Path| self.git_queue.is_busy(repository);
         let exists = |folder: &Path| self.folders.exists(folder);
         let context = Context {
             sessions: &self.sessions,
@@ -693,7 +686,7 @@ impl App {
             return;
         };
         if !split.checking.is_empty() {
-            let hold = self.git_work.hold(&mut self.ids, pressed.repositories());
+            let hold = self.git_hold(pressed.repositories());
             if let Some(split) = self.splits.get_mut(&proposal) {
                 split.checked = Some((pressed, answers, hold));
             }
@@ -720,7 +713,7 @@ impl App {
         };
         let (steps, fetches) = split_steps(&approving.plans);
         let work = Work::Approve { approving, fetches };
-        match self.git_work.run(&*self.git, &mut self.ids, work, steps) {
+        match self.git_run(work, steps) {
             Ok(request) => {
                 if let Some(split) = self.splits.get_mut(&proposal) {
                     split.approving = Some(request);

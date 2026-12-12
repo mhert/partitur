@@ -1036,7 +1036,7 @@ fn deleting_queues_only_what_was_checked_and_by_force() {
     assert!(fixture.app.tree().projects[0].sessions.is_empty());
     assert!(fixture.app.cleanup(&id).is_empty());
     assert!(cleaning(&fixture.app));
-    assert!(fixture.app.git_work.is_busy(&fixture.api));
+    assert!(fixture.app.git_queue.is_busy(&fixture.api));
     assert_eq!(
         fixture.git.calls()[3..],
         [
@@ -1046,7 +1046,7 @@ fn deleting_queues_only_what_was_checked_and_by_force() {
     );
     assert!(fixture.settle().is_empty());
     assert!(!cleaning(&fixture.app));
-    assert!(!fixture.app.git_work.is_busy(&fixture.api));
+    assert!(!fixture.app.git_queue.is_busy(&fixture.api));
     assert_eq!(steps(&fixture.git), [remove_worktree(&fixture.api, &wt)]);
     let info = fixture.git.repository(&fixture.api).unwrap();
     assert_eq!(info.worktrees.len(), 1);
@@ -1165,7 +1165,7 @@ fn a_removal_git_cannot_queue_is_reported() {
     );
     assert!(steps(&fixture.git).is_empty());
     assert!(!cleaning(&fixture.app));
-    assert!(!fixture.app.git_work.is_busy(&fixture.api));
+    assert!(!fixture.app.git_queue.is_busy(&fixture.api));
     // The refused removal drew its id: the next request carries the one after it.
     assert_eq!(unrelated_request(&mut fixture), GitRequestId(before.0 + 2));
 }

@@ -175,10 +175,7 @@ impl App {
             session: session.clone(),
         };
         let queries = vec![GitQuery::Head(found.cwd.clone())];
-        if let Err(error) = self
-            .git_work
-            .query(&*self.git, &mut self.ids, work, queries)
-        {
+        if let Err(error) = self.git_query(work, queries) {
             let note =
                 TranscriptRecord::Notice(format!("could not read the start commit: {error}"));
             self.apply_update(session, &note)?;
@@ -250,9 +247,7 @@ impl App {
             summary,
             earlier: Vec::new(),
         };
-        let request = self
-            .git_work
-            .query(&*self.git, &mut self.ids, work, queries)?;
+        let request = self.git_query(work, queries)?;
         let pending = PendingReview {
             request,
             reply: Arc::clone(reply),
@@ -306,10 +301,7 @@ impl App {
                 summary,
                 earlier: answers,
             };
-            return match self
-                .git_work
-                .query(&*self.git, &mut self.ids, work, vec![query])
-            {
+            return match self.git_query(work, vec![query]) {
                 Ok(request) => {
                     pending.request = request;
                     self.review_requests.insert(session.clone(), pending);
@@ -672,9 +664,7 @@ impl App {
             session: session.clone(),
             scope: scope.clone(),
         };
-        let request = self
-            .git_work
-            .query(&*self.git, &mut self.ids, work, queries)?;
+        let request = self.git_query(work, queries)?;
         self.review_load = Some(ReviewLoad {
             session,
             review: review.id,

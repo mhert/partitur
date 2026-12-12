@@ -2449,7 +2449,7 @@ fn approve_with_the_folders_answered_last(split: &mut GitSplit, children: &[Chil
     assert!(split.children().is_empty());
     // The repositories stay busy while the reading waits.
     let api = split.path("api");
-    assert!(split.fixture.app.git_work.is_busy(&api));
+    assert!(split.fixture.app.git_queue.is_busy(&api));
     answer_files(&mut split.fixture);
     assert!(split.settle().is_empty());
 }
@@ -2476,7 +2476,7 @@ fn an_approval_refuses_a_worktree_folder_made_after_the_check_even_answered_last
     );
     assert!(split.children().is_empty());
     assert!(split.undecided());
-    assert!(!split.fixture.app.git_work.is_busy(&split.path("api")));
+    assert!(!split.fixture.app.git_queue.is_busy(&split.path("api")));
 }
 
 #[test]
@@ -2493,14 +2493,14 @@ fn deleting_an_orchestrator_whose_approval_waits_frees_its_repositories() {
     assert_eq!(approval, Approval::Pending);
     assert!(settle(&mut split.fixture.app, &split.fixture.git).is_empty());
     let api = split.path("api");
-    assert!(split.fixture.app.git_work.is_busy(&api));
+    assert!(split.fixture.app.git_queue.is_busy(&api));
     assert!(split.fixture.app.holds_anything_for(&split.parent));
 
     split.fixture.app.delete(split.parent.clone(), &[]).unwrap();
     answer_files(&mut split.fixture);
 
     assert!(!split.fixture.app.holds_anything_for(&split.parent));
-    assert!(!split.fixture.app.git_work.is_busy(&api));
+    assert!(!split.fixture.app.git_queue.is_busy(&api));
     let owner = crate::app::folders::Owner::Proposal(split.id.clone());
     assert!(!split.fixture.app.folders.shows(&owner));
 }

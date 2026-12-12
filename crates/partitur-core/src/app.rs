@@ -174,6 +174,7 @@ mod draft;
 mod env_git;
 mod files_ask;
 mod folders;
+mod git_queue;
 mod git_work;
 mod ids;
 mod live;
@@ -431,6 +432,8 @@ pub struct App {
     review_load: Option<review::ReviewLoad>,
     /// The git requests queued and not answered yet, with what each was made for.
     git_work: GitWork,
+    /// The git requests in flight and holds, with the repositories each keeps busy.
+    git_queue: git_queue::GitQueue,
     /// The projects, open and closed, in the order they were first opened.
     projects: Vec<Project>,
     /// The sessions of every project, in the order they were created. A closed project's
@@ -618,6 +621,7 @@ impl App {
             workspace_reports: HashMap::new(),
             review_load: None,
             git_work: GitWork::default(),
+            git_queue: git_queue::GitQueue::default(),
             projects,
             sessions,
             live: HashMap::new(),
@@ -965,13 +969,6 @@ impl App {
         self.deleted.extend(family.iter().cloned());
     }
 
-    /// Frees the repositories `hold` kept busy.
-    fn release(&mut self, hold: crate::ids::GitRequestId) {
-        if let Some((_, freed)) = self.git_work.finish(hold) {
-            self.forget_failed_reads(&freed);
-        }
-    }
-
     /// Whether anything `App` keeps per session still mentions `session`: the session list,
     /// its live entry, the requests, permissions and splits made for it, the git readings
     /// asked for its Env tab or delete sheet, the draft whose warm session it is, its unsent
@@ -1001,7 +998,7 @@ impl App {
                 .proposals()
                 .any(|proposal| !self.splits.contains_key(proposal))
             || self
-                .git_work
+                .git_queue
                 .holds()
                 .any(|hold| !owned_holds.contains(&hold))
     }
@@ -2285,10 +2282,10 @@ impl App {
     /// [`AppError::Cleanup`] when a removal cannot be queued or fails, and
     /// [`AppError::CleanupKept`] when a checked worktree or branch was kept.
     pub fn apply_git_event(&mut self, event: GitEvent) -> Result<(), AppError> {
-        let finished = self.git_work.finish(event.request()).map(|(work, freed)| {
+        if let Some(freed) = self.git_queue.finished(event.request()) {
             self.forget_failed_reads(&freed);
-            work
-        });
+        }
+        let finished = self.git_work.take(event.request());
         let applied = match (finished, event) {
             (Some(Work::DraftInspect), GitEvent::Answered { request, answers }) => {
                 self.draft_inspected(request, answers);
@@ -2422,12 +2419,7 @@ impl App {
             }
         }
         let named = named.join(", ");
-        match self.git_work.run(
-            &*self.git,
-            &mut self.ids,
-            Work::Undo { repositories },
-            steps,
-        ) {
+        match self.git_run(Work::Undo { repositories }, steps) {
             Ok(_) => Ok(()),
             Err(error) => Err(AppError::Undo {
                 repository: named,
