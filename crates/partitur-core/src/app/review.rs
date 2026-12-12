@@ -361,7 +361,7 @@ impl App {
         let rewritten = base != round_start;
         self.close_review(session, ReviewDecision::Superseded, Decider::User)?;
         let review = OpenReview {
-            id: ReviewId::new(),
+            id: self.ids.review(),
             from: base,
             to: head,
             summary,

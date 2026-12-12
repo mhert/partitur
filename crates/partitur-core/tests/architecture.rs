@@ -5,7 +5,7 @@
 //! a module under `app/` that is not a router or a test names no port, no concrete port type,
 //! no clock, no way to make a session id or read the time, and not `App`. It also fails a
 //! component that names `files_owner`, `git_owner` or `forget_git`; only `ids.rs` is exempt from
-//! those three, and from `SessionId::new` and `ProjectId::new`.
+//! those three, and from `SessionId::new`, `ProjectId::new` and `ReviewId::new`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -73,11 +73,12 @@ const UNCONVERTED: &[&str] = &[
 /// to `app/`. It is the one module that may name the constructors in [`ID_ALLOCATOR_MAY`].
 const ID_ALLOCATOR: &str = "ids.rs";
 
-/// The forbidden names and paths the allocator may use: the constructors of session and project
-/// ids and the methods that take an owner out of its own tables.
+/// The forbidden names and paths the allocator may use: the constructors of session, project and
+/// review ids and the methods that take an owner out of its own tables.
 const ID_ALLOCATOR_MAY: &[&str] = &[
     "SessionId::new",
     "ProjectId::new",
+    "ReviewId::new",
     "files_owner",
     "git_owner",
     "forget_git",
@@ -243,12 +244,13 @@ fn a_component_that_makes_a_random_id_is_caught() {
     }
 }
 
-/// The allocator may make session and project ids, but no other random id, and still not read
-/// the clock or name a port.
+/// The allocator may make session, project and review ids, but no other random id, and still not
+/// read the clock or name a port.
 #[test]
-fn the_allocator_may_only_make_session_and_project_ids() {
+fn the_allocator_may_only_make_session_project_and_review_ids() {
     assert!(broken_in(ID_ALLOCATOR, "let id = SessionId::new();").is_empty());
     assert!(broken_in(ID_ALLOCATOR, "ProjectId::new()").is_empty());
+    assert!(broken_in(ID_ALLOCATOR, "ReviewId::new()").is_empty());
     assert_eq!(
         broken_in(ID_ALLOCATOR, "ProposalId::new()"),
         vec!["ProposalId::new"]
@@ -258,6 +260,10 @@ fn the_allocator_may_only_make_session_and_project_ids() {
         vec!["Instant::now"]
     );
     assert_eq!(broken_in(ID_ALLOCATOR, "impl App {"), vec!["App"]);
+    assert_eq!(
+        broken_in("other.rs", "let id = ReviewId::new();"),
+        vec!["ReviewId::new"]
+    );
     assert_eq!(
         broken_in("other.rs", "let id = SessionId::new();"),
         vec!["SessionId::new"]

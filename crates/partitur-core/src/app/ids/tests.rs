@@ -65,6 +65,13 @@ fn session_ids_differ() {
 }
 
 #[test]
+fn a_review_id_is_drawn_from_the_allocator() {
+    let mut ids = Ids::new();
+
+    assert_ne!(ids.review(), ids.review());
+}
+
+#[test]
 fn project_ids_differ() {
     let mut ids = Ids::new();
 

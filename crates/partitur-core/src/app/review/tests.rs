@@ -256,6 +256,23 @@ fn a_start_commit_read_after_a_review_opened_keeps_the_state() {
 }
 
 #[test]
+fn a_start_commit_answer_for_a_session_deleted_meanwhile_changes_nothing() {
+    let mut family = family();
+    family.fixture.git.set_head(&api_folder(&family), "abc");
+    let parent = family.parent.clone();
+    let child = approve_child(&mut family, ReviewMode::EachUnit);
+
+    // A child goes with its orchestrator.
+    family.fixture.app.delete(parent, &[]).unwrap();
+    let errors = settle(&mut family.fixture.app, &family.fixture.git);
+
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(family.fixture.app.session(&child).is_err());
+    assert!(!family.fixture.store.has_records(&child));
+    assert!(family.fixture.app.ids.owns_no_git());
+}
+
+#[test]
 fn an_answer_that_names_no_answer_is_an_error() {
     let mut family = family();
     let child = family.child.clone();
@@ -936,6 +953,133 @@ mod request {
             .unwrap();
 
         assert_eq!(state(&family, &session).open, None);
+    }
+
+    #[test]
+    fn a_newer_request_git_refuses_leaves_the_older_one_waiting() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        git_knows(&family, &session, "h1", "base", "base");
+        let older = request(&mut family.fixture, &session, "Older");
+        family.fixture.git.refuse_next_request();
+        let newer = RecordingReply::new();
+
+        let refused = family.fixture.app.call_tool(crate::tool_call::ToolCall {
+            session: session.clone(),
+            tool: PartiturTool::RequestReview {
+                summary: "Newer".into(),
+            },
+            reply: newer.clone(),
+        });
+
+        assert!(matches!(refused, Err(AppError::Git(_))), "{refused:?}");
+        assert!(matches!(newer.answers().as_slice(), [Err(_)]));
+        assert_eq!(older.answers(), []);
+        assert!(settle(&mut family.fixture.app, &family.fixture.git).is_empty());
+
+        // The older request was answered by its own git answer.
+        assert_eq!(older.answers().len(), 1);
+        assert!(older.answers()[0].is_ok());
+        assert_eq!(newer.answers().len(), 1);
+        assert_eq!(state(&family, &session).open.unwrap().summary, "Older");
+        assert!(family.fixture.app.ids.owns_no_git());
+    }
+
+    #[test]
+    fn a_newer_request_ignores_the_answer_of_the_older_ones_second_reading() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("gone"));
+        let folder = folder(&family.fixture, &session);
+        family.fixture.git.set_head(&folder, "h1");
+        family
+            .fixture
+            .git
+            .set_merge_base(&folder, "HEAD^", "HEAD", "parent");
+        let older = request(&mut family.fixture, &session, "Older");
+        // The first reading found no merge base: the second one is queued and waits.
+        assert_eq!(answer_once(&mut family), 1);
+        assert_eq!(older.answers(), []);
+
+        let newer = request(&mut family.fixture, &session, "Newer");
+        assert_eq!(
+            older.answers(),
+            refused("superseded by a newer request_review")
+        );
+        assert!(settle(&mut family.fixture.app, &family.fixture.git).is_empty());
+
+        assert_eq!(older.answers().len(), 1);
+        assert_eq!(newer.answers().len(), 1);
+        assert!(newer.answers()[0].is_ok());
+        let reviewed = state(&family, &session);
+        assert_eq!(reviewed.rounds, 1);
+        assert_eq!(reviewed.open.unwrap().summary, "Newer");
+        assert!(family.fixture.app.ids.owns_no_git());
+    }
+
+    #[test]
+    fn a_refused_second_reading_leaves_no_owner_and_no_pending_request() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("gone"));
+        let folder = folder(&family.fixture, &session);
+        family.fixture.git.set_head(&folder, "h1");
+        let reply = request(&mut family.fixture, &session, "Done");
+        let events = family.fixture.git.answer();
+        let before = next_git_id(&mut family.fixture.app);
+        family.fixture.git.refuse_next_request();
+
+        let results: Vec<_> = events
+            .iter()
+            .cloned()
+            .map(|event| family.fixture.app.apply_git_event(event))
+            .collect();
+
+        assert!(
+            matches!(results.as_slice(), [Err(AppError::Git(_))]),
+            "{results:?}"
+        );
+        assert!(matches!(reply.answers().as_slice(), [Err(text)] if text.contains("refused")));
+        assert_eq!(state(&family, &session).open, None);
+        assert_eq!(family.fixture.git.waiting(), 0);
+        assert!(family.fixture.app.ids.owns_no_git());
+
+        // The first answer arriving again, and an answer of the refused request, change nothing
+        // and answer the call no second time.
+        family
+            .fixture
+            .app
+            .apply_git_event(events[0].clone())
+            .unwrap();
+        family
+            .fixture
+            .app
+            .apply_git_event(GitEvent::Answered {
+                request: GitRequestId(before.0 + 1),
+                answers: Vec::new(),
+            })
+            .unwrap();
+        assert_eq!(reply.answers().len(), 1);
+        assert_eq!(state(&family, &session).open, None);
+        assert!(family.fixture.app.ids.owns_no_git());
+    }
+
+    #[test]
+    fn an_answer_that_arrives_twice_answers_the_call_once() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        git_knows(&family, &session, "h1", "base", "base");
+        let reply = request(&mut family.fixture, &session, "Done");
+        let events = family.fixture.git.answer();
+
+        for event in events.iter().chain(&events).cloned() {
+            family.fixture.app.apply_git_event(event).unwrap();
+        }
+
+        assert_eq!(reply.answers().len(), 1);
+        assert!(reply.answers()[0].is_ok());
+        let reviewed = state(&family, &session);
+        assert_eq!(reviewed.rounds, 1);
+        assert_eq!(reviewed.open.unwrap().summary, "Done");
+        assert!(family.fixture.app.ids.owns_no_git());
     }
 
     #[test]
@@ -2234,6 +2378,244 @@ mod load {
 
         assert_eq!(content(&family), ReviewContent::Loading);
         assert!(family.fixture.app.review_load.as_ref().unwrap().session == session);
+    }
+
+    #[test]
+    fn a_load_the_port_refuses_leaves_the_load_the_tab_had() {
+        let mut family = family();
+        let session = open(&mut family);
+        let dir = folder(&family.fixture, &session);
+        family
+            .fixture
+            .git
+            .set_diff(&dir, Some("base"), "h1", diff(vec![file("round.rs", 1, 0)]));
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+        // The load still waits for git when another one is refused.
+        family.fixture.git.refuse_next_request();
+        let refused = family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Commit("c1".into()));
+        assert!(matches!(refused, Err(AppError::Git(_))), "{refused:?}");
+        let view = family.fixture.app.review_view().unwrap();
+        assert_eq!(view.scope, ReviewScope::Round);
+        assert_eq!(view.content, ReviewContent::Loading);
+
+        settle_all(&mut family);
+        let loaded = content(&family);
+        let ReviewContent::Loaded { diff, .. } = &loaded else {
+            panic!("not loaded");
+        };
+        assert_eq!(diff.files[0].path, "round.rs");
+
+        // A loaded tab stays loaded when the next load is refused.
+        family.fixture.git.refuse_next_request();
+        let refused = family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::SinceApproval);
+        assert!(matches!(refused, Err(AppError::Git(_))), "{refused:?}");
+        let view = family.fixture.app.review_view().unwrap();
+        assert_eq!(view.scope, ReviewScope::Round);
+        assert_eq!(view.content, loaded);
+        assert!(family.fixture.app.ids.owns_no_git());
+    }
+
+    #[test]
+    fn a_retry_the_port_refuses_keeps_the_failure_the_tab_showed() {
+        let mut family = family();
+        let session = open(&mut family);
+        let dir = folder(&family.fixture, &session);
+        family.fixture.git.fail_next(GitOp::Diff, &dir);
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+        settle_all(&mut family);
+        let failed = content(&family);
+        assert!(matches!(failed, ReviewContent::Failed(_)));
+        family.fixture.git.refuse_next_request();
+
+        let refused = family.fixture.app.retry_review();
+
+        assert!(matches!(refused, Err(AppError::Git(_))), "{refused:?}");
+        assert_eq!(content(&family), failed);
+        assert_eq!(family.fixture.git.waiting(), 0);
+        assert!(family.fixture.app.ids.owns_no_git());
+    }
+
+    #[test]
+    fn a_root_commit_retry_the_port_refuses_shows_the_refusal() {
+        let mut family = family();
+        let session = open(&mut family);
+        let dir = folder(&family.fixture, &session);
+        family.fixture.git.fail_next(GitOp::Diff, &dir);
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Commit("c1".into()))
+            .unwrap();
+        let events = family.fixture.git.answer();
+        family.fixture.git.refuse_next_request();
+        for event in events {
+            family.fixture.app.apply_git_event(event).unwrap();
+        }
+
+        let ReviewContent::Failed(text) = content(&family) else {
+            panic!("not failed");
+        };
+        assert!(text.contains("refused"), "{text}");
+        assert_eq!(family.fixture.git.waiting(), 0);
+        assert!(family.fixture.app.ids.owns_no_git());
+    }
+
+    #[test]
+    fn a_root_commit_retry_for_a_deleted_session_asks_git_nothing() {
+        let mut family = family();
+        let session = open(&mut family);
+        let dir = folder(&family.fixture, &session);
+        family.fixture.git.fail_next(GitOp::Diff, &dir);
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Commit("c1".into()))
+            .unwrap();
+        let events = family.fixture.git.answer();
+
+        family.fixture.app.delete(session, &[]).unwrap();
+        for event in events {
+            family.fixture.app.apply_git_event(event).unwrap();
+        }
+
+        assert_eq!(family.fixture.git.waiting(), 0);
+        assert!(family.fixture.app.review_view().is_none());
+        assert!(family.fixture.app.ids.owns_no_git());
+    }
+
+    #[test]
+    fn an_answer_of_a_load_another_review_replaced_is_dropped() {
+        let mut family = family();
+        let session = open(&mut family);
+        let dir = folder(&family.fixture, &session);
+        family
+            .fixture
+            .git
+            .set_diff(&dir, Some("base"), "h1", diff(vec![file("one.rs", 1, 0)]));
+        family
+            .fixture
+            .git
+            .set_diff(&dir, Some("base"), "h2", diff(vec![file("two.rs", 1, 0)]));
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+        let older = family.fixture.git.answer();
+        // A newer review opens, and the tab loads that one in the same scope.
+        git_knows(&family, &session, "h2", "base", "base");
+        request(&mut family.fixture, &session, "Two");
+        settle_all(&mut family);
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+
+        for event in older {
+            family.fixture.app.apply_git_event(event).unwrap();
+        }
+
+        let view = family.fixture.app.review_view().unwrap();
+        assert_eq!(view.review.summary, "Two");
+        assert_eq!(view.content, ReviewContent::Loading);
+        settle_all(&mut family);
+        let ReviewContent::Loaded { diff, .. } = content(&family) else {
+            panic!("not loaded");
+        };
+        assert_eq!(diff.files[0].path, "two.rs");
+        assert!(family.fixture.app.ids.owns_no_git());
+    }
+
+    #[test]
+    fn an_answer_of_a_load_another_session_replaced_is_dropped() {
+        let mut family = family();
+        let first = open(&mut family);
+        let dir = folder(&family.fixture, &first);
+        family
+            .fixture
+            .git
+            .set_diff(&dir, Some("base"), "h1", diff(vec![file("first.rs", 1, 0)]));
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+        let older = family.fixture.git.answer();
+        let second = open(&mut family);
+        let dir = folder(&family.fixture, &second);
+        family.fixture.git.set_diff(
+            &dir,
+            Some("base"),
+            "h1",
+            diff(vec![file("second.rs", 1, 0)]),
+        );
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+
+        for event in older {
+            family.fixture.app.apply_git_event(event).unwrap();
+        }
+
+        assert_eq!(content(&family), ReviewContent::Loading);
+        settle_all(&mut family);
+        let ReviewContent::Loaded { diff, .. } = content(&family) else {
+            panic!("not loaded");
+        };
+        assert_eq!(diff.files[0].path, "second.rs");
+        assert!(family.fixture.app.ids.owns_no_git());
+    }
+
+    #[test]
+    fn a_load_answer_that_arrives_twice_changes_nothing() {
+        let mut family = family();
+        let session = open(&mut family);
+        let dir = folder(&family.fixture, &session);
+        family.fixture.git.set_diff(
+            &dir,
+            Some("base"),
+            "h1",
+            diff(vec![file("big.rs", 5_001, 0)]),
+        );
+        family
+            .fixture
+            .app
+            .show_review(None, ReviewScope::Round)
+            .unwrap();
+        let events = family.fixture.git.answer();
+        for event in events.clone() {
+            family.fixture.app.apply_git_event(event).unwrap();
+        }
+        family.fixture.app.expand_review_file(0);
+        let expanded = content(&family);
+        let ReviewContent::Loaded { collapsed, .. } = &expanded else {
+            panic!("not loaded");
+        };
+        assert_eq!(collapsed, &[false]);
+
+        for event in events {
+            family.fixture.app.apply_git_event(event).unwrap();
+        }
+
+        assert_eq!(content(&family), expanded);
+        assert!(family.fixture.app.ids.owns_no_git());
     }
 
     #[test]
