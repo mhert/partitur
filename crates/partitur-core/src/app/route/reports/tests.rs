@@ -526,6 +526,8 @@ fn a_git_port_that_cannot_queue_answers_the_error() {
     );
 }
 
+/// Pins the router dropping an answer whose id has no owner; the component's own case is tested
+/// directly in `src/app/reported/tests.rs`.
 #[test]
 fn an_answer_nobody_waits_for_changes_nothing() {
     let mut family = family();
@@ -541,6 +543,23 @@ fn an_answer_nobody_waits_for_changes_nothing() {
         .unwrap();
 
     assert!(reported(&family.fixture, &child).is_empty());
+}
+
+#[test]
+fn an_answer_that_arrives_twice_is_recorded_once() {
+    let mut family = family();
+    api_knows(&family, Vec::new());
+    let child = family.child.clone();
+    let reply = call(&mut family.fixture, &child, None, "feat/x", None);
+
+    for event in family.fixture.git.answer() {
+        family.fixture.app.apply_git_event(event.clone()).unwrap();
+        family.fixture.app.apply_git_event(event).unwrap();
+    }
+
+    assert_eq!(reply.answers(), ok("recorded"));
+    assert_eq!(reported(&family.fixture, &child), [kept("feat/x", None)]);
+    assert!(family.fixture.app.ids.owns_no_git());
 }
 
 #[test]

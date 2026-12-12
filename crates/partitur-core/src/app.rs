@@ -110,7 +110,10 @@
 //! that names `App`, a port trait, `Clock` or a concrete port type of the crate (`NoUpdates` and
 //! its like), or that contains `Instant::now` or the constructor of a random id (`SessionId::new`,
 //! `ProjectId::new`, `QuestionId::new`, `ProposalId::new`, `ReviewId::new`, and any other id made
-//! from a UUID) outside a comment; `ids.rs` alone may name the constructors it wraps. That is the
+//! from a UUID) outside a comment. It fails a component that names `files_owner`, `git_owner` or
+//! `forget_git` too, the methods that take a request's owner out of `Ids`. `ids.rs` alone may
+//! name `SessionId::new`, `ProjectId::new` and those three methods, and nothing else of the
+//! list. That is the
 //! naming half of rules 3 and 8, and the half of rule 3 on randomness and the clock. Its
 //! `UNCONVERTED` list names the modules that do not follow the rules yet; they are exempt, the
 //! list has a cap that is lowered with every entry removed and never raised, and it is empty at
@@ -120,8 +123,8 @@
 //! cannot tell a rule from routing, so review keeps that list; the test checks only that it has
 //! a cap it never exceeds and that every file on it exists. The other rules are kept by review
 //! and by the shape of the signatures. The table of rule 7 that tells which component an id
-//! belongs to is built for the files requests, and for the git requests of `WorkspaceReports`;
-//! the other git requests still go through `GitWork`.
+//! belongs to is built for the files requests and for the git requests; those not yet converted
+//! are owned by `Work` and resolved through `GitWork`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

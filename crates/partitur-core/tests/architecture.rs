@@ -3,7 +3,9 @@
 
 //! Checks the rules of `app.rs` ("How the app is built") that a scan of the sources can check:
 //! a module under `app/` that is not a router or a test names no port, no concrete port type,
-//! no clock, no way to make a session id or read the time, and not `App`.
+//! no clock, no way to make a session id or read the time, and not `App`. It also fails a
+//! component that names `files_owner`, `git_owner` or `forget_git`; only `ids.rs` is exempt from
+//! those three, and from `SessionId::new` and `ProjectId::new`.
 
 use std::fs;
 use std::path::{Path, PathBuf};

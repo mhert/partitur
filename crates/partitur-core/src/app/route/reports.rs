@@ -30,6 +30,8 @@ impl App {
         worktree: Option<PathBuf>,
         reply: &Arc<dyn ToolReply>,
     ) -> Result<Option<ToolAnswer>, AppError> {
+        // This repeats `App::session` and `App::project`: they borrow the whole `App`, while
+        // `ids` and `workspace_reports` are borrowed mutably here.
         let found = self
             .sessions
             .iter()
