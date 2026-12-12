@@ -41,6 +41,8 @@ pub(super) enum GitOwner {
     StartCommit,
     /// A reading a `request_review` call asked for.
     ReviewRequest,
+    /// The load of the Review tab's commits and diff.
+    ReviewLoad,
 }
 
 /// The last id drawn of each kind of request, and the owners of the files and git requests not

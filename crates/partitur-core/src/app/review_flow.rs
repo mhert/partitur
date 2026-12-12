@@ -134,7 +134,8 @@ pub(super) enum ReviewEffect {
         /// The answer.
         answer: ToolAnswer,
     },
-    /// Queue this second reading at git; the call goes on waiting for its answer.
+    /// Queue this reading at git: a start commit reading, the first reading of a call, or its
+    /// second, for which the call goes on waiting.
     Ask(GitAsk),
     /// Close an open review of `session` as superseded by the user, open `opening` with the
     /// time, and answer the call through `to` that it was requested.

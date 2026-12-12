@@ -8,12 +8,15 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::app::review_tab::Shown;
 use crate::app::test_support::stored_session;
 use crate::git::{Diff, FileDiff, FileStatus};
-use crate::ids::{ProjectId, ReviewId};
+use crate::ids::{ProjectId, ReviewId, SessionId};
 use crate::project::Project;
 use crate::record::TranscriptRecord;
+use crate::review::ReviewScope;
 use crate::session::{Fold, Role};
+use crate::view_model::ReviewContent;
 use crate::workflow::{WorkflowEvent, apply};
 
 /// A plain session in a project of its own, with no review state.
@@ -286,4 +289,125 @@ fn the_note_of_a_mode_is_its_instructions_or_the_off_note() {
         review_instructions(ReviewMode::EachUnit),
         review_instructions(ReviewMode::AtEnd)
     );
+}
+
+/// The tab's load of `review` of `session` in `scope`, showing `content`.
+fn load_of<'a>(
+    session: &'a SessionId,
+    review: &'a ReviewId,
+    scope: &'a ReviewScope,
+    content: &'a ReviewContent,
+) -> Shown<'a> {
+    Shown {
+        session,
+        review,
+        scope,
+        content,
+    }
+}
+
+#[test]
+fn the_view_shows_loading_for_a_review_no_load_is_for() {
+    let open = review("c2");
+    let mut reviewed = session();
+    reviewed.review_state = Some(state(Some(open.clone()), 1));
+    let failed = ReviewContent::Failed("down".into());
+    let commit = ReviewScope::Commit("c1".into());
+    let loading = |shown: Option<Shown<'_>>| {
+        let shows = view(&reviewed, None, shown).unwrap();
+        assert_eq!(shows.review, open);
+        assert_eq!(
+            (shows.scope, shows.content),
+            (ReviewScope::Round, ReviewContent::Loading)
+        );
+        assert!(needs_load(&reviewed, None, shown));
+    };
+
+    // No load at all, a load of another session and a load of a review the session does not
+    // have all leave the open review shown, loading.
+    loading(None);
+    let (other, foreign) = (SessionId::new(), ReviewId::new());
+    loading(Some(load_of(&other, &open.id, &commit, &failed)));
+    loading(Some(load_of(&reviewed.id, &foreign, &commit, &failed)));
+
+    // A load of the review shown shows its scope and content.
+    let shown = Some(load_of(&reviewed.id, &open.id, &commit, &failed));
+    let loaded = view(&reviewed, None, shown).unwrap();
+    assert_eq!(
+        (loaded.scope, loaded.content),
+        (commit.clone(), failed.clone())
+    );
+    assert!(!needs_load(&reviewed, None, shown));
+
+    // A session without a review shows no tab, and needs no load.
+    let bare = session();
+    assert_eq!(view(&bare, None, None), None);
+    assert!(!needs_load(&bare, None, None));
+}
+
+#[test]
+fn the_view_offers_since_approval_only_when_the_open_review_starts_elsewhere() {
+    let (first, open) = (review("c1"), review("c2"));
+    let log = history(&[
+        requested(&first),
+        closed(&first, ReviewDecision::Changes),
+        requested(&open),
+    ]);
+    let mut reviewed = session();
+    reviewed.review_state = Some(state(Some(open.clone()), 2));
+
+    // The approval starts where the open review does.
+    let view_now = view(&reviewed, Some(&log), None).unwrap();
+    assert!(!view_now.offers_since_approval);
+    assert_eq!(view_now.number, 2);
+    assert!(view_now.open);
+    assert_eq!(view_now.past, past(Some(&log)));
+
+    reviewed.review_state.as_mut().unwrap().approved_start = "a0".into();
+    assert!(
+        view(&reviewed, Some(&log), None)
+            .unwrap()
+            .offers_since_approval
+    );
+
+    // A review that is no longer open shows its own range only.
+    let (scope, content) = (ReviewScope::Round, ReviewContent::Loading);
+    let older = view(
+        &reviewed,
+        Some(&log),
+        Some(load_of(&reviewed.id, &first.id, &scope, &content)),
+    )
+    .unwrap();
+    assert_eq!(older.review, first);
+    assert!(!older.open);
+    assert_eq!(
+        older.decision,
+        Some((ReviewDecision::Changes, Decider::User))
+    );
+    assert!(!older.offers_since_approval);
+}
+
+#[test]
+fn a_review_opened_after_the_load_needs_a_load() {
+    let (first, second) = (review("c1"), review("c2"));
+    let mut reviewed = session();
+    reviewed.review_state = Some(state(Some(first.clone()), 1));
+    let (scope, content) = (ReviewScope::Round, ReviewContent::Loading);
+    let shown = Some(load_of(&reviewed.id, &first.id, &scope, &content));
+    assert!(!needs_load(&reviewed, None, shown));
+
+    // The first review closes and the second opens while the history loads: the load's review
+    // is not known, so the open one shows and needs a load.
+    reviewed.review_state = Some(state(Some(second.clone()), 2));
+    assert!(needs_load(&reviewed, None, shown));
+    assert_eq!(view(&reviewed, None, shown).unwrap().review, second);
+
+    // Once the history holds the first, the tab keeps showing the review its load is for.
+    let log = history(&[
+        requested(&first),
+        closed(&first, ReviewDecision::Superseded),
+        requested(&second),
+    ]);
+    assert!(!needs_load(&reviewed, Some(&log), shown));
+    assert_eq!(view(&reviewed, Some(&log), shown).unwrap().review, first);
 }

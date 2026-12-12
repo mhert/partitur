@@ -98,11 +98,12 @@
 //! the owner of each files request id it draws and gives it back once, when the answer
 //! arrives, so the router hands the answer to that owner alone (rule 7). A git request id has
 //! an owner too: `Work` for a request queued at the git port for the work `GitWork` records,
-//! `Hold` for a hold of the queue, and a component's own owner, such as `Reports`, for a
-//! request that component asked, which takes the answer itself. The entry leaves in one of two
-//! ways: `apply_git_event` takes it when the answer arrives, or the router forgets it for a
-//! request the port refused and for a hold when it is released. An answer for an id without an
-//! entry is dropped.
+//! `Hold` for a hold of the queue, and a component's own owner for a request that component
+//! asked, which takes the answer itself: `Reports` of `WorkspaceReports`, `StartCommit` and
+//! `ReviewRequest` of `ReviewFlow`, and `ReviewLoad` of `ReviewTab`. The entry leaves in one
+//! of two ways: `apply_git_event` takes it when the answer arrives, or the router forgets it
+//! for a request the port refused and for a hold when it is released. An answer for an id
+//! without an entry is dropped.
 //!
 //! # What the test checks
 //!
@@ -203,8 +204,8 @@ mod question;
 mod reported;
 mod resolution;
 mod resume;
-mod review;
 mod review_flow;
+mod review_tab;
 mod reviews;
 mod route;
 mod scheduler;
@@ -444,7 +445,7 @@ pub struct App {
     /// The `report_workspace` calls waiting for git, by the request that serves each.
     workspace_reports: reported::WorkspaceReports,
     /// The load of the Review tab's commits and diff, the latest one only.
-    review_load: Option<review::ReviewLoad>,
+    review_tab: review_tab::ReviewTab,
     /// The git requests queued and not answered yet, with what each was made for.
     git_work: GitWork,
     /// The git requests in flight and holds, with the repositories each keeps busy.
@@ -634,7 +635,7 @@ impl App {
             search_indexed: false,
             review_flow: review_flow::ReviewFlow::default(),
             workspace_reports: reported::WorkspaceReports::default(),
-            review_load: None,
+            review_tab: review_tab::ReviewTab::default(),
             git_work: GitWork::default(),
             git_queue: git_queue::GitQueue::default(),
             projects,
@@ -2316,6 +2317,10 @@ impl App {
             }
             Some(ids::GitOwner::StartCommit) => self.apply_start_commit(event),
             Some(ids::GitOwner::ReviewRequest) => self.apply_review_request(event),
+            Some(ids::GitOwner::ReviewLoad) => {
+                self.apply_review_load(event);
+                Ok(())
+            }
             Some(ids::GitOwner::Hold) | None => Ok(()),
         };
         self.refresh_draft();
@@ -2381,10 +2386,6 @@ impl App {
                 self.env_git_read(&session, &folder, request, answers);
                 Ok(())
             }
-            (Work::ReviewLoad { session, scope }, GitEvent::Answered { request, answers }) => {
-                self.review_load_read(&session, &scope, request, answers);
-                Ok(())
-            }
             (Work::CleanupCheck { session }, GitEvent::Answered { request, answers }) => {
                 self.cleanup_read(&session, request, answers);
                 Ok(())
@@ -2430,12 +2431,10 @@ impl App {
         let GitEvent::Answered { request, answers } = event else {
             return Ok(());
         };
-        // This repeats `App::session`: it borrows the whole `App`, while `ids` and
-        // `review_flow` are borrowed mutably here.
         let session = self
             .review_flow
             .session_of(request)
-            .and_then(|caller| self.sessions.iter().find(|found| &found.id == caller));
+            .and_then(|caller| session_in(&self.sessions, caller));
         match self
             .review_flow
             .answered(request, answers, session, &mut self.ids)
@@ -2905,10 +2904,7 @@ impl App {
     }
 
     fn session(&self, id: &SessionId) -> Result<&Session, AppError> {
-        self.sessions
-            .iter()
-            .find(|session| &session.id == id)
-            .ok_or_else(|| AppError::UnknownSession(id.clone()))
+        session_in(&self.sessions, id).ok_or_else(|| AppError::UnknownSession(id.clone()))
     }
 
     fn session_mut(&mut self, id: &SessionId) -> Result<&mut Session, AppError> {
@@ -3860,6 +3856,13 @@ impl App {
             sessions,
         });
     }
+}
+
+/// The session `id` among `sessions`, `None` when there is none. It is what `App::session`
+/// looks up, for a caller that borrows other fields of `App` mutably meanwhile, such as `ids`
+/// and a component: `App::session` borrows the whole `App`, which forbids that.
+fn session_in<'a>(sessions: &'a [Session], id: &SessionId) -> Option<&'a Session> {
+    sessions.iter().find(|session| &session.id == id)
 }
 
 /// Whether `session`, not left in a turn, waits for you at load: at an open gate, with a

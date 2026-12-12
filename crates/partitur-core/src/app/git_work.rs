@@ -19,7 +19,6 @@ use super::workspace::{Planned, workspace_of};
 use crate::git::Head;
 use crate::ids::{GitRequestId, ProjectId, ProposalId, SessionId};
 use crate::project::Repository;
-use crate::review::ReviewScope;
 use crate::session::Workspace;
 
 #[cfg(test)]
@@ -84,14 +83,6 @@ pub(super) enum Work {
         session: SessionId,
         /// The folder the session works in.
         folder: PathBuf,
-    },
-    /// Reading the commits and the diff of a review's `scope` for `session`'s Review tab. The
-    /// answer is shown only while it is the tab's latest load.
-    ReviewLoad {
-        /// The session whose tab asked.
-        session: SessionId,
-        /// The scope that was asked for.
-        scope: ReviewScope,
     },
     /// Reading what the delete sheet of `session` offers to remove. The answer goes to the
     /// sheet only while it still waits for this request.

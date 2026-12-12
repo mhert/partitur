@@ -2,16 +2,23 @@
 //! reviewed session gets, the review it waits at, the review the tab shows, its past reviews
 //! and which files of a diff start folded.
 //!
+//! The Review tab is offered for a session that is reviewed or has reviews from before, never
+//! for an orchestrator. It shows the review the tab's load is for, else the open one, else the
+//! latest. The UI asks [`needs_load`] whether the review shown has a load yet: it may open, or
+//! the history that holds it finish loading, while the tab shows. The reviews of a session are
+//! listed from its loaded history, newest first.
+//!
 //! Every function reads a [`Session`], the [`Transcript`] of its history when that is loaded,
 //! and values handed in, and answers with a value. The lookup of the session and of its
 //! history is the caller's.
 
+use super::review_tab::Shown;
 use crate::git::{Diff, FileDiff};
 use crate::ids::ReviewId;
-use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
+use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope, ReviewState};
 use crate::session::Session;
 use crate::transcript::{ReviewEvent, Transcript};
-use crate::view_model::PastReview;
+use crate::view_model::{PastReview, ReviewContent, ReviewView};
 use crate::workflow::Decider;
 
 /// What a user prompt that asks for changes to a reviewed range starts with; a prompt that
@@ -144,6 +151,63 @@ pub(super) fn past(history: Option<&Transcript>) -> Vec<PastReview> {
         .collect();
     past.reverse();
     past
+}
+
+/// The Review tab of `session`: the review the tab's load is for, else the open one, else the
+/// latest, in the scope loaded; `Loading` in the round's scope while no load is for it. `None`
+/// when the session has no review. `shown` is the tab's load, which counts only when it is for
+/// `session`.
+pub(super) fn view(
+    session: &Session,
+    history: Option<&Transcript>,
+    shown: Option<Shown<'_>>,
+) -> Option<ReviewView> {
+    let (found, shown) = shown_review(session, history, shown)?;
+    let (scope, content) = shown
+        .filter(|shown| *shown.review == found.review.id)
+        .map_or((ReviewScope::Round, ReviewContent::Loading), |shown| {
+            (shown.scope.clone(), shown.content.clone())
+        });
+    let state = session.review_state.as_ref();
+    let offers_since_approval =
+        found.open && state.is_some_and(|state| state.approved_start != found.review.from);
+    Some(ReviewView {
+        number: found.number,
+        open: found.open,
+        decision: found.decision,
+        offers_since_approval,
+        past: past(history),
+        review: found.review,
+        scope,
+        content,
+    })
+}
+
+/// Whether the Review tab of `session` shows a review that no load is for, so it would say
+/// `Loading` until one is asked: a review that opened, or a history that finished loading,
+/// after the tab last loaded. `shown` is the tab's load, which counts only when it is for
+/// `session`.
+pub(super) fn needs_load(
+    session: &Session,
+    history: Option<&Transcript>,
+    shown: Option<Shown<'_>>,
+) -> bool {
+    shown_review(session, history, shown)
+        .is_some_and(|(found, shown)| shown.is_none_or(|shown| *shown.review != found.review.id))
+}
+
+/// The review the Review tab of `session` shows, with the tab's load `shown` when it is for
+/// `session`: the review that load is for, else the open one, else the latest.
+fn shown_review<'a>(
+    session: &Session,
+    history: Option<&Transcript>,
+    shown: Option<Shown<'a>>,
+) -> Option<(Found, Option<Shown<'a>>)> {
+    let shown = shown.filter(|shown| *shown.session == session.id);
+    let found = shown
+        .and_then(|shown| find(session, history, Some(shown.review)))
+        .or_else(|| find(session, history, None))?;
+    Some((found, shown))
 }
 
 /// Whether `session` has a Review tab: it is reviewed, or it has reviews from before; never
