@@ -1133,3 +1133,62 @@ pub(crate) fn answer_files(fixture: &mut Fixture) {
     let errors = crate::testing::apply_files(&mut fixture.app, &fixture.files);
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+/// A plain, attached session of `family` reviewed as `mode` whose round starts at `base`.
+pub(crate) fn reviewed(
+    family: &mut Family,
+    mode: crate::review::ReviewMode,
+    base: Option<&str>,
+) -> SessionId {
+    let session = attached_session(
+        &mut family.fixture,
+        &family.project,
+        Scope::Repository(repository("api")),
+    );
+    family
+        .fixture
+        .app
+        .change_session(session.clone(), |reviewed| {
+            reviewed.review = mode;
+            reviewed.review_state =
+                base.map(|sha| crate::review::ReviewState::started(sha.to_owned()));
+        })
+        .unwrap();
+    session
+}
+
+/// The folder `session` of the app of `fixture` works in.
+pub(crate) fn folder(fixture: &Fixture, session: &SessionId) -> PathBuf {
+    fixture.app.session(session).unwrap().cwd.clone()
+}
+
+/// Calls `request_review` for `session` with `summary`, and returns the reply the call is
+/// answered through.
+pub(crate) fn request(
+    fixture: &mut Fixture,
+    session: &SessionId,
+    summary: &str,
+) -> std::sync::Arc<RecordingReply> {
+    let reply = RecordingReply::new();
+    fixture
+        .app
+        .call_tool(crate::tool_call::ToolCall {
+            session: session.clone(),
+            tool: PartiturTool::RequestReview {
+                summary: summary.into(),
+            },
+            reply: reply.clone(),
+        })
+        .unwrap();
+    reply
+}
+
+/// Lets git know `head`, no changes and `base` as the merge base with `start`.
+pub(crate) fn git_knows(family: &Family, session: &SessionId, head: &str, start: &str, base: &str) {
+    let folder = folder(&family.fixture, session);
+    family.fixture.git.set_head(&folder, head);
+    family
+        .fixture
+        .git
+        .set_merge_base(&folder, start, "HEAD", base);
+}

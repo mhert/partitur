@@ -163,7 +163,7 @@ use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
 use crate::proposal_settings::{ProposalRules, Suggested};
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
-use crate::review::{ReviewDecision, ReviewMode};
+use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
 use crate::session::{
     ReportedWorkspace, Role, Scope, Session, Status, TitleSource, Workspace, split_skill,
 };
@@ -204,6 +204,7 @@ mod reported;
 mod resolution;
 mod resume;
 mod review;
+mod review_flow;
 mod reviews;
 mod route;
 mod scheduler;
@@ -438,8 +439,8 @@ pub struct App {
     reads: HashMap<LoadId, PeerRead>,
     /// Whether every session has its search file.
     search_indexed: bool,
-    /// The `request_review` calls waiting for git, by session: the latest request of each.
-    review_requests: HashMap<SessionId, review::PendingReview>,
+    /// The readings of start commits and the `request_review` calls waiting for git.
+    review_flow: review_flow::ReviewFlow,
     /// The `report_workspace` calls waiting for git, by the request that serves each.
     workspace_reports: reported::WorkspaceReports,
     /// The load of the Review tab's commits and diff, the latest one only.
@@ -631,7 +632,7 @@ impl App {
             tool_notes: ToolNotes::default(),
             reads: HashMap::new(),
             search_indexed: false,
-            review_requests: HashMap::new(),
+            review_flow: review_flow::ReviewFlow::default(),
             workspace_reports: reported::WorkspaceReports::default(),
             review_load: None,
             git_work: GitWork::default(),
@@ -2313,6 +2314,8 @@ impl App {
                 }
                 Ok(())
             }
+            Some(ids::GitOwner::StartCommit) => self.apply_start_commit(event),
+            Some(ids::GitOwner::ReviewRequest) => self.apply_review_request(event),
             Some(ids::GitOwner::Hold) | None => Ok(()),
         };
         self.refresh_draft();
@@ -2378,21 +2381,6 @@ impl App {
                 self.env_git_read(&session, &folder, request, answers);
                 Ok(())
             }
-            (Work::StartCommit { session }, GitEvent::Answered { answers, .. }) => {
-                let answer = answers
-                    .into_iter()
-                    .next()
-                    .unwrap_or(Err(GitError::Unavailable("git gave no answer".into())));
-                self.start_commit_read(&session, answer)
-            }
-            (
-                Work::ReviewRequest {
-                    session,
-                    summary,
-                    earlier,
-                },
-                GitEvent::Answered { request, answers },
-            ) => self.review_request_read(&session, request, summary, earlier, answers),
             (Work::ReviewLoad { session, scope }, GitEvent::Answered { request, answers }) => {
                 self.review_load_read(&session, &scope, request, answers);
                 Ok(())
@@ -2412,6 +2400,211 @@ impl App {
             ) => Err(AppError::Cleanup { repository, error }),
             _ => Ok(()),
         }
+    }
+
+    /// Applies `event` to the start commit reading its request was made for: records the
+    /// commit read. A `Ran` event changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::Git`] when the reading failed; the session keeps no review state
+    /// then.
+    fn apply_start_commit(&mut self, event: GitEvent) -> Result<(), AppError> {
+        let GitEvent::Answered { request, answers } = event else {
+            return Ok(());
+        };
+        match self.review_flow.start_answered(request, answers) {
+            Ok(Some(start)) => self.record_start_commit(start),
+            Ok(None) => Ok(()),
+            Err(error) => Err(AppError::Git(error)),
+        }
+    }
+
+    /// Applies `event` to the `request_review` call that waits for its request, and performs
+    /// what the call comes to. A `Ran` event changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`perform_review`](Self::perform_review) returns.
+    fn apply_review_request(&mut self, event: GitEvent) -> Result<(), AppError> {
+        let GitEvent::Answered { request, answers } = event else {
+            return Ok(());
+        };
+        // This repeats `App::session`: it borrows the whole `App`, while `ids` and
+        // `review_flow` are borrowed mutably here.
+        let session = self
+            .review_flow
+            .session_of(request)
+            .and_then(|caller| self.sessions.iter().find(|found| &found.id == caller));
+        match self
+            .review_flow
+            .answered(request, answers, session, &mut self.ids)
+        {
+            Some(effect) => self.perform_review(effect),
+            None => Ok(()),
+        }
+    }
+
+    /// Records `start`, the commit its session started from, as the session's start commit
+    /// and starts its review state there. A session deleted meanwhile changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of recording it.
+    fn record_start_commit(&mut self, start: review_flow::StartCommit) -> Result<(), AppError> {
+        let review_flow::StartCommit { session, sha } = start;
+        if self.session(&session).is_err() {
+            return Ok(());
+        }
+        self.apply_update(
+            &session,
+            &TranscriptRecord::StartCommit { sha: sha.clone() },
+        )?;
+        // A review requested before this answer already started the state: it stays.
+        self.change_session(session, |started| {
+            started
+                .review_state
+                .get_or_insert_with(|| ReviewState::started(sha));
+        })
+    }
+
+    /// Opens the review `opening` of `session`, which `to` requested, and answers the call:
+    /// an open review is closed as superseded by the user first, and the time is read.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error that kept the review from being recorded; the call is answered with
+    /// its text.
+    fn open_review(
+        &mut self,
+        session: &SessionId,
+        opening: review_flow::Opening,
+        to: &Arc<dyn ToolReply>,
+    ) -> Result<(), AppError> {
+        match self.record_review(session, opening) {
+            Ok(()) => {
+                to.send(Ok(review_flow::REQUESTED.to_owned()));
+                Ok(())
+            }
+            Err(error) => {
+                to.send(Err(error.to_string()));
+                Err(error)
+            }
+        }
+    }
+
+    /// Closes an open review of `session` as superseded by the user, and records `opening` as
+    /// the review it waits for, requested now.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of recording it.
+    fn record_review(
+        &mut self,
+        session: &SessionId,
+        opening: review_flow::Opening,
+    ) -> Result<(), AppError> {
+        self.close_review(session, ReviewDecision::Superseded, Decider::User)?;
+        let review = OpenReview {
+            id: opening.id,
+            from: opening.from,
+            to: opening.to,
+            summary: opening.summary,
+            requested_at: self.clock.now(),
+            rewritten: opening.rewritten,
+        };
+        let record = TranscriptRecord::ReviewRequested {
+            review: review.clone(),
+        };
+        self.apply_update(session, &record)?;
+        let round_start = opening.round_start;
+        self.change_session(session.clone(), |reviewed| {
+            reviewed
+                .review_state
+                .get_or_insert_with(|| ReviewState::started(round_start))
+                .open(review);
+        })
+    }
+
+    /// Approves the review `session` waits for: the session is prompted with
+    /// [`REVIEW_APPROVED`](reviews::REVIEW_APPROVED) as the user's message, as
+    /// [`submit_prompt`](Self::submit_prompt) would send it, and the review closes as approved
+    /// by the user once the backend has taken the command, which moves both starts to the
+    /// review's end. The prompt closes an open gate and answers an open question as any user
+    /// prompt does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no such session exists, [`AppError::Archived`]
+    /// when it is archived, [`AppError::UnknownBackend`] when its backend is no longer
+    /// configured, [`AppError::TurnInProgress`] when it is in a turn, [`AppError::NoReview`] when
+    /// no review is open and [`AppError::Backend`] when the backend cannot queue the command
+    /// (nothing changes in these cases, and the review stays open).
+    pub fn approve_review(&mut self, session: SessionId) -> Result<(), AppError> {
+        self.check_promptable(&session)?;
+        if self.review_open(&session).is_none() {
+            return Err(AppError::NoReview(session));
+        }
+        self.start_user_turn_closing(
+            &session,
+            reviews::REVIEW_APPROVED,
+            Vec::new(),
+            &[],
+            ReviewDecision::Approved,
+        )
+    }
+
+    /// Whether the review of its commits is all `session` waits for you for: it waits for
+    /// you with a review open, and no gate, question, undecided proposal or permission
+    /// request of it waits as well. `false` for a session that does not exist.
+    #[must_use]
+    pub fn awaits_review(&self, session: &SessionId) -> bool {
+        self.session(session)
+            .is_ok_and(|found| found.status == Status::WaitingForYou)
+            && self.review_open(session).is_some()
+            && self.gate_open(session).is_none()
+            && !self.question_open(session)
+            && !self.awaits_decision(session)
+            && !self.has_waiting_permission(session)
+    }
+
+    /// The sessions that [wait only at a review](Self::awaits_review).
+    fn reviewing(&self) -> HashSet<SessionId> {
+        self.sessions
+            .iter()
+            .map(|session| &session.id)
+            .filter(|session| self.awaits_review(session))
+            .cloned()
+            .collect()
+    }
+
+    /// Closes the open review of `session`, if it has one, as `decision` by `decider`: records
+    /// it and moves the starts of its state. A session with no open review keeps all as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the session does not exist.
+    fn close_review(
+        &mut self,
+        session: &SessionId,
+        decision: ReviewDecision,
+        decider: Decider,
+    ) -> Result<(), AppError> {
+        self.session(session)?;
+        let Some(id) = self.review_open(session).map(|open| open.id.clone()) else {
+            return Ok(());
+        };
+        let record = TranscriptRecord::ReviewClosed {
+            id,
+            decision,
+            decider,
+        };
+        self.apply_update(session, &record)?;
+        self.change_session(session.clone(), |reviewed| {
+            if let Some(state) = reviewed.review_state.as_mut() {
+                state.close(decision);
+            }
+        })
     }
 
     /// Keeps `report`, which git confirmed, on `session` with the time, saves the session

@@ -37,6 +37,10 @@ pub(super) enum GitOwner {
     Hold,
     /// The reading a `report_workspace` call asked for.
     Reports,
+    /// The reading of the commit a launched session starts from.
+    StartCommit,
+    /// A reading a `request_review` call asked for.
+    ReviewRequest,
 }
 
 /// The last id drawn of each kind of request, and the owners of the files and git requests not

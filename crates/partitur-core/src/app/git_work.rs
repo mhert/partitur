@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use super::cleanup::Removal;
 use super::split::Approving;
 use super::workspace::{Planned, workspace_of};
-use crate::git::{GitAnswer, GitError, Head};
+use crate::git::Head;
 use crate::ids::{GitRequestId, ProjectId, ProposalId, SessionId};
 use crate::project::Repository;
 use crate::review::ReviewScope;
@@ -84,24 +84,6 @@ pub(super) enum Work {
         session: SessionId,
         /// The folder the session works in.
         folder: PathBuf,
-    },
-    /// Reading the commit `session` starts from, where it works, once it has launched. The
-    /// answer is recorded in the session.
-    StartCommit {
-        /// The session that was launched.
-        session: SessionId,
-    },
-    /// Reading the head, the uncommitted changes and the merge base of `session`'s folder for
-    /// its `request_review` call, which `summary` describes. The answer opens the review only
-    /// while it is the latest request of the session.
-    ReviewRequest {
-        /// The session that called the tool.
-        session: SessionId,
-        /// The agent's summary of its commits.
-        summary: String,
-        /// The head and the changes a first reading gave, when this request asks only for
-        /// the merge base again; empty for the first reading.
-        earlier: Vec<Result<GitAnswer, GitError>>,
     },
     /// Reading the commits and the diff of a review's `scope` for `session`'s Review tab. The
     /// answer is shown only while it is the tab's latest load.

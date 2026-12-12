@@ -21,6 +21,10 @@ pub const REVIEW_CHANGES_PREFIX: &str = "Changes after review: ";
 /// The prompt that approving a review sends the agent as the user's message.
 pub const REVIEW_APPROVED: &str = "Review approved. Continue.";
 
+/// The answer to a `request_review`, and the content of a Review tab's load, whose git answers
+/// do not fit its questions.
+pub(super) const UNEXPECTED: &str = "git gave an unexpected answer";
+
 /// A file with more changed lines than this starts folded in the Review tab.
 const COLLAPSE_FILE_LINES: usize = 5_000;
 

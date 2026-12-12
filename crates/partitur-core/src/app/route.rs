@@ -6,6 +6,7 @@ mod notices;
 mod probes;
 mod prompt_drafts;
 mod reports;
+mod review;
 mod settings_dialog;
 mod updates;
 
