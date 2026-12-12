@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::app::files_ask::FilesAsk;
 use crate::app::ids::FilesOwner;
+use crate::app::opening::OpeningEffect;
 use crate::app::{App, AppError, FilesAnswers};
 use crate::files::{FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId};
 use crate::ids::ProjectId;
@@ -26,6 +27,60 @@ impl App {
     /// since the last call, in the order they arrived.
     pub fn take_files_answers(&mut self) -> Vec<(FilesRequestId, FilesAnswers)> {
         self.lookups.take()
+    }
+
+    /// Starts opening the folder `root` as a project, in the background: the folder is
+    /// scanned for its repositories through the files port, and the answer is applied by
+    /// [`apply_files_event`](Self::apply_files_event). Until then the [`tree`](Self::tree)
+    /// lists the folder among the ones being opened. A folder that is being opened already is
+    /// not asked about again.
+    ///
+    /// The project is stored under the canonical form of `root`. A folder that is already
+    /// known (compared by canonical path) is rescanned instead and keeps its id; a closed one is
+    /// reopened with its sessions.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use std::path::Path;
+    ///
+    /// use partitur_core::testing::{
+    ///     FixedClock, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, apply_files,
+    ///     single_claude,
+    /// };
+    /// use partitur_core::{App, GlobalSettings};
+    ///
+    /// let files = MemoryFiles::new();
+    /// files.add_folder("/work/shop/api/.git");
+    /// let (backends, default) = single_claude();
+    /// let store = MemoryStore::new();
+    /// let mut app = App::load(
+    ///     Box::new(RecordingBackend::new()),
+    ///     Box::new(store.clone()),
+    ///     Box::new(store),
+    ///     Box::new(MemoryGit::new()),
+    ///     Box::new(files.clone()),
+    ///     backends,
+    ///     default,
+    ///     GlobalSettings::default(),
+    ///     Box::new(FixedClock::default()),
+    /// )?;
+    ///
+    /// app.open_project(Path::new("/work/shop"));
+    /// assert_eq!(app.tree().opening[0].name, "shop");
+    /// assert!(app.tree().projects.is_empty());
+    ///
+    /// // The scan, then the settings of the new project, arrive.
+    /// assert!(apply_files(&mut app, &files).is_empty());
+    /// assert!(app.tree().opening.is_empty());
+    /// assert_eq!(app.tree().projects[0].repositories[0].name, "api");
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn open_project(&mut self, root: &Path) {
+        let ask = self.openings.open(root, &self.projects, &mut self.ids);
+        self.perform_files(ask);
     }
 
     /// Applies what the files port answered, and returns the project an opening ended with:
@@ -107,6 +162,49 @@ impl App {
         self.draft_folder_checked(request);
         self.split_folder_checked(request);
         self.folders.forget_unshown();
+    }
+
+    /// Takes the `answers` to `request` when a folder is being opened under it, and returns
+    /// the project the opening ended with, as
+    /// [`apply_files_event`](Self::apply_files_event) describes; an answer to no opening still
+    /// waiting is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::Files`] when the folder could not be scanned, or the scan was not
+    /// answered.
+    fn opening_answered(
+        &mut self,
+        request: FilesRequestId,
+        answers: FilesAnswers,
+    ) -> Result<Option<ProjectId>, AppError> {
+        let effects = self
+            .openings
+            .answered(request, answers, &self.projects, &mut self.ids)
+            .map_err(AppError::Files)?;
+        Ok(self.perform_opening(effects))
+    }
+
+    /// Performs what an opening returned, and returns the project it ended with, if any.
+    fn perform_opening(&mut self, effects: Vec<OpeningEffect>) -> Option<ProjectId> {
+        let mut ended = None;
+        for effect in effects {
+            match effect {
+                OpeningEffect::Ask(ask) => self.perform_files([ask]),
+                OpeningEffect::Reopen { project, listing } => {
+                    self.reopen_project(&project, &listing);
+                    self.read_project_page(&project);
+                    ended = Some(project);
+                }
+                OpeningEffect::Add { project, settings } => {
+                    let id = project.id.clone();
+                    self.add_project(project, settings);
+                    self.read_project_page(&id);
+                    ended = Some(id);
+                }
+            }
+        }
+        ended
     }
 
     /// Sends each request in `asks` to the files port, in order.

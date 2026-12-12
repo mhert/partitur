@@ -66,7 +66,8 @@ impl Folders {
         self.shown.contains_key(owner)
     }
 
-    /// The proposals whose split cards show folders now.
+    /// The proposals whose split cards show folders now. Test-only, because its one reader,
+    /// `holds_anything_for`, is.
     #[cfg(test)]
     pub(super) fn proposals(&self) -> impl Iterator<Item = &ProposalId> {
         self.shown.keys().filter_map(|owner| match owner {
@@ -96,8 +97,9 @@ impl Folders {
     }
 
     /// Asks whether the folder `path` exists, unless that is on its way already; with
-    /// `again` unset, only when it was never answered either. The request to send to the
-    /// port, under the next files id drawn for the folders; `None` when nothing is asked.
+    /// `again` unset, only when it was never answered either. Returns the request to send to
+    /// the port, under the next files id drawn for the folders, or `None` when nothing is
+    /// asked.
     pub(super) fn ask(&mut self, path: &Path, again: bool, ids: &mut Ids) -> Option<FilesAsk> {
         if self.asked.iter().any(|(_, asked)| asked == path)
             || (!again && self.known.contains_key(path))

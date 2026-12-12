@@ -1,9 +1,8 @@
 //! Opening a folder as a project, in the background.
 //!
-//! [`App::open_project`] asks the [`Files`](crate::files::Files) port to scan the folder and
-//! to resolve the folder of every project already known, and returns at once. Until the
-//! project is ready the tree shows the folder as opening, by its name. A folder picked again
-//! while it is being opened asks nothing more.
+//! Opening a folder asks the files port to scan it and to resolve the folder of every project
+//! already known, and returns at once. Until the project is ready the tree shows the folder as
+//! opening, by its name. A folder picked again while it is being opened asks nothing more.
 //!
 //! When the scan arrives, a project whose folder is the scanned one, as stored or as resolved,
 //! is rescanned and reopened with its id and sessions. Any other folder becomes a new project,
@@ -11,20 +10,28 @@
 //! joins the tree, and the project list is saved, once the settings arrive. A scan that finds
 //! the folder of a project still waiting for its settings leaves that one to finish. A scan
 //! that failed ends the opening with its error, and an answer to no opening is dropped.
+//!
+//! The openings draw the id of each request from [`Ids`], and the id of a new project too, and
+//! return the request as a [`FilesAsk`], which the router sends to the port. Taking an answer in
+//! returns what the opening found: a known project to reopen with the scan, or a new project to
+//! add with its settings; the router changes the project list and saves it.
 
 use std::path::{Path, PathBuf};
 
-use super::ids::FilesOwner;
-use super::{App, AppError};
-use crate::files::{FilesAnswer, FilesError, FilesQuery, FilesRequestId, ResolvedPath};
+use super::FilesAnswers;
+use super::files_ask::FilesAsk;
+use super::ids::{FilesOwner, Ids};
+use crate::files::{
+    FilesAnswer, FilesError, FilesQuery, FilesRequestId, ProjectListing, ResolvedPath,
+};
 use crate::ids::ProjectId;
-use crate::project::{Project, discover_project, display_name, rescan};
+use crate::project::{Project, discover_project_as, display_name};
 use crate::settings::ProjectSettings;
 use crate::view_model::OpeningNode;
 
 /// A folder being opened as a project, waiting for the files port.
 #[derive(Debug)]
-pub(super) struct Opening {
+struct Opening {
     /// The request in flight.
     request: FilesRequestId,
     /// The folder as it was picked.
@@ -33,6 +40,7 @@ pub(super) struct Opening {
     stage: Stage,
 }
 
+/// What the request of an [`Opening`] asked for.
 #[derive(Debug)]
 enum Stage {
     /// The folder is being scanned, and the folders of these projects resolved, in order.
@@ -41,137 +49,123 @@ enum Stage {
     Reading { project: Project },
 }
 
-impl App {
-    /// Starts opening the folder `root` as a project, in the background: the folder is
-    /// scanned for its repositories through the files port, and the answer is applied by
-    /// [`apply_files_event`](Self::apply_files_event). Until then the [`tree`](Self::tree)
-    /// lists the folder among the ones being opened. A folder that is being opened already is
-    /// not asked about again.
-    ///
-    /// The project is stored under the canonical form of `root`. A folder that is already
-    /// known (compared by canonical path) is rescanned instead and keeps its id; a closed one is
-    /// reopened with its sessions.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use std::path::Path;
-    ///
-    /// use partitur_core::testing::{
-    ///     FixedClock, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, apply_files,
-    ///     single_claude,
-    /// };
-    /// use partitur_core::{App, GlobalSettings};
-    ///
-    /// let files = MemoryFiles::new();
-    /// files.add_folder("/work/shop/api/.git");
-    /// let (backends, default) = single_claude();
-    /// let store = MemoryStore::new();
-    /// let mut app = App::load(
-    ///     Box::new(RecordingBackend::new()),
-    ///     Box::new(store.clone()),
-    ///     Box::new(store),
-    ///     Box::new(MemoryGit::new()),
-    ///     Box::new(files.clone()),
-    ///     backends,
-    ///     default,
-    ///     GlobalSettings::default(),
-    ///     Box::new(FixedClock::default()),
-    /// )?;
-    ///
-    /// app.open_project(Path::new("/work/shop"));
-    /// assert_eq!(app.tree().opening[0].name, "shop");
-    /// assert!(app.tree().projects.is_empty());
-    ///
-    /// // The scan, then the settings of the new project, arrive.
-    /// assert!(apply_files(&mut app, &files).is_empty());
-    /// assert!(app.tree().opening.is_empty());
-    /// assert_eq!(app.tree().projects[0].repositories[0].name, "api");
-    /// # Ok(())
-    /// # }
-    /// ```
-    pub fn open_project(&mut self, root: &Path) {
-        if self.opening.iter().any(|opening| opening.folder == root) {
-            return;
+/// What an opening that took its answer in asks the router to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "an effect lives only from the answer to the router, one or two at a time, so a box \
+              would only add a step"
+)]
+pub(super) enum OpeningEffect {
+    /// Send this request to the files port.
+    Ask(FilesAsk),
+    /// Rescan the known project with the listing, open it again, and save the project list.
+    Reopen {
+        /// The project found again.
+        project: ProjectId,
+        /// What the scan of its folder found.
+        listing: ProjectListing,
+    },
+    /// Add the new project with its settings, and save the project list.
+    Add {
+        /// The project found.
+        project: Project,
+        /// Its settings, or why they cannot be used.
+        settings: Result<ProjectSettings, String>,
+    },
+}
+
+/// The folders being opened as projects, in the order they were picked.
+#[derive(Debug, Default)]
+pub(super) struct Openings {
+    /// The openings waiting for the files port.
+    openings: Vec<Opening>,
+}
+
+impl Openings {
+    /// Starts opening the folder `root` as a project, `projects` being the ones known. Returns
+    /// the request that scans the folder and resolves the folder of each project, under the
+    /// next files id drawn for the openings, or `None`, drawing no id, when the folder is
+    /// being opened already.
+    pub(super) fn open(
+        &mut self,
+        root: &Path,
+        projects: &[Project],
+        ids: &mut Ids,
+    ) -> Option<FilesAsk> {
+        if self.openings.iter().any(|opening| opening.folder == root) {
+            return None;
         }
-        let known: Vec<ProjectId> = self
-            .projects
-            .iter()
-            .map(|project| project.id.clone())
-            .collect();
-        let roots = self
-            .projects
+        let known = projects.iter().map(|project| project.id.clone()).collect();
+        let roots = projects
             .iter()
             .map(|project| project.root.clone())
             .collect();
-        let request = self.files_request(FilesOwner::Opening);
-        self.files.query(
-            request,
-            vec![
-                FilesQuery::Scan(root.to_path_buf()),
-                FilesQuery::Resolve(roots),
-            ],
-        );
-        self.opening.push(Opening {
+        let request = ids.files(FilesOwner::Opening);
+        self.openings.push(Opening {
             request,
             folder: root.to_path_buf(),
             stage: Stage::Scanning { known },
         });
+        Some(FilesAsk {
+            request,
+            queries: vec![
+                FilesQuery::Scan(root.to_path_buf()),
+                FilesQuery::Resolve(roots),
+            ],
+        })
     }
 
-    /// Takes the `answers` to `request` when a folder is being opened under it, and returns
-    /// the project the opening ended with, as
-    /// [`apply_files_event`](Self::apply_files_event) describes; an answer to no opening still
-    /// waiting is dropped.
+    /// Takes the `answers` to `request` when a folder is being opened under it, `projects`
+    /// being the ones known, and returns what to do: the scan of a known project's folder
+    /// reopens it, the scan of a new folder asks for the settings of the project found there,
+    /// drawing its id and then the files id, and the settings add it. A scan that finds the
+    /// folder of a project still waiting for its settings, or an answer to no opening, returns
+    /// nothing.
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::Files`] when the folder could not be scanned, or the scan was not
-    /// answered.
-    pub(super) fn opening_answered(
+    /// Returns the [`FilesError`] of a scan that failed, or [`FilesError::Unavailable`] when
+    /// the scan was not answered; the folder is no longer being opened then.
+    pub(super) fn answered(
         &mut self,
         request: FilesRequestId,
-        answers: Vec<Result<FilesAnswer, FilesError>>,
-    ) -> Result<Option<ProjectId>, AppError> {
+        answers: FilesAnswers,
+        projects: &[Project],
+        ids: &mut Ids,
+    ) -> Result<Vec<OpeningEffect>, FilesError> {
         let Some(at) = self
-            .opening
+            .openings
             .iter()
             .position(|opening| opening.request == request)
         else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        let opening = self.opening.remove(at);
+        let opening = self.openings.remove(at);
         let mut answers = answers.into_iter();
         match opening.stage {
             Stage::Scanning { known } => {
                 let scanned = match answers.next() {
                     Some(Ok(FilesAnswer::Scanned(listing))) => listing,
-                    Some(Err(error)) => return Err(AppError::Files(error)),
+                    Some(Err(error)) => return Err(error),
                     _ => return Err(unanswered()),
                 };
                 let resolved = match answers.next() {
                     Some(Ok(FilesAnswer::Resolved(resolved))) => resolved,
                     _ => Vec::new(),
                 };
-                Ok(self.scanned(opening.folder, &known, &resolved, &scanned))
+                Ok(self.scanned(opening.folder, &known, &resolved, scanned, projects, ids))
             }
-            Stage::Reading { project } => {
-                let settings = read_settings_answer(answers.next());
-                let id = project.id.clone();
-                self.settings.set_project(id.clone(), settings);
-                self.projects.push(project);
-                self.save_projects();
-                self.refresh_tool_notes();
-                self.read_project_page(&id);
-                Ok(Some(id))
-            }
+            Stage::Reading { project } => Ok(vec![OpeningEffect::Add {
+                project,
+                settings: read_settings_answer(answers.next()),
+            }]),
         }
     }
 
     /// The folders being opened, for the tree.
-    pub(super) fn opening_nodes(&self) -> Vec<OpeningNode> {
-        self.opening
+    pub(super) fn nodes(&self) -> Vec<OpeningNode> {
+        self.openings
             .iter()
             .map(|opening| OpeningNode {
                 name: display_name(&opening.folder),
@@ -180,49 +174,48 @@ impl App {
             .collect()
     }
 
-    /// Takes the scan of a folder being opened: reopens the project it found again, or asks
-    /// for the settings of the new one.
+    /// Takes the scan `listing` of `folder`, with the folders of the `known` projects
+    /// `resolved` in order: reopens the project of `projects` it found again, or asks for the
+    /// settings of the new one.
     fn scanned(
         &mut self,
         folder: PathBuf,
         known: &[ProjectId],
         resolved: &[ResolvedPath],
-        listing: &crate::files::ProjectListing,
-    ) -> Option<ProjectId> {
+        listing: ProjectListing,
+        projects: &[Project],
+        ids: &mut Ids,
+    ) -> Vec<OpeningEffect> {
         let resolves_to_root = |project: &Project| {
             project.root == listing.root
                 || known.iter().zip(resolved).any(|(id, resolved)| {
                     id == &project.id && resolved.canonical.as_ref() == Some(&listing.root)
                 })
         };
-        if let Some(project) = self
-            .projects
-            .iter_mut()
-            .find(|project| resolves_to_root(project))
-        {
-            rescan(project, listing);
-            project.closed = false;
-            let id = project.id.clone();
-            self.save_projects();
-            self.read_project_page(&id);
-            return Some(id);
+        if let Some(project) = projects.iter().find(|project| resolves_to_root(project)) {
+            return vec![OpeningEffect::Reopen {
+                project: project.id.clone(),
+                listing,
+            }];
         }
-        let reading = self.opening.iter().any(|opening| {
+        let reading = self.openings.iter().any(|opening| {
             matches!(&opening.stage, Stage::Reading { project } if project.root == listing.root)
         });
         if reading {
-            return None;
+            return Vec::new();
         }
-        let project = discover_project(listing);
-        let request = self.files_request(FilesOwner::Opening);
-        self.files
-            .query(request, vec![FilesQuery::Settings(project.id.clone())]);
-        self.opening.push(Opening {
+        let project = discover_project_as(ids.project(), &listing);
+        let request = ids.files(FilesOwner::Opening);
+        let ask = FilesAsk {
+            request,
+            queries: vec![FilesQuery::Settings(project.id.clone())],
+        };
+        self.openings.push(Opening {
             request,
             folder,
             stage: Stage::Reading { project },
         });
-        None
+        vec![OpeningEffect::Ask(ask)]
     }
 }
 
@@ -240,6 +233,9 @@ fn read_settings_answer(
 
 /// The error of an answer that does not answer what was asked, which only a broken port
 /// gives.
-fn unanswered() -> AppError {
-    AppError::Files(FilesError::Unavailable("the scan was not answered".into()))
+fn unanswered() -> FilesError {
+    FilesError::Unavailable("the scan was not answered".into())
 }
+
+#[cfg(test)]
+mod tests;

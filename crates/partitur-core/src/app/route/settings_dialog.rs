@@ -462,8 +462,7 @@ impl App {
                     .project_files
                     .write(request, project, edit, fingerprint),
                 ConfigEffect::ApplyProject { project, settings } => {
-                    self.settings.set_project(project, settings);
-                    self.refresh_tool_notes();
+                    self.project_settings_changed(project, settings);
                 }
             }
         }

@@ -69,13 +69,6 @@ impl Ids {
     }
 
     /// The id of a new project. Project ids are random, so this draws from no sequence.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the component that opens projects takes its ids from here in a later step"
-        )
-    )]
     #[expect(
         clippy::unused_self,
         reason = "project ids come from `Ids` like every other id, so a test can stand in"

@@ -134,7 +134,7 @@ use crate::clock::Clock;
 use crate::config_file::{ConfigFile, NoConfigFile};
 use crate::drawing::Drawing;
 use crate::file_opener::FileOpener;
-use crate::files::{Files, FilesError};
+use crate::files::{Files, FilesError, ProjectListing};
 use crate::git::{Git, GitError, GitEvent, GitStep, Head};
 use crate::git_card::{Boundary, outside_paths};
 use crate::history_marks::HistoryMarks;
@@ -148,7 +148,7 @@ use crate::notifier::{NoNotifier, Notifier};
 use crate::orchestrator::{
     PathCheck, PathDecision, denial_notice, is_orchestrator, preamble, restrained,
 };
-use crate::project::{Project, Repository};
+use crate::project::{Project, Repository, rescan};
 use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
 use crate::proposal_settings::{ProposalRules, Suggested};
 use crate::question::QuestionOutcome;
@@ -410,7 +410,7 @@ pub struct App {
     /// Every read of the file system after start-up.
     files: Box<dyn Files>,
     /// The folders being opened as projects, in the order they were picked.
-    opening: Vec<opening::Opening>,
+    openings: opening::Openings,
     /// Whether the folders new worktrees would go to exist.
     folders: folders::Folders,
     /// What the user interface asked of `files`.
@@ -607,7 +607,7 @@ impl App {
             store,
             git,
             files,
-            opening: Vec::new(),
+            openings: opening::Openings::default(),
             folders: folders::Folders::default(),
             lookups: lookups::Lookups::default(),
             clock,
@@ -1404,7 +1404,7 @@ impl App {
         for project in &mut tree.projects {
             project.cleaning = self.git_work.cleaning(&project.id);
         }
-        tree.opening = self.opening_nodes();
+        tree.opening = self.openings.nodes();
         tree
     }
 
@@ -3559,6 +3559,36 @@ impl App {
         if marked | unread {
             self.save_sessions(project);
         }
+    }
+
+    /// Rescans the known `project` with `listing`, opens it again and queues the save of the
+    /// project list.
+    fn reopen_project(&mut self, project: &ProjectId, listing: &ProjectListing) {
+        if let Some(found) = self.projects.iter_mut().find(|known| &known.id == project) {
+            rescan(found, listing);
+            found.closed = false;
+        }
+        self.save_projects();
+    }
+
+    /// Adds the new `project` with its `settings`, or why they cannot be used, queues the save
+    /// of the project list, and writes the notes of the proposal tools anew.
+    fn add_project(&mut self, project: Project, settings: Result<ProjectSettings, String>) {
+        self.settings.set_project(project.id.clone(), settings);
+        self.projects.push(project);
+        self.save_projects();
+        self.refresh_tool_notes();
+    }
+
+    /// Keeps the new `settings` of `project`, or why they cannot be used, and writes the notes
+    /// of the proposal tools anew.
+    pub(super) fn project_settings_changed(
+        &mut self,
+        project: ProjectId,
+        settings: Result<ProjectSettings, String>,
+    ) {
+        self.settings.set_project(project, settings);
+        self.refresh_tool_notes();
     }
 
     /// Queues the save of the project list.
