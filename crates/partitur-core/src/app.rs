@@ -204,6 +204,7 @@ mod reported;
 mod resolution;
 mod resume;
 mod review;
+mod reviews;
 mod route;
 mod scheduler;
 mod settings;
@@ -230,7 +231,7 @@ pub use notices::NotifierOutcome;
 use notices::SessionNotices;
 use peers::PeerRead;
 pub use resume::RESUME_PROMPT;
-pub use review::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
+pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
 use split::SplitState;
 pub use split::{Approval, ChildChoice};
 use updates::UpdateCheck;
@@ -1542,7 +1543,7 @@ impl App {
     /// Starts a turn the user began with `text` and `attachments`, records what was sent as
     /// attachments when `sent` is not empty and closes the session's open question with the
     /// text. An open review closes too: as [`Changes`](ReviewDecision::Changes) when the text
-    /// starts with [`REVIEW_CHANGES_PREFIX`](review::REVIEW_CHANGES_PREFIX), otherwise as
+    /// starts with [`REVIEW_CHANGES_PREFIX`](reviews::REVIEW_CHANGES_PREFIX), otherwise as
     /// [`Superseded`](ReviewDecision::Superseded).
     fn start_user_turn(
         &mut self,
@@ -1551,7 +1552,7 @@ impl App {
         attachments: Vec<PromptContent>,
         sent: &[SentAttachment],
     ) -> Result<(), AppError> {
-        let decision = if text.starts_with(review::REVIEW_CHANGES_PREFIX) {
+        let decision = if text.starts_with(reviews::REVIEW_CHANGES_PREFIX) {
             ReviewDecision::Changes
         } else {
             ReviewDecision::Superseded
@@ -3104,7 +3105,7 @@ impl App {
     /// orchestrator, after it) before the text when
     /// the session has not received it yet, both from the session's latest context. A session
     /// that received them and whose review mode changed since gets the
-    /// [note of its new mode](review::review_note) before the text instead; either way the
+    /// [note of its new mode](reviews::review_note) before the text instead; either way the
     /// note counts as given. Returns the instruction files that had to be skipped; the caller
     /// saves the session.
     fn send_prompt(
@@ -3115,7 +3116,11 @@ impl App {
         let session = self.session(id)?;
         let (text, skipped) = if session.instructions_injected {
             let text = if session.review_note {
-                format!("{}\n\n{}", review::review_note(session.review), prompt.text)
+                format!(
+                    "{}\n\n{}",
+                    reviews::review_note(session.review),
+                    prompt.text
+                )
             } else {
                 prompt.text
             };
@@ -3123,7 +3128,7 @@ impl App {
         } else {
             let project = self.project(&session.project)?;
             let context = self.context_of(id).cloned().unwrap_or_default();
-            let body = match review::review_instructions(session.review) {
+            let body = match reviews::review_instructions(session.review) {
                 Some(instructions) if !session.role.is_orchestrator() => {
                     format!("{instructions}\n\n{}", prompt.text)
                 }

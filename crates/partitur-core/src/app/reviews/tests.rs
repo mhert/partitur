@@ -1,0 +1,289 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+use std::path::PathBuf;
+
+use super::*;
+use crate::app::test_support::stored_session;
+use crate::git::{Diff, FileDiff, FileStatus};
+use crate::ids::{ProjectId, ReviewId};
+use crate::project::Project;
+use crate::record::TranscriptRecord;
+use crate::session::{Fold, Role};
+use crate::workflow::{WorkflowEvent, apply};
+
+/// A plain session in a project of its own, with no review state.
+fn session() -> Session {
+    let project = Project {
+        id: ProjectId::new(),
+        root: PathBuf::from("/work/shop"),
+        name: "shop".into(),
+        repositories: Vec::new(),
+        instruction_files: Vec::new(),
+        closed: false,
+        fold: Fold::Open,
+    };
+    stored_session(&project, "reviewed", 1)
+}
+
+/// A review of the range ending at `to`.
+fn review(to: &str) -> OpenReview {
+    OpenReview {
+        id: ReviewId::new(),
+        from: "base".into(),
+        to: to.into(),
+        summary: format!("up to {to}"),
+        requested_at: 10,
+        rewritten: false,
+    }
+}
+
+/// A review state of a session that has `open` open.
+fn state(open: Option<OpenReview>, rounds: u32) -> ReviewState {
+    ReviewState {
+        open,
+        rounds,
+        ..ReviewState::started("base".into())
+    }
+}
+
+/// The history that holds the `records`.
+fn history(records: &[TranscriptRecord]) -> Transcript {
+    Transcript::from_updates(records)
+}
+
+/// The record that requests `review`.
+fn requested(review: &OpenReview) -> TranscriptRecord {
+    TranscriptRecord::ReviewRequested {
+        review: review.clone(),
+    }
+}
+
+/// The record that closes `review` as `decision` by the user.
+fn closed(review: &OpenReview, decision: ReviewDecision) -> TranscriptRecord {
+    TranscriptRecord::ReviewClosed {
+        id: review.id.clone(),
+        decision,
+        decider: Decider::User,
+    }
+}
+
+/// A diff of files with the given counts of changed lines (all of them added).
+fn diff_of(lines: &[usize]) -> Diff {
+    Diff {
+        files: lines
+            .iter()
+            .map(|added| FileDiff {
+                path: "file".into(),
+                old_path: None,
+                status: FileStatus::Modified,
+                binary: false,
+                hunks: Vec::new(),
+                added: *added,
+                removed: 0,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn the_open_review_is_found_without_a_history() {
+    let open = review("c2");
+    let mut reviewed = session();
+    reviewed.review_state = Some(state(Some(open.clone()), 2));
+
+    assert_eq!(open_of(&reviewed), Some(&open));
+    let found = find(&reviewed, None, None).unwrap();
+    assert_eq!(found.review, open);
+    assert_eq!(found.number, 2);
+    assert!(found.open);
+    assert_eq!(found.decision, None);
+    let wanted = find(&reviewed, None, Some(&open.id)).unwrap();
+    assert_eq!(wanted.review, open);
+    assert!(find(&reviewed, None, Some(&ReviewId::new())).is_none());
+
+    reviewed.review_state = Some(state(None, 2));
+    assert_eq!(open_of(&reviewed), None);
+    assert!(find(&reviewed, None, None).is_none());
+    assert_eq!(open_of(&session()), None);
+}
+
+#[test]
+fn a_wanted_review_is_found_in_the_history_with_its_number_and_decision() {
+    let (first, second, third) = (review("c1"), review("c2"), review("c3"));
+    let log = history(&[
+        requested(&first),
+        closed(&first, ReviewDecision::Changes),
+        requested(&second),
+        closed(&second, ReviewDecision::Approved),
+        requested(&third),
+    ]);
+    let mut reviewed = session();
+    reviewed.review_state = Some(state(Some(third.clone()), 3));
+
+    let found = find(&reviewed, Some(&log), Some(&first.id)).unwrap();
+    assert_eq!(found.review, first);
+    assert_eq!(found.number, 1);
+    assert!(!found.open);
+    assert_eq!(
+        found.decision,
+        Some((ReviewDecision::Changes, Decider::User))
+    );
+    let found = find(&reviewed, Some(&log), Some(&second.id)).unwrap();
+    assert_eq!((found.number, found.open), (2, false));
+    assert_eq!(
+        found.decision,
+        Some((ReviewDecision::Approved, Decider::User))
+    );
+    let found = find(&reviewed, Some(&log), Some(&third.id)).unwrap();
+    assert_eq!((found.number, found.open), (3, true));
+    assert_eq!(found.decision, None);
+}
+
+#[test]
+fn without_a_wanted_review_the_open_one_is_found_else_the_latest() {
+    let (first, second) = (review("c1"), review("c2"));
+    let log = history(&[
+        requested(&first),
+        closed(&first, ReviewDecision::Superseded),
+        requested(&second),
+    ]);
+    let mut reviewed = session();
+    reviewed.review_state = Some(state(Some(first.clone()), 2));
+    // The state's open review is the one found, though it is not the latest.
+    assert_eq!(find(&reviewed, Some(&log), None).unwrap().review, first);
+
+    reviewed.review_state = Some(state(Some(second.clone()), 2));
+    let found = find(&reviewed, Some(&log), None).unwrap();
+    assert_eq!((found.review, found.number, found.open), (second, 2, true));
+
+    reviewed.review_state = Some(state(None, 2));
+    let found = find(&reviewed, Some(&log), None).unwrap();
+    assert_eq!(found.number, 2);
+    assert!(!found.open);
+
+    let empty = history(&[]);
+    assert!(find(&reviewed, Some(&empty), None).is_none());
+}
+
+#[test]
+fn a_wanted_review_the_history_lacks_is_not_found_unless_it_is_the_open_one() {
+    let (old, open) = (review("c1"), review("c2"));
+    let log = history(&[requested(&old)]);
+    let mut reviewed = session();
+    reviewed.review_state = Some(state(Some(open.clone()), 5));
+
+    assert!(find(&reviewed, Some(&log), Some(&ReviewId::new())).is_none());
+    // The open review the history does not hold yet is the state's, numbered by its rounds.
+    let found = find(&reviewed, Some(&log), Some(&open.id)).unwrap();
+    assert_eq!(
+        (found.review, found.number, found.open),
+        (open.clone(), 5, true)
+    );
+    assert_eq!(found.decision, None);
+    // Without a wanted review the history lacking the open one falls back to it too.
+    assert_eq!(find(&reviewed, Some(&log), None).unwrap().review, open);
+}
+
+#[test]
+fn past_reviews_are_listed_newest_first_and_none_without_a_history() {
+    let (first, second) = (review("c1"), review("c2"));
+    let log = history(&[
+        requested(&first),
+        closed(&first, ReviewDecision::Changes),
+        requested(&second),
+    ]);
+
+    let listed = past(Some(&log));
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].id, second.id);
+    assert_eq!(listed[0].number, 2);
+    assert_eq!(listed[0].to, "c2");
+    assert_eq!(listed[0].decision, None);
+    assert_eq!(listed[1].id, first.id);
+    assert_eq!(listed[1].number, 1);
+    assert_eq!(listed[1].from, "base");
+    assert_eq!(
+        listed[1].decision,
+        Some((ReviewDecision::Changes, Decider::User))
+    );
+    assert!(past(None).is_empty());
+    assert!(past(Some(&history(&[]))).is_empty());
+}
+
+#[test]
+fn an_orchestrator_has_no_tab() {
+    let mut orchestrator = session();
+    orchestrator.role = Role::Orchestrator;
+    orchestrator.review = ReviewMode::EachUnit;
+    orchestrator.review_state = Some(state(None, 1));
+    assert!(!has_tab(&orchestrator));
+}
+
+#[test]
+fn a_session_reviewed_or_with_a_state_has_a_tab() {
+    let mut plain = session();
+    assert!(!has_tab(&plain));
+    plain.review = ReviewMode::AtEnd;
+    assert!(has_tab(&plain));
+    plain.review = ReviewMode::None;
+    plain.review_state = Some(state(None, 1));
+    assert!(has_tab(&plain));
+}
+
+#[test]
+fn a_session_with_an_open_gate_does_not_wait_at_a_review() {
+    let mut reviewed = session();
+    assert!(!waits_at_review(&reviewed));
+    reviewed.review_state = Some(state(None, 1));
+    assert!(!waits_at_review(&reviewed));
+    reviewed.review_state = Some(state(Some(review("c1")), 1));
+    assert!(waits_at_review(&reviewed));
+
+    reviewed.workflow = apply(
+        None,
+        &WorkflowEvent::from(crate::SuperpowersV7Event::RequestDesignApproval {
+            path: "design.md".into(),
+        }),
+        100,
+    );
+    assert!(reviewed.workflow.as_ref().unwrap().gate.is_some());
+    assert!(!waits_at_review(&reviewed));
+}
+
+#[test]
+fn a_large_file_starts_folded_and_every_file_of_a_huge_diff() {
+    assert_eq!(collapsed_files(&diff_of(&[])), Vec::<bool>::new());
+    assert_eq!(
+        collapsed_files(&diff_of(&[5_000, 5_001, 1])),
+        vec![false, true, false]
+    );
+    // 20 000 lines in total are not huge, one more are.
+    assert_eq!(
+        collapsed_files(&diff_of(&[5_000, 5_000, 5_000, 5_000])),
+        vec![false; 4]
+    );
+    assert_eq!(
+        collapsed_files(&diff_of(&[5_000, 5_000, 5_000, 4_999, 2])),
+        vec![true; 5]
+    );
+}
+
+#[test]
+fn the_note_of_a_mode_is_its_instructions_or_the_off_note() {
+    assert_eq!(review_instructions(ReviewMode::None), None);
+    assert_eq!(review_note(ReviewMode::None), REVIEWS_OFF_NOTE);
+    for mode in [ReviewMode::EachUnit, ReviewMode::AtEnd] {
+        let instructions = review_instructions(mode).unwrap();
+        assert!(instructions.starts_with("<partitur-review>"));
+        assert_eq!(review_note(mode), instructions);
+    }
+    assert_ne!(
+        review_instructions(ReviewMode::EachUnit),
+        review_instructions(ReviewMode::AtEnd)
+    );
+}

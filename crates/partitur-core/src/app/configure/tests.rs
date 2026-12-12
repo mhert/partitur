@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::app::review::{REVIEWS_OFF_NOTE, review_instructions};
+use crate::app::reviews::{REVIEWS_OFF_NOTE, review_instructions};
 use crate::app::test_support::{
     CHECKPOINT, Fixture, answer_files, app_on, at_task_four, attached_child, attached_session,
     backend_id, call_send_to_child, call_tool, deferred, end_with, ended_at_checkpoint, finish,

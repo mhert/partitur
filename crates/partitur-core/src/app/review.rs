@@ -43,25 +43,18 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use super::git_work::Work;
+use super::reviews::{self, Found, REVIEW_APPROVED};
 use super::tools::DELETED_SESSION;
 use super::{App, AppError};
-use crate::git::{Diff, GitAnswer, GitError, GitQuery};
+use crate::git::{GitAnswer, GitError, GitQuery};
 use crate::ids::{GitRequestId, ReviewId, SessionId};
 use crate::record::TranscriptRecord;
-use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope, ReviewState};
+use crate::review::{OpenReview, ReviewDecision, ReviewScope, ReviewState};
 use crate::session::Status;
 use crate::tool_call::{ToolAnswer, ToolReply};
 use crate::tools::REVIEWS_OFF;
-use crate::transcript::{ReviewEvent, Transcript};
 use crate::view_model::{PastReview, ReviewContent, ReviewView};
 use crate::workflow::Decider;
-
-/// What a user prompt that asks for changes to a reviewed range starts with; a prompt that
-/// starts with it closes the open review as [`ReviewDecision::Changes`].
-pub const REVIEW_CHANGES_PREFIX: &str = "Changes after review: ";
-
-/// The prompt that approving a review sends the agent as the user's message.
-pub const REVIEW_APPROVED: &str = "Review approved. Continue.";
 
 /// The answer to `request_review` while tracked files of the session have uncommitted changes.
 const UNCOMMITTED: &str = "commit or stash your changes first, then call request_review again";
@@ -84,40 +77,6 @@ const REQUESTED: &str = "review requested; end your turn now and wait for the us
 
 /// The answer to a `request_review` whose git answers do not fit its questions.
 const UNEXPECTED: &str = "git gave an unexpected answer";
-
-/// A file with more changed lines than this starts folded in the Review tab.
-const COLLAPSE_FILE_LINES: usize = 5_000;
-
-/// When the diff has more changed lines than this, every file starts folded.
-const COLLAPSE_DIFF_LINES: usize = 20_000;
-
-/// The instructions of a session that reviews after each unit.
-const EACH_UNIT_INSTRUCTIONS: &str = "<partitur-review>Commit each finished, coherent piece of work, then call request_review with a summary and end your turn. Never call it with uncommitted changes. After the user asks for changes, fix them, commit and call request_review again.</partitur-review>";
-
-/// The instructions of a session that reviews at the end.
-const AT_END_INSTRUCTIONS: &str = "<partitur-review>When all the work is done and committed, call request_review once with a summary and end your turn. Never call it with uncommitted changes. After the user asks for changes, fix them, commit and call request_review again.</partitur-review>";
-
-/// What the next prompt of a session whose reviews were turned off after its instructions
-/// went out starts with.
-pub(crate) const REVIEWS_OFF_NOTE: &str = "<partitur-review>Reviews are off for this session now: do not call request_review.</partitur-review>";
-
-/// What the next prompt of a session whose review mode changed to `mode` after its
-/// instructions went out starts with: the instructions of the new mode, or
-/// [`REVIEWS_OFF_NOTE`].
-pub(super) fn review_note(mode: ReviewMode) -> &'static str {
-    review_instructions(mode).unwrap_or(REVIEWS_OFF_NOTE)
-}
-
-/// The instructions a session reviewed as `mode` gets with its first prompt; `None` when it
-/// is not reviewed.
-#[must_use]
-pub fn review_instructions(mode: ReviewMode) -> Option<&'static str> {
-    match mode {
-        ReviewMode::None => None,
-        ReviewMode::EachUnit => Some(EACH_UNIT_INSTRUCTIONS),
-        ReviewMode::AtEnd => Some(AT_END_INSTRUCTIONS),
-    }
-}
 
 /// A `request_review` call waiting for git: the git request that serves it and where its
 /// answer goes.
@@ -143,14 +102,6 @@ pub(super) struct ReviewLoad {
     as_root: bool,
     /// What the tab shows.
     content: ReviewContent,
-}
-
-/// A review of a session with what the tab shows of it.
-struct Found {
-    review: OpenReview,
-    number: u32,
-    open: bool,
-    decision: Option<(ReviewDecision, Decider)>,
 }
 
 impl App {
@@ -425,26 +376,14 @@ impl App {
         self.current
             .as_ref()
             .and_then(|id| self.session(id).ok())
-            .is_some_and(|session| {
-                !session.role.is_orchestrator()
-                    && (!session.review.is_none() || session.review_state.is_some())
-            })
+            .is_some_and(reviews::has_tab)
     }
 
     /// Whether `session` waits for the user at a review rather than at a workflow gate: it
     /// has an open review and no open gate. `false` for a session that does not exist.
     #[must_use]
     pub fn waits_at_review(&self, session: &SessionId) -> bool {
-        self.session(session).is_ok_and(|found| {
-            found
-                .workflow
-                .as_ref()
-                .is_none_or(|view| view.gate.is_none())
-                && found
-                    .review_state
-                    .as_ref()
-                    .is_some_and(|state| state.open.is_some())
-        })
+        self.session(session).is_ok_and(reviews::waits_at_review)
     }
 
     /// Whether the review of its commits is all `session` waits for you for: it waits for
@@ -474,12 +413,7 @@ impl App {
     /// The review `session` waits for, `None` when none is open or the session does not
     /// exist.
     pub(super) fn review_open(&self, session: &SessionId) -> Option<&OpenReview> {
-        self.session(session)
-            .ok()?
-            .review_state
-            .as_ref()?
-            .open
-            .as_ref()
+        reviews::open_of(self.session(session).ok()?)
     }
 
     /// Closes the open review of `session`, if it has one, as `decision` by `decider`: records
@@ -720,7 +654,7 @@ impl App {
         }
         load.content = match (commits, diff.map_err(|error| error.to_string())) {
             (Ok(commits), Ok(GitAnswer::Diff(diff))) => {
-                let collapsed = collapsed_files(&diff);
+                let collapsed = reviews::collapsed_files(&diff);
                 ReviewContent::Loaded {
                     commits: commits.into(),
                     diff: Arc::new(diff),
@@ -741,66 +675,13 @@ impl App {
 
     /// The review `wanted` of `session`, or its open one, else its latest.
     fn find_review(&self, session: &SessionId, wanted: Option<&ReviewId>) -> Option<Found> {
-        let state = self.session(session).ok()?.review_state.as_ref();
-        let open = state.and_then(|state| state.open.as_ref());
-        let events = self.transcript(session).map(Transcript::reviews);
-        let from_history = events.and_then(|events| {
-            let requested: Vec<&OpenReview> = events
-                .iter()
-                .filter_map(|event| match event {
-                    ReviewEvent::Requested(review) => Some(review),
-                    ReviewEvent::Closed { .. } => None,
-                })
-                .collect();
-            // An open review the history does not hold is the state's, found below.
-            let index = match (wanted, open) {
-                (Some(id), _) => requested.iter().position(|review| review.id == *id)?,
-                (None, Some(open)) => requested.iter().position(|review| review.id == open.id)?,
-                (None, None) => requested.len().checked_sub(1)?,
-            };
-            let review = (*requested.get(index)?).clone();
-            Some(Found {
-                number: number_of(index),
-                open: open.is_some_and(|open| open.id == review.id),
-                decision: decision_of(events, &review.id),
-                review,
-            })
-        });
-        // Without the history (still loading, or not holding the review) only the state's
-        // open review is known.
-        from_history.or_else(|| {
-            let review = open.filter(|open| wanted.is_none_or(|id| *id == open.id))?;
-            Some(Found {
-                review: review.clone(),
-                number: state.map_or(1, |state| state.rounds),
-                open: true,
-                decision: None,
-            })
-        })
+        let found = self.session(session).ok()?;
+        reviews::find(found, self.transcript(session), wanted)
     }
 
     /// Every review of `session`, newest first; none while its history loads.
     fn past_reviews(&self, session: &SessionId) -> Vec<PastReview> {
-        let Some(events) = self.transcript(session).map(Transcript::reviews) else {
-            return Vec::new();
-        };
-        let mut past: Vec<PastReview> = events
-            .iter()
-            .filter_map(|event| match event {
-                ReviewEvent::Requested(review) => Some(review),
-                ReviewEvent::Closed { .. } => None,
-            })
-            .enumerate()
-            .map(|(index, review)| PastReview {
-                id: review.id.clone(),
-                number: number_of(index),
-                from: review.from.clone(),
-                to: review.to.clone(),
-                decision: decision_of(events, &review.id),
-            })
-            .collect();
-        past.reverse();
-        past
+        reviews::past(self.transcript(session))
     }
 }
 
@@ -827,37 +708,6 @@ fn range_queries(folder: std::path::PathBuf, from: String, to: String) -> Vec<Gi
             to,
         },
     ]
-}
-
-/// The number of the review at `index` among a session's reviews: from 1.
-fn number_of(index: usize) -> u32 {
-    u32::try_from(index).map_or(u32::MAX, |index| index.saturating_add(1))
-}
-
-/// How and by whom the review `id` closed, when it did.
-fn decision_of(events: &[ReviewEvent], id: &ReviewId) -> Option<(ReviewDecision, Decider)> {
-    events.iter().find_map(|event| match event {
-        ReviewEvent::Closed {
-            id: closed,
-            decision,
-            decider,
-        } if closed == id => Some((*decision, *decider)),
-        _ => None,
-    })
-}
-
-/// Which files of `diff` start folded: the large ones, or all of them when the diff is huge.
-fn collapsed_files(diff: &Diff) -> Vec<bool> {
-    let lines = |file: &crate::git::FileDiff| file.added.saturating_add(file.removed);
-    let total = diff
-        .files
-        .iter()
-        .fold(0_usize, |sum, file| sum.saturating_add(lines(file)));
-    let huge = total > COLLAPSE_DIFF_LINES;
-    diff.files
-        .iter()
-        .map(|file| huge || lines(file) > COLLAPSE_FILE_LINES)
-        .collect()
 }
 
 /// The head, the number of uncommitted changes and the merge base the answers of a
