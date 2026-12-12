@@ -93,8 +93,8 @@
 //!
 //! Every request id comes from one allocator, `Ids`, which `App` owns and hands to components by
 //! `&mut`. It keeps one sequence per kind of id and also hands out new session ids
-//! (`Ids::session`) and project ids (`Ids::project`), which are random; that keeps randomness
-//! out of the components and lets a direct test see which ids a component took. `Ids` records
+//! (`Ids::session`), project ids (`Ids::project`) and review ids (`Ids::review`), which are random; that keeps
+//! randomness out of the components and lets a direct test see which ids a component took. `Ids` records
 //! the owner of each files request id it draws and gives it back once, when the answer
 //! arrives, so the router hands the answer to that owner alone (rule 7). A git request id has
 //! an owner too: `Work` for a request queued at the git port for the work `GitWork` records,
@@ -113,8 +113,8 @@
 //! `ProjectId::new`, `QuestionId::new`, `ProposalId::new`, `ReviewId::new`, and any other id made
 //! from a UUID) outside a comment. It fails a component that names `files_owner`, `git_owner` or
 //! `forget_git` too, the methods that take a request's owner out of `Ids`. `ids.rs` alone may
-//! name `SessionId::new`, `ProjectId::new` and those three methods, and nothing else of the
-//! list. That is the
+//! name `SessionId::new`, `ProjectId::new`, `ReviewId::new` and those three methods, and
+//! nothing else of the list. That is the
 //! naming half of rules 3 and 8, and the half of rule 3 on randomness and the clock. Its
 //! `UNCONVERTED` list names the modules that do not follow the rules yet; they are exempt, the
 //! list has a cap that is lowered with every entry removed and never raised, and it is empty at
@@ -2400,47 +2400,6 @@ impl App {
                 },
             ) => Err(AppError::Cleanup { repository, error }),
             _ => Ok(()),
-        }
-    }
-
-    /// Applies `event` to the start commit reading its request was made for: records the
-    /// commit read. A `Ran` event changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::Git`] when the reading failed; the session keeps no review state
-    /// then.
-    fn apply_start_commit(&mut self, event: GitEvent) -> Result<(), AppError> {
-        let GitEvent::Answered { request, answers } = event else {
-            return Ok(());
-        };
-        match self.review_flow.start_answered(request, answers) {
-            Ok(Some(start)) => self.record_start_commit(start),
-            Ok(None) => Ok(()),
-            Err(error) => Err(AppError::Git(error)),
-        }
-    }
-
-    /// Applies `event` to the `request_review` call that waits for its request, and performs
-    /// what the call comes to. A `Ran` event changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns what [`perform_review`](Self::perform_review) returns.
-    fn apply_review_request(&mut self, event: GitEvent) -> Result<(), AppError> {
-        let GitEvent::Answered { request, answers } = event else {
-            return Ok(());
-        };
-        let session = self
-            .review_flow
-            .session_of(request)
-            .and_then(|caller| session_in(&self.sessions, caller));
-        match self
-            .review_flow
-            .answered(request, answers, session, &mut self.ids)
-        {
-            Some(effect) => self.perform_review(effect),
-            None => Ok(()),
         }
     }
 

@@ -10,6 +10,8 @@
 //! decides it: approving sends the fixed approval as the user's prompt and closes the review
 //! as approved, a prompt that starts with the change prefix closes it as changes, and any
 //! other user prompt as superseded. Each closes only once the backend has taken the prompt.
+//! The methods that do this (`approve_review`, `close_review` and the like) live in `app.rs`
+//! until sessions become a component.
 //!
 //! [`ReviewFlow`]: crate::app::review_flow::ReviewFlow
 //! [`ReviewTab`]: crate::app::review_tab::ReviewTab
@@ -214,6 +216,47 @@ impl App {
     /// nothing.
     pub fn expand_review_file(&mut self, index: usize) {
         self.review_tab.expand(self.current.as_ref(), index);
+    }
+
+    /// Applies `event` to the start commit reading its request was made for: records the
+    /// commit read. A `Ran` event changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::Git`] when the reading failed; the session keeps no review state
+    /// then.
+    pub(in crate::app) fn apply_start_commit(&mut self, event: GitEvent) -> Result<(), AppError> {
+        let GitEvent::Answered { request, answers } = event else {
+            return Ok(());
+        };
+        match self.review_flow.start_answered(request, answers) {
+            Ok(Some(start)) => self.record_start_commit(start),
+            Ok(None) => Ok(()),
+            Err(error) => Err(AppError::Git(error)),
+        }
+    }
+
+    /// Applies `event` to the `request_review` call that waits for its request, and performs
+    /// what the call comes to. A `Ran` event changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`perform_review`](Self::perform_review) returns.
+    pub(in crate::app) fn apply_review_request(&mut self, event: GitEvent) -> Result<(), AppError> {
+        let GitEvent::Answered { request, answers } = event else {
+            return Ok(());
+        };
+        let session = self
+            .review_flow
+            .session_of(request)
+            .and_then(|caller| session_in(&self.sessions, caller));
+        match self
+            .review_flow
+            .answered(request, answers, session, &mut self.ids)
+        {
+            Some(effect) => self.perform_review(effect),
+            None => Ok(()),
+        }
     }
 
     /// Applies `event` to the Review tab's load its request was made for, and queues the

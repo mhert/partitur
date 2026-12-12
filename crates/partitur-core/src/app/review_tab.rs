@@ -1,7 +1,7 @@
 //! The load of the Review tab: the commits and the diff of one review of a session, in one
 //! scope.
 //!
-//! `show` asks for the commits and the diff of a scope: the review's own range, everything
+//! Its content is loaded off the update loop. `show` asks for the commits and the diff of a scope: the review's own range, everything
 //! since the last approval (the open review only; any other review shows its own range), or one
 //! commit's diff against its parent with the commits of the review's range kept beside it, so
 //! the list outlives a click. When the diff of one commit fails, it is asked once more against

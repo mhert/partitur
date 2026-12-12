@@ -350,6 +350,22 @@ mod request {
     }
 
     #[test]
+    fn a_refused_first_request_cannot_be_accepted_afterwards() {
+        let mut flow = ReviewFlow::default();
+        let mut ids = Ids::new();
+        let reviewed = session(ReviewMode::EachUnit, Some("base"));
+        let (_, reply) = reply();
+        let Requested::Ask(ask) = flow.request(&reviewed, "Done".into(), &reply, &mut ids) else {
+            panic!("expected a request to git");
+        };
+
+        assert!(flow.refused(&ask).is_none());
+
+        assert!(flow.accepted(&ask).is_none());
+        assert_eq!(flow.session_of(ask.request), None);
+    }
+
+    #[test]
     fn a_refused_newer_request_leaves_the_older_waiting() {
         let mut flow = ReviewFlow::default();
         let mut ids = Ids::new();

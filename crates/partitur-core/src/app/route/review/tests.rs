@@ -2374,8 +2374,10 @@ mod load {
         assert_eq!(family.fixture.git.calls().len(), calls);
     }
 
+    /// The router drops an answer under a request nobody owns; the tab never sees it. Answers
+    /// the tab itself drops are in `stale_answers_are_dropped` and its neighbours.
     #[test]
-    fn an_answer_for_another_session_is_dropped() {
+    fn an_answer_under_a_request_nobody_owns_is_dropped_by_the_router() {
         let mut family = family();
         let session = open(&mut family);
         family
