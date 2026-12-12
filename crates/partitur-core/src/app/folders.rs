@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::App;
+use super::ids::FilesOwner;
 use crate::files::{FilesAnswer, FilesError, FilesQuery, FilesRequestId};
 use crate::ids::{GitRequestId, ProposalId};
 
@@ -91,7 +92,7 @@ impl App {
     /// Asks whether the folder `path` exists, even while an answer is on its way; the
     /// question's request.
     pub(super) fn ask_folder_now(&mut self, path: &Path) -> FilesRequestId {
-        let request = self.files_request();
+        let request = self.files_request(FilesOwner::Folders);
         self.files
             .query(request, vec![FilesQuery::Resolve(vec![path.to_path_buf()])]);
         self.folders.asked.push((request, path.to_path_buf()));

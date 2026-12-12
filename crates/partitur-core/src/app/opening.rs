@@ -14,8 +14,9 @@
 
 use std::path::{Path, PathBuf};
 
+use super::ids::FilesOwner;
 use super::{App, AppError};
-use crate::files::{FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId, ResolvedPath};
+use crate::files::{FilesAnswer, FilesError, FilesQuery, FilesRequestId, ResolvedPath};
 use crate::ids::ProjectId;
 use crate::project::{Project, discover_project, display_name, rescan};
 use crate::settings::ProjectSettings;
@@ -104,7 +105,7 @@ impl App {
             .iter()
             .map(|project| project.root.clone())
             .collect();
-        let request = self.files_request();
+        let request = self.files_request(FilesOwner::Opening);
         self.files.query(
             request,
             vec![
@@ -119,36 +120,20 @@ impl App {
         });
     }
 
-    /// Applies what the files port answered, and returns the project an opening ended with:
-    /// one found again or one new, now in the [`tree`](Self::tree). The answer to the read of
-    /// a session's files is kept for its prompts and its Env tab, and the prompts that waited
-    /// for it go out. The paths an orchestrator's permission request names decide it once
-    /// resolved. An answer to no request still waiting is dropped.
+    /// Takes the `answers` to `request` when a folder is being opened under it, and returns
+    /// the project the opening ended with, as
+    /// [`apply_files_event`](Self::apply_files_event) describes; an answer to no opening still
+    /// waiting is dropped.
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::Files`] when the folder being opened could not be scanned, as when
-    /// it is not a readable directory (a path that cannot be resolved is
-    /// [`FilesError::NotADirectory`]); the folder is no longer being opened then. Returns
-    /// [`AppError::Backend`] when a prompt that waited for a session's files, or the answer to
-    /// a permission request decided on its resolved paths, cannot be queued.
-    pub fn apply_files_event(&mut self, event: FilesEvent) -> Result<Option<ProjectId>, AppError> {
-        let FilesEvent::Answered { request, answers } = event;
-        let Some(answers) = self.context_answered(request, answers)? else {
-            return Ok(None);
-        };
-        let Some(answers) = self.paths_resolved(request, answers)? else {
-            return Ok(None);
-        };
-        let Some(answers) = self.cleanup_resolved(request, answers) else {
-            return Ok(None);
-        };
-        let Some(answers) = self.folder_answered(request, answers) else {
-            return Ok(None);
-        };
-        let Some(answers) = self.lookup_answered(request, answers) else {
-            return Ok(None);
-        };
+    /// Returns [`AppError::Files`] when the folder could not be scanned, or the scan was not
+    /// answered.
+    pub(super) fn opening_answered(
+        &mut self,
+        request: FilesRequestId,
+        answers: Vec<Result<FilesAnswer, FilesError>>,
+    ) -> Result<Option<ProjectId>, AppError> {
         let Some(at) = self
             .opening
             .iter()
@@ -229,7 +214,7 @@ impl App {
             return None;
         }
         let project = discover_project(listing);
-        let request = self.files_request();
+        let request = self.files_request(FilesOwner::Opening);
         self.files
             .query(request, vec![FilesQuery::Settings(project.id.clone())]);
         self.opening.push(Opening {
@@ -238,11 +223,6 @@ impl App {
             stage: Stage::Reading { project },
         });
         None
-    }
-
-    /// The id of the next request to the files port.
-    pub(super) fn files_request(&mut self) -> FilesRequestId {
-        self.ids.files()
     }
 }
 

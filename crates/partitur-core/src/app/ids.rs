@@ -1,14 +1,35 @@
 //! The ids of the requests the app sends to its ports, drawn from one place.
 //!
 //! Each kind of request has its own sequence, so an id is unique among the requests of its kind.
-//! The value is plain data: whoever needs an id is handed `&mut Ids`.
+//! The value is plain data: whoever needs an id is handed `&mut Ids`. A files request id also
+//! records who asked it, so the answer can be handed to that owner alone.
+
+use std::collections::HashMap;
 
 use crate::config_file::ConfigRequestId;
 use crate::files::FilesRequestId;
 use crate::ids::{GitRequestId, ProjectId, RequestId, SessionId};
 use crate::store::LoadId;
 
-/// The last id drawn of each kind of request.
+/// Who asked a request to the files port, and so takes its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FilesOwner {
+    /// The read of a session's context.
+    Context,
+    /// The resolution of the paths a permission request names.
+    Paths,
+    /// The resolution of the worktrees a cleanup sheet lists.
+    Cleanup,
+    /// The question whether a folder exists.
+    Folders,
+    /// A question the user interface asked.
+    Lookups,
+    /// The scan of a folder being opened, or the read of its settings.
+    Opening,
+}
+
+/// The last id drawn of each kind of request, and the owners of the files requests not yet
+/// answered.
 #[derive(Debug, Default)]
 pub(super) struct Ids {
     /// The last [`RequestId`] drawn.
@@ -17,6 +38,8 @@ pub(super) struct Ids {
     load: u64,
     /// The last [`FilesRequestId`] drawn.
     files: u64,
+    /// The owner of each [`FilesRequestId`] drawn whose answer has not been routed yet.
+    files_owners: HashMap<FilesRequestId, FilesOwner>,
     /// The last [`ConfigRequestId`] drawn.
     config: u64,
     /// The last [`GitRequestId`] drawn.
@@ -66,10 +89,19 @@ impl Ids {
         LoadId(self.load)
     }
 
-    /// The next id of a request to the files port.
-    pub(super) fn files(&mut self) -> FilesRequestId {
+    /// The next id of a request to the files port, which `owner` asks; the owner is kept
+    /// until [`files_owner`](Self::files_owner) takes it.
+    pub(super) fn files(&mut self, owner: FilesOwner) -> FilesRequestId {
         self.files += 1;
-        FilesRequestId(self.files)
+        let request = FilesRequestId(self.files);
+        self.files_owners.insert(request, owner);
+        request
+    }
+
+    /// Takes the owner of the files request `request`; `None` when the id was never drawn or
+    /// its owner was taken already.
+    pub(super) fn files_owner(&mut self, request: FilesRequestId) -> Option<FilesOwner> {
+        self.files_owners.remove(&request)
     }
 
     /// The next id of a request to the config file.

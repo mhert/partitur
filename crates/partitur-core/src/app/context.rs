@@ -14,6 +14,7 @@
 //! no model change waits for the agent. Until a session's context first arrives, its Env tab
 //! lists no instruction files.
 
+use super::ids::FilesOwner;
 use super::{App, AppError};
 use crate::context::{SessionContext, Wanted, context_from, context_queries, context_reads};
 use crate::files::{FilesAnswer, FilesError, FilesRequestId};
@@ -39,7 +40,7 @@ impl App {
     pub(super) fn read_context(&mut self, session: &SessionId) -> Result<(), AppError> {
         let found = self.session(session)?;
         let reads = context_reads(self.project(&found.project)?, found);
-        let request = self.files_request();
+        let request = self.files_request(FilesOwner::Context);
         self.files.query(request, context_queries(&reads));
         self.live_entry(session).context_read = Some(ContextRead { request, reads });
         Ok(())

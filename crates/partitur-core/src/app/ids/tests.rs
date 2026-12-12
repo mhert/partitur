@@ -7,9 +7,25 @@ fn each_kind_counts_on_its_own() {
     assert_eq!(ids.request(), RequestId(1));
     assert_eq!(ids.request(), RequestId(2));
     assert_eq!(ids.load(), LoadId(1));
-    assert_eq!(ids.files(), FilesRequestId(1));
+    assert_eq!(ids.files(FilesOwner::Opening), FilesRequestId(1));
     assert_eq!(ids.config(), ConfigRequestId(1));
     assert_eq!(ids.git(), GitRequestId(1));
+}
+
+#[test]
+fn a_files_id_remembers_its_owner_once() {
+    let mut ids = Ids::new();
+
+    let context = ids.files(FilesOwner::Context);
+    let lookup = ids.files(FilesOwner::Lookups);
+
+    assert_eq!(context, FilesRequestId(1));
+    assert_eq!(lookup, FilesRequestId(2));
+    assert_eq!(ids.files_owner(lookup), Some(FilesOwner::Lookups));
+    assert_eq!(ids.files_owner(context), Some(FilesOwner::Context));
+    assert_eq!(ids.files_owner(context), None);
+    assert_eq!(ids.files_owner(lookup), None);
+    assert_eq!(ids.files_owner(FilesRequestId(3)), None);
 }
 
 #[test]

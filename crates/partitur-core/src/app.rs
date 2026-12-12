@@ -93,8 +93,10 @@
 //!
 //! Every request id comes from one allocator, `Ids`, which `App` owns and hands to components by
 //! `&mut`. It keeps one sequence per kind of id and also hands out new session ids
-//! (`Ids::session`) and project ids (`Ids::project`), which are random; that keeps randomness out of the components and lets a
-//! direct test see which ids a component took.
+//! (`Ids::session`) and project ids (`Ids::project`), which are random; that keeps randomness
+//! out of the components and lets a direct test see which ids a component took. `Ids` records
+//! the owner of each files request id it draws and gives it back once, when the answer
+//! arrives, so the router hands the answer to that owner alone (rule 7).
 //!
 //! # What the test checks
 //!
@@ -103,15 +105,16 @@
 //! its like), or that contains `Instant::now` or the constructor of a random id (`SessionId::new`,
 //! `ProjectId::new`, `QuestionId::new`, `ProposalId::new`, `ReviewId::new`, and any other id made
 //! from a UUID) outside a comment; `ids.rs` alone may name the constructors it wraps. That is the
-//! naming half of rules 3 and 8, and the half of rule 3 on randomness and the clock. Its `UNCONVERTED` list names the modules that do not follow the
-//! rules yet; they are exempt, the list has a cap that is lowered with every entry removed and
-//! never raised, and it is empty at the end. The test does not scan `app.rs` itself or anything
-//! under `app/route/`. Its `ROUTER_DEBT` list names the router files that still hold a rule
-//! that depends on domain state, which breaks rule 1: `app.rs` and `app/route/notices.rs`, due
-//! in phase 5. A scan cannot tell a rule from routing, so review keeps that list; the test
-//! checks only that it has a cap it never exceeds and that every file on it exists. The other
-//! rules are kept by review and by the shape of the signatures. The table of rule 7 that tells
-//! which component an id belongs to is not built yet: `Ids` only hands out ids so far.
+//! naming half of rules 3 and 8, and the half of rule 3 on randomness and the clock. Its
+//! `UNCONVERTED` list names the modules that do not follow the rules yet; they are exempt, the
+//! list has a cap that is lowered with every entry removed and never raised, and it is empty at
+//! the end. The test does not scan `app.rs` itself or anything under `app/route/`. Its
+//! `ROUTER_DEBT` list names the router files that still hold a rule that depends on domain
+//! state, which breaks rule 1: `app.rs` and `app/route/notices.rs`, due in phase 5. A scan
+//! cannot tell a rule from routing, so review keeps that list; the test checks only that it has
+//! a cap it never exceeds and that every file on it exists. The other rules are kept by review
+//! and by the shape of the signatures. The table of rule 7 that tells which component an id
+//! belongs to is built for the files requests only so far.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

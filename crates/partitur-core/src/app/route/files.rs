@@ -1,0 +1,60 @@
+//! Routes the answers of the files port: each request id is drawn from [`Ids`] under the owner
+//! that asks it, and the answer goes to that owner alone. An answer whose owner was taken
+//! already, or whose id was never drawn, is dropped.
+//!
+//! [`Ids`]: crate::app::ids::Ids
+
+use crate::app::ids::FilesOwner;
+use crate::app::{App, AppError};
+use crate::files::{FilesEvent, FilesRequestId};
+use crate::ids::ProjectId;
+
+impl App {
+    /// Applies what the files port answered, and returns the project an opening ended with:
+    /// one found again or one new, now in the [`tree`](Self::tree). The answer to the read of
+    /// a session's files is kept for its prompts and its Env tab, and the prompts that waited
+    /// for it go out. The paths an orchestrator's permission request names decide it once
+    /// resolved. An answer to no request still waiting is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::Files`] when the folder being opened could not be scanned, as when
+    /// it is not a readable directory (a path that cannot be resolved is
+    /// [`FilesError::NotADirectory`]); the folder is no longer being opened then. Returns
+    /// [`AppError::Backend`] when a prompt that waited for a session's files, or the answer to
+    /// a permission request decided on its resolved paths, cannot be queued.
+    ///
+    /// [`FilesError::NotADirectory`]: crate::files::FilesError::NotADirectory
+    pub fn apply_files_event(&mut self, event: FilesEvent) -> Result<Option<ProjectId>, AppError> {
+        let FilesEvent::Answered { request, answers } = event;
+        let Some(owner) = self.ids.files_owner(request) else {
+            return Ok(None);
+        };
+        // An owner that no longer waits for the answer hands it back; it is dropped then.
+        match owner {
+            FilesOwner::Context => {
+                self.context_answered(request, answers)?;
+            }
+            FilesOwner::Paths => {
+                self.paths_resolved(request, answers)?;
+            }
+            FilesOwner::Cleanup => {
+                self.cleanup_resolved(request, answers);
+            }
+            FilesOwner::Folders => {
+                self.folder_answered(request, answers);
+            }
+            FilesOwner::Lookups => {
+                self.lookup_answered(request, answers);
+            }
+            FilesOwner::Opening => return self.opening_answered(request, answers),
+        }
+        Ok(None)
+    }
+
+    /// The id of the next request to the files port, which `owner` asks; its answer is
+    /// routed to `owner` by [`apply_files_event`](Self::apply_files_event).
+    pub(in crate::app) fn files_request(&mut self, owner: FilesOwner) -> FilesRequestId {
+        self.ids.files(owner)
+    }
+}

@@ -741,6 +741,56 @@ fn an_answer_to_no_opening_is_dropped() {
 }
 
 #[test]
+fn an_answer_that_arrives_twice_is_dropped_the_second_time() {
+    let mut fixture = in_memory();
+    fixture
+        .app
+        .ask_files(vec![FilesQuery::Resolve(vec!["/work".into()])]);
+    let events = fixture.files.answer();
+    assert_eq!(events.len(), 1);
+    let event = events.into_iter().next().unwrap();
+
+    let first = fixture.app.apply_files_event(event.clone());
+    let second = fixture.app.apply_files_event(event);
+
+    assert!(matches!(first, Ok(None)));
+    assert!(matches!(second, Ok(None)));
+    assert_eq!(fixture.app.take_files_answers().len(), 1);
+}
+
+#[test]
+fn an_answer_to_a_superseded_context_read_is_dropped() {
+    let dir = project_dir(&["api"]);
+    fs::write(dir.path().join("AGENTS.md"), "rules").unwrap();
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let api = Scope::Repository(RepositoryId::try_from("api").unwrap());
+    let session = fixture.app.new_session(project, api).unwrap();
+    let (request, _, _) = new_session_request(&fixture.backend);
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionCreated {
+            request,
+            session: session.clone(),
+            backend_session: BackendSessionId::new("b-1"),
+            config: Vec::new(),
+        })
+        .unwrap();
+    select(&mut fixture.app, &fixture.store, session);
+    // Showing the Env tab reads the context again, superseding the read attaching asked for.
+    fixture.app.set_env_open(true);
+    let events = fixture.files.answer();
+    assert_eq!(events.len(), 2);
+    let superseded = events.into_iter().next().unwrap();
+
+    let dropped = fixture.app.apply_files_event(superseded);
+
+    assert!(matches!(dropped, Ok(None)));
+    let view = fixture.app.env_view().unwrap();
+    assert!(view.instruction_files.is_empty());
+}
+
+#[test]
 fn answers_that_answer_nothing_end_the_opening() {
     let mut fixture = in_memory();
 

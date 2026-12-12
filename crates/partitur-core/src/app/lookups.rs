@@ -7,6 +7,7 @@
 //! them in. What an answer means is the view's to say; the app only carries it.
 
 use super::App;
+use super::ids::FilesOwner;
 use crate::files::{FilesAnswer, FilesError, FilesQuery, FilesRequestId};
 
 /// The answers to one request: one per query, in order.
@@ -25,7 +26,7 @@ impl App {
     /// Queues `queries` at the files port for the caller and returns the request, which the
     /// answers are handed out under by [`take_files_answers`](Self::take_files_answers).
     pub fn ask_files(&mut self, queries: Vec<FilesQuery>) -> FilesRequestId {
-        let request = self.files_request();
+        let request = self.files_request(FilesOwner::Lookups);
         self.files.query(request, queries);
         self.lookups.asked.push(request);
         request

@@ -17,6 +17,7 @@
 //! cannot be resolved. An answer for a request that was answered, lapsed or whose session was
 //! deleted meanwhile is dropped.
 
+use super::ids::FilesOwner;
 use super::{App, AppError, PermissionCall};
 use crate::app::live::Resolving;
 use crate::backend::PermissionOption;
@@ -35,7 +36,7 @@ impl App {
         options: Vec<PermissionOption>,
         check: PathCheck,
     ) {
-        let request = self.files_request();
+        let request = self.files_request(FilesOwner::Paths);
         self.files.query(request, check.queries());
         let key = (session.clone(), permission);
         self.permissions.waiting.insert(key.clone(), options);

@@ -38,6 +38,7 @@
 use std::path::{Path, PathBuf};
 
 use super::git_work::Work;
+use super::ids::FilesOwner;
 use super::{App, AppError};
 use crate::files::{FilesAnswer, FilesError, FilesQuery, FilesRequestId};
 use crate::git::{GitAnswer, GitError, GitQuery, GitStep, Head, RepoInfo, WorktreeInfo};
@@ -218,7 +219,7 @@ impl App {
             .filter_map(|line| line.worktree.clone())
             .collect();
         let resolving = (request.is_some() && !worktrees.is_empty()).then(|| {
-            let resolving = self.files_request();
+            let resolving = self.files_request(FilesOwner::Cleanup);
             self.files
                 .query(resolving, vec![FilesQuery::Resolve(worktrees)]);
             resolving
