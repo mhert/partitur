@@ -35,6 +35,8 @@ pub(super) enum GitOwner {
     Work,
     /// A hold: repositories kept busy with no request at the port.
     Hold,
+    /// The reading a `report_workspace` call asked for.
+    Reports,
 }
 
 /// The last id drawn of each kind of request, and the owners of the files and git requests not

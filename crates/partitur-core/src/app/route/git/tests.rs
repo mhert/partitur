@@ -158,7 +158,7 @@ fn an_answer_that_arrives_twice_changes_nothing_the_second_time() {
     fixture
         .app
         .git_query(Work::DraftInspect, vec![GitQuery::Inspect(api.clone())])
-        .unwrap_or_else(|error| panic!("expected the port to accept the run: {error}"));
+        .unwrap_or_else(|error| panic!("expected the port to accept the query: {error}"));
     let events = fixture.git.answer();
     let [event] = events.as_slice() else {
         panic!("expected the answer to one request: {events:?}");

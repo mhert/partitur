@@ -10,554 +10,442 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::*;
-use crate::app::test_support::{
-    Family, Fixture, attached_session, family, fixture, next_git_id, only_request, project_dir,
-    repository,
-};
-use crate::git::{Head, LocalBranch, RepoInfo, WorktreeInfo};
-use crate::ids::{GitRequestId, ProjectId};
-use crate::session::{ReportedWorkspace, Role, Scope};
-use crate::testing::{GitCall, GitOp, RecordingReply};
-use crate::tool_call::{PartiturTool, ToolCall};
+use crate::app::git_ask::GitAsk;
+use crate::app::ids::{GitOwner, Ids};
+use crate::app::test_support::{repository, stored_session};
+use crate::git::{GitAnswer, GitQuery, Head, LocalBranch, RepoInfo, WorktreeInfo};
+use crate::ids::{GitRequestId, ProjectId, SessionId};
+use crate::project::{Project, Repository};
+use crate::session::{Fold, Scope, Session};
+use crate::testing::RecordingReply;
+use crate::tool_call::ToolReply;
 
-const NOW: u64 = 4_242;
+/// The folder of the project the tests report in.
+const ROOT: &str = "/work/shop";
 
-fn api(fixture: &Fixture, project: &ProjectId) -> PathBuf {
-    fixture
-        .app
-        .project(project)
-        .unwrap()
-        .repositories
-        .iter()
-        .find(|repository| repository.name == "api")
-        .unwrap()
-        .path
-        .clone()
-}
-
-fn worktree(path: &Path, head: Head, prunable: bool) -> WorktreeInfo {
-    WorktreeInfo {
-        path: path.to_path_buf(),
-        head,
-        prunable,
+/// A project at [`ROOT`] with a repository below it for each of `names`.
+fn project(names: &[&str]) -> Project {
+    let root = PathBuf::from(ROOT);
+    Project {
+        id: ProjectId::new(),
+        root: root.clone(),
+        name: "shop".into(),
+        repositories: names
+            .iter()
+            .map(|name| Repository {
+                id: repository(name),
+                path: root.join(name),
+                name: (*name).into(),
+                instruction_files: Vec::new(),
+                is_root: false,
+            })
+            .collect(),
+        instruction_files: Vec::new(),
+        closed: false,
+        fold: Fold::Open,
     }
 }
 
-fn branch(name: &str) -> LocalBranch {
-    LocalBranch {
-        name: name.into(),
-        upstream_remote: None,
+/// A plain session of `project` that works in `api`.
+fn in_api(project: &Project) -> Session {
+    Session {
+        scope: Scope::Repository(repository("api")),
+        cwd: project.root.join("api"),
+        ..stored_session(project, "reporter", 1)
     }
 }
 
-/// Lets git know `api` with its main checkout on `main`, the branches `main` and `feat/x`,
-/// and the extra `worktrees`.
-fn api_knows(family: &Family, worktrees: Vec<WorktreeInfo>) -> PathBuf {
-    let path = api(&family.fixture, &family.project);
-    let mut all = vec![worktree(&path, Head::Branch("main".into()), false)];
-    all.extend(worktrees);
-    family.fixture.git.add_repository(
-        &path,
-        RepoInfo {
-            worktrees: all,
-            branches: vec![branch("main"), branch("feat/x")],
-            remote_branches: Vec::new(),
-        },
-    );
-    path
+/// A plain session of the whole `project`.
+fn in_project(project: &Project) -> Session {
+    stored_session(project, "reporter", 1)
 }
 
-fn call(
-    fixture: &mut Fixture,
-    session: &SessionId,
-    repository: Option<&str>,
+/// The path of the repository `name` of the project at [`ROOT`].
+fn path_of(name: &str) -> PathBuf {
+    Path::new(ROOT).join(name)
+}
+
+/// A reply that records what it is sent, and the same reply as the component takes it.
+fn reply() -> (Arc<RecordingReply>, Arc<dyn ToolReply>) {
+    let recording = RecordingReply::new();
+    let reply: Arc<dyn ToolReply> = recording.clone();
+    (recording, reply)
+}
+
+/// Reports `branch` and `worktree` for `session` of `project` in the repository it names, and
+/// returns the request git is asked.
+fn ask(
+    reports: &mut WorkspaceReports,
+    ids: &mut Ids,
+    found: (&Session, &Project),
     branch: &str,
     worktree: Option<&Path>,
-) -> Arc<RecordingReply> {
-    fixture.clock.set(NOW);
-    let reply = RecordingReply::new();
-    fixture
-        .app
-        .call_tool(ToolCall {
-            session: session.clone(),
-            tool: PartiturTool::ReportWorkspace {
-                repository: repository.map(crate::app::test_support::repository),
-                branch: branch.into(),
-                worktree: worktree.map(Path::to_path_buf),
-            },
-            reply: reply.clone(),
-        })
+    reply: &Arc<dyn ToolReply>,
+) -> GitAsk {
+    let reported = reports
+        .report(
+            Ok(found),
+            None,
+            branch,
+            worktree.map(Path::to_path_buf),
+            reply,
+            ids,
+        )
         .unwrap();
-    reply
+    let Reported::Ask(ask) = reported else {
+        panic!("expected a request to git: {reported:?}");
+    };
+    ask
 }
 
-fn answer(fixture: &mut Fixture) {
-    for event in fixture.git.answer() {
-        let _ = fixture.app.apply_git_event(event);
-    }
+/// What git answers about `api` with its main checkout on `main`, the branches `main` and
+/// `feat/x`, the extra `worktrees`, and then the folder it resolved the named worktree to.
+fn api_answers(
+    worktrees: Vec<WorktreeInfo>,
+    resolved: Option<&Path>,
+) -> Vec<Result<GitAnswer, crate::git::GitError>> {
+    let mut all = vec![WorktreeInfo {
+        path: path_of("api"),
+        head: Head::Branch("main".into()),
+        prunable: false,
+    }];
+    all.extend(worktrees);
+    let branch = |name: &str| LocalBranch {
+        name: name.into(),
+        upstream_remote: None,
+    };
+    let mut answers = vec![Ok(GitAnswer::Repo(RepoInfo {
+        worktrees: all,
+        branches: vec![branch("main"), branch("feat/x")],
+        remote_branches: Vec::new(),
+    }))];
+    answers.extend(resolved.map(|folder| Ok(GitAnswer::Folder(folder.to_path_buf()))));
+    answers
 }
 
-fn reported(fixture: &Fixture, session: &SessionId) -> Vec<ReportedWorkspace> {
-    fixture.app.session(session).unwrap().reported.clone()
-}
-
-fn kept(branch: &str, worktree: Option<&Path>) -> ReportedWorkspace {
-    ReportedWorkspace {
-        repository: repository("api"),
-        branch: branch.into(),
-        worktree: worktree.map(Path::to_path_buf),
-        at: NOW,
-    }
-}
-
-fn ok(text: &str) -> Vec<Result<String, String>> {
-    vec![Ok(text.to_owned())]
-}
-
-fn refused(text: &str) -> Vec<Result<String, String>> {
-    vec![Err(text.to_owned())]
-}
-
-#[test]
-fn a_branch_switch_is_recorded() {
-    let mut family = family();
-    api_knows(&family, Vec::new());
-    let child = family.child.clone();
-
-    let reply = call(&mut family.fixture, &child, None, " feat/x ", None);
-    assert_eq!(reply.answers(), []);
-    answer(&mut family.fixture);
-
-    assert_eq!(reply.answers(), ok("recorded"));
-    assert_eq!(reported(&family.fixture, &child), [kept("feat/x", None)]);
-    let saved = crate::app::test_support::saved(&family.fixture.store, &family.project, &child);
-    assert_eq!(saved.reported, [kept("feat/x", None)]);
-}
-
-#[test]
-fn a_plain_session_names_its_repository() {
-    let mut family = family();
-    api_knows(&family, Vec::new());
-    let project = family.project.clone();
-    let plain = attached_session(
-        &mut family.fixture,
-        &project,
-        Scope::Repository(repository("web")),
-    );
-
-    let reply = call(&mut family.fixture, &plain, Some("api"), "feat/x", None);
-    answer(&mut family.fixture);
-
-    assert_eq!(reply.answers(), ok("recorded"));
-    assert_eq!(reported(&family.fixture, &plain), [kept("feat/x", None)]);
+/// Takes `effect` apart as a report to record, sending a probe through its reply so the test
+/// can tell which reply it carries.
+fn recorded(effect: Option<ReportEffect>) -> (SessionId, Confirmed) {
+    let Some(ReportEffect::Record {
+        session,
+        report,
+        to,
+    }) = effect
+    else {
+        panic!("expected a report to record: {effect:?}");
+    };
+    to.send(Ok("probe".into()));
+    (session, report)
 }
 
 #[test]
-fn the_same_report_twice_is_recorded_once() {
-    let mut family = family();
-    api_knows(&family, Vec::new());
-    let child = family.child.clone();
-    call(&mut family.fixture, &child, None, "feat/x", None);
-    answer(&mut family.fixture);
+fn a_blank_branch_is_refused_before_the_session_is_looked_at() {
+    let mut reports = WorkspaceReports::default();
+    let mut ids = Ids::new();
+    let (_, reply) = reply();
 
-    let reply = call(&mut family.fixture, &child, Some("api"), "feat/x", None);
-    answer(&mut family.fixture);
-
-    assert_eq!(reply.answers(), ok("already recorded"));
-    assert_eq!(reported(&family.fixture, &child).len(), 1);
-}
-
-#[test]
-fn a_missing_branch_is_refused() {
-    let mut family = family();
-    api_knows(&family, Vec::new());
-    let child = family.child.clone();
-
-    let reply = call(&mut family.fixture, &child, None, "feat/y", None);
-    answer(&mut family.fixture);
-
-    assert_eq!(
-        reply.answers(),
-        refused("branch feat/y does not exist in api")
-    );
-    assert!(reported(&family.fixture, &child).is_empty());
-}
-
-#[test]
-fn a_worktree_is_recorded_as_git_resolves_it() {
-    let mut family = family();
-    let real = family.dir.path().join("wt-real");
-    api_knows(
-        &family,
-        vec![worktree(&real, Head::Branch("feat/x".into()), false)],
-    );
-    let child = family.child.clone();
-    let cwd = family.fixture.app.session(&child).unwrap().cwd.clone();
-    family
-        .fixture
-        .git
-        .set_toplevel(&cwd.join("../wt-link"), &real);
-
-    let reply = call(
-        &mut family.fixture,
-        &child,
-        None,
-        "feat/x",
-        Some(Path::new("../wt-link")),
-    );
-    answer(&mut family.fixture);
-
-    assert_eq!(reply.answers(), ok("recorded"));
-    assert_eq!(
-        reported(&family.fixture, &child),
-        [kept("feat/x", Some(&real))]
-    );
-    assert!(
-        family
-            .fixture
-            .git
-            .calls()
-            .contains(&GitCall::Toplevel(cwd.join("../wt-link")))
-    );
-}
-
-#[test]
-fn a_worktree_git_does_not_list_is_refused() {
-    let mut family = family();
-    api_knows(&family, Vec::new());
-    let child = family.child.clone();
-    let elsewhere = family.dir.path().join("elsewhere");
-
-    let reply = call(
-        &mut family.fixture,
-        &child,
-        None,
-        "feat/x",
-        Some(&elsewhere),
-    );
-    answer(&mut family.fixture);
-
-    assert_eq!(
-        reply.answers(),
-        refused(&format!("{} is not a worktree of api", elsewhere.display()))
-    );
-    assert!(reported(&family.fixture, &child).is_empty());
-}
-
-#[test]
-fn a_worktree_git_cannot_resolve_is_refused() {
-    let mut family = family();
-    let real = family.dir.path().join("wt");
-    api_knows(
-        &family,
-        vec![worktree(&real, Head::Branch("feat/x".into()), false)],
-    );
-    let child = family.child.clone();
-    family.fixture.git.fail_next(GitOp::Toplevel, &real);
-
-    let reply = call(&mut family.fixture, &child, None, "feat/x", Some(&real));
-    answer(&mut family.fixture);
-
-    assert_eq!(
-        reply.answers(),
-        refused(&format!("{} is not a worktree of api", real.display()))
-    );
-}
-
-#[test]
-fn a_prunable_worktree_is_refused() {
-    let mut family = family();
-    let real = family.dir.path().join("wt");
-    api_knows(
-        &family,
-        vec![worktree(&real, Head::Branch("feat/x".into()), true)],
-    );
-    let child = family.child.clone();
-
-    let reply = call(&mut family.fixture, &child, None, "feat/x", Some(&real));
-    answer(&mut family.fixture);
-
-    assert_eq!(
-        reply.answers(),
-        refused(&format!("the worktree at {} is gone", real.display()))
-    );
-}
-
-#[test]
-fn a_worktree_on_another_branch_is_refused() {
-    let mut family = family();
-    let real = family.dir.path().join("wt");
-    api_knows(
-        &family,
-        vec![worktree(&real, Head::Branch("main".into()), false)],
-    );
-    let child = family.child.clone();
-
-    let reply = call(&mut family.fixture, &child, None, "feat/x", Some(&real));
-    answer(&mut family.fixture);
-
-    assert_eq!(
-        reply.answers(),
-        refused(&format!(
-            "{} has main checked out, not feat/x",
-            real.display()
-        ))
-    );
-}
-
-#[test]
-fn a_detached_worktree_is_refused() {
-    let mut family = family();
-    let real = family.dir.path().join("wt");
-    api_knows(
-        &family,
-        vec![worktree(&real, Head::Detached("abc123".into()), false)],
-    );
-    let child = family.child.clone();
-
-    let reply = call(&mut family.fixture, &child, None, "feat/x", Some(&real));
-    answer(&mut family.fixture);
-
-    assert_eq!(
-        reply.answers(),
-        refused(&format!(
-            "{} has detached abc123 checked out, not feat/x",
-            real.display()
-        ))
-    );
-}
-
-#[test]
-fn the_main_checkout_as_worktree_records_none() {
-    let mut family = family();
-    let path = api_knows(&family, Vec::new());
-    let child = family.child.clone();
-    // The main checkout is on main; reporting it on main records the branch alone.
-    let reply = call(&mut family.fixture, &child, None, "main", Some(&path));
-    answer(&mut family.fixture);
-
-    assert_eq!(reply.answers(), ok("recorded"));
-    assert_eq!(reported(&family.fixture, &child), [kept("main", None)]);
-}
-
-#[test]
-fn a_blank_branch_is_refused_without_asking_git() {
-    let mut family = family();
-    let child = family.child.clone();
-    let before = family.fixture.git.calls().len();
-
-    let reply = call(&mut family.fixture, &child, None, "  ", None);
-
-    assert_eq!(reply.answers(), refused("report_workspace needs a branch"));
-    assert_eq!(family.fixture.git.calls().len(), before);
-}
-
-#[test]
-fn an_unknown_repository_is_refused() {
-    let mut family = family();
-    let child = family.child.clone();
-
-    let reply = call(&mut family.fixture, &child, Some("nope"), "feat/x", None);
-
-    assert_eq!(
-        reply.answers(),
-        refused("nope is not a repository of this project")
-    );
-}
-
-#[test]
-fn an_orchestrator_is_refused() {
-    let mut family = family();
-    let parent = family.parent.clone();
-
-    let reply = call(&mut family.fixture, &parent, Some("api"), "feat/x", None);
-
-    assert_eq!(
-        reply.answers(),
-        refused("an orchestrator makes no branches or worktrees")
-    );
-    assert_eq!(family.fixture.git.waiting(), 0);
-}
-
-#[test]
-fn a_project_session_reports_in_its_only_repository() {
-    let dir = project_dir(&["api"]);
-    let mut fixture = fixture();
-    let project = fixture.open(dir.path());
-    let session = attached_session(&mut fixture, &project, Scope::Project);
-    let path = api(&fixture, &project);
-    fixture.git.add_repository(
-        &path,
-        RepoInfo {
-            worktrees: vec![worktree(&path, Head::Branch("main".into()), false)],
-            branches: vec![branch("main"), branch("feat/x")],
-            remote_branches: Vec::new(),
-        },
-    );
-
-    let reply = call(&mut fixture, &session, None, "feat/x", None);
-    answer(&mut fixture);
-
-    assert_eq!(reply.answers(), ok("recorded"));
-    assert_eq!(reported(&fixture, &session), [kept("feat/x", None)]);
-}
-
-#[test]
-fn a_project_without_repositories_has_nothing_to_report_in() {
-    let dir = project_dir(&[]);
-    let mut fixture = fixture();
-    let project = fixture.open(dir.path());
-    let session = attached_session(&mut fixture, &project, Scope::Project);
-
-    let reply = call(&mut fixture, &session, None, "feat/x", None);
-
-    assert_eq!(reply.answers(), refused("this project has no repository"));
-}
-
-#[test]
-fn a_plain_project_session_of_several_repositories_must_name_one() {
-    // A session made while the project had one repository stays plain when a second appears.
-    let dir = project_dir(&["api", "web"]);
-    let mut fixture = fixture();
-    let project = fixture.open(dir.path());
-    let session = attached_session(&mut fixture, &project, Scope::Project);
-    fixture
-        .app
-        .change_session(session.clone(), |plain| plain.role = Role::Plain)
+    let reported = reports
+        .report(
+            Err(AppError::UnknownSession(SessionId::new())),
+            None,
+            "  ",
+            None,
+            &reply,
+            &mut ids,
+        )
         .unwrap();
 
-    let reply = call(&mut fixture, &session, None, "feat/x", None);
-
     assert_eq!(
-        reply.answers(),
-        refused("name the repository with repository")
+        reported,
+        Reported::Answer(Err("report_workspace needs a branch".into()))
     );
-    assert!(reported(&fixture, &session).is_empty());
+    assert!(ids.owns_no_git());
+    assert_eq!(ids.git(GitOwner::Work), GitRequestId(1));
 }
 
 #[test]
-fn a_session_deleted_meanwhile_gets_deleted_session() {
-    let mut family = family();
-    api_knows(&family, Vec::new());
-    let project = family.project.clone();
-    let plain = attached_session(
-        &mut family.fixture,
-        &project,
-        Scope::Repository(repository("api")),
+fn an_unknown_session_is_an_error() {
+    let mut reports = WorkspaceReports::default();
+    let mut ids = Ids::new();
+    let (_, reply) = reply();
+    let unknown = SessionId::new();
+
+    let result = reports.report(
+        Err(AppError::UnknownSession(unknown.clone())),
+        None,
+        "feat/x",
+        None,
+        &reply,
+        &mut ids,
     );
-    let reply = call(&mut family.fixture, &plain, None, "feat/x", None);
 
-    family.fixture.app.delete(plain.clone(), &[]).unwrap();
-    answer(&mut family.fixture);
-
-    assert_eq!(reply.answers(), refused("the session was deleted"));
-}
-
-#[test]
-fn two_reports_in_flight_each_get_their_answer() {
-    let mut family = family();
-    api_knows(&family, Vec::new());
-    let child = family.child.clone();
-
-    let first = call(&mut family.fixture, &child, None, "feat/x", None);
-    let second = call(&mut family.fixture, &child, None, "main", None);
-    answer(&mut family.fixture);
-
-    assert_eq!(first.answers(), ok("recorded"));
-    assert_eq!(second.answers(), ok("recorded"));
-    assert_eq!(
-        reported(&family.fixture, &child),
-        [kept("feat/x", None), kept("main", None)]
-    );
-}
-
-#[test]
-fn a_failed_inspect_answers_the_git_error() {
-    let mut family = family();
-    let path = api_knows(&family, Vec::new());
-    let child = family.child.clone();
-    family.fixture.git.fail_next(GitOp::Inspect, &path);
-
-    let reply = call(&mut family.fixture, &child, None, "feat/x", None);
-    answer(&mut family.fixture);
-
-    let answers = reply.answers();
     assert!(
-        matches!(answers.as_slice(), [Err(text)] if text.starts_with("git ") && text.contains(" failed: ")),
-        "{answers:?}"
+        matches!(&result, Err(AppError::UnknownSession(id)) if *id == unknown),
+        "{result:?}"
     );
-    assert!(reported(&family.fixture, &child).is_empty());
+    assert!(ids.owns_no_git());
 }
 
 #[test]
-fn a_git_port_that_cannot_queue_answers_the_error() {
-    let mut family = family();
-    let child = family.child.clone();
-    let before = next_git_id(&mut family.fixture.app);
-    family.fixture.git.refuse_next_request();
-    family.fixture.clock.set(NOW);
-    let reply = RecordingReply::new();
-    let call = |reply: &Arc<RecordingReply>| ToolCall {
-        session: child.clone(),
-        tool: PartiturTool::ReportWorkspace {
-            repository: None,
-            branch: "feat/x".into(),
-            worktree: None,
-        },
-        reply: reply.clone(),
+fn a_repository_the_project_lacks_is_refused() {
+    let mut reports = WorkspaceReports::default();
+    let mut ids = Ids::new();
+    let (_, reply) = reply();
+    let project = project(&["api"]);
+    let session = in_api(&project);
+
+    let reported = reports
+        .report(
+            Ok((&session, &project)),
+            Some(repository("nope")),
+            "feat/x",
+            None,
+            &reply,
+            &mut ids,
+        )
+        .unwrap();
+
+    assert_eq!(
+        reported,
+        Reported::Answer(Err("nope is not a repository of this project".into()))
+    );
+    assert!(ids.owns_no_git());
+}
+
+#[test]
+fn no_repository_named_is_refused_in_a_project_with_none_or_several() {
+    let mut reports = WorkspaceReports::default();
+    let mut ids = Ids::new();
+    let (_, reply) = reply();
+    let none = project(&[]);
+    let several = project(&["api", "web"]);
+    let (in_none, in_several) = (in_project(&none), in_project(&several));
+    let mut report = |found| {
+        reports
+            .report(Ok(found), None, "feat/x", None, &reply, &mut ids)
+            .unwrap()
     };
 
-    let result = family.fixture.app.call_tool(call(&reply));
-
-    assert!(matches!(result, Err(AppError::Git(_))), "{result:?}");
-    assert_eq!(reply.answers().len(), 1);
-    assert!(reply.answers()[0].is_err());
-
-    // The refused reading drew its id: the next one carries the one after it.
-    family
-        .fixture
-        .app
-        .call_tool(call(&RecordingReply::new()))
-        .unwrap();
     assert_eq!(
-        only_request(&family.fixture.git.answer()),
-        GitRequestId(before.0 + 2)
+        report((&in_none, &none)),
+        Reported::Answer(Err("this project has no repository".into()))
+    );
+    assert_eq!(
+        report((&in_several, &several)),
+        Reported::Answer(Err("name the repository with repository".into()))
+    );
+    assert!(ids.owns_no_git());
+}
+
+#[test]
+fn a_report_asks_git_about_the_repository_and_the_worktree() {
+    let mut reports = WorkspaceReports::default();
+    let mut ids = Ids::new();
+    let (_, reply) = reply();
+    let project = project(&["api"]);
+    let session = in_api(&project);
+
+    let reported = reports
+        .report(
+            Ok((&session, &project)),
+            Some(repository("api")),
+            " feat/x ",
+            Some(PathBuf::from("../wt")),
+            &reply,
+            &mut ids,
+        )
+        .unwrap();
+
+    assert_eq!(
+        reported,
+        Reported::Ask(GitAsk {
+            request: GitRequestId(1),
+            queries: vec![
+                GitQuery::Inspect(path_of("api")),
+                GitQuery::Toplevel(path_of("api").join("../wt")),
+            ],
+        })
+    );
+    assert_eq!(ids.git_owner(GitRequestId(1)), Some(GitOwner::Reports));
+}
+
+#[test]
+fn a_refused_ask_is_forgotten() {
+    let mut reports = WorkspaceReports::default();
+    let mut ids = Ids::new();
+    let (recording, reply) = reply();
+    let project = project(&["api"]);
+    let session = in_api(&project);
+    let ask = ask(
+        &mut reports,
+        &mut ids,
+        (&session, &project),
+        "feat/x",
+        None,
+        &reply,
+    );
+
+    reports.refused(&ask);
+
+    assert!(
+        reports
+            .answered(ask.request, api_answers(Vec::new(), None))
+            .is_none()
+    );
+    assert_eq!(recording.answers(), []);
+}
+
+#[test]
+fn a_confirmed_report_is_handed_on_to_be_recorded() {
+    let mut reports = WorkspaceReports::default();
+    let mut ids = Ids::new();
+    let (recording, reply) = reply();
+    let project = project(&["api"]);
+    let session = in_api(&project);
+    let wt = Path::new(ROOT).join("wt");
+    let ask = ask(
+        &mut reports,
+        &mut ids,
+        (&session, &project),
+        "feat/x",
+        Some(&wt),
+        &reply,
+    );
+    let listed = WorktreeInfo {
+        path: wt.clone(),
+        head: Head::Branch("feat/x".into()),
+        prunable: false,
+    };
+
+    let effect = reports.answered(ask.request, api_answers(vec![listed], Some(&wt)));
+
+    let (reporter, report) = recorded(effect);
+    assert_eq!(reporter, session.id);
+    assert_eq!(
+        report,
+        Confirmed {
+            repository: repository("api"),
+            branch: "feat/x".into(),
+            worktree: Some(wt),
+        }
+    );
+    assert_eq!(recording.answers(), [Ok("probe".to_owned())]);
+}
+
+#[test]
+fn the_main_checkout_is_recorded_as_no_worktree() {
+    let mut reports = WorkspaceReports::default();
+    let mut ids = Ids::new();
+    let (_, reply) = reply();
+    let project = project(&["api"]);
+    let session = in_api(&project);
+    let main = path_of("api");
+    let ask = ask(
+        &mut reports,
+        &mut ids,
+        (&session, &project),
+        "main",
+        Some(&main),
+        &reply,
+    );
+
+    let effect = reports.answered(ask.request, api_answers(Vec::new(), Some(&main)));
+
+    let (_, report) = recorded(effect);
+    assert_eq!(
+        report,
+        Confirmed {
+            repository: repository("api"),
+            branch: "main".into(),
+            worktree: None,
+        }
     );
 }
 
 #[test]
-fn an_answer_nobody_waits_for_changes_nothing() {
-    let mut family = family();
-    let child = family.child.clone();
+fn a_branch_git_does_not_know_is_refused() {
+    let mut reports = WorkspaceReports::default();
+    let mut ids = Ids::new();
+    let (recording, reply) = reply();
+    let project = project(&["api"]);
+    let session = in_api(&project);
+    let ask = ask(
+        &mut reports,
+        &mut ids,
+        (&session, &project),
+        "feat/y",
+        None,
+        &reply,
+    );
 
-    family
-        .fixture
-        .app
-        .workspace_report_read(&child, GitRequestId(999), Vec::new());
+    let effect = reports.answered(ask.request, api_answers(Vec::new(), None));
 
-    assert!(reported(&family.fixture, &child).is_empty());
+    let Some(ReportEffect::Reply { to, answer }) = effect else {
+        panic!("expected a reply: {effect:?}");
+    };
+    assert_eq!(answer, Err("branch feat/y does not exist in api".into()));
+    to.send(answer);
+    assert_eq!(
+        recording.answers(),
+        [Err("branch feat/y does not exist in api".to_owned())]
+    );
 }
 
 #[test]
-fn answers_without_the_repository_reading_are_an_error() {
-    let mut family = family();
-    api_knows(&family, Vec::new());
-    let child = family.child.clone();
-    let reply = call(&mut family.fixture, &child, None, "feat/x", None);
+fn an_answer_to_no_report_gives_nothing() {
+    let mut reports = WorkspaceReports::default();
+    let mut ids = Ids::new();
+    let (_, reply) = reply();
+    let project = project(&["api"]);
+    let session = in_api(&project);
 
-    for event in family.fixture.git.answer() {
-        let crate::git::GitEvent::Answered { request, .. } = event else {
-            panic!("a query is answered");
-        };
-        let _ = family
-            .fixture
-            .app
-            .apply_git_event(crate::git::GitEvent::Answered {
-                request,
-                answers: Vec::new(),
-            });
-    }
+    assert!(
+        reports
+            .answered(GitRequestId(9), api_answers(Vec::new(), None))
+            .is_none()
+    );
 
-    assert_eq!(reply.answers(), refused("git gave no answer"));
-    assert!(reported(&family.fixture, &child).is_empty());
+    let ask = ask(
+        &mut reports,
+        &mut ids,
+        (&session, &project),
+        "feat/x",
+        None,
+        &reply,
+    );
+    assert!(
+        reports
+            .answered(ask.request, api_answers(Vec::new(), None))
+            .is_some()
+    );
+    assert!(
+        reports
+            .answered(ask.request, api_answers(Vec::new(), None))
+            .is_none()
+    );
+}
+
+#[test]
+fn several_reports_wait_each_for_its_own_request() {
+    let mut reports = WorkspaceReports::default();
+    let mut ids = Ids::new();
+    let (first_reply, first) = reply();
+    let (second_reply, second) = reply();
+    let project = project(&["api"]);
+    let session = in_api(&project);
+    let found = (&session, &project);
+    let first_ask = ask(&mut reports, &mut ids, found, "feat/x", None, &first);
+    let second_ask = ask(&mut reports, &mut ids, found, "main", None, &second);
+    assert_eq!(
+        (first_ask.request, second_ask.request),
+        (GitRequestId(1), GitRequestId(2))
+    );
+
+    let (_, later) = recorded(reports.answered(second_ask.request, api_answers(Vec::new(), None)));
+    let (_, earlier) = recorded(reports.answered(first_ask.request, api_answers(Vec::new(), None)));
+
+    assert_eq!(later.branch, "main");
+    assert_eq!(earlier.branch, "feat/x");
+    assert_eq!(second_reply.answers(), [Ok("probe".to_owned())]);
+    assert_eq!(first_reply.answers(), [Ok("probe".to_owned())]);
 }

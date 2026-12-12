@@ -5,6 +5,7 @@ mod git;
 mod notices;
 mod probes;
 mod prompt_drafts;
+mod reports;
 mod settings_dialog;
 mod updates;
 

@@ -97,10 +97,12 @@
 //! out of the components and lets a direct test see which ids a component took. `Ids` records
 //! the owner of each files request id it draws and gives it back once, when the answer
 //! arrives, so the router hands the answer to that owner alone (rule 7). A git request id has
-//! an owner too, `Work` for a request queued at the git port and `Hold` for a hold of the
-//! queue; the entry leaves in one of two ways: `apply_git_event` takes it when the answer
-//! arrives, or the router forgets it for a request the port refused and for a hold when it is
-//! released. An answer for an id without an entry is dropped.
+//! an owner too: `Work` for a request queued at the git port for the work `GitWork` records,
+//! `Hold` for a hold of the queue, and a component's own owner, such as `Reports`, for a
+//! request that component asked, which takes the answer itself. The entry leaves in one of two
+//! ways: `apply_git_event` takes it when the answer arrives, or the router forgets it for a
+//! request the port refused and for a hold when it is released. An answer for an id without an
+//! entry is dropped.
 //!
 //! # What the test checks
 //!
@@ -118,11 +120,12 @@
 //! cannot tell a rule from routing, so review keeps that list; the test checks only that it has
 //! a cap it never exceeds and that every file on it exists. The other rules are kept by review
 //! and by the shape of the signatures. The table of rule 7 that tells which component an id
-//! belongs to is built for the files requests only so far.
+//! belongs to is built for the files requests, and for the git requests of `WorkspaceReports`;
+//! the other git requests still go through `GitWork`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use thiserror::Error;
 
@@ -158,10 +161,12 @@ use crate::proposal_settings::{ProposalRules, Suggested};
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
 use crate::review::{ReviewDecision, ReviewMode};
-use crate::session::{Role, Scope, Session, Status, TitleSource, Workspace, split_skill};
+use crate::session::{
+    ReportedWorkspace, Role, Scope, Session, Status, TitleSource, Workspace, split_skill,
+};
 use crate::settings::{GlobalSettings, ProjectSettings};
 use crate::store::{LoadId, Store, StoreCommand, StoreError, StoreEvent, StoreQueue};
-use crate::tool_call::ToolCall;
+use crate::tool_call::{ToolCall, ToolReply};
 use crate::tool_notes::ToolNotes;
 use crate::transcript::Transcript;
 use crate::updates::{NoUpdates, Updates};
@@ -178,6 +183,7 @@ mod draft;
 mod env_git;
 mod files_ask;
 mod folders;
+mod git_ask;
 mod git_queue;
 mod git_work;
 mod ids;
@@ -431,7 +437,7 @@ pub struct App {
     /// The `request_review` calls waiting for git, by session: the latest request of each.
     review_requests: HashMap<SessionId, review::PendingReview>,
     /// The `report_workspace` calls waiting for git, by the request that serves each.
-    workspace_reports: HashMap<crate::ids::GitRequestId, reported::PendingReport>,
+    workspace_reports: reported::WorkspaceReports,
     /// The load of the Review tab's commits and diff, the latest one only.
     review_load: Option<review::ReviewLoad>,
     /// The git requests queued and not answered yet, with what each was made for.
@@ -622,7 +628,7 @@ impl App {
             reads: HashMap::new(),
             search_indexed: false,
             review_requests: HashMap::new(),
-            workspace_reports: HashMap::new(),
+            workspace_reports: reported::WorkspaceReports::default(),
             review_load: None,
             git_work: GitWork::default(),
             git_queue: git_queue::GitQueue::default(),
@@ -2286,49 +2292,75 @@ impl App {
     /// [`AppError::Cleanup`] when a removal cannot be queued or fails, and
     /// [`AppError::CleanupKept`] when a checked worktree or branch was kept.
     pub fn apply_git_event(&mut self, event: GitEvent) -> Result<(), AppError> {
-        if let Some(freed) = self.git_queue.finished(event.request()) {
+        let request = event.request();
+        if let Some(freed) = self.git_queue.finished(request) {
             self.forget_failed_reads(&freed);
         }
-        let finished = self.git_work_of(event.request());
-        let applied = match (finished, event) {
-            (Some(Work::DraftInspect), GitEvent::Answered { request, answers }) => {
+        let applied = match self.ids.git_owner(request) {
+            Some(ids::GitOwner::Work) => self
+                .git_work
+                .take(request)
+                .map_or(Ok(()), |work| self.apply_work(work, event)),
+            Some(ids::GitOwner::Reports) => {
+                if let GitEvent::Answered { request, answers } = event
+                    && let Some(effect) = self.workspace_reports.answered(request, answers)
+                {
+                    self.perform_reports(effect);
+                }
+                Ok(())
+            }
+            Some(ids::GitOwner::Hold) | None => Ok(()),
+        };
+        self.refresh_draft();
+        applied
+    }
+
+    /// Applies `event` to the `work` its request was made for; an event the work has no use
+    /// for changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`apply_git_event`](Self::apply_git_event) returns.
+    fn apply_work(&mut self, work: Work, event: GitEvent) -> Result<(), AppError> {
+        match (work, event) {
+            (Work::DraftInspect, GitEvent::Answered { request, answers }) => {
                 self.draft_inspected(request, answers);
                 Ok(())
             }
-            (Some(Work::DraftCheck { planned }), GitEvent::Answered { request, answers }) => {
+            (Work::DraftCheck { planned }, GitEvent::Answered { request, answers }) => {
                 self.draft_checked(request, &planned, answers);
                 Ok(())
             }
-            (Some(Work::DraftCreate { planned }), GitEvent::Ran { result, .. }) => {
+            (Work::DraftCreate { planned }, GitEvent::Ran { result, .. }) => {
                 self.draft_created(&planned, result)
             }
             (
-                Some(Work::Abandoned {
+                Work::Abandoned {
                     repository,
                     workspace,
                     before,
-                }),
+                },
                 GitEvent::Ran { result: Ok(()), .. },
             ) => self.undo(&repository, &workspace, &before),
             (
-                Some(Work::SplitInspect {
+                Work::SplitInspect {
                     proposal,
                     repositories,
-                }),
+                },
                 GitEvent::Answered { request, answers },
             ) => {
                 self.split_inspected(request, &proposal, repositories, answers);
                 Ok(())
             }
-            (Some(Work::ApprovalCheck(pressed)), GitEvent::Answered { answers, .. }) => {
+            (Work::ApprovalCheck(pressed), GitEvent::Answered { answers, .. }) => {
                 self.approval_checked(pressed, answers);
                 Ok(())
             }
-            (Some(Work::Approve { approving, fetches }), GitEvent::Ran { done, result, .. }) => {
+            (Work::Approve { approving, fetches }, GitEvent::Ran { done, result, .. }) => {
                 self.approval_ran(approving, fetches, done, result)
             }
             (
-                Some(Work::Undo { repositories }),
+                Work::Undo { repositories },
                 GitEvent::Ran {
                     done,
                     result: Err(error),
@@ -2338,11 +2370,11 @@ impl App {
                 repository: repositories.get(done).cloned().unwrap_or_default(),
                 error,
             }),
-            (Some(Work::EnvCheck { session, folder }), GitEvent::Answered { request, answers }) => {
+            (Work::EnvCheck { session, folder }, GitEvent::Answered { request, answers }) => {
                 self.env_git_read(&session, &folder, request, answers);
                 Ok(())
             }
-            (Some(Work::StartCommit { session }), GitEvent::Answered { answers, .. }) => {
+            (Work::StartCommit { session }, GitEvent::Answered { answers, .. }) => {
                 let answer = answers
                     .into_iter()
                     .next()
@@ -2350,50 +2382,62 @@ impl App {
                 self.start_commit_read(&session, answer)
             }
             (
-                Some(Work::ReviewRequest {
+                Work::ReviewRequest {
                     session,
                     summary,
                     earlier,
-                }),
+                },
                 GitEvent::Answered { request, answers },
             ) => self.review_request_read(&session, request, summary, earlier, answers),
-            (Some(Work::WorkspaceReport { session }), GitEvent::Answered { request, answers }) => {
-                self.workspace_report_read(&session, request, answers);
-                Ok(())
-            }
-            (
-                Some(Work::ReviewLoad { session, scope }),
-                GitEvent::Answered { request, answers },
-            ) => {
+            (Work::ReviewLoad { session, scope }, GitEvent::Answered { request, answers }) => {
                 self.review_load_read(&session, &scope, request, answers);
                 Ok(())
             }
-            (Some(Work::CleanupCheck { session }), GitEvent::Answered { request, answers }) => {
+            (Work::CleanupCheck { session }, GitEvent::Answered { request, answers }) => {
                 self.cleanup_read(&session, request, answers);
                 Ok(())
             }
-            (Some(Work::RemoveCheck(removal)), GitEvent::Answered { answers, .. }) => {
+            (Work::RemoveCheck(removal), GitEvent::Answered { answers, .. }) => {
                 self.removal_checked(&removal, answers)
             }
             (
-                Some(Work::Remove { repository, .. }),
+                Work::Remove { repository, .. },
                 GitEvent::Ran {
                     result: Err(error), ..
                 },
             ) => Err(AppError::Cleanup { repository, error }),
             _ => Ok(()),
-        };
-        self.refresh_draft();
-        applied
+        }
     }
 
-    /// Takes the owner of the git request `request` and, when it is work, what it was made for;
-    /// `None` for a hold and for a request without an owner: an answer nobody waits for.
-    fn git_work_of(&mut self, request: crate::ids::GitRequestId) -> Option<Work> {
-        match self.ids.git_owner(request) {
-            Some(ids::GitOwner::Work) => self.git_work.take(request),
-            Some(ids::GitOwner::Hold) | None => None,
-        }
+    /// Keeps `report`, which git confirmed, on `session` with the time, saves the session
+    /// list, and answers through `to` whether it was recorded or kept already. A session
+    /// deleted meanwhile is told so, and nothing is kept.
+    fn record_reported(
+        &mut self,
+        session: &SessionId,
+        report: reported::Confirmed,
+        to: &Arc<dyn ToolReply>,
+    ) {
+        let at = self.clock.now();
+        let Ok(reporter) = self.session_mut(session) else {
+            to.send(Err(tools::DELETED_SESSION.to_owned()));
+            return;
+        };
+        let added = reporter.add_reported(ReportedWorkspace {
+            repository: report.repository,
+            branch: report.branch,
+            worktree: report.worktree,
+            at,
+        });
+        let project = reporter.project.clone();
+        self.save_sessions(&project);
+        let answer = if added {
+            reported::RECORDED
+        } else {
+            reported::ALREADY_RECORDED
+        };
+        to.send(Ok(answer.to_owned()));
     }
 
     /// Queues the undo of `workspace`, which a create made in `repository` while its main

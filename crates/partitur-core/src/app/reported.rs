@@ -18,25 +18,32 @@
 //! already; the answer says which. A session deleted while git answered is told so, and several
 //! reports may wait at once, each for its own request. Partitur does not act on what is
 //! recorded.
+//!
+//! [`WorkspaceReports`] keeps the calls waiting for git. It sees no port and no clock: it draws
+//! the id of each request from [`Ids`] and returns the request as a [`GitAsk`], which the router
+//! queues; a request the port refused is handed back through [`WorkspaceReports::refused`].
+//! Taking git's answers in returns a refusal to send, or the confirmed report, which the router
+//! records on the session with the time and answers.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::git_work::Work;
-use super::tools::DELETED_SESSION;
-use super::{App, AppError};
+use super::AppError;
+use super::git_ask::GitAsk;
+use super::ids::{GitOwner, Ids};
 use crate::git::{GitAnswer, GitError, GitQuery, Head};
 use crate::ids::{GitRequestId, RepositoryId, SessionId};
 use crate::orchestrator::orchestrated_repositories;
-use crate::project::Repository;
-use crate::session::{ReportedWorkspace, Scope};
+use crate::project::{Project, Repository};
+use crate::session::{Scope, Session};
 use crate::tool_call::{ToolAnswer, ToolReply};
 
 /// The answer to a report that was recorded.
-const RECORDED: &str = "recorded";
+pub(super) const RECORDED: &str = "recorded";
 
 /// The answer to a report that repeats one already recorded.
-const ALREADY_RECORDED: &str = "already recorded";
+pub(super) const ALREADY_RECORDED: &str = "already recorded";
 
 /// The answer to a report with a blank branch.
 const NO_BRANCH_GIVEN: &str = "report_workspace needs a branch";
@@ -50,8 +57,11 @@ const NAME_THE_REPOSITORY: &str = "name the repository with repository";
 /// The answer to a report whose git answers lack the reading of the repository.
 const NO_ANSWER: &str = "git gave no answer";
 
-/// A `report_workspace` call waiting for git: what it reported and where its answer goes.
-pub(super) struct PendingReport {
+/// A `report_workspace` call waiting for git: who reported what, and where its answer goes.
+#[derive(Debug)]
+struct PendingReport {
+    /// The session that called the tool.
+    session: SessionId,
     /// Where the answer to the call goes.
     reply: Arc<dyn ToolReply>,
     /// The repository reported in.
@@ -62,37 +72,88 @@ pub(super) struct PendingReport {
     worktree: Option<PathBuf>,
 }
 
-impl App {
-    /// `report_workspace`: refuses a blank branch or an unknown repository at once, and
-    /// otherwise asks git about the repository and the worktree and answers through `reply`
-    /// once git has answered; returns `None` then.
+/// What a `report_workspace` call comes to at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Reported {
+    /// The call is answered with this, and nothing is asked.
+    Answer(ToolAnswer),
+    /// Queue this request at git; the call is answered once git has answered.
+    Ask(GitAsk),
+}
+
+/// A report git confirmed, to be kept on the session that made it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Confirmed {
+    /// The repository reported in.
+    pub(super) repository: RepositoryId,
+    /// The branch reported.
+    pub(super) branch: String,
+    /// The worktree reported as git resolved it, `None` for none or the main checkout.
+    pub(super) worktree: Option<PathBuf>,
+}
+
+/// What a report that took git's answers in asks the router to do.
+#[derive(Debug)]
+pub(super) enum ReportEffect {
+    /// Send `answer` to the call.
+    Reply {
+        /// Where the answer to the call goes.
+        to: Arc<dyn ToolReply>,
+        /// The answer.
+        answer: ToolAnswer,
+    },
+    /// Keep `report` on `session` with the time, save the session list, and answer the call
+    /// through `to` whether it was recorded or kept already; a session deleted meanwhile is
+    /// told so.
+    Record {
+        /// The session that made the report.
+        session: SessionId,
+        /// The report git confirmed.
+        report: Confirmed,
+        /// Where the answer to the call goes.
+        to: Arc<dyn ToolReply>,
+    },
+}
+
+/// The `report_workspace` calls waiting for git, by the request that serves each.
+#[derive(Debug, Default)]
+pub(super) struct WorkspaceReports {
+    /// The calls waiting, by request.
+    pending: HashMap<GitRequestId, PendingReport>,
+}
+
+impl WorkspaceReports {
+    /// Takes the `report_workspace` call of the session and project in `found` that reports
+    /// `branch` in `repository`, or in the caller's own, and maybe `worktree`. A blank branch
+    /// is refused before `found` is looked at, and an unknown repository, or none named where
+    /// the caller has none of its own, is refused at once; nothing is asked then. Otherwise the
+    /// call waits, with `reply`, for the reading it returns, under the next git id drawn for
+    /// the reports.
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::UnknownSession`] or [`AppError::UnknownProject`] when the caller or
-    /// its project does not exist, and [`AppError::Git`] when the git port cannot queue the
-    /// request.
-    pub(super) fn report_workspace(
+    /// Returns the error in `found` when the caller or its project does not exist.
+    pub(super) fn report(
         &mut self,
-        session: &SessionId,
+        found: Result<(&Session, &Project), AppError>,
         repository: Option<RepositoryId>,
         branch: &str,
         worktree: Option<PathBuf>,
         reply: &Arc<dyn ToolReply>,
-    ) -> Result<Option<ToolAnswer>, AppError> {
+        ids: &mut Ids,
+    ) -> Result<Reported, AppError> {
         let branch = branch.trim();
         if branch.is_empty() {
-            return Ok(Some(Err(NO_BRANCH_GIVEN.to_owned())));
+            return Ok(Reported::Answer(Err(NO_BRANCH_GIVEN.to_owned())));
         }
-        let caller = self.session(session)?;
-        let project = self.project(&caller.project)?;
+        let (caller, project) = found?;
         let wanted = match (repository, &caller.scope) {
             (Some(id), _) => id,
             (None, Scope::Repository(id)) => id.clone(),
             (None, Scope::Project) => match orchestrated_repositories(project).as_slice() {
-                [] => return Ok(Some(Err(NO_REPOSITORY.to_owned()))),
+                [] => return Ok(Reported::Answer(Err(NO_REPOSITORY.to_owned()))),
                 [only] => only.id.clone(),
-                _ => return Ok(Some(Err(NAME_THE_REPOSITORY.to_owned()))),
+                _ => return Ok(Reported::Answer(Err(NAME_THE_REPOSITORY.to_owned()))),
             },
         };
         let Some(repository) = project
@@ -100,7 +161,7 @@ impl App {
             .iter()
             .find(|repository| repository.id == wanted)
         else {
-            return Ok(Some(Err(format!(
+            return Ok(Reported::Answer(Err(format!(
                 "{} is not a repository of this project",
                 wanted.as_str()
             ))));
@@ -108,54 +169,49 @@ impl App {
         let worktree = worktree.map(|path| caller.cwd.join(path));
         let mut queries = vec![GitQuery::Inspect(repository.path.clone())];
         queries.extend(worktree.clone().map(GitQuery::Toplevel));
-        let pending = PendingReport {
-            reply: Arc::clone(reply),
-            repository: repository.clone(),
-            branch: branch.to_owned(),
-            worktree,
-        };
-        let work = Work::WorkspaceReport {
-            session: session.clone(),
-        };
-        let request = self.git_query(work, queries)?;
-        self.workspace_reports.insert(request, pending);
-        Ok(None)
+        let request = ids.git(GitOwner::Reports);
+        self.pending.insert(
+            request,
+            PendingReport {
+                session: caller.id.clone(),
+                reply: Arc::clone(reply),
+                repository: repository.clone(),
+                branch: branch.to_owned(),
+                worktree,
+            },
+        );
+        Ok(Reported::Ask(GitAsk { request, queries }))
     }
 
-    /// Takes the `answers` of git to the `report_workspace` call of `session` that `request`
-    /// served, and answers the call: with a refusal, or after recording the report and saving
-    /// the session list. An answer nobody waits for changes nothing.
-    pub(super) fn workspace_report_read(
+    /// Forgets the call waiting for `ask`, which the git port refused; its answer never comes.
+    pub(super) fn refused(&mut self, ask: &GitAsk) {
+        self.pending.remove(&ask.request);
+    }
+
+    /// Takes git's `answers` to `request` and returns what the call waiting for it comes to:
+    /// a refusal to send, or the report git confirmed, to record. `None` when no call waits
+    /// for `request`.
+    pub(super) fn answered(
         &mut self,
-        session: &SessionId,
         request: GitRequestId,
         answers: Vec<Result<GitAnswer, GitError>>,
-    ) {
-        let Some(pending) = self.workspace_reports.remove(&request) else {
-            return;
-        };
-        let worktree = match confirmed(&pending, answers) {
-            Ok(worktree) => worktree,
-            Err(refusal) => {
-                pending.reply.send(Err(refusal));
-                return;
-            }
-        };
-        let at = self.clock.now();
-        let Ok(reporter) = self.session_mut(session) else {
-            pending.reply.send(Err(DELETED_SESSION.to_owned()));
-            return;
-        };
-        let added = reporter.add_reported(ReportedWorkspace {
-            repository: pending.repository.id.clone(),
-            branch: pending.branch.clone(),
-            worktree,
-            at,
-        });
-        let project = reporter.project.clone();
-        self.save_sessions(&project);
-        let answer = if added { RECORDED } else { ALREADY_RECORDED };
-        pending.reply.send(Ok(answer.to_owned()));
+    ) -> Option<ReportEffect> {
+        let pending = self.pending.remove(&request)?;
+        Some(match confirmed(&pending, answers) {
+            Ok(worktree) => ReportEffect::Record {
+                session: pending.session,
+                report: Confirmed {
+                    repository: pending.repository.id,
+                    branch: pending.branch,
+                    worktree,
+                },
+                to: pending.reply,
+            },
+            Err(refusal) => ReportEffect::Reply {
+                to: pending.reply,
+                answer: Err(refusal),
+            },
+        })
     }
 }
 
