@@ -163,7 +163,7 @@ fn longer_names_and_comments_are_not_found() {
 }
 
 /// Every module under `app/` that is not a router or a test names no port and not `App`, makes
-/// no session id and reads no clock (the allocator aside), unless it is still listed as unconverted.
+/// no random id and reads no clock (the allocator aside), unless it is still listed as unconverted.
 #[test]
 fn components_name_no_port_and_not_the_app() {
     let root = Path::new(APP_DIR);

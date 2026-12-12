@@ -60,13 +60,16 @@ pub(super) enum OpeningEffect {
     /// Send this request to the files port.
     Ask(FilesAsk),
     /// Rescan the known project with the listing, open it again, and save the project list.
+    /// The router then reads the project's settings page and reports the project as the one
+    /// the opening ended with.
     Reopen {
         /// The project found again.
         project: ProjectId,
         /// What the scan of its folder found.
         listing: ProjectListing,
     },
-    /// Add the new project with its settings, and save the project list.
+    /// Add the new project with its settings, and save the project list. The router then reads
+    /// the project's settings page and reports the project as the one the opening ended with.
     Add {
         /// The project found.
         project: Project,

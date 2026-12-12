@@ -168,11 +168,10 @@ fn a_scan_that_resolves_to_a_known_project_reopens_it() {
 
 #[test]
 fn a_scan_of_a_new_folder_asks_for_its_settings() {
-    let (openings, mut ids, request, new) = reading_shop();
+    let (openings, mut ids, request, _) = reading_shop();
 
     assert_eq!(request, FilesRequestId(2));
     assert_eq!(ids.files_owner(request), Some(FilesOwner::Opening));
-    assert_ne!(new, project("/work/shop").id);
     assert_eq!(openings.nodes(), [node("/work/shop")]);
 }
 

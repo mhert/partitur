@@ -3567,8 +3567,8 @@ impl App {
         if let Some(found) = self.projects.iter_mut().find(|known| &known.id == project) {
             rescan(found, listing);
             found.closed = false;
+            self.save_projects();
         }
-        self.save_projects();
     }
 
     /// Adds the new `project` with its `settings`, or why they cannot be used, queues the save
@@ -3582,7 +3582,7 @@ impl App {
 
     /// Keeps the new `settings` of `project`, or why they cannot be used, and writes the notes
     /// of the proposal tools anew.
-    pub(super) fn project_settings_changed(
+    fn project_settings_changed(
         &mut self,
         project: ProjectId,
         settings: Result<ProjectSettings, String>,
