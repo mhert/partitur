@@ -20,6 +20,13 @@ fn session_ids_differ() {
 }
 
 #[test]
+fn project_ids_differ() {
+    let mut ids = Ids::new();
+
+    assert_ne!(ids.project(), ids.project());
+}
+
+#[test]
 fn a_kind_counts_up() {
     let mut ids = Ids::new();
 

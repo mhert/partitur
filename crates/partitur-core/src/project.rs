@@ -198,8 +198,14 @@ fn lists(files: &[String], name: &str) -> bool {
 /// its children are not looked at. Hidden child folders are skipped, and so is a child whose
 /// name cannot serve as a [`RepositoryId`].
 pub fn discover_project(listing: &ProjectListing) -> Project {
+    discover_project_as(ProjectId::new(), listing)
+}
+
+/// Finds the project in `listing` as [`discover_project`] does, under the given `id` instead of
+/// a new one.
+pub(crate) fn discover_project_as(id: ProjectId, listing: &ProjectListing) -> Project {
     Project {
-        id: ProjectId::new(),
+        id,
         root: listing.root.clone(),
         name: display_name(&listing.root),
         repositories: repositories(listing),
@@ -375,6 +381,23 @@ mod tests {
             files(&["CLAUDE.md", "AGENTS.md"]),
             ["AGENTS.md", "CLAUDE.md"]
         );
+    }
+
+    #[test]
+    fn a_project_is_discovered_under_the_id_given() {
+        let listing = listing(&["AGENTS.md"], vec![child("/work/project/a", &[".git"])]);
+        let id = ProjectId::new();
+
+        let project = discover_project_as(id.clone(), &listing);
+
+        let other = discover_project(&listing);
+        assert_eq!(project.id, id);
+        assert_eq!(project.root, other.root);
+        assert_eq!(project.name, other.name);
+        assert_eq!(project.repositories, other.repositories);
+        assert_eq!(project.instruction_files, other.instruction_files);
+        assert_eq!(project.closed, other.closed);
+        assert_eq!(project.fold, other.fold);
     }
 
     #[test]

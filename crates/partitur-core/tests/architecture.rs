@@ -28,9 +28,17 @@ const FORBIDDEN: &[&str] = &[
     "NoNotifier",
 ];
 
-/// The paths a component module must not use: a component gets session ids from `Ids` and the
-/// time as a value. Matched as plain substrings of lines that are not comments.
-const FORBIDDEN_PATHS: &[&str] = &["SessionId::new", "Instant::now"];
+/// The paths a component module must not use: a component gets random ids from `Ids` and the
+/// time as a value. The random ids are the constructors of every id type that `ids.rs` makes from
+/// a UUID. Matched as plain substrings of lines that are not comments.
+const FORBIDDEN_PATHS: &[&str] = &[
+    "Instant::now",
+    "ProjectId::new",
+    "ProposalId::new",
+    "QuestionId::new",
+    "ReviewId::new",
+    "SessionId::new",
+];
 
 /// The modules under `app/` that do not follow the rules yet, as paths relative to `app/`. Each
 /// step of the break-up removes the modules it converts; the list only shrinks.
@@ -60,12 +68,12 @@ const UNCONVERTED: &[&str] = &[
     "workflow.rs",
 ];
 
-/// The allocator `Ids`, which makes the session ids the components ask it for, as a path relative
-/// to `app/`. It is the one module that may name `SessionId::new`.
+/// The allocator `Ids`, which makes the random ids the components ask it for, as a path relative
+/// to `app/`. It is the one module that may name the constructors in [`ID_ALLOCATOR_MAY`].
 const ID_ALLOCATOR: &str = "ids.rs";
 
-/// The one forbidden path the allocator may use.
-const ID_ALLOCATOR_MAY: &str = "SessionId::new";
+/// The forbidden paths the allocator may use.
+const ID_ALLOCATOR_MAY: &[&str] = &["SessionId::new", "ProjectId::new"];
 
 /// The most entries [`UNCONVERTED`] may hold. It is lowered whenever an entry is removed and
 /// never raised.
@@ -105,11 +113,11 @@ fn forbidden_in(source: &str) -> Vec<&'static str> {
 }
 
 /// What `source`, the file at `relative` under `app/`, breaks: [`forbidden_in`], except that the
-/// allocator [`ID_ALLOCATOR`] may name `SessionId::new` and nothing else.
+/// allocator [`ID_ALLOCATOR`] may name the paths in [`ID_ALLOCATOR_MAY`] and nothing else.
 fn broken_in(relative: &str, source: &str) -> Vec<&'static str> {
     let mut words = forbidden_in(source);
     if relative == ID_ALLOCATOR {
-        words.retain(|word| *word != ID_ALLOCATOR_MAY);
+        words.retain(|word| !ID_ALLOCATOR_MAY.contains(word));
     }
     words
 }
@@ -214,10 +222,29 @@ fn a_component_that_makes_a_session_id_is_caught() {
     assert!(forbidden_in("fn f(id: &SessionId) {}").is_empty());
 }
 
-/// The allocator may make session ids, but still not read the clock or name a port.
+/// A component that makes any other random id itself is caught.
 #[test]
-fn the_allocator_may_only_make_session_ids() {
+fn a_component_that_makes_a_random_id_is_caught() {
+    for path in [
+        "ProjectId::new",
+        "QuestionId::new",
+        "ProposalId::new",
+        "ReviewId::new",
+    ] {
+        assert!(!forbidden_in(&format!("let id = {path}();")).is_empty());
+    }
+}
+
+/// The allocator may make session and project ids, but no other random id, and still not read
+/// the clock or name a port.
+#[test]
+fn the_allocator_may_only_make_session_and_project_ids() {
     assert!(broken_in(ID_ALLOCATOR, "let id = SessionId::new();").is_empty());
+    assert!(broken_in(ID_ALLOCATOR, "ProjectId::new()").is_empty());
+    assert_eq!(
+        broken_in(ID_ALLOCATOR, "ProposalId::new()"),
+        vec!["ProposalId::new"]
+    );
     assert_eq!(
         broken_in(ID_ALLOCATOR, "let now = Instant::now();"),
         vec!["Instant::now"]

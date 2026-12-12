@@ -5,7 +5,7 @@
 
 use crate::config_file::ConfigRequestId;
 use crate::files::FilesRequestId;
-use crate::ids::{GitRequestId, RequestId, SessionId};
+use crate::ids::{GitRequestId, ProjectId, RequestId, SessionId};
 use crate::store::LoadId;
 
 /// The last id drawn of each kind of request.
@@ -42,6 +42,22 @@ impl Ids {
     )]
     pub(super) fn session(&mut self) -> SessionId {
         SessionId::new()
+    }
+
+    /// The id of a new project. Project ids are random, so this draws from no sequence.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the component that opens projects takes its ids from here in a later step"
+        )
+    )]
+    #[expect(
+        clippy::unused_self,
+        reason = "project ids come from `Ids` like every other id, so a test can stand in"
+    )]
+    pub(super) fn project(&mut self) -> ProjectId {
+        ProjectId::new()
     }
 
     /// The next id of a load of a session's records.

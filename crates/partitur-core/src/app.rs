@@ -31,7 +31,8 @@
 //!    fields.
 //! 3. A component sees no port, no clock and no randomness. It is never handed a `Backend`,
 //!    `Git`, `Files`, `StoreQueue`, `Store`, `ConfigFile`, `ProjectSettingsFile`, `Updates`,
-//!    `Notifier` or `Clock`. The current time arrives as a value. A new id, random or counted,
+//!    `Notifier` or `Clock`. The current time arrives as a value: the router reads the clock
+//!    once per public method and passes that one reading on. A new id, random or counted,
 //!    comes from `Ids`.
 //! 4. A component returns effects. What should happen outside the component (a git request, a
 //!    store write, a backend command, a notification) is returned as a value of the
@@ -40,7 +41,9 @@
 //!    a notice gets or which key it is withdrawn under. The effects one call returns do not
 //!    depend on each other: none of them is wrong to perform because another was refused.
 //! 5. Effects are local. Each component has its own small effect type; no effect type is
-//!    shared by all components.
+//!    shared by all components. A plain request to one port, such as `FilesAsk` (a request id
+//!    with its queries), is a value several components may return: it has no variants, so it
+//!    cannot grow into a shared effect type.
 //! 6. A component never changes another. It may be handed a shared reference to another
 //!    component and call its read-only methods. It never gets a mutable reference to one, and
 //!    it never performs another component's effects. When its result matters elsewhere, it
@@ -79,6 +82,10 @@
 //!   arm for it. Closing a probe session is the example.
 //! - A component draws an id in the call that returns the effect carrying it, never earlier.
 //!
+//! The files port never refuses at once (`Files::query` returns nothing and answers every
+//! request with an event), so a component that only asks the files port has no `accepted` or
+//! `refused`. The first use of both is the git side.
+//!
 //! A value that is read from a port in the middle of a handler, such as `Store::attachment_dir`,
 //! is fetched by the router and passed in.
 //!
@@ -86,16 +93,17 @@
 //!
 //! Every request id comes from one allocator, `Ids`, which `App` owns and hands to components by
 //! `&mut`. It keeps one sequence per kind of id and also hands out new session ids
-//! (`Ids::session`), which are random; that keeps randomness out of the components and lets a
+//! (`Ids::session`) and project ids (`Ids::project`), which are random; that keeps randomness out of the components and lets a
 //! direct test see which ids a component took.
 //!
 //! # What the test checks
 //!
 //! `tests/architecture.rs` reads the sources under `app/`. It fails a component or query module
 //! that names `App`, a port trait, `Clock` or a concrete port type of the crate (`NoUpdates` and
-//! its like), or that contains `SessionId::new` or `Instant::now` outside a comment; `ids.rs`
-//! alone may make session ids. That is the naming half of rules 3 and 8, and the half of rule 3
-//! on randomness and the clock. Its `UNCONVERTED` list names the modules that do not follow the
+//! its like), or that contains `Instant::now` or the constructor of a random id (`SessionId::new`,
+//! `ProjectId::new`, `QuestionId::new`, `ProposalId::new`, `ReviewId::new`, and any other id made
+//! from a UUID) outside a comment; `ids.rs` alone may name the constructors it wraps. That is the
+//! naming half of rules 3 and 8, and the half of rule 3 on randomness and the clock. Its `UNCONVERTED` list names the modules that do not follow the
 //! rules yet; they are exempt, the list has a cap that is lowered with every entry removed and
 //! never raised, and it is empty at the end. The test does not scan `app.rs` itself or anything
 //! under `app/route/`. Its `ROUTER_DEBT` list names the router files that still hold a rule
