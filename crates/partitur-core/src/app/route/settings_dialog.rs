@@ -430,19 +430,6 @@ impl App {
         self.sync_probes();
     }
 
-    /// Sends the next waiting edit of `project`'s page, when it can go out; only the tests
-    /// call it on its own.
-    #[cfg(test)]
-    pub(in crate::app) fn pump_project(&mut self, project: &ProjectId) {
-        let effects = self.settings_editor.pump_project(
-            project,
-            &self.projects,
-            &self.settings,
-            &mut self.ids,
-        );
-        self.perform_config(effects);
-    }
-
     /// Performs each effect of the settings editor, in order: the reads, writes and command
     /// checks on the config port and the project settings port, a file that applies on the
     /// settings and the update check, and a project's settings on the settings and the notes

@@ -8,6 +8,11 @@
 //! saved file. Dropping the app saves what is still unsaved, so closing the window right
 //! after typing keeps the draft. A deleted session's draft is forgotten with the session, so
 //! nothing is saved for it afterwards.
+//!
+//! [`App::load`]: crate::App::load
+//! [`App::set_prompt_draft`]: crate::App::set_prompt_draft
+//! [`App::save_prompt_drafts`]: crate::App::save_prompt_drafts
+//! [`StoreCommand::SaveDraft`]: crate::store::StoreCommand::SaveDraft
 
 use std::collections::{HashMap, HashSet};
 
@@ -40,8 +45,10 @@ pub(super) struct PromptDrafts {
 }
 
 impl PromptDrafts {
-    /// The drafts `saved` as loaded, none of them unsaved.
-    pub(super) fn new(saved: HashMap<SessionId, PromptDraft>) -> Self {
+    /// The drafts `saved` as loaded, none of them unsaved. An empty one is not kept, as
+    /// [`set`](Self::set) keeps none.
+    pub(super) fn new(mut saved: HashMap<SessionId, PromptDraft>) -> Self {
+        saved.retain(|_, draft| !draft.is_empty());
         Self {
             drafts: saved,
             unsaved: HashSet::new(),

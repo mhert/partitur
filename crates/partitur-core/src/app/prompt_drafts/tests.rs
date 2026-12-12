@@ -115,3 +115,18 @@ fn a_loaded_draft_is_held_and_not_unsaved() {
     assert!(drafts.holds(&id));
     assert!(!drafts.holds(&sessions[1].id));
 }
+
+#[test]
+fn new_keeps_no_empty_draft() {
+    let sessions = two_sessions();
+    let saved = HashMap::from([
+        (sessions[0].id.clone(), PromptDraft::default()),
+        (sessions[1].id.clone(), draft("kept")),
+    ]);
+
+    let drafts = PromptDrafts::new(saved);
+
+    assert_eq!(drafts.get(&sessions[0].id), None);
+    assert!(!drafts.holds(&sessions[0].id));
+    assert_eq!(drafts.get(&sessions[1].id), Some(&draft("kept")));
+}

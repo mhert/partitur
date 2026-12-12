@@ -621,14 +621,6 @@ impl SettingsEditor {
         self.dialog.as_ref().map(|dialog| &dialog.projects)
     }
 
-    /// The page of `project` a kept dialog holds, to change in place; only the tests ask.
-    #[cfg(test)]
-    pub(super) fn kept_page_mut(&mut self, project: &ProjectId) -> Option<&mut ProjectPage> {
-        self.dialog
-            .as_mut()
-            .and_then(|dialog| dialog.projects.get_mut(project))
-    }
-
     /// The error bar text [`config_failed`](Self::config_failed) set, until the UI takes it.
     pub(super) fn take_config_error(&mut self) -> Option<String> {
         self.config_error.take()

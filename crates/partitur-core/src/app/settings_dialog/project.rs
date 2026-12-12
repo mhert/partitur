@@ -22,9 +22,9 @@
 //! dropped instead of written, and the page's failure says so.
 //!
 //! Closing a project drops its page's drafts and waiting edits, even a `notify` change the
-//! page already showed as made; the page goes at once, or once its write in flight is
-//! answered. Closing the dialog drops every page's drafts; a page
-//! whose write is in flight stays until it and the edits behind it are answered.
+//! page already showed as made; the page goes at once, or once its write in flight is answered.
+//! Closing the dialog drops every page's drafts; a page whose write is in flight stays until it
+//! and the edits behind it are answered.
 //!
 //! [`App::open_settings`]: crate::App::open_settings
 //! [`App::commit_project_setting`]: crate::App::commit_project_setting
@@ -353,13 +353,6 @@ impl ProjectPage {
     pub(super) fn forgettable(&self) -> bool {
         !self.open && self.writes.idle()
     }
-
-    /// Queues `edit` behind the page's writes, as a control of the page would; only the tests
-    /// do.
-    #[cfg(test)]
-    pub(in crate::app) fn queue(&mut self, edit: ProjectEdit) {
-        self.writes.push(ProjectWaiting::new(edit));
-    }
 }
 
 impl SettingsDialog {
@@ -531,7 +524,7 @@ impl SettingsEditor {
     }
 
     /// The page of `project`, while it shows.
-    pub(super) fn project_page(&self, project: &ProjectId) -> Option<&ProjectPage> {
+    pub(in crate::app) fn project_page(&self, project: &ProjectId) -> Option<&ProjectPage> {
         self.shown().and_then(|dialog| dialog.project(project))
     }
 

@@ -276,7 +276,7 @@ fn a_closed_dialog_still_applies_the_write_in_flight() {
         snapshot: written.clone(),
     });
 
-    assert!(effects.contains(&apply(&written)), "{effects:?}");
+    assert_eq!(effects, [apply(&written)]);
     assert!(editor.editor.shown().is_none());
 
     let reopened = editor.open();

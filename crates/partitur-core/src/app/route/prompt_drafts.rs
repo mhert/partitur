@@ -13,7 +13,7 @@ use crate::prompt_draft::PromptDraft;
 use crate::session::Session;
 use crate::store::{Store, StoreCommand};
 
-/// The saved drafts of `sessions` that are not empty; one that cannot be read is left out.
+/// The saved drafts of `sessions`; one that cannot be read is left out.
 pub(in crate::app) fn saved(
     store: &dyn Store,
     sessions: &[Session],
@@ -24,7 +24,7 @@ pub(in crate::app) fn saved(
             let draft = store
                 .load_prompt_draft(session.project.clone(), session.id.clone())
                 .ok()?;
-            (!draft.is_empty()).then(|| (session.id.clone(), draft))
+            Some((session.id.clone(), draft))
         })
         .collect()
 }
@@ -80,14 +80,6 @@ impl App {
                 }),
             }
         }
-    }
-}
-
-impl Drop for App {
-    /// Queues every unsaved draft before the fields drop, so the queue, dropped first among
-    /// them, still carries it out.
-    fn drop(&mut self) {
-        self.save_prompt_drafts();
     }
 }
 

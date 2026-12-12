@@ -63,7 +63,7 @@ impl SettingsEditor {
     /// next config id. An edit the file as the page has it no longer lets be made, as it
     /// waited across a read or a write that found the file broken, is dropped with the page's
     /// failure saying so.
-    pub(in crate::app) fn pump_project(
+    pub(in crate::app::settings_dialog) fn pump_project(
         &mut self,
         project: &ProjectId,
         projects: &[Project],

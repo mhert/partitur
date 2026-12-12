@@ -13,7 +13,7 @@ use crate::app::App;
 use crate::app::settings_dialog::{
     Draft, Fallback, FallbackFrom, NotifyChoice, ProjectPage, SettingField, SettingsGroup,
 };
-use crate::app::test_support::{Fixture, fixture, project_dir, repository};
+use crate::app::test_support::{Fixture, backend_id, fixture, project_dir, repository};
 use crate::config_file::{
     AppliedConfig, ConfigFileError, ConfigRequestId, Fingerprint, WriteRefusal,
 };
@@ -1426,20 +1426,13 @@ fn backends_and_models_include_waiting_rules() {
     assert_eq!(pages.page().models(), None);
     let project = pages.project.clone();
 
-    let page = pages
-        .fixture
-        .app
-        .settings_editor
-        .kept_page_mut(&project)
-        .unwrap();
-    page.queue(ProjectEdit::Rules {
-        backends: None,
-        models: Some(names(&["claude/opus"])),
-    });
-    page.queue(ProjectEdit::Notify {
-        scope: Scope::Project,
-        events: None,
-    });
+    // Unchecking the backend goes out; the model checked and the events chosen meanwhile wait.
+    pages.app().toggle_project_backend(&project, "claude");
+    pages
+        .app()
+        .toggle_project_model(&project, &backend_id("claude"), "opus");
+    pages.choose(&Scope::Project, false);
+    assert_eq!(pages.writes().len(), 1);
 
     assert_eq!(pages.page().backends(), None);
     assert_eq!(pages.page().models(), Some(names(&["claude/opus"])));
@@ -1517,43 +1510,41 @@ fn a_waiting_rules_edit_goes_out_while_the_file_lets_its_keys_be_edited() {
         backends: Some(names(&["claude"])),
         models: None,
     };
-    let queue = |pages: &mut Pages| {
-        let project = pages.project.clone();
-        let page = pages
-            .fixture
-            .app
-            .settings_editor
-            .kept_page_mut(&project)
-            .unwrap();
-        page.queue(rules());
-        pages.app().pump_project(&project);
-    };
-    let mut pages = opened_on(ProjectValues::default());
-    queue(&mut pages);
-    assert_eq!(pages.writes(), [(rules(), Fingerprint(1))]);
+    let pages = waiting_rules_answered(|project| snapshot(project, 2, ProjectValues::default()));
+    assert_eq!(pages.writes().len(), 2);
+    assert_eq!(pages.writes()[1], (rules(), Fingerprint(2)));
 
     // A problem at either key lets the edit that writes both go out, as it may fix it.
     for key in [ProjectKey::Backends, ProjectKey::Models] {
-        let mut pages = pages_on_broken(key);
-        queue(&mut pages);
-        assert_eq!(pages.writes(), [(rules(), Fingerprint(1))]);
+        let pages = waiting_rules_answered(|project| broken_at(project, key));
+        assert_eq!(pages.writes().len(), 2);
+        assert_eq!(pages.writes()[1], (rules(), Fingerprint(2)));
     }
 
-    let mut pages = pages_on_broken(ProjectKey::LinkOpener);
-    queue(&mut pages);
-    assert!(pages.writes().is_empty());
+    let pages = waiting_rules_answered(|project| broken_at(project, ProjectKey::LinkOpener));
+    assert_eq!(pages.writes().len(), 1);
     assert_eq!(pages.page().failure(), Some(NOT_EDITABLE));
 }
 
-/// The dialog opened on a file whose problem lies at `key` of the project's section.
-fn pages_on_broken(key: ProjectKey) -> Pages {
-    let mut pages = pages();
+/// The dialog opened on a valid file, with a `notify` write in flight and the edit that
+/// checks `claude` in the project's backends waiting behind it, after the write was answered
+/// with what `written` makes of the project.
+fn waiting_rules_answered(written: impl FnOnce(&ProjectId) -> ProjectSnapshot) -> Pages {
+    let mut pages = opened_on(ProjectValues::default());
     let project = pages.project.clone();
-    pages.app().open_settings();
+    pages.choose(&Scope::Project, false);
+    pages.app().toggle_project_backend(&project, "claude");
+    assert_eq!(pages.writes().len(), 1);
+    pages.answer_written(written(&project));
+    pages
+}
+
+/// A write's answer for `project` with fingerprint 2 that leaves the file broken at `key` of
+/// the project's section.
+fn broken_at(project: &ProjectId, key: ProjectKey) -> ProjectSnapshot {
     let at = ProjectProblemAt::Setting {
         scope: Scope::Project,
         key,
     };
-    pages.answer_read(broken(&project, 1, ProjectValues::default(), at));
-    pages
+    broken(project, 2, ProjectValues::default(), at)
 }

@@ -26,7 +26,9 @@
 //!    the component it belongs to, performs the effects that come back, and passes outcomes on
 //!    to the components they concern. It decides nothing that depends on domain state.
 //! 2. A component owns its state. It is a struct in its own module under `app/`. Its fields
-//!    are private to that module, and all the rules about that state are its methods.
+//!    are private to that module, and all the rules about that state are its methods. A
+//!    component may be spread over a module and its child modules, which then share its
+//!    fields.
 //! 3. A component sees no port, no clock and no randomness. It is never handed a `Backend`,
 //!    `Git`, `Files`, `StoreQueue`, `Store`, `ConfigFile`, `ProjectSettingsFile`, `Updates`,
 //!    `Notifier` or `Clock`. The current time arrives as a value. A new id, random or counted,
@@ -42,7 +44,8 @@
 //! 6. A component never changes another. It may be handed a shared reference to another
 //!    component and call its read-only methods. It never gets a mutable reference to one, and
 //!    it never performs another component's effects. When its result matters elsewhere, it
-//!    returns an outcome and the router passes it on.
+//!    returns an outcome and the router passes it on. An outcome may ride in the effect list
+//!    when its order relative to the port calls matters, as `ConfigEffect::Apply` does.
 //! 7. A component owns its pending requests. It records what it is waiting for under the
 //!    request id. The router keeps only which component an id belongs to, and routes the
 //!    answer back.
@@ -476,6 +479,14 @@ pub struct App {
     /// The settings dialog while it shows or its writes are still out, and the error bar text
     /// of a configuration that could not be read.
     settings_editor: settings_dialog::SettingsEditor,
+}
+
+impl Drop for App {
+    /// Queues every unsaved draft before the fields drop, so the queue, dropped first among
+    /// them, still carries it out.
+    fn drop(&mut self) {
+        self.save_prompt_drafts();
+    }
 }
 
 impl App {

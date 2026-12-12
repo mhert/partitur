@@ -10,10 +10,10 @@
 //!
 //! Every change queues one [`ProjectEdit::Rules`] that writes both settings at once, built
 //! from what the page shows: an emptied list removes its key, and the `models` entries of a
-//! backend no longer allowed, or of the backend unchecked, go in the same write. New entries are written as
-//! `<backend id>/<model>`; existing ones keep their spelling. An edit whose rules would not
-//! fit the configured backends is not written and says why on the page, unless the file's
-//! rules do not fit already and the edit is a step towards the fix.
+//! backend no longer allowed, or of the backend unchecked, go in the same write. New entries
+//! are written as `<backend id>/<model>`; existing ones keep their spelling. An edit whose
+//! rules would not fit the configured backends is not written and says why on the page, unless
+//! the file's rules do not fit already and the edit is a step towards the fix.
 //!
 //! The blocks read the app's model cache, so a page whose file was read wants the models of
 //! each configured backend its blocks show, as a source of the probes' demand: ticking a
@@ -142,7 +142,10 @@ impl SettingsEditor {
 
     /// Checks `model` of `backend` in `project`'s models, or unchecks every entry that names
     /// it; `cached` are the models the app has cached for `backend`.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the model, its backend and cache come with the state the edit is checked against"
+    )]
     pub(in crate::app) fn toggle_project_model(
         &mut self,
         project: &ProjectId,
@@ -166,7 +169,10 @@ impl SettingsEditor {
 
     /// Checks `model` of `backend` in `project`'s models; `cached` are the models the app has
     /// cached for `backend`. A blank model and one already checked change nothing.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the model, its backend and cache come with the state the edit is checked against"
+    )]
     pub(in crate::app) fn add_project_model(
         &mut self,
         project: &ProjectId,
@@ -192,7 +198,7 @@ impl SettingsEditor {
     }
 
     /// The backends `project`'s page lists, the waiting edits included.
-    fn page_backends(&self, project: &ProjectId) -> Option<Vec<String>> {
+    pub(in crate::app) fn page_backends(&self, project: &ProjectId) -> Option<Vec<String>> {
         self.project_page(project).and_then(ProjectPage::backends)
     }
 

@@ -74,7 +74,7 @@ pub(super) fn project_problem(
         projects,
         settings.backends(),
         project,
-        page(editor, project)?,
+        editor.project_page(project)?,
     )
 }
 
@@ -88,7 +88,8 @@ pub(super) fn project_editable(
     scope: &Scope,
     key: ProjectKey,
 ) -> bool {
-    page(editor, project)
+    editor
+        .project_page(project)
         .is_some_and(|page| editable_in(projects, settings.backends(), project, page, scope, key))
 }
 
@@ -104,7 +105,8 @@ pub(super) fn project_fallback(
 ) -> Fallback {
     let from_project = match scope {
         Scope::Repository(_) => text_of(
-            page(editor, project)
+            editor
+                .project_page(project)
                 .and_then(ProjectPage::values)
                 .map(|values| &values.project),
             field,
@@ -145,7 +147,7 @@ pub(super) fn project_notify(
     project: &ProjectId,
     scope: &Scope,
 ) -> NotifyChoice {
-    notify_choice(page(editor, project), settings.global(), scope)
+    notify_choice(editor.project_page(project), settings.global(), scope)
 }
 
 /// The backend checklist of `project`'s page, the waiting edits included: the checked backends
@@ -157,7 +159,7 @@ pub(super) fn project_backend_rows(
     project: &ProjectId,
 ) -> Vec<BackendRow> {
     let configured = settings.backends();
-    let listed = page_backends(editor, project).unwrap_or_default();
+    let listed = editor.page_backends(project).unwrap_or_default();
     let mut keys: Vec<String> = Vec::new();
     let mut rows = Vec::new();
     for entry in listed {
@@ -201,8 +203,9 @@ pub(super) fn project_model_blocks(
     now: u64,
     project: &ProjectId,
 ) -> Vec<ModelBlock> {
-    let restricted = page_backends(editor, project).is_some();
-    let models = page(editor, project)
+    let restricted = editor.page_backends(project).is_some();
+    let models = editor
+        .project_page(project)
         .and_then(ProjectPage::models)
         .unwrap_or_default();
     let mut blocks = configured_blocks(editor, settings, probes, now, project, restricted, &models);
@@ -228,7 +231,8 @@ pub(super) fn settings_demand(
     settings_groups(projects)
         .into_iter()
         .filter(|group| {
-            page(editor, &group.project)
+            editor
+                .project_page(&group.project)
                 .and_then(ProjectPage::path)
                 .is_some()
         })
@@ -276,16 +280,6 @@ fn configured_blocks(
             }
         })
         .collect()
-}
-
-/// The page of `project`, while the dialog and the page show.
-fn page<'a>(editor: &'a SettingsEditor, project: &ProjectId) -> Option<&'a ProjectPage> {
-    editor.shown().and_then(|dialog| dialog.project(project))
-}
-
-/// The backends `project`'s page lists, the waiting edits included.
-fn page_backends(editor: &SettingsEditor, project: &ProjectId) -> Option<Vec<String>> {
-    page(editor, project).and_then(ProjectPage::backends)
 }
 
 #[cfg(test)]
