@@ -172,6 +172,7 @@ mod configure;
 mod context;
 mod draft;
 mod env_git;
+mod files_ask;
 mod folders;
 mod git_work;
 mod ids;

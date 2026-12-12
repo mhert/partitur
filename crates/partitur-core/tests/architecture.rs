@@ -51,7 +51,6 @@ const UNCONVERTED: &[&str] = &[
     "folders.rs",
     "git_work.rs",
     "live.rs",
-    "lookups.rs",
     "opening.rs",
     "peers.rs",
     "proposal_options.rs",
@@ -77,7 +76,7 @@ const ID_ALLOCATOR_MAY: &[&str] = &["SessionId::new", "ProjectId::new"];
 
 /// The most entries [`UNCONVERTED`] may hold. It is lowered whenever an entry is removed and
 /// never raised.
-const UNCONVERTED_AT_MOST: usize = 23;
+const UNCONVERTED_AT_MOST: usize = 22;
 
 /// The router files that still hold a rule that depends on domain state, as paths relative to
 /// `app/` and joined onto it, so `../app.rs` is `app.rs` itself. A source scan cannot tell a

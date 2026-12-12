@@ -781,13 +781,20 @@ fn an_answer_to_a_superseded_context_read_is_dropped() {
     fixture.app.set_env_open(true);
     let events = fixture.files.answer();
     assert_eq!(events.len(), 2);
-    let superseded = events.into_iter().next().unwrap();
+    let mut events = events.into_iter();
+    let superseded = events.next().unwrap();
+    let latest = events.next().unwrap();
 
     let dropped = fixture.app.apply_files_event(superseded);
 
     assert!(matches!(dropped, Ok(None)));
     let view = fixture.app.env_view().unwrap();
     assert!(view.instruction_files.is_empty());
+
+    fixture.app.apply_files_event(latest).unwrap();
+
+    let view = fixture.app.env_view().unwrap();
+    assert!(!view.instruction_files.is_empty());
 }
 
 #[test]

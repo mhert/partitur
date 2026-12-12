@@ -38,7 +38,8 @@ pub(super) struct Ids {
     load: u64,
     /// The last [`FilesRequestId`] drawn.
     files: u64,
-    /// The owner of each [`FilesRequestId`] drawn whose answer has not been routed yet.
+    /// The owner of each [`FilesRequestId`] drawn whose answer has not been routed yet. An entry
+    /// stays until its answer arrives; the port answers every request.
     files_owners: HashMap<FilesRequestId, FilesOwner>,
     /// The last [`ConfigRequestId`] drawn.
     config: u64,

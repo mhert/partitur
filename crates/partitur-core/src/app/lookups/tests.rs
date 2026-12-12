@@ -1,80 +1,64 @@
-#![allow(
-    clippy::disallowed_methods,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing
-)]
-
 use std::path::PathBuf;
 
-use crate::app::test_support::fixture;
-use crate::files::{FilesAnswer, FilesEvent, FilesQuery, FilesRequestId};
+use super::*;
+use crate::files::FilesAnswer;
+
+/// A query reading `path`.
+fn read(path: &str) -> FilesQuery {
+    FilesQuery::Read(PathBuf::from(path))
+}
+
+/// The answers of a read that found nothing.
+fn nothing() -> FilesAnswers {
+    vec![Ok(FilesAnswer::Read(None))]
+}
 
 #[test]
-fn a_question_of_the_caller_goes_to_the_port_and_its_answer_waits_to_be_taken() {
-    let mut fixture = fixture();
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("plan.md"), "# Plan\n").unwrap();
+fn asking_draws_the_next_files_id_for_the_lookups() {
+    let mut lookups = Lookups::default();
+    let mut ids = Ids::new();
 
-    let request = fixture.app.ask_files(vec![
-        FilesQuery::Read(dir.path().join("plan.md")),
-        FilesQuery::Read(dir.path().join("none.md")),
-    ]);
-    assert!(fixture.app.take_files_answers().is_empty());
-
-    for event in fixture.files.answer() {
-        assert!(matches!(fixture.app.apply_files_event(event), Ok(None)));
-    }
+    let ask = lookups.ask(vec![read("/a"), read("/b")], &mut ids);
 
     assert_eq!(
-        fixture.app.take_files_answers(),
-        [(
-            request,
-            vec![
-                Ok(FilesAnswer::Read(Some("# Plan\n".into()))),
-                Ok(FilesAnswer::Read(None))
-            ]
-        )]
+        ask,
+        FilesAsk {
+            request: FilesRequestId(1),
+            queries: vec![read("/a"), read("/b")],
+        }
     );
-    assert!(fixture.app.take_files_answers().is_empty());
+    assert_eq!(ids.files_owner(ask.request), Some(FilesOwner::Lookups));
 }
 
 #[test]
-fn answers_are_taken_in_the_order_they_arrived() {
-    let mut fixture = fixture();
-    let first = fixture
-        .app
-        .ask_files(vec![FilesQuery::Resolve(vec![PathBuf::from("/a")])]);
-    let second = fixture
-        .app
-        .ask_files(vec![FilesQuery::Resolve(vec![PathBuf::from("/b")])]);
-    assert_ne!(first, second);
+fn answers_wait_in_arrival_order_until_taken() {
+    let mut lookups = Lookups::default();
+    let mut ids = Ids::new();
+    let first = lookups.ask(vec![read("/a")], &mut ids).request;
+    let second = lookups.ask(vec![read("/b")], &mut ids).request;
 
-    let mut events = fixture.files.answer();
-    events.reverse();
-    for event in events {
-        fixture.app.apply_files_event(event).unwrap();
-    }
+    lookups.answered(second, nothing());
+    lookups.answered(first, vec![Ok(FilesAnswer::Read(Some("a".into())))]);
 
-    let taken: Vec<FilesRequestId> = fixture
-        .app
-        .take_files_answers()
-        .into_iter()
-        .map(|(request, _)| request)
-        .collect();
-    assert_eq!(taken, [second, first]);
+    assert_eq!(
+        lookups.take(),
+        [
+            (second, nothing()),
+            (first, vec![Ok(FilesAnswer::Read(Some("a".into())))]),
+        ]
+    );
+    assert!(lookups.take().is_empty());
 }
 
 #[test]
-fn an_answer_nobody_asked_for_is_not_kept() {
-    let mut fixture = fixture();
+fn an_answer_to_no_question_is_not_kept() {
+    let mut lookups = Lookups::default();
+    let mut ids = Ids::new();
+    let asked = lookups.ask(vec![read("/a")], &mut ids).request;
 
-    let applied = fixture.app.apply_files_event(FilesEvent::Answered {
-        request: FilesRequestId(99),
-        answers: vec![Ok(FilesAnswer::Read(None))],
-    });
+    lookups.answered(FilesRequestId(99), nothing());
+    lookups.answered(asked, nothing());
+    lookups.answered(asked, nothing());
 
-    assert!(matches!(applied, Ok(None)));
-    assert!(fixture.app.take_files_answers().is_empty());
+    assert_eq!(lookups.take(), [(asked, nothing())]);
 }

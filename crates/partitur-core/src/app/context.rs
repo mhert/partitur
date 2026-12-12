@@ -63,8 +63,8 @@ impl App {
 
     /// Takes the `answers` to `request` when it is the latest read of a session's context:
     /// the context is kept, the prompts that waited for it are sent and the session saved,
-    /// and `None` is returned. Any other answer is returned back untouched; one to a superseded read, or to
-    /// a read for a session gone since, is then answered to no opening, so it is dropped.
+    /// and `None` is returned. Any other answer, one to a superseded read or to a read for a
+    /// session gone since, is handed back untouched, and the router drops it.
     ///
     /// # Errors
     ///

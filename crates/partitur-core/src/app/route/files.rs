@@ -4,12 +4,28 @@
 //!
 //! [`Ids`]: crate::app::ids::Ids
 
+use crate::app::files_ask::FilesAsk;
 use crate::app::ids::FilesOwner;
-use crate::app::{App, AppError};
-use crate::files::{FilesEvent, FilesRequestId};
+use crate::app::{App, AppError, FilesAnswers};
+use crate::files::{FilesEvent, FilesQuery, FilesRequestId};
 use crate::ids::ProjectId;
 
 impl App {
+    /// Queues `queries` at the files port for the caller and returns the request, which the
+    /// answers are handed out under by [`take_files_answers`](Self::take_files_answers).
+    pub fn ask_files(&mut self, queries: Vec<FilesQuery>) -> FilesRequestId {
+        let ask = self.lookups.ask(queries, &mut self.ids);
+        let request = ask.request;
+        self.perform_files([ask]);
+        request
+    }
+
+    /// Hands out the answers to the requests of [`ask_files`](Self::ask_files) that arrived
+    /// since the last call, in the order they arrived.
+    pub fn take_files_answers(&mut self) -> Vec<(FilesRequestId, FilesAnswers)> {
+        self.lookups.take()
+    }
+
     /// Applies what the files port answered, and returns the project an opening ended with:
     /// one found again or one new, now in the [`tree`](Self::tree). The answer to the read of
     /// a session's files is kept for its prompts and its Env tab, and the prompts that waited
@@ -44,9 +60,7 @@ impl App {
             FilesOwner::Folders => {
                 self.folder_answered(request, answers);
             }
-            FilesOwner::Lookups => {
-                self.lookup_answered(request, answers);
-            }
+            FilesOwner::Lookups => self.lookups.answered(request, answers),
             FilesOwner::Opening => return self.opening_answered(request, answers),
         }
         Ok(None)
@@ -57,4 +71,14 @@ impl App {
     pub(in crate::app) fn files_request(&mut self, owner: FilesOwner) -> FilesRequestId {
         self.ids.files(owner)
     }
+
+    /// Sends each request in `asks` to the files port, in order.
+    fn perform_files(&mut self, asks: impl IntoIterator<Item = FilesAsk>) {
+        for ask in asks {
+            self.files.query(ask.request, ask.queries);
+        }
+    }
 }
+
+#[cfg(test)]
+mod lookups_tests;
