@@ -1,8 +1,8 @@
 //! The ids of the requests the app sends to its ports, drawn from one place.
 //!
 //! Each kind of request has its own sequence, so an id is unique among the requests of its kind.
-//! The value is plain data: whoever needs an id is handed `&mut Ids`. A files request id also
-//! records who asked it, so the answer can be handed to that owner alone.
+//! The value is plain data: whoever needs an id is handed `&mut Ids`. A files request id and a git
+//! request id also record who asked them, so the answer can be handed to that owner alone.
 
 use std::collections::HashMap;
 
@@ -28,8 +28,17 @@ pub(super) enum FilesOwner {
     Opening,
 }
 
-/// The last id drawn of each kind of request, and the owners of the files requests not yet
-/// answered.
+/// Who asked a git request, and so takes what comes of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GitOwner {
+    /// A request queued at the git port, for the work it was made for.
+    Work,
+    /// A hold: repositories kept busy with no request at the port.
+    Hold,
+}
+
+/// The last id drawn of each kind of request, and the owners of the files and git requests not
+/// yet answered.
 #[derive(Debug, Default)]
 pub(super) struct Ids {
     /// The last [`RequestId`] drawn.
@@ -45,6 +54,11 @@ pub(super) struct Ids {
     config: u64,
     /// The last [`GitRequestId`] drawn.
     git: u64,
+    /// The owner of each [`GitRequestId`] drawn that was neither answered nor forgotten. An entry
+    /// leaves when [`git_owner`](Self::git_owner) takes it, or when
+    /// [`forget_git`](Self::forget_git) drops it for a request the port refused or a hold that
+    /// was released.
+    git_owners: HashMap<GitRequestId, GitOwner>,
 }
 
 impl Ids {
@@ -104,10 +118,30 @@ impl Ids {
         ConfigRequestId(self.config)
     }
 
-    /// The next id of a request to git.
-    pub(super) fn git(&mut self) -> GitRequestId {
+    /// The next id of a request to git, which `owner` asks; the owner is kept until
+    /// [`git_owner`](Self::git_owner) takes it or [`forget_git`](Self::forget_git) drops it.
+    pub(super) fn git(&mut self, owner: GitOwner) -> GitRequestId {
         self.git += 1;
-        GitRequestId(self.git)
+        let request = GitRequestId(self.git);
+        self.git_owners.insert(request, owner);
+        request
+    }
+
+    /// Takes the owner of the git request `request`; `None` when the id was never drawn or its
+    /// owner was taken or forgotten already.
+    pub(super) fn git_owner(&mut self, request: GitRequestId) -> Option<GitOwner> {
+        self.git_owners.remove(&request)
+    }
+
+    /// Drops the owner of the git request `request`, which no answer will come for.
+    pub(super) fn forget_git(&mut self, request: GitRequestId) {
+        self.git_owners.remove(&request);
+    }
+
+    /// Whether no git request has an owner recorded.
+    #[cfg(test)]
+    pub(super) fn owns_no_git(&self) -> bool {
+        self.git_owners.is_empty()
     }
 }
 

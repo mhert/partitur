@@ -57,6 +57,7 @@ use crate::workflow::{RECORDED, bmad_v6_12};
 pub(crate) fn next_git_id(app: &mut App) -> GitRequestId {
     let request = app.git_queue.hold(Vec::new(), &mut app.ids);
     app.git_queue.finished(request);
+    app.ids.forget_git(request);
     request
 }
 

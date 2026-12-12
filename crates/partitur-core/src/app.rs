@@ -96,7 +96,11 @@
 //! (`Ids::session`) and project ids (`Ids::project`), which are random; that keeps randomness
 //! out of the components and lets a direct test see which ids a component took. `Ids` records
 //! the owner of each files request id it draws and gives it back once, when the answer
-//! arrives, so the router hands the answer to that owner alone (rule 7).
+//! arrives, so the router hands the answer to that owner alone (rule 7). A git request id has
+//! an owner too, `Work` for a request queued at the git port and `Hold` for a hold of the
+//! queue; the entry leaves in one of two ways: `apply_git_event` takes it when the answer
+//! arrives, or the router forgets it for a request the port refused and for a hold when it is
+//! released. An answer for an id without an entry is dropped.
 //!
 //! # What the test checks
 //!
@@ -2285,7 +2289,7 @@ impl App {
         if let Some(freed) = self.git_queue.finished(event.request()) {
             self.forget_failed_reads(&freed);
         }
-        let finished = self.git_work.take(event.request());
+        let finished = self.git_work_of(event.request());
         let applied = match (finished, event) {
             (Some(Work::DraftInspect), GitEvent::Answered { request, answers }) => {
                 self.draft_inspected(request, answers);
@@ -2381,6 +2385,15 @@ impl App {
         };
         self.refresh_draft();
         applied
+    }
+
+    /// Takes the owner of the git request `request` and, when it is work, what it was made for;
+    /// `None` for a hold and for a request without an owner: an answer nobody waits for.
+    fn git_work_of(&mut self, request: crate::ids::GitRequestId) -> Option<Work> {
+        match self.ids.git_owner(request) {
+            Some(ids::GitOwner::Work) => self.git_work.take(request),
+            Some(ids::GitOwner::Hold) | None => None,
+        }
     }
 
     /// Queues the undo of `workspace`, which a create made in `repository` while its main

@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::ids::Ids;
+use super::ids::{GitOwner, Ids};
 use crate::git::GitStep;
 use crate::ids::GitRequestId;
 
@@ -50,13 +50,13 @@ impl GitQueue {
     /// Keeps `repositories` busy, as the request it returns, until it has
     /// [finished](Self::finished); no git request is queued. The id is drawn from `ids`.
     pub(super) fn hold(&mut self, repositories: Vec<PathBuf>, ids: &mut Ids) -> GitRequestId {
-        let request = ids.git();
+        let request = ids.git(GitOwner::Hold);
         self.track(request, repositories, true);
         request
     }
 
-    /// Ends `request` and frees its repositories; returns the repositories no request keeps busy
-    /// any more since, `None` for a request this queue does not know.
+    /// Ends `request` and frees its repositories; returns the repositories this request was the
+    /// last to keep busy, `None` for a request this queue does not know.
     pub(super) fn finished(&mut self, request: GitRequestId) -> Option<Vec<PathBuf>> {
         let in_flight = self.in_flight.remove(&request)?;
         let mut freed = Vec::new();

@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use crate::app::App;
 use crate::app::git_queue::GitQueue;
 use crate::app::git_work::Work;
+use crate::app::ids::GitOwner;
 use crate::git::{GitError, GitQuery, GitStep};
 use crate::ids::GitRequestId;
 
@@ -42,8 +43,11 @@ impl App {
         queries: Vec<GitQuery>,
         held: Vec<PathBuf>,
     ) -> Result<GitRequestId, GitError> {
-        let request = self.ids.git();
-        self.git.query(request, queries)?;
+        let request = self.ids.git(GitOwner::Work);
+        if let Err(refused) = self.git.query(request, queries) {
+            self.ids.forget_git(request);
+            return Err(refused);
+        }
         self.git_queue.started(request, held);
         self.git_work.record(request, work);
         Ok(request)
@@ -60,9 +64,12 @@ impl App {
         work: Work,
         steps: Vec<GitStep>,
     ) -> Result<GitRequestId, GitError> {
-        let request = self.ids.git();
+        let request = self.ids.git(GitOwner::Work);
         let repositories = GitQueue::changed_by(&steps);
-        self.git.run(request, steps)?;
+        if let Err(refused) = self.git.run(request, steps) {
+            self.ids.forget_git(request);
+            return Err(refused);
+        }
         self.git_queue.started(request, repositories);
         self.git_work.record(request, work);
         Ok(request)
@@ -76,6 +83,7 @@ impl App {
 
     /// Frees the repositories `hold` kept busy.
     pub(in crate::app) fn release(&mut self, hold: GitRequestId) {
+        self.ids.forget_git(hold);
         if let Some(freed) = self.git_queue.finished(hold) {
             self.forget_failed_reads(&freed);
         }
