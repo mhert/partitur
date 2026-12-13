@@ -4835,6 +4835,15 @@ fn a_child_that_cannot_start_leaves_the_started_ones_and_no_busy_repository() {
     assert_eq!(split.children().len(), 1);
     assert!(split.undecided());
     assert_eq!(split.approval(), None);
+    // The started child keeps what git made for it; what git made for the others is undone.
+    let api = split.fixture.git.repository(&split.path("api")).unwrap();
+    assert!(api.has_branch("feat/x"));
+    assert_eq!(api.worktrees.len(), 2);
+    for name in ["web", "docs"] {
+        let info = split.fixture.git.repository(&split.path(name)).unwrap();
+        assert!(!info.has_branch("feat/x"), "{name}");
+        assert_eq!(info.worktrees.len(), 1, "{name}");
+    }
     assert!(left_nothing(&split, &["api", "web", "docs"]));
     // The repositories are read again by the next check.
     let checks = split.check(&children);
@@ -4980,5 +4989,27 @@ fn a_run_that_arrives_twice_after_a_failed_approval_changes_nothing() {
     assert_eq!(split.fixture.git.calls(), calls);
     assert_eq!(split.approval(), shown);
     assert!(split.undecided());
+    assert!(left_nothing(&split, &["api", "web"]));
+}
+
+#[test]
+fn an_orchestrator_archived_while_the_folders_are_asked_ends_the_approval_at_the_last_answer() {
+    // The fresh reading waits for the folder answers; the orchestrator is archived; the
+    // last folder answer checks the reading, which ends the approval without a reason.
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x"), worktree_in("web", "feat/x")];
+    let (folders, reading) = pressed(&mut split, &children);
+    apply(&mut split, reading);
+    assert!(split.fixture.app.holds_anything_for(&split.parent));
+    split.fixture.app.archive(split.parent.clone()).unwrap();
+    for event in folders {
+        split.fixture.app.apply_files_event(event).unwrap();
+    }
+
+    assert!(split.settle().is_empty());
+    assert_eq!(split.approval(), None);
+    assert_eq!(worktrees_added(&split), 0);
+    assert!(split.undecided());
+    assert!(split.children().is_empty());
     assert!(left_nothing(&split, &["api", "web"]));
 }
