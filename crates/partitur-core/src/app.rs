@@ -474,7 +474,7 @@ pub struct App {
     deleted: HashSet<SessionId>,
     /// The session being prepared in the new-session sheet, outside `sessions` and the store
     /// until it is created.
-    draft: Option<Draft>,
+    draft: Draft,
     /// The background sessions that find the models and efforts proposal cards need, by
     /// backend, outside `sessions` and the store, and the models and efforts the agents
     /// reported while they ran.
@@ -647,7 +647,7 @@ impl App {
             permissions: Permissions::default(),
             splits: HashMap::new(),
             deleted: HashSet::new(),
-            draft: None,
+            draft: Draft::default(),
             probes: probes::Probes::new(),
             settings_cards: HashMap::new(),
             env_open: false,

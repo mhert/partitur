@@ -28,9 +28,9 @@ use crate::app::scheduler::Generated;
 use crate::app::{App, AppError, Approval, ChildChoice};
 use crate::backend::AgentUpdate;
 use crate::backend::{
-    BackendEvent, ChildOutcome, ChildState, Decision, OrchestratorTool, PermissionKind,
-    PermissionOption, PromptContent, ProposedChild, StopReason, TitleProposal, ToolKind,
-    TurnOrigin,
+    BackendEvent, ChildOutcome, ChildState, ConfigCategory, ConfigChoice, ConfigOption, Decision,
+    OrchestratorTool, PermissionKind, PermissionOption, PromptContent, ProposedChild, StopReason,
+    TitleProposal, ToolKind, TurnOrigin,
 };
 use crate::ids::{
     BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, PermissionId,
@@ -365,6 +365,51 @@ pub(crate) fn stored_session(project: &Project, title: &str, created_at: u64) ->
         reported: Vec::new(),
         history: None,
     }
+}
+
+/// A session of `project` as the store holds it, on `backend`, created at `created_at`.
+pub(crate) fn stored_on(project: &Project, backend: &str, created_at: u64) -> Session {
+    let mut session = stored_session(project, &format!("created at {created_at}"), created_at);
+    session.backend = backend_id(backend);
+    session.backend_session = Some(BackendSessionId::new(format!("backend-{created_at}")));
+    session
+}
+
+/// The config value `id`.
+pub(crate) fn value(id: &str) -> ConfigValueId {
+    ConfigValueId::new(id)
+}
+
+/// An option of `category` whose current value is `current`, offering `choices`.
+pub(crate) fn option(
+    id: &str,
+    category: ConfigCategory,
+    current: &str,
+    choices: &[&str],
+) -> ConfigOption {
+    ConfigOption {
+        id: ConfigId::new(id),
+        name: id.into(),
+        category,
+        current: value(current),
+        choices: choices
+            .iter()
+            .map(|choice| ConfigChoice {
+                id: value(choice),
+                name: (*choice).into(),
+            })
+            .collect(),
+    }
+}
+
+/// The model option `model`, running `current` and offering `choices`.
+pub(crate) fn model(current: &str, choices: &[&str]) -> ConfigOption {
+    option("model", ConfigCategory::Model, current, choices)
+}
+
+/// The effort option `effort`, at `current` and offering `choices`.
+pub(crate) fn effort(current: &str, choices: &[&str]) -> ConfigOption {
+    option("effort", ConfigCategory::Effort, current, choices)
 }
 
 /// A store holding `project` with `sessions`.

@@ -69,18 +69,19 @@ use std::path::{Path, PathBuf};
 
 use super::folders::Owner;
 use super::git_work::Work;
+use super::ids::Ids;
 use super::live::TranscriptState;
 use super::workspace::{
     Branching, Context, Make, Planned, RepoState, Target, create_steps, workspace_of,
 };
 use super::{App, AppError, NEW_SESSION_TITLE, Request};
-use crate::backend::{AgentUpdate, BackendEvent, ConfigCategory, ConfigOption, SessionSetup};
+use crate::backend::{AgentUpdate, BackendEvent, ConfigCategory, ConfigOption};
 use crate::files::FilesRequestId;
 use crate::git::{GitAnswer, GitError, GitQuery};
 use crate::history_marks::HistoryMarks;
 use crate::ids::{
-    BackendId, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, ProjectId, RequestId,
-    SessionId,
+    BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, ProjectId,
+    RequestId, SessionId,
 };
 use crate::orchestrator::{is_orchestrator, orchestrated_repositories};
 use crate::project::{Project, Repository};
@@ -93,8 +94,15 @@ use crate::tool_call::ToolRole;
 use crate::transcript::Transcript;
 use crate::view_model::{DraftChoice, DraftView, ScopeChoice, Warmup, option_view};
 
-/// The session being prepared: what the sheet has chosen and how far its warm session is.
+/// The new-session sheet: the session it prepares while it is open.
+#[derive(Default)]
 pub(super) struct Draft {
+    /// What the open sheet holds, `None` while the sheet is closed.
+    sheet: Option<Sheet>,
+}
+
+/// The session being prepared: what the sheet has chosen and how far its warm session is.
+struct Sheet {
     /// The warm session's id, which the created session keeps unless it starts afresh in a
     /// worktree.
     id: SessionId,
@@ -198,10 +206,106 @@ impl Settings {
 }
 
 /// What depends on the scope of the session being prepared.
-struct Place {
-    cwd: PathBuf,
-    orchestrator: bool,
-    branch: Branching,
+#[derive(Debug)]
+pub(super) struct Place {
+    /// The folder the session works in.
+    pub(super) cwd: PathBuf,
+    /// Whether the session is an orchestrator.
+    pub(super) orchestrator: bool,
+    /// The branch box, reading the scope's repositories.
+    pub(super) branch: Branching,
+}
+
+/// What seeds a sheet besides its place: the default backend, the newest session of the
+/// project, and whether that session's backend is still configured.
+pub(super) struct Seed<'a> {
+    /// The backend a project without sessions starts on.
+    pub(super) default_backend: &'a BackendId,
+    /// The newest session of the project, as [`newest`] finds it.
+    pub(super) newest: Option<&'a Session>,
+    /// Whether the backend of `newest` is configured.
+    pub(super) newest_configured: bool,
+}
+
+/// Start this warm session: the backend request that creates it, on `backend`, in `cwd`, with
+/// the tools of `role`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Warm {
+    /// The request that creates it.
+    pub(super) request: RequestId,
+    /// Its id.
+    pub(super) session: SessionId,
+    /// The backend it runs on.
+    pub(super) backend: BackendId,
+    /// The folder it works in.
+    pub(super) cwd: PathBuf,
+    /// Whether it gets the orchestrator's tools.
+    pub(super) role: ToolRole,
+}
+
+/// What a discarded sheet leaves to undo: the warm session to forget and close, the hold that
+/// kept its repository busy while its Create waited for the folder answer, and the git request
+/// of its Create in flight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Discarded {
+    /// The warm session.
+    pub(super) warm: SessionId,
+    /// The hold to release, when the Create waited for the folder answer.
+    pub(super) hold: Option<GitRequestId>,
+    /// The Create's git request still in flight, to abandon.
+    pub(super) creating: Option<GitRequestId>,
+}
+
+/// What the router needs to place a sheet in another scope: its project, the warm session to
+/// close, and the branch box's choice to start from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ScopeChange {
+    /// The sheet's project.
+    pub(super) project: ProjectId,
+    /// The warm session to close.
+    pub(super) warm: SessionId,
+    /// What the branch box starts from in the new scope, the existing branch dropped when the
+    /// scope differs.
+    pub(super) choice: BranchChoice,
+}
+
+/// What changes when a sheet warms up afresh.
+#[derive(Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a change lives only from the accepted close to the rewarm, one at a time, so a box \
+              would only add a step"
+)]
+pub(super) enum Rewarm {
+    /// Another backend.
+    Backend(BackendId),
+    /// Another scope, placed already.
+    Scope {
+        /// The new scope.
+        scope: Scope,
+        /// Where a session of it works and its branch box.
+        place: Place,
+    },
+}
+
+/// A sheet warmed up afresh: the old warm session to forget, and the new one to start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Rewarmed {
+    /// The old warm session.
+    pub(super) forget: SessionId,
+    /// The new warm session.
+    pub(super) warm: Warm,
+}
+
+/// Set the model `value` of `option` on the warm session `session`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SetModel {
+    /// The warm session.
+    pub(super) session: SessionId,
+    /// The agent's model option.
+    pub(super) option: ConfigId,
+    /// The model picked.
+    pub(super) value: ConfigValueId,
 }
 
 /// How far a warm session has started.
@@ -220,48 +324,279 @@ enum Phase {
     Failed(String),
 }
 
-impl App {
-    /// Prepares a session in `project` for the new-session sheet and starts its warm
-    /// session, as the [module](self) describes. A session being prepared already is
-    /// discarded first, as [`discard_draft`](Self::discard_draft) does.
-    ///
-    /// The warm session works in the project root or the repository's folder, and is an
-    /// orchestrator when the session will be one. A warm-up the backend cannot queue does not
-    /// fail the call: the draft shows the failure instead.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownProject`] or [`AppError::UnknownRepository`] when `project`
-    /// or the scope's repository does not exist; nothing changes then.
-    pub fn prepare_session(&mut self, project: ProjectId, scope: Scope) -> Result<(), AppError> {
-        let choice = self.seed_branch(&project);
-        let orchestrator = is_orchestrator(self.project(&project)?, &scope);
-        let place = self.place(&project, &scope, orchestrator, choice)?;
-        // The open draft is gone even when its close cannot be queued; only the outcome of
-        // the new warm-up is reported, in the draft.
-        drop(self.discard_draft());
+impl Draft {
+    /// Opens the sheet for a session of `scope` in `project`, working where `place` says,
+    /// with the settings `seed` gives as the [module](self) describes, and returns the warm
+    /// session to start under a new id. The warm session is loading until its agent answers.
+    pub(super) fn open(
+        &mut self,
+        project: ProjectId,
+        scope: Scope,
+        place: Place,
+        seed: &Seed<'_>,
+        ids: &mut Ids,
+    ) -> Warm {
         let mut settings = Settings {
             project,
             scope,
             cwd: place.cwd,
             orchestrator: place.orchestrator,
-            backend: self.settings.default_backend().clone(),
+            backend: seed.default_backend.clone(),
             model: None,
             effort: None,
             auto_allow: false,
             review: ReviewMode::None,
             branch: place.branch,
         };
-        self.seed(&mut settings);
-        self.warm_up(settings);
+        if let Some(newest) = seed.newest {
+            settings.auto_allow = newest.auto_allow;
+            settings.review = newest.review;
+            if seed.newest_configured {
+                settings.backend = newest.backend.clone();
+                settings.model.clone_from(&newest.model);
+                settings.effort.clone_from(&newest.effort);
+            }
+        }
+        self.start(settings, ids)
+    }
+
+    /// Makes a sheet with `settings` under a new session and request id, loading, and returns
+    /// the warm session to start.
+    fn start(&mut self, settings: Settings, ids: &mut Ids) -> Warm {
+        let session = ids.session();
+        let request = ids.request();
+        let warm = Warm {
+            request,
+            session: session.clone(),
+            backend: settings.backend.clone(),
+            cwd: settings.cwd.clone(),
+            role: if settings.orchestrator {
+                ToolRole::Orchestrator
+            } else {
+                ToolRole::Plain
+            },
+        };
+        self.sheet = Some(Sheet {
+            id: session,
+            request,
+            settings,
+            phase: Phase::Loading,
+            held: Vec::new(),
+            creating: None,
+            checking: None,
+            checked: None,
+            failure: None,
+        });
+        warm
+    }
+
+    /// The warm-up of `warm` could not be queued, for `error`: the sheet shows the failure,
+    /// when `warm` is still its warm session.
+    pub(super) fn warm_refused(&mut self, warm: &Warm, error: &str) {
+        if let Some(sheet) = self.sheet.as_mut().filter(|sheet| sheet.id == warm.session) {
+            sheet.phase = Phase::Failed(error.to_owned());
+        }
+    }
+
+    /// Closes the sheet and hands out what it leaves to undo; `None` when none was open.
+    pub(super) fn discard(&mut self) -> Option<Discarded> {
+        let sheet = self.sheet.take()?;
+        Some(Discarded {
+            warm: sheet.id,
+            hold: sheet.checked.map(|(_, _, _, hold)| hold),
+            creating: sheet.creating,
+        })
+    }
+
+    /// Checks that the sheet may change: it is open and its Create is not in flight. The
+    /// reason the last Create failed is cleared.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no sheet is open and [`AppError::Workspace`] while
+    /// its session is being created.
+    pub(super) fn editable(&mut self) -> Result<(), AppError> {
+        self.editable_sheet().map(|_| ())
+    }
+
+    /// The open sheet, when it may change, as [`editable`](Self::editable) checks.
+    ///
+    /// # Errors
+    ///
+    /// As [`editable`](Self::editable).
+    fn editable_sheet(&mut self) -> Result<&mut Sheet, AppError> {
+        let sheet = self.sheet.as_mut().ok_or(AppError::NoDraft)?;
+        if sheet.creating.is_some() {
+            return Err(AppError::Workspace("the session is being created".into()));
+        }
+        sheet.failure = None;
+        Ok(sheet)
+    }
+
+    /// Whether picking `backend`, configured when `configured` is set, needs a fresh warm
+    /// session: the warm session to close, or `None` when the sheet runs on `backend` already.
+    ///
+    /// # Errors
+    ///
+    /// As [`editable`](Self::editable), then [`AppError::UnknownBackend`] when `backend` is not
+    /// configured; nothing but the failure changes then.
+    pub(super) fn backend_change(
+        &mut self,
+        backend: &BackendId,
+        configured: bool,
+    ) -> Result<Option<SessionId>, AppError> {
+        let sheet = self.editable_sheet()?;
+        if !configured {
+            return Err(AppError::UnknownBackend(backend.clone()));
+        }
+        if sheet.settings.backend == *backend {
+            return Ok(None);
+        }
+        Ok(Some(sheet.id.clone()))
+    }
+
+    /// Whether picking `scope`, as an orchestrator when `orchestrator` is set, needs a fresh
+    /// warm session: what the router needs to place the new scope, or `None` when the sheet has
+    /// that scope and flag already. An existing branch picked is dropped when the scope differs,
+    /// since it was the old scope's.
+    ///
+    /// # Errors
+    ///
+    /// As [`editable`](Self::editable).
+    pub(super) fn scope_change(
+        &mut self,
+        scope: &Scope,
+        orchestrator: bool,
+    ) -> Result<Option<ScopeChange>, AppError> {
+        let sheet = self.editable_sheet()?;
+        let settings = &sheet.settings;
+        if settings.scope == *scope && settings.orchestrator == orchestrator {
+            return Ok(None);
+        }
+        let mut choice = settings.branch.choice();
+        // A picked branch belongs to the old scope's repository.
+        if settings.scope != *scope {
+            choice.existing = None;
+        }
+        Ok(Some(ScopeChange {
+            project: settings.project.clone(),
+            warm: sheet.id.clone(),
+            choice,
+        }))
+    }
+
+    /// Replaces the sheet by one with the settings `to` changes, under a new session and
+    /// request id, loading; the wanted model and effort, auto-allow and review stay. Called
+    /// once the old warm session's close was queued. `None` when no sheet is open.
+    pub(super) fn rewarm(&mut self, to: Rewarm, ids: &mut Ids) -> Option<Rewarmed> {
+        let Sheet { id, settings, .. } = self.sheet.take()?;
+        let settings = match to {
+            Rewarm::Backend(backend) => Settings {
+                backend,
+                ..settings
+            },
+            Rewarm::Scope { scope, place } => Settings {
+                scope,
+                cwd: place.cwd,
+                orchestrator: place.orchestrator,
+                branch: place.branch,
+                ..settings
+            },
+        };
+        let warm = self.start(settings, ids);
+        Some(Rewarmed { forget: id, warm })
+    }
+
+    /// The model change to send for picking the model `value`; nothing changes until
+    /// [`model_changed`](Self::model_changed) says the backend took it. A Create in flight
+    /// does not stop it: the agent's answer sets the wanted model also while git works.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no sheet is open and [`AppError::NoSuchConfig`] when
+    /// its agent has not answered yet or offers no model.
+    pub(super) fn model_change(&self, value: ConfigValueId) -> Result<SetModel, AppError> {
+        let sheet = self.sheet.as_ref().ok_or(AppError::NoDraft)?;
+        let missing = AppError::NoSuchConfig(ConfigCategory::Model);
+        let Phase::Ready { config, .. } = &sheet.phase else {
+            return Err(missing);
+        };
+        let option = config
+            .iter()
+            .find(|option| option.category == ConfigCategory::Model)
+            .ok_or(missing)?;
+        Ok(SetModel {
+            session: sheet.id.clone(),
+            option: option.id.clone(),
+            value,
+        })
+    }
+
+    /// The backend took `set`: the model picker shows the new model, which becomes the wanted
+    /// one, and the model the agent runs is kept until the agent reports the new model's
+    /// options. A change for another warm session changes nothing.
+    pub(super) fn model_changed(&mut self, set: &SetModel) {
+        let Some(sheet) = self.sheet.as_mut().filter(|sheet| sheet.id == set.session) else {
+            return;
+        };
+        let Phase::Ready {
+            config, switching, ..
+        } = &mut sheet.phase
+        else {
+            return;
+        };
+        let Some(option) = config
+            .iter_mut()
+            .find(|option| option.category == ConfigCategory::Model && option.id == set.option)
+        else {
+            return;
+        };
+        switching.get_or_insert_with(|| option.current.clone());
+        option.current = set.value.clone();
+        sheet.settings.model = Some(set.value.clone());
+    }
+
+    /// Picks the reasoning effort `value`; it is sent when the session is created.
+    ///
+    /// # Errors
+    ///
+    /// As [`editable`](Self::editable).
+    pub(super) fn set_effort(&mut self, value: ConfigValueId) -> Result<(), AppError> {
+        self.editable_sheet()?.settings.effort = Some(value);
         Ok(())
     }
 
-    /// The session being prepared, or `None` when the sheet is closed.
-    pub fn draft(&self) -> Option<DraftView> {
-        let draft = self.draft.as_ref()?;
-        let settings = &draft.settings;
-        let project = self.project(&settings.project).ok()?;
+    /// Sets whether the session will grant permission requests without asking.
+    ///
+    /// # Errors
+    ///
+    /// As [`editable`](Self::editable).
+    pub(super) fn set_auto_allow(&mut self, enabled: bool) -> Result<(), AppError> {
+        self.editable_sheet()?.settings.auto_allow = enabled;
+        Ok(())
+    }
+
+    /// Sets when the session has its commits shown for review.
+    ///
+    /// # Errors
+    ///
+    /// As [`editable`](Self::editable).
+    pub(super) fn set_review(&mut self, mode: ReviewMode) -> Result<(), AppError> {
+        self.editable_sheet()?.settings.review = mode;
+        Ok(())
+    }
+
+    /// Applies `event` of the warm session and returns the model to set on it: the wanted
+    /// one, when the agent answered the create on another model but lists the wanted one.
+    /// Nothing happens without a sheet.
+    pub(super) fn event(&mut self, event: BackendEvent) -> Option<ConfigValueId> {
+        self.sheet.as_mut()?.apply(event)
+    }
+
+    /// The view of the sheet in `project`, offering `backends`; `None` when no sheet is open.
+    pub(super) fn view(&self, project: &Project, backends: &[BackendInfo]) -> Option<DraftView> {
+        let sheet = self.sheet.as_ref()?;
+        let settings = &sheet.settings;
         let repository = match &settings.scope {
             Scope::Project => None,
             Scope::Repository(id) => project
@@ -278,20 +613,79 @@ impl App {
             scopes: scope_choices(project),
             orchestrator: settings.orchestrator,
             backend: settings.backend.clone(),
-            backends: self.settings.backends().to_vec(),
-            model: draft.choice(&ConfigCategory::Model, settings.model.as_ref()),
-            effort: draft.choice(&ConfigCategory::Effort, settings.effort.as_ref()),
+            backends: backends.to_vec(),
+            model: sheet.choice(&ConfigCategory::Model, settings.model.as_ref()),
+            effort: sheet.choice(&ConfigCategory::Effort, settings.effort.as_ref()),
             auto_allow: settings.auto_allow,
             review: settings.review(),
             review_offered: settings.review_offered(),
             review_shares: settings.review_shares(),
-            warmup: draft.warmup(),
+            warmup: sheet.warmup(),
             branch: settings.branch.view().clone(),
-            creating: draft.creating.is_some(),
-            failure: draft.failure.clone(),
+            creating: sheet.creating.is_some(),
+            failure: sheet.failure.clone(),
         })
     }
 
+    /// The project of the open sheet.
+    pub(super) fn project(&self) -> Option<&ProjectId> {
+        self.sheet.as_ref().map(|sheet| &sheet.settings.project)
+    }
+
+    /// The warm session of the open sheet and its project.
+    pub(super) fn warm(&self) -> Option<(&SessionId, &ProjectId)> {
+        self.sheet
+            .as_ref()
+            .map(|sheet| (&sheet.id, &sheet.settings.project))
+    }
+
+    /// Whether `session` is the warm session of the open sheet.
+    pub(super) fn is_warm(&self, session: &SessionId) -> bool {
+        self.sheet
+            .as_ref()
+            .is_some_and(|sheet| &sheet.id == session)
+    }
+
+    /// The backend the warm session `session` runs on, `None` when it is not the warm session.
+    pub(super) fn backend_of(&self, session: &SessionId) -> Option<&BackendId> {
+        self.sheet
+            .as_ref()
+            .filter(|sheet| &sheet.id == session)
+            .map(|sheet| &sheet.settings.backend)
+    }
+}
+
+/// The newest session of `project` among `sessions`. Of sessions created in the same second,
+/// the later one counts as newer.
+pub(super) fn newest<'a>(sessions: &'a [Session], project: &ProjectId) -> Option<&'a Session> {
+    sessions
+        .iter()
+        .filter(|session| session.project == *project)
+        .max_by_key(|session| session.created_at)
+}
+
+/// The branch mode and fetch wish `newest`, the newest session of the project, seeds, as the
+/// [module](self) describes.
+pub(super) fn seed_branch(newest: Option<&Session>) -> BranchChoice {
+    let (mode, fetch) = match newest {
+        Some(Session {
+            child_defaults: Some(defaults),
+            ..
+        }) => (defaults.mode.remembered(), defaults.fetch),
+        Some(newest) => (
+            newest.workspace.mode().remembered(),
+            newest.workspace.fetched().unwrap_or(true),
+        ),
+        None => (BranchMode::CheckedOut, true),
+    };
+    BranchChoice {
+        mode,
+        fetch,
+        ..BranchChoice::default()
+    }
+}
+
+impl App {
     /// Picks the branch mode of the session being prepared.
     ///
     /// Every `draft_*` change clears the reason the last Create failed. While the git work of
@@ -398,7 +792,7 @@ impl App {
         request: GitRequestId,
         answers: Vec<Result<GitAnswer, GitError>>,
     ) {
-        if let Some(draft) = self.draft.as_mut() {
+        if let Some(draft) = self.draft.sheet.as_mut() {
             draft.settings.branch.answer(request, answers);
         }
     }
@@ -406,133 +800,10 @@ impl App {
     /// Checks the branch box of the session being prepared again, against the sessions, the
     /// global settings and the repositories busy now.
     pub(super) fn refresh_draft(&mut self) {
-        if let Some(mut draft) = self.draft.take() {
+        if let Some(mut draft) = self.draft.sheet.take() {
             self.refresh(&mut draft.settings.branch);
-            self.draft = Some(draft);
+            self.draft.sheet = Some(draft);
         }
-    }
-
-    /// Moves the session being prepared to the configured backend `backend`: the warm
-    /// session is closed and a fresh one, under a new id, starts on `backend`. The wanted
-    /// model, effort and auto-allow stay, and the pickers wait for the new agent. Picking the
-    /// backend the warm session runs on changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::NoDraft`] when no session is being prepared,
-    /// [`AppError::Workspace`] while it is being created, [`AppError::UnknownBackend`] when
-    /// `backend` is not configured and [`AppError::Backend`] when the warm session cannot be
-    /// closed; nothing changes then.
-    pub fn draft_backend(&mut self, backend: BackendId) -> Result<(), AppError> {
-        let draft = self.editable_draft()?;
-        let (running, warm) = (draft.settings.backend.clone(), draft.id.clone());
-        if !self.is_configured(&backend) {
-            return Err(AppError::UnknownBackend(backend));
-        }
-        if running == backend {
-            return Ok(());
-        }
-        self.backend.close_session(warm)?;
-        if let Some(old) = self.draft.take() {
-            self.forget(std::slice::from_ref(&old.id));
-            self.warm_up(Settings {
-                backend,
-                ..old.settings
-            });
-        }
-        Ok(())
-    }
-
-    /// Moves the session being prepared to `scope`, the whole project or one of its
-    /// repositories, as an orchestrator when `orchestrator` is set: the warm session is closed
-    /// and a fresh one, under a new id, starts in the scope's folder. The branch box applies
-    /// to the new scope's repositories and reads them again in the background; the mode, name
-    /// and fetch wish picked stay where the new scope offers them (a mode it does not offer
-    /// shows as Checked-out and comes back with a scope that does), but an existing branch
-    /// picked is dropped when the scope changes, since it was the old scope's. The backend,
-    /// the wanted model and effort, and auto-allow stay, and the pickers wait for the new
-    /// agent. Picking the scope and orchestrator flag the draft has changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::NoDraft`] when no session is being prepared,
-    /// [`AppError::Workspace`] while it is being created, [`AppError::UnknownRepository`] when
-    /// the scope's repository does not exist and [`AppError::Backend`] when the warm session
-    /// cannot be closed; the draft stays as it was then.
-    pub fn draft_scope(&mut self, scope: Scope, orchestrator: bool) -> Result<(), AppError> {
-        let draft = self.editable_draft()?;
-        if draft.settings.scope == scope && draft.settings.orchestrator == orchestrator {
-            return Ok(());
-        }
-        let (project, warm) = (draft.settings.project.clone(), draft.id.clone());
-        let mut choice = draft.settings.branch.choice();
-        // A picked branch belongs to the old scope's repository.
-        if draft.settings.scope != scope {
-            choice.existing = None;
-        }
-        let place = self.place(&project, &scope, orchestrator, choice)?;
-        self.backend.close_session(warm)?;
-        if let Some(old) = self.draft.take() {
-            self.forget(std::slice::from_ref(&old.id));
-            self.warm_up(Settings {
-                scope,
-                cwd: place.cwd,
-                orchestrator: place.orchestrator,
-                branch: place.branch,
-                ..old.settings
-            });
-        }
-        Ok(())
-    }
-
-    /// Picks the model `value` for the session being prepared and sets it on the warm
-    /// session at once, so the agent can report the efforts that model offers.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::NoDraft`] when no session is being prepared,
-    /// [`AppError::Workspace`] while it is being created, [`AppError::NoSuchConfig`] when its
-    /// agent has not answered yet or offers no model, and [`AppError::Backend`] when the
-    /// backend cannot queue the change; nothing changes then.
-    pub fn draft_model(&mut self, value: ConfigValueId) -> Result<(), AppError> {
-        self.editable_draft()?;
-        self.set_draft_model(value)
-    }
-
-    /// Picks the reasoning effort `value` for the session being prepared; it is sent when
-    /// the session is created.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::NoDraft`] when no session is being prepared and
-    /// [`AppError::Workspace`] while it is being created.
-    pub fn draft_effort(&mut self, value: ConfigValueId) -> Result<(), AppError> {
-        self.editable_draft()?.settings.effort = Some(value);
-        Ok(())
-    }
-
-    /// Sets whether the session being prepared will grant permission requests without
-    /// asking.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::NoDraft`] when no session is being prepared and
-    /// [`AppError::Workspace`] while it is being created.
-    pub fn draft_auto_allow(&mut self, enabled: bool) -> Result<(), AppError> {
-        self.editable_draft()?.settings.auto_allow = enabled;
-        Ok(())
-    }
-
-    /// Sets when the session being prepared has its commits shown for review. An
-    /// orchestrator's mode is the default of its children.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::NoDraft`] when no session is being prepared and
-    /// [`AppError::Workspace`] while it is being created.
-    pub fn draft_review(&mut self, mode: ReviewMode) -> Result<(), AppError> {
-        self.editable_draft()?.settings.review = mode;
-        Ok(())
     }
 
     /// Creates the session being prepared and selects it, once git has done its work, if any.
@@ -604,7 +875,7 @@ impl App {
     /// stays as it was), and afterwards [`AppError::Backend`] when a choice cannot be sent; the
     /// session is created and selected then all the same.
     pub fn create_from_draft(&mut self) -> Result<Created, AppError> {
-        let draft = self.editable_draft()?;
+        let draft = self.draft.editable_sheet()?;
         if matches!(draft.phase, Phase::Failed(_)) {
             return Err(AppError::DraftFailed);
         }
@@ -623,37 +894,11 @@ impl App {
         let held = vec![planned.repository.path.clone()];
         let request = self.git_query_holding(Work::DraftCheck { planned }, read, held)?;
         let checking = worktree.map(|worktree| self.ask_folder_now(&worktree));
-        if let Some(draft) = self.draft.as_mut() {
+        if let Some(draft) = self.draft.sheet.as_mut() {
             draft.creating = Some(request);
             draft.checking = checking;
         }
         Ok(Created::Pending)
-    }
-
-    /// Discards the session being prepared: the draft is gone, every event its warm
-    /// session still reports is ignored, and the warm session is closed. While Create reads
-    /// the repository again, nothing has been queued that changes it, so nothing is undone.
-    /// While its git work is in flight, the sheet still closes at once: what that work makes
-    /// is undone once it has run, and the repository stays busy until then; work that failed
-    /// made nothing to undo. An undo that fails is reported by
-    /// [`apply_git_event`](Self::apply_git_event).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::NoDraft`] when no session is being prepared and
-    /// [`AppError::Backend`] when the close cannot be queued; the draft is gone either way.
-    pub fn discard_draft(&mut self) -> Result<(), AppError> {
-        let draft = self.draft.take().ok_or(AppError::NoDraft)?;
-        self.folders.hide(&Owner::Draft);
-        if let Some((_, _, _, hold)) = draft.checked {
-            self.release(hold);
-        }
-        if let Some(request) = draft.creating {
-            self.git_work.abandon(request);
-        }
-        self.forget(std::slice::from_ref(&draft.id));
-        self.backend.close_session(draft.id)?;
-        Ok(())
     }
 
     /// The hold the draft keeps on its repository while its Create waits for the answer
@@ -661,43 +906,9 @@ impl App {
     #[cfg(test)]
     pub(super) fn draft_hold(&self) -> Option<GitRequestId> {
         self.draft
+            .sheet
             .as_ref()
             .and_then(|draft| draft.checked.as_ref().map(|(_, _, _, hold)| *hold))
-    }
-
-    /// The warm session of the session being prepared and its project, `None` when the sheet
-    /// is closed.
-    pub(super) fn draft_session(&self) -> Option<(&SessionId, &ProjectId)> {
-        self.draft
-            .as_ref()
-            .map(|draft| (&draft.id, &draft.settings.project))
-    }
-
-    /// Whether `session` is the warm session of the session being prepared.
-    pub(super) fn is_draft(&self, session: &SessionId) -> bool {
-        self.draft
-            .as_ref()
-            .is_some_and(|draft| &draft.id == session)
-    }
-
-    /// The backend the warm session `session` runs on, `None` when it is not the warm session.
-    pub(super) fn draft_backend_of(&self, session: &SessionId) -> Option<&BackendId> {
-        self.draft
-            .as_ref()
-            .filter(|draft| &draft.id == session)
-            .map(|draft| &draft.settings.backend)
-    }
-
-    /// Applies `event` of the warm session, as [`apply_event`](Self::apply_event) describes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::Backend`] when the wanted model cannot be queued.
-    pub(super) fn draft_event(&mut self, event: BackendEvent) -> Result<(), AppError> {
-        match self.draft.as_mut().and_then(|draft| draft.apply(event)) {
-            Some(model) => self.set_draft_model(model),
-            None => Ok(()),
-        }
     }
 
     /// Checks the Create of the session being prepared against the fresh reading `answers`
@@ -710,13 +921,17 @@ impl App {
         pressed: &Planned,
         answers: Vec<Result<GitAnswer, GitError>>,
     ) {
-        let Some(mut draft) = self.draft.take_if(|draft| draft.creating == Some(request)) else {
+        let Some(mut draft) = self
+            .draft
+            .sheet
+            .take_if(|draft| draft.creating == Some(request))
+        else {
             return;
         };
         if draft.checking.is_some() {
             let hold = self.git_hold(vec![pressed.repository.path.clone()]);
             draft.checked = Some((request, pressed.clone(), answers, hold));
-            self.draft = Some(draft);
+            self.draft.sheet = Some(draft);
             return;
         }
         draft.creating = None;
@@ -742,7 +957,7 @@ impl App {
             // The box shows the blocker.
             Ok(Err(_)) => {}
         }
-        self.draft = Some(draft);
+        self.draft.sheet = Some(draft);
     }
 
     /// Finishes the Create of the session being prepared, whose git work for `planned` ended
@@ -759,6 +974,7 @@ impl App {
     ) -> Result<(), AppError> {
         // Cancelling turns this work into abandoned work, so a draft is waiting for it.
         self.draft
+            .sheet
             .take()
             .map_or(Ok(()), |draft| self.finish_create(draft, planned, result))
     }
@@ -771,14 +987,14 @@ impl App {
     /// As [`draft_created`](Self::draft_created).
     fn finish_create(
         &mut self,
-        mut draft: Draft,
+        mut draft: Sheet,
         planned: &Planned,
         result: Result<(), GitError>,
     ) -> Result<(), AppError> {
         draft.creating = None;
         if let Err(error) = result {
             draft.failure = Some(error.to_string());
-            self.draft = Some(draft);
+            self.draft.sheet = Some(draft);
             return Ok(());
         }
         let workspace = workspace_of(planned);
@@ -788,7 +1004,7 @@ impl App {
             Ok(session) => self.launch(draft, session).1,
             Err(error) => {
                 draft.failure = Some(error.to_string());
-                self.draft = Some(draft);
+                self.draft.sheet = Some(draft);
                 self.undo(&planned.repository, &workspace, &planned.before)
             }
         }
@@ -798,7 +1014,7 @@ impl App {
     /// and the outcome of starting it: a session whose workspace is a worktree starts afresh
     /// there under a new id, as [`start_fresh`](Self::start_fresh) does, and any other
     /// session adopts the warm session.
-    fn launch(&mut self, draft: Draft, mut session: Session) -> (SessionId, Result<(), AppError>) {
+    fn launch(&mut self, draft: Sheet, mut session: Session) -> (SessionId, Result<(), AppError>) {
         let fresh = session.workspace.worktree().is_some();
         if fresh {
             session.id = self.ids.session();
@@ -823,7 +1039,7 @@ impl App {
     ///
     /// Returns [`AppError::Backend`] when the warm session cannot be closed or the fresh one
     /// cannot be requested; the session exists all the same.
-    fn start_fresh(&mut self, draft: Draft, id: SessionId) -> Result<(), AppError> {
+    fn start_fresh(&mut self, draft: Sheet, id: SessionId) -> Result<(), AppError> {
         self.folders.hide(&Owner::Draft);
         self.forget(std::slice::from_ref(&draft.id));
         let closed = self.backend.close_session(draft.id);
@@ -840,9 +1056,9 @@ impl App {
     ///
     /// As [`create_from_draft`](Self::create_from_draft).
     fn create_at_once(&mut self, workspace: Workspace) -> Result<SessionId, AppError> {
-        let draft = self.draft.as_ref().ok_or(AppError::NoDraft)?;
+        let draft = self.draft.sheet.as_ref().ok_or(AppError::NoDraft)?;
         let session = draft.session(workspace, self.clock.now())?;
-        let draft = self.draft.take().ok_or(AppError::NoDraft)?;
+        let draft = self.draft.sheet.take().ok_or(AppError::NoDraft)?;
         let (id, started) = self.launch(draft, session);
         started.map(|()| id)
     }
@@ -863,84 +1079,11 @@ impl App {
     /// Returns [`AppError::NoDraft`] when no session is being prepared and
     /// [`AppError::Workspace`] with the reason Create is blocked.
     fn planned(&mut self) -> Result<Option<Planned>, AppError> {
-        let mut draft = self.draft.take().ok_or(AppError::NoDraft)?;
+        let mut draft = self.draft.sheet.take().ok_or(AppError::NoDraft)?;
         self.refresh(&mut draft.settings.branch);
         let planned = draft.settings.branch.planned();
-        self.draft = Some(draft);
+        self.draft.sheet = Some(draft);
         planned.map_err(AppError::Workspace)
-    }
-
-    /// The session being prepared, when it may change: it exists and its Create is not in
-    /// flight. The reason the last Create failed is cleared.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::NoDraft`] when no session is being prepared and
-    /// [`AppError::Workspace`] while it is being created.
-    fn editable_draft(&mut self) -> Result<&mut Draft, AppError> {
-        let draft = self.draft.as_mut().ok_or(AppError::NoDraft)?;
-        if draft.creating.is_some() {
-            return Err(AppError::Workspace("the session is being created".into()));
-        }
-        draft.failure = None;
-        Ok(draft)
-    }
-
-    /// Sets the model `value` on the warm session, as [`draft_model`](Self::draft_model)
-    /// describes, also while the session is being created.
-    ///
-    /// # Errors
-    ///
-    /// As [`draft_model`](Self::draft_model), without [`AppError::Workspace`].
-    fn set_draft_model(&mut self, value: ConfigValueId) -> Result<(), AppError> {
-        let draft = self.draft.as_mut().ok_or(AppError::NoDraft)?;
-        let missing = AppError::NoSuchConfig(ConfigCategory::Model);
-        let Phase::Ready {
-            config, switching, ..
-        } = &mut draft.phase
-        else {
-            return Err(missing);
-        };
-        let option = config
-            .iter_mut()
-            .find(|option| option.category == ConfigCategory::Model)
-            .ok_or(missing)?;
-        self.backend
-            .set_config(draft.id.clone(), &option.id, &value)?;
-        switching.get_or_insert_with(|| option.current.clone());
-        option.current = value.clone();
-        draft.settings.model = Some(value);
-        Ok(())
-    }
-
-    /// The newest session of `project`. Of sessions created in the same second, the later one
-    /// counts as newer.
-    fn newest(&self, project: &ProjectId) -> Option<&Session> {
-        self.sessions
-            .iter()
-            .filter(|session| session.project == *project)
-            .max_by_key(|session| session.created_at)
-    }
-
-    /// The branch mode and fetch wish the newest session of `project` seeds, as the
-    /// [module](self) describes.
-    fn seed_branch(&self, project: &ProjectId) -> BranchChoice {
-        let (mode, fetch) = match self.newest(project) {
-            Some(Session {
-                child_defaults: Some(defaults),
-                ..
-            }) => (defaults.mode.remembered(), defaults.fetch),
-            Some(newest) => (
-                newest.workspace.mode().remembered(),
-                newest.workspace.fetched().unwrap_or(true),
-            ),
-            None => (BranchMode::CheckedOut, true),
-        };
-        BranchChoice {
-            mode,
-            fetch,
-            ..BranchChoice::default()
-        }
     }
 
     /// Recomputes the view of `branch` against the sessions, the global settings, the
@@ -973,6 +1116,7 @@ impl App {
     pub(super) fn draft_folder_checked(&mut self, request: FilesRequestId) {
         let Some(draft) = self
             .draft
+            .sheet
             .as_mut()
             .filter(|draft| draft.checking == Some(request))
         else {
@@ -988,9 +1132,9 @@ impl App {
     /// Recomputes the branch box of the session being prepared with what arrived, asking
     /// nothing.
     pub(super) fn recheck_draft(&mut self) {
-        if let Some(mut draft) = self.draft.take() {
+        if let Some(mut draft) = self.draft.sheet.take() {
             self.recompute(&mut draft.settings.branch);
-            self.draft = Some(draft);
+            self.draft.sheet = Some(draft);
         }
     }
 
@@ -1004,11 +1148,11 @@ impl App {
         &mut self,
         change: impl FnOnce(&mut Branching) -> Result<(), String>,
     ) -> Result<(), AppError> {
-        self.editable_draft()?;
-        let mut draft = self.draft.take().ok_or(AppError::NoDraft)?;
+        self.draft.editable()?;
+        let mut draft = self.draft.sheet.take().ok_or(AppError::NoDraft)?;
         let changed = change(&mut draft.settings.branch);
         self.refresh(&mut draft.settings.branch);
-        self.draft = Some(draft);
+        self.draft.sheet = Some(draft);
         changed.map_err(AppError::Workspace)
     }
 
@@ -1020,7 +1164,7 @@ impl App {
     ///
     /// Returns [`AppError::UnknownProject`] or [`AppError::UnknownRepository`] when `project`
     /// or the scope's repository does not exist; nothing is asked of git then.
-    fn place(
+    pub(super) fn place(
         &mut self,
         project: &ProjectId,
         scope: &Scope,
@@ -1048,62 +1192,13 @@ impl App {
         })
     }
 
-    /// Takes the backend, wanted model and effort, and auto-allow from the newest session of
-    /// the project into `settings`, as the [module](self) describes.
-    fn seed(&self, settings: &mut Settings) {
-        let Some(newest) = self.newest(&settings.project) else {
-            return;
-        };
-        settings.auto_allow = newest.auto_allow;
-        settings.review = newest.review;
-        if self.is_configured(&newest.backend) {
-            settings.backend = newest.backend.clone();
-            settings.model = newest.model.clone();
-            settings.effort = newest.effort.clone();
-        }
-    }
-
-    /// Starts a warm session under a new id for `settings` and makes it the draft. A
-    /// create the backend cannot queue fails the draft.
-    fn warm_up(&mut self, settings: Settings) {
-        let id = self.ids.session();
-        let request = self.next_request();
-        let queued = self.backend.new_session(
-            request,
-            id.clone(),
-            &settings.backend,
-            &settings.cwd,
-            SessionSetup::for_role(if settings.orchestrator {
-                ToolRole::Orchestrator
-            } else {
-                ToolRole::Plain
-            }),
-        );
-        let phase = match queued {
-            Ok(()) => Phase::Loading,
-            Err(error) => Phase::Failed(error.to_string()),
-        };
-        self.draft = Some(Draft {
-            id,
-            request,
-            settings,
-            phase,
-            held: Vec::new(),
-            creating: None,
-            checking: None,
-            checked: None,
-            failure: None,
-        });
-        self.refresh_tool_notes();
-    }
-
     /// Takes over the created session's warm session, as
     /// [`create_from_draft`](Self::create_from_draft) describes.
     ///
     /// # Errors
     ///
     /// Returns [`AppError::Backend`] when a choice cannot be sent.
-    fn adopt(&mut self, draft: Draft) -> Result<(), AppError> {
+    fn adopt(&mut self, draft: Sheet) -> Result<(), AppError> {
         self.folders.hide(&Owner::Draft);
         let id = draft.id;
         self.live_entry(&id).transcript = TranscriptState::Loaded(Transcript::default());
@@ -1138,7 +1233,7 @@ impl App {
     }
 }
 
-impl Draft {
+impl Sheet {
     /// Applies `event` of the warm session, as [`App::apply_event`] describes, and returns
     /// the model to set on the warm session: the wanted one, when the agent answered the create
     /// on another model but lists the wanted one.

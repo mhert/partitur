@@ -1,5 +1,6 @@
 //! The router modules: one per area, each holding the `impl App` block that routes it.
 
+mod draft;
 mod files;
 mod git;
 mod notices;
