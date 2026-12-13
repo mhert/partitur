@@ -6,20 +6,13 @@
 //! answer reaches the surface that asked. An answer whose request is not recorded, because
 //! nothing waits for it any more, takes nothing and is ignored. Which repositories a request
 //! keeps busy is [`GitQueue`](super::git_queue::GitQueue)'s to know.
-//!
-//! A create whose sheet is cancelled stays in flight as abandoned work, so what it made can
-//! still be undone.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::cleanup::Removal;
 use super::split::Approving;
-use super::workspace::{Planned, workspace_of};
-use crate::git::Head;
 use crate::ids::{GitRequestId, ProjectId, ProposalId, SessionId};
-use crate::project::Repository;
-use crate::session::Workspace;
 
 #[cfg(test)]
 mod tests;
@@ -27,28 +20,6 @@ mod tests;
 /// What a queued git request was made for, so its answer reaches the surface that asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Work {
-    /// Reading the repository again when Create is pressed, so the steps are planned from
-    /// its current state; `planned` is what the sheet showed. Answered into the draft only
-    /// while it still waits for this request.
-    DraftCheck {
-        /// The work as planned from the sheet's earlier reading.
-        planned: Planned,
-    },
-    /// Making the branch or worktree of the session being prepared; answered into the draft
-    /// that queued it.
-    DraftCreate {
-        /// What the request makes.
-        planned: Planned,
-    },
-    /// A create whose sheet was cancelled: what it made is undone.
-    Abandoned {
-        /// The repository it works in.
-        repository: Repository,
-        /// What it makes there.
-        workspace: Workspace,
-        /// What the main checkout had checked out before.
-        before: Head,
-    },
     /// Reading the repositories of a proposed split's children for its approval card. The
     /// answer for each repository goes to the proposal only while it still waits for this
     /// request there.
@@ -114,20 +85,6 @@ impl GitWork {
     /// Takes the work `request` serves, `None` for a request nothing waits for.
     pub(super) fn take(&mut self, request: GitRequestId) -> Option<Work> {
         self.pending.remove(&request)
-    }
-
-    /// Turns the create `request` serves into abandoned work, because its sheet was closed:
-    /// once it has run, what it made is undone. Any other request is left as it is.
-    pub(super) fn abandon(&mut self, request: GitRequestId) {
-        if let Some(work) = self.pending.get_mut(&request)
-            && let Work::DraftCreate { planned } = work
-        {
-            *work = Work::Abandoned {
-                repository: planned.repository.clone(),
-                workspace: workspace_of(planned),
-                before: planned.before.clone(),
-            };
-        }
     }
 
     /// Whether a removal a delete asked for is in flight in one of `project`'s repositories,

@@ -226,7 +226,7 @@ mod workspace;
 pub use cleanup::Cleanup;
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
-use draft::Draft;
+use draft::{Draft, Launch, WarmSession};
 use git_work::{GitWork, Work};
 use live::{LiveSession, Permissions, Requests, TranscriptState, owned};
 pub use lookups::FilesAnswers;
@@ -2328,6 +2328,11 @@ impl App {
                 }
                 Ok(())
             }
+            Some(ids::GitOwner::DraftCheck) => {
+                self.apply_draft_check(event);
+                Ok(())
+            }
+            Some(ids::GitOwner::DraftCreate) => self.apply_draft_create(event),
             Some(ids::GitOwner::Hold) | None => Ok(()),
         };
         self.refresh_draft();
@@ -2342,21 +2347,6 @@ impl App {
     /// Returns what [`apply_git_event`](Self::apply_git_event) returns.
     fn apply_work(&mut self, work: Work, event: GitEvent) -> Result<(), AppError> {
         match (work, event) {
-            (Work::DraftCheck { planned }, GitEvent::Answered { request, answers }) => {
-                self.draft_checked(request, &planned, answers);
-                Ok(())
-            }
-            (Work::DraftCreate { planned }, GitEvent::Ran { result, .. }) => {
-                self.draft_created(&planned, result)
-            }
-            (
-                Work::Abandoned {
-                    repository,
-                    workspace,
-                    before,
-                },
-                GitEvent::Ran { result: Ok(()), .. },
-            ) => self.undo(&repository, &workspace, &before),
             (
                 Work::SplitInspect {
                     proposal,
@@ -2596,6 +2586,97 @@ impl App {
             reported::ALREADY_RECORDED
         };
         to.send(Ok(answer.to_owned()));
+    }
+
+    /// Saves the session `launch` hands out, selects it and starts it, returning its id and
+    /// the outcome of starting it: a session whose workspace is a worktree starts afresh there
+    /// under a new id, as [`start_fresh`](Self::start_fresh) does, and any other session
+    /// adopts the warm session.
+    ///
+    /// Any session whose workspace is a worktree, made for it or not, runs in that worktree:
+    /// the warm session, which started in the repository, is closed and a fresh session starts
+    /// in the worktree. Every other session adopts the warm session.
+    fn launch(&mut self, launch: Launch) -> (SessionId, Result<(), AppError>) {
+        let Launch { mut session, warm } = launch;
+        let fresh = session.workspace.worktree().is_some();
+        if fresh {
+            session.id = self.ids.session();
+            session.backend_session = None;
+        }
+        let id = self.save_session(session);
+        self.current = Some(id.clone());
+        // Queued before the agent starts, so git reads the head before any turn can commit.
+        let queued = self.queue_start_commit(&id);
+        let started = if fresh {
+            self.start_fresh(warm, id.clone())
+        } else {
+            self.adopt(warm)
+        };
+        (id, started.and(queued))
+    }
+
+    /// Starts the created session `id` afresh in its folder and selects it, closing `warm`,
+    /// the warm session of the sheet, as [`discard_draft`](Self::discard_draft) does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::Backend`] when the warm session cannot be closed or the fresh one
+    /// cannot be requested; the session exists all the same.
+    fn start_fresh(&mut self, warm: WarmSession, id: SessionId) -> Result<(), AppError> {
+        self.folders.hide(&folders::Owner::Draft);
+        self.forget(std::slice::from_ref(&warm.id));
+        let closed = self.backend.close_session(warm.id);
+        self.live_entry(&id).transcript = TranscriptState::Loaded(Transcript::default());
+        self.current = Some(id.clone());
+        let requested = self.request_backend_session(id);
+        closed.map_err(AppError::from).and(requested)
+    }
+
+    /// Adds `session` to the session list and queues its save, returning its id.
+    fn save_session(&mut self, session: Session) -> SessionId {
+        let (id, project) = (session.id.clone(), session.project.clone());
+        self.sessions.push(session);
+        self.save_sessions(&project);
+        self.refresh_tool_notes();
+        id
+    }
+
+    /// Takes over `warm`, the warm session of the created session, as
+    /// [`create_from_draft`](Self::create_from_draft) describes.
+    ///
+    /// Create adopts the warm session as the real one under the same id: it is saved,
+    /// selected and, once the agent has answered, attached with its options and the updates
+    /// it reported so far (a title among them names the session, as an agent's title does).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::Backend`] when a choice cannot be sent.
+    fn adopt(&mut self, warm: WarmSession) -> Result<(), AppError> {
+        self.folders.hide(&folders::Owner::Draft);
+        let id = warm.id;
+        self.live_entry(&id).transcript = TranscriptState::Loaded(Transcript::default());
+        let Some(draft::Agent { config, switching }) = warm.agent else {
+            self.requests
+                .pending
+                .insert(warm.request, (id, Request::Create));
+            return Ok(());
+        };
+        let model = config
+            .iter()
+            .find(|option| option.category == ConfigCategory::Model)
+            .map(|option| option.id.clone());
+        self.store_config(&id, config);
+        if let Some((model, running)) = model.zip(switching.clone()) {
+            self.live_entry(&id).unconfirmed.insert(model, running);
+        }
+        self.live_entry(&id).attached = true;
+        for update in warm.held {
+            match update {
+                TranscriptRecord::Title(title) => self.apply_agent_title(&id, title)?,
+                update => self.apply_update(&id, &update)?,
+            }
+        }
+        self.reapply_choices(&id, switching.is_some())
     }
 
     /// Queues the undo of `workspace`, which a create made in `repository` while its main

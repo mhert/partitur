@@ -1,8 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
 use super::*;
-use crate::app::workspace::Make;
-use crate::ids::RepositoryId;
 
 /// An undo restoring the repository `api`.
 fn undo() -> Work {
@@ -30,54 +28,6 @@ fn a_recorded_request_hands_its_work_back_once() {
     assert_eq!(work.take(GitRequestId(2)), Some(undo()));
     assert_eq!(work.take(GitRequestId(2)), None);
     assert_eq!(work.take(GitRequestId(1)), Some(reading));
-}
-
-#[test]
-fn an_abandoned_create_undoes_what_it_makes() {
-    let mut work = GitWork::default();
-    let planned = Planned {
-        repository: Repository {
-            id: RepositoryId::try_from("api").unwrap(),
-            path: PathBuf::from("/p/api"),
-            name: "api".into(),
-            instruction_files: Vec::new(),
-            is_root: false,
-        },
-        branch: "feat/x".into(),
-        make: Make::SwitchTo,
-        before: Head::Branch("main".into()),
-    };
-    work.record(
-        GitRequestId(1),
-        Work::DraftCreate {
-            planned: planned.clone(),
-        },
-    );
-
-    work.abandon(GitRequestId(1));
-
-    assert_eq!(
-        work.take(GitRequestId(1)),
-        Some(Work::Abandoned {
-            repository: planned.repository,
-            workspace: Workspace::ExistingBranch {
-                branch: "feat/x".into()
-            },
-            before: Head::Branch("main".into()),
-        })
-    );
-}
-
-#[test]
-fn only_a_create_is_abandoned() {
-    let mut work = GitWork::default();
-    work.record(GitRequestId(1), undo());
-
-    work.abandon(GitRequestId(1));
-    work.abandon(GitRequestId(2));
-
-    assert_eq!(work.take(GitRequestId(1)), Some(undo()));
-    assert_eq!(work.take(GitRequestId(2)), None);
 }
 
 #[test]

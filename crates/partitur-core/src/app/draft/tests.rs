@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::app::ids::Ids;
 use crate::app::test_support::{backend_id, backends_a_and_b, effort, model, stored_on, value};
-use crate::app::workspace::RepoState;
+use crate::app::workspace::{Make, RepoState};
 use crate::backend::SessionFailure;
 use crate::git::{Head, LocalBranch, RepoInfo, WorktreeInfo};
 use crate::ids::RepositoryId;
@@ -160,6 +160,15 @@ fn sheet(draft: &Draft) -> &Sheet {
 
 fn sheet_mut(draft: &mut Draft) -> &mut Sheet {
     draft.sheet.as_mut().unwrap()
+}
+
+/// Puts the sheet of `draft` into a Create whose git work runs, so it is frozen.
+fn freeze(draft: &mut Draft) {
+    sheet_mut(draft).create = Some(Create {
+        request: GitRequestId(1),
+        planned: switch_to_x(),
+        stage: Stage::Running,
+    });
 }
 
 /// The agent's answer to `warm` with `config`.
@@ -544,7 +553,7 @@ fn nothing_is_editable_without_a_sheet() {
     assert!(no_draft(draft.set_review(ReviewMode::AtEnd)));
     assert!(
         draft
-            .rewarm(Rewarm::Backend(claude()), &mut Ids::new())
+            .rewarm(Rewarm::OnBackend(claude()), &mut Ids::new())
             .is_none()
     );
     assert_eq!(
@@ -569,7 +578,7 @@ fn picking_the_same_backend_closes_nothing() {
     // Every change clears the reason the last Create failed.
     assert_eq!(sheet(&draft).failure, None);
 
-    sheet_mut(&mut draft).creating = Some(GitRequestId(1));
+    freeze(&mut draft);
     assert!(matches!(
         draft.backend_change(&backend_id("b"), true),
         Err(AppError::Workspace(reason)) if reason == "the session is being created"
@@ -605,7 +614,9 @@ fn a_new_backend_rewarms_under_a_new_id_and_keeps_the_choices() {
     // Nothing changes until the close was accepted.
     assert!(draft.is_warm(&warm.session));
 
-    let rewarmed = draft.rewarm(Rewarm::Backend(b.clone()), &mut ids).unwrap();
+    let rewarmed = draft
+        .rewarm(Rewarm::OnBackend(b.clone()), &mut ids)
+        .unwrap();
 
     assert_eq!(rewarmed.forget, warm.session);
     assert_ne!(rewarmed.warm.session, warm.session);
@@ -751,7 +762,7 @@ fn effort_auto_allow_and_review_are_recorded() {
     assert!(settings.auto_allow);
     assert_eq!(settings.review, ReviewMode::AtEnd);
 
-    sheet_mut(&mut draft).creating = Some(GitRequestId(1));
+    freeze(&mut draft);
     let creating = |result: Result<(), AppError>| matches!(result, Err(AppError::Workspace(_)));
     assert!(creating(draft.set_effort(value("low"))));
     assert!(creating(draft.set_auto_allow(false)));
@@ -769,39 +780,12 @@ fn discarding_hands_out_the_warm_session_and_leaves_nothing() {
         Some(Discarded {
             warm: warm.session.clone(),
             hold: None,
-            creating: None,
         })
     );
     assert_eq!(plain.warm(), None);
     assert!(!plain.is_warm(&warm.session));
     assert_eq!(plain.discard(), None);
-
-    let (mut creating, warm) = opened(&project, &mut ids);
-    let new_branch = BranchChoice {
-        mode: BranchMode::NewBranch,
-        branch: "feat/x".into(),
-        base: Some("main".into()),
-        fetch: false,
-        existing: None,
-    };
-    let pressed = api_place(&project, new_branch, false)
-        .branch
-        .planned()
-        .unwrap()
-        .unwrap_or_else(|| panic!("a new branch needs git work"));
-    let sheet = sheet_mut(&mut creating);
-    sheet.creating = Some(GitRequestId(3));
-    sheet.checked = Some((GitRequestId(3), pressed, Vec::new(), GitRequestId(4)));
-
-    assert_eq!(
-        creating.discard(),
-        Some(Discarded {
-            warm: warm.session,
-            hold: Some(GitRequestId(4)),
-            creating: Some(GitRequestId(3)),
-        })
-    );
-    assert_eq!(creating.view(&project, &backends_a_and_b()), None);
+    assert_eq!(plain.view(&project, &backends_a_and_b()), None);
 }
 
 // The view.
@@ -907,14 +891,15 @@ fn a_branch_change_is_refused_without_a_sheet_and_while_creating() {
     assert_eq!(none.view(&project(), &backends_a_and_b()), None);
 
     let project = project();
-    let mut draft = api_sheet(&project, BranchChoice::default());
-    sheet_mut(&mut draft).creating = Some(GitRequestId(1));
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    pressed_check(&mut draft, &idle, &mut ids, None);
     let mut ran = false;
 
     let refused = draft.change_branch(
         |branch| {
             ran = true;
-            branch.set_branch("feat/x".into());
+            branch.set_branch("feat/y".into());
             Ok(())
         },
         &idle,
@@ -925,7 +910,7 @@ fn a_branch_change_is_refused_without_a_sheet_and_while_creating() {
         Err(AppError::Workspace(reason)) if reason == "the session is being created"
     ));
     assert!(!ran);
-    assert_eq!(branch_view(&draft, &project).branch, "");
+    assert_eq!(branch_view(&draft, &project).branch, "feat/x");
 }
 
 #[test]
@@ -1099,4 +1084,910 @@ fn a_busy_repository_blocks_the_box_until_refreshed() {
 
     assert_eq!(idle, Some(feat_x_folder()));
     assert_eq!(branch_view(&draft, &project).blocker, None);
+}
+
+// The Create.
+
+/// The time the tests create sessions at.
+const NOW: u64 = 1_000;
+
+/// A new branch `feat/x` from `main` in the main checkout, without fetching.
+fn new_branch_choice() -> BranchChoice {
+    BranchChoice {
+        mode: BranchMode::NewBranch,
+        ..worktree_choice()
+    }
+}
+
+/// The existing branch `x` picked in `mode`.
+fn existing_choice(mode: BranchMode) -> BranchChoice {
+    BranchChoice {
+        mode,
+        existing: Some("x".into()),
+        ..BranchChoice::default()
+    }
+}
+
+/// `api` as [`info`] describes it, with `x` checked out in the worktree `/p/api-wt/x`.
+fn info_with_x_worktree() -> RepoInfo {
+    let mut info = info();
+    info.worktrees.push(WorktreeInfo {
+        path: PathBuf::from("/p/api-wt/x"),
+        head: Head::Branch("x".into()),
+        prunable: false,
+    });
+    info
+}
+
+/// `api` as [`info`] describes it, with `head` in the main checkout and `extra` among the
+/// branches.
+fn info_on(head: &str, extra: &[&str]) -> RepoInfo {
+    let mut info = info();
+    info.worktrees[0].head = Head::Branch(head.into());
+    info.branches.extend(extra.iter().map(|name| LocalBranch {
+        name: (*name).into(),
+        upstream_remote: None,
+    }));
+    info
+}
+
+/// git's answer to a reading of `api` that found `info`.
+fn read(info: RepoInfo) -> Vec<Result<GitAnswer, GitError>> {
+    vec![Ok(GitAnswer::Repo(info))]
+}
+
+/// A failure git reports.
+fn git_failed(stderr: &str) -> GitError {
+    GitError::Failed {
+        command: "worktree".into(),
+        stderr: stderr.into(),
+    }
+}
+
+/// A sheet for a session of `api` whose reading found `info`, starting from `choice`, an
+/// orchestrator's when `orchestrator` is set, and its warm session.
+fn api_opened_on(
+    project: &Project,
+    info: RepoInfo,
+    choice: BranchChoice,
+    ids: &mut Ids,
+) -> (Draft, Warm) {
+    let mut draft = Draft::default();
+    let default = claude();
+    let warm = draft.open(
+        project.id.clone(),
+        Scope::Repository(api().id),
+        api_place_in(project, RepoState::Ready(info), choice, false),
+        &empty_seed(&default),
+        ids,
+    );
+    (draft, warm)
+}
+
+/// A sheet for a session of `api`, read already, starting from `choice`, and its warm session.
+fn api_opened(project: &Project, choice: BranchChoice, ids: &mut Ids) -> (Draft, Warm) {
+    api_opened_on(project, info(), choice, ids)
+}
+
+/// Presses Create on `draft` against `context`, expecting a fresh reading, and tells the
+/// sheet git accepted it, with `checking` the folder question asked meanwhile.
+fn pressed_check(
+    draft: &mut Draft,
+    context: &Context<'_>,
+    ids: &mut Ids,
+    checking: Option<FilesRequestId>,
+) -> CheckAsk {
+    let pressed = draft.press(context, NOW, ids).unwrap();
+    let Ok(Press::Check(check)) = pressed.next else {
+        panic!("a fresh reading: {pressed:?}");
+    };
+    draft.check_accepted(&check.ask, checking);
+    check
+}
+
+/// Checks `answers` to the reading of `check`, expecting a run, and tells the sheet git
+/// accepted it.
+fn running(
+    draft: &mut Draft,
+    check: &CheckAsk,
+    answers: Vec<Result<GitAnswer, GitError>>,
+    context: &Context<'_>,
+    ids: &mut Ids,
+) -> DraftRun {
+    let outcome = draft.check_answered(check.ask.request, answers, context, ids);
+    let Some(CheckOutcome::Checked { run: Some(run), .. }) = outcome else {
+        panic!("a run: {outcome:?}");
+    };
+    draft.run_accepted(&run);
+    run
+}
+
+/// The launch `pressed` hands out.
+fn launched(pressed: Pressed) -> Launch {
+    match pressed.next {
+        Ok(Press::Launch(launch)) => launch,
+        other => panic!("a launch: {other:?}"),
+    }
+}
+
+/// The work a session of `api` on the existing branch `x` does: the switch of the main
+/// checkout, which had `main`.
+fn switch_to_x() -> Planned {
+    Planned {
+        repository: api(),
+        branch: "x".into(),
+        make: Make::SwitchTo,
+        before: Head::Branch("main".into()),
+    }
+}
+
+#[test]
+fn create_is_refused_without_a_sheet_while_creating_and_after_the_agent_failed() {
+    let global = GlobalSettings::default();
+    // A refreshed box would show the repository as busy.
+    let busy = context(&global, &always, &never);
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+
+    let mut none = Draft::default();
+    assert!(matches!(
+        none.press(&busy, NOW, &mut ids),
+        Err(AppError::NoDraft)
+    ));
+
+    let (mut creating, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    pressed_check(&mut creating, &idle, &mut ids, None);
+    assert!(matches!(
+        creating.press(&busy, NOW, &mut ids),
+        Err(AppError::Workspace(reason)) if reason == "the session is being created"
+    ));
+    assert_eq!(branch_view(&creating, &project).blocker, None);
+    assert!(view(&creating, &project).creating);
+
+    let (mut failed, warm) = api_opened(&project, worktree_choice(), &mut ids);
+    failed.event(BackendEvent::RequestFailed {
+        request: warm.request,
+        session: warm.session.clone(),
+        error: SessionFailure::RequestFailed("gone".into()),
+    });
+    sheet_mut(&mut failed).failure = Some("earlier".into());
+    assert!(matches!(
+        failed.press(&busy, NOW, &mut ids),
+        Err(AppError::DraftFailed)
+    ));
+    assert_eq!(branch_view(&failed, &project).blocker, None);
+    assert!(!view(&failed, &project).creating);
+    // Pressing clears the reason the last Create failed.
+    assert_eq!(sheet(&failed).failure, None);
+}
+
+#[test]
+fn a_blocked_box_refuses_create_after_refreshing() {
+    let global = GlobalSettings::default();
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+
+    let pressed = draft
+        .press(&context(&global, &always, &never), NOW, &mut ids)
+        .unwrap();
+
+    assert_eq!(pressed.shown, feat_x_folder());
+    assert!(matches!(
+        pressed.next,
+        Err(AppError::Workspace(reason)) if reason == "api is busy with another branch change"
+    ));
+    let shown = view(&draft, &project);
+    assert!(!shown.creating);
+    assert_eq!(
+        shown.branch.blocker.as_deref(),
+        Some("api is busy with another branch change")
+    );
+    assert!(ids.owns_no_git());
+}
+
+#[test]
+fn checked_out_launches_at_once_adopting_the_warm_session() {
+    let global = GlobalSettings::default();
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, warm) = api_opened(&project, BranchChoice::default(), &mut ids);
+    let config = vec![model("fast", &["fast", "opus"])];
+    draft.event(BackendEvent::SessionCreated {
+        request: warm.request,
+        session: warm.session.clone(),
+        backend_session: BackendSessionId::new("warm"),
+        config: config.clone(),
+    });
+    let title = TranscriptRecord::Title("hello".into());
+    draft.event(update(&warm, AgentUpdate::Title("hello".into())));
+
+    let pressed = draft
+        .press(&context(&global, &never, &never), NOW, &mut ids)
+        .unwrap();
+
+    assert_eq!(pressed.shown, Worktree(None));
+    let Launch {
+        session,
+        warm: held,
+    } = launched(pressed);
+    assert_eq!(session.id, warm.session);
+    assert_eq!(session.workspace, Workspace::CheckedOut);
+    assert_eq!(session.cwd, api().path);
+    assert_eq!(session.created_at, NOW);
+    assert_eq!(session.model, Some(value("fast")));
+    assert_eq!(session.role, Role::Plain);
+    assert_eq!(session.child_defaults, None);
+    assert_eq!(
+        held,
+        WarmSession {
+            id: warm.session,
+            request: warm.request,
+            agent: Some(Agent {
+                config,
+                switching: None,
+            }),
+            held: vec![title],
+        }
+    );
+    // The sheet is taken.
+    assert_eq!(draft.warm(), None);
+    assert!(ids.owns_no_git());
+}
+
+#[test]
+fn reusing_a_worktree_launches_at_once_with_that_workspace() {
+    let global = GlobalSettings::default();
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, warm) = api_opened_on(
+        &project,
+        info_with_x_worktree(),
+        existing_choice(BranchMode::ExistingWorktree),
+        &mut ids,
+    );
+
+    let pressed = draft
+        .press(&context(&global, &never, &never), NOW, &mut ids)
+        .unwrap();
+
+    let Launch {
+        session,
+        warm: held,
+    } = launched(pressed);
+    assert_eq!(
+        session.workspace,
+        Workspace::ExistingWorktree {
+            branch: "x".into(),
+            path: PathBuf::from("/p/api-wt/x"),
+        }
+    );
+    assert_eq!(session.cwd, PathBuf::from("/p/api-wt/x"));
+    // Before the agent answered, the session records the wanted values as they are.
+    assert_eq!(held.agent, None);
+    assert_eq!(held.id, warm.session);
+    assert_eq!(draft.warm(), None);
+    assert!(ids.owns_no_git());
+}
+
+#[test]
+fn an_orchestrator_records_the_branch_settings_for_its_children() {
+    let global = GlobalSettings::default();
+    let project = project();
+    let mut ids = Ids::new();
+    let mut draft = Draft::default();
+    let default = claude();
+    let choice = BranchChoice {
+        branch: "  feat/o  ".into(),
+        ..new_branch_choice()
+    };
+    let target = Target::Orchestrator {
+        repositories: vec![(api(), RepoState::Ready(info()))],
+    };
+    let place = refreshed(Place::new(
+        project.clone(),
+        project.root.clone(),
+        true,
+        target,
+        choice,
+        Ok(ProjectSettings::default()),
+    ));
+    let _warm = draft.open(
+        project.id.clone(),
+        Scope::Project,
+        place,
+        &empty_seed(&default),
+        &mut ids,
+    );
+
+    let pressed = draft
+        .press(&context(&global, &never, &never), NOW, &mut ids)
+        .unwrap();
+
+    let Launch { session, .. } = launched(pressed);
+    assert_eq!(session.role, Role::Orchestrator);
+    assert_eq!(session.workspace, Workspace::CheckedOut);
+    let defaults = session.child_defaults.unwrap();
+    assert_eq!(defaults.branch, "feat/o");
+    assert_eq!(defaults.mode, BranchMode::NewBranch);
+    assert!(ids.owns_no_git());
+}
+
+#[test]
+fn a_new_branch_asks_for_a_fresh_reading_and_holds_the_repository() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+
+    for (choice, worktree) in [
+        (new_branch_choice(), None),
+        (worktree_choice(), feat_x_folder().0),
+    ] {
+        let (mut draft, _warm) = api_opened(&project, choice, &mut ids);
+        let pressed = draft.press(&idle, NOW, &mut ids).unwrap();
+
+        let Ok(Press::Check(check)) = pressed.next else {
+            panic!("a fresh reading: {pressed:?}");
+        };
+        assert_eq!(pressed.shown, Worktree(worktree.clone()));
+        assert_eq!(check.ask.queries, vec![GitQuery::Inspect(api().path)]);
+        assert_eq!(check.held, vec![api().path]);
+        assert_eq!(check.worktree, worktree);
+        // Asked, not accepted yet: the sheet is not creating.
+        assert!(!view(&draft, &project).creating);
+        draft.check_accepted(&check.ask, None);
+        assert!(view(&draft, &project).creating);
+        assert_eq!(ids.git_owner(check.ask.request), Some(GitOwner::DraftCheck));
+    }
+}
+
+#[test]
+fn a_refused_reading_leaves_the_sheet_editable() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let pressed = draft.press(&idle, NOW, &mut ids).unwrap();
+    let Ok(Press::Check(check)) = pressed.next else {
+        panic!("a fresh reading: {pressed:?}");
+    };
+
+    draft.check_refused(&check.ask);
+
+    assert!(!view(&draft, &project).creating);
+    assert_eq!(view(&draft, &project).failure, None);
+    assert_eq!(
+        draft.check_answered(check.ask.request, read(info()), &idle, &mut ids),
+        None
+    );
+    let _renamed = draft
+        .change_branch(
+            |branch| {
+                branch.set_branch("feat/y".into());
+                Ok(())
+            },
+            &idle,
+        )
+        .unwrap();
+    let again = draft.press(&idle, NOW, &mut ids).unwrap();
+    assert!(matches!(again.next, Ok(Press::Check(_))));
+}
+
+// The fresh reading.
+
+#[test]
+fn a_reading_the_sheet_does_not_wait_for_gives_nothing() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+
+    let mut none = Draft::default();
+    assert_eq!(
+        none.check_answered(GitRequestId(1), read(info()), &idle, &mut ids),
+        None
+    );
+    assert_eq!(none.resume(&idle, &mut ids), None);
+    assert_eq!(none.folder_answered(FilesRequestId(1)), None);
+
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+    let other = GitRequestId(check.ask.request.0 + 100);
+
+    assert_eq!(
+        draft.check_answered(other, read(info()), &idle, &mut ids),
+        None
+    );
+    assert!(view(&draft, &project).creating);
+    assert_eq!(draft.resume(&idle, &mut ids), None);
+}
+
+#[test]
+fn a_reading_is_parked_until_the_folder_answer() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let asked = FilesRequestId(7);
+    let check = pressed_check(&mut draft, &idle, &mut ids, Some(asked));
+
+    let parked = draft.check_answered(check.ask.request, read(info()), &idle, &mut ids);
+
+    assert_eq!(
+        parked,
+        Some(CheckOutcome::Park {
+            repositories: vec![api().path],
+        })
+    );
+    draft.parked(GitRequestId(90));
+    assert_eq!(draft.hold(), Some(GitRequestId(90)));
+    assert!(view(&draft, &project).creating);
+    // The reading is parked once.
+    assert_eq!(
+        draft.check_answered(check.ask.request, read(info()), &idle, &mut ids),
+        None
+    );
+    assert_eq!(draft.folder_answered(FilesRequestId(8)), None);
+    assert_eq!(draft.hold(), Some(GitRequestId(90)));
+
+    assert_eq!(draft.folder_answered(asked), Some(GitRequestId(90)));
+    let checked = draft.resume(&idle, &mut ids);
+
+    let Some(CheckOutcome::Checked {
+        shown,
+        run: Some(run),
+    }) = checked
+    else {
+        panic!("a run: {checked:?}");
+    };
+    assert_eq!(shown, feat_x_folder());
+    assert_eq!(ids.git_owner(run.request), Some(GitOwner::DraftCreate));
+    assert_eq!(draft.hold(), None);
+    // It is checked once.
+    assert_eq!(draft.resume(&idle, &mut ids), None);
+    assert_eq!(draft.folder_answered(asked), None);
+}
+
+#[test]
+fn a_folder_answer_before_the_reading_parks_nothing() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let asked = FilesRequestId(7);
+    let check = pressed_check(&mut draft, &idle, &mut ids, Some(asked));
+
+    assert_eq!(draft.folder_answered(asked), None);
+    assert_eq!(draft.resume(&idle, &mut ids), None);
+    let checked = draft.check_answered(check.ask.request, read(info()), &idle, &mut ids);
+
+    assert!(matches!(
+        checked,
+        Some(CheckOutcome::Checked { run: Some(_), .. })
+    ));
+    assert_eq!(draft.hold(), None);
+    assert_eq!(draft.resume(&idle, &mut ids), None);
+}
+
+#[test]
+fn the_same_work_is_queued_from_the_fresh_reading() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(&project, new_branch_choice(), &mut ids);
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+    // The main checkout moved to `x` meanwhile: the same work, from another head.
+    let fresh = info_on("x", &[]);
+
+    let checked = draft.check_answered(check.ask.request, read(fresh), &idle, &mut ids);
+
+    let Some(CheckOutcome::Checked {
+        shown,
+        run: Some(run),
+    }) = checked
+    else {
+        panic!("a run: {checked:?}");
+    };
+    assert_eq!(shown, Worktree(None));
+    let planned = Planned {
+        repository: api(),
+        branch: "feat/x".into(),
+        make: Make::NewBranch {
+            base: "main".into(),
+            fetch: None,
+        },
+        before: Head::Branch("x".into()),
+    };
+    assert_eq!(run.steps, create_steps(&planned));
+    assert_eq!(ids.git_owner(run.request), Some(GitOwner::DraftCreate));
+    // The creating state ended with the check; the run makes it creating again.
+    assert!(!view(&draft, &project).creating);
+    draft.run_accepted(&run);
+    assert!(view(&draft, &project).creating);
+    assert_eq!(
+        view(&draft, &project).branch.checked_out.as_deref(),
+        Some("x")
+    );
+}
+
+#[test]
+fn a_repository_that_changed_meanwhile_shows_so() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(
+        &project,
+        existing_choice(BranchMode::ExistingBranch),
+        &mut ids,
+    );
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+    // The main checkout has `x` already: no switch is needed any more.
+    let checked = draft.check_answered(check.ask.request, read(info_on("x", &[])), &idle, &mut ids);
+
+    assert_eq!(
+        checked,
+        Some(CheckOutcome::Checked {
+            shown: Worktree(None),
+            run: None,
+        })
+    );
+    let shown = view(&draft, &project);
+    assert!(!shown.creating);
+    assert_eq!(
+        shown.failure.as_deref(),
+        Some("api changed meanwhile; check the branch settings and create again")
+    );
+    // No run was drawn: the only owner left is the reading's, which the router takes.
+    assert_eq!(ids.git_owner(check.ask.request), Some(GitOwner::DraftCheck));
+    assert!(ids.owns_no_git());
+}
+
+#[test]
+fn a_failed_reading_shows_the_error() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+    let error = git_failed("cannot read");
+
+    let checked =
+        draft.check_answered(check.ask.request, vec![Err(error.clone())], &idle, &mut ids);
+
+    assert_eq!(
+        checked,
+        Some(CheckOutcome::Checked {
+            shown: feat_x_folder(),
+            run: None,
+        })
+    );
+    let shown = view(&draft, &project);
+    assert!(!shown.creating);
+    assert_eq!(shown.failure, Some(error.to_string()));
+    // The earlier reading stays.
+    assert_eq!(shown.branch.blocker, None);
+    // No run was drawn: the only owner left is the reading's, which the router takes.
+    assert_eq!(ids.git_owner(check.ask.request), Some(GitOwner::DraftCheck));
+    assert!(ids.owns_no_git());
+}
+
+#[test]
+fn a_blocker_of_the_fresh_reading_shows_in_the_box() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+
+    let checked = draft.check_answered(
+        check.ask.request,
+        read(info_on("main", &["feat/x"])),
+        &idle,
+        &mut ids,
+    );
+
+    assert!(matches!(
+        checked,
+        Some(CheckOutcome::Checked { run: None, .. })
+    ));
+    let shown = view(&draft, &project);
+    assert!(!shown.creating);
+    assert_eq!(shown.failure, None);
+    assert_eq!(
+        shown.branch.blocker.as_deref(),
+        Some("branch feat/x already exists in api")
+    );
+    // No run was drawn: the only owner left is the reading's, which the router takes.
+    assert_eq!(ids.git_owner(check.ask.request), Some(GitOwner::DraftCheck));
+    assert!(ids.owns_no_git());
+}
+
+#[test]
+fn a_refused_run_ends_creating_with_the_reason() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+    let checked = draft.check_answered(check.ask.request, read(info()), &idle, &mut ids);
+    let Some(CheckOutcome::Checked { run: Some(run), .. }) = checked else {
+        panic!("a run: {checked:?}");
+    };
+
+    draft.run_refused(&run, "git is unavailable: down");
+
+    let shown = view(&draft, &project);
+    assert!(!shown.creating);
+    assert_eq!(shown.failure.as_deref(), Some("git is unavailable: down"));
+    assert_eq!(draft.ran(run.request, Ok(()), NOW), None);
+    assert!(draft.editable().is_ok());
+}
+
+// The run.
+
+#[test]
+fn a_failed_run_keeps_the_sheet_with_gits_reason() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+    let run = running(&mut draft, &check, read(info()), &idle, &mut ids);
+    let error = git_failed("branch is gone");
+
+    assert_eq!(draft.ran(run.request, Err(error.clone()), NOW), None);
+
+    let shown = view(&draft, &project);
+    assert!(!shown.creating);
+    assert_eq!(shown.failure, Some(error.to_string()));
+    assert!(draft.is_warm(&warm.session));
+}
+
+#[test]
+fn a_run_that_worked_launches_with_the_workspace_made() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+    let run = running(&mut draft, &check, read(info()), &idle, &mut ids);
+
+    let ran = draft.ran(run.request, Ok(()), NOW);
+
+    let Some(Ran::Launch(Launch {
+        session,
+        warm: held,
+    })) = ran
+    else {
+        panic!("a launch: {ran:?}");
+    };
+    let path = PathBuf::from("/p/api-wt/feat/x");
+    assert_eq!(
+        session.workspace,
+        Workspace::Worktree {
+            branch: "feat/x".into(),
+            base: "main".into(),
+            fetched: false,
+            path: path.clone(),
+        }
+    );
+    assert_eq!(session.cwd, path);
+    assert_eq!(session.created_at, NOW);
+    assert_eq!(held.id, warm.session);
+    assert_eq!(draft.warm(), None);
+}
+
+#[test]
+fn an_agent_that_failed_meanwhile_keeps_the_sheet_and_undoes() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, warm) = api_opened(
+        &project,
+        existing_choice(BranchMode::ExistingBranch),
+        &mut ids,
+    );
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+    let run = running(&mut draft, &check, read(info()), &idle, &mut ids);
+    draft.event(BackendEvent::SessionClosed {
+        session: warm.session.clone(),
+        error: SessionFailure::AgentExited,
+    });
+
+    let ran = draft.ran(run.request, Ok(()), NOW);
+
+    let planned = switch_to_x();
+    assert_eq!(
+        ran,
+        Some(Ran::Undo {
+            repository: planned.repository.clone(),
+            workspace: workspace_of(&planned),
+            before: planned.before,
+        })
+    );
+    let shown = view(&draft, &project);
+    assert!(!shown.creating);
+    assert_eq!(shown.failure, Some(AppError::DraftFailed.to_string()));
+    assert!(draft.is_warm(&warm.session));
+}
+
+#[test]
+fn a_discarded_run_that_worked_is_undone() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, warm) = api_opened(
+        &project,
+        existing_choice(BranchMode::ExistingBranch),
+        &mut ids,
+    );
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+    let run = running(&mut draft, &check, read(info()), &idle, &mut ids);
+
+    assert_eq!(
+        draft.discard(),
+        Some(Discarded {
+            warm: warm.session,
+            hold: None,
+        })
+    );
+    let ran = draft.ran(run.request, Ok(()), NOW);
+
+    assert_eq!(
+        ran,
+        Some(Ran::Undo {
+            repository: api(),
+            workspace: Workspace::ExistingBranch { branch: "x".into() },
+            before: Head::Branch("main".into()),
+        })
+    );
+    // It is undone once.
+    assert_eq!(draft.ran(run.request, Ok(()), NOW), None);
+}
+
+#[test]
+fn a_discarded_run_that_failed_undoes_nothing() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+    let run = running(&mut draft, &check, read(info()), &idle, &mut ids);
+    draft.discard().unwrap();
+
+    assert_eq!(draft.ran(run.request, Err(git_failed("no")), NOW), None);
+    assert_eq!(draft.ran(run.request, Ok(()), NOW), None);
+}
+
+#[test]
+fn an_old_run_does_not_touch_a_new_sheet() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(
+        &project,
+        existing_choice(BranchMode::ExistingBranch),
+        &mut ids,
+    );
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+    let old = running(&mut draft, &check, read(info()), &idle, &mut ids);
+    draft.discard().unwrap();
+    let default = claude();
+    let warm = draft.open(
+        project.id.clone(),
+        Scope::Repository(api().id),
+        api_place(&project, worktree_choice(), false),
+        &empty_seed(&default),
+        &mut ids,
+    );
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+    let new = running(&mut draft, &check, read(info()), &idle, &mut ids);
+    let before = view(&draft, &project);
+
+    let ran = draft.ran(old.request, Ok(()), NOW);
+
+    assert!(matches!(ran, Some(Ran::Undo { .. })));
+    assert_eq!(view(&draft, &project), before);
+    assert!(view(&draft, &project).creating);
+    assert!(draft.is_warm(&warm.session));
+    // The new sheet still waits for its own run.
+    assert!(matches!(
+        draft.ran(new.request, Ok(()), NOW),
+        Some(Ran::Launch(_))
+    ));
+}
+
+#[test]
+fn a_run_nobody_waits_for_gives_nothing() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let mut none = Draft::default();
+    assert_eq!(none.ran(GitRequestId(1), Ok(()), NOW), None);
+
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let check = pressed_check(&mut draft, &idle, &mut ids, None);
+    // The reading is no run.
+    assert_eq!(draft.ran(check.ask.request, Ok(()), NOW), None);
+    assert!(view(&draft, &project).creating);
+    let run = running(&mut draft, &check, read(info()), &idle, &mut ids);
+    assert_eq!(
+        draft.ran(GitRequestId(run.request.0 + 100), Ok(()), NOW),
+        None
+    );
+    assert!(view(&draft, &project).creating);
+
+    assert!(matches!(
+        draft.ran(run.request, Ok(()), NOW),
+        Some(Ran::Launch(_))
+    ));
+    // The same answer arriving twice.
+    assert_eq!(draft.ran(run.request, Ok(()), NOW), None);
+}
+
+// Discarding during a Create.
+
+#[test]
+fn discarding_while_parked_hands_out_the_hold() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let asked = FilesRequestId(7);
+    let check = pressed_check(&mut draft, &idle, &mut ids, Some(asked));
+    draft.check_answered(check.ask.request, read(info()), &idle, &mut ids);
+    draft.parked(GitRequestId(90));
+
+    assert_eq!(
+        draft.discard(),
+        Some(Discarded {
+            warm: warm.session,
+            hold: Some(GitRequestId(90)),
+        })
+    );
+    assert_eq!(draft.hold(), None);
+    assert_eq!(draft.folder_answered(asked), None);
+    assert_eq!(draft.resume(&idle, &mut ids), None);
+}
+
+#[test]
+fn discarding_while_reading_forgets_the_reading() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let check = pressed_check(&mut draft, &idle, &mut ids, Some(FilesRequestId(7)));
+
+    assert_eq!(
+        draft.discard(),
+        Some(Discarded {
+            warm: warm.session,
+            hold: None,
+        })
+    );
+    assert_eq!(
+        draft.check_answered(check.ask.request, read(info()), &idle, &mut ids),
+        None
+    );
+    // A reading is never abandoned: its answer undoes nothing.
+    assert_eq!(draft.ran(check.ask.request, Ok(()), NOW), None);
 }

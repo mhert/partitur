@@ -1,16 +1,23 @@
-//! Routes the new-session sheet's warm session, settings and branch box: looks up what
+//! Routes the new-session sheet's warm session, settings, branch box and Create: looks up what
 //! [`Draft`] reads (the project, the newest session, the configured backends, and for the
 //! branch box the sessions, the global settings, the busy repositories and the folders known
 //! to exist), places a scope by asking git to read its repositories, starts and closes the
 //! warm sessions it hands out at the backend, forgets the old ones, and shows the folder the
-//! branch box's worktree would go to and asks whether it exists. The Create is still `App`
-//! methods in the component's module.
+//! branch box's worktree would go to and asks whether it exists. For a Create it reads the
+//! clock, queues the fresh reading and the git work the component hands out at the git port,
+//! tells the queue which repositories they keep busy, holds and releases the repository while
+//! the fresh reading waits for the folder answer, and launches or undoes what the component
+//! hands out once git has run.
 //!
 //! [`Draft`]: crate::app::draft::Draft
 
 use std::path::Path;
 
-use crate::app::draft::{Discarded, Place, Rewarm, Seed, Warm, Worktree, newest, seed_branch};
+use crate::GitEvent;
+use crate::app::draft::{
+    CheckOutcome, Created, Discarded, Place, Press, Ran, Rewarm, Seed, Warm, Worktree, newest,
+    seed_branch,
+};
 use crate::app::folders::{Folders, Owner};
 use crate::app::git_queue::GitQueue;
 use crate::app::ids::GitOwner;
@@ -18,6 +25,7 @@ use crate::app::settings::Settings;
 use crate::app::workspace::{Branching, Context, RepoState, Target};
 use crate::app::{App, AppError};
 use crate::backend::{BackendEvent, SessionSetup};
+use crate::files::FilesRequestId;
 use crate::git::GitQuery;
 use crate::ids::{BackendId, ConfigValueId, ProjectId, SessionId};
 use crate::orchestrator::is_orchestrator;
@@ -79,7 +87,7 @@ impl App {
             return Ok(());
         };
         self.backend.close_session(warm)?;
-        self.rewarm(Rewarm::Backend(backend));
+        self.rewarm(Rewarm::OnBackend(backend));
         Ok(())
     }
 
@@ -169,17 +177,10 @@ impl App {
     /// Returns [`AppError::NoDraft`] when no session is being prepared and
     /// [`AppError::Backend`] when the close cannot be queued; the draft is gone either way.
     pub fn discard_draft(&mut self) -> Result<(), AppError> {
-        let Discarded {
-            warm,
-            hold,
-            creating,
-        } = self.draft.discard().ok_or(AppError::NoDraft)?;
+        let Discarded { warm, hold } = self.draft.discard().ok_or(AppError::NoDraft)?;
         self.folders.hide(&Owner::Draft);
         if let Some(hold) = hold {
             self.release(hold);
-        }
-        if let Some(request) = creating {
-            self.git_work.abandon(request);
         }
         self.forget(std::slice::from_ref(&warm));
         self.backend.close_session(warm)?;
@@ -283,6 +284,217 @@ impl App {
     /// branch, or when the session is not offered the mode that makes; nothing changes then.
     pub fn draft_use_existing(&mut self) -> Result<(), AppError> {
         self.change_branch(Branching::use_existing)
+    }
+
+    /// Creates the session being prepared and selects it, once git has done its work, if any.
+    ///
+    /// The session is titled "untitled" and starts [`Idle`] with the chosen
+    /// backend and auto-allow. Unless it works in a worktree it adopts the warm session and
+    /// keeps its id: once the agent has answered, the session is attached with the agent's
+    /// backend id and options, records the wanted model and effort where the agent lists them
+    /// (else the agent's current ones), gets the updates the agent reported so far, and the
+    /// values that differ from the agent's current ones are sent. Before the agent has
+    /// answered, the session records the wanted values as they are, and they are applied when
+    /// the answer arrives.
+    ///
+    /// Create goes in this order:
+    ///
+    /// 1. The draft must exist, must not be creating already, and its agent must have started.
+    /// 2. The branch box is checked again, against the sessions, settings, folders and busy
+    ///    repositories as they are now; a reason that blocks Create fails it.
+    /// 3. Checked-out mode, the existing branch the main checkout has already, and an
+    ///    orchestrator need no git work: the session is created at once, working in the
+    ///    repository as it is checked out, adopting the warm session, and
+    ///    [`Created::Session`] is returned. An orchestrator records the branch settings for its
+    ///    children, with the name trimmed.
+    /// 4. Reusing the worktree an existing branch is checked out in needs no git work either,
+    ///    and the repository is not read again: the session is created at once from what the
+    ///    sheet shows, records that worktree as its workspace
+    ///    ([`Workspace::ExistingWorktree`]), runs in it and starts afresh there under a new id,
+    ///    the warm session closed as [`discard_draft`](Self::discard_draft) closes it, and
+    ///    [`Created::Session`] is returned.
+    /// 5. Worktree and New branch mode, and an existing branch the main checkout switches to
+    ///    or that gets a new worktree, read the repository again, and [`Created::Pending`] is
+    ///    returned; the draft is creating and frozen from now on, and the repository is busy
+    ///    from the press until the git work has run. When the fresh reading arrives it
+    ///    replaces the earlier one in the box, and the box is checked against it:
+    ///    a new branch must not exist and its base must, an existing branch must still be one
+    ///    of the repository, and the work must be the same as the sheet showed (the same
+    ///    fetch, for one). A reason that blocks Create, or a reading that failed, ends the
+    ///    creating state and shows in the box. Otherwise the git work is queued, which keeps
+    ///    the repository busy until it has run: for a new branch the fetch when wanted, then
+    ///    the branch or worktree, made from `<remote>/<base>` when fetching, else from
+    ///    `<base>`; for an existing branch the switch of the main checkout to it, or the new
+    ///    worktree on it. A run git cannot queue ends the creating state with the reason.
+    ///
+    /// The head the main checkout returns to on an undo comes from that fresh reading. A
+    /// switch made outside Partitur between that reading and the git work is not seen.
+    ///
+    /// When git reports back through [`apply_git_event`](Self::apply_git_event), a failed step
+    /// made nothing: the draft stays and shows git's reason, as for an existing branch deleted
+    /// after the fresh reading. Otherwise, when its agent failed meanwhile, the session is not
+    /// created, what git made or changed is undone (a switched main checkout goes back to the
+    /// head the fresh reading saw, and an existing branch is never deleted), and the draft
+    /// stays and shows why. Otherwise the session records its workspace
+    /// ([`Workspace::NewBranch`], [`Workspace::Worktree`], [`Workspace::ExistingBranch`] or
+    /// [`Workspace::WorktreeOnExisting`]) and its save is queued; a save that then fails
+    /// leaves the session in place and arrives through
+    /// [`apply_store_event`](Self::apply_store_event). Otherwise a session in the main
+    /// checkout adopts the warm session in the repository, and a session in a new worktree
+    /// starts afresh there, under a new id: the warm session is closed as
+    /// [`discard_draft`](Self::discard_draft) closes it, and every event it still reports is
+    /// ignored. The draft is gone and the session selected. A backend error of starting it is
+    /// returned from `apply_git_event`; the session exists all the same.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no session is being prepared, [`AppError::Workspace`]
+    /// while it is being created or with the reason the branch box blocks Create,
+    /// [`AppError::DraftFailed`] when its agent could not start and [`AppError::Git`] when the git
+    /// port cannot queue the work (in each of these cases the session is not created and the draft
+    /// stays as it was), and afterwards [`AppError::Backend`] when a choice cannot be sent; the
+    /// session is created and selected then all the same.
+    ///
+    /// [`Idle`]: crate::session::Status::Idle
+    /// [`Workspace::ExistingWorktree`]: crate::session::Workspace::ExistingWorktree
+    /// [`Workspace::NewBranch`]: crate::session::Workspace::NewBranch
+    /// [`Workspace::Worktree`]: crate::session::Workspace::Worktree
+    /// [`Workspace::ExistingBranch`]: crate::session::Workspace::ExistingBranch
+    /// [`Workspace::WorktreeOnExisting`]: crate::session::Workspace::WorktreeOnExisting
+    pub fn create_from_draft(&mut self) -> Result<Created, AppError> {
+        let now = self.clock.now();
+        let pressed = branch_context(
+            &self.sessions,
+            &self.settings,
+            &self.git_queue,
+            &self.folders,
+            |context| self.draft.press(context, now, &mut self.ids),
+        )?;
+        self.show_draft_worktree(pressed.shown);
+        let check = match pressed.next? {
+            Press::Launch(launch) => {
+                let (id, started) = self.launch(launch);
+                return started.map(|()| Created::Session(id));
+            }
+            Press::Check(check) => check,
+        };
+        if let Err(refused) = self.git.query(check.ask.request, check.ask.queries.clone()) {
+            self.draft.check_refused(&check.ask);
+            self.ids.forget_git(check.ask.request);
+            return Err(AppError::Git(refused));
+        }
+        self.git_queue.started(check.ask.request, check.held);
+        let checking = check
+            .worktree
+            .map(|worktree| self.ask_folder_now(&worktree));
+        self.draft.check_accepted(&check.ask, checking);
+        Ok(Created::Pending)
+    }
+
+    /// The hold the draft keeps on its repository while its Create waits for the answer
+    /// about the worktree folder.
+    #[cfg(test)]
+    pub(in crate::app) fn draft_hold(&self) -> Option<crate::ids::GitRequestId> {
+        self.draft.hold()
+    }
+
+    /// Goes on with the Create in flight once `request`, the question it asked when pressed,
+    /// is answered: the fresh reading it held is checked now.
+    pub(in crate::app) fn draft_folder_checked(&mut self, request: FilesRequestId) {
+        let Some(hold) = self.draft.folder_answered(request) else {
+            return;
+        };
+        self.release(hold);
+        let resumed = branch_context(
+            &self.sessions,
+            &self.settings,
+            &self.git_queue,
+            &self.folders,
+            |context| self.draft.resume(context, &mut self.ids),
+        );
+        if let Some(outcome) = resumed {
+            self.perform_check(outcome);
+        }
+    }
+
+    /// Applies `event`, the answer to the fresh reading of a Create, as
+    /// [`create_from_draft`](Self::create_from_draft) describes. A reading the draft no longer
+    /// waits for is ignored.
+    pub(in crate::app) fn apply_draft_check(&mut self, event: GitEvent) {
+        let GitEvent::Answered { request, answers } = event else {
+            return;
+        };
+        let checked = branch_context(
+            &self.sessions,
+            &self.settings,
+            &self.git_queue,
+            &self.folders,
+            |context| {
+                self.draft
+                    .check_answered(request, answers, context, &mut self.ids)
+            },
+        );
+        if let Some(outcome) = checked {
+            self.perform_check(outcome);
+        }
+    }
+
+    /// Applies `event`, the outcome of the git work of a Create, as
+    /// [`create_from_draft`](Self::create_from_draft) describes: the session is launched, or
+    /// what git made for a session that is not created is undone. A create whose sheet was
+    /// cancelled is undone once it succeeded; a failed one made nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::Undo`] when the undo cannot be queued, and the
+    /// [`AppError::Backend`] errors of starting the created session.
+    pub(in crate::app) fn apply_draft_create(&mut self, event: GitEvent) -> Result<(), AppError> {
+        let GitEvent::Ran {
+            request, result, ..
+        } = event
+        else {
+            return Ok(());
+        };
+        let now = self.clock.now();
+        match self.draft.ran(request, result, now) {
+            Some(Ran::Launch(launch)) => self.launch(launch).1,
+            Some(Ran::Undo {
+                repository,
+                workspace,
+                before,
+            }) => self.undo(&repository, &workspace, &before),
+            None => Ok(()),
+        }
+    }
+
+    /// Performs `outcome` of a Create's fresh reading: a parked reading holds its repository
+    /// until the folder answer arrives; a checked one shows the folder the box shows and
+    /// queues the git work, which keeps every repository its steps change busy until it has
+    /// run. A run git cannot queue ends the creating state with the reason.
+    fn perform_check(&mut self, outcome: CheckOutcome) {
+        match outcome {
+            CheckOutcome::Park { repositories } => {
+                let hold = self.git_hold(repositories);
+                self.draft.parked(hold);
+            }
+            CheckOutcome::Checked { shown, run } => {
+                self.show_draft_worktree(shown);
+                let Some(run) = run else {
+                    return;
+                };
+                let repositories = GitQueue::changed_by(&run.steps);
+                match self.git.run(run.request, run.steps.clone()) {
+                    Ok(()) => {
+                        self.git_queue.started(run.request, repositories);
+                        self.draft.run_accepted(&run);
+                    }
+                    Err(refused) => {
+                        self.ids.forget_git(run.request);
+                        self.draft.run_refused(&run, &refused.to_string());
+                    }
+                }
+            }
+        }
     }
 
     /// Checks the branch box of the session being prepared again, against the sessions, the
@@ -473,7 +685,7 @@ impl App {
 /// Runs `read` with what the branch box of the sheet reads: `sessions`, the global layer of
 /// `settings`, the repositories `git_queue` keeps busy and the folders `folders` knows to
 /// exist. It takes the fields apart, so the caller may hold the draft mutably meanwhile.
-pub(in crate::app) fn branch_context<R>(
+fn branch_context<R>(
     sessions: &[Session],
     settings: &Settings,
     git_queue: &GitQueue,

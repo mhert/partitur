@@ -25,26 +25,29 @@
 //! when the session will be one; the branch box then applies to the new scope's repositories,
 //! which git reads again in the background. The backend, model, effort and auto-allow picked stay.
 //!
-//! Create adopts the warm session as the real one under the same id: it is saved, selected and,
-//! once the agent has answered, attached with its options and the updates it reported so far
-//! (a title among them names the session, as an agent's title does). The model and effort it
-//! records are the wanted ones where the agent lists them, else the agent's current ones;
-//! while a model change is still on its way, the wanted effort is kept and checked against the
-//! new model's efforts once the agent reports them. Cancel closes the warm session and leaves
-//! nothing behind: nothing is saved and every event it still reports is ignored.
+//! Create hands out the session the sheet prepared, under the warm session's id, with the warm
+//! session it takes over: the agent's options once it has answered, and the updates it reported
+//! so far. The model and effort the session records are the wanted ones where the agent lists
+//! them, else the agent's current ones; while a model change is still on its way, the wanted
+//! effort is kept and checked against the new model's efforts once the agent reports them.
+//! Cancel closes the sheet and hands out the warm session to close; nothing is saved, and every
+//! event it still reports is ignored.
 //!
 //! For a new branch, or an existing one that the main checkout switches to or that gets a new
 //! worktree, Create first has git do that work, in the background, and the sheet waits for it,
-//! frozen, with Cancel still offered. Only once git has done it is the session created; a
-//! failed step, such as the switch to a branch deleted meanwhile, creates nothing and shows
-//! git's reason in the sheet. Reusing the worktree an existing branch is checked out in already
-//! needs no git work, and that session is created at once, as a Checked-out one is. Any session
-//! whose workspace is a worktree, made for it or not, runs in that worktree: the warm session,
-//! which started in the repository, is closed and a fresh session starts in the worktree. Every
-//! other session adopts the warm session. Whatever git made or changed for a session that is
-//! then not created, because it could not be saved or the sheet was cancelled meanwhile, is
-//! undone; an existing branch is never deleted by that, and a main checkout switched to one
-//! goes back to the head it had, a detached one included.
+//! frozen, with Cancel still offered. Create reads the repository again first, under an id of
+//! its own, and keeps it busy from the press; when the worktree's folder was asked about when
+//! pressed and is not answered yet, the fresh reading waits for that answer, and is checked
+//! exactly once, whichever arrives first. Only once git has done the work is the session
+//! created; a failed step, such as the switch to a branch deleted meanwhile, creates nothing
+//! and shows git's reason in the sheet. Reusing the worktree an existing branch is checked out
+//! in already needs no git work, and that session is created at once, as a Checked-out one is.
+//! Any session whose workspace is a worktree, made for it or not, runs in that worktree, which
+//! is its folder. Whatever git made or changed for a session that is then not created, because
+//! it could not be saved or the sheet was cancelled meanwhile, is handed out to be undone; an
+//! existing branch is never deleted by that, and a main checkout switched to one goes back to
+//! the head it had, a detached one included. The work of a sheet that was cancelled is matched
+//! by its request, so its answer never touches a sheet opened since.
 //!
 //! The branch box shows how the session will use git: the folder it works in (the main
 //! checkout or a worktree) and the branch there (as is, an existing one or a new one), the
@@ -67,16 +70,13 @@
 
 use std::path::{Path, PathBuf};
 
-use super::folders::Owner;
-use super::git_work::Work;
-use super::ids::Ids;
-use super::live::TranscriptState;
-use super::route::branch_context;
-use super::workspace::{Branching, Context, Make, Planned, Target, create_steps, workspace_of};
-use super::{App, AppError, NEW_SESSION_TITLE, Request};
+use super::git_ask::GitAsk;
+use super::ids::{GitOwner, Ids};
+use super::workspace::{Branching, Context, Planned, Target, create_steps, workspace_of};
+use super::{AppError, NEW_SESSION_TITLE};
 use crate::backend::{AgentUpdate, BackendEvent, ConfigCategory, ConfigOption};
 use crate::files::FilesRequestId;
-use crate::git::{GitAnswer, GitError, GitQuery};
+use crate::git::{GitAnswer, GitError, GitQuery, GitStep, Head};
 use crate::history_marks::HistoryMarks;
 use crate::ids::{
     BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, ProjectId,
@@ -89,14 +89,17 @@ use crate::review::ReviewMode;
 use crate::session::{BranchChoice, BranchMode, Role, Scope, Session, Status, Workspace};
 use crate::settings::ProjectSettings;
 use crate::tool_call::ToolRole;
-use crate::transcript::Transcript;
 use crate::view_model::{DraftChoice, DraftView, ScopeChoice, Warmup, option_view};
 
-/// The new-session sheet: the session it prepares while it is open.
+/// The new-session sheet: the session it prepares while it is open, and the git work of the
+/// Creates of sheets that were discarded while it ran.
 #[derive(Default)]
 pub(super) struct Draft {
     /// What the open sheet holds, `None` while the sheet is closed.
     sheet: Option<Sheet>,
+    /// The runs of discarded sheets still in flight, by request, with the work each does:
+    /// what a run that worked made is handed out to be undone.
+    abandoned: Vec<(GitRequestId, Planned)>,
 }
 
 /// The session being prepared: what the sheet has chosen and how far its warm session is.
@@ -114,29 +117,51 @@ struct Sheet {
     /// names the session, as an agent's title does, and every other update goes to the
     /// transcript.
     held: Vec<TranscriptRecord>,
-    /// The git request of the Create in flight, `None` while none is.
-    creating: Option<GitRequestId>,
-    /// The question whether the worktree's folder exists that the Create in flight asked
-    /// when pressed, while it is unanswered.
-    checking: Option<FilesRequestId>,
-    /// The fresh reading of the repository the Create in flight got while `checking` was
-    /// still unanswered: the request, the work pressed, git's answers and the hold that keeps
-    /// the repository busy meanwhile.
-    checked: Option<Checked>,
+    /// The Create in flight, `None` while none is.
+    create: Option<Create>,
     /// Why the last Create failed.
     failure: Option<String>,
 }
 
-/// A fresh reading of a Create that waits for the folder it asked about: the request, the
-/// work pressed, git's answers and the hold that keeps the repository busy meanwhile.
-type Checked = (
-    GitRequestId,
-    Planned,
-    Vec<Result<GitAnswer, GitError>>,
-    GitRequestId,
-);
+/// A Create in flight: the git request it waits for, the work it does and how far it is.
+struct Create {
+    /// The fresh reading or the run.
+    request: GitRequestId,
+    /// The work: as the sheet showed it when pressed while the fresh reading is out, as
+    /// planned from the fresh reading once it runs.
+    planned: Planned,
+    /// How far it is.
+    stage: Stage,
+}
 
-/// What [`App::create_from_draft`] did.
+/// How far a Create in flight is.
+enum Stage {
+    /// Its request was handed out; the router has not said yet whether git took it. The
+    /// sheet is not creating yet.
+    Asked,
+    /// The fresh reading is out: `checking` is the question whether the worktree's folder
+    /// exists that the Create asked when pressed, while it is unanswered, and `parked` the
+    /// reading that arrived before that answer.
+    Reading {
+        /// The folder question, while it is unanswered.
+        checking: Option<FilesRequestId>,
+        /// The fresh reading that waits for the folder answer.
+        parked: Option<Parked>,
+    },
+    /// The git work runs.
+    Running,
+}
+
+/// A fresh reading that waits for the answer about the worktree's folder: git's answers and
+/// the hold that keeps the repository busy meanwhile.
+struct Parked {
+    /// Git's answers.
+    answers: Vec<Result<GitAnswer, GitError>>,
+    /// The hold, `None` until the router has drawn it.
+    hold: Option<GitRequestId>,
+}
+
+/// What creating the session from the sheet did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Created {
     /// The session was created and selected.
@@ -144,6 +169,125 @@ pub enum Created {
     /// Its git work is queued; the draft waits for it, and the session is created once git
     /// has made the branch.
     Pending,
+}
+
+/// A session to launch: the session the sheet prepared, and the warm session it takes over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Launch {
+    /// The session, under the warm session's id.
+    pub(super) session: Session,
+    /// The warm session.
+    pub(super) warm: WarmSession,
+}
+
+/// The warm session of a sheet that was created: what the created session takes over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct WarmSession {
+    /// Its id.
+    pub(super) id: SessionId,
+    /// The request that started it.
+    pub(super) request: RequestId,
+    /// What its agent answered, `None` while the agent has not answered.
+    pub(super) agent: Option<Agent>,
+    /// The updates it reported, in arrival order.
+    pub(super) held: Vec<TranscriptRecord>,
+}
+
+/// What the agent of a warm session answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Agent {
+    /// Its options.
+    pub(super) config: Vec<ConfigOption>,
+    /// The model it runs while a model change it has not answered yet is on its way.
+    pub(super) switching: Option<ConfigValueId>,
+}
+
+/// The fresh reading a Create asks for: the reading, the repositories it keeps busy until its
+/// answer arrives, and the worktree folder to ask about now, when the Create makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CheckAsk {
+    /// The reading.
+    pub(super) ask: GitAsk,
+    /// The repositories it keeps busy.
+    pub(super) held: Vec<PathBuf>,
+    /// The worktree folder to ask about.
+    pub(super) worktree: Option<PathBuf>,
+}
+
+/// The git work of a Create: the steps to run under the id their outcome comes back with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DraftRun {
+    /// The id the outcome comes back under.
+    pub(super) request: GitRequestId,
+    /// The steps, run in this order.
+    pub(super) steps: Vec<GitStep>,
+}
+
+/// What pressing Create did: the folder the refreshed box shows, and what comes next, or the
+/// reason the box blocks Create.
+#[must_use]
+#[derive(Debug)]
+pub(super) struct Pressed {
+    /// The folder the box's worktree would go to now.
+    pub(super) shown: Worktree,
+    /// What comes next, or [`AppError::Workspace`] with the reason the box blocks Create.
+    pub(super) next: Result<Press, AppError>,
+}
+
+/// What comes of pressing Create.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a press lives only from the press to its launch or its reading, one at a time, so \
+              a box would only add a step"
+)]
+pub(super) enum Press {
+    /// The session needs no git work: launch it.
+    Launch(Launch),
+    /// Ask git for the fresh reading.
+    Check(CheckAsk),
+}
+
+/// What came of a fresh reading.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CheckOutcome {
+    /// The reading waits for the folder answer: hold `repositories` meanwhile.
+    Park {
+        /// The repositories to keep busy.
+        repositories: Vec<PathBuf>,
+    },
+    /// The reading was checked: show the folder the box shows, and run the git work, when
+    /// there is one.
+    Checked {
+        /// The folder the box's worktree would go to now.
+        shown: Worktree,
+        /// The git work to queue.
+        run: Option<DraftRun>,
+    },
+}
+
+/// What came of a Create's git work.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "an outcome lives only from the run's answer to its launch or its undo, one at a \
+              time, so a box would only add a step"
+)]
+pub(super) enum Ran {
+    /// The session is created: launch it.
+    Launch(Launch),
+    /// Undo `workspace`, which the run made in `repository` while its main checkout had
+    /// `before` checked out.
+    Undo {
+        /// The repository the run worked in.
+        repository: Repository,
+        /// What it made there.
+        workspace: Workspace,
+        /// What the main checkout had checked out before.
+        before: Head,
+    },
 }
 
 /// What the sheet has chosen for the session, which carries over to a fresh warm-up.
@@ -291,17 +435,14 @@ pub(super) struct Warm {
     pub(super) role: ToolRole,
 }
 
-/// What a discarded sheet leaves to undo: the warm session to forget and close, the hold that
-/// kept its repository busy while its Create waited for the folder answer, and the git request
-/// of its Create in flight.
+/// What a discarded sheet leaves to undo: the warm session to forget and close, and the hold
+/// that kept its repository busy while its Create waited for the folder answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Discarded {
     /// The warm session.
     pub(super) warm: SessionId,
     /// The hold to release, when the Create waited for the folder answer.
     pub(super) hold: Option<GitRequestId>,
-    /// The Create's git request still in flight, to abandon.
-    pub(super) creating: Option<GitRequestId>,
 }
 
 /// What the router needs to place a sheet in another scope: its project, the warm session to
@@ -326,7 +467,7 @@ pub(super) struct ScopeChange {
 )]
 pub(super) enum Rewarm {
     /// Another backend.
-    Backend(BackendId),
+    OnBackend(BackendId),
     /// Another scope, placed already.
     Scope {
         /// The new scope.
@@ -430,9 +571,7 @@ impl Draft {
             settings,
             phase: Phase::Loading,
             held: Vec::new(),
-            creating: None,
-            checking: None,
-            checked: None,
+            create: None,
             failure: None,
         });
         warm
@@ -446,13 +585,23 @@ impl Draft {
         }
     }
 
-    /// Closes the sheet and hands out what it leaves to undo; `None` when none was open.
+    /// Closes the sheet and hands out what it leaves to undo; `None` when none was open. A
+    /// fresh reading in flight is forgotten, so its answer is ignored; git work in flight is
+    /// remembered as abandoned, so what it made is [handed out](Self::ran) to be undone once it
+    /// has run.
     pub(super) fn discard(&mut self) -> Option<Discarded> {
         let sheet = self.sheet.take()?;
+        let mut hold = None;
+        if let Some(create) = sheet.create {
+            match create.stage {
+                Stage::Reading { parked, .. } => hold = parked.and_then(|parked| parked.hold),
+                Stage::Running => self.abandoned.push((create.request, create.planned)),
+                Stage::Asked => {}
+            }
+        }
         Some(Discarded {
             warm: sheet.id,
-            hold: sheet.checked.map(|(_, _, _, hold)| hold),
-            creating: sheet.creating,
+            hold,
         })
     }
 
@@ -474,7 +623,7 @@ impl Draft {
     /// As [`editable`](Self::editable).
     fn editable_sheet(&mut self) -> Result<&mut Sheet, AppError> {
         let sheet = self.sheet.as_mut().ok_or(AppError::NoDraft)?;
-        if sheet.creating.is_some() {
+        if sheet.creating() {
             return Err(AppError::Workspace("the session is being created".into()));
         }
         sheet.failure = None;
@@ -539,7 +688,7 @@ impl Draft {
     pub(super) fn rewarm(&mut self, to: Rewarm, ids: &mut Ids) -> Option<Rewarmed> {
         let Sheet { id, settings, .. } = self.sheet.take()?;
         let settings = match to {
-            Rewarm::Backend(backend) => Settings {
+            Rewarm::OnBackend(backend) => Settings {
                 backend,
                 ..settings
             },
@@ -685,6 +834,312 @@ impl Draft {
         self.sheet.as_mut()?.apply(event)
     }
 
+    /// Presses Create, at `now`, as the router's `create_from_draft` describes: the box is
+    /// refreshed against `context`, and a session that needs no git work is handed out to
+    /// launch, the sheet taken; any other asks for the fresh reading under an id from `ids`,
+    /// recorded as asked, so the sheet is creating only once git took it.
+    ///
+    /// # Errors
+    ///
+    /// As [`editable`](Self::editable), then [`AppError::DraftFailed`] when the agent could not
+    /// start; nothing is refreshed then. The reason the box blocks Create is not an error here
+    /// but [`Pressed::next`].
+    pub(super) fn press(
+        &mut self,
+        context: &Context<'_>,
+        now: u64,
+        ids: &mut Ids,
+    ) -> Result<Pressed, AppError> {
+        let sheet = self.editable_sheet()?;
+        if matches!(sheet.phase, Phase::Failed(_)) {
+            return Err(AppError::DraftFailed);
+        }
+        let shown = refresh(&mut sheet.settings.branch, context);
+        let planned = match sheet.settings.branch.planned() {
+            Ok(planned) => planned,
+            Err(reason) => {
+                return Ok(Pressed {
+                    shown,
+                    next: Err(AppError::Workspace(reason)),
+                });
+            }
+        };
+        let planned = match planned {
+            None => return Ok(self.launch_now(shown, Workspace::CheckedOut, now)),
+            Some(planned) if !planned.changes() => {
+                return Ok(self.launch_now(shown, workspace_of(&planned), now));
+            }
+            Some(planned) => planned,
+        };
+        let path = planned.repository.path.clone();
+        let check = CheckAsk {
+            ask: GitAsk {
+                request: ids.git(GitOwner::DraftCheck),
+                queries: vec![GitQuery::Inspect(path.clone())],
+            },
+            held: vec![path],
+            worktree: planned.make.new_worktree().map(Path::to_path_buf),
+        };
+        sheet.create = Some(Create {
+            request: check.ask.request,
+            planned,
+            stage: Stage::Asked,
+        });
+        Ok(Pressed {
+            shown,
+            next: Ok(Press::Check(check)),
+        })
+    }
+
+    /// The press that launches the session at once, working in `workspace`, created at
+    /// `now`, the sheet taken; the box shows `shown`.
+    fn launch_now(&mut self, shown: Worktree, workspace: Workspace, now: u64) -> Pressed {
+        let next = match self.sheet.take() {
+            Some(sheet) => match sheet.session(workspace, now) {
+                Ok(session) => Ok(Press::Launch(sheet.launch(session))),
+                Err(error) => {
+                    self.sheet = Some(sheet);
+                    Err(error)
+                }
+            },
+            None => Err(AppError::NoDraft),
+        };
+        Pressed { shown, next }
+    }
+
+    /// Git took the fresh reading `ask`: the sheet is creating and waits for its answer and,
+    /// when `checking` is given, for the answer to that folder question.
+    pub(super) fn check_accepted(&mut self, ask: &GitAsk, checking: Option<FilesRequestId>) {
+        if let Some(create) = self.create_for(ask.request)
+            && matches!(create.stage, Stage::Asked)
+        {
+            create.stage = Stage::Reading {
+                checking,
+                parked: None,
+            };
+        }
+    }
+
+    /// Git refused the fresh reading `ask`: it is forgotten, and the sheet stays editable.
+    pub(super) fn check_refused(&mut self, ask: &GitAsk) {
+        if let Some(sheet) = self.sheet.as_mut()
+            && sheet
+                .create
+                .as_ref()
+                .is_some_and(|create| create.request == ask.request)
+        {
+            sheet.create = None;
+        }
+    }
+
+    /// Takes git's `answers` to the fresh reading `request`, `None` when the sheet does not
+    /// wait for it. While the folder answer is out the reading is parked, its answers kept;
+    /// otherwise it is checked now against `context`, as [`resume`](Self::resume) describes.
+    pub(super) fn check_answered(
+        &mut self,
+        request: GitRequestId,
+        answers: Vec<Result<GitAnswer, GitError>>,
+        context: &Context<'_>,
+        ids: &mut Ids,
+    ) -> Option<CheckOutcome> {
+        let create = self.create_for(request)?;
+        let Stage::Reading {
+            checking,
+            parked: parked @ None,
+        } = &mut create.stage
+        else {
+            return None;
+        };
+        if checking.is_some() {
+            *parked = Some(Parked {
+                answers,
+                hold: None,
+            });
+            return Some(CheckOutcome::Park {
+                repositories: vec![create.planned.repository.path.clone()],
+            });
+        }
+        self.check(answers, context, ids)
+    }
+
+    /// The router holds the repository of the parked reading with `hold` meanwhile.
+    pub(super) fn parked(&mut self, hold: GitRequestId) {
+        if let Some(Create {
+            stage:
+                Stage::Reading {
+                    parked: Some(parked),
+                    ..
+                },
+            ..
+        }) = self.sheet.as_mut().and_then(|sheet| sheet.create.as_mut())
+        {
+            parked.hold = Some(hold);
+        }
+    }
+
+    /// Takes the answer to the folder question `request`: when the Create waited for it, it
+    /// waits no more, and the hold of a reading parked meanwhile is handed out to release,
+    /// before the reading is [resumed](Self::resume).
+    pub(super) fn folder_answered(&mut self, request: FilesRequestId) -> Option<GitRequestId> {
+        let create = self.sheet.as_mut()?.create.as_mut()?;
+        let Stage::Reading { checking, parked } = &mut create.stage else {
+            return None;
+        };
+        if *checking != Some(request) {
+            return None;
+        }
+        *checking = None;
+        parked.as_ref().and_then(|parked| parked.hold)
+    }
+
+    /// Checks the parked reading now, against `context`, once the folder answer arrived:
+    /// the creating state ends, the box takes the fresh reading and is refreshed, and the git
+    /// work is handed out under an id from `ids` when the fresh plan is the same work as
+    /// pressed; otherwise the failure or the blocker shows. `None` when no reading is parked
+    /// or the folder answer is still out.
+    pub(super) fn resume(&mut self, context: &Context<'_>, ids: &mut Ids) -> Option<CheckOutcome> {
+        let create = self.sheet.as_mut()?.create.as_mut()?;
+        let Stage::Reading {
+            checking: None,
+            parked,
+        } = &mut create.stage
+        else {
+            return None;
+        };
+        let answers = parked.take()?.answers;
+        self.check(answers, context, ids)
+    }
+
+    /// Checks the Create in flight against the fresh reading `answers`, as
+    /// [`resume`](Self::resume) describes.
+    fn check(
+        &mut self,
+        answers: Vec<Result<GitAnswer, GitError>>,
+        context: &Context<'_>,
+        ids: &mut Ids,
+    ) -> Option<CheckOutcome> {
+        let sheet = self.sheet.as_mut()?;
+        let pressed = sheet.create.take()?.planned;
+        let branch = &mut sheet.settings.branch;
+        let read = branch.reread(answers);
+        let shown = refresh(branch, context);
+        let fresh = read.map(|()| branch.planned());
+        let mut run = None;
+        match fresh {
+            Err(error) => sheet.failure = Some(error),
+            Ok(Ok(Some(fresh))) if fresh.same_work(&pressed) => {
+                let request = ids.git(GitOwner::DraftCreate);
+                run = Some(DraftRun {
+                    request,
+                    steps: create_steps(&fresh),
+                });
+                sheet.create = Some(Create {
+                    request,
+                    planned: fresh,
+                    stage: Stage::Asked,
+                });
+            }
+            Ok(Ok(_)) => {
+                sheet.failure = Some(format!(
+                    "{} changed meanwhile; check the branch settings and create again",
+                    pressed.repository.name
+                ));
+            }
+            // The box shows the blocker.
+            Ok(Err(_)) => {}
+        }
+        Some(CheckOutcome::Checked { shown, run })
+    }
+
+    /// Git took `run`: the sheet is creating and waits for its outcome.
+    pub(super) fn run_accepted(&mut self, run: &DraftRun) {
+        if let Some(create) = self.create_for(run.request)
+            && matches!(create.stage, Stage::Asked)
+        {
+            create.stage = Stage::Running;
+        }
+    }
+
+    /// Git refused `run`, for `error`: the creating state ends and the failure shows.
+    pub(super) fn run_refused(&mut self, run: &DraftRun, error: &str) {
+        if let Some(sheet) = self.sheet.as_mut()
+            && sheet
+                .create
+                .as_ref()
+                .is_some_and(|create| create.request == run.request)
+        {
+            sheet.create = None;
+            sheet.failure = Some(error.to_owned());
+        }
+    }
+
+    /// Takes the outcome `result` of the git work `request`, at `now`. For the run the sheet
+    /// waits for, a failed run made nothing and shows git's reason; a run that worked hands
+    /// the session out to launch, the sheet taken, or, when the agent failed meanwhile, shows
+    /// why and hands out what the run made to undo. For the run of a sheet that was
+    /// discarded, what a run that worked made is handed out to undo; a failed one made
+    /// nothing. `None` for any other request.
+    pub(super) fn ran(
+        &mut self,
+        request: GitRequestId,
+        result: Result<(), GitError>,
+        now: u64,
+    ) -> Option<Ran> {
+        if let Some(at) = self
+            .abandoned
+            .iter()
+            .position(|(abandoned, _)| *abandoned == request)
+        {
+            let (_, planned) = self.abandoned.swap_remove(at);
+            return result.ok().map(|()| undo(&planned));
+        }
+        let mut sheet = self.sheet.take()?;
+        let waits = sheet.create.as_ref().is_some_and(|create| {
+            create.request == request && matches!(create.stage, Stage::Running)
+        });
+        let Some(create) = sheet.create.take_if(|_| waits) else {
+            self.sheet = Some(sheet);
+            return None;
+        };
+        if let Err(error) = result {
+            sheet.failure = Some(error.to_string());
+            self.sheet = Some(sheet);
+            return None;
+        }
+        let workspace = workspace_of(&create.planned);
+        // The session cannot be built when its agent failed while git worked.
+        match sheet.session(workspace, now) {
+            Ok(session) => Some(Ran::Launch(sheet.launch(session))),
+            Err(error) => {
+                sheet.failure = Some(error.to_string());
+                self.sheet = Some(sheet);
+                Some(undo(&create.planned))
+            }
+        }
+    }
+
+    /// The Create in flight of the open sheet when it is the one of `request`.
+    fn create_for(&mut self, request: GitRequestId) -> Option<&mut Create> {
+        self.sheet
+            .as_mut()?
+            .create
+            .as_mut()
+            .filter(|create| create.request == request)
+    }
+
+    /// The hold the sheet keeps on its repository while its Create waits for the answer
+    /// about the worktree folder.
+    #[cfg(test)]
+    pub(super) fn hold(&self) -> Option<GitRequestId> {
+        match &self.sheet.as_ref()?.create.as_ref()?.stage {
+            Stage::Reading {
+                parked: Some(parked),
+                ..
+            } => parked.hold,
+            Stage::Reading { parked: None, .. } | Stage::Asked | Stage::Running => None,
+        }
+    }
+
     /// The view of the sheet in `project`, offering `backends`; `None` when no sheet is open.
     pub(super) fn view(&self, project: &Project, backends: &[BackendInfo]) -> Option<DraftView> {
         let sheet = self.sheet.as_ref()?;
@@ -714,7 +1169,7 @@ impl Draft {
             review_shares: settings.review_shares(),
             warmup: sheet.warmup(),
             branch: settings.branch.view().clone(),
-            creating: sheet.creating.is_some(),
+            creating: sheet.creating(),
             failure: sheet.failure.clone(),
         })
     }
@@ -777,362 +1232,43 @@ pub(super) fn seed_branch(newest: Option<&Session>) -> BranchChoice {
     }
 }
 
-impl App {
-    /// Creates the session being prepared and selects it, once git has done its work, if any.
-    ///
-    /// The session is titled "untitled" and starts [`Idle`](Status::Idle) with the chosen
-    /// backend and auto-allow. Unless it works in a worktree it adopts the warm session and
-    /// keeps its id: once the agent has answered, the session is attached with the agent's
-    /// backend id and options, records the wanted model and effort where the agent lists them
-    /// (else the agent's current ones), gets the updates the agent reported so far, and the
-    /// values that differ from the agent's current ones are sent. Before the agent has
-    /// answered, the session records the wanted values as they are, and they are applied when
-    /// the answer arrives.
-    ///
-    /// Create goes in this order:
-    ///
-    /// 1. The draft must exist, must not be creating already, and its agent must have started.
-    /// 2. The branch box is checked again, against the sessions, settings, folders and busy
-    ///    repositories as they are now; a reason that blocks Create fails it.
-    /// 3. Checked-out mode, the existing branch the main checkout has already, and an
-    ///    orchestrator need no git work: the session is created at once, working in the
-    ///    repository as it is checked out, adopting the warm session, and
-    ///    [`Created::Session`] is returned. An orchestrator records the branch settings for its
-    ///    children, with the name trimmed.
-    /// 4. Reusing the worktree an existing branch is checked out in needs no git work either,
-    ///    and the repository is not read again: the session is created at once from what the
-    ///    sheet shows, records that worktree as its workspace
-    ///    ([`Workspace::ExistingWorktree`]), runs in it and starts afresh there under a new id,
-    ///    the warm session closed as [`discard_draft`](Self::discard_draft) closes it, and
-    ///    [`Created::Session`] is returned.
-    /// 5. Worktree and New branch mode, and an existing branch the main checkout switches to
-    ///    or that gets a new worktree, read the repository again, and [`Created::Pending`] is
-    ///    returned; the draft is creating and frozen from now on, and the repository is busy
-    ///    from the press until the git work has run. When the fresh reading arrives it
-    ///    replaces the earlier one in the box, and the box is checked against it:
-    ///    a new branch must not exist and its base must, an existing branch must still be one
-    ///    of the repository, and the work must be the same as the sheet showed (the same
-    ///    fetch, for one). A reason that blocks Create, or a reading that failed, ends the
-    ///    creating state and shows in the box. Otherwise the git work is queued, which keeps
-    ///    the repository busy until it has run: for a new branch the fetch when wanted, then
-    ///    the branch or worktree, made from `<remote>/<base>` when fetching, else from
-    ///    `<base>`; for an existing branch the switch of the main checkout to it, or the new
-    ///    worktree on it. A run git cannot queue ends the creating state with the reason.
-    ///
-    /// The head the main checkout returns to on an undo comes from that fresh reading. A
-    /// switch made outside Partitur between that reading and the git work is not seen.
-    ///
-    /// When git reports back through [`apply_git_event`](Self::apply_git_event), a failed step
-    /// made nothing: the draft stays and shows git's reason, as for an existing branch deleted
-    /// after the fresh reading. Otherwise, when its agent failed meanwhile, the session is not
-    /// created, what git made or changed is undone (a switched main checkout goes back to the
-    /// head the fresh reading saw, and an existing branch is never deleted), and the draft
-    /// stays and shows why. Otherwise the session records its workspace
-    /// ([`Workspace::NewBranch`], [`Workspace::Worktree`], [`Workspace::ExistingBranch`] or
-    /// [`Workspace::WorktreeOnExisting`]) and its save is queued; a save that then fails
-    /// leaves the session in place and arrives through
-    /// [`apply_store_event`](Self::apply_store_event). Otherwise a session in the main
-    /// checkout adopts the warm session in the repository, and a session in a new worktree
-    /// starts afresh there, under a new id: the warm session is closed as
-    /// [`discard_draft`](Self::discard_draft) closes it, and every event it still reports is
-    /// ignored. The draft is gone and the session selected. A backend error of starting it is
-    /// returned from `apply_git_event`; the session exists all the same.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::NoDraft`] when no session is being prepared, [`AppError::Workspace`]
-    /// while it is being created or with the reason the branch box blocks Create,
-    /// [`AppError::DraftFailed`] when its agent could not start and [`AppError::Git`] when the git
-    /// port cannot queue the work (in each of these cases the session is not created and the draft
-    /// stays as it was), and afterwards [`AppError::Backend`] when a choice cannot be sent; the
-    /// session is created and selected then all the same.
-    pub fn create_from_draft(&mut self) -> Result<Created, AppError> {
-        let draft = self.draft.editable_sheet()?;
-        if matches!(draft.phase, Phase::Failed(_)) {
-            return Err(AppError::DraftFailed);
-        }
-        let Some(planned) = self.planned()? else {
-            return self
-                .create_at_once(Workspace::CheckedOut)
-                .map(Created::Session);
-        };
-        if let Make::Reuse { .. } = planned.make {
-            return self
-                .create_at_once(workspace_of(&planned))
-                .map(Created::Session);
-        }
-        let worktree = planned.make.new_worktree().map(Path::to_path_buf);
-        let read = vec![GitQuery::Inspect(planned.repository.path.clone())];
-        let held = vec![planned.repository.path.clone()];
-        let request = self.git_query_holding(Work::DraftCheck { planned }, read, held)?;
-        let checking = worktree.map(|worktree| self.ask_folder_now(&worktree));
-        if let Some(draft) = self.draft.sheet.as_mut() {
-            draft.creating = Some(request);
-            draft.checking = checking;
-        }
-        Ok(Created::Pending)
-    }
-
-    /// The hold the draft keeps on its repository while its Create waits for the answer
-    /// about the worktree folder.
-    #[cfg(test)]
-    pub(super) fn draft_hold(&self) -> Option<GitRequestId> {
-        self.draft
-            .sheet
-            .as_ref()
-            .and_then(|draft| draft.checked.as_ref().map(|(_, _, _, hold)| *hold))
-    }
-
-    /// Checks the Create of the session being prepared against the fresh reading `answers`
-    /// to `request`, and queues its git work when nothing blocks it, as
-    /// [`create_from_draft`](Self::create_from_draft) describes; `pressed` is the work the
-    /// sheet showed. A reading the draft no longer waits for is ignored.
-    pub(super) fn draft_checked(
-        &mut self,
-        request: GitRequestId,
-        pressed: &Planned,
-        answers: Vec<Result<GitAnswer, GitError>>,
-    ) {
-        let Some(mut draft) = self
-            .draft
-            .sheet
-            .take_if(|draft| draft.creating == Some(request))
-        else {
-            return;
-        };
-        if draft.checking.is_some() {
-            let hold = self.git_hold(vec![pressed.repository.path.clone()]);
-            draft.checked = Some((request, pressed.clone(), answers, hold));
-            self.draft.sheet = Some(draft);
-            return;
-        }
-        draft.creating = None;
-        let read = draft.settings.branch.reread(answers);
-        self.refresh_taken(&mut draft.settings.branch);
-        let fresh = read.map(|()| draft.settings.branch.planned());
-        match fresh {
-            Err(error) => draft.failure = Some(error),
-            Ok(Ok(Some(fresh))) if fresh.same_work(pressed) => {
-                let steps = create_steps(&fresh);
-                let work = Work::DraftCreate { planned: fresh };
-                match self.git_run(work, steps) {
-                    Ok(run) => draft.creating = Some(run),
-                    Err(error) => draft.failure = Some(error.to_string()),
-                }
-            }
-            Ok(Ok(_)) => {
-                draft.failure = Some(format!(
-                    "{} changed meanwhile; check the branch settings and create again",
-                    pressed.repository.name
-                ));
-            }
-            // The box shows the blocker.
-            Ok(Err(_)) => {}
-        }
-        self.draft.sheet = Some(draft);
-    }
-
-    /// Finishes the Create of the session being prepared, whose git work for `planned` ended
-    /// with `result`, as [`create_from_draft`](Self::create_from_draft) describes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::Undo`] when the undo cannot be queued, and the
-    /// [`AppError::Backend`] errors of starting the created session.
-    pub(super) fn draft_created(
-        &mut self,
-        planned: &Planned,
-        result: Result<(), GitError>,
-    ) -> Result<(), AppError> {
-        // Cancelling turns this work into abandoned work, so a draft is waiting for it.
-        self.draft
-            .sheet
-            .take()
-            .map_or(Ok(()), |draft| self.finish_create(draft, planned, result))
-    }
-
-    /// Creates the session `draft` prepared once git ran the steps of `planned` with
-    /// `result`, or puts the draft back with the reason it failed.
-    ///
-    /// # Errors
-    ///
-    /// As [`draft_created`](Self::draft_created).
-    fn finish_create(
-        &mut self,
-        mut draft: Sheet,
-        planned: &Planned,
-        result: Result<(), GitError>,
-    ) -> Result<(), AppError> {
-        draft.creating = None;
-        if let Err(error) = result {
-            draft.failure = Some(error.to_string());
-            self.draft.sheet = Some(draft);
-            return Ok(());
-        }
-        let workspace = workspace_of(planned);
-        // The session cannot be built when its agent failed while git worked; the save itself
-        // is queued and cannot fail here.
-        match draft.session(workspace.clone(), self.clock.now()) {
-            Ok(session) => self.launch(draft, session).1,
-            Err(error) => {
-                draft.failure = Some(error.to_string());
-                self.draft.sheet = Some(draft);
-                self.undo(&planned.repository, &workspace, &planned.before)
-            }
-        }
-    }
-
-    /// Saves `session`, which `draft` prepared, selects it and starts it, returning its id
-    /// and the outcome of starting it: a session whose workspace is a worktree starts afresh
-    /// there under a new id, as [`start_fresh`](Self::start_fresh) does, and any other
-    /// session adopts the warm session.
-    fn launch(&mut self, draft: Sheet, mut session: Session) -> (SessionId, Result<(), AppError>) {
-        let fresh = session.workspace.worktree().is_some();
-        if fresh {
-            session.id = self.ids.session();
-            session.backend_session = None;
-        }
-        let id = self.save_session(session);
-        self.current = Some(id.clone());
-        // Queued before the agent starts, so git reads the head before any turn can commit.
-        let queued = self.queue_start_commit(&id);
-        let started = if fresh {
-            self.start_fresh(draft, id.clone())
-        } else {
-            self.adopt(draft)
-        };
-        (id, started.and(queued))
-    }
-
-    /// Starts the created session `id` afresh in its folder and selects it, closing the warm
-    /// session of `draft` as [`discard_draft`](Self::discard_draft) does.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::Backend`] when the warm session cannot be closed or the fresh one
-    /// cannot be requested; the session exists all the same.
-    fn start_fresh(&mut self, draft: Sheet, id: SessionId) -> Result<(), AppError> {
-        self.folders.hide(&Owner::Draft);
-        self.forget(std::slice::from_ref(&draft.id));
-        let closed = self.backend.close_session(draft.id);
-        self.live_entry(&id).transcript = TranscriptState::Loaded(Transcript::default());
-        self.current = Some(id.clone());
-        let requested = self.request_backend_session(id);
-        closed.map_err(AppError::from).and(requested)
-    }
-
-    /// Creates the session being prepared, which needs no git work, working in `workspace`,
-    /// as [`create_from_draft`](Self::create_from_draft) describes.
-    ///
-    /// # Errors
-    ///
-    /// As [`create_from_draft`](Self::create_from_draft).
-    fn create_at_once(&mut self, workspace: Workspace) -> Result<SessionId, AppError> {
-        let draft = self.draft.sheet.as_ref().ok_or(AppError::NoDraft)?;
-        let session = draft.session(workspace, self.clock.now())?;
-        let draft = self.draft.sheet.take().ok_or(AppError::NoDraft)?;
-        let (id, started) = self.launch(draft, session);
-        started.map(|()| id)
-    }
-
-    /// Adds `session` to the session list and queues its save, returning its id.
-    fn save_session(&mut self, session: Session) -> SessionId {
-        let (id, project) = (session.id.clone(), session.project.clone());
-        self.sessions.push(session);
-        self.save_sessions(&project);
-        self.refresh_tool_notes();
-        id
-    }
-
-    /// The git work Create does for the session being prepared, checked again now.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::NoDraft`] when no session is being prepared and
-    /// [`AppError::Workspace`] with the reason Create is blocked.
-    fn planned(&mut self) -> Result<Option<Planned>, AppError> {
-        let mut draft = self.draft.sheet.take().ok_or(AppError::NoDraft)?;
-        self.refresh_taken(&mut draft.settings.branch);
-        let planned = draft.settings.branch.planned();
-        self.draft.sheet = Some(draft);
-        planned.map_err(AppError::Workspace)
-    }
-
-    /// Recomputes `branch`, the box of the sheet taken out of the draft for a moment, against
-    /// what the router reads now, and shows the folder its worktree would go to, as
-    /// [`show_draft_worktree`](Self::show_draft_worktree) does.
-    fn refresh_taken(&mut self, branch: &mut Branching) {
-        let shown = branch_context(
-            &self.sessions,
-            &self.settings,
-            &self.git_queue,
-            &self.folders,
-            |context| refresh(branch, context),
-        );
-        self.show_draft_worktree(shown);
-    }
-
-    /// Goes on with the Create in flight once `request`, the question it asked when pressed,
-    /// is answered: the fresh reading it held is checked now.
-    pub(super) fn draft_folder_checked(&mut self, request: FilesRequestId) {
-        let Some(draft) = self
-            .draft
-            .sheet
-            .as_mut()
-            .filter(|draft| draft.checking == Some(request))
-        else {
-            return;
-        };
-        draft.checking = None;
-        if let Some((read, pressed, answers, hold)) = draft.checked.take() {
-            self.release(hold);
-            self.draft_checked(read, &pressed, answers);
-        }
-    }
-
-    /// Takes over the created session's warm session, as
-    /// [`create_from_draft`](Self::create_from_draft) describes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::Backend`] when a choice cannot be sent.
-    fn adopt(&mut self, draft: Sheet) -> Result<(), AppError> {
-        self.folders.hide(&Owner::Draft);
-        let id = draft.id;
-        self.live_entry(&id).transcript = TranscriptState::Loaded(Transcript::default());
-        match draft.phase {
-            Phase::Ready {
-                config, switching, ..
-            } => {
-                let model = config
-                    .iter()
-                    .find(|option| option.category == ConfigCategory::Model)
-                    .map(|option| option.id.clone());
-                self.store_config(&id, config);
-                if let Some((model, running)) = model.zip(switching.clone()) {
-                    self.live_entry(&id).unconfirmed.insert(model, running);
-                }
-                self.live_entry(&id).attached = true;
-                for update in draft.held {
-                    match update {
-                        TranscriptRecord::Title(title) => self.apply_agent_title(&id, title)?,
-                        update => self.apply_update(&id, &update)?,
-                    }
-                }
-                self.reapply_choices(&id, switching.is_some())
-            }
-            Phase::Loading | Phase::Failed(_) => {
-                self.requests
-                    .pending
-                    .insert(draft.request, (id, Request::Create));
-                Ok(())
-            }
-        }
+/// What `planned` made, handed out to undo.
+fn undo(planned: &Planned) -> Ran {
+    Ran::Undo {
+        repository: planned.repository.clone(),
+        workspace: workspace_of(planned),
+        before: planned.before.clone(),
     }
 }
 
 impl Sheet {
-    /// Applies `event` of the warm session, as [`App::apply_event`] describes, and returns
+    /// Whether the sheet's Create is in flight: git took its fresh reading or its run.
+    fn creating(&self) -> bool {
+        self.create
+            .as_ref()
+            .is_some_and(|create| !matches!(create.stage, Stage::Asked))
+    }
+
+    /// The launch of `session`, which this sheet prepared, taking over its warm session.
+    fn launch(self, session: Session) -> Launch {
+        let agent = match self.phase {
+            Phase::Ready {
+                config, switching, ..
+            } => Some(Agent { config, switching }),
+            Phase::Loading | Phase::Failed(_) => None,
+        };
+        Launch {
+            session,
+            warm: WarmSession {
+                id: self.id,
+                request: self.request,
+                agent,
+                held: self.held,
+            },
+        }
+    }
+
+    /// Applies `event` of the warm session, as the router's `apply_event` describes, and returns
     /// the model to set on the warm session: the wanted one, when the agent answered the create
     /// on another model but lists the wanted one.
     fn apply(&mut self, event: BackendEvent) -> Option<ConfigValueId> {

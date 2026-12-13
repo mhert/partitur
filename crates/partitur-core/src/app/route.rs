@@ -11,5 +11,4 @@ mod review;
 mod settings_dialog;
 mod updates;
 
-pub(super) use draft::branch_context;
 pub(super) use prompt_drafts::saved as saved_drafts;

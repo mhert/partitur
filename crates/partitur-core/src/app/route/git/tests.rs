@@ -12,7 +12,8 @@ fn after(request: GitRequestId) -> GitRequestId {
     GitRequestId(request.0 + 1)
 }
 
-/// A reading for the delete sheet of a session.
+/// A reading for the delete sheet of a session. The variant is an arbitrary read-only work,
+/// chosen only as an example.
 fn reading() -> Work {
     Work::CleanupCheck {
         session: SessionId::new(),

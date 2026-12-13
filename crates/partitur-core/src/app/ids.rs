@@ -45,6 +45,10 @@ pub(super) enum GitOwner {
     ReviewLoad,
     /// The reading of the repositories the branch box of the new-session sheet applies to.
     DraftInspect,
+    /// The fresh reading of the repository a Create of the new-session sheet asks for.
+    DraftCheck,
+    /// The git work of a Create of the new-session sheet.
+    DraftCreate,
 }
 
 /// The last id drawn of each kind of request, and the owners of the files and git requests not
