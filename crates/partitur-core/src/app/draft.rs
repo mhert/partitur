@@ -161,7 +161,7 @@ struct Parked {
     hold: Option<GitRequestId>,
 }
 
-/// What creating the session from the sheet did.
+/// What `create_from_draft` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Created {
     /// The session was created and selected.
@@ -246,6 +246,20 @@ pub(super) enum Press {
     Launch(Launch),
     /// Ask git for the fresh reading.
     Check(CheckAsk),
+}
+
+/// What the answer to a folder question means for the Create.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum FolderAnswered {
+    /// The Create did not wait for this answer, or no reading is parked.
+    Nothing,
+    /// The awaited answer arrived and a reading is parked: release `hold` when there is one,
+    /// then resume the reading.
+    Resume {
+        /// The hold of the parked reading, `None` when it was never recorded.
+        hold: Option<GitRequestId>,
+    },
 }
 
 /// What came of a fresh reading.
@@ -978,18 +992,23 @@ impl Draft {
     }
 
     /// Takes the answer to the folder question `request`: when the Create waited for it, it
-    /// waits no more, and the hold of a reading parked meanwhile is handed out to release,
-    /// before the reading is [resumed](Self::resume).
-    pub(super) fn folder_answered(&mut self, request: FilesRequestId) -> Option<GitRequestId> {
-        let create = self.sheet.as_mut()?.create.as_mut()?;
+    /// waits no more, and when a reading is parked meanwhile, it is to be
+    /// [resumed](Self::resume) after its hold, if one was recorded, is released.
+    pub(super) fn folder_answered(&mut self, request: FilesRequestId) -> FolderAnswered {
+        let Some(create) = self.sheet.as_mut().and_then(|sheet| sheet.create.as_mut()) else {
+            return FolderAnswered::Nothing;
+        };
         let Stage::Reading { checking, parked } = &mut create.stage else {
-            return None;
+            return FolderAnswered::Nothing;
         };
         if *checking != Some(request) {
-            return None;
+            return FolderAnswered::Nothing;
         }
         *checking = None;
-        parked.as_ref().and_then(|parked| parked.hold)
+        match parked {
+            Some(parked) => FolderAnswered::Resume { hold: parked.hold },
+            None => FolderAnswered::Nothing,
+        }
     }
 
     /// Checks the parked reading now, against `context`, once the folder answer arrived:

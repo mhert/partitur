@@ -15,8 +15,8 @@ use std::path::Path;
 
 use crate::GitEvent;
 use crate::app::draft::{
-    CheckOutcome, Created, Discarded, Place, Press, Ran, Rewarm, Seed, Warm, Worktree, newest,
-    seed_branch,
+    CheckOutcome, Created, Discarded, FolderAnswered, Place, Press, Ran, Rewarm, Seed, Warm,
+    Worktree, newest, seed_branch,
 };
 use crate::app::folders::{Folders, Owner};
 use crate::app::git_queue::GitQueue;
@@ -401,10 +401,12 @@ impl App {
     /// Goes on with the Create in flight once `request`, the question it asked when pressed,
     /// is answered: the fresh reading it held is checked now.
     pub(in crate::app) fn draft_folder_checked(&mut self, request: FilesRequestId) {
-        let Some(hold) = self.draft.folder_answered(request) else {
+        let FolderAnswered::Resume { hold } = self.draft.folder_answered(request) else {
             return;
         };
-        self.release(hold);
+        if let Some(hold) = hold {
+            self.release(hold);
+        }
         let resumed = branch_context(
             &self.sessions,
             &self.settings,

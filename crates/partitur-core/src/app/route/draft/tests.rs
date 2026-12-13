@@ -1478,6 +1478,38 @@ fn a_seeded_model_is_set_on_the_warm_session_when_the_agent_answers() {
 }
 
 #[test]
+fn the_wanted_model_is_still_set_when_the_agent_answers_during_a_create() {
+    let dir = project_dir(&["api"]);
+    let project = discovered(dir.path());
+    let (backends, _) = single_claude();
+    let seed = seeded(&project, "opus", "xhigh");
+    let mut fixture = stored_fixture(&project, &[seed], backends, "claude");
+    let api = repo_path(&dir, "api");
+    fixture.git.add_repository(api.clone(), api_info(&api));
+    fixture
+        .app
+        .prepare_session(project.id.clone(), Scope::Repository(api_id()))
+        .unwrap();
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+    fixture.app.draft_mode(BranchMode::NewBranch).unwrap();
+    fixture.app.draft_branch("feat/x".into()).unwrap();
+    fixture.app.draft_fetch(false).unwrap();
+    let warm = create_pending(&mut fixture);
+    let calls = fixture.backend.calls().len();
+
+    answer(&mut fixture, agent_options("sonnet"));
+
+    assert_eq!(
+        fixture.backend.calls()[calls..],
+        [set(&warm, "model", "opus")]
+    );
+    assert!(the_session_is_being_created(
+        fixture.app.draft_model(value("sonnet"))
+    ));
+    assert_eq!(fixture.backend.calls().len(), calls + 1);
+}
+
+#[test]
 fn creating_while_the_model_is_on_its_way_applies_the_effort_with_its_options() {
     let (_dir, mut fixture, project, draft) = seeded_opus_answered_on_sonnet();
     let calls = fixture.backend.calls().len();

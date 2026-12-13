@@ -101,7 +101,8 @@
 //! an owner too: `Work` for a request queued at the git port for the work `GitWork` records,
 //! `Hold` for a hold of the queue, and a component's own owner for a request that component
 //! asked, which takes the answer itself: `Reports` of `WorkspaceReports`, `StartCommit` and
-//! `ReviewRequest` of `ReviewFlow`, and `ReviewLoad` of `ReviewTab`. The entry leaves in one
+//! `ReviewRequest` of `ReviewFlow`, `ReviewLoad` of `ReviewTab`, and `DraftInspect`, `DraftCheck`
+//! and `DraftCreate` of `Draft`. The entry leaves in one
 //! of two ways: `apply_git_event` takes it when the answer arrives, or the router forgets it
 //! for a request the port refused and for a hold when it is released. An answer for an id
 //! without an entry is dropped.
@@ -2603,6 +2604,7 @@ impl App {
             session.id = self.ids.session();
             session.backend_session = None;
         }
+        // The save itself is queued and cannot fail here.
         let id = self.save_session(session);
         self.current = Some(id.clone());
         // Queued before the agent starts, so git reads the head before any turn can commit.

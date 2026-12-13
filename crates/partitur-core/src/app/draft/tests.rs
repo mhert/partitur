@@ -1491,7 +1491,10 @@ fn a_reading_the_sheet_does_not_wait_for_gives_nothing() {
         None
     );
     assert_eq!(none.resume(&idle, &mut ids), None);
-    assert_eq!(none.folder_answered(FilesRequestId(1)), None);
+    assert_eq!(
+        none.folder_answered(FilesRequestId(1)),
+        FolderAnswered::Nothing
+    );
 
     let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
     let check = pressed_check(&mut draft, &idle, &mut ids, None);
@@ -1531,10 +1534,18 @@ fn a_reading_is_parked_until_the_folder_answer() {
         draft.check_answered(check.ask.request, read(info()), &idle, &mut ids),
         None
     );
-    assert_eq!(draft.folder_answered(FilesRequestId(8)), None);
+    assert_eq!(
+        draft.folder_answered(FilesRequestId(8)),
+        FolderAnswered::Nothing
+    );
     assert_eq!(draft.hold(), Some(GitRequestId(90)));
 
-    assert_eq!(draft.folder_answered(asked), Some(GitRequestId(90)));
+    assert_eq!(
+        draft.folder_answered(asked),
+        FolderAnswered::Resume {
+            hold: Some(GitRequestId(90))
+        }
+    );
     let checked = draft.resume(&idle, &mut ids);
 
     let Some(CheckOutcome::Checked {
@@ -1549,7 +1560,95 @@ fn a_reading_is_parked_until_the_folder_answer() {
     assert_eq!(draft.hold(), None);
     // It is checked once.
     assert_eq!(draft.resume(&idle, &mut ids), None);
-    assert_eq!(draft.folder_answered(asked), None);
+    assert_eq!(draft.folder_answered(asked), FolderAnswered::Nothing);
+}
+
+#[test]
+fn a_parked_reading_without_a_recorded_hold_is_still_resumed() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let asked = FilesRequestId(7);
+    let check = pressed_check(&mut draft, &idle, &mut ids, Some(asked));
+    let parked = draft.check_answered(check.ask.request, read(info()), &idle, &mut ids);
+    assert!(matches!(parked, Some(CheckOutcome::Park { .. })));
+    assert_eq!(draft.hold(), None);
+
+    assert_eq!(
+        draft.folder_answered(asked),
+        FolderAnswered::Resume { hold: None }
+    );
+    let checked = draft.resume(&idle, &mut ids);
+
+    assert!(matches!(
+        checked,
+        Some(CheckOutcome::Checked { run: Some(_), .. })
+    ));
+}
+
+#[test]
+fn a_model_set_for_an_option_the_agent_no_longer_lists_changes_nothing() {
+    let project = project();
+    let (mut draft, warm) = ready(&project, &mut Ids::new());
+    let models = model("fast", &["fast", "opus", "sonnet"]);
+
+    draft.model_changed(&SetModel {
+        session: warm.session.clone(),
+        option: ConfigId::new("gone"),
+        value: value("opus"),
+    });
+
+    assert_eq!(view(&draft, &project).model, offered(&models, "fast"));
+    assert_eq!(sheet(&draft).settings.model, None);
+}
+
+#[test]
+fn a_late_acceptance_of_a_refused_reading_does_not_start_creating() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let pressed = draft.press(&idle, NOW, &mut ids).unwrap();
+    let Ok(Press::Check(check)) = pressed.next else {
+        panic!("a fresh reading: {pressed:?}");
+    };
+    draft.check_refused(&check.ask);
+
+    draft.check_accepted(&check.ask, None);
+
+    assert!(!view(&draft, &project).creating);
+    assert_eq!(
+        draft.check_answered(check.ask.request, read(info()), &idle, &mut ids),
+        None
+    );
+}
+
+#[test]
+fn a_refusal_for_another_request_leaves_the_asked_reading_in_place() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut ids = Ids::new();
+    let (mut draft, _warm) = api_opened(&project, worktree_choice(), &mut ids);
+    let pressed = draft.press(&idle, NOW, &mut ids).unwrap();
+    let Ok(Press::Check(check)) = pressed.next else {
+        panic!("a fresh reading: {pressed:?}");
+    };
+    let mut other = check.ask.clone();
+    other.request = GitRequestId(check.ask.request.0 + 100);
+
+    draft.check_refused(&other);
+    draft.check_accepted(&check.ask, None);
+
+    assert!(view(&draft, &project).creating);
+    assert!(
+        draft
+            .check_answered(check.ask.request, read(info()), &idle, &mut ids)
+            .is_some()
+    );
 }
 
 #[test]
@@ -1562,7 +1661,7 @@ fn a_folder_answer_before_the_reading_parks_nothing() {
     let asked = FilesRequestId(7);
     let check = pressed_check(&mut draft, &idle, &mut ids, Some(asked));
 
-    assert_eq!(draft.folder_answered(asked), None);
+    assert_eq!(draft.folder_answered(asked), FolderAnswered::Nothing);
     assert_eq!(draft.resume(&idle, &mut ids), None);
     let checked = draft.check_answered(check.ask.request, read(info()), &idle, &mut ids);
 
@@ -1964,7 +2063,7 @@ fn discarding_while_parked_hands_out_the_hold() {
         })
     );
     assert_eq!(draft.hold(), None);
-    assert_eq!(draft.folder_answered(asked), None);
+    assert_eq!(draft.folder_answered(asked), FolderAnswered::Nothing);
     assert_eq!(draft.resume(&idle, &mut ids), None);
 }
 
