@@ -4505,3 +4505,471 @@ fn a_fresh_worktree_session_from_the_sheet_has_its_projects_note() {
     assert_ne!(fresh, warm);
     assert_eq!(notes.note(&fresh).as_deref(), Some(CLAUDE_NOTE));
 }
+
+// What a refusal or a cancel leaves behind: no owner of a git request, no busy repository.
+
+/// Nothing is waiting for git's answer, no request has an owner and `repository` is not busy.
+fn left_nothing(fixture: &Fixture, repository: &Path) -> bool {
+    fixture.git.waiting() == 0
+        && fixture.app.ids.owns_no_git()
+        && !fixture.app.git_queue.is_busy(repository)
+}
+
+/// The number of times git was asked to read a repository.
+fn readings(fixture: &Fixture) -> usize {
+    fixture
+        .git
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, GitCall::Inspect(_)))
+        .count()
+}
+
+/// The number of times git was asked to add a worktree.
+fn worktrees_added(fixture: &Fixture) -> usize {
+    fixture
+        .git
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, GitCall::AddWorktree { .. }))
+        .count()
+}
+
+/// A project with the repositories `api` and `web`, the sheet opened for `api` and git's
+/// answer applied, on the backends `a` and `b`.
+fn api_and_web_draft() -> (TempDir, Fixture, PathBuf) {
+    let dir = project_dir(&["api", "web"]);
+    let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
+    let project = fixture.open(dir.path());
+    for name in ["api", "web"] {
+        let path = repo_path(&dir, name);
+        fixture.git.add_repository(path.clone(), api_info(&path));
+    }
+    fixture
+        .app
+        .prepare_session(project, Scope::Repository(api_id()))
+        .unwrap();
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+    let api = repo_path(&dir, "api");
+    (dir, fixture, api)
+}
+
+#[test]
+fn a_backend_the_port_cannot_close_the_warm_session_for_leaves_the_sheet_and_no_owner() {
+    let (_dir, mut fixture, api) = api_and_web_draft();
+    let view = fixture.app.draft();
+    let calls = fixture.git.calls();
+
+    fixture.backend.fail_next_call();
+    let failed = fixture.app.draft_backend(backend_id("b"));
+
+    assert!(matches!(failed, Err(AppError::Backend(_))));
+    assert_eq!(fixture.app.draft(), view);
+    assert_eq!(fixture.git.calls(), calls);
+    assert!(left_nothing(&fixture, &api));
+    // The sheet is still the one it was.
+    fixture.app.draft_mode(BranchMode::Worktree).unwrap();
+    fixture.app.draft_branch("feat/x".into()).unwrap();
+    assert!(can_create(&fixture));
+}
+
+#[test]
+fn a_scope_the_port_cannot_close_the_warm_session_for_still_asks_git_for_its_repositories() {
+    let (dir, mut fixture, api) = api_and_web_draft();
+    let web = repo_path(&dir, "web");
+    let view = fixture.app.draft();
+
+    fixture.backend.fail_next_call();
+    let failed = fixture.app.draft_scope(
+        Scope::Repository(RepositoryId::try_from("web").unwrap()),
+        false,
+    );
+
+    assert!(matches!(failed, Err(AppError::Backend(_))));
+    assert_eq!(fixture.app.draft(), view);
+    // The new scope's repository was asked of git all the same.
+    assert_eq!(fixture.git.calls().last(), Some(&GitCall::Inspect(web)));
+    assert_eq!(fixture.git.waiting(), 1);
+
+    // Its answer is ignored: the sheet is still the `api` sheet, and nothing is left waiting.
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+    assert_eq!(fixture.app.draft(), view);
+    assert!(left_nothing(&fixture, &api));
+}
+
+#[test]
+fn a_model_the_backend_refuses_leaves_the_sheet_of_a_repository_and_no_owner() {
+    let (_dir, mut fixture, api) = api_and_web_draft();
+    let models = model("fast", &["fast", "opus"]);
+    answer(&mut fixture, vec![models.clone()]);
+    let view = fixture.app.draft();
+    let calls = fixture.backend.calls();
+
+    fixture.backend.fail_next_call();
+    let failed = fixture.app.draft_model(value("opus"));
+
+    assert!(matches!(failed, Err(AppError::Backend(_))));
+    assert_eq!(fixture.app.draft(), view);
+    assert_eq!(fixture.app.draft().unwrap().model, offered(&models, "fast"));
+    assert_eq!(fixture.backend.calls().len(), calls.len() + 1);
+    assert!(left_nothing(&fixture, &api));
+}
+
+#[test]
+fn a_create_whose_reading_git_refuses_leaves_the_sheet_editable_and_no_owner() {
+    let (_dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
+    let view = fixture.app.draft();
+    fixture.git.refuse_next_request();
+
+    let refused = fixture.app.create_from_draft();
+
+    assert!(matches!(
+        refused,
+        Err(AppError::Git(GitError::Unavailable(_)))
+    ));
+    assert_eq!(fixture.app.draft(), view);
+    assert!(left_nothing(&fixture, &api));
+    assert!(fixture.app.folders.shows(&Owner::Draft));
+    // The sheet is editable and can be created from after all.
+    fixture.app.draft_branch("feat/y".into()).unwrap();
+    assert_eq!(fixture.app.create_from_draft().unwrap(), Created::Pending);
+    answer_files(&mut fixture);
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+    assert_eq!(fixture.app.draft(), None);
+    assert!(!no_sessions(&fixture));
+    assert!(left_nothing(&fixture, &api));
+}
+
+#[test]
+fn a_run_git_refuses_ends_the_creating_state_with_the_reason_and_no_owner() {
+    let (_dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
+    create_pending(&mut fixture);
+    let read = fixture.git.answer();
+    fixture.git.refuse_next_request();
+
+    for event in read {
+        fixture.app.apply_git_event(event).unwrap();
+    }
+
+    let draft = fixture.app.draft().unwrap();
+    assert!(!draft.creating);
+    assert!(draft.failure.unwrap().contains("unavailable"));
+    assert!(left_nothing(&fixture, &api));
+    assert_eq!(worktrees_added(&fixture), 0);
+    assert!(no_sessions(&fixture));
+    // The sheet is editable again.
+    fixture.app.draft_branch("feat/y".into()).unwrap();
+    assert_eq!(failure(&fixture), None);
+    assert!(can_create(&fixture));
+}
+
+#[test]
+fn cancelling_while_the_repository_is_read_again_ignores_the_answer_and_leaves_no_owner() {
+    let (_dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
+    create_pending(&mut fixture);
+    assert!(fixture.app.git_queue.is_busy(&api));
+
+    fixture.app.discard_draft().unwrap();
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+
+    assert_eq!(fixture.app.draft(), None);
+    assert!(nothing_run(&fixture));
+    assert!(left_nothing(&fixture, &api));
+    assert!(no_sessions(&fixture));
+}
+
+#[test]
+fn cancelling_while_the_folder_is_asked_about_releases_the_hold() {
+    let (_dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
+    assert_eq!(fixture.app.create_from_draft().unwrap(), Created::Pending);
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+    assert!(fixture.app.draft_hold().is_some());
+    assert!(fixture.app.git_queue.is_busy(&api));
+
+    fixture.app.discard_draft().unwrap();
+
+    assert!(left_nothing(&fixture, &api));
+    answer_files(&mut fixture);
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+    assert!(nothing_run(&fixture));
+    assert!(left_nothing(&fixture, &api));
+    assert_eq!(fixture.app.draft(), None);
+    assert!(!fixture.app.folders.shows(&Owner::Draft));
+}
+
+#[test]
+fn cancelling_while_git_runs_undoes_what_it_made_once_it_ran_and_leaves_no_owner() {
+    let (dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
+    create_running(&mut fixture);
+
+    fixture.app.discard_draft().unwrap();
+    // The repository stays busy until the work has run and been undone.
+    assert!(fixture.app.git_queue.is_busy(&api));
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+
+    let path = repo_path(&dir, "api-wt/feat/x");
+    assert!(fixture.git.calls().ends_with(&worktree_steps(&api, &path)));
+    assert_eq!(fixture.git.repository(&api).unwrap(), api_info(&api));
+    assert!(left_nothing(&fixture, &api));
+    assert!(no_sessions(&fixture));
+}
+
+#[test]
+fn cancelling_while_a_run_fails_undoes_nothing_and_leaves_no_owner() {
+    let (_dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
+    fixture.git.fail_next(GitOp::AddWorktree, &api);
+    create_running(&mut fixture);
+
+    fixture.app.discard_draft().unwrap();
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+
+    assert!(!fixture.git.calls().iter().any(|call| matches!(
+        call,
+        GitCall::RemoveWorktree { .. } | GitCall::DeleteBranch { .. }
+    )));
+    assert!(left_nothing(&fixture, &api));
+    assert!(no_sessions(&fixture));
+}
+
+/// Cancels the Create of an `api` worktree session at `stage`, opens a new sheet, lets the
+/// old Create's answers arrive first and returns the fixture once everything has answered.
+/// `fail` makes git's run fail.
+fn cancelled_and_reopened(stage: &str, fail: bool) -> (TempDir, Fixture, PathBuf) {
+    let (dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
+    if fail {
+        fixture.git.fail_next(GitOp::AddWorktree, &api);
+    }
+    if stage == "reading" {
+        create_pending(&mut fixture);
+    } else {
+        create_running(&mut fixture);
+    }
+    fixture.app.discard_draft().unwrap();
+    let old = fixture.git.answer();
+    let project = project_of(&fixture);
+    fixture
+        .app
+        .prepare_session(project, Scope::Repository(api_id()))
+        .unwrap();
+    let loading = fixture.app.draft().unwrap();
+
+    for event in old {
+        fixture.app.apply_git_event(event).unwrap();
+    }
+
+    // The old answers did not reach the new sheet.
+    let draft = fixture.app.draft().unwrap();
+    assert!(!draft.creating);
+    assert_eq!(draft.failure, None);
+    assert_eq!(draft.branch.loading, loading.branch.loading);
+    assert_eq!(draft.branch.mode, loading.branch.mode);
+    assert!(no_sessions(&fixture));
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+    (dir, fixture, api)
+}
+
+#[test]
+fn a_new_sheet_is_not_touched_by_the_answer_of_the_reading_of_an_old_create() {
+    let (_dir, fixture, api) = cancelled_and_reopened("reading", false);
+
+    let draft = fixture.app.draft().unwrap();
+    assert!(!draft.branch.loading);
+    assert!(!draft.creating);
+    assert_eq!(draft.failure, None);
+    assert!(nothing_run(&fixture));
+    assert!(left_nothing(&fixture, &api));
+}
+
+#[test]
+fn a_new_sheet_is_not_touched_by_the_answer_of_the_run_of_an_old_create() {
+    let (dir, fixture, api) = cancelled_and_reopened("run", false);
+
+    let draft = fixture.app.draft().unwrap();
+    assert!(!draft.creating);
+    assert_eq!(draft.failure, None);
+    let path = repo_path(&dir, "api-wt/feat/x");
+    // The old run was undone, whatever the new sheet read meanwhile.
+    let calls = fixture.git.calls();
+    for step in worktree_steps(&api, &path) {
+        assert!(calls.contains(&step), "{calls:?}");
+    }
+    assert!(left_nothing(&fixture, &api));
+    assert!(no_sessions(&fixture));
+}
+
+#[test]
+fn a_new_sheet_is_not_touched_by_the_failed_run_of_an_old_create() {
+    let (_dir, fixture, api) = cancelled_and_reopened("run", true);
+
+    let draft = fixture.app.draft().unwrap();
+    assert!(!draft.creating);
+    assert_eq!(draft.failure, None);
+    assert!(left_nothing(&fixture, &api));
+}
+
+/// Presses Create on an `api` worktree sheet and lets the folder answer and the fresh reading
+/// arrive, the folder first when `folder_first`; returns the fixture with the git work
+/// queued.
+fn created_with_the_answers(folder_first: bool) -> (TempDir, Fixture, PathBuf) {
+    let (dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
+    let before = readings(&fixture);
+    assert_eq!(fixture.app.create_from_draft().unwrap(), Created::Pending);
+    assert!(fixture.app.git_queue.is_busy(&api));
+    let read = |fixture: &mut Fixture| {
+        for event in fixture.git.answer() {
+            fixture.app.apply_git_event(event).unwrap();
+        }
+    };
+    if folder_first {
+        answer_files(&mut fixture);
+        assert!(fixture.app.git_queue.is_busy(&api));
+        assert!(fixture.app.draft().unwrap().creating);
+        read(&mut fixture);
+    } else {
+        read(&mut fixture);
+        assert!(fixture.app.git_queue.is_busy(&api));
+        assert!(fixture.app.draft().unwrap().creating);
+        assert_eq!(worktrees_added(&fixture), 0);
+        answer_files(&mut fixture);
+    }
+    // The reading was taken once, and the work is queued and has not been answered.
+    assert_eq!(readings(&fixture), before + 1);
+    assert_eq!(fixture.git.waiting(), 1);
+    assert!(fixture.app.git_queue.is_busy(&api));
+    assert!(fixture.app.draft().unwrap().creating);
+    (dir, fixture, api)
+}
+
+#[test]
+fn the_folder_answer_before_the_reading_creates_after_checking_once() {
+    let (_dir, mut fixture, api) = created_with_the_answers(true);
+    let before = readings(&fixture);
+
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+
+    assert_eq!(worktrees_added(&fixture), 1);
+    assert_eq!(readings(&fixture), before);
+    assert_eq!(fixture.app.draft(), None);
+    assert!(!no_sessions(&fixture));
+    assert!(left_nothing(&fixture, &api));
+}
+
+#[test]
+fn the_reading_before_the_folder_answer_creates_after_checking_once() {
+    let (_dir, mut fixture, api) = created_with_the_answers(false);
+    let before = readings(&fixture);
+
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+
+    assert_eq!(worktrees_added(&fixture), 1);
+    assert_eq!(readings(&fixture), before);
+    assert_eq!(fixture.app.draft(), None);
+    assert!(!no_sessions(&fixture));
+    assert!(left_nothing(&fixture, &api));
+}
+
+#[test]
+fn an_agent_that_fails_while_git_works_creates_nothing_undoes_and_leaves_no_owner() {
+    let (dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
+    create_running(&mut fixture);
+    fail_warm_up(&mut fixture);
+
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+
+    let path = repo_path(&dir, "api-wt/feat/x");
+    assert!(fixture.git.calls().ends_with(&worktree_steps(&api, &path)));
+    assert_eq!(fixture.git.repository(&api).unwrap(), api_info(&api));
+    assert_eq!(
+        failure(&fixture).as_deref(),
+        Some("the agent did not start; pick another backend or cancel")
+    );
+    assert!(!fixture.app.draft().unwrap().creating);
+    assert!(no_sessions(&fixture));
+    assert_eq!(fixture.app.current_session(), None);
+    assert!(left_nothing(&fixture, &api));
+}
+
+#[test]
+fn a_run_that_fails_made_nothing_and_leaves_the_sheet_editable_and_no_owner() {
+    let (_dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
+    fixture.git.fail_next(GitOp::AddWorktree, &api);
+    create_running(&mut fixture);
+
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+
+    let draft = fixture.app.draft().unwrap();
+    assert!(!draft.creating);
+    assert!(draft.failure.unwrap().contains("worktree add"));
+    assert!(!fixture.git.calls().iter().any(|call| matches!(
+        call,
+        GitCall::RemoveWorktree { .. } | GitCall::DeleteBranch { .. }
+    )));
+    assert!(no_sessions(&fixture));
+    assert!(left_nothing(&fixture, &api));
+    fixture.app.draft_branch("feat/y".into()).unwrap();
+    assert_eq!(failure(&fixture), None);
+}
+
+#[test]
+fn answers_for_a_replaced_sheet_are_ignored_and_leave_nothing_waiting() {
+    let (_dir, mut fixture, api) = api_draft();
+    let old_inspect = fixture.git.answer();
+    let (request, old_warm) = warm_up(&fixture.backend);
+    let project = project_of(&fixture);
+    fixture
+        .app
+        .prepare_session(project, Scope::Repository(api_id()))
+        .unwrap();
+    let view = fixture.app.draft();
+    let calls = fixture.backend.calls();
+
+    for event in old_inspect {
+        fixture.app.apply_git_event(event).unwrap();
+    }
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionCreated {
+            request,
+            session: old_warm.clone(),
+            backend_session: BackendSessionId::new("late"),
+            config: vec![model("sonnet", &["sonnet"])],
+        })
+        .unwrap();
+    send(&mut fixture, &old_warm, AgentUpdate::Notice("late".into()));
+    fixture
+        .app
+        .apply_event(BackendEvent::RequestFailed {
+            request,
+            session: old_warm,
+            error: SessionFailure::RequestFailed("late".into()),
+        })
+        .unwrap();
+
+    assert_eq!(fixture.app.draft(), view);
+    assert_eq!(fixture.backend.calls(), calls);
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+    assert!(left_nothing(&fixture, &api));
+}
+
+#[test]
+fn answers_for_a_discarded_sheet_are_ignored_and_leave_nothing_waiting() {
+    let (_dir, mut fixture, api) = api_draft();
+    let (request, warm) = warm_up(&fixture.backend);
+    fixture.app.discard_draft().unwrap();
+    let calls = fixture.backend.calls();
+
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionCreated {
+            request,
+            session: warm,
+            backend_session: BackendSessionId::new("late"),
+            config: Vec::new(),
+        })
+        .unwrap();
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+
+    assert_eq!(fixture.app.draft(), None);
+    assert_eq!(fixture.backend.calls(), calls);
+    assert!(left_nothing(&fixture, &api));
+}

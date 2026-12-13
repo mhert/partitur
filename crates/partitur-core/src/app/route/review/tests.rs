@@ -2388,8 +2388,8 @@ mod load {
         let events = family.fixture.git.answer();
         let request = only_request(&events);
 
-        // An answer reaches the tab by its request alone; one of a request the tab's load does
-        // not wait for is dropped.
+        // The router hands an answer to the owner of its request; a request nobody owns is
+        // dropped there, and the tab's load stays as it was.
         family
             .fixture
             .app

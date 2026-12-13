@@ -93,8 +93,9 @@
 //!
 //! Every request id comes from one allocator, `Ids`, which `App` owns and hands to components by
 //! `&mut`. It keeps one sequence per kind of id and also hands out new session ids
-//! (`Ids::session`), project ids (`Ids::project`) and review ids (`Ids::review`), which are random; that keeps
-//! randomness out of the components and lets a direct test see which ids a component took. `Ids` records
+//! (`Ids::session`), project ids (`Ids::project`) and review ids (`Ids::review`), which are
+//! random; that keeps randomness out of the components and lets a direct test see which ids a
+//! component took. `Ids` records
 //! the owner of each files request id it draws and gives it back once, when the answer
 //! arrives, so the router hands the answer to that owner alone (rule 7). A git request id has
 //! an owner too: `Work` for a request queued at the git port for the work `GitWork` records,

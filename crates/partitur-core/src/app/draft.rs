@@ -801,7 +801,7 @@ impl App {
     fn launch(&mut self, draft: Draft, mut session: Session) -> (SessionId, Result<(), AppError>) {
         let fresh = session.workspace.worktree().is_some();
         if fresh {
-            session.id = SessionId::new();
+            session.id = self.ids.session();
             session.backend_session = None;
         }
         let id = self.save_session(session);
@@ -1066,7 +1066,7 @@ impl App {
     /// Starts a warm session under a new id for `settings` and makes it the draft. A
     /// create the backend cannot queue fails the draft.
     fn warm_up(&mut self, settings: Settings) {
-        let id = SessionId::new();
+        let id = self.ids.session();
         let request = self.next_request();
         let queued = self.backend.new_session(
             request,
