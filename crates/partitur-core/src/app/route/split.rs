@@ -481,8 +481,9 @@ impl App {
     }
 
     /// Finishes the approval `ran` hands out once its git work has run, as
-    /// [`approve_proposal`](Self::approve_proposal) describes: when a step failed, or the orchestrator was deleted or archived meanwhile,
-    /// what the run made is undone, else the children start.
+    /// [`approve_proposal`](Self::approve_proposal) describes: when a step failed, or the
+    /// orchestrator was deleted or archived meanwhile, what the run made is undone, else the
+    /// children start.
     ///
     /// # Errors
     ///

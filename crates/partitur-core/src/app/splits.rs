@@ -251,7 +251,11 @@ struct Card {
     session: SessionId,
     /// What git answered about each child repository read so far, by folder.
     reads: HashMap<PathBuf, RepoState>,
-    /// The git request of the approval in flight, `None` while none is.
+    /// The git request of the approval's fresh reading, set when git accepted that reading and
+    /// kept until the approval ends, `None` while no approval is in flight. While the run is
+    /// out, under a request of its own that only `approvals` knows, it still names the
+    /// reading's request, which no approval answers to any more; it then only says that the
+    /// card is approving.
     approving: Option<GitRequestId>,
     /// Why the last approval failed.
     error: Option<String>,
@@ -501,9 +505,10 @@ impl Splits {
         }
     }
 
-    /// Drops the card of `proposal`, with the readings it waits for and its approval, unless
-    /// that runs, and hands out the hold of the fresh reading its approval parked, to be
-    /// released. A run whose card is gone still hands out what it made once it has run.
+    /// Drops the card of `proposal`, with the readings it waits for and its approval, and hands
+    /// out the hold of the fresh reading its approval parked, to be released. A run is spared:
+    /// the card does not name its request, so dropping the card's approval never reaches it,
+    /// and a run whose card is gone still hands out what it made once it has run.
     pub(super) fn forget(&mut self, proposal: &ProposalId) -> Option<GitRequestId> {
         self.readings
             .retain(|_, reading| reading.proposal != *proposal);
@@ -932,7 +937,10 @@ impl Splits {
     /// proposal's repositories are read again by the next check. The approval it drops must
     /// hold no parked reading: a hold leaves with [`folder_answered`](Self::folder_answered)
     /// or with [`forget`](Self::forget), and every caller ends an approval that is read, ran or
-    /// is already gone.
+    /// is already gone. A newer approval of the same proposal cannot be parked when an older
+    /// run ends: a card goes only with its deleted orchestrator
+    /// ([`forget_of`](Self::forget_of)) or with a decided or superseded proposal
+    /// ([`forget`](Self::forget)), and neither can be checked or approved again.
     pub(super) fn end(&mut self, proposal: &ProposalId, error: Option<String>) {
         let Some(card) = self.cards.get_mut(proposal) else {
             return;
@@ -945,8 +953,10 @@ impl Splits {
         debug_assert!(hold.is_none(), "an ended approval holds no parked reading");
     }
 
-    /// Drops the approval `request` of a card that ends or goes, unless it is a run, whose
-    /// outcome still hands out what it made; the hold of a parked reading is handed out.
+    /// Drops the approval `request` of a card that ends or goes; the hold of a parked reading
+    /// is handed out. A run is spared: the card names the request of the approval's fresh
+    /// reading, not the run's, so `request` never reaches a run, whose outcome still hands out
+    /// what it made.
     fn drop_approval(&mut self, request: Option<GitRequestId>) -> Option<GitRequestId> {
         let request = request?;
         if matches!(self.approvals.get(&request)?.stage, Stage::Run { .. }) {
