@@ -429,7 +429,7 @@ impl App {
     /// settings cannot be read ends with the reason. Otherwise it is planned again from the
     /// fresh reading, and its git work queued when nothing stops it, as
     /// [`approve_proposal`](Self::approve_proposal) describes. A run git cannot queue ends the
-    /// approval with the reason. Every hold handed out is released.
+    /// approval with the reason.
     fn approval_read(&mut self, proposal: &ProposalId) {
         let session = self.splits.proposer(proposal).cloned();
         let Some(session) = session.filter(|session| !self.is_archived(session).unwrap_or(true))
@@ -466,31 +466,22 @@ impl App {
         );
         let run = match replanned {
             Replanned::Run(run) => run,
-            Replanned::Ended { hold } => {
-                if let Some(hold) = hold {
-                    self.release(hold);
-                }
-                return;
-            }
+            Replanned::Ended => return,
         };
         let repositories = GitQueue::changed_by(&run.steps);
         match self.git.run(run.request, run.steps.clone()) {
             Ok(()) => {
                 self.git_queue.started(run.request, repositories);
-                self.splits.run_accepted(&run);
             }
             Err(refused) => {
                 self.ids.forget_git(run.request);
-                if let Some(hold) = self.splits.run_refused(&run, &refused.to_string()) {
-                    self.release(hold);
-                }
+                self.splits.run_refused(&run, &refused.to_string());
             }
         }
     }
 
     /// Finishes the approval `ran` hands out once its git work has run, as
-    /// [`approve_proposal`](Self::approve_proposal) describes: the hold it hands out is
-    /// released; when a step failed, or the orchestrator was deleted or archived meanwhile,
+    /// [`approve_proposal`](Self::approve_proposal) describes: when a step failed, or the orchestrator was deleted or archived meanwhile,
     /// what the run made is undone, else the children start.
     ///
     /// # Errors
@@ -502,11 +493,7 @@ impl App {
             approving,
             made,
             failed,
-            hold,
         } = ran;
-        if let Some(hold) = hold {
-            self.release(hold);
-        }
         let live = self
             .session(&approving.session)
             .is_ok_and(|session| session.archived.is_none());
@@ -516,13 +503,10 @@ impl App {
         self.start_children(approving).map(drop)
     }
 
-    /// Ends the approval of `proposal` in flight, with the reason it failed, if any, and
-    /// releases the hold it hands out; the proposal's repositories are read again by the next
-    /// check.
+    /// Ends the approval of `proposal` in flight, with the reason it failed, if any; the
+    /// proposal's repositories are read again by the next check.
     fn end_approval(&mut self, proposal: &ProposalId, error: Option<String>) {
-        if let Some(hold) = self.splits.end(proposal, error) {
-            self.release(hold);
-        }
+        self.splits.end(proposal, error);
     }
 
     /// Queues the undo of what the git work of `made` made, the last first, as one request.

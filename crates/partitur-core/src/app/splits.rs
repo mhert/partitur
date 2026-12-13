@@ -215,15 +215,12 @@ pub(super) struct Ready {
 pub(super) enum Replanned {
     /// Run the git work.
     Run(SplitRun),
-    /// The approval ended: release `hold`, when there is one.
-    Ended {
-        /// The hold of a reading the approval parked.
-        hold: Option<GitRequestId>,
-    },
+    /// The approval ended.
+    Ended,
 }
 
 /// What came of an approval's git work: the approval, what the steps that ran made, in child
-/// order, whether a step failed, and the hold to release, when there is one.
+/// order, and whether a step failed.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Ran {
@@ -233,8 +230,6 @@ pub(super) struct Ran {
     pub(super) made: Vec<Planned>,
     /// Whether a step failed.
     pub(super) failed: bool,
-    /// The hold of a reading the approval parked.
-    pub(super) hold: Option<GitRequestId>,
 }
 
 /// The approval cards of the undecided proposals, and the readings their checks asked for.
@@ -459,7 +454,9 @@ impl Splits {
     }
 
     /// Checks every child of `children` with what the card of `proposal` has read so far, in
-    /// `project` with its `settings`, against what `context` reads.
+    /// `project` with its `settings`, against what `context` reads. Children may share the
+    /// worktree an existing branch has, and each one's note names the other children and the
+    /// sessions working there.
     pub(super) fn check(
         &self,
         proposal: &ProposalId,
@@ -581,10 +578,16 @@ impl Splits {
             .collect()
     }
 
-    /// Whether no proposal has a card and no approval is in flight.
+    /// Whether no proposal has a card and no reading or approval is in flight.
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
-        self.cards.is_empty() && self.approvals.is_empty()
+        self.cards.is_empty() && self.readings.is_empty() && self.approvals.is_empty()
+    }
+
+    /// How many approvals are in flight, whether or not their cards exist.
+    #[cfg(test)]
+    pub(super) fn approvals_out(&self) -> usize {
+        self.approvals.len()
     }
 
     /// What the rows of the checked cards want: one [`ModelDemand`] per row, in the order the
@@ -829,14 +832,21 @@ impl Splits {
         ids: &mut Ids,
     ) -> Replanned {
         let Some(request) = self.cards.get(proposal).and_then(|card| card.approving) else {
-            return Replanned::Ended { hold: None };
+            return Replanned::Ended;
         };
+        if !self
+            .approvals
+            .get(&request)
+            .is_some_and(|approval| matches!(approval.stage, Stage::Read { .. }))
+        {
+            return Replanned::Ended;
+        }
         let Some(InFlight {
             approving: pressed,
             stage: Stage::Read { answers },
         }) = self.approvals.remove(&request)
         else {
-            return Replanned::Ended { hold: None };
+            return Replanned::Ended;
         };
         if let Some(answers) = answers
             && let Some(card) = self.cards.get_mut(proposal)
@@ -845,9 +855,8 @@ impl Splits {
         }
         let checked = self.check(proposal, project, settings, &pressed.children, context);
         if let Some(problem) = checked.iter().find_map(|child| child.check.problem.clone()) {
-            return Replanned::Ended {
-                hold: self.end(proposal, Some(problem)),
-            };
+            self.end(proposal, Some(problem));
+            return Replanned::Ended;
         }
         let fresh: Vec<Option<Planned>> = checked.into_iter().map(|child| child.planned).collect();
         let changed =
@@ -864,9 +873,8 @@ impl Splits {
             let reason = format!(
                 "{repository} changed meanwhile; check the branch settings and approve again"
             );
-            return Replanned::Ended {
-                hold: self.end(proposal, Some(reason)),
-            };
+            self.end(proposal, Some(reason));
+            return Replanned::Ended;
         }
         let approving = Approving {
             plans: fresh,
@@ -884,20 +892,11 @@ impl Splits {
         Replanned::Run(SplitRun { request, steps })
     }
 
-    /// Git took `run`: the card is approving under it.
-    pub(super) fn run_accepted(&mut self, run: &SplitRun) {
-        if let Some(approval) = self.approvals.get(&run.request)
-            && let Some(card) = self.cards.get_mut(&approval.approving.proposal)
-        {
-            card.approving = Some(run.request);
+    /// Git refused `run`, for `error`: the approval ends with the reason.
+    pub(super) fn run_refused(&mut self, run: &SplitRun, error: &str) {
+        if let Some(approval) = self.approvals.remove(&run.request) {
+            self.end(&approval.approving.proposal, Some(error.to_owned()));
         }
-    }
-
-    /// Git refused `run`, for `error`: the approval ends with the reason, and the hold of a
-    /// parked reading, if any, is handed out.
-    pub(super) fn run_refused(&mut self, run: &SplitRun, error: &str) -> Option<GitRequestId> {
-        let approval = self.approvals.remove(&run.request)?;
-        self.end(&approval.approving.proposal, Some(error.to_owned()))
     }
 
     /// Takes the outcome `result` of the git work `request`, of which `done` steps ran, `None`
@@ -921,29 +920,29 @@ impl Splits {
             .collect();
         let error = result.err().map(|error| error.to_string());
         let failed = error.is_some();
-        let hold = self.end(&approving.proposal, error);
+        self.end(&approving.proposal, error);
         Some(Ran {
             approving,
             made,
             failed,
-            hold,
         })
     }
 
     /// Ends the approval of `proposal` in flight, with the reason it failed, if any; the
-    /// proposal's repositories are read again by the next check, and the hold of a parked
-    /// fresh reading is handed out.
-    pub(super) fn end(
-        &mut self,
-        proposal: &ProposalId,
-        error: Option<String>,
-    ) -> Option<GitRequestId> {
-        let card = self.cards.get_mut(proposal)?;
+    /// proposal's repositories are read again by the next check. The approval it drops must
+    /// hold no parked reading: a hold leaves with [`folder_answered`](Self::folder_answered)
+    /// or with [`forget`](Self::forget), and every caller ends an approval that is read, ran or
+    /// is already gone.
+    pub(super) fn end(&mut self, proposal: &ProposalId, error: Option<String>) {
+        let Some(card) = self.cards.get_mut(proposal) else {
+            return;
+        };
         let approving = card.approving.take();
         card.reads.clear();
         card.error = error;
         card.checking.clear();
-        self.drop_approval(approving)
+        let hold = self.drop_approval(approving);
+        debug_assert!(hold.is_none(), "an ended approval holds no parked reading");
     }
 
     /// Drops the approval `request` of a card that ends or goes, unless it is a run, whose

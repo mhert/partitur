@@ -94,15 +94,14 @@
 //! Every request id comes from one allocator, `Ids`, which `App` owns and hands to components by
 //! `&mut`. It keeps one sequence per kind of id and also hands out new session ids
 //! (`Ids::session`), project ids (`Ids::project`), proposal ids (`Ids::proposal`) and review ids
-//! (`Ids::review`), which are random; that keeps randomness out of the components and lets a direct test see which ids a
-//! component took. `Ids` records
-//! the owner of each files request id it draws and gives it back once, when the answer
-//! arrives, so the router hands the answer to that owner alone (rule 7). A git request id has
-//! an owner too: `Work` for a request queued at the git port for the work `GitWork` records,
-//! `Hold` for a hold of the queue, and a component's own owner for a request that component
-//! asked, which takes the answer itself: `Reports` of `WorkspaceReports`, `StartCommit` and
-//! `ReviewRequest` of `ReviewFlow`, `ReviewLoad` of `ReviewTab`, `DraftInspect`, `DraftCheck`
-//! and `DraftCreate` of `Draft`, and `SplitInspect`, `ApprovalCheck` and `Approve` of
+//! (`Ids::review`), which are random; that keeps randomness out of the components and lets a direct
+//! test see which ids a component took. `Ids` records the owner of each files request id it draws
+//! and gives it back once, when the answer arrives, so the router hands the answer to that owner
+//! alone (rule 7). A git request id has an owner too: `Work` for a request queued at the git port
+//! for the work `GitWork` records, `Hold` for a hold of the queue, and a component's own owner for
+//! a request that component asked, which takes the answer itself: `Reports` of `WorkspaceReports`,
+//! `StartCommit` and `ReviewRequest` of `ReviewFlow`, `ReviewLoad` of `ReviewTab`, `DraftInspect`,
+//! `DraftCheck` and `DraftCreate` of `Draft`, and `SplitInspect`, `ApprovalCheck` and `Approve` of
 //! `Splits`. The entry leaves in one of two ways: `apply_git_event` takes it when the answer
 //! arrives, or the router forgets it for a request the port refused and for a hold when it is
 //! released. An answer for an id without an entry is dropped.
@@ -114,20 +113,19 @@
 //! its like), or that contains `Instant::now` or the constructor of a random id (`SessionId::new`,
 //! `ProjectId::new`, `QuestionId::new`, `ProposalId::new`, `ReviewId::new`, and any other id made
 //! from a UUID) outside a comment. It fails a component that names `files_owner`, `git_owner` or
-//! `forget_git` too, the methods that take a request's owner out of `Ids`. `ids.rs` alone may
-//! name `SessionId::new`, `ProjectId::new`, `ProposalId::new`, `ReviewId::new` and those three methods, and
-//! nothing else of the list. That is the
-//! naming half of rules 3 and 8, and the half of rule 3 on randomness and the clock. Its
-//! `UNCONVERTED` list names the modules that do not follow the rules yet; they are exempt, the
-//! list has a cap that is lowered with every entry removed and never raised, and it is empty at
-//! the end. The test does not scan `app.rs` itself or anything under `app/route/`. Its
-//! `ROUTER_DEBT` list names the router files that still hold a rule that depends on domain
-//! state, which breaks rule 1: `app.rs` and `app/route/notices.rs`, due in phase 5. A scan
-//! cannot tell a rule from routing, so review keeps that list; the test checks only that it has
-//! a cap it never exceeds and that every file on it exists. The other rules are kept by review
-//! and by the shape of the signatures. The table of rule 7 that tells which component an id
-//! belongs to is built for the files requests and for the git requests; those not yet converted
-//! are owned by `Work` and resolved through `GitWork`.
+//! `forget_git` too, the methods that take a request's owner out of `Ids`. `ids.rs` alone may name
+//! `SessionId::new`, `ProjectId::new`, `ProposalId::new`, `ReviewId::new` and those three methods,
+//! and nothing else of the list. That is the naming half of rules 3 and 8, and the half of rule 3
+//! on randomness and the clock. Its `UNCONVERTED` list names the modules that do not follow the
+//! rules yet; they are exempt, the list has a cap that is lowered with every entry removed and
+//! never raised, and it is empty at the end. The test does not scan `app.rs` itself or anything
+//! under `app/route/`. Its `ROUTER_DEBT` list names the router files that still hold a rule that
+//! depends on domain state, which breaks rule 1: `app.rs` and `app/route/notices.rs`, due in phase
+//! 5. A scan cannot tell a rule from routing, so review keeps that list; the test checks only that
+//! it has a cap it never exceeds and that every file on it exists. The other rules are kept by
+//! review and by the shape of the signatures. The table of rule 7 that tells which component an id
+//! belongs to is built for the files requests and for the git requests; those not yet converted are
+//! owned by `Work` and resolved through `GitWork`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -4190,9 +4188,6 @@ impl App {
     /// created so far. Each child's proposed prompt starts its first turn, so it becomes the
     /// child's first prompt. When `session` is no orchestrator, each is a top-level session
     /// instead, whose first prompt is the proposed one after the note that names `session`.
-    ///
-    /// Children may share the worktree an existing branch has, and each one's note names the
-    /// other children and the sessions working there.
     ///
     /// # Errors
     ///

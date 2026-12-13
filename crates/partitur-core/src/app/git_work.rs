@@ -1,9 +1,10 @@
 //! The git requests the app has queued and not seen answered yet, each with the surface that
 //! asked for it.
 //!
-//! Every request queued at the git port is recorded here as the [`Work`] it serves. When its
-//! [`GitEvent`](crate::GitEvent) arrives, [`GitWork::take`] hands that work back, so the
-//! answer reaches the surface that asked. An answer whose request is not recorded, because
+//! A request queued at the git port that no component owns yet is recorded here as the [`Work`]
+//! it serves: the undo, the Env card's reading, the cleanup and remove checks and the remove.
+//! When its [`GitEvent`](crate::GitEvent) arrives, [`GitWork::take`] hands that work back, so
+//! the answer reaches the surface that asked. An answer whose request is not recorded, because
 //! nothing waits for it any more, takes nothing and is ignored. Which repositories a request
 //! keeps busy is [`GitQueue`](super::git_queue::GitQueue)'s to know.
 

@@ -4402,6 +4402,52 @@ fn a_newer_proposal_supersedes_the_undecided_ones() {
 }
 
 #[test]
+fn a_prompt_supersedes_several_undecided_proposals_oldest_first() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x")];
+    split.checked(&children);
+    assert_eq!(split.approve(&children).unwrap(), Approval::Pending);
+    // A newer proposal leaves the one being approved; when that approval fails, both are
+    // undecided.
+    call_propose(&mut split.fixture, &split.parent, two_children()).unwrap();
+    let newer = split.fixture.app.live[&split.parent]
+        .proposals
+        .keys()
+        .find(|id| **id != split.id)
+        .cloned()
+        .unwrap();
+    let events = split.fixture.git.answer();
+    split.fixture.git.refuse_next_request();
+    for event in events {
+        split.fixture.app.apply_git_event(event).unwrap();
+    }
+    let older = split.id.clone();
+    assert_ne!(older, newer);
+    assert_eq!(decision(&split.fixture.app, &split.parent, &older), None);
+    assert_eq!(decision(&split.fixture.app, &split.parent, &newer), None);
+
+    split.approval();
+    split.fixture.app.submit_prompt("Go on").unwrap();
+
+    let project = split.fixture.store.project_of(&split.parent).unwrap();
+    let decided: Vec<ProposalId> = split
+        .fixture
+        .store
+        .load_records(project, split.parent.clone())
+        .unwrap()
+        .into_iter()
+        .filter_map(|record| match record {
+            TranscriptRecord::ProposalDecided {
+                id,
+                decision: Decision::Superseded,
+            } => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decided, [older, newer], "recorded oldest first");
+}
+
+#[test]
 fn a_user_prompt_leaves_a_proposal_being_approved() {
     let mut split = git_split(&["api", "web"]);
     let children = [worktree_in("api", "feat/x")];
@@ -4847,7 +4893,7 @@ fn a_child_that_cannot_start_leaves_the_started_ones_and_no_busy_repository() {
     assert!(left_nothing(&split, &["api", "web", "docs"]));
     // The repositories are read again by the next check.
     let checks = split.check(&children);
-    assert!(checks.iter().any(|check| check.loading), "{checks:?}");
+    assert!(checks.iter().all(|check| check.loading), "{checks:?}");
     assert!(split.settle().is_empty());
     assert!(left_nothing(&split, &["api", "web", "docs"]));
 }

@@ -335,6 +335,7 @@ fn an_answer_for_a_forgotten_card_changes_nothing() {
 
     assert!(!card.splits.has(&card.proposal));
     assert!(!card.splits.any_of(&card.session));
+    assert!(card.splits.is_empty());
     assert_eq!(loading(&card.checks(&children)), vec![true]);
     let again = card.unread(&children, false).unwrap();
     assert_eq!(again.queries, inspects(&["api"]));
@@ -364,7 +365,7 @@ fn failed_readings_of_freed_repositories_are_forgotten() {
 #[test]
 fn forgetting_a_family_hands_out_its_cards() {
     let mut card = Card::new();
-    let children = [child("api", BranchMode::CheckedOut)];
+    let children = [child("api", BranchMode::NewBranch)];
     let sibling = ProposalId::new();
     let stranger = SessionId::new();
     let theirs = ProposalId::new();
@@ -378,15 +379,18 @@ fn forgetting_a_family_hands_out_its_cards() {
         &never,
         &mut card.ids,
     );
-    card.splits.unread(
-        &stranger,
-        &theirs,
-        &card.project,
-        &children,
-        true,
-        &never,
-        &mut card.ids,
-    );
+    let their_ask = card
+        .splits
+        .unread(
+            &stranger,
+            &theirs,
+            &card.project,
+            &children,
+            true,
+            &never,
+            &mut card.ids,
+        )
+        .unwrap();
 
     let mut gone = card.splits.forget_of(std::slice::from_ref(&card.session));
     gone.sort_by_key(|(proposal, _)| proposal.to_string());
@@ -398,7 +402,18 @@ fn forgetting_a_family_hands_out_its_cards() {
     assert!(!card.splits.has(&sibling));
     assert!(!card.splits.any_of(&card.session));
     assert!(card.splits.has(&theirs));
+    assert!(!card.splits.is_empty(), "their card and its reading stay");
     assert!(card.splits.forget_of(&[card.session.clone()]).is_empty());
+    card.splits
+        .inspected(their_ask.request, vec![Ok(read("api"))]);
+    assert_eq!(
+        loading(&checks(&card.splits, &theirs, &card.project, &children)),
+        vec![false],
+        "their reading still lands on their card"
+    );
+
+    card.splits.forget(&theirs);
+    assert!(card.splits.is_empty(), "no reading is left out");
 }
 
 /// The demand of `splits` with everything configured and every proposer in `project`.
@@ -783,7 +798,6 @@ impl Card {
         let Replanned::Run(run) = self.replan() else {
             panic!("no run");
         };
-        self.splits.run_accepted(&run);
         run
     }
 
@@ -898,6 +912,7 @@ fn a_refused_reading_leaves_the_proposal_approvable() {
     card.splits.check_refused(&ask.ask);
 
     assert!(!card.splits.is_approving(&card.proposal));
+    assert_eq!(card.splits.approvals_out(), 0, "the asked approval is gone");
     assert_eq!(card.view(), None);
     let Ok(Approve::Check(again)) = card.approve(&children) else {
         panic!("not approvable again");
@@ -916,7 +931,7 @@ fn an_accepted_reading_makes_the_card_approving_and_clears_the_error() {
     let children = [child("api", BranchMode::NewBranch)];
     let first = card.press(&children);
     card.splits.check_accepted(&first.ask, Vec::new());
-    assert_eq!(card.splits.end(&card.proposal, Some("boom".into())), None);
+    card.splits.end(&card.proposal, Some("boom".into()));
     assert_eq!(
         card.view().and_then(|view| view.error),
         Some("boom".to_owned())
@@ -984,6 +999,7 @@ fn a_reading_for_a_forgotten_card_is_dropped() {
     );
     assert!(!card.splits.has(&card.proposal));
     assert!(card.splits.holds().is_empty());
+    assert!(card.splits.is_empty());
 }
 
 #[test]
@@ -1109,7 +1125,6 @@ fn the_same_work_is_queued_with_its_fetches_first() {
     );
     assert_eq!(card.ids.git_owner(run.request), Some(GitOwner::Approve));
     assert!(card.splits.is_approving(&card.proposal));
-    card.splits.run_accepted(&run);
     let ran = card.splits.ran(run.request, 3, Err(refused())).unwrap();
     assert_eq!(ran.made.len(), 1, "two fetches came first");
 }
@@ -1126,7 +1141,7 @@ fn a_problem_of_the_fresh_reading_ends_the_approval_with_it() {
         CheckAnswered::Read { .. }
     ));
 
-    assert_eq!(card.replan(), Replanned::Ended { hold: None });
+    assert_eq!(card.replan(), Replanned::Ended);
 
     assert!(!card.splits.is_approving(&card.proposal));
     assert_eq!(
@@ -1147,7 +1162,7 @@ fn work_that_changed_meanwhile_ends_the_approval_naming_the_repository() {
         CheckAnswered::Read { .. }
     ));
 
-    assert_eq!(card.replan(), Replanned::Ended { hold: None });
+    assert_eq!(card.replan(), Replanned::Ended);
 
     assert_eq!(
         card.view().and_then(|view| view.error),
@@ -1166,7 +1181,7 @@ fn a_refused_run_ends_the_approval_with_the_reason() {
         panic!("no run");
     };
 
-    assert_eq!(card.splits.run_refused(&run, "git is down"), None);
+    card.splits.run_refused(&run, "git is down");
 
     assert!(!card.splits.is_approving(&card.proposal));
     assert_eq!(
@@ -1174,6 +1189,28 @@ fn a_refused_run_ends_the_approval_with_the_reason() {
         Some("git is down".to_owned())
     );
     assert_eq!(card.splits.ran(run.request, 1, Ok(())), None);
+}
+
+#[test]
+fn replanning_an_approval_that_is_not_read_changes_nothing() {
+    let mut card = Card::new();
+    let children = [child("api", BranchMode::NewBranch)];
+    let ask = card.press(&children);
+    card.splits.check_accepted(&ask.ask, Vec::new());
+
+    assert_eq!(card.replan(), Replanned::Ended);
+
+    assert!(card.splits.is_approving(&card.proposal), "still approving");
+    assert_eq!(card.splits.approvals_out(), 1, "the reading is still out");
+    assert_eq!(
+        card.splits
+            .check_answered(ask.ask.request, vec![Ok(read_on("api", "main"))]),
+        CheckAnswered::Read {
+            proposal: card.proposal.clone()
+        },
+        "its answer still reaches the approval"
+    );
+    assert!(matches!(card.replan(), Replanned::Run(_)));
 }
 
 #[test]
@@ -1207,7 +1244,6 @@ fn a_run_that_worked_hands_out_the_approval_to_start() {
         .unwrap();
 
     assert!(!ran.failed);
-    assert_eq!(ran.hold, None);
     assert_eq!(ran.approving.proposal, card.proposal);
     assert_eq!(ran.approving.children, children);
     let planned = ran.approving.plans[0].clone().unwrap();
@@ -1285,6 +1321,7 @@ fn a_run_nobody_waits_for_gives_nothing() {
         None,
         "the same outcome twice"
     );
+    assert_eq!(card.splits.approvals_out(), 0);
 }
 
 #[test]
@@ -1374,7 +1411,7 @@ fn a_parked_reading_lands_on_the_card_only_once_its_hold_is_released() {
     // Releasing the hold frees the repository, which forgets its failed readings.
     card.splits.forget_failed_reads(&[path("api")]);
 
-    assert_eq!(card.replan(), Replanned::Ended { hold: None });
+    assert_eq!(card.replan(), Replanned::Ended);
     assert_eq!(
         card.view().and_then(|view| view.error),
         Some("cannot read the git state of api: git is unavailable: down".to_owned())
