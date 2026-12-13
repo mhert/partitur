@@ -101,8 +101,8 @@
 //! an owner too: `Work` for a request queued at the git port for the work `GitWork` records,
 //! `Hold` for a hold of the queue, and a component's own owner for a request that component
 //! asked, which takes the answer itself: `Reports` of `WorkspaceReports`, `StartCommit` and
-//! `ReviewRequest` of `ReviewFlow`, `ReviewLoad` of `ReviewTab`, and `DraftInspect`, `DraftCheck`
-//! and `DraftCreate` of `Draft`. The entry leaves in one
+//! `ReviewRequest` of `ReviewFlow`, `ReviewLoad` of `ReviewTab`, `DraftInspect`, `DraftCheck`
+//! and `DraftCreate` of `Draft`, and `SplitInspect` of `Splits`. The entry leaves in one
 //! of two ways: `apply_git_event` takes it when the answer arrives, or the router forgets it
 //! for a request the port refused and for a hold when it is released. An answer for an id
 //! without an entry is dropped.
@@ -215,6 +215,7 @@ mod settings;
 pub(crate) mod settings_dialog;
 mod settings_view;
 mod split;
+mod splits;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod titles;
@@ -236,8 +237,7 @@ use notices::SessionNotices;
 use peers::PeerRead;
 pub use resume::RESUME_PROMPT;
 pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
-use split::SplitState;
-pub use split::{Approval, ChildChoice};
+pub use splits::{Approval, ChildChoice};
 use updates::UpdateCheck;
 use workspace::undo_steps;
 
@@ -467,9 +467,10 @@ pub struct App {
     requests: Requests,
     /// Permission requests waiting for the user's answer.
     permissions: Permissions,
-    /// The approval card state of undecided proposals: what git answered about their
-    /// children's repositories, and the approval in flight or why the last one failed.
-    splits: HashMap<ProposalId, SplitState>,
+    /// The approval cards of undecided proposals: what git answered about their children's
+    /// repositories, the rows checked last, and the approval in flight or why the last one
+    /// failed.
+    splits: splits::Splits,
     /// The sessions deleted, and warm sessions discarded, in this process, whose late
     /// backend events are ignored.
     deleted: HashSet<SessionId>,
@@ -646,7 +647,7 @@ impl App {
             settings,
             requests: Requests::default(),
             permissions: Permissions::default(),
-            splits: HashMap::new(),
+            splits: splits::Splits::default(),
             deleted: HashSet::new(),
             draft: Draft::default(),
             probes: probes::Probes::new(),
@@ -1006,7 +1007,7 @@ impl App {
             || self.live.contains_key(session)
             || self.requests.any_for(session)
             || self.permissions.holds(session)
-            || self.splits.values().any(|split| split.session() == session)
+            || self.splits.any_of(session)
             || self.git_work.reads_for(session)
             || self.is_draft(session)
             || self.prompt_drafts.holds(session)
@@ -1014,7 +1015,7 @@ impl App {
             || self
                 .folders
                 .proposals()
-                .any(|proposal| !self.splits.contains_key(proposal))
+                .any(|proposal| !self.splits.has(proposal))
             || self
                 .git_queue
                 .holds()
@@ -2302,7 +2303,7 @@ impl App {
     pub fn apply_git_event(&mut self, event: GitEvent) -> Result<(), AppError> {
         let request = event.request();
         if let Some(freed) = self.git_queue.finished(request) {
-            self.forget_failed_reads(&freed);
+            self.splits.forget_failed_reads(&freed);
         }
         let applied = match self.ids.git_owner(request) {
             Some(ids::GitOwner::Work) => self
@@ -2334,6 +2335,10 @@ impl App {
                 Ok(())
             }
             Some(ids::GitOwner::DraftCreate) => self.apply_draft_create(event),
+            Some(ids::GitOwner::SplitInspect) => {
+                self.split_inspected(event);
+                Ok(())
+            }
             Some(ids::GitOwner::Hold) | None => Ok(()),
         };
         self.refresh_draft();
@@ -2348,16 +2353,6 @@ impl App {
     /// Returns what [`apply_git_event`](Self::apply_git_event) returns.
     fn apply_work(&mut self, work: Work, event: GitEvent) -> Result<(), AppError> {
         match (work, event) {
-            (
-                Work::SplitInspect {
-                    proposal,
-                    repositories,
-                },
-                GitEvent::Answered { request, answers },
-            ) => {
-                self.split_inspected(request, &proposal, repositories, answers);
-                Ok(())
-            }
             (Work::ApprovalCheck(pressed), GitEvent::Answered { answers, .. }) => {
                 self.approval_checked(pressed, answers);
                 Ok(())

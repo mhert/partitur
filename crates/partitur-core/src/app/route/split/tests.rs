@@ -13,8 +13,8 @@ use tempfile::TempDir;
 
 use crate::Role;
 use crate::app::scheduler::Generated;
-use crate::app::split::{Approval, ChildChoice};
 use crate::app::{App, AppError};
+use crate::app::{Approval, ChildChoice};
 use crate::ids::ProposalId;
 
 use crate::app::test_support::{disk_chain, next_git_id, only_request};
@@ -48,7 +48,6 @@ use crate::review::ReviewMode;
 use crate::session::{BranchKind, Folder};
 use crate::split_draft::SplitDraft;
 
-use super::super::tests::agent_options;
 use crate::app::test_support::{
     Family, Fixture, answer_files, attached_child, attached_session, backend_id, backends_a_and_b,
     call_propose, choice, decision, deferred, family, finish, fixture_on, fixture_with, from_card,
@@ -56,6 +55,7 @@ use crate::app::test_support::{
     repository, result_text, send, status, two_children, waiting_on_the_card,
 };
 use crate::app::test_support::{select, settle_store};
+use crate::app::tests::agent_options;
 
 /// Records an undecided proposal of `children` beside the session's others, as a history
 /// from before newer proposals superseded older ones holds it; returns its id.

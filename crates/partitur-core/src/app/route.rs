@@ -9,6 +9,7 @@ mod prompt_drafts;
 mod reports;
 mod review;
 mod settings_dialog;
+mod split;
 mod updates;
 
 pub(super) use prompt_drafts::saved as saved_drafts;

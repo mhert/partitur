@@ -11,11 +11,11 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 
 use crate::app::AppError;
-use crate::app::split::{Approval, ChildChoice};
 use crate::app::test_support::{
     Fixture, answer_files, attached_session, backend_id, choice, closed, fixture_on, project_dir,
     proposal_id, proposal_settings, proposed, select,
 };
+use crate::app::{Approval, ChildChoice};
 use crate::backend::{
     AgentUpdate, BackendEvent, ConfigCategory, ConfigChoice, ConfigOption, SessionFailure,
 };

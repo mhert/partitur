@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use super::cleanup::Removal;
 use super::split::Approving;
-use crate::ids::{GitRequestId, ProjectId, ProposalId, SessionId};
+use crate::ids::{GitRequestId, ProjectId, SessionId};
 
 #[cfg(test)]
 mod tests;
@@ -20,15 +20,6 @@ mod tests;
 /// What a queued git request was made for, so its answer reaches the surface that asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Work {
-    /// Reading the repositories of a proposed split's children for its approval card. The
-    /// answer for each repository goes to the proposal only while it still waits for this
-    /// request there.
-    SplitInspect {
-        /// The proposal whose card asked.
-        proposal: ProposalId,
-        /// The repositories read, in the order of the queries.
-        repositories: Vec<PathBuf>,
-    },
     /// Reading the repositories of an approved split again, so its git work is planned from
     /// their current state; the plans are what the card showed.
     ApprovalCheck(Approving),

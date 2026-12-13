@@ -85,7 +85,7 @@ impl App {
     pub(in crate::app) fn release(&mut self, hold: GitRequestId) {
         self.ids.forget_git(hold);
         if let Some(freed) = self.git_queue.finished(hold) {
-            self.forget_failed_reads(&freed);
+            self.splits.forget_failed_reads(&freed);
         }
     }
 }

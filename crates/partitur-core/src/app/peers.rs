@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use super::split::checked_children;
+use super::splits::checked_children;
 use super::titles::clean_title;
 use super::{App, AppError};
 use crate::backend::ProposedChild;

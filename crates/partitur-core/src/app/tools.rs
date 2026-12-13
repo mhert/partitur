@@ -12,7 +12,7 @@
 
 use super::live::AfterLoad;
 use super::scheduler::{Generated, NO_FINAL_MESSAGE};
-use super::split::checked_children;
+use super::splits::checked_children;
 use super::workflow::Closing;
 use super::{App, AppError};
 use crate::backend::{GateDecision, OrchestratorTool, ProposedChild, TurnOrigin};

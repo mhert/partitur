@@ -49,6 +49,8 @@ pub(super) enum GitOwner {
     DraftCheck,
     /// The git work of a Create of the new-session sheet.
     DraftCreate,
+    /// The reading of the repositories of a proposed split's children for its approval card.
+    SplitInspect,
 }
 
 /// The last id drawn of each kind of request, and the owners of the files and git requests not

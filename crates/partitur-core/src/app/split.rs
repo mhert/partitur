@@ -1,137 +1,42 @@
-//! The approval card of a proposed split and the git work of approving it. A proposal is
-//! recorded in the proposer's transcript and among the undecided proposals until the user
-//! approves or rejects it, and the decision wakes the proposer. A prompt of the user, or a
-//! newer proposal of the same session, supersedes it instead, without waking the proposer;
-//! one whose approval is in flight is left to finish.
+//! The approval of a proposed split and the git work of approving it; the approval card
+//! itself is [`Splits`](super::splits::Splits). A proposal is recorded in the proposer's
+//! transcript and among the undecided proposals until the user approves or rejects it, and the
+//! decision wakes the proposer. A prompt of the user, or a newer proposal of the same session,
+//! supersedes it instead, without waking the proposer; one whose approval is in flight is left
+//! to finish.
 //!
-//! Before it is recorded, a proposal is checked, whether an orchestrator made it with
-//! `propose_children` or a session with `propose_session`: one without children is refused,
-//! and so is one with a child in a repository that is not one an orchestrator in the project
-//! works on, or with a blank prompt. A blank title is derived from the prompt. A refused
-//! proposal records nothing. A `propose_session` call always proposes exactly one child.
-//!
-//! The approval card of a proposed split gives every child branch settings of its own, which
-//! start from the orchestrator's. Each child is checked in its own repository, which offers it
-//! every mode the new-session sheet offers a repository session, existing branches included:
-//! the repositories of the children that do not work as they are are read once per proposal,
-//! in the background, and read again after an approval ended. Children may share the worktree
-//! an existing branch has, and each one's note names the other children and the sessions
-//! working there. Approving a split is all or nothing: the git work of every child runs first,
-//! as one request, and only once all of it succeeded are the children started; when a step
-//! fails, only what the approval made is undone, so a branch or worktree that existed before
-//! is left, and the proposal stays undecided. A child that reuses a worktree, or works on the
-//! branch its main checkout has, needs no git work; when no child needs any, the children
-//! start at once. The one-row card of a session's proposed sibling works the same way.
+//! Children may share the worktree an existing branch has, and each one's note names the other
+//! children and the sessions working there. Approving a split is all or nothing: the git work
+//! of every child runs first, as one request, and only once all of it succeeded are the
+//! children started; when a step fails, only what the approval made is undone, so a branch or
+//! worktree that existed before is left, and the proposal stays undecided. A child that reuses
+//! a worktree, or works on the branch its main checkout has, needs no git work; when no child
+//! needs any, the children start at once. The one-row card of a session's proposed sibling
+//! works the same way.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use super::folders::Owner;
 use super::git_work::Work;
-use super::probes::ModelDemand;
 use super::scheduler::Generated;
-use super::workspace::{
-    CheckedChild, Context, Planned, RepoState, SplitChild, check_children, create_steps,
-    is_loading, repo_state, undo_steps, workspace_of,
-};
-use super::{App, AppError, SessionChoices};
+use super::splits::{ChildChoice, split_steps, titled_children};
+use super::workspace::{Context, Planned, undo_steps, workspace_of};
+use super::{App, AppError, Approval, SessionChoices};
 use crate::backend::{ApprovedChild, Decision, ProposedChild};
 use crate::child_settings::ProposedSettings;
 use crate::files::FilesRequestId;
-use crate::git::{GitAnswer, GitError, GitQuery, GitStep};
-use crate::ids::{
-    BackendId, ConfigValueId, GitRequestId, ProjectId, ProposalId, RepositoryId, SessionId,
-};
-use crate::orchestrator::{children_started_prompt, orchestrated_repositories, rejection_prompt};
+use crate::git::{GitAnswer, GitError, GitQuery};
+use crate::ids::{BackendId, ProposalId, SessionId};
+use crate::orchestrator::{children_started_prompt, rejection_prompt};
 use crate::peers::{session_started_prompt, sibling_note};
-use crate::project::{Project, Repository};
-use crate::proposal_settings::{Picked, Suggested};
 use crate::record::TranscriptRecord;
-use crate::review::ReviewMode;
-use crate::session::{
-    BranchChoice, BranchMode, Scope, Status, TitleSource, Workspace, split_skill, title_from_prompt,
-};
-use crate::settings::ProjectSettings;
-use crate::view_model::{ApprovalView, ChildCheck};
-
-/// The answer to a `propose_children` call without children.
-const NO_CHILDREN: &str = "propose_children needs at least one child";
+use crate::session::{Scope, Status, TitleSource, Workspace, split_skill};
 
 /// Why a split cannot be approved while a child's repository has not been read yet.
 const STILL_LOADING: &str = "the branches are still loading";
 
 /// Why the card of a split takes no decision while its approval is in flight.
 const BEING_APPROVED: &str = "the split is being approved";
-
-/// One child as the approval card leaves it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChildChoice {
-    /// The repository the child works in.
-    pub repository: RepositoryId,
-    /// The child's first prompt.
-    pub prompt: String,
-    /// The child's display title; a blank one is derived from the prompt.
-    pub title: String,
-    /// Whether the child grants permission requests without asking.
-    pub auto_allow: bool,
-    /// When the child's commits are shown for review; the card starts it at the proposer's.
-    pub review: ReviewMode,
-    /// How the child uses its repository's git; the card starts it at the orchestrator's
-    /// [`child_defaults`](crate::Session::child_defaults).
-    pub branch: BranchChoice,
-    /// The backend the child runs on.
-    pub backend: BackendId,
-    /// The model the child runs; `None` for its agent's default.
-    pub model: Option<ConfigValueId>,
-    /// The model's effort; `None` for its agent's default.
-    pub effort: Option<ConfigValueId>,
-    /// The settings the proposer suggested, as it named them.
-    pub suggested: Suggested,
-    /// Which settings the user picked on the card.
-    pub picked: Picked,
-}
-
-/// What [`App::approve_proposal`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Approval {
-    /// The children were started, these sessions in order.
-    Started(Vec<SessionId>),
-    /// The git work of the children is queued; the children start once all of it succeeded.
-    Pending,
-}
-
-/// A fresh reading of an approval that waits for the folders it asked about: the approval,
-/// git's answers and the hold that keeps its repositories busy meanwhile.
-type HeldApproval = (Approving, Vec<Result<GitAnswer, GitError>>, GitRequestId);
-
-/// The approval card state of one undecided proposal.
-#[derive(Debug)]
-pub(super) struct SplitState {
-    /// The orchestrator that proposed it.
-    session: SessionId,
-    /// What git answered about each child repository read so far, by folder.
-    reads: HashMap<PathBuf, RepoState>,
-    /// The git request of the approval in flight, `None` while none is.
-    approving: Option<GitRequestId>,
-    /// Why the last approval failed.
-    error: Option<String>,
-    /// The questions whether the children's worktree folders exist that the approval in
-    /// flight asked when pressed, while they are unanswered.
-    checking: Vec<FilesRequestId>,
-    /// The fresh reading of the repositories the approval in flight got while `checking` was
-    /// not empty: the approval, git's answers and the hold that keeps the repositories busy
-    /// meanwhile.
-    checked: Option<HeldApproval>,
-    /// The children of the last check that succeeded, whose model lists the card wants.
-    rows: Vec<ChildChoice>,
-}
-
-impl SplitState {
-    /// The orchestrator that proposed the split.
-    pub(super) fn session(&self) -> &SessionId {
-        &self.session
-    }
-}
 
 /// An approval on its way: the split, its children as approved, and each child's git work,
 /// `None` for a child that works in its main checkout as it is.
@@ -169,85 +74,6 @@ impl Approving {
 }
 
 impl App {
-    /// The holds the split cards keep on their repositories while their approvals wait for
-    /// the answers about the worktree folders.
-    #[cfg(test)]
-    pub(super) fn split_holds(&self) -> Vec<GitRequestId> {
-        self.splits
-            .values()
-            .filter_map(|split| split.checked.as_ref().map(|(_, _, hold)| *hold))
-            .collect()
-    }
-
-    /// Checks the children of the undecided proposal `proposal` of the orchestrator `session`
-    /// as the approval card leaves them, `children`, and returns one check per child, in
-    /// order.
-    ///
-    /// The project's settings are read again on every call. Each child is checked in its own
-    /// repository as the new-session sheet checks one, with what git answered about it: a
-    /// base the repository lacks, or none, becomes the branch checked out there. Two children
-    /// may not make one new branch name in one repository, nor two children one new worktree
-    /// folder, and a child that switches its main checkout's branch (a new branch, or an
-    /// existing one the main checkout does not have) may not share that checkout with a live
-    /// session or with another child that works there. Children on one existing worktree share
-    /// it, each one's note naming the others.
-    ///
-    /// The children of a check that succeeded are kept as the card's rows, and the app
-    /// fetches the model lists they lack with a background agent until the proposal is
-    /// decided or superseded or `session` goes; a check that fails keeps the rows of the last
-    /// one.
-    ///
-    /// A Checked-out child needs no reading. The first call for a proposal, and the first
-    /// after its approval ended, queues one read-only git request with an `Inspect` of every
-    /// other child repository not read yet; its children are loading until the answer arrives
-    /// through [`apply_git_event`](Self::apply_git_event). A repository busy with a changing
-    /// request, such as the undo of a failed approval, is not read until it is free, so the
-    /// reading shows what that request left; its children are loading meanwhile. A reading
-    /// that failed is kept and shown until the user changes the card, which calls this again
-    /// and reads it again, or until a changing request in its repository ends. An answer for
-    /// a reading the proposal no longer waits for is ignored.
-    ///
-    /// This is the check of a change the user made to the card; checks of the card that only
-    /// take in what git answered and how the sessions changed use
-    /// [`recheck_split`](Self::recheck_split).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when no such session exists,
-    /// [`AppError::UnknownProposal`] when its loaded transcript has no undecided proposal
-    /// `proposal`, [`AppError::Store`] when the project's settings cannot be read and
-    /// [`AppError::ProjectRules`] with the reason when its `backends` or `models` setting cannot
-    /// be used; nothing is read then.
-    pub fn check_split(
-        &mut self,
-        session: &SessionId,
-        proposal: &ProposalId,
-        children: &[ChildChoice],
-    ) -> Result<Vec<ChildCheck>, AppError> {
-        let checked = self.split_checked(session, proposal, children, true)?;
-        self.keep_rows(proposal, children);
-        Ok(checked.into_iter().map(|child| child.check).collect())
-    }
-
-    /// Checks the children of the undecided proposal `proposal` of the orchestrator `session`
-    /// as [`check_split`](Self::check_split) does, but keeps the readings that failed, so
-    /// checking the card after every git answer and every change of the sessions never reads
-    /// a repository again that git just failed to read.
-    ///
-    /// # Errors
-    ///
-    /// As [`check_split`](Self::check_split).
-    pub fn recheck_split(
-        &mut self,
-        session: &SessionId,
-        proposal: &ProposalId,
-        children: &[ChildChoice],
-    ) -> Result<Vec<ChildCheck>, AppError> {
-        let checked = self.split_checked(session, proposal, children, false)?;
-        self.keep_rows(proposal, children);
-        Ok(checked.into_iter().map(|child| child.check).collect())
-    }
-
     /// Approves the undecided proposal `proposal` of the orchestrator `session` with
     /// `children` as the approval card leaves them.
     ///
@@ -363,11 +189,7 @@ impl App {
             .iter()
             .map(|worktree| self.ask_folder_now(worktree))
             .collect();
-        if let Some(split) = self.splits.get_mut(&proposal) {
-            split.approving = Some(request);
-            split.error = None;
-            split.checking = checking;
-        }
+        self.splits.approval_started(&proposal, request, checking);
         Ok(Approval::Pending)
     }
 
@@ -442,7 +264,11 @@ impl App {
     ///
     /// Returns [`AppError::UnknownSession`] when no such session exists and
     /// [`AppError::UnknownProposal`] when the proposal is not undecided there.
-    fn check_proposed(&self, session: &SessionId, proposal: &ProposalId) -> Result<(), AppError> {
+    pub(super) fn check_proposed(
+        &self,
+        session: &SessionId,
+        proposal: &ProposalId,
+    ) -> Result<(), AppError> {
         self.session(session)?;
         let undecided = self
             .transcript(session)
@@ -461,214 +287,19 @@ impl App {
     ///
     /// Returns [`AppError::Workspace`] (`the split is being approved`) then.
     fn check_not_approving(&self, proposal: &ProposalId) -> Result<(), AppError> {
-        if self
-            .splits
-            .get(proposal)
-            .is_some_and(|split| split.approving.is_some())
-        {
+        if self.splits.is_approving(proposal) {
             return Err(AppError::Workspace(BEING_APPROVED.into()));
         }
         Ok(())
-    }
-
-    /// Reads the repositories of `children` the proposal has not read yet, as
-    /// [`check_split`](Self::check_split) describes, and checks every child; with `retry`, the
-    /// readings that failed are read again first.
-    ///
-    /// # Errors
-    ///
-    /// As [`check_split`](Self::check_split).
-    fn split_checked(
-        &mut self,
-        session: &SessionId,
-        proposal: &ProposalId,
-        children: &[ChildChoice],
-        retry: bool,
-    ) -> Result<Vec<CheckedChild>, AppError> {
-        self.check_proposed(session, proposal)?;
-        let project = self.project(&self.session(session)?.project)?.clone();
-        let settings = self.project_settings(&project.id)?.clone();
-        self.proposal_rules(&project.id)
-            .map_err(AppError::ProjectRules)?;
-        let split = self
-            .splits
-            .entry(proposal.clone())
-            .or_insert_with(|| SplitState {
-                session: session.clone(),
-                reads: HashMap::new(),
-                approving: None,
-                error: None,
-                checking: Vec::new(),
-                checked: None,
-                rows: Vec::new(),
-            });
-        if retry {
-            split
-                .reads
-                .retain(|_, state| !matches!(state, RepoState::Failed(_)));
-        }
-        let mut unread: Vec<PathBuf> = Vec::new();
-        for child in children
-            .iter()
-            .filter(|child| child.branch.mode != BranchMode::CheckedOut)
-        {
-            if let Some(repository) = child_repository(&project, &child.repository)
-                && !split.reads.contains_key(&repository.path)
-                && !unread.contains(&repository.path)
-                && !self.git_queue.is_busy(&repository.path)
-            {
-                unread.push(repository.path.clone());
-            }
-        }
-        if !unread.is_empty() {
-            let queries = unread.iter().cloned().map(GitQuery::Inspect).collect();
-            let work = Work::SplitInspect {
-                proposal: proposal.clone(),
-                repositories: unread.clone(),
-            };
-            let state = match self.git_query(work, queries) {
-                Ok(request) => RepoState::Loading(request),
-                Err(error) => RepoState::Failed(error.to_string()),
-            };
-            if let Some(split) = self.splits.get_mut(proposal) {
-                for repository in unread {
-                    split.reads.insert(repository, state.clone());
-                }
-            }
-        }
-        let checked = self.checked(&project, &settings, proposal, children);
-        let worktrees: Vec<PathBuf> = checked
-            .iter()
-            .filter_map(|child| child.check.worktree.clone())
-            .collect();
-        self.folders
-            .show(Owner::Proposal(proposal.clone()), worktrees.clone());
-        for worktree in &worktrees {
-            self.ask_folder(worktree, retry);
-        }
-        Ok(checked)
-    }
-
-    /// Keeps `children`, which a card of `proposal` just checked, as the card's rows, and
-    /// syncs the probes with them; an approval's own check keeps none, so a proposal no card
-    /// checked wants no model lists.
-    fn keep_rows(&mut self, proposal: &ProposalId, children: &[ChildChoice]) {
-        if let Some(split) = self.splits.get_mut(proposal) {
-            split.rows = children.to_vec();
-        }
-        self.sync_probes();
-    }
-
-    /// Drops the split cards of the orchestrators in `family`: the repositories an approval
-    /// held busy while it waited for its folders are freed, and the folders the cards showed
-    /// are no longer kept.
-    pub(super) fn forget_splits(&mut self, family: &[SessionId]) {
-        let gone: Vec<ProposalId> = self
-            .splits
-            .iter()
-            .filter(|(_, split)| family.contains(split.session()))
-            .map(|(proposal, _)| proposal.clone())
-            .collect();
-        for proposal in gone {
-            if let Some((_, _, hold)) = self
-                .splits
-                .remove(&proposal)
-                .and_then(|split| split.checked)
-            {
-                self.release(hold);
-            }
-            self.folders.hide(&Owner::Proposal(proposal));
-        }
-        self.sync_probes();
     }
 
     /// Goes on with every approval in flight that waited for `request`, a question asked
     /// when it was pressed, once all of its questions are answered: the fresh reading it held
     /// is checked now.
     pub(super) fn split_folder_checked(&mut self, request: FilesRequestId) {
-        let mut ready = Vec::new();
-        for split in self.splits.values_mut() {
-            split.checking.retain(|asked| *asked != request);
-            // A reading is held only while questions are unanswered.
-            if split.checking.is_empty() {
-                ready.extend(split.checked.take());
-            }
-        }
-        for (pressed, answers, hold) in ready {
+        for (pressed, answers, hold) in self.splits.folder_answered(request) {
             self.release(hold);
             self.approval_checked(pressed, answers);
-        }
-    }
-
-    /// Forgets the failed readings of `freed`, repositories no changing request keeps busy any
-    /// more, so the next check of a card reads them again.
-    pub(super) fn forget_failed_reads(&mut self, freed: &[PathBuf]) {
-        for split in self.splits.values_mut() {
-            split.reads.retain(|repository, state| {
-                !(matches!(state, RepoState::Failed(_)) && freed.contains(repository))
-            });
-        }
-    }
-
-    /// Checks every child of `children` with what the proposal has read so far.
-    fn checked(
-        &self,
-        project: &Project,
-        settings: &ProjectSettings,
-        proposal: &ProposalId,
-        children: &[ChildChoice],
-    ) -> Vec<CheckedChild> {
-        let unread = HashMap::new();
-        let reads = self
-            .splits
-            .get(proposal)
-            .map_or(&unread, |split| &split.reads);
-        let children: Vec<SplitChild<'_>> = children
-            .iter()
-            .map(|child| SplitChild {
-                id: &child.repository,
-                repository: child_repository(project, &child.repository),
-                choice: &child.branch,
-                title: if child.title.trim().is_empty() {
-                    title_from_prompt(&child.prompt)
-                } else {
-                    child.title.clone()
-                },
-            })
-            .collect();
-        let busy = |repository: &Path| self.git_queue.is_busy(repository);
-        let exists = |folder: &Path| self.folders.exists(folder);
-        let context = Context {
-            sessions: &self.sessions,
-            global: self.settings.global(),
-            busy: &busy,
-            exists: &exists,
-        };
-        check_children(project, settings, &children, reads, &context)
-    }
-
-    /// Applies the `answers` git gave to `request`, which read `repositories` for the card
-    /// of `proposal`, to each repository the proposal still waits for this request for.
-    pub(super) fn split_inspected(
-        &mut self,
-        request: GitRequestId,
-        proposal: &ProposalId,
-        repositories: Vec<PathBuf>,
-        answers: Vec<Result<GitAnswer, GitError>>,
-    ) {
-        let Some(split) = self.splits.get_mut(proposal) else {
-            return;
-        };
-        let mut answers = answers.into_iter();
-        for repository in repositories {
-            let answer = answers.next();
-            if split
-                .reads
-                .get(&repository)
-                .is_some_and(|state| is_loading(state, request))
-            {
-                split.reads.insert(repository, repo_state(answer));
-            }
         }
     }
 
@@ -682,20 +313,16 @@ impl App {
         answers: Vec<Result<GitAnswer, GitError>>,
     ) {
         let proposal = pressed.proposal.clone();
-        let Some(split) = self.splits.get_mut(&proposal) else {
+        if !self.splits.has(&proposal) {
             return;
-        };
-        if !split.checking.is_empty() {
+        }
+        if self.splits.waits_for_folders(&proposal) {
             let hold = self.git_hold(pressed.repositories());
-            if let Some(split) = self.splits.get_mut(&proposal) {
-                split.checked = Some((pressed, answers, hold));
-            }
+            self.splits.park(&proposal, (pressed, answers, hold));
             return;
         }
-        let mut answers = answers.into_iter();
-        for repository in pressed.repositories() {
-            split.reads.insert(repository, repo_state(answers.next()));
-        }
+        self.splits
+            .take_fresh(&proposal, pressed.repositories(), answers);
         if self.is_archived(&pressed.session).unwrap_or(true) {
             self.end_approval(&proposal, None);
             return;
@@ -715,9 +342,7 @@ impl App {
         let work = Work::Approve { approving, fetches };
         match self.git_run(work, steps) {
             Ok(request) => {
-                if let Some(split) = self.splits.get_mut(&proposal) {
-                    split.approving = Some(request);
-                }
+                self.splits.set_approving(&proposal, request);
             }
             Err(error) => self.end_approval(&proposal, Some(error.to_string())),
         }
@@ -737,7 +362,21 @@ impl App {
         let settings = self
             .project_settings(&project.id)
             .map_err(|error| error.to_string())?;
-        let checked = self.checked(project, settings, &pressed.proposal, &pressed.children);
+        let busy = |repository: &Path| self.git_queue.is_busy(repository);
+        let exists = |folder: &Path| self.folders.exists(folder);
+        let context = Context {
+            sessions: &self.sessions,
+            global: self.settings.global(),
+            busy: &busy,
+            exists: &exists,
+        };
+        let checked = self.splits.check(
+            &pressed.proposal,
+            project,
+            settings,
+            &pressed.children,
+            &context,
+        );
         if let Some(problem) = checked.iter().find_map(|child| child.check.problem.clone()) {
             return Err(problem);
         }
@@ -798,14 +437,7 @@ impl App {
     /// Ends the approval of `proposal` in flight, with the reason it failed, if any; the
     /// proposal's repositories are read again by the next check.
     fn end_approval(&mut self, proposal: &ProposalId, error: Option<String>) {
-        let held = self.splits.get_mut(proposal).and_then(|split| {
-            split.approving = None;
-            split.reads.clear();
-            split.error = error;
-            split.checking.clear();
-            split.checked.take()
-        });
-        if let Some((_, _, hold)) = held {
+        if let Some(hold) = self.splits.end(proposal, error) {
             self.release(hold);
         }
     }
@@ -952,71 +584,6 @@ impl App {
         Ok(approved)
     }
 
-    /// What the rows of the checked cards want: one [`ModelDemand`] per row, in the order
-    /// the [`probes`](super::probes) module describes, without the rows of a card whose
-    /// proposer is gone or in a closed project, or on a backend that is not configured.
-    pub(super) fn card_demand(&self) -> Vec<ModelDemand> {
-        if self.splits.is_empty() {
-            return Vec::new();
-        }
-        let shown = self.current.as_ref();
-        let order: Vec<&ProposalId> = shown
-            .and_then(|session| self.transcript(session))
-            .map(|transcript| transcript.pending_proposals().map(|(id, _)| id).collect())
-            .unwrap_or_default();
-        let mut cards: Vec<(&ProposalId, &SplitState, &ProjectId)> = self
-            .splits
-            .iter()
-            .filter_map(|(proposal, split)| {
-                let project = &self.session(&split.session).ok()?.project;
-                let open = self.project(project).is_ok_and(|project| !project.closed);
-                open.then_some((proposal, split, project))
-            })
-            .collect();
-        cards.sort_by_cached_key(|(proposal, split, _)| {
-            let current = Some(&split.session) == shown;
-            // Only the current session's proposals are in `order`.
-            let position = order.iter().position(|pending| pending == proposal);
-            (
-                !current,
-                position.unwrap_or(usize::MAX),
-                split.session.to_string(),
-                proposal.to_string(),
-            )
-        });
-        cards
-            .into_iter()
-            .flat_map(|(_, split, project)| {
-                split
-                    .rows
-                    .iter()
-                    .filter(|row| self.is_configured(&row.backend))
-                    .map(|row| ModelDemand {
-                        backend: row.backend.clone(),
-                        project: project.clone(),
-                        repository: row.repository.clone(),
-                        model: row.model.clone(),
-                    })
-            })
-            .collect()
-    }
-
-    /// Where the approval of one of the orchestrator `session`'s proposals stands, when one
-    /// is in flight or failed last; an approval in flight comes first.
-    pub(super) fn approval_view(&self, session: &SessionId) -> Option<ApprovalView> {
-        self.splits
-            .iter()
-            .filter(|(_, split)| {
-                split.session == *session && (split.approving.is_some() || split.error.is_some())
-            })
-            .map(|(proposal, split)| ApprovalView {
-                proposal: proposal.clone(),
-                pending: split.approving.is_some(),
-                error: split.error.clone(),
-            })
-            .max_by_key(|view| view.pending)
-    }
-
     /// Records `decision` on the orchestrator `session`'s proposal `proposal` and wakes it
     /// with `wake`. An orchestrator that waited only for its proposals, not at a gate, becomes
     /// [`Idle`](Status::Idle) first, so the wake goes out now; when older generated prompts
@@ -1039,7 +606,9 @@ impl App {
             decision,
         };
         self.apply_update(&session, &decided)?;
-        self.splits.remove(&proposal);
+        if let Some(hold) = self.splits.forget(&proposal) {
+            self.release(hold);
+        }
         self.settings_cards.remove(&proposal);
         self.folders.hide(&Owner::Proposal(proposal.clone()));
         self.sync_probes();
@@ -1088,7 +657,9 @@ impl App {
                 decision: Decision::Superseded,
             };
             self.apply_update(session, &superseded)?;
-            self.splits.remove(&proposal);
+            if let Some(hold) = self.splits.forget(&proposal) {
+                self.release(hold);
+            }
             self.folders.hide(&Owner::Proposal(proposal.clone()));
             self.sync_probes();
             if let Some(live) = self.live_mut(session) {
@@ -1149,135 +720,3 @@ impl App {
             .is_some_and(|live| !live.proposals.is_empty() || !live.configurations.is_empty())
     }
 }
-
-/// The children the approval card left, `children`, with blank titles derived from the
-/// prompts, and where each title comes from. A title comes from the prompt, and an agent's
-/// title may replace it, when the proposal derived it and the card left it as it was, or the
-/// card left it blank. A title the orchestrator gave that the card left as it was is
-/// [chosen](TitleSource::Chosen); every title the user changed is [given](TitleSource::Given).
-///
-/// `proposed` are the children as the proposal recorded them. Each card row is matched to
-/// the recorded child at the same position, so once the card removes or adds a child, a row
-/// may be compared with another child. A mismatch costs only the title's source: a derived
-/// title left on a row that moved reads as given, and an agent's title no longer replaces it;
-/// a row whose title happens to equal the derived title recorded at its position reads as
-/// derived, and an agent's title may replace it.
-///
-/// # Errors
-///
-/// Returns [`AppError::InvalidChildren`] when [`checked_children`] refuses them.
-fn titled_children(
-    project: &Project,
-    proposed: &[ProposedChild],
-    children: Vec<ChildChoice>,
-) -> Result<(Vec<ChildChoice>, Vec<TitleSource>), AppError> {
-    let titles = children
-        .iter()
-        .enumerate()
-        .map(|(index, child)| {
-            let left = proposed
-                .get(index)
-                .filter(|recorded| recorded.title == child.title)
-                .map(|recorded| recorded.title_source);
-            match left {
-                _ if child.title.trim().is_empty() => TitleSource::Derived,
-                Some(TitleSource::Derived) => TitleSource::Derived,
-                Some(_) => TitleSource::Chosen,
-                None => TitleSource::Given,
-            }
-        })
-        .collect();
-    let to_check = children
-        .iter()
-        .map(|child| ProposedChild {
-            repository: child.repository.clone(),
-            prompt: child.prompt.clone(),
-            title: child.title.clone(),
-            title_source: TitleSource::Given,
-            base: None,
-            suggested: Suggested::default(),
-        })
-        .collect();
-    let checked = checked_children(project, to_check).map_err(AppError::InvalidChildren)?;
-    let children = checked
-        .into_iter()
-        .zip(children)
-        .map(|(checked, child)| ChildChoice {
-            title: checked.title,
-            ..child
-        })
-        .collect();
-    Ok((children, titles))
-}
-
-/// The repository with the id `id` among those an orchestrator in `project` works on.
-fn child_repository<'a>(project: &'a Project, id: &RepositoryId) -> Option<&'a Repository> {
-    orchestrated_repositories(project)
-        .into_iter()
-        .find(|repository| repository.id == *id)
-}
-
-/// The steps of a split's git work for `plans`, with how many fetches come first: one fetch
-/// for each repository and remote wanted, then each child's step that makes its branch or
-/// worktree, in child order.
-fn split_steps(plans: &[Option<Planned>]) -> (Vec<GitStep>, usize) {
-    let mut steps: Vec<GitStep> = Vec::new();
-    let mut makes = Vec::new();
-    for planned in plans.iter().flatten() {
-        let mut planned_steps = create_steps(planned);
-        makes.extend(planned_steps.pop());
-        for fetch in planned_steps {
-            if !steps.contains(&fetch) {
-                steps.push(fetch);
-            }
-        }
-    }
-    let fetches = steps.len();
-    steps.extend(makes);
-    (steps, fetches)
-}
-
-/// The proposed `children` as they are recorded, with blank titles derived from the prompts,
-/// or the text that refuses them: there is no child, a child names a repository that is not
-/// one an orchestrator in `project` works on, or a child's prompt is blank.
-pub(super) fn checked_children(
-    project: &Project,
-    children: Vec<ProposedChild>,
-) -> Result<Vec<ProposedChild>, String> {
-    if children.is_empty() {
-        return Err(NO_CHILDREN.to_owned());
-    }
-    let repositories = orchestrated_repositories(project);
-    (1_usize..)
-        .zip(children)
-        .map(|(number, mut child)| {
-            if !repositories
-                .iter()
-                .any(|repository| repository.id == child.repository)
-            {
-                let names: Vec<_> = repositories
-                    .iter()
-                    .map(|repository| repository.name.as_str())
-                    .collect();
-                return Err(format!(
-                    "unknown repository \"{}\"; the repositories are: {}",
-                    child.repository,
-                    names.join(", ")
-                ));
-            }
-            if child.prompt.trim().is_empty() {
-                return Err(format!("child {number} has an empty prompt"));
-            }
-            child.title_source = if child.title.trim().is_empty() {
-                child.title = title_from_prompt(&child.prompt);
-                TitleSource::Derived
-            } else {
-                TitleSource::Given
-            };
-            Ok(child)
-        })
-        .collect()
-}
-
-#[cfg(test)]
-mod tests;

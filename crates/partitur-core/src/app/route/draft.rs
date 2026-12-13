@@ -687,7 +687,7 @@ impl App {
 /// Runs `read` with what the branch box of the sheet reads: `sessions`, the global layer of
 /// `settings`, the repositories `git_queue` keeps busy and the folders `folders` knows to
 /// exist. It takes the fields apart, so the caller may hold the draft mutably meanwhile.
-fn branch_context<R>(
+pub(super) fn branch_context<R>(
     sessions: &[Session],
     settings: &Settings,
     git_queue: &GitQueue,
