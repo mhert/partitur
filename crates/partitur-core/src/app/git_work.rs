@@ -11,7 +11,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::cleanup::Removal;
-use super::split::Approving;
 use crate::ids::{GitRequestId, ProjectId, SessionId};
 
 #[cfg(test)]
@@ -20,16 +19,6 @@ mod tests;
 /// What a queued git request was made for, so its answer reaches the surface that asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Work {
-    /// Reading the repositories of an approved split again, so its git work is planned from
-    /// their current state; the plans are what the card showed.
-    ApprovalCheck(Approving),
-    /// Making the branches and worktrees of an approved split, every fetch first.
-    Approve {
-        /// The approval, with the work planned from the fresh reading.
-        approving: Approving,
-        /// How many fetch steps come before the steps that make something.
-        fetches: usize,
-    },
     /// Undoing what a create or an approval made; a failure is reported.
     Undo {
         /// The name of the repository each step restores, in step order.

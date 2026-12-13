@@ -102,10 +102,10 @@
 //! `Hold` for a hold of the queue, and a component's own owner for a request that component
 //! asked, which takes the answer itself: `Reports` of `WorkspaceReports`, `StartCommit` and
 //! `ReviewRequest` of `ReviewFlow`, `ReviewLoad` of `ReviewTab`, `DraftInspect`, `DraftCheck`
-//! and `DraftCreate` of `Draft`, and `SplitInspect` of `Splits`. The entry leaves in one
-//! of two ways: `apply_git_event` takes it when the answer arrives, or the router forgets it
-//! for a request the port refused and for a hold when it is released. An answer for an id
-//! without an entry is dropped.
+//! and `DraftCreate` of `Draft`, and `SplitInspect`, `ApprovalCheck` and `Approve` of
+//! `Splits`. The entry leaves in one of two ways: `apply_git_event` takes it when the answer
+//! arrives, or the router forgets it for a request the port refused and for a hold when it is
+//! released. An answer for an id without an entry is dropped.
 //!
 //! # What the test checks
 //!
@@ -139,10 +139,11 @@ use self::prompt_drafts::PromptDrafts;
 use self::workflow::Closing;
 use crate::archive::Archived;
 use crate::backend::{
-    AgentUpdate, Backend, BackendError, BackendEvent, ChildOutcome, ConfigCategory, ConfigChoice,
-    ConfigOption, PermissionKind, PermissionOption, PromptContent, ProposedChild, SentAttachment,
-    SessionSetup, StopReason, ToolKind, TurnOrigin,
+    AgentUpdate, ApprovedChild, Backend, BackendError, BackendEvent, ChildOutcome, ConfigCategory,
+    ConfigChoice, ConfigOption, Decision, PermissionKind, PermissionOption, PromptContent,
+    ProposedChild, SentAttachment, SessionSetup, StopReason, ToolKind, TurnOrigin,
 };
+use crate::child_settings::ProposedSettings;
 use crate::clock::Clock;
 use crate::config_file::{ConfigFile, NoConfigFile};
 use crate::drawing::Drawing;
@@ -159,8 +160,10 @@ use crate::instructions::{SkippedInstruction, inject};
 use crate::link_opener::LinkOpener;
 use crate::notifier::{NoNotifier, Notifier};
 use crate::orchestrator::{
-    PathCheck, PathDecision, denial_notice, is_orchestrator, preamble, restrained,
+    PathCheck, PathDecision, children_started_prompt, denial_notice, is_orchestrator, preamble,
+    restrained,
 };
+use crate::peers::{session_started_prompt, sibling_note};
 use crate::project::{Project, Repository, rescan};
 use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
 use crate::proposal_settings::{ProposalRules, Suggested};
@@ -214,7 +217,6 @@ mod scheduler;
 mod settings;
 pub(crate) mod settings_dialog;
 mod settings_view;
-mod split;
 mod splits;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -237,9 +239,11 @@ use notices::SessionNotices;
 use peers::PeerRead;
 pub use resume::RESUME_PROMPT;
 pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
+use scheduler::Generated;
+use splits::Approving;
 pub use splits::{Approval, ChildChoice};
 use updates::UpdateCheck;
-use workspace::undo_steps;
+use workspace::{Planned, undo_steps, workspace_of};
 
 /// The title of a session until the agent titles it.
 const NEW_SESSION_TITLE: &str = "untitled";
@@ -2339,6 +2343,11 @@ impl App {
                 self.split_inspected(event);
                 Ok(())
             }
+            Some(ids::GitOwner::ApprovalCheck) => {
+                self.apply_approval_check(event);
+                Ok(())
+            }
+            Some(ids::GitOwner::Approve) => self.apply_approval_run(event),
             Some(ids::GitOwner::Hold) | None => Ok(()),
         };
         self.refresh_draft();
@@ -2353,13 +2362,6 @@ impl App {
     /// Returns what [`apply_git_event`](Self::apply_git_event) returns.
     fn apply_work(&mut self, work: Work, event: GitEvent) -> Result<(), AppError> {
         match (work, event) {
-            (Work::ApprovalCheck(pressed), GitEvent::Answered { answers, .. }) => {
-                self.approval_checked(pressed, answers);
-                Ok(())
-            }
-            (Work::Approve { approving, fetches }, GitEvent::Ran { done, result, .. }) => {
-                self.approval_ran(approving, fetches, done, result)
-            }
             (
                 Work::Undo { repositories },
                 GitEvent::Ran {
@@ -4078,6 +4080,334 @@ impl App {
         };
         let now = self.clock.now();
         self.probes.remember(&backend, options, now);
+    }
+}
+
+impl App {
+    /// The backend the children of the orchestrator `session` run on, and the one a session
+    /// `session` proposes runs on unless it suggests another: its own when it is configured,
+    /// else the default.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no such session exists.
+    fn child_backend(&self, session: &SessionId) -> Result<BackendId, AppError> {
+        let backend = &self.session(session)?.backend;
+        if self.is_configured(backend) {
+            Ok(backend.clone())
+        } else {
+            Ok(self.settings.default_backend().clone())
+        }
+    }
+
+    /// Fails unless the session is live and its loaded transcript has the undecided proposal
+    /// `proposal`, of a split or of settings.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no such session exists,
+    /// [`AppError::Archived`] when it is archived and [`AppError::UnknownProposal`] when the
+    /// proposal is not undecided there.
+    fn check_undecided(&self, session: &SessionId, proposal: &ProposalId) -> Result<(), AppError> {
+        if self.is_archived(session)? {
+            return Err(AppError::Archived(session.clone()));
+        }
+        let undecided = self.transcript(session).is_some_and(|transcript| {
+            transcript.pending_proposal(proposal).is_some()
+                || transcript.pending_settings_proposal(proposal).is_some()
+        });
+        if undecided {
+            Ok(())
+        } else {
+            Err(AppError::UnknownProposal(proposal.clone()))
+        }
+    }
+
+    /// Fails unless the session exists and its loaded transcript has the undecided proposal
+    /// `proposal`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no such session exists and
+    /// [`AppError::UnknownProposal`] when the proposal is not undecided there.
+    fn check_proposed(&self, session: &SessionId, proposal: &ProposalId) -> Result<(), AppError> {
+        self.session(session)?;
+        let undecided = self
+            .transcript(session)
+            .and_then(|transcript| transcript.pending_proposal(proposal))
+            .is_some();
+        if undecided {
+            Ok(())
+        } else {
+            Err(AppError::UnknownProposal(proposal.clone()))
+        }
+    }
+
+    /// Starts the children of `approving` with their workspaces, records the decision and wakes the
+    /// orchestrator, as [`approve_proposal`](Self::approve_proposal) describes; returns the
+    /// children's sessions in order. A session that is no orchestrator proposed one sibling, and is
+    /// woken with the `session started` prompt instead. When a child cannot be started, what git
+    /// made for the children not created yet is undone.
+    ///
+    /// The children start only once all of the approval's git work succeeded, or at once when
+    /// no child needs any.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the orchestrator does not exist and
+    /// [`AppError::Backend`] when the backend cannot queue a command.
+    fn start_children(&mut self, approving: Approving) -> Result<Vec<SessionId>, AppError> {
+        let Approving {
+            session,
+            proposal,
+            children,
+            titles,
+            plans,
+        } = approving;
+        let mut created = 0;
+        let approved = match self.start_each(&session, &children, &titles, &plans, &mut created) {
+            Ok(approved) => approved,
+            Err(error) => {
+                let unmade: Vec<Planned> = plans.into_iter().skip(created).flatten().collect();
+                // The failure that is returned matters more than whether its undo queued.
+                drop(self.undo_split(&unmade));
+                return Err(error);
+            }
+        };
+        let started = approved.iter().map(|child| child.session.clone()).collect();
+        let wake = match approved.as_slice() {
+            [sibling] if !self.session(&session)?.role.is_orchestrator() => {
+                session_started_prompt(sibling)
+            }
+            _ => children_started_prompt(&approved),
+        };
+        self.decide(session, proposal, Decision::Approved(approved), wake)?;
+        Ok(started)
+    }
+
+    /// Creates and prompts each of `children` as a child of `session`, titled from `titles`
+    /// and working in the workspace its plan in `plans` makes; `created` counts the sessions
+    /// created so far. Each child's proposed prompt starts its first turn, so it becomes the
+    /// child's first prompt. When `session` is no orchestrator, each is a top-level session
+    /// instead, whose first prompt is the proposed one after the note that names `session`.
+    ///
+    /// Children may share the worktree an existing branch has, and each one's note names the
+    /// other children and the sessions working there.
+    ///
+    /// # Errors
+    ///
+    /// As [`start_children`](Self::start_children).
+    fn start_each(
+        &mut self,
+        session: &SessionId,
+        children: &[ChildChoice],
+        titles: &[TitleSource],
+        plans: &[Option<Planned>],
+        created: &mut usize,
+    ) -> Result<Vec<ApprovedChild>, AppError> {
+        let project = self.session(session)?.project.clone();
+        let proposer = self.session(session)?;
+        let sibling =
+            (!proposer.role.is_orchestrator()).then(|| sibling_note(&proposer.title, session));
+        let mut approved = Vec::new();
+        for ((child, title_source), planned) in children.iter().zip(titles).zip(plans) {
+            let workspace = planned.as_ref().map_or(Workspace::CheckedOut, workspace_of);
+            // A backend no longer configured gives way to the default, whose agent does not
+            // know the ids of the other's models and efforts.
+            let (backend, model, effort) = if self.is_configured(&child.backend) {
+                (
+                    child.backend.clone(),
+                    child.model.clone(),
+                    child.effort.clone(),
+                )
+            } else {
+                (self.settings.default_backend().clone(), None, None)
+            };
+            let id = self.create_session(
+                project.clone(),
+                Scope::Repository(child.repository.clone()),
+                sibling.is_none().then(|| session.clone()),
+                child.title.clone(),
+                SessionChoices {
+                    backend,
+                    model,
+                    effort,
+                    auto_allow: child.auto_allow,
+                    review: child.review,
+                    title_source: *title_source,
+                },
+                workspace.clone(),
+            )?;
+            *created += 1;
+            // Queued before the first prompt, so git reads the head before any turn can
+            // commit. A refusal is noted in the child's transcript and must not stop the
+            // split, whose other children still start.
+            drop(self.queue_start_commit(&id));
+            let cwd = self.session(&id)?.cwd.clone();
+            let first = match &sibling {
+                Some(note) => Generated::Wake(format!("{note}\n\n{}", child.prompt)),
+                None => Generated::FromOrchestrator(child.prompt.clone()),
+            };
+            self.start_generated(&id, &first)?;
+            if sibling.is_some() {
+                // The turn text starts with the note, so the skill is the prompt's own.
+                let skill = split_skill(&child.prompt).0;
+                self.change_session(id.clone(), |started| started.skill = skill)?;
+            }
+            approved.push(ApprovedChild {
+                session: id,
+                repository: child.repository.clone(),
+                prompt: child.prompt.clone(),
+                title: child.title.clone(),
+                auto_allow: child.auto_allow,
+                mode: workspace.mode(),
+                branch: workspace.branch().map(str::to_owned),
+                cwd,
+            });
+        }
+        Ok(approved)
+    }
+
+    /// Records `decision` on the orchestrator `session`'s proposal `proposal` and wakes it
+    /// with `wake`. An orchestrator that waited only for its proposals, not at a gate, becomes
+    /// [`Idle`](Status::Idle) first, so the wake goes out now; when older generated prompts
+    /// wait for an orchestrator that is free, the oldest goes out instead and the wake queues
+    /// behind them. The proposal's card is forgotten, and the hold it kept is released.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no such session exists and [`AppError::Backend`]
+    /// when the backend cannot queue the prompt.
+    fn decide(
+        &mut self,
+        session: SessionId,
+        proposal: ProposalId,
+        decision: Decision,
+        wake: String,
+    ) -> Result<(), AppError> {
+        let decided = TranscriptRecord::ProposalDecided {
+            id: proposal.clone(),
+            decision,
+        };
+        self.apply_update(&session, &decided)?;
+        if let Some(hold) = self.splits.forget(&proposal) {
+            self.release(hold);
+        }
+        self.settings_cards.remove(&proposal);
+        self.folders
+            .hide(&folders::Owner::Proposal(proposal.clone()));
+        self.sync_probes();
+        let undecided = (session, proposal);
+        if let Some(live) = self.live_mut(&undecided.0) {
+            live.proposals.remove(&undecided.1);
+            live.configurations.remove(&undecided.1);
+        }
+        let (session, _) = undecided;
+        let waited_for_proposals = self.session(&session)?.status == Status::WaitingForYou
+            && self.waiting_permissions(&session).is_empty()
+            && !self.awaits_decision(&session)
+            && self.gate_open(&session).is_none();
+        if waited_for_proposals {
+            self.set_status(session.clone(), Status::Idle)?;
+        }
+        if !self.deliver(&session, Generated::Wake(wake))? && !self.in_turn(&session)? {
+            self.deliver_next(&session)?;
+        }
+        Ok(())
+    }
+
+    /// Closes the undecided proposals of `session` as [superseded](Decision::Superseded),
+    /// oldest first, without waking it: a prompt of the user or a newer proposal replaced
+    /// them. A proposal whose approval is in flight is left to finish. The card of each is
+    /// forgotten, and the hold it kept is released.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the session does not exist.
+    fn supersede_proposals(&mut self, session: &SessionId) -> Result<(), AppError> {
+        let Some(live) = self.live(session) else {
+            return Ok(());
+        };
+        let mut undecided: Vec<ProposalId> = live.proposals.keys().cloned().collect();
+        if let Some(transcript) = self.transcript(session) {
+            let order: Vec<&ProposalId> =
+                transcript.pending_proposals().map(|(id, _)| id).collect();
+            undecided.sort_by_key(|id| order.iter().position(|pending| *pending == id));
+        }
+        for proposal in undecided {
+            if self.check_not_approving(&proposal).is_err() {
+                continue;
+            }
+            let superseded = TranscriptRecord::ProposalDecided {
+                id: proposal.clone(),
+                decision: Decision::Superseded,
+            };
+            self.apply_update(session, &superseded)?;
+            if let Some(hold) = self.splits.forget(&proposal) {
+                self.release(hold);
+            }
+            self.folders
+                .hide(&folders::Owner::Proposal(proposal.clone()));
+            self.sync_probes();
+            if let Some(live) = self.live_mut(session) {
+                live.proposals.remove(&proposal);
+            }
+        }
+        Ok(())
+    }
+
+    /// Records the proposal of the checked `children` in `session`'s transcript and among the
+    /// undecided proposals; it supersedes the session's older undecided ones. It stays there
+    /// until the user approves or rejects it, and the decision wakes the proposer; a prompt
+    /// of the user, or a newer proposal of the same session, supersedes it instead, without
+    /// waking the proposer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the session does not exist.
+    fn record_proposal(
+        &mut self,
+        session: &SessionId,
+        children: Vec<ProposedChild>,
+    ) -> Result<(), AppError> {
+        self.supersede_proposals(session)?;
+        let id = self.ids.proposal();
+        let proposal = TranscriptRecord::ChildrenProposed {
+            id: id.clone(),
+            children: children.clone(),
+        };
+        self.apply_update(session, &proposal)?;
+        self.live_entry(session).proposals.insert(id, children);
+        Ok(())
+    }
+
+    /// Records the proposal of the checked new settings of `children` in `session`'s
+    /// transcript and among the undecided proposals.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the session does not exist.
+    fn record_settings_proposal(
+        &mut self,
+        session: &SessionId,
+        children: Vec<ProposedSettings>,
+    ) -> Result<ProposalId, AppError> {
+        let id = self.ids.proposal();
+        let proposal = TranscriptRecord::SettingsProposed {
+            id: id.clone(),
+            children: children.clone(),
+        };
+        self.apply_update(session, &proposal)?;
+        self.live_entry(session)
+            .configurations
+            .insert(id.clone(), children);
+        Ok(id)
+    }
+
+    /// Whether the session has a proposal the user has not decided yet.
+    fn awaits_decision(&self, session: &SessionId) -> bool {
+        self.live(session)
+            .is_some_and(|live| !live.proposals.is_empty() || !live.configurations.is_empty())
     }
 }
 

@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use super::*;
+use crate::app::ids::FilesOwner;
 use crate::app::test_support::backend_id;
 use crate::app::workspace::Make;
 use crate::git::{GitAnswer, GitError, GitQuery, GitStep, Head};
@@ -15,7 +16,7 @@ use crate::proposal_settings::{Picked, Suggested};
 use crate::review::ReviewMode;
 use crate::settings::{GlobalSettings, ProjectSettings};
 use crate::testing::repo_info;
-use crate::view_model::ChildCheck;
+use crate::view_model::{ApprovalView, ChildCheck};
 
 fn repository(name: &str) -> Repository {
     Repository {
@@ -641,5 +642,741 @@ fn the_fetches_of_a_split_come_first_each_once() {
                 start: "refs/remotes/origin/main".into(),
             },
         ]
+    );
+}
+
+// The approval: the press, the fresh reading, the folder answers, the run and its end.
+
+/// `child` on the new branch `branch`.
+fn on_branch(name: &str, mode: BranchMode, branch: &str) -> ChildChoice {
+    let mut child = child(name, mode);
+    child.branch.branch = branch.into();
+    child
+}
+
+/// What git answers for `name` with `head` checked out, the branches `main` and `dev`, and
+/// `origin/main` and `origin/dev` on the remote.
+fn read_on(name: &str, head: &str) -> GitAnswer {
+    GitAnswer::Repo(repo_info(
+        &path(name),
+        head,
+        &["main", "dev"],
+        &["origin/main", "origin/dev"],
+    ))
+}
+
+/// The answers git gives to `ask`, each repository on `main`.
+fn answers(ask: &GitAsk) -> Vec<Result<GitAnswer, GitError>> {
+    ask.queries
+        .iter()
+        .map(|query| match query {
+            GitQuery::Inspect(repository) => Ok(GitAnswer::Repo(repo_info(
+                repository,
+                "main",
+                &["main", "dev"],
+                &["origin/main", "origin/dev"],
+            ))),
+            other => panic!("not a reading: {other:?}"),
+        })
+        .collect()
+}
+
+impl Card {
+    /// The card reads the repositories of `children`, git answering each on `main`.
+    fn read(&mut self, children: &[ChildChoice]) {
+        if let Some(ask) = self.unread(children, true) {
+            let answered = answers(&ask);
+            self.splits.inspected(ask.request, answered);
+        }
+    }
+
+    /// The card's check of `children` with no sessions, nothing busy and no folders.
+    fn checked(&self, children: &[ChildChoice]) -> Vec<CheckedChild> {
+        let global = GlobalSettings::default();
+        let context = Context {
+            sessions: &[],
+            global: &global,
+            busy: &never,
+            exists: &never,
+        };
+        self.splits.check(
+            &self.proposal,
+            &self.project,
+            &ProjectSettings::default(),
+            children,
+            &context,
+        )
+    }
+
+    /// Presses Approve on `children` as the card checks them now.
+    fn approve(&mut self, children: &[ChildChoice]) -> Result<Approve, AppError> {
+        let checked = self.checked(children);
+        self.splits.approve(
+            self.session.clone(),
+            self.proposal.clone(),
+            children.to_vec(),
+            vec![TitleSource::Derived; children.len()],
+            checked,
+            &mut self.ids,
+        )
+    }
+
+    /// Reads `children` and presses Approve; the fresh reading it asks for.
+    fn press(&mut self, children: &[ChildChoice]) -> ApprovalAsk {
+        self.read(children);
+        match self.approve(children) {
+            Ok(Approve::Check(ask)) => ask,
+            other => panic!("no reading asked: {other:?}"),
+        }
+    }
+
+    /// A question about a folder, drawn from the card's ids.
+    fn folder_question(&mut self) -> FilesRequestId {
+        self.ids.files(FilesOwner::Folders)
+    }
+
+    /// Presses Approve on `children`, git takes the fresh reading, waiting for `checking`, and
+    /// answers it on `main`; what came of the answer.
+    fn answered(
+        &mut self,
+        children: &[ChildChoice],
+        checking: Vec<FilesRequestId>,
+    ) -> (GitRequestId, CheckAnswered) {
+        let ask = self.press(children);
+        self.splits.check_accepted(&ask.ask, checking);
+        let answered = answers(&ask.ask);
+        (
+            ask.ask.request,
+            self.splits.check_answered(ask.ask.request, answered),
+        )
+    }
+
+    /// Plans the approval again against the card's reading, with no sessions, nothing busy and
+    /// no folders.
+    fn replan(&mut self) -> Replanned {
+        let global = GlobalSettings::default();
+        let context = Context {
+            sessions: &[],
+            global: &global,
+            busy: &never,
+            exists: &never,
+        };
+        self.splits.replan(
+            &self.proposal,
+            &self.project,
+            &ProjectSettings::default(),
+            &context,
+            &mut self.ids,
+        )
+    }
+
+    /// Presses Approve on `children`, has the fresh reading answered on `main` with no folder
+    /// question, plans the run and has git take it.
+    fn running(&mut self, children: &[ChildChoice]) -> SplitRun {
+        let (_, answered) = self.answered(children, Vec::new());
+        assert_eq!(
+            answered,
+            CheckAnswered::Read {
+                proposal: self.proposal.clone()
+            }
+        );
+        let Replanned::Run(run) = self.replan() else {
+            panic!("no run");
+        };
+        self.splits.run_accepted(&run);
+        run
+    }
+
+    /// Where the card's approval stands.
+    fn view(&self) -> Option<ApprovalView> {
+        self.splits.approval_view(&self.session)
+    }
+}
+
+#[test]
+fn a_child_with_a_problem_refuses_the_approval() {
+    let mut card = Card::new();
+    let children = [
+        child("api", BranchMode::NewBranch),
+        child("web", BranchMode::NewBranch),
+    ];
+    let ask = card.unread(&children, true).unwrap();
+    card.splits.inspected(
+        ask.request,
+        vec![Ok(read_on("api", "main")), Err(refused())],
+    );
+
+    let approved = card.approve(&children).map(drop);
+
+    assert_eq!(
+        approved.map_err(|error| error.to_string()),
+        Err(AppError::InvalidChildren(
+            "cannot read the git state of web: git is unavailable: down".to_owned()
+        )
+        .to_string())
+    );
+    assert!(!card.splits.is_approving(&card.proposal));
+}
+
+#[test]
+fn a_child_still_loading_refuses_the_approval() {
+    let mut card = Card::new();
+    let children = [child("api", BranchMode::NewBranch)];
+    card.unread(&children, true).unwrap();
+
+    let approved = card.approve(&children).map(drop);
+
+    assert_eq!(
+        approved.map_err(|error| error.to_string()),
+        Err(AppError::InvalidChildren("the branches are still loading".to_owned()).to_string())
+    );
+    assert!(!card.splits.is_approving(&card.proposal));
+}
+
+#[test]
+fn children_that_need_no_git_work_start_at_once() {
+    let mut card = Card::new();
+    let children = [
+        child("api", BranchMode::CheckedOut),
+        child("web", BranchMode::CheckedOut),
+    ];
+    card.read(&children);
+
+    let Ok(Approve::Start(approving)) = card.approve(&children) else {
+        panic!("not started at once");
+    };
+
+    assert_eq!(approving.session, card.session);
+    assert_eq!(approving.proposal, card.proposal);
+    assert_eq!(approving.children, children);
+    assert_eq!(approving.titles, vec![TitleSource::Derived; 2]);
+    assert_eq!(approving.plans, vec![None, None]);
+    assert!(card.ids.owns_no_git());
+    assert!(!card.splits.is_approving(&card.proposal));
+}
+
+#[test]
+fn an_approval_reads_each_repository_once_in_child_order_and_names_the_new_worktrees() {
+    let mut card = Card::new();
+    let children = [
+        on_branch("web", BranchMode::NewBranch, "feat/one"),
+        on_branch("api", BranchMode::Worktree, "feat/two"),
+        on_branch("web", BranchMode::Worktree, "feat/three"),
+        child("docs", BranchMode::CheckedOut),
+    ];
+    card.read(&children);
+    let shown: Vec<PathBuf> = card
+        .checked(&children)
+        .into_iter()
+        .filter_map(|child| child.check.worktree)
+        .collect();
+    assert_eq!(shown.len(), 2);
+
+    let Ok(Approve::Check(ask)) = card.approve(&children) else {
+        panic!("no reading asked");
+    };
+
+    assert_eq!(ask.ask.queries, inspects(&["web", "api"]));
+    assert_eq!(ask.held, vec![path("web"), path("api")]);
+    assert_eq!(ask.worktrees, shown);
+    assert_eq!(
+        card.ids.git_owner(ask.ask.request),
+        Some(GitOwner::ApprovalCheck)
+    );
+    assert!(
+        !card.splits.is_approving(&card.proposal),
+        "approving only once git took the reading"
+    );
+}
+
+#[test]
+fn a_refused_reading_leaves_the_proposal_approvable() {
+    let mut card = Card::new();
+    let children = [child("api", BranchMode::NewBranch)];
+    let ask = card.press(&children);
+
+    card.splits.check_refused(&ask.ask);
+
+    assert!(!card.splits.is_approving(&card.proposal));
+    assert_eq!(card.view(), None);
+    let Ok(Approve::Check(again)) = card.approve(&children) else {
+        panic!("not approvable again");
+    };
+    assert_ne!(again.ask.request, ask.ask.request);
+    assert_eq!(
+        card.splits
+            .check_answered(ask.ask.request, answers(&ask.ask)),
+        CheckAnswered::Nothing
+    );
+}
+
+#[test]
+fn an_accepted_reading_makes_the_card_approving_and_clears_the_error() {
+    let mut card = Card::new();
+    let children = [child("api", BranchMode::NewBranch)];
+    let first = card.press(&children);
+    card.splits.check_accepted(&first.ask, Vec::new());
+    assert_eq!(card.splits.end(&card.proposal, Some("boom".into())), None);
+    assert_eq!(
+        card.view().and_then(|view| view.error),
+        Some("boom".to_owned())
+    );
+
+    let ask = card.press(&children);
+    assert_eq!(
+        card.view().and_then(|view| view.error),
+        Some("boom".to_owned()),
+        "the error stays until git took the reading"
+    );
+    card.splits.check_accepted(&ask.ask, Vec::new());
+
+    assert!(card.splits.is_approving(&card.proposal));
+    assert_eq!(
+        card.view(),
+        Some(ApprovalView {
+            proposal: card.proposal.clone(),
+            pending: true,
+            error: None,
+        })
+    );
+}
+
+#[test]
+fn a_reading_nobody_waits_for_gives_nothing() {
+    let mut card = Card::new();
+    let children = [child("api", BranchMode::NewBranch)];
+    let stranger = card.ids.git(GitOwner::ApprovalCheck);
+    assert_eq!(
+        card.splits
+            .check_answered(stranger, vec![Ok(read_on("api", "main"))]),
+        CheckAnswered::Nothing
+    );
+
+    let (request, answered) = card.answered(&children, Vec::new());
+    assert_eq!(
+        answered,
+        CheckAnswered::Read {
+            proposal: card.proposal.clone()
+        }
+    );
+
+    assert_eq!(
+        card.splits
+            .check_answered(request, vec![Ok(read_on("api", "main"))]),
+        CheckAnswered::Nothing,
+        "the same answer twice"
+    );
+}
+
+#[test]
+fn a_reading_for_a_forgotten_card_is_dropped() {
+    let mut card = Card::new();
+    let children = [child("api", BranchMode::NewBranch)];
+    let ask = card.press(&children);
+    card.splits.check_accepted(&ask.ask, Vec::new());
+
+    assert_eq!(card.splits.forget(&card.proposal), None);
+
+    assert_eq!(
+        card.splits
+            .check_answered(ask.ask.request, answers(&ask.ask)),
+        CheckAnswered::Nothing
+    );
+    assert!(!card.splits.has(&card.proposal));
+    assert!(card.splits.holds().is_empty());
+}
+
+#[test]
+fn a_reading_is_parked_until_the_last_folder_answer() {
+    let mut card = Card::new();
+    let children = [
+        on_branch("api", BranchMode::Worktree, "feat/a"),
+        on_branch("web", BranchMode::Worktree, "feat/w"),
+    ];
+    let (first, second) = (card.folder_question(), card.folder_question());
+
+    let (request, answered) = card.answered(&children, vec![first, second]);
+
+    assert_eq!(
+        answered,
+        CheckAnswered::Park {
+            request,
+            repositories: vec![path("api"), path("web")],
+        }
+    );
+    let hold = card.ids.git(GitOwner::Hold);
+    card.splits.parked(request, hold);
+    assert_eq!(card.splits.holds(), vec![hold]);
+    assert_eq!(card.splits.folder_answered(first), Vec::new());
+    assert_eq!(card.splits.holds(), vec![hold]);
+
+    assert_eq!(
+        card.splits.folder_answered(second),
+        vec![Ready {
+            proposal: card.proposal.clone(),
+            hold: Some(hold),
+        }]
+    );
+    assert!(card.splits.holds().is_empty());
+    assert!(card.splits.is_approving(&card.proposal));
+    assert!(matches!(card.replan(), Replanned::Run(_)));
+    assert_eq!(card.splits.folder_answered(second), Vec::new());
+}
+
+#[test]
+fn folder_answers_before_the_reading_park_nothing() {
+    let mut card = Card::new();
+    let children = [on_branch("api", BranchMode::Worktree, "feat/a")];
+    let question = card.folder_question();
+    let ask = card.press(&children);
+    card.splits.check_accepted(&ask.ask, vec![question]);
+
+    assert_eq!(card.splits.folder_answered(question), Vec::new());
+
+    assert_eq!(
+        card.splits
+            .check_answered(ask.ask.request, answers(&ask.ask)),
+        CheckAnswered::Read {
+            proposal: card.proposal.clone()
+        }
+    );
+    assert!(card.splits.holds().is_empty());
+}
+
+#[test]
+fn a_folder_answer_readies_every_approval_that_waited_for_it() {
+    let mut card = Card::new();
+    let children = [on_branch("api", BranchMode::Worktree, "feat/a")];
+    let question = card.folder_question();
+    let (mine, answered) = card.answered(&children, vec![question]);
+    assert!(matches!(answered, CheckAnswered::Park { .. }));
+    let mut other = Card {
+        proposal: ProposalId::new(),
+        ..Card::new()
+    };
+    std::mem::swap(&mut other.splits, &mut card.splits);
+    std::mem::swap(&mut other.ids, &mut card.ids);
+    let (theirs, answered) = other.answered(&children, vec![question]);
+    assert!(matches!(answered, CheckAnswered::Park { .. }));
+    let my_hold = other.ids.git(GitOwner::Hold);
+    let their_hold = other.ids.git(GitOwner::Hold);
+    other.splits.parked(mine, my_hold);
+    other.splits.parked(theirs, their_hold);
+
+    let mut ready = other.splits.folder_answered(question);
+    ready.sort_by_key(|ready| ready.proposal.to_string());
+
+    let mut expected = vec![
+        Ready {
+            proposal: card.proposal.clone(),
+            hold: Some(my_hold),
+        },
+        Ready {
+            proposal: other.proposal.clone(),
+            hold: Some(their_hold),
+        },
+    ];
+    expected.sort_by_key(|ready| ready.proposal.to_string());
+    assert_eq!(ready, expected);
+}
+
+#[test]
+fn the_same_work_is_queued_with_its_fetches_first() {
+    let mut card = Card::new();
+    let children = [
+        on_branch("api", BranchMode::NewBranch, "feat/a"),
+        on_branch("web", BranchMode::NewBranch, "feat/w"),
+        on_branch("api", BranchMode::Worktree, "feat/b"),
+    ];
+    let (_, answered) = card.answered(&children, Vec::new());
+    assert!(matches!(answered, CheckAnswered::Read { .. }));
+
+    let Replanned::Run(run) = card.replan() else {
+        panic!("no run");
+    };
+
+    let fetch = |name: &str| GitStep::Fetch {
+        repository: path(name),
+        remote: "origin".into(),
+    };
+    assert_eq!(run.steps.get(..2), Some(&[fetch("api"), fetch("web")][..]));
+    assert_eq!(run.steps.len(), 5);
+    assert!(
+        run.steps
+            .iter()
+            .skip(2)
+            .all(|step| !matches!(step, GitStep::Fetch { .. }))
+    );
+    assert_eq!(card.ids.git_owner(run.request), Some(GitOwner::Approve));
+    assert!(card.splits.is_approving(&card.proposal));
+    card.splits.run_accepted(&run);
+    let ran = card.splits.ran(run.request, 3, Err(refused())).unwrap();
+    assert_eq!(ran.made.len(), 1, "two fetches came first");
+}
+
+#[test]
+fn a_problem_of_the_fresh_reading_ends_the_approval_with_it() {
+    let mut card = Card::new();
+    let children = [child("api", BranchMode::NewBranch)];
+    let ask = card.press(&children);
+    card.splits.check_accepted(&ask.ask, Vec::new());
+    assert!(matches!(
+        card.splits
+            .check_answered(ask.ask.request, vec![Err(refused())]),
+        CheckAnswered::Read { .. }
+    ));
+
+    assert_eq!(card.replan(), Replanned::Ended { hold: None });
+
+    assert!(!card.splits.is_approving(&card.proposal));
+    assert_eq!(
+        card.view().and_then(|view| view.error),
+        Some("cannot read the git state of api: git is unavailable: down".to_owned())
+    );
+}
+
+#[test]
+fn work_that_changed_meanwhile_ends_the_approval_naming_the_repository() {
+    let mut card = Card::new();
+    let children = [child("api", BranchMode::NewBranch)];
+    let ask = card.press(&children);
+    card.splits.check_accepted(&ask.ask, Vec::new());
+    assert!(matches!(
+        card.splits
+            .check_answered(ask.ask.request, vec![Ok(read_on("api", "dev"))]),
+        CheckAnswered::Read { .. }
+    ));
+
+    assert_eq!(card.replan(), Replanned::Ended { hold: None });
+
+    assert_eq!(
+        card.view().and_then(|view| view.error),
+        Some("api changed meanwhile; check the branch settings and approve again".to_owned())
+    );
+    assert!(!card.splits.is_approving(&card.proposal));
+}
+
+#[test]
+fn a_refused_run_ends_the_approval_with_the_reason() {
+    let mut card = Card::new();
+    let children = [child("api", BranchMode::NewBranch)];
+    let (_, answered) = card.answered(&children, Vec::new());
+    assert!(matches!(answered, CheckAnswered::Read { .. }));
+    let Replanned::Run(run) = card.replan() else {
+        panic!("no run");
+    };
+
+    assert_eq!(card.splits.run_refused(&run, "git is down"), None);
+
+    assert!(!card.splits.is_approving(&card.proposal));
+    assert_eq!(
+        card.view().and_then(|view| view.error),
+        Some("git is down".to_owned())
+    );
+    assert_eq!(card.splits.ran(run.request, 1, Ok(())), None);
+}
+
+#[test]
+fn an_ended_approval_reads_its_repositories_again() {
+    let mut card = Card::new();
+    let children = [
+        child("api", BranchMode::NewBranch),
+        child("web", BranchMode::NewBranch),
+    ];
+    let run = card.running(&children);
+    assert_eq!(card.unread(&children, false), None, "read while it runs");
+
+    assert!(card.splits.ran(run.request, 0, Err(refused())).is_some());
+
+    let again = card.unread(&children, false).unwrap();
+    assert_eq!(again.queries, inspects(&["api", "web"]));
+}
+
+#[test]
+fn a_run_that_worked_hands_out_the_approval_to_start() {
+    let mut card = Card::new();
+    let children = [
+        child("api", BranchMode::NewBranch),
+        child("docs", BranchMode::CheckedOut),
+    ];
+    let run = card.running(&children);
+
+    let ran = card
+        .splits
+        .ran(run.request, run.steps.len(), Ok(()))
+        .unwrap();
+
+    assert!(!ran.failed);
+    assert_eq!(ran.hold, None);
+    assert_eq!(ran.approving.proposal, card.proposal);
+    assert_eq!(ran.approving.children, children);
+    let planned = ran.approving.plans[0].clone().unwrap();
+    assert_eq!(ran.approving.plans[1], None);
+    assert_eq!(ran.made, vec![planned]);
+    assert!(!card.splits.is_approving(&card.proposal));
+    assert_eq!(card.view(), None);
+}
+
+#[test]
+fn a_failed_step_names_only_what_was_made_before_it() {
+    let mut card = Card::new();
+    let children = [
+        on_branch("api", BranchMode::NewBranch, "feat/a"),
+        on_branch("web", BranchMode::NewBranch, "feat/w"),
+    ];
+    let run = card.running(&children);
+    let fetches = run
+        .steps
+        .iter()
+        .filter(|step| matches!(step, GitStep::Fetch { .. }))
+        .count();
+    assert_eq!(fetches, 2);
+
+    let ran = card
+        .splits
+        .ran(run.request, fetches + 1, Err(refused()))
+        .unwrap();
+
+    assert!(ran.failed);
+    let api = ran.approving.plans[0].clone().unwrap();
+    assert_eq!(ran.made, vec![api]);
+    assert_eq!(
+        card.view().and_then(|view| view.error),
+        Some(refused().to_string())
+    );
+    let nothing = card.running(&children);
+    let ran = card.splits.ran(nothing.request, 1, Err(refused())).unwrap();
+    assert!(ran.made.is_empty(), "a fetch makes nothing");
+}
+
+#[test]
+fn a_run_whose_card_is_gone_still_hands_out_what_it_made() {
+    let mut card = Card::new();
+    let children = [child("api", BranchMode::NewBranch)];
+    let run = card.running(&children);
+
+    assert_eq!(card.splits.forget(&card.proposal), None);
+    let ran = card
+        .splits
+        .ran(run.request, run.steps.len(), Ok(()))
+        .unwrap();
+
+    assert!(!ran.failed);
+    assert_eq!(ran.made.len(), 1);
+    assert!(!card.splits.has(&card.proposal));
+}
+
+#[test]
+fn a_run_nobody_waits_for_gives_nothing() {
+    let mut card = Card::new();
+    let children = [child("api", BranchMode::NewBranch)];
+    let stranger = card.ids.git(GitOwner::Approve);
+    assert_eq!(card.splits.ran(stranger, 0, Ok(())), None);
+    let run = card.running(&children);
+
+    assert!(
+        card.splits
+            .ran(run.request, run.steps.len(), Ok(()))
+            .is_some()
+    );
+
+    assert_eq!(
+        card.splits.ran(run.request, run.steps.len(), Ok(())),
+        None,
+        "the same outcome twice"
+    );
+}
+
+#[test]
+fn the_undo_goes_last_made_first_and_names_each_steps_repository() {
+    let api = Planned {
+        repository: repository("api"),
+        branch: "feat/a".into(),
+        make: Make::NewBranch {
+            base: "main".into(),
+            fetch: None,
+        },
+        before: Head::Branch("main".into()),
+    };
+    let web = Planned {
+        repository: repository("web"),
+        branch: "feat/w".into(),
+        make: Make::NewWorktree {
+            base: "main".into(),
+            fetch: None,
+            path: PathBuf::from("/w/web"),
+        },
+        before: Head::Branch("main".into()),
+    };
+
+    let (steps, names) = Splits::undo_of(&[api, web]);
+
+    assert_eq!(
+        steps,
+        vec![
+            GitStep::RemoveWorktree {
+                repository: path("web"),
+                path: PathBuf::from("/w/web"),
+            },
+            GitStep::DeleteBranch {
+                repository: path("web"),
+                branch: "feat/w".into(),
+            },
+            GitStep::RestoreHead {
+                repository: path("api"),
+                head: Head::Branch("main".into()),
+            },
+            GitStep::DeleteBranch {
+                repository: path("api"),
+                branch: "feat/a".into(),
+            },
+        ]
+    );
+    assert_eq!(names, ["web", "web", "api", "api"]);
+}
+
+#[test]
+fn forgetting_a_card_hands_out_the_hold_of_its_parked_reading() {
+    let mut card = Card::new();
+    let children = [on_branch("api", BranchMode::Worktree, "feat/a")];
+    let question = card.folder_question();
+    let (request, answered) = card.answered(&children, vec![question]);
+    assert!(matches!(answered, CheckAnswered::Park { .. }));
+    let hold = card.ids.git(GitOwner::Hold);
+    card.splits.parked(request, hold);
+
+    assert_eq!(card.splits.forget(&card.proposal), Some(hold));
+
+    assert!(card.splits.holds().is_empty());
+    assert_eq!(card.splits.folder_answered(question), Vec::new());
+    assert_eq!(
+        card.splits
+            .check_answered(request, vec![Ok(read_on("api", "main"))]),
+        CheckAnswered::Nothing
+    );
+}
+
+#[test]
+fn a_parked_reading_lands_on_the_card_only_once_its_hold_is_released() {
+    let mut card = Card::new();
+    let children = [on_branch("api", BranchMode::Worktree, "feat/a")];
+    let question = card.folder_question();
+    let ask = card.press(&children);
+    card.splits.check_accepted(&ask.ask, vec![question]);
+    let parked = card
+        .splits
+        .check_answered(ask.ask.request, vec![Err(refused())]);
+    assert!(matches!(parked, CheckAnswered::Park { .. }));
+    let hold = card.ids.git(GitOwner::Hold);
+    card.splits.parked(ask.ask.request, hold);
+    assert_eq!(card.splits.folder_answered(question).len(), 1);
+
+    // Releasing the hold frees the repository, which forgets its failed readings.
+    card.splits.forget_failed_reads(&[path("api")]);
+
+    assert_eq!(card.replan(), Replanned::Ended { hold: None });
+    assert_eq!(
+        card.view().and_then(|view| view.error),
+        Some("cannot read the git state of api: git is unavailable: down".to_owned())
     );
 }

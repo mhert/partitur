@@ -51,6 +51,10 @@ pub(super) enum GitOwner {
     DraftCreate,
     /// The reading of the repositories of a proposed split's children for its approval card.
     SplitInspect,
+    /// The fresh reading of the repositories an approval of a proposed split asks for.
+    ApprovalCheck,
+    /// The git work of an approval of a proposed split.
+    Approve,
 }
 
 /// The last id drawn of each kind of request, and the owners of the files and git requests not

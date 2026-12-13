@@ -60,7 +60,6 @@ const UNCONVERTED: &[&str] = &[
     "resolution.rs",
     "resume.rs",
     "scheduler.rs",
-    "split.rs",
     "titles.rs",
     "tools.rs",
     "unread.rs",
@@ -85,7 +84,7 @@ const ID_ALLOCATOR_MAY: &[&str] = &[
 
 /// The most entries [`UNCONVERTED`] may hold. It is lowered whenever an entry is removed and
 /// never raised.
-const UNCONVERTED_AT_MOST: usize = 16;
+const UNCONVERTED_AT_MOST: usize = 15;
 
 /// The router files that still hold a rule that depends on domain state, as paths relative to
 /// `app/` and joined onto it, so `../app.rs` is `app.rs` itself. A source scan cannot tell a

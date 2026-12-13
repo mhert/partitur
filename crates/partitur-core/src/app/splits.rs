@@ -16,6 +16,23 @@
 //! The card is kept by proposal. Each reading out is kept by its git request, with the
 //! proposal and the repositories it reads, so its answers reach the card that asked.
 //!
+//! Approving a split is all or nothing: the git work of every child runs first, as one
+//! request, and only once all of it succeeded are the children started; when a step fails,
+//! only what the approval made is undone, so a branch or worktree that existed before is left,
+//! and the proposal stays undecided. A child that reuses a worktree, or works on the branch its
+//! main checkout has, needs no git work; when no child needs any, the children start at once.
+//! Otherwise the repositories are read again first, and the git work is planned from that fresh
+//! reading; when the approval asked whether the new worktree folders exist, the fresh reading
+//! waits for the last of those answers and is checked exactly once, whichever arrives first.
+//! The one-row card of a session's proposed sibling works the same way.
+//!
+//! The card and the approval are kept apart. The card says whether an approval is in flight,
+//! why the last one failed and which folder answers it waits for. The approval itself, while
+//! its fresh reading or its run is out, is kept by that git request, with everything needed to
+//! finish it, so its answer is handled the same whether the card still exists or not: a fresh
+//! reading for a card that is gone is dropped, and a run whose card is gone still hands out
+//! what it made, to be undone.
+//!
 //! Before it is recorded, a proposal is checked, whether an orchestrator made it with
 //! `propose_children` or a session with `propose_session`: one without children is refused,
 //! and so is one with a child in a repository that is not one an orchestrator in the project
@@ -29,10 +46,9 @@ use super::AppError;
 use super::git_ask::GitAsk;
 use super::ids::{GitOwner, Ids};
 use super::probes::ModelDemand;
-use super::split::Approving;
 use super::workspace::{
     CheckedChild, Context, Planned, RepoState, SplitChild, check_children, create_steps,
-    is_loading, repo_state,
+    is_loading, repo_state, undo_steps, workspace_of,
 };
 use crate::backend::ProposedChild;
 use crate::files::FilesRequestId;
@@ -53,6 +69,9 @@ mod tests;
 
 /// The answer to a `propose_children` call without children.
 const NO_CHILDREN: &str = "propose_children needs at least one child";
+
+/// Why a split cannot be approved while a child's repository has not been read yet.
+const STILL_LOADING: &str = "the branches are still loading";
 
 /// One child as the approval card leaves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,9 +110,132 @@ pub enum Approval {
     Pending,
 }
 
-/// A fresh reading of an approval that waits for the folders it asked about: the approval,
-/// git's answers and the hold that keeps its repositories busy meanwhile.
-pub(super) type HeldApproval = (Approving, Vec<Result<GitAnswer, GitError>>, GitRequestId);
+/// An approval on its way: the split, its children as approved, and each child's git work,
+/// `None` for a child that works in its main checkout as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Approving {
+    /// The orchestrator.
+    pub(super) session: SessionId,
+    /// The proposal approved.
+    pub(super) proposal: ProposalId,
+    /// The children, blank titles derived from the prompts.
+    pub(super) children: Vec<ChildChoice>,
+    /// Where each child's title comes from, in child order.
+    pub(super) titles: Vec<TitleSource>,
+    /// The git work of each child, in child order.
+    pub(super) plans: Vec<Option<Planned>>,
+}
+
+impl Approving {
+    /// The repositories the children's git work happens in, each once, in child order; a
+    /// reused worktree needs no git work.
+    fn repositories(&self) -> Vec<PathBuf> {
+        let mut repositories: Vec<PathBuf> = Vec::new();
+        for planned in self.changes() {
+            if !repositories.contains(&planned.repository.path) {
+                repositories.push(planned.repository.path.clone());
+            }
+        }
+        repositories
+    }
+
+    /// The git work of the children that makes or changes something, in child order.
+    fn changes(&self) -> impl Iterator<Item = &Planned> {
+        self.plans
+            .iter()
+            .flatten()
+            .filter(|planned| planned.changes())
+    }
+}
+
+/// The fresh reading an approval asks for: the reading, the repositories it keeps busy from
+/// the press, and the new worktree folders to ask about now, in child order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ApprovalAsk {
+    /// The reading.
+    pub(super) ask: GitAsk,
+    /// The repositories it keeps busy.
+    pub(super) held: Vec<PathBuf>,
+    /// The worktree folders the approval makes, to ask whether they exist.
+    pub(super) worktrees: Vec<PathBuf>,
+}
+
+/// What pressing Approve comes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Approve {
+    /// No child needs git work: start the children now.
+    Start(Approving),
+    /// Ask git for the fresh reading.
+    Check(ApprovalAsk),
+}
+
+/// The git work of an approval: the steps to run under the id their outcome comes back with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SplitRun {
+    /// The id the outcome comes back under.
+    pub(super) request: GitRequestId,
+    /// The steps, run in this order: every fetch first, then each child's step.
+    pub(super) steps: Vec<GitStep>,
+}
+
+/// What came of an approval's fresh reading.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CheckAnswered {
+    /// No approval waits for the reading, or its card is gone: nothing to do.
+    Nothing,
+    /// The reading waits for the folder answers: hold `repositories` meanwhile and tell the
+    /// hold with [`parked`](Splits::parked).
+    Park {
+        /// The reading.
+        request: GitRequestId,
+        /// The repositories to keep busy.
+        repositories: Vec<PathBuf>,
+    },
+    /// The card of `proposal` took the reading: go on with the approval.
+    Read {
+        /// The proposal approved.
+        proposal: ProposalId,
+    },
+}
+
+/// An approval whose fresh reading may go on now, its last folder answer in: release `hold`,
+/// when there is one, then go on with the approval of `proposal`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Ready {
+    /// The proposal approved.
+    pub(super) proposal: ProposalId,
+    /// The hold that kept its repositories busy while the reading waited.
+    pub(super) hold: Option<GitRequestId>,
+}
+
+/// What came of planning an approval again from its fresh reading.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Replanned {
+    /// Run the git work.
+    Run(SplitRun),
+    /// The approval ended: release `hold`, when there is one.
+    Ended {
+        /// The hold of a reading the approval parked.
+        hold: Option<GitRequestId>,
+    },
+}
+
+/// What came of an approval's git work: the approval, what the steps that ran made, in child
+/// order, whether a step failed, and the hold to release, when there is one.
+#[must_use]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Ran {
+    /// The approval, with the work planned from the fresh reading.
+    pub(super) approving: Approving,
+    /// What the steps that ran made, in child order.
+    pub(super) made: Vec<Planned>,
+    /// Whether a step failed.
+    pub(super) failed: bool,
+    /// The hold of a reading the approval parked.
+    pub(super) hold: Option<GitRequestId>,
+}
 
 /// The approval cards of the undecided proposals, and the readings their checks asked for.
 #[derive(Debug, Default)]
@@ -102,6 +244,9 @@ pub(super) struct Splits {
     cards: HashMap<ProposalId, Card>,
     /// The readings of the cards that git has not answered yet, by their request.
     readings: HashMap<GitRequestId, Reading>,
+    /// The approvals whose fresh reading or run is out, or whose fresh reading waits to be
+    /// planned from, by that git request.
+    approvals: HashMap<GitRequestId, InFlight>,
 }
 
 /// The approval card state of one undecided proposal.
@@ -118,10 +263,6 @@ struct Card {
     /// The questions whether the children's worktree folders exist that the approval in
     /// flight asked when pressed, while they are unanswered.
     checking: Vec<FilesRequestId>,
-    /// The fresh reading of the repositories the approval in flight got while `checking` was
-    /// not empty: the approval, git's answers and the hold that keeps the repositories busy
-    /// meanwhile.
-    checked: Option<HeldApproval>,
     /// The children of the last check that succeeded, whose model lists the card wants.
     rows: Vec<ChildChoice>,
 }
@@ -135,14 +276,66 @@ impl Card {
             approving: None,
             error: None,
             checking: Vec::new(),
-            checked: None,
             rows: Vec::new(),
         }
     }
 
-    /// The hold of the fresh reading the card parked, if any.
+    /// Takes the fresh reading `answers` of `repositories`, in order.
+    fn take_fresh(
+        &mut self,
+        repositories: Vec<PathBuf>,
+        answers: Vec<Result<GitAnswer, GitError>>,
+    ) {
+        let mut answers = answers.into_iter();
+        for repository in repositories {
+            self.reads.insert(repository, repo_state(answers.next()));
+        }
+    }
+}
+
+/// An approval whose fresh reading or run is out, or whose fresh reading waits.
+#[derive(Debug)]
+struct InFlight {
+    /// The approval: as the card showed it until it is planned from the fresh reading.
+    approving: Approving,
+    /// How far it is.
+    stage: Stage,
+}
+
+/// How far an approval in flight is.
+#[derive(Debug)]
+enum Stage {
+    /// Its fresh reading was handed out; the router has not said yet whether git took it.
+    Asked,
+    /// Git took the fresh reading.
+    Reading,
+    /// The fresh reading arrived while folder answers were out.
+    Parked {
+        /// Git's answers.
+        answers: Vec<Result<GitAnswer, GitError>>,
+        /// The hold that keeps the repositories busy meanwhile, `None` until the router has
+        /// drawn it.
+        hold: Option<GitRequestId>,
+    },
+    /// The fresh reading is in and waits to be planned from.
+    Read {
+        /// Git's answers when the card has not taken them yet.
+        answers: Option<Vec<Result<GitAnswer, GitError>>>,
+    },
+    /// The git work was handed out, or git took it.
+    Run {
+        /// How many fetch steps come before the steps that make something.
+        fetches: usize,
+    },
+}
+
+impl Stage {
+    /// The hold of a parked reading, if any.
     fn hold(&self) -> Option<GitRequestId> {
-        self.checked.as_ref().map(|(_, _, hold)| *hold)
+        match self {
+            Self::Parked { hold, .. } => *hold,
+            Self::Asked | Self::Reading | Self::Read { .. } | Self::Run { .. } => None,
+        }
     }
 }
 
@@ -311,12 +504,14 @@ impl Splits {
         }
     }
 
-    /// Drops the card of `proposal`, with the readings it waits for, and hands out the hold
-    /// of the fresh reading its approval parked, to be released.
+    /// Drops the card of `proposal`, with the readings it waits for and its approval, unless
+    /// that runs, and hands out the hold of the fresh reading its approval parked, to be
+    /// released. A run whose card is gone still hands out what it made once it has run.
     pub(super) fn forget(&mut self, proposal: &ProposalId) -> Option<GitRequestId> {
         self.readings
             .retain(|_, reading| reading.proposal != *proposal);
-        self.cards.remove(proposal).and_then(|card| card.hold())
+        let card = self.cards.remove(proposal)?;
+        self.drop_approval(card.approving)
     }
 
     /// Drops the cards of the sessions in `family`, with the readings they wait for, and hands
@@ -340,6 +535,7 @@ impl Splits {
     }
 
     /// Whether `proposal` has a card.
+    #[cfg(test)]
     pub(super) fn has(&self, proposal: &ProposalId) -> bool {
         self.cards.contains_key(proposal)
     }
@@ -377,13 +573,18 @@ impl Splits {
     /// answers about the worktree folders.
     #[cfg(test)]
     pub(super) fn holds(&self) -> Vec<GitRequestId> {
-        self.cards.values().filter_map(Card::hold).collect()
+        self.cards
+            .values()
+            .filter_map(|card| card.approving)
+            .filter_map(|request| self.approvals.get(&request))
+            .filter_map(|approval| approval.stage.hold())
+            .collect()
     }
 
-    /// Whether no proposal has a card.
+    /// Whether no proposal has a card and no approval is in flight.
     #[cfg(test)]
     pub(super) fn is_empty(&self) -> bool {
-        self.cards.is_empty()
+        self.cards.is_empty() && self.approvals.is_empty()
     }
 
     /// What the rows of the checked cards want: one [`ModelDemand`] per row, in the order the
@@ -430,95 +631,348 @@ impl Splits {
             .collect()
     }
 
-    /// The approval of `proposal` is in flight under `request`, its error is cleared, and it
-    /// waits for the answers to `checking`. Kept for the approval in `split`
-    /// until it moves here.
-    pub(super) fn approval_started(
+    /// Presses Approve on the proposal `proposal` of `session`, whose `children`, titled from
+    /// `titles`, the card checked as `checked`. A child with a problem, or one whose repository
+    /// has not been read yet, refuses the approval. When no child needs git work, the approval
+    /// starts at once; otherwise the fresh reading of the children's repositories is asked for,
+    /// each once, in child order, under a new id of `ids`, and recorded as asked, so the card is
+    /// approving only once git took it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::InvalidChildren`] with the first child's problem, or with `the
+    /// branches are still loading`; nothing changes then.
+    pub(super) fn approve(
         &mut self,
-        proposal: &ProposalId,
-        request: GitRequestId,
-        checking: Vec<FilesRequestId>,
-    ) {
-        if let Some(card) = self.cards.get_mut(proposal) {
-            card.approving = Some(request);
+        session: SessionId,
+        proposal: ProposalId,
+        children: Vec<ChildChoice>,
+        titles: Vec<TitleSource>,
+        checked: Vec<CheckedChild>,
+        ids: &mut Ids,
+    ) -> Result<Approve, AppError> {
+        if let Some(problem) = checked.iter().find_map(|child| child.check.problem.clone()) {
+            return Err(AppError::InvalidChildren(problem));
+        }
+        if checked.iter().any(|child| child.check.loading) {
+            return Err(AppError::InvalidChildren(STILL_LOADING.into()));
+        }
+        let approving = Approving {
+            session,
+            proposal,
+            children,
+            titles,
+            plans: checked.into_iter().map(|child| child.planned).collect(),
+        };
+        let held = approving.repositories();
+        if held.is_empty() {
+            return Ok(Approve::Start(approving));
+        }
+        let worktrees = approving
+            .plans
+            .iter()
+            .flatten()
+            .filter_map(|planned| planned.make.new_worktree().map(Path::to_path_buf))
+            .collect();
+        let ask = GitAsk {
+            request: ids.git(GitOwner::ApprovalCheck),
+            queries: held.iter().cloned().map(GitQuery::Inspect).collect(),
+        };
+        self.approvals.insert(
+            ask.request,
+            InFlight {
+                approving,
+                stage: Stage::Asked,
+            },
+        );
+        Ok(Approve::Check(ApprovalAsk {
+            ask,
+            held,
+            worktrees,
+        }))
+    }
+
+    /// Git took the fresh reading `ask`: the card is approving, its error is cleared, and it
+    /// waits for the answers to the folder questions `checking`.
+    pub(super) fn check_accepted(&mut self, ask: &GitAsk, checking: Vec<FilesRequestId>) {
+        let Some(approval) = self
+            .approvals
+            .get_mut(&ask.request)
+            .filter(|approval| matches!(approval.stage, Stage::Asked))
+        else {
+            return;
+        };
+        approval.stage = Stage::Reading;
+        if let Some(card) = self.cards.get_mut(&approval.approving.proposal) {
+            card.approving = Some(ask.request);
             card.error = None;
             card.checking = checking;
         }
     }
 
-    /// The approval of `proposal` is in flight under `request` now. Kept for the approval in
-    /// `split` until it moves here.
-    pub(super) fn set_approving(&mut self, proposal: &ProposalId, request: GitRequestId) {
-        if let Some(card) = self.cards.get_mut(proposal) {
-            card.approving = Some(request);
+    /// Git refused the fresh reading `ask`: the approval is forgotten, and the proposal stays
+    /// approvable.
+    pub(super) fn check_refused(&mut self, ask: &GitAsk) {
+        if self
+            .approvals
+            .get(&ask.request)
+            .is_some_and(|approval| matches!(approval.stage, Stage::Asked))
+        {
+            self.approvals.remove(&ask.request);
         }
     }
 
-    /// Takes in the answer to the folder question `request`: every approval that asked it
-    /// waits for it no more, and the fresh readings of those that wait for no other answer
-    /// are handed out. Kept for the approval in `split`
-    /// until it moves here.
-    pub(super) fn folder_answered(&mut self, request: FilesRequestId) -> Vec<HeldApproval> {
+    /// Takes git's `answers` to the fresh reading `request`. A reading no approval waits for
+    /// gives nothing, and so does one whose card is gone, which drops the approval. While
+    /// folder answers are out the reading is parked, its answers kept, and its repositories
+    /// are to be held; otherwise the card takes the reading, and the approval goes on.
+    pub(super) fn check_answered(
+        &mut self,
+        request: GitRequestId,
+        answers: Vec<Result<GitAnswer, GitError>>,
+    ) -> CheckAnswered {
+        let Some(approval) = self
+            .approvals
+            .get_mut(&request)
+            .filter(|approval| matches!(approval.stage, Stage::Reading))
+        else {
+            return CheckAnswered::Nothing;
+        };
+        let proposal = approval.approving.proposal.clone();
+        let Some(card) = self
+            .cards
+            .get_mut(&proposal)
+            .filter(|card| card.approving == Some(request))
+        else {
+            self.approvals.remove(&request);
+            return CheckAnswered::Nothing;
+        };
+        let repositories = approval.approving.repositories();
+        if !card.checking.is_empty() {
+            approval.stage = Stage::Parked {
+                answers,
+                hold: None,
+            };
+            return CheckAnswered::Park {
+                request,
+                repositories,
+            };
+        }
+        card.take_fresh(repositories, answers);
+        approval.stage = Stage::Read { answers: None };
+        CheckAnswered::Read { proposal }
+    }
+
+    /// The router holds the repositories of the reading `request` parked with `hold`.
+    pub(super) fn parked(&mut self, request: GitRequestId, hold: GitRequestId) {
+        if let Some(InFlight {
+            stage: Stage::Parked { hold: parked, .. },
+            ..
+        }) = self.approvals.get_mut(&request)
+        {
+            *parked = Some(hold);
+        }
+    }
+
+    /// Takes the answer to the folder question `request`: every approval that asked it waits
+    /// for it no more, and each whose last folder answer this was and that has a reading
+    /// parked is handed out, with the hold of that reading, to go on. The card takes the
+    /// reading when the approval is [planned again](Self::replan), once the hold is released.
+    pub(super) fn folder_answered(&mut self, request: FilesRequestId) -> Vec<Ready> {
         let mut ready = Vec::new();
-        for card in self.cards.values_mut() {
-            card.checking.retain(|asked| *asked != request);
-            // A reading is held only while questions are unanswered.
-            if card.checking.is_empty() {
-                ready.extend(card.checked.take());
+        for (proposal, card) in &mut self.cards {
+            let asked = card.checking.contains(&request);
+            card.checking.retain(|question| *question != request);
+            if !asked || !card.checking.is_empty() {
+                continue;
             }
+            let Some(approval) = card
+                .approving
+                .and_then(|approving| self.approvals.get_mut(&approving))
+            else {
+                continue;
+            };
+            let stage = std::mem::replace(&mut approval.stage, Stage::Reading);
+            approval.stage = match stage {
+                Stage::Parked { answers, hold } => {
+                    ready.push(Ready {
+                        proposal: proposal.clone(),
+                        hold,
+                    });
+                    Stage::Read {
+                        answers: Some(answers),
+                    }
+                }
+                other => other,
+            };
         }
         ready
     }
 
-    /// Whether the approval of `proposal` still waits for answers about its folders. Kept for the approval
-    /// in `split` until it moves here.
-    pub(super) fn waits_for_folders(&self, proposal: &ProposalId) -> bool {
-        self.cards
-            .get(proposal)
-            .is_some_and(|card| !card.checking.is_empty())
+    /// The session that proposed `proposal`, when it has a card.
+    pub(super) fn proposer(&self, proposal: &ProposalId) -> Option<&SessionId> {
+        self.cards.get(proposal).map(|card| &card.session)
     }
 
-    /// Parks `held`, the fresh reading of the approval of `proposal`, until its folders are
-    /// answered. Kept for the approval in `split`
-    /// until it moves here.
-    pub(super) fn park(&mut self, proposal: &ProposalId, held: HeldApproval) {
-        if let Some(card) = self.cards.get_mut(proposal) {
-            card.checked = Some(held);
-        }
-    }
-
-    /// The card of `proposal` takes the fresh reading `answers` of `repositories`, in order.
-    /// Kept for the approval in `split`
-    /// until it moves here.
-    pub(super) fn take_fresh(
+    /// Plans the approval of `proposal` again from its fresh reading, which the card takes now
+    /// when it has not yet: every child is checked against it, in `project` with its
+    /// `settings`, against what `context` reads. A problem, or work that differs from what the
+    /// card showed, ends the approval with the reason; otherwise the git work is handed out
+    /// under a new id of `ids`, every fetch first, and recorded as asked. Nothing changes for
+    /// a proposal whose approval does not wait to be planned.
+    pub(super) fn replan(
         &mut self,
         proposal: &ProposalId,
-        repositories: Vec<PathBuf>,
-        answers: Vec<Result<GitAnswer, GitError>>,
-    ) {
-        if let Some(card) = self.cards.get_mut(proposal) {
-            let mut answers = answers.into_iter();
-            for repository in repositories {
-                card.reads.insert(repository, repo_state(answers.next()));
-            }
+        project: &Project,
+        settings: &ProjectSettings,
+        context: &Context<'_>,
+        ids: &mut Ids,
+    ) -> Replanned {
+        let Some(request) = self.cards.get(proposal).and_then(|card| card.approving) else {
+            return Replanned::Ended { hold: None };
+        };
+        let Some(InFlight {
+            approving: pressed,
+            stage: Stage::Read { answers },
+        }) = self.approvals.remove(&request)
+        else {
+            return Replanned::Ended { hold: None };
+        };
+        if let Some(answers) = answers
+            && let Some(card) = self.cards.get_mut(proposal)
+        {
+            card.take_fresh(pressed.repositories(), answers);
         }
+        let checked = self.check(proposal, project, settings, &pressed.children, context);
+        if let Some(problem) = checked.iter().find_map(|child| child.check.problem.clone()) {
+            return Replanned::Ended {
+                hold: self.end(proposal, Some(problem)),
+            };
+        }
+        let fresh: Vec<Option<Planned>> = checked.into_iter().map(|child| child.planned).collect();
+        let changed =
+            pressed
+                .plans
+                .iter()
+                .zip(&fresh)
+                .find_map(|(shown, now)| match (shown, now) {
+                    (Some(shown), Some(now)) if shown.same_work(now) => None,
+                    (Some(shown), _) => Some(shown.repository.name.clone()),
+                    (None, _) => None,
+                });
+        if let Some(repository) = changed {
+            let reason = format!(
+                "{repository} changed meanwhile; check the branch settings and approve again"
+            );
+            return Replanned::Ended {
+                hold: self.end(proposal, Some(reason)),
+            };
+        }
+        let approving = Approving {
+            plans: fresh,
+            ..pressed
+        };
+        let (steps, fetches) = split_steps(&approving.plans);
+        let request = ids.git(GitOwner::Approve);
+        self.approvals.insert(
+            request,
+            InFlight {
+                approving,
+                stage: Stage::Run { fetches },
+            },
+        );
+        Replanned::Run(SplitRun { request, steps })
+    }
+
+    /// Git took `run`: the card is approving under it.
+    pub(super) fn run_accepted(&mut self, run: &SplitRun) {
+        if let Some(approval) = self.approvals.get(&run.request)
+            && let Some(card) = self.cards.get_mut(&approval.approving.proposal)
+        {
+            card.approving = Some(run.request);
+        }
+    }
+
+    /// Git refused `run`, for `error`: the approval ends with the reason, and the hold of a
+    /// parked reading, if any, is handed out.
+    pub(super) fn run_refused(&mut self, run: &SplitRun, error: &str) -> Option<GitRequestId> {
+        let approval = self.approvals.remove(&run.request)?;
+        self.end(&approval.approving.proposal, Some(error.to_owned()))
+    }
+
+    /// Takes the outcome `result` of the git work `request`, of which `done` steps ran, `None`
+    /// for a request no run waits for. The approval ends on its card, when the card still
+    /// exists, with git's error if any, and is handed out with what the steps that ran made:
+    /// the fetches come first and make nothing.
+    pub(super) fn ran(
+        &mut self,
+        request: GitRequestId,
+        done: usize,
+        result: Result<(), GitError>,
+    ) -> Option<Ran> {
+        let Stage::Run { fetches } = self.approvals.get(&request)?.stage else {
+            return None;
+        };
+        let InFlight { approving, .. } = self.approvals.remove(&request)?;
+        let made: Vec<Planned> = approving
+            .changes()
+            .take(done.saturating_sub(fetches))
+            .cloned()
+            .collect();
+        let error = result.err().map(|error| error.to_string());
+        let failed = error.is_some();
+        let hold = self.end(&approving.proposal, error);
+        Some(Ran {
+            approving,
+            made,
+            failed,
+            hold,
+        })
     }
 
     /// Ends the approval of `proposal` in flight, with the reason it failed, if any; the
     /// proposal's repositories are read again by the next check, and the hold of a parked
-    /// fresh reading is handed out. Kept for the approval in `split`
-    /// until it moves here.
+    /// fresh reading is handed out.
     pub(super) fn end(
         &mut self,
         proposal: &ProposalId,
         error: Option<String>,
     ) -> Option<GitRequestId> {
         let card = self.cards.get_mut(proposal)?;
-        card.approving = None;
+        let approving = card.approving.take();
         card.reads.clear();
         card.error = error;
         card.checking.clear();
-        card.checked.take().map(|(_, _, hold)| hold)
+        self.drop_approval(approving)
+    }
+
+    /// Drops the approval `request` of a card that ends or goes, unless it is a run, whose
+    /// outcome still hands out what it made; the hold of a parked reading is handed out.
+    fn drop_approval(&mut self, request: Option<GitRequestId>) -> Option<GitRequestId> {
+        let request = request?;
+        if matches!(self.approvals.get(&request)?.stage, Stage::Run { .. }) {
+            return None;
+        }
+        self.approvals
+            .remove(&request)
+            .and_then(|approval| approval.stage.hold())
+    }
+
+    /// The undo of what the git work of `made` made, the last first, with the name of the
+    /// repository each step restores.
+    pub(super) fn undo_of(made: &[Planned]) -> (Vec<GitStep>, Vec<String>) {
+        let mut steps = Vec::new();
+        let mut repositories = Vec::new();
+        for planned in made.iter().rev() {
+            let undo = undo_steps(
+                &planned.repository.path,
+                &workspace_of(planned),
+                &planned.before,
+            );
+            repositories.extend(undo.iter().map(|_| planned.repository.name.clone()));
+            steps.extend(undo);
+        }
+        (steps, repositories)
     }
 }
 
