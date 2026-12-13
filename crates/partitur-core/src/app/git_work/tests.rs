@@ -21,12 +21,15 @@ fn a_request_nothing_waits_for_takes_nothing() {
 #[test]
 fn a_recorded_request_hands_its_work_back_once() {
     let mut work = GitWork::default();
-    work.record(GitRequestId(1), Work::DraftInspect);
+    let reading = Work::CleanupCheck {
+        session: SessionId::new(),
+    };
+    work.record(GitRequestId(1), reading.clone());
     work.record(GitRequestId(2), undo());
 
     assert_eq!(work.take(GitRequestId(2)), Some(undo()));
     assert_eq!(work.take(GitRequestId(2)), None);
-    assert_eq!(work.take(GitRequestId(1)), Some(Work::DraftInspect));
+    assert_eq!(work.take(GitRequestId(1)), Some(reading));
 }
 
 #[test]

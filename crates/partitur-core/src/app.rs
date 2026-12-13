@@ -2322,6 +2322,12 @@ impl App {
                 self.apply_review_load(event);
                 Ok(())
             }
+            Some(ids::GitOwner::DraftInspect) => {
+                if let GitEvent::Answered { request, answers } = event {
+                    self.draft.inspected(request, answers);
+                }
+                Ok(())
+            }
             Some(ids::GitOwner::Hold) | None => Ok(()),
         };
         self.refresh_draft();
@@ -2336,10 +2342,6 @@ impl App {
     /// Returns what [`apply_git_event`](Self::apply_git_event) returns.
     fn apply_work(&mut self, work: Work, event: GitEvent) -> Result<(), AppError> {
         match (work, event) {
-            (Work::DraftInspect, GitEvent::Answered { request, answers }) => {
-                self.draft_inspected(request, answers);
-                Ok(())
-            }
             (Work::DraftCheck { planned }, GitEvent::Answered { request, answers }) => {
                 self.draft_checked(request, &planned, answers);
                 Ok(())

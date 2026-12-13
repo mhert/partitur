@@ -1,18 +1,28 @@
-//! Routes the new-session sheet's warm session and settings: looks up what [`Draft`] reads
-//! (the project, the newest session, the configured backends), places a scope through the
-//! branch box, starts and closes the warm sessions it hands out at the backend, and forgets the
-//! old ones. The branch box and the Create are still `App` methods in the component's module.
+//! Routes the new-session sheet's warm session, settings and branch box: looks up what
+//! [`Draft`] reads (the project, the newest session, the configured backends, and for the
+//! branch box the sessions, the global settings, the busy repositories and the folders known
+//! to exist), places a scope by asking git to read its repositories, starts and closes the
+//! warm sessions it hands out at the backend, forgets the old ones, and shows the folder the
+//! branch box's worktree would go to and asks whether it exists. The Create is still `App`
+//! methods in the component's module.
 //!
 //! [`Draft`]: crate::app::draft::Draft
 
-use crate::app::draft::{Discarded, Rewarm, Seed, Warm, newest, seed_branch};
-use crate::app::folders::Owner;
+use std::path::Path;
+
+use crate::app::draft::{Discarded, Place, Rewarm, Seed, Warm, Worktree, newest, seed_branch};
+use crate::app::folders::{Folders, Owner};
+use crate::app::git_queue::GitQueue;
+use crate::app::ids::GitOwner;
+use crate::app::settings::Settings;
+use crate::app::workspace::{Branching, Context, RepoState, Target};
 use crate::app::{App, AppError};
 use crate::backend::{BackendEvent, SessionSetup};
+use crate::git::GitQuery;
 use crate::ids::{BackendId, ConfigValueId, ProjectId, SessionId};
 use crate::orchestrator::is_orchestrator;
 use crate::review::ReviewMode;
-use crate::session::Scope;
+use crate::session::{BranchChoice, BranchKind, BranchMode, Folder, Scope, Session};
 use crate::view_model::DraftView;
 
 impl App {
@@ -176,6 +186,222 @@ impl App {
         Ok(())
     }
 
+    /// Picks the branch mode of the session being prepared.
+    ///
+    /// Every `draft_*` change clears the reason the last Create failed. While the git work of
+    /// a Create is in flight, each of them returns [`AppError::Workspace`] (`the session is
+    /// being created`) and changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no session is being prepared and
+    /// [`AppError::Workspace`] while it is being created or when the session is not offered
+    /// `mode`; nothing changes then.
+    pub fn draft_mode(&mut self, mode: BranchMode) -> Result<(), AppError> {
+        self.change_branch(|branch| branch.set_mode(mode))
+    }
+
+    /// Names the new branch of the session being prepared, as typed; surrounding spaces are
+    /// ignored when it is checked and used.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no session is being prepared and
+    /// [`AppError::Workspace`] while it is being created.
+    pub fn draft_branch(&mut self, name: String) -> Result<(), AppError> {
+        self.change_branch(|branch| {
+            branch.set_branch(name);
+            Ok(())
+        })
+    }
+
+    /// Picks the branch the new branch of the session being prepared starts from.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no session is being prepared and
+    /// [`AppError::Workspace`] while it is being created or when `base` is not among the bases
+    /// offered, as while git has not answered yet; nothing changes then.
+    pub fn draft_base(&mut self, base: String) -> Result<(), AppError> {
+        self.change_branch(|branch| branch.set_base(base))
+    }
+
+    /// Sets whether the base of the session being prepared is fetched first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no session is being prepared and
+    /// [`AppError::Workspace`] while it is being created or when fetching is turned on for a
+    /// loaded base without a remote counterpart; nothing changes then.
+    pub fn draft_fetch(&mut self, fetch: bool) -> Result<(), AppError> {
+        self.change_branch(|branch| branch.set_fetch(fetch))
+    }
+
+    /// Moves the session being prepared to `folder`, the main checkout or a worktree, keeping
+    /// its branch kind; working as it is becomes a new branch in a worktree.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no session is being prepared and
+    /// [`AppError::Workspace`] while it is being created or when the session is not offered
+    /// the mode that makes; nothing changes then.
+    pub fn draft_folder(&mut self, folder: Folder) -> Result<(), AppError> {
+        self.change_branch(|branch| branch.set_folder(folder))
+    }
+
+    /// Sets the branch kind of the session being prepared, as is, existing or new, in the
+    /// folder it has.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no session is being prepared and
+    /// [`AppError::Workspace`] while it is being created, for as is in a worktree, or when
+    /// the session is not offered the mode that makes; nothing changes then.
+    pub fn draft_kind(&mut self, kind: BranchKind) -> Result<(), AppError> {
+        self.change_branch(|branch| branch.set_kind(kind))
+    }
+
+    /// Picks the existing branch `name` for the session being prepared, keeping its mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no session is being prepared and
+    /// [`AppError::Workspace`] while it is being created or when the box does not list
+    /// `name` among the existing branches, as while git has not answered yet; nothing changes
+    /// then.
+    pub fn draft_existing(&mut self, name: String) -> Result<(), AppError> {
+        self.change_branch(|branch| branch.set_existing(name))
+    }
+
+    /// Works on the existing branch the typed name of the new branch names instead, in the
+    /// same folder, as the box's `use existing` link offers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no session is being prepared and
+    /// [`AppError::Workspace`] while it is being created, when the name names no existing
+    /// branch, or when the session is not offered the mode that makes; nothing changes then.
+    pub fn draft_use_existing(&mut self) -> Result<(), AppError> {
+        self.change_branch(Branching::use_existing)
+    }
+
+    /// Checks the branch box of the session being prepared again, against the sessions, the
+    /// global settings and the repositories busy now, and shows the folder its worktree would
+    /// go to.
+    pub(in crate::app) fn refresh_draft(&mut self) {
+        let refreshed = branch_context(
+            &self.sessions,
+            &self.settings,
+            &self.git_queue,
+            &self.folders,
+            |context| self.draft.refresh(context),
+        );
+        if let Some(shown) = refreshed {
+            self.show_draft_worktree(shown);
+        }
+    }
+
+    /// Recomputes the branch box of the session being prepared with what arrived, asking
+    /// nothing.
+    pub(in crate::app) fn recheck_draft(&mut self) {
+        branch_context(
+            &self.sessions,
+            &self.settings,
+            &self.git_queue,
+            &self.folders,
+            |context| self.draft.recheck(context),
+        );
+    }
+
+    /// Applies `change` to the branch box of the session being prepared and recomputes it,
+    /// showing what it shows, also when `change` refused.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::NoDraft`] when no session is being prepared and
+    /// [`AppError::Workspace`] while it is being created or with the reason `change` refused.
+    fn change_branch(
+        &mut self,
+        change: impl FnOnce(&mut Branching) -> Result<(), String>,
+    ) -> Result<(), AppError> {
+        let changed = branch_context(
+            &self.sessions,
+            &self.settings,
+            &self.git_queue,
+            &self.folders,
+            |context| self.draft.change_branch(change, context),
+        )?;
+        self.show_draft_worktree(changed.shown);
+        changed
+            .refused
+            .map_or(Ok(()), |reason| Err(AppError::Workspace(reason)))
+    }
+
+    /// Shows `shown`, the folder the branch box's worktree would go to, for the sheet, and
+    /// asks again whether it exists, when there is one.
+    pub(in crate::app) fn show_draft_worktree(&mut self, shown: Worktree) {
+        let Worktree(worktree) = shown;
+        self.folders
+            .show(Owner::Draft, worktree.iter().cloned().collect());
+        if let Some(worktree) = worktree {
+            self.ask_folder(&worktree, true);
+        }
+    }
+
+    /// Where a session of `scope` in `project`, an orchestrator when `orchestrator` is set,
+    /// works and how it uses git: its folder and its branch box starting from `choice`, whose
+    /// repositories git is asked to read in the background. A reading git refuses shows as
+    /// failed in the box. The box is refreshed and what it shows is shown.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownProject`] or [`AppError::UnknownRepository`] when `project`
+    /// or the scope's repository does not exist; nothing is asked of git then.
+    fn place(
+        &mut self,
+        project: &ProjectId,
+        scope: &Scope,
+        orchestrator: bool,
+        choice: BranchChoice,
+    ) -> Result<Place, AppError> {
+        let cwd = self.working_directory(project, scope)?;
+        let found = self.project(project)?.clone();
+        let target = Target::read(&found, scope, orchestrator, |queries| {
+            self.query_draft_inspect(queries)
+        });
+        let settings = self
+            .project_settings(project)
+            .cloned()
+            .map_err(|error| error.to_string());
+        let mut place = Place::new(found, cwd, orchestrator, target, choice, settings);
+        let shown = branch_context(
+            &self.sessions,
+            &self.settings,
+            &self.git_queue,
+            &self.folders,
+            |context| place.refresh(context),
+        );
+        self.show_draft_worktree(shown);
+        Ok(place)
+    }
+
+    /// Asks git to read the repositories `queries` name for the branch box, and returns the
+    /// state they start in: loading until git answers, or failed with the reason git refused
+    /// the request, whose id is then forgotten.
+    fn query_draft_inspect(&mut self, queries: Vec<GitQuery>) -> RepoState {
+        let request = self.ids.git(GitOwner::DraftInspect);
+        match self.git.query(request, queries) {
+            Ok(()) => {
+                self.git_queue.started(request, Vec::new());
+                RepoState::Loading(request)
+            }
+            Err(error) => {
+                self.ids.forget_git(request);
+                RepoState::Failed(error.to_string())
+            }
+        }
+    }
+
     /// The warm session of the session being prepared and its project, `None` when the sheet
     /// is closed.
     pub(in crate::app) fn draft_session(&self) -> Option<(&SessionId, &ProjectId)> {
@@ -242,6 +468,26 @@ impl App {
         }
         self.refresh_tool_notes();
     }
+}
+
+/// Runs `read` with what the branch box of the sheet reads: `sessions`, the global layer of
+/// `settings`, the repositories `git_queue` keeps busy and the folders `folders` knows to
+/// exist. It takes the fields apart, so the caller may hold the draft mutably meanwhile.
+pub(in crate::app) fn branch_context<R>(
+    sessions: &[Session],
+    settings: &Settings,
+    git_queue: &GitQueue,
+    folders: &Folders,
+    read: impl FnOnce(&Context<'_>) -> R,
+) -> R {
+    let busy = |repository: &Path| git_queue.is_busy(repository);
+    let exists = |folder: &Path| folders.exists(folder);
+    read(&Context {
+        sessions,
+        global: settings.global(),
+        busy: &busy,
+        exists: &exists,
+    })
 }
 
 #[cfg(test)]

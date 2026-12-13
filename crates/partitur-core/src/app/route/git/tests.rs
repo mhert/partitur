@@ -5,11 +5,18 @@ use std::path::{Path, PathBuf};
 use crate::app::git_work::Work;
 use crate::app::test_support::{fixture, next_git_id};
 use crate::git::{GitError, GitQuery, GitStep};
-use crate::ids::GitRequestId;
+use crate::ids::{GitRequestId, SessionId};
 
 /// The id drawn right after `request`.
 fn after(request: GitRequestId) -> GitRequestId {
     GitRequestId(request.0 + 1)
+}
+
+/// A reading for the delete sheet of a session.
+fn reading() -> Work {
+    Work::CleanupCheck {
+        session: SessionId::new(),
+    }
 }
 
 /// A step that deletes a branch in `repository`.
@@ -29,7 +36,7 @@ fn a_query_the_port_refuses_is_not_remembered() {
 
     let refused = fixture
         .app
-        .git_query(Work::DraftInspect, vec![GitQuery::Inspect(api.clone())]);
+        .git_query(reading(), vec![GitQuery::Inspect(api.clone())]);
 
     let Err(GitError::Unavailable(_)) = refused else {
         panic!("expected the port to refuse the query: {refused:?}");
@@ -70,14 +77,16 @@ fn a_query_the_port_accepts_is_busy_nowhere_and_remembered() {
     let mut fixture = fixture();
     let api = PathBuf::from("/p/api");
 
+    let work = reading();
+
     let request = fixture
         .app
-        .git_query(Work::DraftInspect, vec![GitQuery::Inspect(api.clone())])
+        .git_query(work.clone(), vec![GitQuery::Inspect(api.clone())])
         .unwrap_or_else(|error| panic!("expected the port to accept the query: {error}"));
 
     assert!(!fixture.app.git_queue.is_busy(&api));
     assert_eq!(fixture.git.waiting(), 1);
-    assert_eq!(fixture.app.git_work.take(request), Some(Work::DraftInspect));
+    assert_eq!(fixture.app.git_work.take(request), Some(work));
 }
 
 #[test]
@@ -111,7 +120,7 @@ fn a_refused_request_leaves_no_owner() {
     fixture.git.refuse_next_request();
     let _ = fixture
         .app
-        .git_query(Work::DraftInspect, vec![GitQuery::Inspect(api.clone())]);
+        .git_query(reading(), vec![GitQuery::Inspect(api.clone())]);
     fixture.git.refuse_next_request();
     let _ = fixture.app.git_run(
         Work::Undo {
@@ -140,7 +149,7 @@ fn an_answered_request_leaves_no_owner() {
     let api = PathBuf::from("/p/api");
     fixture
         .app
-        .git_query(Work::DraftInspect, vec![GitQuery::Inspect(api)])
+        .git_query(reading(), vec![GitQuery::Inspect(api)])
         .unwrap_or_else(|error| panic!("expected the port to accept the query: {error}"));
     assert!(!fixture.app.ids.owns_no_git());
 
@@ -157,7 +166,7 @@ fn an_answer_that_arrives_twice_changes_nothing_the_second_time() {
     let api = PathBuf::from("/p/api");
     fixture
         .app
-        .git_query(Work::DraftInspect, vec![GitQuery::Inspect(api.clone())])
+        .git_query(reading(), vec![GitQuery::Inspect(api.clone())])
         .unwrap_or_else(|error| panic!("expected the port to accept the query: {error}"));
     let events = fixture.git.answer();
     let [event] = events.as_slice() else {

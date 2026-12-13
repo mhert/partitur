@@ -2022,6 +2022,36 @@ fn keep_busy(fixture: &mut Fixture, repository: &Path) {
 }
 
 #[test]
+fn a_refused_inspect_shows_the_failure_and_leaves_no_owner() {
+    let (dir, mut fixture, project) = open_project(&["api"]);
+    let api = repo_path(&dir, "api");
+    fixture.git.add_repository(api.clone(), api_info(&api));
+    let before = next_git_id(&mut fixture.app);
+    fixture.git.refuse_next_request();
+
+    fixture
+        .app
+        .prepare_session(project, Scope::Repository(api_id()))
+        .unwrap();
+
+    let view = branch(&fixture);
+    assert!(!view.loading);
+    assert_eq!(view.modes, [BranchMode::CheckedOut]);
+    assert_eq!(
+        view.note.as_deref(),
+        Some(
+            "cannot read the git state of api: git is unavailable: memory git refused the request"
+        )
+    );
+    assert!(can_create(&fixture));
+    assert!(fixture.app.ids.owns_no_git());
+    assert!(!fixture.app.git_queue.is_busy(&api));
+    assert_eq!(fixture.git.waiting(), 0);
+    // The refused request burnt its id.
+    assert_eq!(next_git_id(&mut fixture.app), GitRequestId(before.0 + 2));
+}
+
+#[test]
 fn a_busy_repository_blocks_worktree_and_new_branch() {
     let (_dir, mut fixture, api) = settled_api_draft();
     fixture.app.draft_branch("feat/x".into()).unwrap();
@@ -4229,7 +4259,7 @@ fn a_warm_up_that_failed_meanwhile_removes_only_the_worktree_on_an_existing_bran
 }
 
 #[test]
-fn review_setting_is_seeded_from_the_newest_session() {
+fn a_folder_that_is_no_repository_shows_no_review() {
     let dir = project_dir(&[]);
     let project = discovered(dir.path());
     let older = stored_on(&project, "a", 1);
@@ -4243,10 +4273,33 @@ fn review_setting_is_seeded_from_the_newest_session() {
         .prepare_session(project.id.clone(), Scope::Project)
         .unwrap();
 
-    // The seeded mode itself is checked by the direct test
-    // `the_newest_session_seeds_backend_model_effort_auto_allow_and_review` of `app::draft`.
-    // A folder that is no repository offers no review, so the switch shows `None`.
-    assert_eq!(fixture.app.draft().unwrap().review, ReviewMode::None);
+    // A folder that is no repository offers no review, so the switch shows `None` whatever
+    // the newest session seeded.
+    let draft = fixture.app.draft().unwrap();
+    assert!(!draft.review_offered);
+    assert_eq!(draft.review, ReviewMode::None);
+}
+
+#[test]
+fn the_review_mode_of_the_newest_session_shows_where_review_is_offered() {
+    let dir = project_dir(&["."]);
+    let project = discovered(dir.path());
+    let root = project.repositories[0].path.clone();
+    let older = stored_on(&project, "a", 1);
+    let mut newest = stored_on(&project, "a", 2);
+    newest.review = ReviewMode::EachUnit;
+    let mut fixture = stored_fixture(&project, &[older, newest], backends_a_and_b(), "a");
+    fixture.git.add_repository(root.clone(), api_info(&root));
+
+    fixture
+        .app
+        .prepare_session(project.id.clone(), Scope::Project)
+        .unwrap();
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+
+    let draft = fixture.app.draft().unwrap();
+    assert!(draft.review_offered);
+    assert_eq!(draft.review, ReviewMode::EachUnit);
 }
 
 #[test]

@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::app::ids::Ids;
 use crate::app::test_support::{backend_id, backends_a_and_b, effort, model, stored_on, value};
+use crate::app::workspace::RepoState;
 use crate::backend::SessionFailure;
 use crate::git::{Head, LocalBranch, RepoInfo, WorktreeInfo};
 use crate::ids::RepositoryId;
 use crate::settings::{GlobalSettings, ProjectSettings};
-use crate::view_model::ChoiceView;
+use crate::view_model::{BranchView, ChoiceView};
 
 fn api() -> Repository {
     Repository {
@@ -57,50 +58,73 @@ fn info() -> RepoInfo {
     }
 }
 
-/// `branch` refreshed against no sessions, nothing busy and no folders.
-fn refreshed(mut branch: Branching) -> Branching {
-    let global = GlobalSettings::default();
-    branch.refresh(&Context {
+/// Never: no repository is busy, no folder exists.
+fn never(_: &Path) -> bool {
+    false
+}
+
+/// Always: every repository is busy, every folder exists.
+fn always(_: &Path) -> bool {
+    true
+}
+
+/// What the box reads: no sessions, `global`, and `busy` and `exists` as given.
+fn context<'a>(
+    global: &'a GlobalSettings,
+    busy: &'a dyn Fn(&Path) -> bool,
+    exists: &'a dyn Fn(&Path) -> bool,
+) -> Context<'a> {
+    Context {
         sessions: &[],
-        global: &global,
-        busy: &|_: &Path| false,
-        exists: &|_: &Path| false,
-    });
-    branch
+        global,
+        busy,
+        exists,
+    }
+}
+
+/// `place` refreshed against no sessions, nothing busy and no folders.
+fn refreshed(mut place: Place) -> Place {
+    let global = GlobalSettings::default();
+    let _shown = place.refresh(&context(&global, &never, &never));
+    place
 }
 
 /// The place of a project session in `project`, whose folder is no repository to the box.
 fn folder_place(project: &Project) -> Place {
-    let branch = Branching::new(
+    refreshed(Place::new(
         project.clone(),
+        project.root.clone(),
+        false,
         Target::Folder,
         BranchChoice::default(),
         Ok(ProjectSettings::default()),
-    );
-    Place {
-        cwd: project.root.clone(),
-        orchestrator: false,
-        branch: refreshed(branch),
-    }
+    ))
+}
+
+/// The place of a session of `api` whose reading is in `state`, starting from `choice`.
+fn api_place_in(
+    project: &Project,
+    state: RepoState,
+    choice: BranchChoice,
+    orchestrator: bool,
+) -> Place {
+    let target = Target::Repository {
+        repository: api(),
+        state,
+    };
+    refreshed(Place::new(
+        project.clone(),
+        api().path,
+        orchestrator,
+        target,
+        choice,
+        Ok(ProjectSettings::default()),
+    ))
 }
 
 /// The place of a session of `api`, read already, starting from `choice`.
 fn api_place(project: &Project, choice: BranchChoice, orchestrator: bool) -> Place {
-    let target = Target::Repository {
-        repository: api(),
-        state: RepoState::Ready(info()),
-    };
-    let branch = Branching::new(
-        project.clone(),
-        target,
-        choice,
-        Ok(ProjectSettings::default()),
-    );
-    Place {
-        cwd: api().path,
-        orchestrator,
-        branch: refreshed(branch),
-    }
+    api_place_in(project, RepoState::Ready(info()), choice, orchestrator)
 }
 
 fn claude() -> BackendId {
@@ -830,4 +854,249 @@ fn review_is_offered_only_where_the_branch_box_offers_more_than_checked_out() {
     assert!(shown.review_offered);
     assert_eq!(shown.review, ReviewMode::EachUnit);
     assert_eq!(shown.repository.as_deref(), Some("api"));
+}
+
+// The branch box.
+
+/// A new branch `feat/x` from `main` in a worktree, without fetching.
+fn worktree_choice() -> BranchChoice {
+    BranchChoice {
+        mode: BranchMode::Worktree,
+        branch: "feat/x".into(),
+        base: Some("main".into()),
+        fetch: false,
+        existing: None,
+    }
+}
+
+/// The folder a worktree for `feat/x` of `api` goes to.
+fn feat_x_folder() -> Worktree {
+    Worktree(Some(PathBuf::from("/p/api-wt/feat/x")))
+}
+
+/// A sheet for a session of `api`, read already, starting from `choice`.
+fn api_sheet(project: &Project, choice: BranchChoice) -> Draft {
+    let mut draft = Draft::default();
+    let default = claude();
+    let _warm = draft.open(
+        project.id.clone(),
+        Scope::Repository(api().id),
+        api_place(project, choice, false),
+        &empty_seed(&default),
+        &mut Ids::new(),
+    );
+    draft
+}
+
+fn branch_view(draft: &Draft, project: &Project) -> BranchView {
+    view(draft, project).branch
+}
+
+#[test]
+fn a_branch_change_is_refused_without_a_sheet_and_while_creating() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let mut none = Draft::default();
+    assert!(matches!(
+        none.change_branch(|_| Ok(()), &idle),
+        Err(AppError::NoDraft)
+    ));
+    assert_eq!(none.refresh(&idle), None);
+    none.recheck(&idle);
+    none.inspected(GitRequestId(1), vec![Ok(GitAnswer::Repo(info()))]);
+    assert_eq!(none.view(&project(), &backends_a_and_b()), None);
+
+    let project = project();
+    let mut draft = api_sheet(&project, BranchChoice::default());
+    sheet_mut(&mut draft).creating = Some(GitRequestId(1));
+    let mut ran = false;
+
+    let refused = draft.change_branch(
+        |branch| {
+            ran = true;
+            branch.set_branch("feat/x".into());
+            Ok(())
+        },
+        &idle,
+    );
+
+    assert!(matches!(
+        refused,
+        Err(AppError::Workspace(reason)) if reason == "the session is being created"
+    ));
+    assert!(!ran);
+    assert_eq!(branch_view(&draft, &project).branch, "");
+}
+
+#[test]
+fn a_refused_branch_change_still_refreshes_the_box() {
+    let global = GlobalSettings::default();
+    let project = project();
+    let mut draft = api_sheet(&project, worktree_choice());
+    assert_eq!(branch_view(&draft, &project).blocker, None);
+    sheet_mut(&mut draft).failure = Some("earlier".into());
+
+    let changed = draft
+        .change_branch(
+            |branch| branch.set_base("nope".into()),
+            &context(&global, &always, &never),
+        )
+        .unwrap();
+
+    assert_eq!(
+        changed.refused.as_deref(),
+        Some("nope is not a branch to start from")
+    );
+    let shown = branch_view(&draft, &project);
+    assert_eq!(
+        shown.blocker.as_deref(),
+        Some("api is busy with another branch change")
+    );
+    assert_eq!(shown.base.as_deref(), Some("main"));
+    assert_eq!(changed.shown, Worktree(shown.worktree.clone()));
+    assert_eq!(changed.shown, feat_x_folder());
+    // Every change clears the reason the last Create failed, a refused one too.
+    assert_eq!(sheet(&draft).failure, None);
+}
+
+#[test]
+fn a_change_names_the_worktree_folder_the_box_would_use() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut draft = api_sheet(
+        &project,
+        BranchChoice {
+            base: Some("main".into()),
+            fetch: false,
+            ..BranchChoice::default()
+        },
+    );
+
+    let moved = draft
+        .change_branch(|branch| branch.set_mode(BranchMode::Worktree), &idle)
+        .unwrap();
+    assert_eq!(moved.refused, None);
+    assert_eq!(
+        moved.shown,
+        Worktree(branch_view(&draft, &project).worktree)
+    );
+
+    let named = draft
+        .change_branch(
+            |branch| {
+                branch.set_branch("feat/x".into());
+                Ok(())
+            },
+            &idle,
+        )
+        .unwrap();
+
+    assert_eq!(
+        named,
+        BranchChanged {
+            shown: feat_x_folder(),
+            refused: None,
+        }
+    );
+}
+
+#[test]
+fn checked_out_shows_no_worktree_folder() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut draft = api_sheet(&project, BranchChoice::default());
+
+    let changed = draft
+        .change_branch(
+            |branch| {
+                branch.set_branch("feat/x".into());
+                Ok(())
+            },
+            &idle,
+        )
+        .unwrap();
+
+    assert_eq!(
+        changed,
+        BranchChanged {
+            shown: Worktree(None),
+            refused: None,
+        }
+    );
+    assert_eq!(draft.refresh(&idle), Some(Worktree(None)));
+}
+
+#[test]
+fn an_inspect_answer_fills_the_box_only_for_the_request_it_waits_for() {
+    let global = GlobalSettings::default();
+    let idle = context(&global, &never, &never);
+    let project = project();
+    let mut draft = Draft::default();
+    let default = claude();
+    let place = api_place_in(
+        &project,
+        RepoState::Loading(GitRequestId(5)),
+        BranchChoice::default(),
+        false,
+    );
+    let _warm = draft.open(
+        project.id.clone(),
+        Scope::Repository(api().id),
+        place,
+        &empty_seed(&default),
+        &mut Ids::new(),
+    );
+    let read = || vec![Ok(GitAnswer::Repo(info()))];
+    assert!(branch_view(&draft, &project).loading);
+
+    draft.inspected(GitRequestId(4), read());
+    draft.recheck(&idle);
+    assert!(branch_view(&draft, &project).loading);
+
+    draft.inspected(GitRequestId(5), read());
+    // The box shows the answer once it is checked again.
+    assert!(branch_view(&draft, &project).loading);
+    draft.recheck(&idle);
+
+    let shown = branch_view(&draft, &project);
+    assert!(!shown.loading);
+    assert_eq!(shown.bases, vec!["main".to_owned(), "x".to_owned()]);
+    assert_eq!(shown.base.as_deref(), Some("main"));
+}
+
+#[test]
+fn rechecking_takes_in_a_folder_now_known_to_exist() {
+    let global = GlobalSettings::default();
+    let project = project();
+    let mut draft = api_sheet(&project, worktree_choice());
+    assert_eq!(branch_view(&draft, &project).blocker, None);
+
+    draft.recheck(&context(&global, &never, &always));
+
+    assert_eq!(
+        branch_view(&draft, &project).blocker.as_deref(),
+        Some("/p/api-wt/feat/x already exists")
+    );
+}
+
+#[test]
+fn a_busy_repository_blocks_the_box_until_refreshed() {
+    let global = GlobalSettings::default();
+    let project = project();
+    let mut draft = api_sheet(&project, worktree_choice());
+
+    let busy = draft.refresh(&context(&global, &always, &never));
+
+    assert_eq!(busy, Some(feat_x_folder()));
+    assert_eq!(
+        branch_view(&draft, &project).blocker.as_deref(),
+        Some("api is busy with another branch change")
+    );
+
+    let idle = draft.refresh(&context(&global, &never, &never));
+
+    assert_eq!(idle, Some(feat_x_folder()));
+    assert_eq!(branch_view(&draft, &project).blocker, None);
 }

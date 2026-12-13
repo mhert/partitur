@@ -43,6 +43,8 @@ pub(super) enum GitOwner {
     ReviewRequest,
     /// The load of the Review tab's commits and diff.
     ReviewLoad,
+    /// The reading of the repositories the branch box of the new-session sheet applies to.
+    DraftInspect,
 }
 
 /// The last id drawn of each kind of request, and the owners of the files and git requests not
