@@ -1110,7 +1110,7 @@ impl App {
         children: Vec<ProposedChild>,
     ) -> Result<(), AppError> {
         self.supersede_proposals(session)?;
-        let id = ProposalId::new();
+        let id = self.ids.proposal();
         let proposal = TranscriptRecord::ChildrenProposed {
             id: id.clone(),
             children: children.clone(),
@@ -1131,7 +1131,7 @@ impl App {
         session: &SessionId,
         children: Vec<ProposedSettings>,
     ) -> Result<ProposalId, AppError> {
-        let id = ProposalId::new();
+        let id = self.ids.proposal();
         let proposal = TranscriptRecord::SettingsProposed {
             id: id.clone(),
             children: children.clone(),

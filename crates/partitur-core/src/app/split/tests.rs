@@ -4423,3 +4423,562 @@ fn a_user_prompt_leaves_a_proposal_being_approved() {
         Some(Decision::Approved(_))
     ));
 }
+
+// What the approvals of splits must keep when the code of the cards and the git work moves:
+// a port that refuses, the answers that arrive in any order, an orchestrator that goes away,
+// a step that fails, and answers nobody waits for. Each observes through `App`'s methods, the
+// fakes, the busy repositories and the owners of git requests only.
+
+/// Nothing waits at git, no git request has an owner and none of the
+/// repositories `names` is busy.
+fn left_nothing(split: &GitSplit, names: &[&str]) -> bool {
+    split.fixture.git.waiting() == 0
+        && split.fixture.app.ids.owns_no_git()
+        && names
+            .iter()
+            .all(|name| !split.fixture.app.git_queue.is_busy(&split.path(name)))
+        && split.fixture.app.split_holds().is_empty()
+}
+
+/// Whether the repository `name` is busy.
+fn busy(split: &GitSplit, name: &str) -> bool {
+    split.fixture.app.git_queue.is_busy(&split.path(name))
+}
+
+/// The number of worktrees git was asked to add.
+fn worktrees_added(split: &GitSplit) -> usize {
+    split
+        .fixture
+        .git
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, GitCall::AddWorktree { .. }))
+        .count()
+}
+
+/// The number of times git was asked to read a repository.
+fn readings(split: &GitSplit) -> usize {
+    split
+        .fixture
+        .git
+        .calls()
+        .iter()
+        .filter(|call| matches!(call, GitCall::Inspect(_)))
+        .count()
+}
+
+/// Hands every event to the app.
+fn apply(split: &mut GitSplit, events: Vec<crate::git::GitEvent>) {
+    for event in events {
+        split.fixture.app.apply_git_event(event).unwrap();
+    }
+}
+
+/// The approval of `children`, pressed with its folder questions and its fresh reading not
+/// answered yet; returns the answers to the questions the approval asks about the folders of
+/// its new worktrees, and the fresh reading. The questions the card asks about the same folders
+/// are answered at once.
+fn pressed(
+    split: &mut GitSplit,
+    children: &[ChildChoice],
+) -> (Vec<crate::files::FilesEvent>, Vec<crate::git::GitEvent>) {
+    split.checked(children);
+    answer_files(&mut split.fixture);
+    let approval = split
+        .fixture
+        .app
+        .approve_proposal(split.parent.clone(), split.id.clone(), children.to_vec())
+        .unwrap();
+    assert_eq!(approval, Approval::Pending);
+    let mut folders = split.fixture.files.answer();
+    let asked_by_the_approval = folders.split_off(folders.len() / 2);
+    for event in folders {
+        split.fixture.app.apply_files_event(event).unwrap();
+    }
+    (asked_by_the_approval, split.fixture.git.answer())
+}
+
+#[test]
+fn a_card_reading_git_refuses_shows_the_failure_and_is_read_again_on_the_next_change() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x")];
+    split.fixture.git.refuse_next_request();
+
+    let refused = split.check(&children);
+
+    assert_eq!(
+        problems(&refused),
+        [Some(
+            "cannot read the git state of api: git is unavailable: memory git refused the request"
+                .into()
+        )]
+    );
+    assert!(left_nothing(&split, &["api", "web"]));
+    // Checking again for a git answer keeps the failure and asks nothing.
+    let calls = split.fixture.git.calls();
+    assert_eq!(problems(&split.recheck(&children)), problems(&refused));
+    assert_eq!(split.fixture.git.calls(), calls);
+    // The next change of the card reads the repository again.
+    let again = split.check(&children);
+    assert!(again.iter().all(|check| check.loading), "{again:?}");
+    assert_eq!(readings(&split), 1);
+    assert!(split.settle().is_empty());
+    assert_eq!(problems(&split.check(&children)), [None]);
+    assert!(left_nothing(&split, &["api", "web"]));
+}
+
+#[test]
+fn an_approval_whose_fresh_reading_git_refuses_stays_undecided_and_approvable() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x")];
+    split.checked(&children);
+    answer_files(&mut split.fixture);
+    split.fixture.git.refuse_next_request();
+
+    let refused = split.approve(&children);
+
+    assert!(matches!(refused, Err(AppError::Git(_))), "{refused:?}");
+    assert!(split.undecided());
+    assert_eq!(split.approval(), None);
+    assert!(left_nothing(&split, &["api", "web"]));
+    assert!(split.children().is_empty());
+    // The card can be approved: nothing of the refusal is left.
+    assert_eq!(split.approve(&children).unwrap(), Approval::Pending);
+    assert!(busy(&split, "api"));
+    assert!(split.settle().is_empty());
+    assert_eq!(split.children().len(), 1);
+    assert!(!split.undecided());
+    assert!(left_nothing(&split, &["api", "web"]));
+}
+
+#[test]
+fn a_run_git_refuses_ends_the_approval_with_the_reason_and_leaves_nothing() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x"), worktree_in("web", "feat/x")];
+    let (folders, reading) = pressed(&mut split, &children);
+    for event in folders {
+        split.fixture.app.apply_files_event(event).unwrap();
+    }
+    split.fixture.git.refuse_next_request();
+
+    apply(&mut split, reading);
+
+    let shown = split.approval().unwrap();
+    assert_eq!(
+        (shown.pending, shown.error),
+        (
+            false,
+            Some("git is unavailable: memory git refused the request".into())
+        )
+    );
+    assert!(split.undecided());
+    assert!(split.children().is_empty());
+    assert_eq!(worktrees_added(&split), 0);
+    assert!(left_nothing(&split, &["api", "web"]));
+    // The repositories are read again by the next check.
+    let checks = split.check(&children);
+    assert!(checks.iter().all(|check| check.loading), "{checks:?}");
+    assert!(split.settle().is_empty());
+    assert!(left_nothing(&split, &["api", "web"]));
+}
+
+#[test]
+fn the_fresh_reading_and_the_folder_answers_arrive_in_any_order_and_the_reading_is_checked_once() {
+    // F is a folder answer and R the fresh reading.
+    for order in ["FFR", "FRF", "RFF"] {
+        let mut split = git_split(&["api", "web"]);
+        let children = [worktree_in("api", "feat/x"), worktree_in("web", "feat/x")];
+        let (folders, reading) = pressed(&mut split, &children);
+        assert_eq!(folders.len(), 2, "{order}");
+        let readings_after_press = readings(&split);
+        let (mut folders, mut reading) = (folders.into_iter(), Some(reading));
+
+        for (index, step) in order.chars().enumerate() {
+            if step == 'F' {
+                split
+                    .fixture
+                    .app
+                    .apply_files_event(folders.next().unwrap())
+                    .unwrap();
+            } else {
+                apply(&mut split, reading.take().unwrap());
+            }
+            // The repositories are busy from the press on, and nothing is run before the last.
+            assert!(busy(&split, "api") && busy(&split, "web"), "{order}");
+            if index < order.len() - 1 {
+                assert_eq!(split.fixture.git.waiting(), 0, "{order} step {index}");
+                assert_eq!(worktrees_added(&split), 0, "{order} step {index}");
+                assert!(split.approval().unwrap().pending, "{order}");
+            }
+        }
+
+        // The last answer checked the reading once and queued the run once.
+        assert_eq!(split.fixture.git.waiting(), 1, "{order}");
+        assert_eq!(worktrees_added(&split), 2, "{order}");
+        assert_eq!(readings(&split), readings_after_press, "{order}");
+        assert!(busy(&split, "api") && busy(&split, "web"), "{order}");
+        assert!(split.settle().is_empty(), "{order}");
+        assert_eq!(split.children().len(), 2, "{order}");
+        assert_eq!(worktrees_added(&split), 2, "{order}");
+        assert!(!split.undecided(), "{order}");
+        assert!(left_nothing(&split, &["api", "web"]), "{order}");
+    }
+}
+
+#[test]
+fn the_repositories_stay_busy_through_the_undo_of_a_failed_approval() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x"), worktree_in("web", "feat/x")];
+    split
+        .fixture
+        .git
+        .fail_next(GitOp::AddWorktree, &split.path("web"));
+    let (folders, reading) = pressed(&mut split, &children);
+    for event in folders {
+        split.fixture.app.apply_files_event(event).unwrap();
+    }
+    apply(&mut split, reading);
+    assert!(busy(&split, "api") && busy(&split, "web"));
+
+    // The run fails; the undo of what it made is queued and its repository is still busy.
+    let run = split.fixture.git.answer();
+    apply(&mut split, run);
+
+    assert_eq!(split.fixture.git.waiting(), 1);
+    assert!(busy(&split, "api"));
+    let shown = split.approval().unwrap();
+    assert!(!shown.pending);
+    assert_eq!(
+        shown.error,
+        Some("git worktree add failed: simulated failure".into())
+    );
+    assert!(!split.fixture.app.ids.owns_no_git());
+    assert!(split.settle().is_empty());
+    assert!(left_nothing(&split, &["api", "web"]));
+    assert!(split.undecided());
+    assert!(split.children().is_empty());
+}
+
+#[test]
+fn an_orchestrator_deleted_while_the_fresh_reading_is_out_drops_it_and_releases_its_repositories() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x"), worktree_in("web", "feat/x")];
+    split.checked(&children);
+    split.approve(&children).unwrap();
+    assert!(busy(&split, "api") && busy(&split, "web"));
+
+    split.fixture.app.delete(split.parent.clone(), &[]).unwrap();
+    let from = split.fixture.git.calls().len();
+
+    assert!(split.settle().is_empty());
+    assert!(split.git_since(from).is_empty());
+    assert!(split.children().is_empty());
+    assert!(split.fixture.app.session(&split.parent).is_err());
+    assert!(left_nothing(&split, &["api", "web"]));
+}
+
+#[test]
+fn an_orchestrator_deleted_while_the_folders_are_asked_releases_its_hold_and_leaves_no_owner() {
+    // The fresh reading arrives first and waits for the folder answers, then the orchestrator
+    // goes; the folder answers come after.
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x"), worktree_in("web", "feat/x")];
+    let (folders, reading) = pressed(&mut split, &children);
+    apply(&mut split, reading);
+    assert!(split.fixture.app.holds_anything_for(&split.parent));
+
+    split.fixture.app.delete(split.parent.clone(), &[]).unwrap();
+    for event in folders {
+        split.fixture.app.apply_files_event(event).unwrap();
+    }
+
+    assert!(!split.fixture.app.holds_anything_for(&split.parent));
+    assert!(split.settle().is_empty());
+    assert_eq!(worktrees_added(&split), 0);
+    assert!(left_nothing(&split, &["api", "web"]));
+
+    // The folder answers first, then the orchestrator goes, then the fresh reading arrives.
+    let mut split = git_split(&["api", "web"]);
+    let (folders, reading) = pressed(&mut split, &children);
+    for event in folders {
+        split.fixture.app.apply_files_event(event).unwrap();
+    }
+    split.fixture.app.delete(split.parent.clone(), &[]).unwrap();
+    apply(&mut split, reading);
+    assert!(split.settle().is_empty());
+    assert_eq!(worktrees_added(&split), 0);
+    assert!(left_nothing(&split, &["api", "web"]));
+}
+
+#[test]
+fn an_orchestrator_deleted_while_the_run_is_out_undoes_it_starts_nothing_and_leaves_nothing() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x"), worktree_in("web", "feat/x")];
+    let (folders, reading) = pressed(&mut split, &children);
+    for event in folders {
+        split.fixture.app.apply_files_event(event).unwrap();
+    }
+    apply(&mut split, reading);
+    assert_eq!(split.fixture.git.waiting(), 1);
+    let created = creates(&split.fixture.backend).len();
+
+    split.fixture.app.delete(split.parent.clone(), &[]).unwrap();
+    assert!(split.settle().is_empty());
+
+    for name in ["api", "web"] {
+        let info = split.fixture.git.repository(&split.path(name)).unwrap();
+        assert!(!info.has_branch("feat/x"), "{name}");
+        assert_eq!(info.worktrees.len(), 1, "{name}");
+    }
+    assert_eq!(creates(&split.fixture.backend).len(), created);
+    assert!(split.children().is_empty());
+    assert!(left_nothing(&split, &["api", "web"]));
+}
+
+#[test]
+fn an_orchestrator_archived_while_an_approval_is_out_ends_it_without_a_reason() {
+    // Archived while the fresh reading is out.
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x")];
+    split.checked(&children);
+    split.approve(&children).unwrap();
+    split.fixture.app.archive(split.parent.clone()).unwrap();
+    assert!(split.settle().is_empty());
+    assert_eq!(split.approval(), None);
+    assert_eq!(worktrees_added(&split), 0);
+    assert!(split.undecided());
+    assert!(split.children().is_empty());
+    assert!(left_nothing(&split, &["api", "web"]));
+
+    // Archived while the run is out: what it made is undone and nothing starts.
+    let mut split = git_split(&["api", "web"]);
+    let (folders, reading) = pressed(&mut split, &children);
+    for event in folders {
+        split.fixture.app.apply_files_event(event).unwrap();
+    }
+    apply(&mut split, reading);
+    assert_eq!(split.fixture.git.waiting(), 1);
+    split.fixture.app.archive(split.parent.clone()).unwrap();
+    assert!(split.settle().is_empty());
+    let info = split.fixture.git.repository(&split.path("api")).unwrap();
+    assert!(!info.has_branch("feat/x"));
+    assert_eq!(split.approval(), None);
+    assert!(split.undecided());
+    assert!(split.children().is_empty());
+    assert!(left_nothing(&split, &["api", "web"]));
+}
+
+#[test]
+fn a_failed_step_undoes_what_was_made_shows_the_error_and_reads_again_leaving_nothing() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x"), worktree_in("web", "feat/x")];
+    split.checked(&children);
+    split
+        .fixture
+        .git
+        .fail_next(GitOp::AddWorktree, &split.path("web"));
+    split.approve(&children).unwrap();
+
+    assert!(split.settle().is_empty());
+
+    assert!(split.undecided());
+    assert!(split.children().is_empty());
+    let shown = split.approval().unwrap();
+    assert_eq!(
+        (shown.pending, shown.error),
+        (
+            false,
+            Some("git worktree add failed: simulated failure".into())
+        )
+    );
+    for name in ["api", "web"] {
+        let info = split.fixture.git.repository(&split.path(name)).unwrap();
+        assert!(!info.has_branch("feat/x"), "{name}");
+        assert_eq!(info.worktrees.len(), 1, "{name}");
+    }
+    assert!(left_nothing(&split, &["api", "web"]));
+    // Both repositories are read again by the next check.
+    let before = readings(&split);
+    let checks = split.check(&children);
+    assert!(checks.iter().all(|check| check.loading), "{checks:?}");
+    assert_eq!(readings(&split), before + 2);
+    assert!(split.settle().is_empty());
+    assert_eq!(problems(&split.check(&children)), [None, None]);
+    assert!(left_nothing(&split, &["api", "web"]));
+}
+
+#[test]
+fn a_child_that_cannot_start_leaves_the_started_ones_and_no_busy_repository() {
+    let mut split = git_split(&["api", "web", "docs"]);
+    let children = [
+        worktree_in("api", "feat/x"),
+        worktree_in("web", "feat/x"),
+        worktree_in("docs", "feat/x"),
+    ];
+    split.checked(&children);
+    split.approve(&children).unwrap();
+    let reading = split.fixture.git.answer();
+    apply(&mut split, reading);
+    let run = split.fixture.git.answer();
+    split.fixture.backend.fail_call_after(1);
+    let failed: Vec<AppError> = run
+        .into_iter()
+        .filter_map(|event| split.fixture.app.apply_git_event(event).err())
+        .collect();
+    assert!(
+        matches!(failed.as_slice(), [AppError::Backend(_)]),
+        "{failed:?}"
+    );
+
+    assert!(split.settle().is_empty());
+
+    assert_eq!(split.children().len(), 1);
+    assert!(split.undecided());
+    assert_eq!(split.approval(), None);
+    assert!(left_nothing(&split, &["api", "web", "docs"]));
+    // The repositories are read again by the next check.
+    let checks = split.check(&children);
+    assert!(checks.iter().any(|check| check.loading), "{checks:?}");
+    assert!(split.settle().is_empty());
+    assert!(left_nothing(&split, &["api", "web", "docs"]));
+}
+
+#[test]
+fn a_card_reading_for_a_decided_proposal_changes_nothing() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x")];
+    split.check(&children);
+    split
+        .fixture
+        .app
+        .reject_proposal(split.parent.clone(), split.id.clone(), None)
+        .unwrap();
+    let calls = split.fixture.git.calls();
+
+    assert!(split.settle().is_empty());
+
+    assert_eq!(split.fixture.git.calls(), calls);
+    assert_eq!(split.approval(), None);
+    assert!(split.children().is_empty());
+    let checked = split
+        .fixture
+        .app
+        .check_split(&split.parent, &split.id, &children);
+    assert!(matches!(checked, Err(AppError::UnknownProposal(_))));
+    assert!(left_nothing(&split, &["api", "web"]));
+}
+
+#[test]
+fn a_card_reading_for_a_superseded_proposal_changes_nothing() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x")];
+    split.check(&children);
+    let superseded = split.id.clone();
+    let newer = propose_now(&mut split.fixture, &split.parent, two_children());
+    assert_ne!(newer, superseded);
+    let calls = split.fixture.git.calls();
+
+    assert!(split.settle().is_empty());
+
+    assert_eq!(split.fixture.git.calls(), calls);
+    let checked = split
+        .fixture
+        .app
+        .check_split(&split.parent, &superseded, &children);
+    assert!(matches!(checked, Err(AppError::UnknownProposal(_))));
+    assert_eq!(split.approval(), None);
+    assert!(left_nothing(&split, &["api", "web"]));
+    // The newer proposal is checked as any card.
+    split.id = newer;
+    assert_eq!(problems(&split.checked(&children)), [None]);
+    assert!(left_nothing(&split, &["api", "web"]));
+}
+
+#[test]
+fn a_card_reading_a_later_check_read_again_changes_nothing_and_leaves_no_owner() {
+    let mut split = git_split(&["api", "web"]);
+    let api_only = [worktree_in("api", "feat/x")];
+    let both = [worktree_in("api", "feat/x"), worktree_in("web", "feat/x")];
+    split.checked(&api_only);
+    split.approve(&api_only).unwrap();
+    let api = split.path("api");
+    let made = repo_info(&api, "main", &["main", "feat/x"], &[]);
+    split.fixture.git.add_repository(api, made);
+    split.check(&both);
+    let mut events = split.fixture.git.answer().into_iter();
+    let (approval_check, stale) = (events.next().unwrap(), events.next().unwrap());
+    split.fixture.app.apply_git_event(approval_check).unwrap();
+
+    // The reading the card waits for is the one the approval's check did not take; the first
+    // answer is not the card's, and the card still loads.
+    assert!(split.check(&both).iter().all(|check| check.loading));
+    split.fixture.app.apply_git_event(stale).unwrap();
+    assert!(split.check(&both).iter().all(|check| check.loading));
+
+    assert!(split.settle().is_empty());
+    assert!(split.check(&both).iter().all(|check| !check.loading));
+    assert!(left_nothing(&split, &["api", "web"]));
+}
+
+#[test]
+fn a_fresh_reading_a_folder_answer_or_a_run_after_the_approval_ended_changes_nothing() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x"), worktree_in("web", "feat/x")];
+    let (folders, reading) = pressed(&mut split, &children);
+    let (folders_again, reading_again) = (folders.clone(), reading.clone());
+    for event in folders {
+        split.fixture.app.apply_files_event(event).unwrap();
+    }
+    apply(&mut split, reading);
+    let run = split.fixture.git.answer();
+    let run_again = run.clone();
+    apply(&mut split, run);
+    assert!(split.settle().is_empty());
+    assert_eq!(split.children().len(), 2);
+    assert!(left_nothing(&split, &["api", "web"]));
+    let (calls, created) = (
+        split.fixture.git.calls(),
+        creates(&split.fixture.backend).len(),
+    );
+
+    // Every answer again: a run that arrives twice, a fresh reading and the folder answers
+    // after the approval ended.
+    apply(&mut split, run_again);
+    apply(&mut split, reading_again);
+    for event in folders_again {
+        split.fixture.app.apply_files_event(event).unwrap();
+    }
+
+    assert_eq!(split.fixture.git.calls(), calls);
+    assert_eq!(creates(&split.fixture.backend).len(), created);
+    assert_eq!(split.children().len(), 2);
+    assert_eq!(split.approval(), None);
+    assert!(left_nothing(&split, &["api", "web"]));
+}
+
+#[test]
+fn a_run_that_arrives_twice_after_a_failed_approval_changes_nothing() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x"), worktree_in("web", "feat/x")];
+    split
+        .fixture
+        .git
+        .fail_next(GitOp::AddWorktree, &split.path("web"));
+    let (folders, reading) = pressed(&mut split, &children);
+    for event in folders {
+        split.fixture.app.apply_files_event(event).unwrap();
+    }
+    apply(&mut split, reading);
+    let run = split.fixture.git.answer();
+    let run_again = run.clone();
+    apply(&mut split, run);
+    assert!(split.settle().is_empty());
+    let (calls, shown) = (split.fixture.git.calls(), split.approval());
+
+    apply(&mut split, run_again);
+
+    assert_eq!(split.fixture.git.calls(), calls);
+    assert_eq!(split.approval(), shown);
+    assert!(split.undecided());
+    assert!(left_nothing(&split, &["api", "web"]));
+}

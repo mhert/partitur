@@ -93,8 +93,8 @@
 //!
 //! Every request id comes from one allocator, `Ids`, which `App` owns and hands to components by
 //! `&mut`. It keeps one sequence per kind of id and also hands out new session ids
-//! (`Ids::session`), project ids (`Ids::project`) and review ids (`Ids::review`), which are
-//! random; that keeps randomness out of the components and lets a direct test see which ids a
+//! (`Ids::session`), project ids (`Ids::project`), proposal ids (`Ids::proposal`) and review ids
+//! (`Ids::review`), which are random; that keeps randomness out of the components and lets a direct test see which ids a
 //! component took. `Ids` records
 //! the owner of each files request id it draws and gives it back once, when the answer
 //! arrives, so the router hands the answer to that owner alone (rule 7). A git request id has
@@ -115,7 +115,7 @@
 //! `ProjectId::new`, `QuestionId::new`, `ProposalId::new`, `ReviewId::new`, and any other id made
 //! from a UUID) outside a comment. It fails a component that names `files_owner`, `git_owner` or
 //! `forget_git` too, the methods that take a request's owner out of `Ids`. `ids.rs` alone may
-//! name `SessionId::new`, `ProjectId::new`, `ReviewId::new` and those three methods, and
+//! name `SessionId::new`, `ProjectId::new`, `ProposalId::new`, `ReviewId::new` and those three methods, and
 //! nothing else of the list. That is the
 //! naming half of rules 3 and 8, and the half of rule 3 on randomness and the clock. Its
 //! `UNCONVERTED` list names the modules that do not follow the rules yet; they are exempt, the
