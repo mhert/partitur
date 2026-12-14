@@ -49,13 +49,22 @@ impl App {
     /// # Errors
     ///
     /// Returns what went wrong after the asking surface is gone or cannot show it:
-    /// [`AppError::Git`] when a reading of the start commit failed or a review's reading could
-    /// not be queued, [`AppError::Undo`] when an undo cannot be queued or fails,
-    /// [`AppError::Backend`] when a created session or the children of an approval cannot be
-    /// started, [`AppError::Store`] or [`AppError::UnknownSession`] when a start commit, a
-    /// review or the children cannot be recorded, [`AppError::Cleanup`] when a removal cannot
-    /// be queued or fails, and [`AppError::CleanupKept`] when a checked worktree or branch was
-    /// kept.
+    ///
+    /// - [`AppError::Git`] when the reading of a start commit failed, when the git port cannot
+    ///   queue a reading a review request goes on with, and when the session a finished Create
+    ///   launches cannot queue the reading of its start commit; the children of an approval
+    ///   ignore that last refusal;
+    /// - [`AppError::Undo`] when an undo cannot be queued, or fails;
+    /// - [`AppError::Cleanup`] when a removal cannot be queued or fails, and
+    ///   [`AppError::CleanupKept`] when a checked worktree or branch was kept;
+    /// - [`AppError::Backend`] when the backend cannot queue a command of a session started
+    ///   (a created session, a child of an approved split, the wake of its orchestrator);
+    /// - [`AppError::UnknownSession`] when a session an arm records on or starts is gone, which
+    ///   a start commit, a review, a launch and the children of a split can meet;
+    /// - [`AppError::UnknownProject`] and [`AppError::UnknownRepository`] when a child of an
+    ///   approved split cannot find its project or repository;
+    /// - [`AppError::Store`] when the history of the orchestrator of an approved split, or of
+    ///   a child, could not be read at start and so a turn cannot be started.
     pub fn apply_git_event(&mut self, event: GitEvent) -> Result<(), AppError> {
         let request = event.request();
         if let Some(freed) = self.git_queue.finished(request) {

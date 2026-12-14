@@ -81,8 +81,9 @@
 //! - A refusal the component has no use for is dropped in the router, and the component has no
 //!   arm for it. Closing a probe session is the example.
 //! - An event of the wrong kind for a request the router knows (a failure where an answer was
-//!   due) makes the component forget the record it keeps for that request, where it keeps one by
-//!   request; nothing else changes, and the card or sheet stays as it is.
+//!   due) never happens while the port keeps its contract, and changes nothing it could change.
+//!   The Env card, the undo and the removal forget the request; the other components ignore the
+//!   event and keep waiting for an answer that will not come.
 //! - A component draws an id in the call that returns the effect carrying it, never earlier.
 //!
 //! The files port never refuses at once (`Files::query` returns nothing and answers every
