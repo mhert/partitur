@@ -31,8 +31,6 @@ pub(super) enum FilesOwner {
 /// Who asked a git request, and so takes what comes of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GitOwner {
-    /// A request queued at the git port, for the work it was made for.
-    Work,
     /// A hold: repositories kept busy with no request at the port.
     Hold,
     /// The reading a `report_workspace` call asked for.
@@ -63,6 +61,8 @@ pub(super) enum GitOwner {
     RemoveCheck,
     /// The removal of what a delete removes in one repository.
     Remove,
+    /// The reading of a session's repository for the Env tab's Git card.
+    EnvCheck,
 }
 
 /// The last id drawn of each kind of request, and the owners of the files and git requests not

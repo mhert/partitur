@@ -2481,3 +2481,61 @@ fn an_event_of_the_wrong_kind_for_a_fresh_reading_forgets_it_and_removes_nothing
     assert!(steps(&fixture.git).is_empty());
     assert!(left_nothing(&fixture));
 }
+
+/// The event of the wrong kind for the request of `events`, the one event git gave back: an
+/// answer with nothing in it.
+fn answered_instead(events: &[GitEvent]) -> GitEvent {
+    let [event] = events else {
+        panic!("expected one event: {events:?}");
+    };
+    GitEvent::Answered {
+        request: event.request(),
+        answers: Vec::new(),
+    }
+}
+
+#[test]
+fn an_event_of_the_wrong_kind_for_an_undo_forgets_it_and_reports_nothing() {
+    let mut fixture = fixture(|_| Vec::new());
+    let api = fixture.app.projects[0]
+        .repositories
+        .iter()
+        .find(|repository| repository.path == fixture.api)
+        .cloned()
+        .unwrap();
+    let made = Workspace::WorktreeOnExisting {
+        branch: "feat/x".into(),
+        path: PathBuf::from("/wt/api"),
+    };
+    fixture
+        .app
+        .undo(&api, &made, &Head::Branch("main".into()))
+        .unwrap();
+    let ran = fixture.git.answer();
+
+    let errors = applied(&mut fixture, vec![answered_instead(&ran)]);
+
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(left_nothing(&fixture));
+    // Its own outcome, arriving after all, reports nothing either.
+    assert!(applied(&mut fixture, ran).is_empty());
+    assert!(left_nothing(&fixture));
+}
+
+#[test]
+fn an_event_of_the_wrong_kind_for_a_removal_forgets_it_and_reports_nothing() {
+    let (mut fixture, id, _) = read_worktree_session(0, true);
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    let reading = fixture.git.answer();
+    assert!(applied(&mut fixture, reading).is_empty());
+    assert!(cleaning(&fixture.app));
+    let ran = fixture.git.answer();
+
+    let errors = applied(&mut fixture, vec![answered_instead(&ran)]);
+
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(left_nothing(&fixture));
+    // Its own outcome, arriving after all, reports nothing either.
+    assert!(applied(&mut fixture, ran).is_empty());
+    assert!(left_nothing(&fixture));
+}

@@ -3385,7 +3385,7 @@ fn a_child_reuses_an_existing_worktree() {
 }
 
 #[test]
-fn a_reusing_child_starts_beside_a_child_with_git_work_in_another_repository() {
+fn a_reusing_child_starts_beside_a_child_with_work_at_git_in_another_repository() {
     let mut split = git_split(&["api", "web"]);
     let tree = split.with_worktree("api", "feat/x");
     let children = [

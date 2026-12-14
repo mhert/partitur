@@ -2986,7 +2986,7 @@ fn worktree_steps(api: &Path, path: &Path) -> [GitCall; 2] {
 }
 
 #[test]
-fn create_in_worktree_mode_queues_the_git_work_and_waits() {
+fn create_in_worktree_mode_queues_the_work_at_git_and_waits() {
     let (dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
     let calls = fixture.backend.calls();
 
@@ -4938,7 +4938,7 @@ fn the_reading_before_the_folder_answer_creates_after_checking_once() {
 }
 
 #[test]
-fn an_agent_that_fails_while_git_works_creates_nothing_undoes_and_leaves_no_owner() {
+fn an_agent_that_fails_while_git_runs_creates_nothing_undoes_and_leaves_no_owner() {
     let (dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
     create_running(&mut fixture);
     fail_warm_up(&mut fixture);

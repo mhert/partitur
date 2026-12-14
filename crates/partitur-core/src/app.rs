@@ -5,10 +5,10 @@
 //! through without waiting, a [`Git`] port that asks and changes the project's repositories,
 //! and a [`Files`] port every later read of the file system goes through, such as the scan of
 //! a folder opened as a project. The UI calls its methods, feeds it the backend's
-//! [`BackendEvent`]s, the git port's [`GitEvent`]s, the store queue's [`StoreEvent`]s and the
-//! files port's [`FilesEvent`](crate::files::FilesEvent)s, and renders the view-models it
-//! returns. A write the store fails is kept in memory all the same; its failure is reported
-//! when its event arrives.
+//! [`BackendEvent`]s, the git port's [`GitEvent`](crate::GitEvent)s, the store queue's
+//! [`StoreEvent`]s and the files port's [`FilesEvent`](crate::files::FilesEvent)s, and renders
+//! the view-models it returns. A write the store fails is kept in memory all the same; its
+//! failure is reported when its event arrives.
 //!
 //! A session is titled `untitled` until the agent titles it. The prompt of its first turn,
 //! typed by the user or given by its orchestrator, is kept whole together with the skill it
@@ -97,13 +97,13 @@
 //! (`Ids::review`), which are random; that keeps randomness out of the components and lets a direct
 //! test see which ids a component took. `Ids` records the owner of each files request id it draws
 //! and gives it back once, when the answer arrives, so the router hands the answer to that owner
-//! alone (rule 7). A git request id has an owner too: `Work` for a request queued at the git port
-//! for the work `GitWork` records, `Hold` for a hold of the queue, and a component's own owner for
-//! a request that component asked, which takes the answer itself: `Reports` of `WorkspaceReports`,
-//! `StartCommit` and `ReviewRequest` of `ReviewFlow`, `ReviewLoad` of `ReviewTab`, `DraftInspect`,
-//! `DraftCheck` and `DraftCreate` of `Draft`, `SplitInspect`, `ApprovalCheck` and `Approve` of
-//! `Splits`, and `Undo`, `CleanupCheck`, `RemoveCheck` and `Remove` of `Workspaces`, which also
-//! owns the files requests of `Cleanup`. The entry leaves in one of two ways:
+//! alone (rule 7). A git request id has an owner too: `Hold` for a hold of the queue, and a
+//! component's own owner for every request that component asked, which takes the answer itself:
+//! `Reports` of `WorkspaceReports`, `StartCommit` and `ReviewRequest` of `ReviewFlow`,
+//! `ReviewLoad` of `ReviewTab`, `DraftInspect`, `DraftCheck` and `DraftCreate` of `Draft`,
+//! `SplitInspect`, `ApprovalCheck` and `Approve` of `Splits`, `Undo`, `CleanupCheck`,
+//! `RemoveCheck` and `Remove` of `Workspaces`, which also owns the files requests of `Cleanup`,
+//! and `EnvCheck` of `EnvCards`. The entry leaves in one of two ways:
 //! `apply_git_event` takes it when the answer arrives, or the router forgets it for a request the
 //! port refused and for a hold when it is released. An answer for an id without an entry is
 //! dropped.
@@ -126,8 +126,8 @@
 //! 5. A scan cannot tell a rule from routing, so review keeps that list; the test checks only that
 //! it has a cap it never exceeds and that every file on it exists. The other rules are kept by
 //! review and by the shape of the signatures. The table of rule 7 that tells which component an id
-//! belongs to is built for the files requests and for the git requests; those not yet converted are
-//! owned by `Work` and resolved through `GitWork`.
+//! belongs to is built for the files requests and for the git requests, and every git request
+//! belongs to a component.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -149,7 +149,7 @@ use crate::config_file::{ConfigFile, NoConfigFile};
 use crate::drawing::Drawing;
 use crate::file_opener::FileOpener;
 use crate::files::{Files, FilesError, ProjectListing};
-use crate::git::{Git, GitError, GitEvent};
+use crate::git::{Git, GitError};
 use crate::git_card::{Boundary, outside_paths};
 use crate::history_marks::HistoryMarks;
 use crate::ids::{
@@ -188,12 +188,11 @@ use crate::workflow::{Decider, GateCloser};
 mod configure;
 mod context;
 mod draft;
-mod env_git;
+mod env_cards;
 mod files_ask;
 mod folders;
 mod git_ask;
 mod git_queue;
-mod git_work;
 mod ids;
 mod live;
 mod lookups;
@@ -230,7 +229,6 @@ mod workspaces;
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
 use draft::{Draft, Launch, WarmSession};
-use git_work::{GitWork, Work};
 use live::{LiveSession, Permissions, Requests, TranscriptState, owned};
 pub use lookups::FilesAnswers;
 pub use notices::NotifierOutcome;
@@ -452,8 +450,6 @@ pub struct App {
     workspace_reports: reported::WorkspaceReports,
     /// The load of the Review tab's commits and diff, the latest one only.
     review_tab: review_tab::ReviewTab,
-    /// The git requests queued and not answered yet, with what each was made for.
-    git_work: GitWork,
     /// The git requests in flight and holds, with the repositories each keeps busy.
     git_queue: git_queue::GitQueue,
     /// The projects, open and closed, in the order they were first opened.
@@ -490,8 +486,8 @@ pub struct App {
     /// The rows each undecided settings proposal's card shows, by proposal, as its card last
     /// reported them, whose model lists the probes fetch.
     settings_cards: HashMap<ProposalId, configure::SettingsCard>,
-    /// Whether the UI shows the Env tab, so a turn's end reads git again for its card.
-    env_open: bool,
+    /// Whether the UI shows the Env tab, and the Git card of each session read since.
+    env_cards: env_cards::EnvCards,
     /// Where every request id comes from.
     ids: ids::Ids,
     current: Option<SessionId>,
@@ -645,7 +641,6 @@ impl App {
             review_flow: review_flow::ReviewFlow::default(),
             workspace_reports: reported::WorkspaceReports::default(),
             review_tab: review_tab::ReviewTab::default(),
-            git_work: GitWork::default(),
             git_queue: git_queue::GitQueue::default(),
             projects,
             sessions,
@@ -659,7 +654,7 @@ impl App {
             workspaces: workspaces::Workspaces::default(),
             probes: probes::Probes::new(),
             settings_cards: HashMap::new(),
-            env_open: false,
+            env_cards: env_cards::EnvCards::default(),
             ids: ids::Ids::new(),
             current: None,
             drawing: None,
@@ -891,7 +886,7 @@ impl App {
             .current
             .as_ref()
             .is_some_and(|shown| family.contains(shown))
-            && self.env_open
+            && self.env_cards.is_open()
         {
             self.check_env_git();
         }
@@ -984,6 +979,7 @@ impl App {
         self.sessions.retain(|session| !member(&session.id));
         self.forget_splits(family);
         self.workspaces.forget(family);
+        self.env_cards.forget(family);
         for session in family {
             self.forget_live(session);
             self.forget_prompt_draft(session);
@@ -995,13 +991,14 @@ impl App {
     }
 
     /// Whether anything `App` keeps per session still mentions `session`: the session list,
-    /// its live entry, the requests, permissions and splits made for it, the git reading asked
-    /// for its Env tab, whether `Workspaces` still keeps a delete sheet of it (asked through
-    /// `Workspaces::reads_for`, true while the sheet exists, loading or read), the draft whose
-    /// warm session it is, its unsent prompt, and the shown session. What a forgotten split
-    /// leaves behind no longer names its session, so it counts for every session: worktree
-    /// folders still shown for a proposal no split is left for, and a hold that keeps
-    /// repositories busy for no waiting Create or approval.
+    /// its live entry, the requests, permissions and splits made for it, whether `EnvCards`
+    /// still keeps its Env tab's Git card (asked through `EnvCards::reads_for`, true while the
+    /// card exists, checking or read), whether `Workspaces` still keeps a delete sheet of it
+    /// (asked through `Workspaces::reads_for`, true while the sheet exists, loading or read), the
+    /// draft whose warm session it is, its unsent prompt, and the shown session. What a
+    /// forgotten split leaves behind no longer names its session, so it counts for every
+    /// session: worktree folders still shown for a proposal no split is left for, and a hold
+    /// that keeps repositories busy for no waiting Create or approval.
     /// `deleted` is left out on purpose: a forgotten session stays in it, so its late events,
     /// loads and reads are refused.
     #[cfg(test)]
@@ -1016,7 +1013,7 @@ impl App {
             || self.requests.any_for(session)
             || self.permissions.holds(session)
             || self.splits.any_of(session)
-            || self.git_work.reads_for(session)
+            || self.env_cards.reads_for(session)
             || self.workspaces.reads_for(session)
             || self.is_draft(session)
             || self.prompt_drafts.holds(session)
@@ -2290,93 +2287,36 @@ impl App {
         }
     }
 
-    /// Applies a git outcome to the surface that asked for it. The answer to the reading of
-    /// the session being prepared fills its branch box. The fresh reading Create asks for,
-    /// and then the outcome of its git work, carry the create on, as
-    /// [`create_from_draft`](Self::create_from_draft) describes. A create whose sheet
-    /// was cancelled is undone once it succeeded; a failed one made nothing. An answer nothing
-    /// waits for any more is ignored. Afterwards the branch box of the session being prepared
-    /// is checked again, since the repositories busy may have changed. The reading of a
-    /// delete sheet fills its cleanup lines, and the fresh reading of a deleted session's
-    /// repository runs the removal checked there, as [`delete`](Self::delete) describes.
-    /// A split card's failed reading of a repository the request no longer keeps busy is
-    /// forgotten, so the card's next check reads it again.
-    ///
-    /// # Errors
-    ///
-    /// Returns what went wrong after the asking surface is gone or cannot show it:
-    /// [`AppError::Undo`] when an undo cannot be queued or fails, the
-    /// [`AppError::Backend`] or [`AppError::Store`] errors of starting a created session,
-    /// [`AppError::Cleanup`] when a removal cannot be queued or fails, and
-    /// [`AppError::CleanupKept`] when a checked worktree or branch was kept.
-    pub fn apply_git_event(&mut self, event: GitEvent) -> Result<(), AppError> {
-        let request = event.request();
-        if let Some(freed) = self.git_queue.finished(request) {
-            self.splits.forget_failed_reads(&freed);
+    /// Saves `top` as the folder git resolved the folder of `session` to, when it differs from
+    /// the one saved. It is the session's `resolved_cwd`: another spelling of its folder for the
+    /// files the Env tab's Git card counts as outside it, kept also while the session is
+    /// archived or after a restart, so no path is resolved on the caller's thread. A session
+    /// that is gone saves nothing.
+    fn keep_folder(&mut self, session: &SessionId, top: PathBuf) {
+        let found = self.sessions.iter_mut().find(|kept| &kept.id == session);
+        if let Some(project) = found.and_then(|found| resolve_into(found, top)) {
+            self.save_sessions(&project);
         }
-        let applied = match self.ids.git_owner(request) {
-            Some(ids::GitOwner::Work) => {
-                if let Some(work) = self.git_work.take(request) {
-                    self.apply_work(work, event);
-                }
-                Ok(())
-            }
-            Some(ids::GitOwner::Reports) => {
-                if let GitEvent::Answered { request, answers } = event
-                    && let Some(effect) = self.workspace_reports.answered(request, answers)
-                {
-                    self.perform_reports(effect);
-                }
-                Ok(())
-            }
-            Some(ids::GitOwner::StartCommit) => self.apply_start_commit(event),
-            Some(ids::GitOwner::ReviewRequest) => self.apply_review_request(event),
-            Some(ids::GitOwner::ReviewLoad) => {
-                self.apply_review_load(event);
-                Ok(())
-            }
-            Some(ids::GitOwner::DraftInspect) => {
-                if let GitEvent::Answered { request, answers } = event {
-                    self.draft.inspected(request, answers);
-                }
-                Ok(())
-            }
-            Some(ids::GitOwner::DraftCheck) => {
-                self.apply_draft_check(event);
-                Ok(())
-            }
-            Some(ids::GitOwner::DraftCreate) => self.apply_draft_create(event),
-            Some(ids::GitOwner::SplitInspect) => {
-                self.split_inspected(event);
-                Ok(())
-            }
-            Some(ids::GitOwner::ApprovalCheck) => {
-                self.apply_approval_check(event);
-                Ok(())
-            }
-            Some(ids::GitOwner::Approve) => self.apply_approval_run(event),
-            Some(ids::GitOwner::Undo) => self.apply_undo(event),
-            Some(ids::GitOwner::CleanupCheck) => {
-                self.apply_cleanup_check(event);
-                Ok(())
-            }
-            Some(ids::GitOwner::RemoveCheck) => self.apply_removal_check(event),
-            Some(ids::GitOwner::Remove) => self.apply_removal(event),
-            Some(ids::GitOwner::Hold) | None => Ok(()),
-        };
-        self.refresh_draft();
-        applied
     }
 
-    /// Applies `event` to the `work` its request was made for; an event the work has no use
-    /// for changes nothing.
-    fn apply_work(&mut self, work: Work, event: GitEvent) {
-        match (work, event) {
-            (Work::EnvCheck { session, folder }, GitEvent::Answered { request, answers }) => {
-                self.env_git_read(&session, &folder, request, answers);
-            }
-            (Work::EnvCheck { .. }, _) => {}
+    /// Saves `name` as the first branch seen of `session`, when it works in the repository as
+    /// it was checked out and has none yet. It is the session's `seen_branch`, the branch later
+    /// readings of the Env tab's Git card are compared with. A session that is gone saves
+    /// nothing.
+    fn remember_branch(&mut self, session: &SessionId, name: String) {
+        let Some(found) = self
+            .sessions
+            .iter_mut()
+            .find(|candidate| &candidate.id == session)
+        else {
+            return;
+        };
+        if found.workspace != Workspace::CheckedOut || found.seen_branch.is_some() {
+            return;
         }
+        found.seen_branch = Some(name);
+        let project = found.project.clone();
+        self.save_sessions(&project);
     }
 
     /// Records `start`, the commit its session started from, as the session's start commit
@@ -4432,4 +4372,13 @@ fn read_settings(store: &dyn Store, project: &ProjectId) -> Result<ProjectSettin
     store
         .load_settings(project.clone())
         .map_err(|error| error.to_string())
+}
+
+/// Records `top` as the folder `session` resolves to, unless it is the session's own; the
+/// project to save when that changed what was recorded.
+fn resolve_into(session: &mut Session, top: PathBuf) -> Option<ProjectId> {
+    let resolved = (top != session.cwd).then_some(top);
+    let changed = session.resolved_cwd != resolved;
+    session.resolved_cwd = resolved;
+    changed.then(|| session.project.clone())
 }

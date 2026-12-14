@@ -299,7 +299,7 @@ fn use_existing_needs_an_existing_name() {
 }
 
 #[test]
-fn reusing_a_worktree_plans_no_git_work() {
+fn reusing_a_worktree_plans_nothing_for_git() {
     let picked = choice(BranchMode::ExistingWorktree, Some("feat/x"));
     let view = view_of(picked.clone());
     let planned = planned_of(picked).unwrap().unwrap();
@@ -537,7 +537,7 @@ fn a_worktree_for_an_existing_branch_needs_a_free_folder() {
 }
 
 #[test]
-fn existing_waits_for_a_busy_repository_only_with_git_work() {
+fn existing_waits_for_a_busy_repository_only_with_work_at_git() {
     let busy = World {
         busy: true,
         ..World::default()

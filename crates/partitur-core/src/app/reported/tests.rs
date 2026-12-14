@@ -160,7 +160,7 @@ fn a_blank_branch_is_refused_before_the_session_is_looked_at() {
         Reported::Answer(Err("report_workspace needs a branch".into()))
     );
     assert!(ids.owns_no_git());
-    assert_eq!(ids.git(GitOwner::Work), GitRequestId(1));
+    assert_eq!(ids.git(GitOwner::EnvCheck), GitRequestId(1));
 }
 
 #[test]

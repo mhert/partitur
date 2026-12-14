@@ -67,7 +67,7 @@ fn a_hold_keeps_its_repositories_busy_until_released() {
     let mut queue = GitQueue::default();
     let mut ids = Ids::new();
     let api = repo("/p/api");
-    let drawn = ids.git(GitOwner::Work);
+    let drawn = ids.git(GitOwner::EnvCheck);
     queue.started(GitRequestId(99), Vec::new());
 
     let hold = queue.hold(vec![api.clone()], &mut ids);

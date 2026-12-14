@@ -26,7 +26,7 @@ use crate::backend::{
     ToolKind,
 };
 use crate::files::{FilesAnswer, FilesEvent, FilesQuery, FilesRequestId, ProjectListing};
-use crate::git::{GitAnswer, Head, RepoInfo, WorktreeInfo};
+use crate::git::{GitAnswer, GitEvent, Head, RepoInfo, WorktreeInfo};
 use crate::ids::{
     BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, PermissionId,
     PermissionOptionId, ToolCallId,
@@ -7273,21 +7273,14 @@ fn restoring_with_env_closed_does_not_check() {
 fn deleting_a_session_forgets_its_reading() {
     let (mut fixture, _dir) = checked_worktree(on("feat/x"));
     let id = fixture.app.current_session().unwrap();
-    assert!(
-        fixture
-            .app
-            .live(&id)
-            .is_some_and(|live| live.env_git.is_some())
-    );
+    assert!(matches!(
+        git_card(&fixture).live,
+        crate::LiveGit::Read { .. }
+    ));
 
     fixture.app.delete(id.clone(), &[]).unwrap();
 
-    assert!(
-        fixture
-            .app
-            .live(&id)
-            .is_none_or(|live| live.env_git.is_none())
-    );
+    assert!(!fixture.app.holds_anything_for(&id));
 }
 
 #[test]
@@ -7354,12 +7347,11 @@ fn a_reading_or_a_branch_for_a_session_that_is_gone_is_dropped() {
     let project = sessions[0].project.clone();
     let saves = fixture.store.session_saves(&project);
 
-    fixture.app.env_git_read(
-        &SessionId::new(),
-        Path::new("/elsewhere"),
-        GitRequestId(99),
-        Vec::new(),
-    );
+    let unknown = GitEvent::Answered {
+        request: GitRequestId(99),
+        answers: Vec::new(),
+    };
+    fixture.app.apply_git_event(unknown).unwrap();
     fixture.app.remember_branch(&SessionId::new(), "dev".into());
 
     assert_eq!(fixture.app.sessions, sessions);
@@ -7775,6 +7767,54 @@ fn the_card_and_the_delete_sheet_of_one_session_do_not_disturb_each_other() {
     fixture.app.delete(id.clone(), &[]).unwrap();
     assert!(fixture.app.cleanup(&id).is_empty());
     assert!(!git_card_exists(&fixture));
+    assert!(!fixture.app.holds_anything_for(&id));
+    assert!(env_left_nothing(&fixture, root));
+}
+
+#[test]
+fn an_accepted_reading_waits_at_git_and_keeps_no_repository_busy() {
+    let (mut fixture, dir, _) = repository_session_with(feat_x_worktree);
+    let root = dir.path();
+
+    fixture.app.set_env_open(true);
+
+    assert_eq!(git_card(&fixture).live, crate::LiveGit::Checking);
+    assert_eq!(fixture.git.waiting(), 1);
+    assert!(!fixture.app.ids.owns_no_git());
+    assert!(!fixture.app.git_queue.is_busy(&root.join("api")));
+    assert!(!fixture.app.git_queue.is_busy(&root.join("api-feat-x")));
+}
+
+#[test]
+fn an_event_of_the_wrong_kind_for_a_reading_forgets_it_and_keeps_the_card() {
+    let (mut fixture, dir, id) = repository_session_with(feat_x_worktree);
+    let root = dir.path();
+    fixture.git.add_repository(
+        root.join("api"),
+        api_repo(root, on("main"), Some(on("feat/x"))),
+    );
+    fixture.app.set_env_open(true);
+    let reading = fixture.git.answer();
+    let [GitEvent::Answered { request, .. }] = reading.as_slice() else {
+        panic!("expected the reading: {reading:?}");
+    };
+    let ran = GitEvent::Ran {
+        request: *request,
+        done: 0,
+        result: Ok(()),
+    };
+
+    fixture.app.apply_git_event(ran).unwrap();
+
+    assert_eq!(git_card(&fixture).live, crate::LiveGit::Checking);
+    assert!(env_left_nothing(&fixture, root));
+    // The reading's own answer, arriving after all, changes nothing either.
+    for event in reading {
+        fixture.app.apply_git_event(event).unwrap();
+    }
+    assert_eq!(git_card(&fixture).live, crate::LiveGit::Checking);
+    // Deleting the session takes the card away.
+    fixture.app.delete(id.clone(), &[]).unwrap();
     assert!(!fixture.app.holds_anything_for(&id));
     assert!(env_left_nothing(&fixture, root));
 }

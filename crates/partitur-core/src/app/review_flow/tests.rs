@@ -145,7 +145,7 @@ mod start {
         assert_eq!(flow.start(&orchestrator, &mut ids), None);
 
         assert!(ids.owns_no_git());
-        assert_eq!(ids.git(GitOwner::Work), GitRequestId(1));
+        assert_eq!(ids.git(GitOwner::EnvCheck), GitRequestId(1));
     }
 
     #[test]
@@ -524,7 +524,7 @@ mod request {
         assert_eq!(answer, refusal("the session was deleted"));
         assert_eq!(reply.answers(), [answer]);
         // No second reading drew an id.
-        assert_eq!(ids.git(GitOwner::Work), GitRequestId(2));
+        assert_eq!(ids.git(GitOwner::EnvCheck), GitRequestId(2));
     }
 
     #[test]

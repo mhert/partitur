@@ -2,26 +2,17 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::app::git_work::Work;
 use crate::app::test_support::{fixture, next_git_id};
 use crate::app::{App, AppError};
-use crate::git::{GitError, GitQuery, Head};
-use crate::ids::{GitRequestId, RepositoryId, SessionId};
+use crate::git::{Head, WorktreeInfo};
+use crate::ids::{GitRequestId, RepositoryId};
 use crate::project::Repository;
 use crate::session::Workspace;
+use crate::testing::repo_info;
 
 /// The id drawn right after `request`.
 fn after(request: GitRequestId) -> GitRequestId {
     GitRequestId(request.0 + 1)
-}
-
-/// A reading for the Env tab's Git card of a session. The variant is an arbitrary read-only
-/// work, chosen only as an example.
-fn reading() -> Work {
-    Work::EnvCheck {
-        session: SessionId::new(),
-        folder: PathBuf::from("/p/api"),
-    }
 }
 
 /// Queues, through `app`, a changing request in the repository at `repository`: the undo of a
@@ -40,67 +31,6 @@ fn run_in(app: &mut App, repository: &Path) -> Result<(), AppError> {
         path: PathBuf::from("/w/api"),
     };
     app.undo(&api, &made, &Head::Branch("main".into()))
-}
-
-#[test]
-fn a_query_the_port_refuses_is_not_remembered() {
-    let mut fixture = fixture();
-    let api = PathBuf::from("/p/api");
-    let before = next_git_id(&mut fixture.app);
-    fixture.git.refuse_next_request();
-
-    let refused = fixture
-        .app
-        .git_query(reading(), vec![GitQuery::Inspect(api.clone())]);
-
-    let Err(GitError::Unavailable(_)) = refused else {
-        panic!("expected the port to refuse the query: {refused:?}");
-    };
-    let refused = after(before);
-    assert!(!fixture.app.git_queue.is_busy(&api));
-    assert_eq!(fixture.app.git_queue.finished(refused), None);
-    assert_eq!(fixture.app.git_work.take(refused), None);
-    assert_eq!(fixture.git.waiting(), 0);
-}
-
-#[test]
-fn a_run_the_port_refuses_is_not_remembered() {
-    let mut fixture = fixture();
-    let api = PathBuf::from("/p/api");
-    let before = next_git_id(&mut fixture.app);
-    fixture.git.refuse_next_request();
-
-    let refused = run_in(&mut fixture.app, &api);
-
-    let Err(AppError::Undo {
-        error: GitError::Unavailable(_),
-        ..
-    }) = refused
-    else {
-        panic!("expected the port to refuse the run: {refused:?}");
-    };
-    let refused = after(before);
-    assert!(!fixture.app.git_queue.is_busy(&api));
-    assert_eq!(fixture.app.git_queue.finished(refused), None);
-    assert_eq!(fixture.app.workspaces.undone(refused, 0), None);
-    assert_eq!(fixture.git.waiting(), 0);
-}
-
-#[test]
-fn a_query_the_port_accepts_is_busy_nowhere_and_remembered() {
-    let mut fixture = fixture();
-    let api = PathBuf::from("/p/api");
-
-    let work = reading();
-
-    let request = fixture
-        .app
-        .git_query(work.clone(), vec![GitQuery::Inspect(api.clone())])
-        .unwrap_or_else(|error| panic!("expected the port to accept the query: {error}"));
-
-    assert!(!fixture.app.git_queue.is_busy(&api));
-    assert_eq!(fixture.git.waiting(), 1);
-    assert_eq!(fixture.app.git_work.take(request), Some(work));
 }
 
 #[test]
@@ -125,20 +55,6 @@ fn a_run_the_port_accepts_keeps_the_repositories_busy_until_its_event() {
 }
 
 #[test]
-fn a_refused_request_leaves_no_owner() {
-    let mut fixture = fixture();
-    let api = PathBuf::from("/p/api");
-    fixture.git.refuse_next_request();
-    let _ = fixture
-        .app
-        .git_query(reading(), vec![GitQuery::Inspect(api.clone())]);
-    fixture.git.refuse_next_request();
-    let _ = run_in(&mut fixture.app, &api);
-
-    assert!(fixture.app.ids.owns_no_git());
-}
-
-#[test]
 fn a_released_hold_leaves_no_owner() {
     let mut fixture = fixture();
     let hold = fixture.app.git_hold(vec![PathBuf::from("/p/api")]);
@@ -153,10 +69,8 @@ fn a_released_hold_leaves_no_owner() {
 fn an_answered_request_leaves_no_owner() {
     let mut fixture = fixture();
     let api = PathBuf::from("/p/api");
-    fixture
-        .app
-        .git_query(reading(), vec![GitQuery::Inspect(api)])
-        .unwrap_or_else(|error| panic!("expected the port to accept the query: {error}"));
+    run_in(&mut fixture.app, &api)
+        .unwrap_or_else(|error| panic!("expected the port to accept the run: {error}"));
     assert!(!fixture.app.ids.owns_no_git());
 
     for event in fixture.git.answer() {
@@ -170,10 +84,16 @@ fn an_answered_request_leaves_no_owner() {
 fn an_answer_that_arrives_twice_changes_nothing_the_second_time() {
     let mut fixture = fixture();
     let api = PathBuf::from("/p/api");
-    fixture
-        .app
-        .git_query(reading(), vec![GitQuery::Inspect(api.clone())])
-        .unwrap_or_else(|error| panic!("expected the port to accept the query: {error}"));
+    // The worktree the undo removes is there, so the first answer is a success.
+    let mut info = repo_info(&api, "main", &["main", "feat/x"], &[]);
+    info.worktrees.push(WorktreeInfo {
+        path: PathBuf::from("/w/api"),
+        head: Head::Branch("feat/x".into()),
+        prunable: false,
+    });
+    fixture.git.add_repository(api.clone(), info);
+    run_in(&mut fixture.app, &api)
+        .unwrap_or_else(|error| panic!("expected the port to accept the run: {error}"));
     let events = fixture.git.answer();
     let [event] = events.as_slice() else {
         panic!("expected the answer to one request: {events:?}");

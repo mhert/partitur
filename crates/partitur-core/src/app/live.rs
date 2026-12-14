@@ -32,7 +32,6 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use super::context::ContextRead;
-use super::env_git::EnvGit;
 use super::scheduler::Generated;
 use super::tools::DELETED_SESSION;
 use super::{App, AppError, PermissionCall, QueuedPrompt, Request};
@@ -132,8 +131,6 @@ pub(super) struct LiveSession {
     /// The settings proposals the user has not decided yet, with their settings: the ones made
     /// in this process and the undecided ones of the transcript loaded from the store.
     pub(super) configurations: HashMap<ProposalId, Vec<ProposedSettings>>,
-    /// The latest git reading of the session, once the Env tab showed it.
-    pub(super) env_git: Option<EnvGit>,
     /// The files the session's first prompt and its Env tab draw on, as the latest read that
     /// arrived found them.
     pub(super) context: Option<SessionContext>,

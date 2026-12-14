@@ -526,14 +526,14 @@ fn worktree_held(users: &Users<'_>, project: &ProjectId, shown: &ShownWorktree) 
 }
 
 /// Why the branch `shown` of `repository` is kept because one of `users` of `project` works
-/// on it now, `None` when none does or the project is no longer known.
+/// on it now, `None` when none does or `users` do not know `project` any more.
 fn branch_held(
     users: &Users<'_>,
     project: &ProjectId,
     repository: &Repository,
     shown: &ShownBranch,
 ) -> Option<String> {
-    let known = users.project?;
+    let known = users.project.filter(|known| known.id == *project)?;
     let using = users.sessions.iter().filter(|session| {
         session.project == *project
             && session.workspace.branch() == Some(shown.name.as_str())

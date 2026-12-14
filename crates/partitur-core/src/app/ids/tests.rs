@@ -9,7 +9,7 @@ fn each_kind_counts_on_its_own() {
     assert_eq!(ids.load(), LoadId(1));
     assert_eq!(ids.files(FilesOwner::Opening), FilesRequestId(1));
     assert_eq!(ids.config(), ConfigRequestId(1));
-    assert_eq!(ids.git(GitOwner::Work), GitRequestId(1));
+    assert_eq!(ids.git(GitOwner::EnvCheck), GitRequestId(1));
 }
 
 #[test]
@@ -32,14 +32,14 @@ fn a_files_id_remembers_its_owner_once() {
 fn a_git_id_remembers_its_owner_once() {
     let mut ids = Ids::new();
 
-    let work = ids.git(GitOwner::Work);
+    let reading = ids.git(GitOwner::EnvCheck);
     let hold = ids.git(GitOwner::Hold);
 
-    assert_eq!(work, GitRequestId(1));
+    assert_eq!(reading, GitRequestId(1));
     assert_eq!(hold, GitRequestId(2));
     assert_eq!(ids.git_owner(hold), Some(GitOwner::Hold));
-    assert_eq!(ids.git_owner(work), Some(GitOwner::Work));
-    assert_eq!(ids.git_owner(work), None);
+    assert_eq!(ids.git_owner(reading), Some(GitOwner::EnvCheck));
+    assert_eq!(ids.git_owner(reading), None);
     assert_eq!(ids.git_owner(hold), None);
     assert_eq!(ids.git_owner(GitRequestId(3)), None);
     assert!(ids.owns_no_git());
@@ -48,7 +48,7 @@ fn a_git_id_remembers_its_owner_once() {
 #[test]
 fn a_forgotten_git_id_has_no_owner() {
     let mut ids = Ids::new();
-    let request = ids.git(GitOwner::Work);
+    let request = ids.git(GitOwner::EnvCheck);
     assert!(!ids.owns_no_git());
 
     ids.forget_git(request);

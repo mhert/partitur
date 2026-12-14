@@ -848,7 +848,7 @@ fn a_child_still_loading_refuses_the_approval() {
 }
 
 #[test]
-fn children_that_need_no_git_work_start_at_once() {
+fn children_that_need_nothing_of_git_start_at_once() {
     let mut card = Card::new();
     let children = [
         child("api", BranchMode::CheckedOut),

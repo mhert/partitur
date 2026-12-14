@@ -722,6 +722,28 @@ fn what_a_session_uses_now_is_kept_and_a_kept_worktree_keeps_its_branch() {
 }
 
 #[test]
+fn users_of_another_project_hold_no_branch() {
+    let project = project();
+    let in_web = session(&project, "page", "web", new_branch("feat/w"));
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let lines = vec![line_of(&project, &in_web)];
+    let checked = confirmed(&mut workspaces, &in_web.id, lines, web_answered(), &mut ids);
+    // A session of the removal's project on the branch, but handed in with another project
+    // that has the same repositories: the branch is held by nobody.
+    let now = [session(&project, "three", "web", new_branch("feat/w"))];
+    let other = Project {
+        id: ProjectId::new(),
+        ..project.clone()
+    };
+
+    let removals = workspaces.remove(&project.id, checked, &users(&other, &now), &never, &mut ids);
+
+    assert!(removals.kept.is_empty(), "{:?}", removals.kept);
+    assert_eq!(removals.asks.len(), 1);
+}
+
+#[test]
 fn a_line_in_a_busy_repository_is_kept() {
     let project = project();
     let wt = PathBuf::from("/wt/x");
