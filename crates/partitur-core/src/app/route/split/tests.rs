@@ -2997,6 +2997,46 @@ fn an_undo_git_cannot_queue_names_every_repository() {
 }
 
 #[test]
+fn an_undo_git_cannot_queue_names_every_repository_in_step_order() {
+    let mut split = git_split(&["api", "web", "docs"]);
+    let children = [
+        worktree_in("web", "feat/x"),
+        worktree_in("api", "feat/x"),
+        worktree_in("web", "feat/y"),
+        worktree_in("docs", "feat/x"),
+    ];
+    split.checked(&children);
+    split
+        .fixture
+        .git
+        .fail_next(GitOp::AddWorktree, &split.path("docs"));
+    split.approve(&children).unwrap();
+    for event in split.fixture.git.answer() {
+        split.fixture.app.apply_git_event(event).unwrap();
+    }
+    let events = split.fixture.git.answer();
+    let before = next_git_id(&mut split.fixture.app);
+    split.fixture.git.refuse_next_request();
+
+    let failed: Vec<AppError> = events
+        .into_iter()
+        .filter_map(|event| split.fixture.app.apply_git_event(event).err())
+        .collect();
+
+    let [AppError::Undo { repository, .. }] = failed.as_slice() else {
+        panic!("{failed:?}");
+    };
+    assert_eq!(repository, "web, api");
+
+    // The refused undo drew its id: the next request carries the one after it.
+    split.check(&children);
+    assert_eq!(
+        only_request(&split.fixture.git.answer()),
+        GitRequestId(before.0 + 2)
+    );
+}
+
+#[test]
 fn an_answer_the_proposal_no_longer_waits_for_is_ignored() {
     let mut split = git_split(&["api", "web"]);
     let api_only = [worktree_in("api", "feat/x")];

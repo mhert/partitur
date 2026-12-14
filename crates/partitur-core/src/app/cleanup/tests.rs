@@ -2233,32 +2233,44 @@ fn two_sheets_take_their_own_resolution() {
     let (in_api, in_web) = (in_api.unwrap(), in_web.unwrap());
     add_branch(&fixture.git, &fixture.api, "feat/a", Some(&api_wt));
     add_branch(&fixture.git, &fixture.web, "feat/w", Some(&web_wt));
-    fixture.app.delete_summary(&in_api).unwrap();
-    fixture.app.delete_summary(&in_web).unwrap();
-    let git = fixture.git.answer();
-    let files = fixture.files.answer();
-    assert_eq!((git.len(), files.len()), (2, 2));
+    // Two rounds in one app, the resolutions answered forward and then in reverse: whatever the
+    // order the app keeps its sheets in, one round has the first answer for the second sheet.
+    for reverse in [false, true] {
+        fixture.app.delete_summary(&in_api).unwrap();
+        fixture.app.delete_summary(&in_web).unwrap();
+        let git = fixture.git.answer();
+        let mut files = fixture.files.answer();
+        assert_eq!((git.len(), files.len()), (2, 2));
+        if reverse {
+            files.reverse();
+        }
 
-    // The resolutions arrive in reverse; each fills the sheet that asked for it.
-    assert!(applied(&mut fixture, git).is_empty());
-    assert!(fixture.app.cleanup(&in_api)[0].loading);
-    assert!(fixture.app.cleanup(&in_web)[0].loading);
-    let mut files = files.into_iter().rev();
-    fixture
-        .app
-        .apply_files_event(files.next().unwrap())
-        .unwrap();
-    assert!(!fixture.app.cleanup(&in_web)[0].loading);
-    assert!(fixture.app.cleanup(&in_api)[0].loading);
-    fixture
-        .app
-        .apply_files_event(files.next().unwrap())
-        .unwrap();
+        assert!(applied(&mut fixture, git).is_empty());
+        assert!(fixture.app.cleanup(&in_api)[0].loading);
+        assert!(fixture.app.cleanup(&in_web)[0].loading);
+        // Requests are drawn in the order of the summaries: api's first.
+        let (first, second) = if reverse {
+            (&in_web, &in_api)
+        } else {
+            (&in_api, &in_web)
+        };
+        let mut files = files.into_iter();
+        fixture
+            .app
+            .apply_files_event(files.next().unwrap())
+            .unwrap();
+        assert!(!fixture.app.cleanup(first)[0].loading, "{reverse}");
+        assert!(fixture.app.cleanup(second)[0].loading, "{reverse}");
+        fixture
+            .app
+            .apply_files_event(files.next().unwrap())
+            .unwrap();
 
-    let path = |id: &SessionId| fixture.app.cleanup(id)[0].worktree.clone().unwrap().path;
-    assert_eq!(path(&in_api), api_wt);
-    assert_eq!(path(&in_web), web_wt);
-    assert!(left_nothing(&fixture));
+        let path = |id: &SessionId| fixture.app.cleanup(id)[0].worktree.clone().unwrap().path;
+        assert_eq!(path(&in_api), api_wt, "{reverse}");
+        assert_eq!(path(&in_web), web_wt, "{reverse}");
+        assert!(left_nothing(&fixture), "{reverse}");
+    }
 }
 
 #[test]
@@ -2313,6 +2325,47 @@ fn deleting_while_the_sheet_loads_leaves_no_owner_when_the_answers_arrive() {
     assert!(fixture.settle().is_empty());
     assert!(steps(&fixture.git).is_empty());
     assert!(!fixture.app.holds_anything_for(&id));
+    assert!(left_nothing(&fixture));
+}
+
+#[test]
+fn deleting_while_git_has_answered_and_the_resolution_is_pending_removes_nothing() {
+    let wt = PathBuf::from("/wt/feat-x");
+    let (mut fixture, id) = worktree_sheet(&wt);
+    // Git has answered, so the sheet holds its answers; the files port has not.
+    let reading = fixture.git.answer();
+    assert!(applied(&mut fixture, reading).is_empty());
+    assert!(fixture.app.cleanup(&id)[0].loading);
+    assert_eq!(fixture.files.waiting(), 1);
+    let asked = fixture.git.calls().len();
+
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+
+    assert_eq!(fixture.git.calls().len(), asked, "no removal is read");
+    assert_eq!(fixture.git.waiting(), 0);
+    assert!(!cleaning(&fixture.app));
+    assert!(!fixture.app.git_queue.is_busy(&fixture.api));
+    // The late resolution changes nothing.
+    assert!(crate::testing::apply_files(&mut fixture.app, &fixture.files).is_empty());
+    assert!(fixture.app.cleanup(&id).is_empty());
+    assert!(steps(&fixture.git).is_empty());
+    assert_eq!(fixture.git.calls().len(), asked);
+    assert!(!fixture.app.holds_anything_for(&id));
+    assert!(left_nothing(&fixture));
+}
+
+#[test]
+fn a_resolution_that_failed_first_still_finds_the_worktree_listed_as_recorded() {
+    let wt = PathBuf::from("/wt/feat-x");
+    let (mut fixture, id) = worktree_sheet(&wt);
+    fail_resolving(&mut fixture);
+    assert!(fixture.app.cleanup(&id)[0].loading);
+
+    assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+
+    let line = &fixture.app.cleanup(&id)[0];
+    assert!(!line.loading);
+    assert_eq!(line.worktree.as_ref().unwrap().path, wt);
     assert!(left_nothing(&fixture));
 }
 

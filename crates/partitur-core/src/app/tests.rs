@@ -7644,34 +7644,43 @@ fn a_failed_reading_is_shown_and_leaves_no_owner() {
 
 #[test]
 fn a_superseded_reading_changes_nothing_whichever_answer_comes_first() {
-    let (mut fixture, dir, _) = repository_session_with(feat_x_worktree);
+    // A checked-out session: a stale answer that was taken would remember its branch and save.
+    let (mut fixture, dir, id) = repository_session_with(|_| Workspace::CheckedOut);
     let root = dir.path();
-    fixture.git.add_repository(
-        root.join("api"),
-        api_repo(root, on("main"), Some(on("feat/x"))),
-    );
-    let worktree = root.join("api-feat-x");
-    fixture.git.set_changes(&worktree, 2);
+    fixture
+        .git
+        .add_repository(root.join("api"), api_repo(root, on("dev"), None));
+    let project = fixture.app.sessions[0].project.clone();
+    fixture.git.set_changes(&root.join("api"), 2);
     fixture.app.set_env_open(true);
     let earlier = fixture.git.answer();
-    fixture.git.set_changes(&worktree, 7);
+    fixture.git.set_changes(&root.join("api"), 7);
     fixture.app.check_env_git();
     let later = fixture.git.answer();
     let read = |uncommitted| crate::LiveGit::Read {
-        head: on("feat/x"),
+        head: on("dev"),
         uncommitted,
     };
 
-    // The later answer first, the earlier one after it.
+    // The later answer is taken and remembers the branch; the earlier one, stale, would do it
+    // again once the memory is wiped, and save the session.
     for event in later {
         fixture.app.apply_git_event(event).unwrap();
     }
     assert_eq!(git_card(&fixture).live, read(7));
+    assert_eq!(
+        fixture.app.session(&id).unwrap().seen_branch.as_deref(),
+        Some("dev")
+    );
+    fixture.app.sessions[0].seen_branch = None;
+    let saves = fixture.store.session_saves(&project);
     for event in earlier {
         fixture.app.apply_git_event(event).unwrap();
     }
 
     assert_eq!(git_card(&fixture).live, read(7));
+    assert_eq!(fixture.store.session_saves(&project), saves);
+    assert_eq!(fixture.app.session(&id).unwrap().seen_branch, None);
     assert!(env_left_nothing(&fixture, root));
 }
 
