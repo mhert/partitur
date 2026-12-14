@@ -1857,9 +1857,10 @@ fn a_branch_taken_into_use_after_the_sheet_read_it_is_kept() {
 // fakes, the busy repositories and the owners of git requests only.
 
 /// Nothing waits at git or at the files port, no git request has an owner, no repository is
-/// busy and no project is cleaning.
+/// busy, nothing is in flight in the git queue and no project is cleaning.
 fn left_nothing(fixture: &Fixture) -> bool {
     fixture.git.waiting() == 0
+        && fixture.app.git_queue.is_idle()
         && fixture.files.waiting() == 0
         && fixture.app.ids.owns_no_git()
         && !fixture.app.git_queue.is_busy(&fixture.api)

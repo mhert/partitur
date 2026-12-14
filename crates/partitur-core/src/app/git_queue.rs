@@ -88,6 +88,12 @@ impl GitQueue {
             .collect()
     }
 
+    /// Whether no request, and no hold, is in flight.
+    #[cfg(test)]
+    pub(super) fn is_idle(&self) -> bool {
+        self.in_flight.is_empty()
+    }
+
     /// The holds in flight: the requests that keep repositories busy with no git request.
     #[cfg(test)]
     pub(super) fn holds(&self) -> impl Iterator<Item = GitRequestId> + '_ {

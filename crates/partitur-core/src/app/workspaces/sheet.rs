@@ -90,13 +90,13 @@ pub(super) struct ShownWorktree {
     /// Where it is, as git listed it.
     pub(super) path: PathBuf,
     /// What it had checked out.
-    pub(super) head: Head,
+    head: Head,
     /// How many uncommitted or untracked entries the sheet showed, `None` when git could
     /// not tell.
-    pub(super) changes: Option<usize>,
+    changes: Option<usize>,
     /// The folders a session working in it has: as git listed it, as the session recorded it
     /// and in its canonical form.
-    pub(super) folders: Vec<PathBuf>,
+    folders: Vec<PathBuf>,
 }
 
 /// A branch checked for deletion, as the sheet showed it.
@@ -105,9 +105,9 @@ pub(super) struct ShownBranch {
     /// The branch name.
     pub(super) name: String,
     /// The branch the session started it from.
-    pub(super) base: String,
+    base: String,
     /// Whether the sheet showed it merged into `base`.
-    pub(super) merged: bool,
+    merged: bool,
 }
 
 impl Sheet {

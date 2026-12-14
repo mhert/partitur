@@ -7341,7 +7341,7 @@ fn a_folder_reached_through_a_symlink_is_found_as_git_resolves_it() {
 }
 
 #[test]
-fn a_reading_or_a_branch_for_a_session_that_is_gone_is_dropped() {
+fn an_answer_without_an_owner_and_a_branch_for_a_session_that_is_gone_are_dropped() {
     let (mut fixture, _dir) = checked_worktree(on("feat/x"));
     let sessions = fixture.app.sessions.clone();
     let project = sessions[0].project.clone();
@@ -7568,10 +7568,11 @@ fn assert_git_failed(fixture: &Fixture) {
 // the delete sheet of the same session. Each observes through `App`'s methods, the fakes, the
 // busy repositories and the owners of git requests only.
 
-/// Nothing waits at git, no git request has an owner and the repository `api` under `root` is
-/// not busy.
+/// Nothing waits at git, nothing is in flight in the git queue, no git request has an owner and
+/// the repository `api` under `root` is not busy.
 fn env_left_nothing(fixture: &Fixture, root: &Path) -> bool {
     fixture.git.waiting() == 0
+        && fixture.app.git_queue.is_idle()
         && fixture.app.ids.owns_no_git()
         && !fixture.app.git_queue.is_busy(&root.join("api"))
 }

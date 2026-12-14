@@ -14,26 +14,48 @@ use crate::git::GitEvent;
 use crate::ids::GitRequestId;
 
 impl App {
-    /// Applies a git outcome to the surface that asked for it. The answer to the reading of
-    /// the session being prepared fills its branch box. The fresh reading Create asks for,
-    /// and then the outcome of its git work, carry the create on, as
-    /// [`create_from_draft`](Self::create_from_draft) describes. A create whose sheet
-    /// was cancelled is undone once it succeeded; a failed one made nothing. An answer nothing
-    /// waits for any more is ignored. Afterwards the branch box of the session being prepared
-    /// is checked again, since the repositories busy may have changed. The reading of a
-    /// delete sheet fills its cleanup lines, and the fresh reading of a deleted session's
-    /// repository runs the removal checked there, as [`delete`](Self::delete) describes.
-    /// The reading of the Env tab's Git card shows on the card while it is the latest of its
-    /// session. A split card's failed reading of a repository the request no longer keeps busy
-    /// is forgotten, so the card's next check reads it again.
+    /// Applies a git outcome to the component that asked for it, as the app recorded it; an
+    /// outcome nothing waits for any more, and one of a hold or an unknown request, is
+    /// ignored. An answer to:
+    ///
+    /// - the workspace reports fills them in and performs what they come to;
+    /// - the start commit reading records the commit read for the session;
+    /// - a `request_review` call opens the review, or asks the next reading, and answers the
+    ///   call;
+    /// - the Review tab's load shows the history, and a root-commit retry is queued when the
+    ///   load needs one;
+    /// - the reading of the session being prepared fills its branch box;
+    /// - the fresh reading a Create asks for carries the create on, as
+    ///   [`create_from_draft`](Self::create_from_draft) describes, and the outcome of its git
+    ///   work launches the session, or undoes what git made for a create whose sheet was
+    ///   cancelled; a failed run made nothing;
+    /// - a split card's reading of a repository fills the card, and a failed reading of a
+    ///   repository the request no longer keeps busy is forgotten, so the next check reads it
+    ///   again;
+    /// - the fresh reading of an approval plans its git work again and queues it, and the
+    ///   outcome of that work starts the children or undoes what it made;
+    /// - an undo changes nothing once it ran, and fails naming the repository of the step
+    ///   that failed;
+    /// - the reading of a delete sheet fills its cleanup lines;
+    /// - the fresh reading of a deleted session's repository runs the removal checked there,
+    ///   as [`delete`](Self::delete) describes, and the outcome of the removal fails naming
+    ///   the repository when it failed;
+    /// - the reading of the Env tab's Git card shows on the card while it is the latest of
+    ///   its session, and what it found is saved for the session.
+    ///
+    /// Afterwards the branch box of the session being prepared is checked again, since the
+    /// repositories busy may have changed.
     ///
     /// # Errors
     ///
     /// Returns what went wrong after the asking surface is gone or cannot show it:
-    /// [`AppError::Undo`] when an undo cannot be queued or fails, the
-    /// [`AppError::Backend`] or [`AppError::Store`] errors of starting a created session,
-    /// [`AppError::Cleanup`] when a removal cannot be queued or fails, and
-    /// [`AppError::CleanupKept`] when a checked worktree or branch was kept.
+    /// [`AppError::Git`] when a reading of the start commit failed or a review's reading could
+    /// not be queued, [`AppError::Undo`] when an undo cannot be queued or fails,
+    /// [`AppError::Backend`] when a created session or the children of an approval cannot be
+    /// started, [`AppError::Store`] or [`AppError::UnknownSession`] when a start commit, a
+    /// review or the children cannot be recorded, [`AppError::Cleanup`] when a removal cannot
+    /// be queued or fails, and [`AppError::CleanupKept`] when a checked worktree or branch was
+    /// kept.
     pub fn apply_git_event(&mut self, event: GitEvent) -> Result<(), AppError> {
         let request = event.request();
         if let Some(freed) = self.git_queue.finished(request) {

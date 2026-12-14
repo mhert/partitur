@@ -268,7 +268,7 @@ impl App {
 /// The sessions there are, as those who may work in or on what a removal in `project`
 /// removes, with the project while it is known.
 fn users<'a>(
-    sessions: &'a [crate::session::Session],
+    sessions: &'a [Session],
     projects: &'a [Project],
     project: Option<&ProjectId>,
 ) -> Users<'a> {

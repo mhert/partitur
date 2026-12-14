@@ -80,6 +80,9 @@
 //!   one batch the first is returned.
 //! - A refusal the component has no use for is dropped in the router, and the component has no
 //!   arm for it. Closing a probe session is the example.
+//! - An event of the wrong kind for a request the router knows (a failure where an answer was
+//!   due) makes the component forget the record it keeps for that request, where it keeps one by
+//!   request; nothing else changes, and the card or sheet stays as it is.
 //! - A component draws an id in the call that returns the effect carrying it, never earlier.
 //!
 //! The files port never refuses at once (`Files::query` returns nothing and answers every
@@ -126,8 +129,8 @@
 //! 5. A scan cannot tell a rule from routing, so review keeps that list; the test checks only that
 //! it has a cap it never exceeds and that every file on it exists. The other rules are kept by
 //! review and by the shape of the signatures. The table of rule 7 that tells which component an id
-//! belongs to is built for the files requests and for the git requests, and every git request
-//! belongs to a component.
+//! belongs to is built for the files requests and for the git requests; every request at the git
+//! port belongs to a component, and a hold belongs to the queue.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -477,7 +480,7 @@ pub struct App {
     /// The session being prepared in the new-session sheet, outside `sessions` and the store
     /// until it is created.
     draft: Draft,
-    /// The undos at git and the delete sheets.
+    /// The undos at git, the delete sheets and the removals after a delete.
     workspaces: workspaces::Workspaces,
     /// The background sessions that find the models and efforts proposal cards need, by
     /// backend, outside `sessions` and the store, and the models and efforts the agents

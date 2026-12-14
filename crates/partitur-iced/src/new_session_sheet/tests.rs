@@ -534,10 +534,12 @@ fn the_subline_promises_no_orchestrator_where_there_can_be_none() {
 #[test]
 fn a_single_repo_subline_stays_without_the_orchestrator_note() {
     let note = "1 repo · children of an orchestrator inherit these settings";
-    for mut fixture in [fixture_in(single_claude(), &["api"]), rooted_fixture()] {
+    let check = |mut fixture| {
         open_project_sheet(&mut fixture);
         assert_eq!(count(&fixture.state, note), 0);
-    }
+    };
+    check(fixture_in(single_claude(), &["api"]));
+    check(rooted_fixture());
 }
 
 #[test]

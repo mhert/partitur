@@ -64,7 +64,8 @@ struct Card {
 pub(super) struct EnvCards {
     /// Whether the UI shows the Env tab, so a turn's end reads git again for its card.
     open: bool,
-    /// The card of each session that was read.
+    /// The card of each session that was read. Keyed by session, since the latest reading of a
+    /// session wins; a reading is found by its request with a search.
     cards: HashMap<SessionId, Card>,
 }
 
@@ -105,8 +106,7 @@ impl EnvCards {
     /// The reading `ask` was refused with `error`: its card shows it failed and waits for
     /// nothing.
     pub(super) fn refused(&mut self, ask: &GitAsk, error: &str) {
-        if let Some(card) = self.waiting_for(ask.request) {
-            card.reading = None;
+        if let Some((_, card, _)) = self.take_reading(ask.request) {
             card.live = LiveGit::Failed(error.to_owned());
         }
     }
@@ -118,11 +118,7 @@ impl EnvCards {
         request: GitRequestId,
         answers: Vec<Result<GitAnswer, GitError>>,
     ) -> Option<EnvRead> {
-        let (session, card) = self
-            .cards
-            .iter_mut()
-            .find(|(_, card)| card.reading.as_ref().map(|r| r.request) == Some(request))?;
-        let asked = card.reading.take()?;
+        let (session, card, asked) = self.take_reading(request)?;
         let (live, folder) = reading(&asked.folder, answers);
         let branch = match &live {
             LiveGit::Read {
@@ -142,9 +138,7 @@ impl EnvCards {
     /// Forgets the reading `request`, whose event was of a kind it has no use for; its card
     /// keeps what it shows.
     pub(super) fn drop_request(&mut self, request: GitRequestId) {
-        if let Some(card) = self.waiting_for(request) {
-            card.reading = None;
-        }
+        self.take_reading(request);
     }
 
     /// What the card of `session` shows: its latest reading, or nothing checked.
@@ -167,11 +161,13 @@ impl EnvCards {
         self.cards.contains_key(session)
     }
 
-    /// The card waiting for the reading `request`.
-    fn waiting_for(&mut self, request: GitRequestId) -> Option<&mut Card> {
-        self.cards
-            .values_mut()
-            .find(|card| card.reading.as_ref().map(|r| r.request) == Some(request))
+    /// Takes the reading `request` from the card waiting for it, with the card and its session;
+    /// `None` when no card waits for it.
+    fn take_reading(&mut self, request: GitRequestId) -> Option<(&SessionId, &mut Card, Reading)> {
+        self.cards.iter_mut().find_map(|(session, card)| {
+            let asked = card.reading.take_if(|asked| asked.request == request)?;
+            Some((session, card, asked))
+        })
     }
 }
 
