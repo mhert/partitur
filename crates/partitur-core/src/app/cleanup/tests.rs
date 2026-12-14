@@ -1850,3 +1850,560 @@ fn a_branch_taken_into_use_after_the_sheet_read_it_is_kept() {
     assert!(fixture.settle().is_empty());
     assert_eq!(steps(&fixture.git), [delete_branch(&fixture.api, "feat/x")]);
 }
+
+// What the move of the delete sheet and of the removal must keep: a port that refuses, the
+// answers that arrive in any order, a delete while the sheet loads, what is kept, and what
+// the session's entry in memory did for the sheet. Each observes through `App`'s methods, the
+// fakes, the busy repositories and the owners of git requests only.
+
+/// Nothing waits at git or at the files port, no git request has an owner, no repository is
+/// busy and no project is cleaning.
+fn left_nothing(fixture: &Fixture) -> bool {
+    fixture.git.waiting() == 0
+        && fixture.files.waiting() == 0
+        && fixture.app.ids.owns_no_git()
+        && !fixture.app.git_queue.is_busy(&fixture.api)
+        && !fixture.app.git_queue.is_busy(&fixture.web)
+        && !cleaning(&fixture.app)
+}
+
+/// An orchestrator with one child in `api` and one in `web`, each in a worktree on a branch
+/// of its own, whose sheet was read and answered.
+struct Family {
+    fixture: Fixture,
+    top: SessionId,
+    in_api: SessionId,
+    in_web: SessionId,
+    web_wt: PathBuf,
+}
+
+impl Family {
+    /// Both worktrees and both branches checked.
+    fn boxes(&self) -> Vec<Cleanup> {
+        vec![both(&self.in_api), both(&self.in_web)]
+    }
+}
+
+fn family() -> Family {
+    let (api_wt, web_wt) = (PathBuf::from("/wt/api"), PathBuf::from("/wt/web"));
+    let (mut top, mut in_api, mut in_web) = (None, None, None);
+    let mut fixture = fixture(|project| {
+        let parent = orchestrator(project);
+        let child = |title: &str, repository: &str, workspace: Workspace| Session {
+            role: Role::Child {
+                parent: parent.id.clone(),
+            },
+            ..session(project, title, repository, workspace)
+        };
+        let a = child("a", "api", worktree("feat/a", "main", &api_wt));
+        let w = child("w", "web", worktree("feat/w", "main", &web_wt));
+        top = Some(parent.id.clone());
+        in_api = Some(a.id.clone());
+        in_web = Some(w.id.clone());
+        vec![parent, a, w]
+    });
+    let (api, web) = (fixture.api.clone(), fixture.web.clone());
+    add_branch(&fixture.git, &api, "feat/a", Some(&api_wt));
+    add_branch(&fixture.git, &web, "feat/w", Some(&web_wt));
+    let top = top.unwrap();
+    fixture.app.delete_summary(&top).unwrap();
+    assert!(fixture.settle().is_empty());
+    Family {
+        fixture,
+        top,
+        in_api: in_api.unwrap(),
+        in_web: in_web.unwrap(),
+        web_wt,
+    }
+}
+
+/// Answers the files requests waiting in `fixture` with a failure, as a port that cannot
+/// resolve a path does.
+fn fail_resolving(fixture: &mut Fixture) {
+    for event in fixture.files.answer() {
+        let crate::files::FilesEvent::Answered { request, .. } = event;
+        let answers = vec![Err(crate::files::FilesError::Unavailable("gone".into()))];
+        let event = crate::files::FilesEvent::Answered { request, answers };
+        fixture.app.apply_files_event(event).unwrap();
+    }
+}
+
+/// The errors of applying `events`, in order.
+fn applied(fixture: &mut Fixture, events: Vec<GitEvent>) -> Vec<AppError> {
+    events
+        .into_iter()
+        .filter_map(|event| fixture.app.apply_git_event(event).err())
+        .collect()
+}
+
+#[test]
+fn a_refused_sheet_reading_asks_the_files_port_nothing_and_leaves_no_owner() {
+    let (mut fixture, id, _) = read_worktree_session(0, true);
+    let asked = fixture.files.queries().len();
+    fixture.git.refuse_next_request();
+
+    let summary = fixture.app.delete_summary(&id).unwrap();
+
+    assert_eq!(summary.cleanup.len(), 1);
+    assert!(!summary.cleanup[0].loading);
+    assert_eq!(summary.cleanup[0].worktree, None);
+    assert_eq!(summary.cleanup[0].branch, None);
+    assert!(!summary.cleanup[0].busy);
+    assert_eq!(fixture.files.queries().len(), asked);
+    assert!(left_nothing(&fixture));
+
+    // Deleting it checks nothing, reads nothing and leaves nothing.
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    assert!(fixture.settle().is_empty());
+    assert!(steps(&fixture.git).is_empty());
+    assert!(left_nothing(&fixture));
+}
+
+#[test]
+fn a_refused_fresh_reading_is_reported_and_the_other_repositories_go_ahead() {
+    let mut family = family();
+    let boxes = family.boxes();
+    let fixture = &mut family.fixture;
+    fixture.git.refuse_next_request();
+
+    let refused = fixture.app.delete(family.top.clone(), &boxes);
+
+    assert!(
+        matches!(&refused, Err(AppError::Cleanup { repository, .. }) if repository == "api"),
+        "{refused:?}"
+    );
+    assert!(!fixture.app.git_queue.is_busy(&fixture.api));
+    assert!(fixture.app.git_queue.is_busy(&fixture.web));
+    assert!(cleaning(&fixture.app));
+    assert_eq!(fixture.git.waiting(), 1, "only the reading of web");
+    assert!(fixture.settle().is_empty());
+    assert_eq!(
+        steps(&fixture.git),
+        [
+            remove_worktree(&fixture.web, &family.web_wt),
+            delete_branch(&fixture.web, "feat/w"),
+        ]
+    );
+    let api = fixture.git.repository(&fixture.api).unwrap();
+    assert!(api.has_branch("feat/a"));
+    assert_eq!(api.worktrees.len(), 2);
+    assert!(left_nothing(fixture));
+}
+
+#[test]
+fn a_refused_run_is_reported_and_leaves_no_owner() {
+    let (mut fixture, id, _) = read_worktree_session(0, true);
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    let reading = fixture.git.answer();
+    fixture.git.refuse_next_request();
+
+    let errors = applied(&mut fixture, reading);
+
+    assert!(
+        matches!(errors.as_slice(), [AppError::Cleanup { repository, .. }] if repository == "api"),
+        "{errors:?}"
+    );
+    assert!(steps(&fixture.git).is_empty());
+    assert!(left_nothing(&fixture));
+
+    // With something kept as well, the error says so and ends in what was not removed.
+    let (mut fixture, id, _) = read_worktree_session(0, true);
+    fixture
+        .git
+        .set_merged(&fixture.api.clone(), "feat/x", false);
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    let reading = fixture.git.answer();
+    fixture.git.refuse_next_request();
+
+    let errors = applied(&mut fixture, reading);
+
+    assert!(
+        matches!(
+            errors.as_slice(),
+            [AppError::CleanupKept { repository, reason }]
+                if repository == "api"
+                    && reason.starts_with("branch feat/x has commits not merged into main; ")
+                    && reason.ends_with(
+                        "nothing else was removed: git is unavailable: memory git refused the request"
+                    )
+        ),
+        "{errors:?}"
+    );
+    assert!(left_nothing(&fixture));
+}
+
+#[test]
+fn a_failed_run_in_one_repository_lets_the_others_finish() {
+    let mut family = family();
+    let boxes = family.boxes();
+    let fixture = &mut family.fixture;
+    fixture.git.fail_next(GitOp::RemoveWorktree, &fixture.api);
+    fixture.app.delete(family.top.clone(), &boxes).unwrap();
+
+    let errors = fixture.settle();
+
+    assert!(
+        matches!(errors.as_slice(), [AppError::Cleanup { repository, .. }] if repository == "api"),
+        "{errors:?}"
+    );
+    let web = fixture.git.repository(&fixture.web).unwrap();
+    assert!(!web.has_branch("feat/w"));
+    assert_eq!(web.worktrees.len(), 1);
+    assert!(
+        fixture
+            .git
+            .repository(&fixture.api)
+            .unwrap()
+            .has_branch("feat/a")
+    );
+    assert!(left_nothing(fixture));
+}
+
+#[test]
+fn cleaning_and_the_busy_repository_last_until_the_removal_has_answered() {
+    // A reading git cannot describe: kept, and then nothing is left.
+    let (mut fixture, id, _) = read_worktree_session(0, true);
+    fixture.git.fail_next(GitOp::Inspect, &fixture.api.clone());
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    assert!(cleaning(&fixture.app));
+    assert!(fixture.app.git_queue.is_busy(&fixture.api));
+    let reading = fixture.git.answer();
+    let errors = applied(&mut fixture, reading);
+    assert!(
+        matches!(errors.as_slice(), [AppError::CleanupKept { reason, .. }]
+            if reason == "git worktree list failed: simulated failure"),
+        "{errors:?}"
+    );
+    assert!(left_nothing(&fixture));
+
+    // Everything kept: the same.
+    let (mut fixture, id, wt) = read_worktree_session(0, true);
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    fixture.git.set_changes(&wt, 2);
+    assert!(cleaning(&fixture.app));
+    assert!(fixture.app.git_queue.is_busy(&fixture.api));
+    let reading = fixture.git.answer();
+    let errors = applied(&mut fixture, reading);
+    assert!(
+        matches!(errors.as_slice(), [AppError::CleanupKept { .. }]),
+        "{errors:?}"
+    );
+    assert!(steps(&fixture.git).is_empty());
+    assert!(left_nothing(&fixture));
+
+    // A run that fails: busy and cleaning until it has answered.
+    let (mut fixture, id, _) = read_worktree_session(0, true);
+    fixture
+        .git
+        .fail_next(GitOp::RemoveWorktree, &fixture.api.clone());
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    let reading = fixture.git.answer();
+    assert!(applied(&mut fixture, reading).is_empty());
+    assert!(cleaning(&fixture.app));
+    assert!(fixture.app.git_queue.is_busy(&fixture.api));
+    assert_eq!(fixture.git.waiting(), 1);
+    let ran = fixture.git.answer();
+    let errors = applied(&mut fixture, ran);
+    assert!(
+        matches!(errors.as_slice(), [AppError::Cleanup { .. }]),
+        "{errors:?}"
+    );
+    assert!(left_nothing(&fixture));
+}
+
+#[test]
+fn cleaning_lasts_while_any_removal_is_out() {
+    let mut family = family();
+    let boxes = family.boxes();
+    let fixture = &mut family.fixture;
+    fixture.git.fail_next(GitOp::Inspect, &fixture.api);
+    fixture.app.delete(family.top.clone(), &boxes).unwrap();
+    assert!(cleaning(&fixture.app));
+    assert!(fixture.app.git_queue.is_busy(&fixture.api));
+    assert!(fixture.app.git_queue.is_busy(&fixture.web));
+    let [in_api, in_web]: [GitEvent; 2] = fixture.git.answer().try_into().unwrap();
+
+    // The removal in web has run, while the reading of api is still to be taken up.
+    assert!(applied(fixture, vec![in_web]).is_empty());
+    assert!(cleaning(&fixture.app));
+    let ran = fixture.git.answer();
+    assert!(applied(fixture, ran).is_empty());
+    assert!(!fixture.app.git_queue.is_busy(&fixture.web));
+    assert!(fixture.app.git_queue.is_busy(&fixture.api));
+    assert!(cleaning(&fixture.app), "the reading of api is out");
+
+    let errors = applied(fixture, vec![in_api]);
+
+    assert!(
+        matches!(errors.as_slice(), [AppError::CleanupKept { repository, .. }] if repository == "api"),
+        "{errors:?}"
+    );
+    assert!(!fixture.app.git_queue.is_busy(&fixture.api));
+    assert!(left_nothing(fixture));
+}
+
+#[test]
+fn the_late_answers_of_an_earlier_reading_change_nothing_and_leave_no_owner() {
+    // Each order of the four answers of two readings of one sheet.
+    for order in [[0, 1, 2, 3], [2, 3, 0, 1], [2, 1, 0, 3], [0, 3, 2, 1]] {
+        let wt = PathBuf::from("/wt/feat-x");
+        let mut id = None;
+        let mut fixture = fixture(|project| {
+            let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
+            id = Some(made.id.clone());
+            vec![made]
+        });
+        let id = id.unwrap();
+        add_branch(&fixture.git, &fixture.api, "feat/x", Some(&wt));
+        fixture.git.set_changes(&wt, 1);
+        fixture.app.delete_summary(&id).unwrap();
+        let older_git = fixture.git.answer();
+        let older_files = fixture.files.answer();
+        fixture.git.set_changes(&wt, 5);
+        fixture.app.delete_summary(&id).unwrap();
+        let newer_git = fixture.git.answer();
+        let newer_files = fixture.files.answer();
+
+        let mut answers: Vec<(Vec<GitEvent>, Vec<crate::files::FilesEvent>)> = vec![
+            (older_git, Vec::new()),
+            (Vec::new(), older_files),
+            (newer_git, Vec::new()),
+            (Vec::new(), newer_files),
+        ];
+        let mut applied_so_far = Vec::new();
+        for step in order {
+            let (git, files) = std::mem::take(&mut answers[step]);
+            assert!(applied(&mut fixture, git).is_empty(), "{order:?}");
+            for event in files {
+                fixture.app.apply_files_event(event).unwrap();
+            }
+            applied_so_far.push(step);
+            // Only the answers of the later reading fill the sheet, and only both of them.
+            let filled = applied_so_far.contains(&2) && applied_so_far.contains(&3);
+            let line = &fixture.app.cleanup(&id)[0];
+            assert_eq!(line.loading, !filled, "{order:?} after {applied_so_far:?}");
+        }
+
+        let line = &fixture.app.cleanup(&id)[0];
+        assert!(!line.loading, "{order:?}");
+        assert_eq!(
+            line.worktree.as_ref().unwrap().changes,
+            Some(5),
+            "{order:?}"
+        );
+        assert!(left_nothing(&fixture), "{order:?}");
+    }
+}
+
+#[test]
+fn the_git_answer_waits_for_the_resolution_of_its_own_reading_only() {
+    let wt = PathBuf::from("/wt/feat-x");
+    let (mut fixture, id) = worktree_sheet(&wt);
+    let older_files = fixture.files.answer();
+    fixture.app.delete_summary(&id).unwrap();
+    let git = fixture.git.answer();
+    let newer_files = fixture.files.answer();
+    assert_eq!(git.len(), 2);
+
+    // The earlier resolution does not release the later sheet's git answer.
+    assert!(applied(&mut fixture, git).is_empty());
+    for event in older_files {
+        fixture.app.apply_files_event(event).unwrap();
+    }
+    assert!(fixture.app.cleanup(&id)[0].loading);
+    for event in newer_files {
+        fixture.app.apply_files_event(event).unwrap();
+    }
+
+    assert!(!fixture.app.cleanup(&id)[0].loading);
+    assert!(left_nothing(&fixture));
+}
+
+#[test]
+fn two_sheets_take_their_own_resolution() {
+    let (api_wt, web_wt) = (PathBuf::from("/wt/api"), PathBuf::from("/wt/web"));
+    let (mut in_api, mut in_web) = (None, None);
+    let mut fixture = fixture(|project| {
+        let api = session(project, "api", "api", worktree("feat/a", "main", &api_wt));
+        let web = session(project, "web", "web", worktree("feat/w", "main", &web_wt));
+        in_api = Some(api.id.clone());
+        in_web = Some(web.id.clone());
+        vec![api, web]
+    });
+    let (in_api, in_web) = (in_api.unwrap(), in_web.unwrap());
+    add_branch(&fixture.git, &fixture.api, "feat/a", Some(&api_wt));
+    add_branch(&fixture.git, &fixture.web, "feat/w", Some(&web_wt));
+    fixture.app.delete_summary(&in_api).unwrap();
+    fixture.app.delete_summary(&in_web).unwrap();
+    let git = fixture.git.answer();
+    let files = fixture.files.answer();
+    assert_eq!((git.len(), files.len()), (2, 2));
+
+    // The resolutions arrive in reverse; each fills the sheet that asked for it.
+    assert!(applied(&mut fixture, git).is_empty());
+    assert!(fixture.app.cleanup(&in_api)[0].loading);
+    assert!(fixture.app.cleanup(&in_web)[0].loading);
+    let mut files = files.into_iter().rev();
+    fixture
+        .app
+        .apply_files_event(files.next().unwrap())
+        .unwrap();
+    assert!(!fixture.app.cleanup(&in_web)[0].loading);
+    assert!(fixture.app.cleanup(&in_api)[0].loading);
+    fixture
+        .app
+        .apply_files_event(files.next().unwrap())
+        .unwrap();
+
+    let path = |id: &SessionId| fixture.app.cleanup(id)[0].worktree.clone().unwrap().path;
+    assert_eq!(path(&in_api), api_wt);
+    assert_eq!(path(&in_web), web_wt);
+    assert!(left_nothing(&fixture));
+}
+
+#[test]
+fn a_worktree_that_cannot_be_resolved_is_not_found_under_its_canonical_form() {
+    // Git lists the real path; the session recorded another spelling of it.
+    let listed = PathBuf::from("/real/feat-x");
+    for git_first in [true, false] {
+        let (mut fixture, id) = worktree_sheet(&listed);
+        if git_first {
+            assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+            assert!(fixture.app.cleanup(&id)[0].loading);
+            fail_resolving(&mut fixture);
+        } else {
+            fail_resolving(&mut fixture);
+            assert!(fixture.app.cleanup(&id)[0].loading);
+            assert!(settle(&mut fixture.app, &fixture.git).is_empty());
+        }
+
+        let line = &fixture.app.cleanup(&id)[0];
+        assert!(!line.loading, "{git_first}");
+        assert_eq!(line.worktree, None, "{git_first}");
+        let branch = line.branch.as_ref().unwrap();
+        assert_eq!(branch.checked_out.as_deref(), Some(listed.as_path()));
+        assert!(!branch.in_own_worktree);
+
+        fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+        assert!(fixture.settle().is_empty());
+        assert!(steps(&fixture.git).is_empty());
+        assert!(left_nothing(&fixture), "{git_first}");
+    }
+}
+
+#[test]
+fn deleting_while_the_sheet_loads_leaves_no_owner_when_the_answers_arrive() {
+    let wt = PathBuf::from("/wt/feat-x");
+    let (mut fixture, id) = worktree_sheet(&wt);
+
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    assert!(!cleaning(&fixture.app));
+    assert!(!fixture.app.git_queue.is_busy(&fixture.api));
+
+    // The reading answers first, or the resolution does.
+    assert!(fixture.settle().is_empty());
+    assert!(steps(&fixture.git).is_empty());
+    assert!(fixture.app.cleanup(&id).is_empty());
+    assert!(!fixture.app.holds_anything_for(&id));
+    assert!(left_nothing(&fixture));
+
+    let (mut fixture, id) = worktree_sheet(&wt);
+    assert!(crate::testing::apply_files(&mut fixture.app, &fixture.files).is_empty());
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    assert!(fixture.settle().is_empty());
+    assert!(steps(&fixture.git).is_empty());
+    assert!(!fixture.app.holds_anything_for(&id));
+    assert!(left_nothing(&fixture));
+}
+
+#[test]
+fn what_is_kept_leaves_no_owner_no_busy_repository_and_no_cleaning() {
+    let reused = |wt: &Path| Workspace::ExistingWorktree {
+        branch: "feat/x".into(),
+        path: wt.to_path_buf(),
+    };
+
+    // A worktree taken into use before the delete.
+    let (mut fixture, id, wt) = read_worktree_session(0, true);
+    arrive(&mut fixture, "late", "api", &wt, reused(&wt));
+    assert!(fixture.app.delete(id.clone(), &[both(&id)]).is_err());
+    assert!(left_nothing(&fixture));
+
+    // A worktree taken into use between the delete and the fresh reading.
+    let (mut fixture, id, wt) = read_worktree_session(0, true);
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    assert!(cleaning(&fixture.app));
+    assert!(fixture.app.git_queue.is_busy(&fixture.api));
+    arrive(&mut fixture, "late", "api", &wt, reused(&wt));
+    assert_eq!(kept(fixture.settle()).len(), 1);
+    assert!(steps(&fixture.git).is_empty());
+    assert!(left_nothing(&fixture));
+
+    // A line whose repository is busy at the delete.
+    let (mut fixture, id, _) = read_worktree_session(0, true);
+    let hold = fixture.app.git_hold(vec![fixture.api.clone()]);
+    let kept_busy = fixture.app.delete(id.clone(), &[both(&id)]);
+    assert!(
+        matches!(&kept_busy, Err(AppError::CleanupKept { repository, reason })
+            if repository == "api" && reason == "api is busy with another branch change"),
+        "{kept_busy:?}"
+    );
+    assert!(!cleaning(&fixture.app));
+    assert!(
+        fixture.app.git_queue.is_busy(&fixture.api),
+        "the hold stays"
+    );
+    assert_eq!(fixture.git.waiting(), 0);
+    fixture.app.release(hold);
+    assert!(left_nothing(&fixture));
+}
+
+#[test]
+fn a_session_never_selected_or_archived_has_a_sheet_that_the_delete_takes() {
+    // Nothing was selected, so nothing made an entry for the session before the sheet.
+    let (mut fixture, id, wt) = read_worktree_session(0, true);
+    assert_eq!(fixture.app.cleanup(&id).len(), 1);
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    assert!(fixture.app.cleanup(&id).is_empty());
+    assert!(fixture.settle().is_empty());
+    assert_eq!(
+        steps(&fixture.git),
+        [
+            remove_worktree(&fixture.api, &wt),
+            delete_branch(&fixture.api, "feat/x"),
+        ]
+    );
+    assert!(!fixture.app.holds_anything_for(&id));
+    assert!(left_nothing(&fixture));
+
+    // An archived session reads its sheet just the same.
+    let (mut fixture, id, wt) = read_worktree_session(0, true);
+    fixture.app.archive(id.clone()).unwrap();
+    fixture.app.delete_summary(&id).unwrap();
+    assert!(fixture.settle().is_empty());
+    assert_eq!(
+        fixture.app.cleanup(&id)[0].worktree.as_ref().unwrap().path,
+        wt
+    );
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    assert!(fixture.settle().is_empty());
+    assert_eq!(steps(&fixture.git).len(), 2);
+    assert!(!fixture.app.holds_anything_for(&id));
+    assert!(left_nothing(&fixture));
+}
+
+#[test]
+fn a_new_summary_without_lines_drops_the_old_sheet() {
+    let (mut fixture, id, _) = read_worktree_session(0, true);
+    assert_eq!(fixture.app.cleanup(&id).len(), 1);
+    fixture.app.projects[0].repositories.clear();
+
+    let summary = fixture.app.delete_summary(&id).unwrap();
+
+    assert!(summary.cleanup.is_empty());
+    assert!(fixture.app.cleanup(&id).is_empty());
+    assert_eq!(fixture.git.waiting(), 0);
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    assert_eq!(fixture.git.waiting(), 0);
+    assert!(left_nothing(&fixture));
+}

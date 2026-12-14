@@ -5041,3 +5041,79 @@ fn answers_for_a_discarded_sheet_are_ignored_and_leave_nothing_waiting() {
     assert_eq!(fixture.backend.calls(), calls);
     assert!(left_nothing(&fixture, &api));
 }
+
+// What the move of the undo must keep: what it names when it cannot be queued or a step
+// fails, and what it leaves behind.
+
+#[test]
+fn an_undo_that_ran_reports_nothing_and_leaves_no_owner() {
+    let (_dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
+    create_running(&mut fixture);
+    fixture.app.discard_draft().unwrap();
+    let made = fixture.git.answer();
+    for event in made {
+        fixture.app.apply_git_event(event).unwrap();
+    }
+    // The undo is queued once the work has run, and keeps the repository busy until it ran.
+    assert_eq!(fixture.git.waiting(), 1);
+    assert!(fixture.app.git_queue.is_busy(&api));
+
+    let undone = fixture.git.answer();
+    assert!(matches!(
+        undone.as_slice(),
+        [crate::GitEvent::Ran { result: Ok(()), .. }]
+    ));
+    for event in undone {
+        fixture.app.apply_git_event(event).unwrap();
+    }
+
+    assert!(left_nothing(&fixture, &api));
+}
+
+#[test]
+fn a_refused_undo_leaves_no_owner_and_no_busy_repository() {
+    let (_dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
+    create_running(&mut fixture);
+    fixture.app.discard_draft().unwrap();
+    let made = fixture.git.answer();
+    fixture.git.refuse_next_request();
+
+    let errors: Vec<AppError> = made
+        .into_iter()
+        .filter_map(|event| fixture.app.apply_git_event(event).err())
+        .collect();
+
+    assert!(
+        matches!(errors.as_slice(), [AppError::Undo { repository, .. }] if repository == "api"),
+        "{errors:?}"
+    );
+    assert!(left_nothing(&fixture, &api));
+}
+
+#[test]
+fn an_undo_that_fails_names_the_repository_of_the_failed_step_and_no_other() {
+    // The undo of a worktree has two steps, each naming its repository; a step past the end
+    // names none.
+    for (done, named) in [(0, "api"), (1, "api"), (2, ""), (9, ""), (usize::MAX, "")] {
+        let (_dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
+        create_running(&mut fixture);
+        fixture.app.discard_draft().unwrap();
+        for event in fixture.git.answer() {
+            fixture.app.apply_git_event(event).unwrap();
+        }
+        let [undone] = <[crate::GitEvent; 1]>::try_from(fixture.git.answer()).unwrap();
+        let failed = crate::GitEvent::Ran {
+            request: undone.request(),
+            done,
+            result: Err(GitError::Unavailable("gone".into())),
+        };
+
+        let error = fixture.app.apply_git_event(failed).unwrap_err();
+
+        let AppError::Undo { repository, .. } = &error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(repository, named, "after {done} steps");
+        assert!(left_nothing(&fixture, &api), "after {done} steps");
+    }
+}

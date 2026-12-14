@@ -5059,3 +5059,48 @@ fn an_orchestrator_archived_while_the_folders_are_asked_ends_the_approval_at_the
     assert!(split.children().is_empty());
     assert!(left_nothing(&split, &["api", "web"]));
 }
+
+#[test]
+fn an_undo_that_fails_names_the_repository_of_its_failed_step() {
+    let children = [
+        worktree_in("api", "feat/x"),
+        worktree_in("web", "feat/x"),
+        worktree_in("api", "feat/y"),
+        worktree_in("docs", "feat/x"),
+    ];
+    let mut named = Vec::new();
+    for done in 0..8 {
+        let mut split = git_split(&["api", "web", "docs"]);
+        split.checked(&children);
+        split
+            .fixture
+            .git
+            .fail_next(GitOp::AddWorktree, &split.path("docs"));
+        split.approve(&children).unwrap();
+        for event in split.fixture.git.answer() {
+            split.fixture.app.apply_git_event(event).unwrap();
+        }
+        for event in split.fixture.git.answer() {
+            split.fixture.app.apply_git_event(event).unwrap();
+        }
+        let [undone] = <[crate::GitEvent; 1]>::try_from(split.fixture.git.answer()).unwrap();
+        let failed = crate::GitEvent::Ran {
+            request: undone.request(),
+            done,
+            result: Err(crate::GitError::Unavailable("gone".into())),
+        };
+
+        let error = split.fixture.app.apply_git_event(failed).unwrap_err();
+
+        let AppError::Undo { repository, .. } = error else {
+            panic!("{error:?}");
+        };
+        named.push(repository);
+        assert!(
+            left_nothing(&split, &["api", "web", "docs"]),
+            "after {done} steps"
+        );
+    }
+    // Two steps per made branch, in step order; a step past the end names none.
+    assert_eq!(named, ["api", "api", "web", "web", "api", "api", "", ""]);
+}

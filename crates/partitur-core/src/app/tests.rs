@@ -7571,6 +7571,213 @@ fn assert_git_failed(fixture: &Fixture) {
     );
 }
 
+// What the move of the Env tab's Git card must keep: a port that refuses or fails, readings
+// that supersede each other, a session deleted while its reading is out, and the card next to
+// the delete sheet of the same session. Each observes through `App`'s methods, the fakes, the
+// busy repositories and the owners of git requests only.
+
+/// Nothing waits at git, no git request has an owner and the repository `api` under `root` is
+/// not busy.
+fn env_left_nothing(fixture: &Fixture, root: &Path) -> bool {
+    fixture.git.waiting() == 0
+        && fixture.app.ids.owns_no_git()
+        && !fixture.app.git_queue.is_busy(&root.join("api"))
+}
+
+#[test]
+fn a_refused_reading_shows_failed_returns_nothing_and_leaves_no_owner() {
+    let (mut fixture, dir, _) = repository_session_with(feat_x_worktree);
+    let root = dir.path();
+    fixture.git.refuse_next_request();
+
+    fixture.app.set_env_open(true);
+
+    let crate::LiveGit::Failed(reason) = git_card(&fixture).live else {
+        panic!("the refused reading is not shown");
+    };
+    assert_eq!(reason, "git is unavailable: memory git refused the request");
+    assert!(env_left_nothing(&fixture, root));
+    // The answer nobody asked for changes nothing: the card keeps what it shows.
+    answer_git(&mut fixture);
+    assert!(matches!(git_card(&fixture).live, crate::LiveGit::Failed(_)));
+    assert!(env_left_nothing(&fixture, root));
+
+    // A refusal on the way back in: restoring the shown session returns nothing either.
+    let (mut fixture, dir, id) = repository_session_with(feat_x_worktree);
+    fixture.app.archive(id.clone()).unwrap();
+    select(&mut fixture.app, &fixture.store, id.clone());
+    fixture.app.set_env_open(true);
+    fixture.git.refuse_next_request();
+
+    fixture.app.restore(id).unwrap();
+
+    assert!(matches!(git_card(&fixture).live, crate::LiveGit::Failed(_)));
+    assert!(env_left_nothing(&fixture, dir.path()));
+}
+
+#[test]
+fn a_failed_reading_is_shown_and_leaves_no_owner() {
+    let (mut fixture, dir, _) = repository_session_with(feat_x_worktree);
+    let root = dir.path();
+    fixture.git.add_repository(
+        root.join("api"),
+        api_repo(root, on("main"), Some(on("feat/x"))),
+    );
+    fixture.git.fail_next(GitOp::Inspect, &root.join("api"));
+
+    fixture.app.set_env_open(true);
+    assert!(!env_left_nothing(&fixture, root));
+    answer_git(&mut fixture);
+
+    assert_git_failed(&fixture);
+    assert!(env_left_nothing(&fixture, root));
+
+    // The next reading starts over and is taken.
+    fixture.app.check_env_git();
+    answer_git(&mut fixture);
+    assert!(matches!(
+        git_card(&fixture).live,
+        crate::LiveGit::Read { .. }
+    ));
+    assert!(env_left_nothing(&fixture, root));
+}
+
+#[test]
+fn a_superseded_reading_changes_nothing_whichever_answer_comes_first() {
+    let (mut fixture, dir, _) = repository_session_with(feat_x_worktree);
+    let root = dir.path();
+    fixture.git.add_repository(
+        root.join("api"),
+        api_repo(root, on("main"), Some(on("feat/x"))),
+    );
+    let worktree = root.join("api-feat-x");
+    fixture.git.set_changes(&worktree, 2);
+    fixture.app.set_env_open(true);
+    let earlier = fixture.git.answer();
+    fixture.git.set_changes(&worktree, 7);
+    fixture.app.check_env_git();
+    let later = fixture.git.answer();
+    let read = |uncommitted| crate::LiveGit::Read {
+        head: on("feat/x"),
+        uncommitted,
+    };
+
+    // The later answer first, the earlier one after it.
+    for event in later {
+        fixture.app.apply_git_event(event).unwrap();
+    }
+    assert_eq!(git_card(&fixture).live, read(7));
+    for event in earlier {
+        fixture.app.apply_git_event(event).unwrap();
+    }
+
+    assert_eq!(git_card(&fixture).live, read(7));
+    assert!(env_left_nothing(&fixture, root));
+}
+
+#[test]
+fn a_reading_a_refused_one_superseded_changes_nothing() {
+    let (mut fixture, dir, _) = repository_session_with(feat_x_worktree);
+    let root = dir.path();
+    fixture.git.add_repository(
+        root.join("api"),
+        api_repo(root, on("main"), Some(on("feat/x"))),
+    );
+    fixture.app.set_env_open(true);
+    let earlier = fixture.git.answer();
+    fixture.git.refuse_next_request();
+    fixture.app.check_env_git();
+    assert!(matches!(git_card(&fixture).live, crate::LiveGit::Failed(_)));
+
+    for event in earlier {
+        fixture.app.apply_git_event(event).unwrap();
+    }
+
+    assert!(matches!(git_card(&fixture).live, crate::LiveGit::Failed(_)));
+    assert!(env_left_nothing(&fixture, root));
+}
+
+#[test]
+fn a_reading_for_a_session_deleted_meanwhile_changes_nothing() {
+    // A checked-out session: a reading taken would remember its branch and save it.
+    let (mut fixture, dir, id) = repository_session_with(|_| Workspace::CheckedOut);
+    let root = dir.path();
+    fixture
+        .git
+        .add_repository(root.join("api"), api_repo(root, on("dev"), None));
+    let project = fixture.app.sessions[0].project.clone();
+    fixture.app.set_env_open(true);
+    assert_eq!(fixture.git.waiting(), 1);
+
+    fixture.app.delete(id.clone(), &[]).unwrap();
+    let saves = fixture.store.session_saves(&project);
+    let events = fixture.git.answer();
+    for event in events {
+        fixture.app.apply_git_event(event).unwrap();
+    }
+
+    assert_eq!(fixture.store.session_saves(&project), saves);
+    assert!(fixture.app.sessions.is_empty());
+    assert!(!fixture.app.holds_anything_for(&id));
+    assert_eq!(fixture.app.current_session(), None);
+    assert!(env_left_nothing(&fixture, root));
+    // A reading of a deleted session is not made again either.
+    fixture.app.check_env_git();
+    assert_eq!(fixture.git.waiting(), 0);
+}
+
+#[test]
+fn the_card_and_the_delete_sheet_of_one_session_do_not_disturb_each_other() {
+    let (mut fixture, dir, id) = repository_session_with(feat_x_worktree);
+    let root = dir.path();
+    let mut info = api_repo(root, on("main"), Some(on("feat/x")));
+    info.branches.push(crate::git::LocalBranch {
+        name: "feat/x".into(),
+        upstream_remote: None,
+    });
+    fixture.git.add_repository(root.join("api"), info);
+    fixture.git.set_changes(&root.join("api-feat-x"), 2);
+    fixture.app.set_env_open(true);
+    answer_git(&mut fixture);
+    let read = git_card(&fixture).live;
+    assert!(matches!(read, crate::LiveGit::Read { .. }));
+
+    // A sheet read next to the card leaves the card as it is, and the card's answers fill it.
+    fixture.app.delete_summary(&id).unwrap();
+    assert_eq!(git_card(&fixture).live, read);
+    assert!(fixture.app.cleanup(&id)[0].loading);
+    fixture.app.check_env_git();
+    assert_eq!(git_card(&fixture).live, crate::LiveGit::Checking);
+    assert!(fixture.app.cleanup(&id)[0].loading);
+    answer_git(&mut fixture);
+    answer_files(&mut fixture);
+    assert_eq!(git_card(&fixture).live, read);
+    let line = &fixture.app.cleanup(&id)[0];
+    assert!(!line.loading);
+    assert_eq!(line.worktree.as_ref().unwrap().changes, Some(2));
+    assert!(env_left_nothing(&fixture, root));
+
+    // Reading the card again leaves a filled sheet alone.
+    fixture.app.check_env_git();
+    answer_git(&mut fixture);
+    assert!(!fixture.app.cleanup(&id)[0].loading);
+
+    // Deleting takes both away.
+    fixture.app.delete(id.clone(), &[]).unwrap();
+    assert!(fixture.app.cleanup(&id).is_empty());
+    assert!(!git_card_exists(&fixture));
+    assert!(!fixture.app.holds_anything_for(&id));
+    assert!(env_left_nothing(&fixture, root));
+}
+
+/// Whether the shown session still has an Env view with a git card.
+fn git_card_exists(fixture: &Fixture) -> bool {
+    fixture
+        .app
+        .env_view()
+        .is_some_and(|view| view.git.is_some())
+}
+
 /// Gives the app's global settings the temporary folders `temp_dirs`, keeping the rest of its
 /// settings and every project's.
 fn with_temp_dirs(fixture: &mut Fixture, temp_dirs: Vec<PathBuf>) {
