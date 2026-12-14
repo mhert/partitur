@@ -1,11 +1,12 @@
 //! The delete sheet's lines, what each offers once git answered, and what a delete removes of
-//! them, as the sheet showed it; the rules of [`Workspaces`](super::Workspaces) that read them.
+//! them, as the sheet showed it; the rules of [`Workspaces`](super::Workspaces) that read them,
+//! and those that plan the removal again from its fresh reading.
 
 use std::path::{Path, PathBuf};
 
-use super::Cleanup;
+use super::{Cleanup, Users};
 use crate::files::FilesRequestId;
-use crate::git::{GitAnswer, GitError, GitQuery, Head, RepoInfo, WorktreeInfo};
+use crate::git::{GitAnswer, GitError, GitQuery, GitStep, Head, RepoInfo, WorktreeInfo};
 use crate::ids::{GitRequestId, ProjectId, SessionId};
 use crate::project::{Project, Repository};
 use crate::session::{Scope, Session};
@@ -67,46 +68,46 @@ pub(super) struct Offer {
 
 /// What a delete removes in one repository, as the sheet showed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::app) struct Removal {
+pub(super) struct Removal {
     /// The project the repository belongs to.
-    pub(in crate::app) project: ProjectId,
+    pub(super) project: ProjectId,
     /// The repository.
-    pub(in crate::app) repository: Repository,
+    pub(super) repository: Repository,
     /// What is removed for each session, in family order.
-    pub(in crate::app) members: Vec<Removing>,
+    pub(super) members: Vec<Removing>,
 }
 
 /// What is removed for one session.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::app) struct Removing {
-    pub(in crate::app) worktree: Option<ShownWorktree>,
-    pub(in crate::app) branch: Option<ShownBranch>,
+pub(super) struct Removing {
+    pub(super) worktree: Option<ShownWorktree>,
+    pub(super) branch: Option<ShownBranch>,
 }
 
 /// A worktree checked for removal, as the sheet showed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::app) struct ShownWorktree {
+pub(super) struct ShownWorktree {
     /// Where it is, as git listed it.
-    pub(in crate::app) path: PathBuf,
+    pub(super) path: PathBuf,
     /// What it had checked out.
-    pub(in crate::app) head: Head,
+    pub(super) head: Head,
     /// How many uncommitted or untracked entries the sheet showed, `None` when git could
     /// not tell.
-    pub(in crate::app) changes: Option<usize>,
+    pub(super) changes: Option<usize>,
     /// The folders a session working in it has: as git listed it, as the session recorded it
     /// and in its canonical form.
-    pub(in crate::app) folders: Vec<PathBuf>,
+    pub(super) folders: Vec<PathBuf>,
 }
 
 /// A branch checked for deletion, as the sheet showed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::app) struct ShownBranch {
+pub(super) struct ShownBranch {
     /// The branch name.
-    pub(in crate::app) name: String,
+    pub(super) name: String,
     /// The branch the session started it from.
-    pub(in crate::app) base: String,
+    pub(super) base: String,
     /// Whether the sheet showed it merged into `base`.
-    pub(in crate::app) merged: bool,
+    pub(super) merged: bool,
 }
 
 impl Sheet {
@@ -183,10 +184,7 @@ pub(in crate::app) fn line(
 
 /// The repository of `project` that `session` works in, `None` when the project no longer
 /// has it.
-pub(in crate::app) fn repository_of<'a>(
-    project: &'a Project,
-    session: &Session,
-) -> Option<&'a Repository> {
+fn repository_of<'a>(project: &'a Project, session: &Session) -> Option<&'a Repository> {
     project
         .repositories
         .iter()
@@ -330,7 +328,7 @@ pub(super) fn removing(line: &Line, offer: &Offer, checked: &Cleanup) -> Option<
 
 /// The queries that read a repository again for `removal`: the repository, then for each
 /// session its worktree's changes and whether its branch is merged, for what is removed.
-pub(in crate::app) fn removal_queries(removal: &Removal) -> Vec<GitQuery> {
+pub(super) fn removal_queries(removal: &Removal) -> Vec<GitQuery> {
     let repository = removal.repository.path.clone();
     let mut queries = vec![GitQuery::Inspect(repository.clone())];
     for member in &removal.members {
@@ -349,7 +347,7 @@ pub(in crate::app) fn removal_queries(removal: &Removal) -> Vec<GitQuery> {
 }
 
 /// Why the fresh reading of a repository, answered with `answer`, shows nothing.
-pub(in crate::app) fn unreadable(answer: Option<Result<GitAnswer, GitError>>) -> String {
+pub(super) fn unreadable(answer: Option<Result<GitAnswer, GitError>>) -> String {
     match answer {
         Some(Err(error)) => error.to_string(),
         _ => "git did not describe the repository".into(),
@@ -358,7 +356,7 @@ pub(in crate::app) fn unreadable(answer: Option<Result<GitAnswer, GitError>>) ->
 
 /// How many uncommitted or untracked entries a `Changes` `answer` counts, `None` when git
 /// could not tell.
-pub(in crate::app) fn change_count(answer: Option<Result<GitAnswer, GitError>>) -> Option<usize> {
+fn change_count(answer: Option<Result<GitAnswer, GitError>>) -> Option<usize> {
     answer.and_then(Result::ok).and_then(|answer| match answer {
         GitAnswer::Changes(count) => Some(count),
         GitAnswer::Repo(_)
@@ -371,17 +369,13 @@ pub(in crate::app) fn change_count(answer: Option<Result<GitAnswer, GitError>>) 
 }
 
 /// Whether an `IsMerged` `answer` says merged; a failed check counts as not merged.
-pub(in crate::app) fn is_merged(answer: Option<Result<GitAnswer, GitError>>) -> bool {
+fn is_merged(answer: Option<Result<GitAnswer, GitError>>) -> bool {
     answer.is_some_and(|answer| answer == Ok(GitAnswer::Merged(true)))
 }
 
 /// Why the worktree `shown` is kept, given the fresh reading `info` and its `changes`;
 /// `None` when it still is what the sheet showed.
-pub(in crate::app) fn worktree_kept(
-    info: &RepoInfo,
-    shown: &ShownWorktree,
-    changes: Option<usize>,
-) -> Option<String> {
+fn worktree_kept(info: &RepoInfo, shown: &ShownWorktree, changes: Option<usize>) -> Option<String> {
     let path = shown.path.display();
     let listed = info
         .worktrees
@@ -405,7 +399,7 @@ pub(in crate::app) fn worktree_kept(
 /// `merged`, when the worktree at `removed` is removed before it; `None` when it still is
 /// what the sheet showed. A worktree git considers prunable still holds its branch, as git
 /// refuses to delete it then.
-pub(in crate::app) fn branch_kept(
+fn branch_kept(
     info: &RepoInfo,
     shown: &ShownBranch,
     merged: bool,
@@ -430,4 +424,130 @@ pub(in crate::app) fn branch_kept(
         ));
     }
     None
+}
+
+/// What still removes what the sheet showed of `removal`, from the fresh reading `info` of its
+/// repository and the `answers` that follow it, as steps in member order, each worktree before
+/// its branch; and why the rest is kept, in the same order. What one of `users` works in or on
+/// now is kept, a worktree's branch with it.
+pub(super) fn plan(
+    removal: &Removal,
+    info: &RepoInfo,
+    mut answers: impl Iterator<Item = Result<GitAnswer, GitError>>,
+    users: &Users<'_>,
+) -> (Vec<GitStep>, Vec<String>) {
+    let path = &removal.repository.path;
+    let mut steps = Vec::new();
+    let mut kept = Vec::new();
+    for member in &removal.members {
+        let mut removed = None;
+        if let Some(shown) = &member.worktree {
+            let changes = change_count(answers.next());
+            let reason = worktree_held(users, &removal.project, shown)
+                .or_else(|| worktree_kept(info, shown, changes));
+            if let Some(reason) = reason {
+                kept.push(reason);
+            } else {
+                steps.push(GitStep::RemoveWorktree {
+                    repository: path.clone(),
+                    path: shown.path.clone(),
+                });
+                removed = Some(shown.path.as_path());
+            }
+        }
+        if let Some(shown) = &member.branch {
+            let merged = is_merged(answers.next());
+            let with_kept_worktree =
+                member
+                    .worktree
+                    .as_ref()
+                    .filter(|_| removed.is_none())
+                    .map(|worktree| {
+                        let path = worktree.path.display();
+                        format!("branch {} stays with the worktree {path}", shown.name)
+                    });
+            let reason = with_kept_worktree
+                .or_else(|| branch_held(users, &removal.project, &removal.repository, shown))
+                .or_else(|| branch_kept(info, shown, merged, removed));
+            match reason {
+                Some(reason) => kept.push(reason),
+                None => steps.push(GitStep::DeleteBranch {
+                    repository: path.clone(),
+                    branch: shown.name.clone(),
+                }),
+            }
+        }
+    }
+    (steps, kept)
+}
+
+/// Takes out of `removing` in `repository` of `project` what one of `users` works in or on
+/// now, the branch of a worktree kept with it, and returns why.
+pub(super) fn hold_back(
+    users: &Users<'_>,
+    project: &ProjectId,
+    repository: &Repository,
+    removing: &mut Removing,
+) -> Vec<String> {
+    let mut held = Vec::new();
+    if let Some(shown) = &removing.worktree
+        && let Some(reason) = worktree_held(users, project, shown)
+    {
+        held.push(reason);
+        if let Some(branch) = removing.branch.take() {
+            let path = shown.path.display();
+            held.push(format!(
+                "branch {} stays with the worktree {path}",
+                branch.name
+            ));
+        }
+        removing.worktree = None;
+    }
+    if let Some(shown) = &removing.branch
+        && let Some(reason) = branch_held(users, project, repository, shown)
+    {
+        held.push(reason);
+        removing.branch = None;
+    }
+    held
+}
+
+/// Why the worktree `shown` is kept because one of `users` of `project` works in it now,
+/// `None` when none does.
+fn worktree_held(users: &Users<'_>, project: &ProjectId, shown: &ShownWorktree) -> Option<String> {
+    let using = users.sessions.iter().filter(|session| {
+        session.project == *project
+            && std::iter::once(&session.cwd)
+                .chain(&session.resolved_cwd)
+                .any(|folder| shown.folders.contains(folder))
+    });
+    let path = shown.path.display();
+    in_use_by(using).map(|users| format!("worktree {path} is {users}"))
+}
+
+/// Why the branch `shown` of `repository` is kept because one of `users` of `project` works
+/// on it now, `None` when none does or the project is no longer known.
+fn branch_held(
+    users: &Users<'_>,
+    project: &ProjectId,
+    repository: &Repository,
+    shown: &ShownBranch,
+) -> Option<String> {
+    let known = users.project?;
+    let using = users.sessions.iter().filter(|session| {
+        session.project == *project
+            && session.workspace.branch() == Some(shown.name.as_str())
+            && repository_of(known, session).is_some_and(|at| at.id == repository.id)
+    });
+    in_use_by(using).map(|users| format!("branch {} is {users}", shown.name))
+}
+
+/// `in use by "<title>"` for the first of `users`, with ` and <n> more` for more than one;
+/// `None` for none.
+fn in_use_by<'a>(mut users: impl Iterator<Item = &'a Session>) -> Option<String> {
+    let first = users.next()?;
+    Some(match users.count() {
+        0 => format!("in use by \"{}\"", first.title),
+        more => format!("in use by \"{}\" and {more} more", first.title),
+    })
 }

@@ -12,12 +12,11 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 use crate::Role;
-use crate::app::git_work::Work;
 use crate::app::{App, AppError, Created};
 use crate::archive::Archived;
 use crate::backend::SessionFailure;
 use crate::backend::{AgentUpdate, BackendEvent, ConfigCategory, ConfigOption, OrchestratorTool};
-use crate::git::{GitError, GitStep, Head, RepoInfo, WorktreeInfo};
+use crate::git::{GitError, Head, RepoInfo, WorktreeInfo};
 use crate::ids::{
     BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, ProjectId, RepositoryId,
     RequestId, SessionId,
@@ -2036,21 +2035,22 @@ fn a_seeded_worktree_mode_falls_back_when_the_repository_cannot_be_read() {
 }
 
 /// Queues a changing git request in `repository` from elsewhere, which keeps it busy until
-/// git answers.
+/// git answers: the undo of a worktree made there for an existing branch.
 fn keep_busy(fixture: &mut Fixture, repository: &Path) {
-    let step = GitStep::DeleteBranch {
-        repository: repository.to_path_buf(),
+    let elsewhere = Repository {
+        id: RepositoryId::try_from("api").unwrap(),
+        path: repository.to_path_buf(),
+        name: "api".into(),
+        instruction_files: Vec::new(),
+        is_root: false,
+    };
+    let made = Workspace::WorktreeOnExisting {
         branch: "elsewhere".into(),
+        path: PathBuf::from("/elsewhere"),
     };
     fixture
         .app
-        .git_run(
-            Work::Remove {
-                project: ProjectId::new(),
-                repository: "api".into(),
-            },
-            vec![step],
-        )
+        .undo(&elsewhere, &made, &Head::Branch("main".into()))
         .unwrap();
 }
 

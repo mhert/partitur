@@ -4,8 +4,11 @@ use std::path::{Path, PathBuf};
 
 use crate::app::git_work::Work;
 use crate::app::test_support::{fixture, next_git_id};
-use crate::git::{GitError, GitQuery, GitStep};
-use crate::ids::{GitRequestId, ProjectId, SessionId};
+use crate::app::{App, AppError};
+use crate::git::{GitError, GitQuery, Head};
+use crate::ids::{GitRequestId, RepositoryId, SessionId};
+use crate::project::Repository;
+use crate::session::Workspace;
 
 /// The id drawn right after `request`.
 fn after(request: GitRequestId) -> GitRequestId {
@@ -21,21 +24,22 @@ fn reading() -> Work {
     }
 }
 
-/// A removal in the repository `api`. The variant is an arbitrary changing work, chosen only
-/// as an example.
-fn removal() -> Work {
-    Work::Remove {
-        project: ProjectId::new(),
-        repository: "api".into(),
-    }
-}
-
-/// A step that deletes a branch in `repository`.
-fn delete_in(repository: &Path) -> GitStep {
-    GitStep::DeleteBranch {
-        repository: repository.to_path_buf(),
+/// Queues, through `app`, a changing request in the repository at `repository`: the undo of a
+/// worktree made there for an existing branch. The run is an arbitrary changing work, chosen
+/// only as an example.
+fn run_in(app: &mut App, repository: &Path) -> Result<(), AppError> {
+    let api = Repository {
+        id: RepositoryId::try_from("api").unwrap_or_else(|error| panic!("{error}")),
+        path: repository.to_path_buf(),
+        name: "api".into(),
+        instruction_files: Vec::new(),
+        is_root: false,
+    };
+    let made = Workspace::WorktreeOnExisting {
         branch: "feat/x".into(),
-    }
+        path: PathBuf::from("/w/api"),
+    };
+    app.undo(&api, &made, &Head::Branch("main".into()))
 }
 
 #[test]
@@ -66,15 +70,19 @@ fn a_run_the_port_refuses_is_not_remembered() {
     let before = next_git_id(&mut fixture.app);
     fixture.git.refuse_next_request();
 
-    let refused = fixture.app.git_run(removal(), vec![delete_in(&api)]);
+    let refused = run_in(&mut fixture.app, &api);
 
-    let Err(GitError::Unavailable(_)) = refused else {
+    let Err(AppError::Undo {
+        error: GitError::Unavailable(_),
+        ..
+    }) = refused
+    else {
         panic!("expected the port to refuse the run: {refused:?}");
     };
     let refused = after(before);
     assert!(!fixture.app.git_queue.is_busy(&api));
     assert_eq!(fixture.app.git_queue.finished(refused), None);
-    assert_eq!(fixture.app.git_work.take(refused), None);
+    assert_eq!(fixture.app.workspaces.undone(refused, 0), None);
     assert_eq!(fixture.git.waiting(), 0);
 }
 
@@ -100,10 +108,12 @@ fn a_run_the_port_accepts_keeps_the_repositories_busy_until_its_event() {
     let mut fixture = fixture();
     let api = PathBuf::from("/p/api");
 
-    let request = fixture
-        .app
-        .git_run(removal(), vec![delete_in(&api)])
+    let before = next_git_id(&mut fixture.app);
+
+    run_in(&mut fixture.app, &api)
         .unwrap_or_else(|error| panic!("expected the port to accept the run: {error}"));
+
+    let request = after(before);
 
     assert!(fixture.app.git_queue.is_busy(&api));
     assert_eq!(fixture.git.waiting(), 1);
@@ -123,7 +133,7 @@ fn a_refused_request_leaves_no_owner() {
         .app
         .git_query(reading(), vec![GitQuery::Inspect(api.clone())]);
     fixture.git.refuse_next_request();
-    let _ = fixture.app.git_run(removal(), vec![delete_in(&api)]);
+    let _ = run_in(&mut fixture.app, &api);
 
     assert!(fixture.app.ids.owns_no_git());
 }

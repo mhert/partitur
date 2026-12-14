@@ -1,5 +1,6 @@
 //! The git work around a session's workspace once the session is created: the undo of what a
-//! create or an approval made, and what deleting a session offers to remove from git.
+//! create or an approval made, what deleting a session offers to remove from git, and the
+//! removal of what the user checked.
 //!
 //! An undo runs its steps as one request. Each step restores one repository, whose name is
 //! kept by the request while it runs: a failed step is reported with the name of its
@@ -28,22 +29,45 @@
 //! names them, in the order the project lists them, and what is in use is never removed, also
 //! when the user checked it; the rest of the delete goes ahead.
 //!
+//! Since a session can start using a worktree or branch after the sheet read it, the sessions
+//! left are asked again when the delete queues its removals and again when git has read the
+//! repository afresh: what one of them works in or on by then is kept, a worktree's branch
+//! with it, and reported.
+//!
+//! Deleting removes only what the user checked on a line git has answered and whose
+//! repository is not busy. Each repository is read again right before its removal, which
+//! keeps it busy until the removal has run, and each checked worktree or branch is removed
+//! only while it still is what the sheet showed. The main checkout is never removed, a
+//! branch checked out anywhere except in the worktree removed just before it is never
+//! deleted, and a Worktree session's branch goes only with its worktree. A branch still held
+//! by a worktree whose folder is gone, one git considers prunable, is offered but cannot be
+//! checked, since git refuses to delete it until that worktree is pruned. Every checked step
+//! of one repository runs in one request, in order, by force. What is checked on a line
+//! whose repository turned busy meanwhile is kept, and reported.
+//!
 //! The sheet is kept by its session, and each sheet knows the requests of its reading, so an
 //! answer reaches only the sheet that waits for it. Confirming a delete takes the sheet, with
-//! what the user checked on the lines git has answered.
+//! what the user checked on the lines git has answered. A removal's fresh reading and its run
+//! are kept by their request, with the project they clean: the project is cleaning while one
+//! of them is out. Who works in or on what is not kept here: it is handed in as [`Users`] each
+//! time it is asked.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use self::sheet::{Line, Offer, Removing, Sheet, line_queries, removing};
+use self::sheet::{
+    Line, Offer, Removal, Removing, Sheet, hold_back, line_queries, plan, removal_queries,
+    removing, unreadable,
+};
 use super::files_ask::FilesAsk;
 use super::git_ask::GitAsk;
 use super::ids::{FilesOwner, GitOwner, Ids};
 use super::workspace::Undo;
 use crate::files::{FilesAnswer, FilesError, FilesQuery, FilesRequestId};
 use crate::git::{GitAnswer, GitError, GitStep};
-use crate::ids::{GitRequestId, SessionId};
-use crate::project::Repository;
+use crate::ids::{GitRequestId, ProjectId, SessionId};
+use crate::project::{Project, Repository};
+use crate::session::Session;
 use crate::view_model::CleanupView;
 
 pub(super) mod sheet;
@@ -76,16 +100,90 @@ pub(super) struct UndoRun {
 #[derive(Debug, Default)]
 pub(super) struct Confirmed {
     /// Each checked line's repository and what is removed for its session, in line order.
-    pub(in crate::app) lines: Vec<(Repository, Removing)>,
+    lines: Vec<(Repository, Removing)>,
 }
 
-/// The undos at git and the delete sheets, by request and by session.
+/// Who may work in or on what a removal removes, now: the sessions there are and the project
+/// they are asked for, `None` when it is no longer known.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Users<'a> {
+    /// Every session there is; only those of the project count.
+    pub(super) sessions: &'a [Session],
+    /// The project, `None` when it is no longer known; a branch is then held by nobody.
+    pub(super) project: Option<&'a Project>,
+}
+
+/// Something checked that a delete keeps in `repository`, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Kept {
+    /// The repository's name.
+    pub(super) repository: String,
+    /// Why, the reasons joined by `; `.
+    pub(super) reason: String,
+}
+
+/// The fresh reading of a repository a delete removes something in: the reading, the name of
+/// the repository and the repository it keeps busy until the removal has run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RemovalAsk {
+    /// The reading.
+    pub(super) ask: GitAsk,
+    /// The repository's name.
+    pub(super) repository: String,
+    /// What it keeps busy.
+    pub(super) held: Vec<PathBuf>,
+}
+
+/// What a delete comes to: what was kept, in line order, and the fresh readings to ask, one
+/// per repository in the order of its first line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Removals {
+    /// What was kept, and why.
+    pub(super) kept: Vec<Kept>,
+    /// The fresh readings.
+    pub(super) asks: Vec<RemovalAsk>,
+}
+
+/// A removal to run at git: the steps, under the id the outcome comes back with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RemovalRun {
+    /// The id the outcome comes back under.
+    pub(super) request: GitRequestId,
+    /// The steps, run in order.
+    pub(super) steps: Vec<GitStep>,
+}
+
+/// What came of a removal's fresh reading: the name of its repository, why what is kept is
+/// kept, and the run of the rest, when there is any.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RemovalRead {
+    /// The repository's name.
+    pub(super) repository: String,
+    /// Why something checked was kept, in member order.
+    pub(super) kept: Vec<String>,
+    /// The removal of the rest.
+    pub(super) run: Option<RemovalRun>,
+}
+
+/// A removal at git: the project it cleans and the name of its repository.
+#[derive(Debug)]
+struct Running {
+    project: ProjectId,
+    repository: String,
+}
+
+/// The undos at git, the delete sheets, and the removals after a delete, by request and by
+/// session.
 #[derive(Debug, Default)]
 pub(super) struct Workspaces {
     /// The undos out, with the name of the repository each step restores, in step order.
     undos: HashMap<GitRequestId, Vec<String>>,
     /// The latest delete sheet of each top-level session that has one.
     sheets: HashMap<SessionId, Sheet>,
+    /// The fresh readings out, with what each removes as the sheet showed it.
+    checks: HashMap<GitRequestId, Removal>,
+    /// The removals out.
+    runs: HashMap<GitRequestId, Running>,
 }
 
 impl Workspaces {
@@ -265,6 +363,154 @@ impl Workspaces {
             }
         }
         confirmed
+    }
+
+    /// Plans the removal of what `confirmed` checks in `project`, line by line: what one of
+    /// `users` works in or on now is held back and kept, a worktree's branch with it; a line
+    /// with something left in a repository that is `busy` is kept too. The rest is read afresh,
+    /// one reading per repository, each under a new id recorded as asked.
+    pub(super) fn remove(
+        &mut self,
+        project: &ProjectId,
+        confirmed: Confirmed,
+        users: &Users<'_>,
+        busy: &dyn Fn(&Path) -> bool,
+        ids: &mut Ids,
+    ) -> Removals {
+        let mut kept = Vec::new();
+        let mut removals: Vec<Removal> = Vec::new();
+        for (repository, mut removing) in confirmed.lines {
+            let held = hold_back(users, project, &repository, &mut removing);
+            if !held.is_empty() {
+                kept.push(Kept {
+                    repository: repository.name.clone(),
+                    reason: held.join("; "),
+                });
+            }
+            if removing.worktree.is_none() && removing.branch.is_none() {
+                continue;
+            }
+            if busy(&repository.path) {
+                let reason = format!("{} is busy with another branch change", repository.name);
+                kept.push(Kept {
+                    repository: repository.name,
+                    reason,
+                });
+                continue;
+            }
+            match removals
+                .iter_mut()
+                .find(|removal| removal.repository.path == repository.path)
+            {
+                Some(removal) => removal.members.push(removing),
+                None => removals.push(Removal {
+                    project: project.clone(),
+                    repository,
+                    members: vec![removing],
+                }),
+            }
+        }
+        let asks = removals
+            .into_iter()
+            .map(|removal| {
+                let request = ids.git(GitOwner::RemoveCheck);
+                let asked = RemovalAsk {
+                    ask: GitAsk {
+                        request,
+                        queries: removal_queries(&removal),
+                    },
+                    repository: removal.repository.name.clone(),
+                    held: vec![removal.repository.path.clone()],
+                };
+                self.checks.insert(request, removal);
+                asked
+            })
+            .collect();
+        Removals { kept, asks }
+    }
+
+    /// The project the removal waiting for the fresh reading `request` cleans, so its users
+    /// can be handed in; `None` for a request no removal waits for.
+    pub(super) fn cleaned_by(&self, request: GitRequestId) -> Option<&ProjectId> {
+        self.checks.get(&request).map(|removal| &removal.project)
+    }
+
+    /// Forgets the fresh reading `ask`, which git refused.
+    pub(super) fn removal_refused(&mut self, ask: &GitAsk) {
+        self.checks.remove(&ask.request);
+    }
+
+    /// Plans the removal waiting for `request` again from its fresh reading `answers`: what
+    /// one of `users` works in or on now, or what no longer is what the sheet showed, is kept;
+    /// the rest is handed out to run under a new id, recorded as asked. A repository git could
+    /// not read keeps everything. `None` for a request no removal waits for.
+    pub(super) fn removal_read(
+        &mut self,
+        request: GitRequestId,
+        answers: Vec<Result<GitAnswer, GitError>>,
+        users: &Users<'_>,
+        ids: &mut Ids,
+    ) -> Option<RemovalRead> {
+        let removal = self.checks.remove(&request)?;
+        let repository = removal.repository.name.clone();
+        let mut answers = answers.into_iter();
+        let info = match answers.next() {
+            Some(Ok(GitAnswer::Repo(info))) => info,
+            other => {
+                return Some(RemovalRead {
+                    repository,
+                    kept: vec![unreadable(other)],
+                    run: None,
+                });
+            }
+        };
+        let (steps, kept) = plan(&removal, &info, answers, users);
+        let run = (!steps.is_empty()).then(|| {
+            let request = ids.git(GitOwner::Remove);
+            self.runs.insert(
+                request,
+                Running {
+                    project: removal.project.clone(),
+                    repository: repository.clone(),
+                },
+            );
+            RemovalRun { request, steps }
+        });
+        Some(RemovalRead {
+            repository,
+            kept,
+            run,
+        })
+    }
+
+    /// Forgets the removal `run`, which git refused.
+    pub(super) fn run_refused(&mut self, run: &RemovalRun) {
+        self.runs.remove(&run.request);
+    }
+
+    /// Forgets the removal `request`, which ran, and returns the name of its repository;
+    /// `None` for a request no removal waits for.
+    pub(super) fn removed(&mut self, request: GitRequestId) -> Option<String> {
+        self.runs.remove(&request).map(|running| running.repository)
+    }
+
+    /// Forgets the undo, fresh reading or removal waiting for `request`, whose event was of a
+    /// kind it has no use for.
+    pub(super) fn drop_request(&mut self, request: GitRequestId) {
+        self.undos.remove(&request);
+        self.checks.remove(&request);
+        self.runs.remove(&request);
+    }
+
+    /// Whether a fresh reading or a removal of `project` is out.
+    pub(super) fn cleaning(&self, project: &ProjectId) -> bool {
+        self.checks
+            .values()
+            .any(|removal| removal.project == *project)
+            || self
+                .runs
+                .values()
+                .any(|running| running.project == *project)
     }
 
     /// Drops the delete sheets of `family`; the answers to their readings change nothing then.

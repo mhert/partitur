@@ -59,6 +59,10 @@ pub(super) enum GitOwner {
     Undo,
     /// The reading of what a delete sheet offers to remove.
     CleanupCheck,
+    /// The fresh reading of a repository a delete removes something in.
+    RemoveCheck,
+    /// The removal of what a delete removes in one repository.
+    Remove,
 }
 
 /// The last id drawn of each kind of request, and the owners of the files and git requests not

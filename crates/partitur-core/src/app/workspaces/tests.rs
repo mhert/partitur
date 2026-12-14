@@ -577,3 +577,573 @@ fn confirming_takes_the_sheet_and_keeps_only_checked_lines_git_answered() {
         "the sheet was taken"
     );
 }
+
+/// A session of `project` titled `title` in `api` whose folder is `folder`.
+fn in_folder(project: &Project, title: &str, folder: &Path) -> Session {
+    Session {
+        cwd: folder.to_path_buf(),
+        ..session(project, title, "api", Workspace::CheckedOut)
+    }
+}
+
+/// What git answers about `web` with `feat/w` there, not merged.
+fn web_answered() -> Vec<Result<GitAnswer, GitError>> {
+    let mut web = repo_info(&path("web"), "main", &["main", "feat/w"], &[]);
+    web.worktrees[0].head = Head::Branch("main".into());
+    vec![Ok(GitAnswer::Repo(web)), Ok(GitAnswer::Merged(false))]
+}
+
+/// What git answers about `api` with `feat/x` in a worktree at `wt` and `branches` besides,
+/// for a worktree line and then a New branch line, both merged.
+fn api_answered(wt: &Path, branches: &[&str]) -> Vec<Result<GitAnswer, GitError>> {
+    let mut answers = answered(wt, 0);
+    if let Some(Ok(GitAnswer::Repo(info))) = answers.first_mut() {
+        info.branches
+            .extend(branches.iter().map(|name| LocalBranch {
+                name: (*name).into(),
+                upstream_remote: None,
+            }));
+    }
+    let inspect = answers[0].clone();
+    answers.push(inspect);
+    answers.push(Ok(GitAnswer::Merged(true)));
+    answers
+}
+
+/// What deleting `top` confirms with every box checked, once git read its sheet of `lines`
+/// with `answers`; the worktrees are compared as recorded.
+fn confirmed(
+    workspaces: &mut Workspaces,
+    top: &SessionId,
+    lines: Vec<Line>,
+    answers: Vec<Result<GitAnswer, GitError>>,
+    ids: &mut Ids,
+) -> Confirmed {
+    let boxes: Vec<Cleanup> = lines.iter().map(|line| both(&line.session)).collect();
+    let (ask, files) = opened(workspaces, top, lines, ids);
+    if let Some(files) = files {
+        let failed = vec![Err(FilesError::Unavailable("none".into()))];
+        workspaces.resolved(files.request, failed);
+    }
+    workspaces.read(ask.request, answers);
+    workspaces.confirm(top, &boxes)
+}
+
+/// The sessions `sessions` of `project`, which is still known.
+fn users<'a>(project: &'a Project, sessions: &'a [Session]) -> Users<'a> {
+    Users {
+        sessions,
+        project: Some(project),
+    }
+}
+
+/// A Worktree session `feat/x` at `wt` in `api` deleted with everything checked, its removal
+/// asked with nobody using anything: the fresh reading.
+fn removing_worktree(
+    workspaces: &mut Workspaces,
+    project: &Project,
+    wt: &Path,
+    ids: &mut Ids,
+) -> RemovalAsk {
+    let (made, line) = worktree_line(project, wt);
+    let confirmed = confirmed(workspaces, &made.id, vec![line], answered(wt, 0), ids);
+    let mut removals = workspaces.remove(&project.id, confirmed, &users(project, &[]), &never, ids);
+    assert!(removals.kept.is_empty());
+    removals.asks.pop().unwrap()
+}
+
+/// A New branch session `feat/w` in `web` deleted with everything checked, its removal asked
+/// with nobody using anything: the fresh reading.
+fn removing_branch(workspaces: &mut Workspaces, project: &Project, ids: &mut Ids) -> RemovalAsk {
+    let made = session(project, "page", "web", new_branch("feat/w"));
+    let line = line_of(project, &made);
+    let confirmed = confirmed(workspaces, &made.id, vec![line], web_answered(), ids);
+    let mut removals = workspaces.remove(&project.id, confirmed, &users(project, &[]), &never, ids);
+    removals.asks.pop().unwrap()
+}
+
+#[test]
+fn what_a_session_uses_now_is_kept_and_a_kept_worktree_keeps_its_branch() {
+    let project = project();
+    let wt = PathBuf::from("/wt/x");
+    let (made, api_line) = worktree_line(&project, &wt);
+    let in_web = session(&project, "page", "web", new_branch("feat/w"));
+    let mut answers = answered(&wt, 0);
+    answers.extend(web_answered());
+    let lines = vec![api_line, line_of(&project, &in_web)];
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let checked = confirmed(&mut workspaces, &made.id, lines, answers, &mut ids);
+    let now = [
+        in_folder(&project, "one", &wt),
+        in_folder(&project, "two", &wt),
+        session(&project, "three", "web", new_branch("feat/w")),
+    ];
+
+    let removals = workspaces.remove(
+        &project.id,
+        checked,
+        &users(&project, &now),
+        &never,
+        &mut ids,
+    );
+
+    assert_eq!(
+        removals.kept,
+        vec![
+            Kept {
+                repository: "api".into(),
+                reason: "worktree /wt/x is in use by \"one\" and 1 more; \
+                         branch feat/x stays with the worktree /wt/x"
+                    .into(),
+            },
+            Kept {
+                repository: "web".into(),
+                reason: "branch feat/w is in use by \"three\"".into(),
+            },
+        ]
+    );
+    assert!(removals.asks.is_empty());
+    assert!(!workspaces.cleaning(&project.id));
+
+    // A project no longer known holds no branch; a session of another project nothing.
+    let lines = vec![line_of(&project, &in_web)];
+    let checked = confirmed(&mut workspaces, &made.id, lines, web_answered(), &mut ids);
+    let mut elsewhere = in_folder(&project, "four", &wt);
+    elsewhere.project = ProjectId::new();
+    let now = [now[2].clone(), elsewhere];
+    let unknown = Users {
+        sessions: &now,
+        project: None,
+    };
+    let removals = workspaces.remove(&project.id, checked, &unknown, &never, &mut ids);
+    assert!(removals.kept.is_empty());
+    assert_eq!(removals.asks.len(), 1);
+}
+
+#[test]
+fn a_line_in_a_busy_repository_is_kept() {
+    let project = project();
+    let wt = PathBuf::from("/wt/x");
+    let (made, line) = worktree_line(&project, &wt);
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let checked = confirmed(
+        &mut workspaces,
+        &made.id,
+        vec![line],
+        answered(&wt, 0),
+        &mut ids,
+    );
+    let busy = |at: &Path| at == path("api");
+    let now = [session(&project, "other", "api", new_branch("feat/x"))];
+    let last = ids.git(GitOwner::Hold);
+
+    let removals = workspaces.remove(
+        &project.id,
+        checked,
+        &users(&project, &now),
+        &busy,
+        &mut ids,
+    );
+
+    assert_eq!(
+        removals.kept,
+        vec![
+            Kept {
+                repository: "api".into(),
+                reason: "branch feat/x is in use by \"other\"".into(),
+            },
+            Kept {
+                repository: "api".into(),
+                reason: "api is busy with another branch change".into(),
+            },
+        ]
+    );
+    assert!(removals.asks.is_empty());
+    assert!(!workspaces.cleaning(&project.id));
+    assert_eq!(
+        ids.git(GitOwner::Hold),
+        GitRequestId(last.0 + 1),
+        "no id drawn"
+    );
+}
+
+#[test]
+fn the_lines_of_one_repository_are_read_afresh_in_one_request_that_holds_it() {
+    let project = project();
+    let wt = PathBuf::from("/wt/x");
+    let (made, api_line) = worktree_line(&project, &wt);
+    let child = session(&project, "child", "api", new_branch("feat/y"));
+    let lines = vec![api_line, line_of(&project, &child)];
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let answers = api_answered(&wt, &["feat/y"]);
+    let checked = confirmed(&mut workspaces, &made.id, lines, answers, &mut ids);
+
+    let removals = workspaces.remove(
+        &project.id,
+        checked,
+        &users(&project, &[]),
+        &never,
+        &mut ids,
+    );
+
+    assert!(removals.kept.is_empty());
+    let [asked] = removals.asks.as_slice() else {
+        panic!("expected one reading: {:?}", removals.asks);
+    };
+    assert_eq!(asked.repository, "api");
+    assert_eq!(asked.held, vec![path("api")]);
+    assert_eq!(
+        asked.ask.queries,
+        vec![
+            GitQuery::Inspect(path("api")),
+            GitQuery::Changes(wt.clone()),
+            GitQuery::IsMerged {
+                repository: path("api"),
+                branch: "feat/x".into(),
+                base: "main".into(),
+            },
+            GitQuery::IsMerged {
+                repository: path("api"),
+                branch: "feat/y".into(),
+                base: "main".into(),
+            },
+        ]
+    );
+    assert_eq!(
+        ids.git_owner(asked.ask.request),
+        Some(GitOwner::RemoveCheck)
+    );
+    assert!(workspaces.cleaning(&project.id));
+}
+
+#[test]
+fn two_repositories_are_read_in_line_order() {
+    let project = project();
+    let wt = PathBuf::from("/wt/x");
+    let (made, api_line) = worktree_line(&project, &wt);
+    let in_web = session(&project, "page", "web", new_branch("feat/w"));
+    let mut answers = web_answered();
+    answers.extend(answered(&wt, 0));
+    let lines = vec![line_of(&project, &in_web), api_line];
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let checked = confirmed(&mut workspaces, &made.id, lines, answers, &mut ids);
+
+    let removals = workspaces.remove(
+        &project.id,
+        checked,
+        &users(&project, &[]),
+        &never,
+        &mut ids,
+    );
+
+    let names: Vec<&str> = removals
+        .asks
+        .iter()
+        .map(|asked| asked.repository.as_str())
+        .collect();
+    assert_eq!(names, ["web", "api"]);
+    assert_eq!(removals.asks[0].held, vec![path("web")]);
+    assert_eq!(removals.asks[1].held, vec![path("api")]);
+    assert_eq!(
+        removals.asks[1].ask.request,
+        GitRequestId(removals.asks[0].ask.request.0 + 1)
+    );
+}
+
+#[test]
+fn a_refused_fresh_reading_is_forgotten() {
+    let project = project();
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let asked = removing_worktree(&mut workspaces, &project, Path::new("/wt/x"), &mut ids);
+    assert!(workspaces.cleaning(&project.id));
+
+    workspaces.removal_refused(&asked.ask);
+
+    assert!(!workspaces.cleaning(&project.id));
+    let late = answered(Path::new("/wt/x"), 0);
+    let read = workspaces.removal_read(asked.ask.request, late, &users(&project, &[]), &mut ids);
+    assert_eq!(read, None);
+}
+
+#[test]
+fn an_unreadable_repository_keeps_everything_and_runs_nothing() {
+    let project = project();
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let asked = removing_worktree(&mut workspaces, &project, Path::new("/wt/x"), &mut ids);
+    let failed = vec![Err(GitError::Unavailable("down".into()))];
+
+    let read = workspaces.removal_read(asked.ask.request, failed, &users(&project, &[]), &mut ids);
+
+    assert_eq!(
+        read,
+        Some(RemovalRead {
+            repository: "api".into(),
+            kept: vec!["git is unavailable: down".into()],
+            run: None,
+        })
+    );
+    assert!(!workspaces.cleaning(&project.id));
+
+    let asked = removing_worktree(&mut workspaces, &project, Path::new("/wt/x"), &mut ids);
+    let nothing = Vec::new();
+    let read = workspaces.removal_read(asked.ask.request, nothing, &users(&project, &[]), &mut ids);
+    assert_eq!(
+        read.unwrap().kept,
+        ["git did not describe the repository".to_owned()]
+    );
+}
+
+#[test]
+fn only_what_still_is_what_the_sheet_showed_is_removed_each_worktree_before_its_branch() {
+    let project = project();
+    let wt = PathBuf::from("/wt/x");
+    let (made, api_line) = worktree_line(&project, &wt);
+    let child = session(&project, "child", "api", new_branch("feat/y"));
+    let lines = vec![api_line, line_of(&project, &child)];
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let answers = api_answered(&wt, &["feat/y"]);
+    let checked = confirmed(&mut workspaces, &made.id, lines, answers, &mut ids);
+    let removals = workspaces.remove(
+        &project.id,
+        checked,
+        &users(&project, &[]),
+        &never,
+        &mut ids,
+    );
+    let asked = &removals.asks[0];
+    // `feat/y` is gone by the fresh reading.
+    let mut fresh = answered(&wt, 0);
+    fresh.push(Ok(GitAnswer::Merged(true)));
+
+    let read = workspaces
+        .removal_read(asked.ask.request, fresh, &users(&project, &[]), &mut ids)
+        .unwrap();
+
+    assert_eq!(read.repository, "api");
+    assert_eq!(read.kept, ["branch feat/y is gone".to_owned()]);
+    let run = read.run.unwrap();
+    assert_eq!(
+        run.steps,
+        vec![
+            GitStep::RemoveWorktree {
+                repository: path("api"),
+                path: wt.clone(),
+            },
+            GitStep::DeleteBranch {
+                repository: path("api"),
+                branch: "feat/x".into(),
+            },
+        ]
+    );
+    assert_eq!(ids.git_owner(run.request), Some(GitOwner::Remove));
+    assert!(workspaces.cleaning(&project.id));
+}
+
+#[test]
+fn a_session_that_started_using_it_before_the_fresh_reading_keeps_it() {
+    let project = project();
+    let wt = PathBuf::from("/wt/x");
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let asked = removing_worktree(&mut workspaces, &project, &wt, &mut ids);
+    let now = [in_folder(&project, "late", &wt)];
+
+    let read = workspaces
+        .removal_read(
+            asked.ask.request,
+            answered(&wt, 0),
+            &users(&project, &now),
+            &mut ids,
+        )
+        .unwrap();
+
+    assert_eq!(
+        read.kept,
+        [
+            "worktree /wt/x is in use by \"late\"".to_owned(),
+            "branch feat/x stays with the worktree /wt/x".to_owned(),
+        ]
+    );
+    assert_eq!(read.run, None);
+    assert!(!workspaces.cleaning(&project.id));
+
+    // A branch a session started working on meanwhile.
+    let asked = removing_branch(&mut workspaces, &project, &mut ids);
+    let now = [session(&project, "late", "web", new_branch("feat/w"))];
+    let read = workspaces
+        .removal_read(
+            asked.ask.request,
+            web_answered(),
+            &users(&project, &now),
+            &mut ids,
+        )
+        .unwrap();
+    assert_eq!(
+        read.kept,
+        ["branch feat/w is in use by \"late\"".to_owned()]
+    );
+    assert_eq!(read.run, None);
+}
+
+#[test]
+fn a_fresh_reading_nobody_waits_for_gives_nothing() {
+    let project = project();
+    let wt = PathBuf::from("/wt/x");
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+
+    let read = workspaces.removal_read(
+        GitRequestId(99),
+        answered(&wt, 0),
+        &users(&project, &[]),
+        &mut ids,
+    );
+    assert_eq!(read, None);
+
+    let asked = removing_worktree(&mut workspaces, &project, &wt, &mut ids);
+    let first = workspaces.removal_read(
+        asked.ask.request,
+        answered(&wt, 0),
+        &users(&project, &[]),
+        &mut ids,
+    );
+    assert!(first.unwrap().run.is_some());
+    let second = workspaces.removal_read(
+        asked.ask.request,
+        answered(&wt, 0),
+        &users(&project, &[]),
+        &mut ids,
+    );
+    assert_eq!(second, None, "the same answer twice");
+}
+
+#[test]
+fn a_refused_run_is_forgotten() {
+    let project = project();
+    let wt = PathBuf::from("/wt/x");
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let asked = removing_worktree(&mut workspaces, &project, &wt, &mut ids);
+    let read = workspaces
+        .removal_read(
+            asked.ask.request,
+            answered(&wt, 0),
+            &users(&project, &[]),
+            &mut ids,
+        )
+        .unwrap();
+    let run = read.run.unwrap();
+    assert!(workspaces.cleaning(&project.id));
+
+    workspaces.run_refused(&run);
+
+    assert!(!workspaces.cleaning(&project.id));
+    assert_eq!(workspaces.removed(run.request), None);
+}
+
+#[test]
+fn a_removal_that_ran_names_its_repository_once() {
+    let project = project();
+    let wt = PathBuf::from("/wt/x");
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let asked = removing_worktree(&mut workspaces, &project, &wt, &mut ids);
+    let read = workspaces
+        .removal_read(
+            asked.ask.request,
+            answered(&wt, 0),
+            &users(&project, &[]),
+            &mut ids,
+        )
+        .unwrap();
+    let run = read.run.unwrap();
+
+    assert_eq!(workspaces.removed(run.request), Some("api".into()));
+    assert_eq!(
+        workspaces.removed(run.request),
+        None,
+        "the same answer twice"
+    );
+    assert_eq!(workspaces.removed(GitRequestId(99)), None);
+    assert!(!workspaces.cleaning(&project.id));
+}
+
+#[test]
+fn a_project_is_cleaning_from_the_fresh_reading_until_its_last_removal_answered() {
+    let project = project();
+    let other = self::project();
+    let wt = PathBuf::from("/wt/x");
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    assert!(!workspaces.cleaning(&project.id));
+    let in_api = removing_worktree(&mut workspaces, &project, &wt, &mut ids);
+    let in_web = removing_branch(&mut workspaces, &project, &mut ids);
+    assert!(workspaces.cleaning(&project.id));
+    assert!(!workspaces.cleaning(&other.id));
+
+    // `api` is kept entirely: `web` is still out.
+    let now = [in_folder(&project, "late", &wt)];
+    let read = workspaces
+        .removal_read(
+            in_api.ask.request,
+            answered(&wt, 0),
+            &users(&project, &now),
+            &mut ids,
+        )
+        .unwrap();
+    assert_eq!(read.run, None);
+    assert!(workspaces.cleaning(&project.id));
+
+    // `web` runs: cleaning until it answered.
+    let read = workspaces
+        .removal_read(
+            in_web.ask.request,
+            web_answered(),
+            &users(&project, &[]),
+            &mut ids,
+        )
+        .unwrap();
+    let run = read.run.unwrap();
+    assert!(workspaces.cleaning(&project.id));
+    assert_eq!(workspaces.removed(run.request), Some("web".into()));
+    assert!(!workspaces.cleaning(&project.id));
+}
+
+#[test]
+fn an_answer_of_the_wrong_kind_forgets_what_waited_for_it() {
+    let project = project();
+    let wt = PathBuf::from("/wt/x");
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let reading = removing_worktree(&mut workspaces, &project, &wt, &mut ids);
+    let asked = removing_worktree(&mut workspaces, &project, &wt, &mut ids);
+    let run = workspaces
+        .removal_read(
+            asked.ask.request,
+            answered(&wt, 0),
+            &users(&project, &[]),
+            &mut ids,
+        )
+        .unwrap()
+        .run
+        .unwrap();
+    let undo = workspaces.undo(undo_in(&["api"]), &mut ids);
+
+    workspaces.drop_request(reading.ask.request);
+    workspaces.drop_request(run.request);
+    workspaces.drop_request(undo.request);
+
+    assert!(!workspaces.cleaning(&project.id));
+    let late = answered(&wt, 0);
+    let read = workspaces.removal_read(reading.ask.request, late, &users(&project, &[]), &mut ids);
+    assert_eq!(read, None);
+    assert_eq!(workspaces.removed(run.request), None);
+    assert_eq!(workspaces.undone(undo.request, 0), None);
+}

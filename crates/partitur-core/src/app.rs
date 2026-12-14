@@ -102,7 +102,8 @@
 //! a request that component asked, which takes the answer itself: `Reports` of `WorkspaceReports`,
 //! `StartCommit` and `ReviewRequest` of `ReviewFlow`, `ReviewLoad` of `ReviewTab`, `DraftInspect`,
 //! `DraftCheck` and `DraftCreate` of `Draft`, `SplitInspect`, `ApprovalCheck` and `Approve` of
-//! `Splits`, and `Undo` and `CleanupCheck` of `Workspaces`. The entry leaves in one of two ways:
+//! `Splits`, and `Undo`, `CleanupCheck`, `RemoveCheck` and `Remove` of `Workspaces`, which also
+//! owns the files requests of `Cleanup`. The entry leaves in one of two ways:
 //! `apply_git_event` takes it when the answer arrives, or the router forgets it for a request the
 //! port refused and for a hold when it is released. An answer for an id without an entry is
 //! dropped.
@@ -184,7 +185,6 @@ use crate::view_model::{
 };
 use crate::workflow::{Decider, GateCloser};
 
-mod cleanup;
 mod configure;
 mod context;
 mod draft;
@@ -970,7 +970,7 @@ impl App {
                 session: member,
             });
         }
-        for failure in self.remove_checked(&project, &confirmed) {
+        for failure in self.remove_checked(&project, confirmed) {
             first_error.get_or_insert(failure);
         }
         first_error.map_or(Ok(()), Err)
@@ -995,11 +995,13 @@ impl App {
     }
 
     /// Whether anything `App` keeps per session still mentions `session`: the session list,
-    /// its live entry, the requests, permissions and splits made for it, the git readings
-    /// asked for its Env tab or delete sheet, the draft whose warm session it is, its unsent
-    /// prompt, and the shown session. What a forgotten split leaves behind no longer names its session, so it
-    /// counts for every session: worktree folders still shown for a proposal no split is left
-    /// for, and a hold that keeps repositories busy for no waiting Create or approval.
+    /// its live entry, the requests, permissions and splits made for it, the git reading asked
+    /// for its Env tab, whether `Workspaces` still keeps a delete sheet of it (asked through
+    /// `Workspaces::reads_for`, true while the sheet exists, loading or read), the draft whose
+    /// warm session it is, its unsent prompt, and the shown session. What a forgotten split
+    /// leaves behind no longer names its session, so it counts for every session: worktree
+    /// folders still shown for a proposal no split is left for, and a hold that keeps
+    /// repositories busy for no waiting Create or approval.
     /// `deleted` is left out on purpose: a forgotten session stays in it, so its late events,
     /// loads and reads are refused.
     #[cfg(test)]
@@ -1425,7 +1427,7 @@ impl App {
             self.live_view(&delegated, &reviewing),
         );
         for project in &mut tree.projects {
-            project.cleaning = self.git_work.cleaning(&project.id);
+            project.cleaning = self.workspaces.cleaning(&project.id);
         }
         tree.opening = self.openings.nodes();
         tree
@@ -2313,10 +2315,12 @@ impl App {
             self.splits.forget_failed_reads(&freed);
         }
         let applied = match self.ids.git_owner(request) {
-            Some(ids::GitOwner::Work) => self
-                .git_work
-                .take(request)
-                .map_or(Ok(()), |work| self.apply_work(work, event)),
+            Some(ids::GitOwner::Work) => {
+                if let Some(work) = self.git_work.take(request) {
+                    self.apply_work(work, event);
+                }
+                Ok(())
+            }
             Some(ids::GitOwner::Reports) => {
                 if let GitEvent::Answered { request, answers } = event
                     && let Some(effect) = self.workspace_reports.answered(request, answers)
@@ -2356,6 +2360,8 @@ impl App {
                 self.apply_cleanup_check(event);
                 Ok(())
             }
+            Some(ids::GitOwner::RemoveCheck) => self.apply_removal_check(event),
+            Some(ids::GitOwner::Remove) => self.apply_removal(event),
             Some(ids::GitOwner::Hold) | None => Ok(()),
         };
         self.refresh_draft();
@@ -2364,26 +2370,12 @@ impl App {
 
     /// Applies `event` to the `work` its request was made for; an event the work has no use
     /// for changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns what [`apply_git_event`](Self::apply_git_event) returns.
-    fn apply_work(&mut self, work: Work, event: GitEvent) -> Result<(), AppError> {
+    fn apply_work(&mut self, work: Work, event: GitEvent) {
         match (work, event) {
             (Work::EnvCheck { session, folder }, GitEvent::Answered { request, answers }) => {
                 self.env_git_read(&session, &folder, request, answers);
-                Ok(())
             }
-            (Work::RemoveCheck(removal), GitEvent::Answered { answers, .. }) => {
-                self.removal_checked(&removal, answers)
-            }
-            (
-                Work::Remove { repository, .. },
-                GitEvent::Ran {
-                    result: Err(error), ..
-                },
-            ) => Err(AppError::Cleanup { repository, error }),
-            _ => Ok(()),
+            (Work::EnvCheck { .. }, _) => {}
         }
     }
 

@@ -2,7 +2,7 @@
 //! asked for it.
 //!
 //! A request queued at the git port that no component owns yet is recorded here as the [`Work`]
-//! it serves: the Env card's reading, and the remove check and the remove after a delete.
+//! it serves: the Env card's reading.
 //! When its [`GitEvent`](crate::GitEvent) arrives, [`GitWork::take`] hands that work back, so
 //! the answer reaches the surface that asked. An answer whose request is not recorded, because
 //! nothing waits for it any more, takes nothing and is ignored. Which repositories a request
@@ -11,8 +11,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use super::workspaces::sheet::Removal;
-use crate::ids::{GitRequestId, ProjectId, SessionId};
+use crate::ids::{GitRequestId, SessionId};
 
 #[cfg(test)]
 mod tests;
@@ -27,16 +26,6 @@ pub(super) enum Work {
         session: SessionId,
         /// The folder the session works in.
         folder: PathBuf,
-    },
-    /// Reading a repository again when a delete removes what the user checked there, so the
-    /// removal is planned from its current state; `removal` is what the sheet showed.
-    RemoveCheck(Removal),
-    /// Removing what the user checked in one repository; a failure is reported.
-    Remove {
-        /// The project the repository belongs to.
-        project: ProjectId,
-        /// The repository's name.
-        repository: String,
     },
 }
 
@@ -55,18 +44,6 @@ impl GitWork {
     /// Takes the work `request` serves, `None` for a request nothing waits for.
     pub(super) fn take(&mut self, request: GitRequestId) -> Option<Work> {
         self.pending.remove(&request)
-    }
-
-    /// Whether a removal a delete asked for is in flight in one of `project`'s repositories,
-    /// its fresh reading included.
-    pub(super) fn cleaning(&self, project: &ProjectId) -> bool {
-        self.pending.values().any(|work| match work {
-            Work::RemoveCheck(removal) => removal.project == *project,
-            Work::Remove {
-                project: removing, ..
-            } => removing == project,
-            Work::EnvCheck { .. } => false,
-        })
     }
 
     /// Whether a reading for the Env tab's Git card of `session` is in flight.

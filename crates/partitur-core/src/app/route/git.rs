@@ -11,10 +11,9 @@
 use std::path::PathBuf;
 
 use crate::app::App;
-use crate::app::git_queue::GitQueue;
 use crate::app::git_work::Work;
 use crate::app::ids::GitOwner;
-use crate::git::{GitError, GitQuery, GitStep};
+use crate::git::{GitError, GitQuery};
 use crate::ids::GitRequestId;
 
 impl App {
@@ -49,28 +48,6 @@ impl App {
             return Err(refused);
         }
         self.git_queue.started(request, held);
-        self.git_work.record(request, work);
-        Ok(request)
-    }
-
-    /// Queues `steps` at the git port for `work`, and keeps every repository the steps change
-    /// busy until the request's [`Ran`](crate::GitEvent::Ran) arrives.
-    ///
-    /// # Errors
-    ///
-    /// Returns the port's error when it cannot queue the request; nothing is recorded then.
-    pub(in crate::app) fn git_run(
-        &mut self,
-        work: Work,
-        steps: Vec<GitStep>,
-    ) -> Result<GitRequestId, GitError> {
-        let request = self.ids.git(GitOwner::Work);
-        let repositories = GitQueue::changed_by(&steps);
-        if let Err(refused) = self.git.run(request, steps) {
-            self.ids.forget_git(request);
-            return Err(refused);
-        }
-        self.git_queue.started(request, repositories);
         self.git_work.record(request, work);
         Ok(request)
     }

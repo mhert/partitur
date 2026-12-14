@@ -2,11 +2,11 @@
 
 use super::*;
 
-/// A removal in the repository `api`.
-fn remove() -> Work {
-    Work::Remove {
-        project: ProjectId::new(),
-        repository: "api".into(),
+/// A reading for the Env tab's Git card of a session in `web`.
+fn web_reading() -> Work {
+    Work::EnvCheck {
+        session: SessionId::new(),
+        folder: PathBuf::from("/p/web"),
     }
 }
 
@@ -24,11 +24,11 @@ fn a_recorded_request_hands_its_work_back_once() {
         session: SessionId::new(),
         folder: PathBuf::from("/p/api"),
     };
-    let removal = remove();
+    let other = web_reading();
     work.record(GitRequestId(1), reading.clone());
-    work.record(GitRequestId(2), removal.clone());
+    work.record(GitRequestId(2), other.clone());
 
-    assert_eq!(work.take(GitRequestId(2)), Some(removal));
+    assert_eq!(work.take(GitRequestId(2)), Some(other));
     assert_eq!(work.take(GitRequestId(2)), None);
     assert_eq!(work.take(GitRequestId(1)), Some(reading));
 }
@@ -51,7 +51,7 @@ fn the_readings_for_a_session_are_found() {
             folder: PathBuf::from("/p/web"),
         },
     );
-    work.record(GitRequestId(103), remove());
+    work.record(GitRequestId(103), web_reading());
 
     assert!(work.reads_for(&shown));
     assert!(work.reads_for(&also));

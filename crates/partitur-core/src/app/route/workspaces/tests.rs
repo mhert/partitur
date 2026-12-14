@@ -2460,3 +2460,24 @@ fn a_new_summary_without_lines_drops_the_old_sheet() {
     assert_eq!(fixture.git.waiting(), 0);
     assert!(left_nothing(&fixture));
 }
+
+#[test]
+fn an_event_of_the_wrong_kind_for_a_fresh_reading_forgets_it_and_removes_nothing() {
+    let (mut fixture, id, _) = read_worktree_session(0, true);
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    let reading = fixture.git.answer();
+    let [GitEvent::Answered { request, .. }] = reading.as_slice() else {
+        panic!("expected the fresh reading: {reading:?}");
+    };
+    let ran = GitEvent::Ran {
+        request: *request,
+        done: 0,
+        result: Ok(()),
+    };
+
+    let errors = applied(&mut fixture, vec![ran]);
+
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(steps(&fixture.git).is_empty());
+    assert!(left_nothing(&fixture));
+}
