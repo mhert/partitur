@@ -101,10 +101,11 @@
 //! for the work `GitWork` records, `Hold` for a hold of the queue, and a component's own owner for
 //! a request that component asked, which takes the answer itself: `Reports` of `WorkspaceReports`,
 //! `StartCommit` and `ReviewRequest` of `ReviewFlow`, `ReviewLoad` of `ReviewTab`, `DraftInspect`,
-//! `DraftCheck` and `DraftCreate` of `Draft`, and `SplitInspect`, `ApprovalCheck` and `Approve` of
-//! `Splits`. The entry leaves in one of two ways: `apply_git_event` takes it when the answer
-//! arrives, or the router forgets it for a request the port refused and for a hold when it is
-//! released. An answer for an id without an entry is dropped.
+//! `DraftCheck` and `DraftCreate` of `Draft`, `SplitInspect`, `ApprovalCheck` and `Approve` of
+//! `Splits`, and `Undo` and `CleanupCheck` of `Workspaces`. The entry leaves in one of two ways:
+//! `apply_git_event` takes it when the answer arrives, or the router forgets it for a request the
+//! port refused and for a hold when it is released. An answer for an id without an entry is
+//! dropped.
 //!
 //! # What the test checks
 //!
@@ -147,7 +148,7 @@ use crate::config_file::{ConfigFile, NoConfigFile};
 use crate::drawing::Drawing;
 use crate::file_opener::FileOpener;
 use crate::files::{Files, FilesError, ProjectListing};
-use crate::git::{Git, GitError, GitEvent, GitStep, Head};
+use crate::git::{Git, GitError, GitEvent};
 use crate::git_card::{Boundary, outside_paths};
 use crate::history_marks::HistoryMarks;
 use crate::ids::{
@@ -162,7 +163,7 @@ use crate::orchestrator::{
     restrained,
 };
 use crate::peers::{session_started_prompt, sibling_note};
-use crate::project::{Project, Repository, rescan};
+use crate::project::{Project, rescan};
 use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
 use crate::proposal_settings::{ProposalRules, Suggested};
 use crate::question::QuestionOutcome;
@@ -224,8 +225,8 @@ mod unread;
 mod updates;
 mod workflow;
 mod workspace;
+mod workspaces;
 
-pub use cleanup::Cleanup;
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
 use draft::{Draft, Launch, WarmSession};
@@ -241,7 +242,8 @@ use scheduler::Generated;
 use splits::Approving;
 pub use splits::{Approval, ChildChoice};
 use updates::UpdateCheck;
-use workspace::{Planned, undo_steps, workspace_of};
+use workspace::{Planned, workspace_of};
+pub use workspaces::Cleanup;
 
 /// The title of a session until the agent titles it.
 const NEW_SESSION_TITLE: &str = "untitled";
@@ -479,6 +481,8 @@ pub struct App {
     /// The session being prepared in the new-session sheet, outside `sessions` and the store
     /// until it is created.
     draft: Draft,
+    /// The undos at git and the delete sheets.
+    workspaces: workspaces::Workspaces,
     /// The background sessions that find the models and efforts proposal cards need, by
     /// backend, outside `sessions` and the store, and the models and efforts the agents
     /// reported while they ran.
@@ -652,6 +656,7 @@ impl App {
             splits: splits::Splits::default(),
             deleted: HashSet::new(),
             draft: Draft::default(),
+            workspaces: workspaces::Workspaces::default(),
             probes: probes::Probes::new(),
             settings_cards: HashMap::new(),
             env_open: false,
@@ -953,7 +958,7 @@ impl App {
             project: project.clone(),
             sessions: remaining,
         });
-        let sheet = self.live_mut(&session).and_then(|live| live.cleanup.take());
+        let confirmed = self.workspaces.confirm(&session, cleanup);
         self.forget(&family);
         let mut first_error = None;
         for member in family {
@@ -965,10 +970,8 @@ impl App {
                 session: member,
             });
         }
-        if let Some(sheet) = sheet {
-            for failure in self.remove_checked(&project, &sheet, cleanup) {
-                first_error.get_or_insert(failure);
-            }
+        for failure in self.remove_checked(&project, &confirmed) {
+            first_error.get_or_insert(failure);
         }
         first_error.map_or(Ok(()), Err)
     }
@@ -980,6 +983,7 @@ impl App {
         let member = |session: &SessionId| family.contains(session);
         self.sessions.retain(|session| !member(&session.id));
         self.forget_splits(family);
+        self.workspaces.forget(family);
         for session in family {
             self.forget_live(session);
             self.forget_prompt_draft(session);
@@ -1011,6 +1015,7 @@ impl App {
             || self.permissions.holds(session)
             || self.splits.any_of(session)
             || self.git_work.reads_for(session)
+            || self.workspaces.reads_for(session)
             || self.is_draft(session)
             || self.prompt_drafts.holds(session)
             || self.current.as_ref() == Some(session)
@@ -2346,6 +2351,11 @@ impl App {
                 Ok(())
             }
             Some(ids::GitOwner::Approve) => self.apply_approval_run(event),
+            Some(ids::GitOwner::Undo) => self.apply_undo(event),
+            Some(ids::GitOwner::CleanupCheck) => {
+                self.apply_cleanup_check(event);
+                Ok(())
+            }
             Some(ids::GitOwner::Hold) | None => Ok(()),
         };
         self.refresh_draft();
@@ -2360,23 +2370,8 @@ impl App {
     /// Returns what [`apply_git_event`](Self::apply_git_event) returns.
     fn apply_work(&mut self, work: Work, event: GitEvent) -> Result<(), AppError> {
         match (work, event) {
-            (
-                Work::Undo { repositories },
-                GitEvent::Ran {
-                    done,
-                    result: Err(error),
-                    ..
-                },
-            ) => Err(AppError::Undo {
-                repository: repositories.get(done).cloned().unwrap_or_default(),
-                error,
-            }),
             (Work::EnvCheck { session, folder }, GitEvent::Answered { request, answers }) => {
                 self.env_git_read(&session, &folder, request, answers);
-                Ok(())
-            }
-            (Work::CleanupCheck { session }, GitEvent::Answered { request, answers }) => {
-                self.cleanup_read(&session, request, answers);
                 Ok(())
             }
             (Work::RemoveCheck(removal), GitEvent::Answered { answers, .. }) => {
@@ -2674,51 +2669,6 @@ impl App {
             }
         }
         self.reapply_choices(&id, switching.is_some())
-    }
-
-    /// Queues the undo of `workspace`, which a create made in `repository` while its main
-    /// checkout had `before` checked out; the repository stays busy until it has run.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::Undo`] when the git port cannot queue it.
-    fn undo(
-        &mut self,
-        repository: &Repository,
-        workspace: &Workspace,
-        before: &Head,
-    ) -> Result<(), AppError> {
-        let steps = undo_steps(&repository.path, workspace, before);
-        let repositories = vec![repository.name.clone(); steps.len()];
-        self.queue_undo(steps, repositories)
-    }
-
-    /// Queues the undo `steps`, each restoring the repository named at its place in
-    /// `repositories`; they stay busy until it has run.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::Undo`], naming every repository the steps restore, when the git
-    /// port cannot queue it.
-    fn queue_undo(
-        &mut self,
-        steps: Vec<GitStep>,
-        repositories: Vec<String>,
-    ) -> Result<(), AppError> {
-        let mut named: Vec<&str> = Vec::new();
-        for name in &repositories {
-            if !named.contains(&name.as_str()) {
-                named.push(name);
-            }
-        }
-        let named = named.join(", ");
-        match self.git_run(Work::Undo { repositories }, steps) {
-            Ok(_) => Ok(()),
-            Err(error) => Err(AppError::Undo {
-                repository: named,
-                error,
-            }),
-        }
     }
 
     /// Applies something the backend reported.

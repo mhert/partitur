@@ -48,7 +48,7 @@ use super::ids::{GitOwner, Ids};
 use super::probes::ModelDemand;
 use super::workspace::{
     CheckedChild, Context, Planned, RepoState, SplitChild, check_children, create_steps,
-    is_loading, repo_state, undo_steps, workspace_of,
+    is_loading, repo_state,
 };
 use crate::backend::ProposedChild;
 use crate::files::FilesRequestId;
@@ -965,23 +965,6 @@ impl Splits {
         self.approvals
             .remove(&request)
             .and_then(|approval| approval.stage.hold())
-    }
-
-    /// The undo of what the git work of `made` made, the last first, with the name of the
-    /// repository each step restores.
-    pub(super) fn undo_of(made: &[Planned]) -> (Vec<GitStep>, Vec<String>) {
-        let mut steps = Vec::new();
-        let mut repositories = Vec::new();
-        for planned in made.iter().rev() {
-            let undo = undo_steps(
-                &planned.repository.path,
-                &workspace_of(planned),
-                &planned.before,
-            );
-            repositories.extend(undo.iter().map(|_| planned.repository.name.clone()));
-            steps.extend(undo);
-        }
-        (steps, repositories)
     }
 }
 

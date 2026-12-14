@@ -1325,54 +1325,6 @@ fn a_run_nobody_waits_for_gives_nothing() {
 }
 
 #[test]
-fn the_undo_goes_last_made_first_and_names_each_steps_repository() {
-    let api = Planned {
-        repository: repository("api"),
-        branch: "feat/a".into(),
-        make: Make::NewBranch {
-            base: "main".into(),
-            fetch: None,
-        },
-        before: Head::Branch("main".into()),
-    };
-    let web = Planned {
-        repository: repository("web"),
-        branch: "feat/w".into(),
-        make: Make::NewWorktree {
-            base: "main".into(),
-            fetch: None,
-            path: PathBuf::from("/w/web"),
-        },
-        before: Head::Branch("main".into()),
-    };
-
-    let (steps, names) = Splits::undo_of(&[api, web]);
-
-    assert_eq!(
-        steps,
-        vec![
-            GitStep::RemoveWorktree {
-                repository: path("web"),
-                path: PathBuf::from("/w/web"),
-            },
-            GitStep::DeleteBranch {
-                repository: path("web"),
-                branch: "feat/w".into(),
-            },
-            GitStep::RestoreHead {
-                repository: path("api"),
-                head: Head::Branch("main".into()),
-            },
-            GitStep::DeleteBranch {
-                repository: path("api"),
-                branch: "feat/a".into(),
-            },
-        ]
-    );
-    assert_eq!(names, ["web", "web", "api", "api"]);
-}
-
-#[test]
 fn forgetting_a_card_hands_out_the_hold_of_its_parked_reading() {
     let mut card = Card::new();
     let children = [on_branch("api", BranchMode::Worktree, "feat/a")];

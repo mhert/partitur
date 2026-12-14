@@ -22,10 +22,9 @@ use crate::app::folders::Owner;
 use crate::app::git_queue::GitQueue;
 use crate::app::probes::ModelDemand;
 use crate::app::splits::{
-    Approval, ApprovalAsk, Approve, CheckAnswered, ChildChoice, Ran, Replanned, Splits,
-    titled_children,
+    Approval, ApprovalAsk, Approve, CheckAnswered, ChildChoice, Ran, Replanned, titled_children,
 };
-use crate::app::workspace::{CheckedChild, Planned};
+use crate::app::workspace::CheckedChild;
 use crate::app::{App, AppError};
 use crate::backend::Decision;
 use crate::files::FilesRequestId;
@@ -508,19 +507,6 @@ impl App {
     /// proposal's repositories are read again by the next check.
     fn end_approval(&mut self, proposal: &ProposalId, error: Option<String>) {
         self.splits.end(proposal, error);
-    }
-
-    /// Queues the undo of what the git work of `made` made, the last first, as one request.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::Undo`] when the git port cannot queue it.
-    pub(in crate::app) fn undo_split(&mut self, made: &[Planned]) -> Result<(), AppError> {
-        let (steps, repositories) = Splits::undo_of(made);
-        if steps.is_empty() {
-            return Ok(());
-        }
-        self.queue_undo(steps, repositories)
     }
 
     /// The holds the split cards keep on their repositories while their approvals wait for

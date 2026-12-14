@@ -256,7 +256,7 @@ pub(super) fn workspace_of(planned: &Planned) -> Workspace {
 /// `[RestoreHead(before), DeleteBranch]`. A switch to an existing branch is undone with
 /// `[RestoreHead(before)]` and a new worktree on an existing branch with `[RemoveWorktree]`,
 /// leaving the branch. A checked-out workspace or a reused worktree made nothing to undo.
-pub(super) fn undo_steps(repository: &Path, workspace: &Workspace, before: &Head) -> Vec<GitStep> {
+fn undo_steps(repository: &Path, workspace: &Workspace, before: &Head) -> Vec<GitStep> {
     let repository = repository.to_path_buf();
     let undo = match workspace {
         Workspace::CheckedOut | Workspace::ExistingWorktree { .. } => return Vec::new(),
@@ -276,6 +276,59 @@ pub(super) fn undo_steps(repository: &Path, workspace: &Workspace, before: &Head
         branch: branch.to_owned(),
     });
     [undo].into_iter().chain(delete).collect()
+}
+
+/// The undo of what git work made: its steps, and the name of the repository each step
+/// restores, in step order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Undo {
+    /// The steps, run in order as one request.
+    pub(super) steps: Vec<GitStep>,
+    /// The name of the repository each step restores, in step order.
+    pub(super) repositories: Vec<String>,
+}
+
+impl Undo {
+    /// The undo of `workspace`, which a create made in `repository` while its main checkout
+    /// had `before` checked out, as [`undo_steps`] gives it.
+    pub(super) fn of(repository: &Repository, workspace: &Workspace, before: &Head) -> Self {
+        let steps = undo_steps(&repository.path, workspace, before);
+        let repositories = vec![repository.name.clone(); steps.len()];
+        Self {
+            steps,
+            repositories,
+        }
+    }
+
+    /// The undo of what the git work of `made` made, the last made first.
+    pub(super) fn of_all(made: &[Planned]) -> Self {
+        let mut all = Self {
+            steps: Vec::new(),
+            repositories: Vec::new(),
+        };
+        for planned in made.iter().rev() {
+            let undo = Self::of(&planned.repository, &workspace_of(planned), &planned.before);
+            all.steps.extend(undo.steps);
+            all.repositories.extend(undo.repositories);
+        }
+        all
+    }
+
+    /// Whether there is nothing to undo.
+    pub(super) fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+
+    /// The repositories the steps restore, each once, in step order, joined by `, `.
+    pub(super) fn named(&self) -> String {
+        let mut named: Vec<&str> = Vec::new();
+        for name in &self.repositories {
+            if !named.contains(&name.as_str()) {
+                named.push(name);
+            }
+        }
+        named.join(", ")
+    }
 }
 
 /// What a session's branch settings apply to.

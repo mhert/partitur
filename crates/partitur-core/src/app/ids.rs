@@ -55,6 +55,10 @@ pub(super) enum GitOwner {
     ApprovalCheck,
     /// The git work of an approval of a proposed split.
     Approve,
+    /// The undo of what a create or an approval made.
+    Undo,
+    /// The reading of what a delete sheet offers to remove.
+    CleanupCheck,
 }
 
 /// The last id drawn of each kind of request, and the owners of the files and git requests not

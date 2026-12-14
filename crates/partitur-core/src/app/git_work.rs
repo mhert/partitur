@@ -2,7 +2,7 @@
 //! asked for it.
 //!
 //! A request queued at the git port that no component owns yet is recorded here as the [`Work`]
-//! it serves: the undo, the Env card's reading, the cleanup and remove checks and the remove.
+//! it serves: the Env card's reading, and the remove check and the remove after a delete.
 //! When its [`GitEvent`](crate::GitEvent) arrives, [`GitWork::take`] hands that work back, so
 //! the answer reaches the surface that asked. An answer whose request is not recorded, because
 //! nothing waits for it any more, takes nothing and is ignored. Which repositories a request
@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use super::cleanup::Removal;
+use super::workspaces::sheet::Removal;
 use crate::ids::{GitRequestId, ProjectId, SessionId};
 
 #[cfg(test)]
@@ -20,11 +20,6 @@ mod tests;
 /// What a queued git request was made for, so its answer reaches the surface that asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Work {
-    /// Undoing what a create or an approval made; a failure is reported.
-    Undo {
-        /// The name of the repository each step restores, in step order.
-        repositories: Vec<String>,
-    },
     /// Reading the repository of `session`, which works in `folder`, for the Env tab's Git
     /// card. The answer goes to the card only while it is the session's latest reading.
     EnvCheck {
@@ -32,12 +27,6 @@ pub(super) enum Work {
         session: SessionId,
         /// The folder the session works in.
         folder: PathBuf,
-    },
-    /// Reading what the delete sheet of `session` offers to remove. The answer goes to the
-    /// sheet only while it still waits for this request.
-    CleanupCheck {
-        /// The top-level session whose delete sheet asked.
-        session: SessionId,
     },
     /// Reading a repository again when a delete removes what the user checked there, so the
     /// removal is planned from its current state; `removal` is what the sheet showed.
@@ -76,17 +65,15 @@ impl GitWork {
             Work::Remove {
                 project: removing, ..
             } => removing == project,
-            _ => false,
+            Work::EnvCheck { .. } => false,
         })
     }
 
-    /// Whether a reading for the Env tab's Git card or the delete sheet of `session` is in
-    /// flight.
+    /// Whether a reading for the Env tab's Git card of `session` is in flight.
     #[cfg(test)]
     pub(super) fn reads_for(&self, session: &SessionId) -> bool {
-        self.pending.values().any(|work| {
-            matches!(work, Work::EnvCheck { session: asked, .. } | Work::CleanupCheck { session: asked }
-                if asked == session)
-        })
+        self.pending
+            .values()
+            .any(|work| matches!(work, Work::EnvCheck { session: asked, .. } if asked == session))
     }
 }

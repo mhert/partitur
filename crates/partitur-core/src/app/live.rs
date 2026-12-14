@@ -31,7 +31,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use super::cleanup::Sheet;
 use super::context::ContextRead;
 use super::env_git::EnvGit;
 use super::scheduler::Generated;
@@ -135,9 +134,6 @@ pub(super) struct LiveSession {
     pub(super) configurations: HashMap<ProposalId, Vec<ProposedSettings>>,
     /// The latest git reading of the session, once the Env tab showed it.
     pub(super) env_git: Option<EnvGit>,
-    /// The cleanup lines of the latest delete sheet of the top-level session, as far as git
-    /// has answered.
-    pub(super) cleanup: Option<Sheet>,
     /// The files the session's first prompt and its Env tab draw on, as the latest read that
     /// arrived found them.
     pub(super) context: Option<SessionContext>,

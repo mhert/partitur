@@ -2,10 +2,11 @@
 
 use super::*;
 
-/// An undo restoring the repository `api`.
-fn undo() -> Work {
-    Work::Undo {
-        repositories: vec!["api".into()],
+/// A removal in the repository `api`.
+fn remove() -> Work {
+    Work::Remove {
+        project: ProjectId::new(),
+        repository: "api".into(),
     }
 }
 
@@ -19,13 +20,15 @@ fn a_request_nothing_waits_for_takes_nothing() {
 #[test]
 fn a_recorded_request_hands_its_work_back_once() {
     let mut work = GitWork::default();
-    let reading = Work::CleanupCheck {
+    let reading = Work::EnvCheck {
         session: SessionId::new(),
+        folder: PathBuf::from("/p/api"),
     };
+    let removal = remove();
     work.record(GitRequestId(1), reading.clone());
-    work.record(GitRequestId(2), undo());
+    work.record(GitRequestId(2), removal.clone());
 
-    assert_eq!(work.take(GitRequestId(2)), Some(undo()));
+    assert_eq!(work.take(GitRequestId(2)), Some(removal));
     assert_eq!(work.take(GitRequestId(2)), None);
     assert_eq!(work.take(GitRequestId(1)), Some(reading));
 }
@@ -33,7 +36,7 @@ fn a_recorded_request_hands_its_work_back_once() {
 #[test]
 fn the_readings_for_a_session_are_found() {
     let mut work = GitWork::default();
-    let (shown, deleted, other) = (SessionId::new(), SessionId::new(), SessionId::new());
+    let (shown, also, other) = (SessionId::new(), SessionId::new(), SessionId::new());
     work.record(
         GitRequestId(101),
         Work::EnvCheck {
@@ -43,12 +46,14 @@ fn the_readings_for_a_session_are_found() {
     );
     work.record(
         GitRequestId(102),
-        Work::CleanupCheck {
-            session: deleted.clone(),
+        Work::EnvCheck {
+            session: also.clone(),
+            folder: PathBuf::from("/p/web"),
         },
     );
+    work.record(GitRequestId(103), remove());
 
     assert!(work.reads_for(&shown));
-    assert!(work.reads_for(&deleted));
+    assert!(work.reads_for(&also));
     assert!(!work.reads_for(&other));
 }

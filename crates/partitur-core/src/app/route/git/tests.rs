@@ -5,18 +5,28 @@ use std::path::{Path, PathBuf};
 use crate::app::git_work::Work;
 use crate::app::test_support::{fixture, next_git_id};
 use crate::git::{GitError, GitQuery, GitStep};
-use crate::ids::{GitRequestId, SessionId};
+use crate::ids::{GitRequestId, ProjectId, SessionId};
 
 /// The id drawn right after `request`.
 fn after(request: GitRequestId) -> GitRequestId {
     GitRequestId(request.0 + 1)
 }
 
-/// A reading for the delete sheet of a session. The variant is an arbitrary read-only work,
-/// chosen only as an example.
+/// A reading for the Env tab's Git card of a session. The variant is an arbitrary read-only
+/// work, chosen only as an example.
 fn reading() -> Work {
-    Work::CleanupCheck {
+    Work::EnvCheck {
         session: SessionId::new(),
+        folder: PathBuf::from("/p/api"),
+    }
+}
+
+/// A removal in the repository `api`. The variant is an arbitrary changing work, chosen only
+/// as an example.
+fn removal() -> Work {
+    Work::Remove {
+        project: ProjectId::new(),
+        repository: "api".into(),
     }
 }
 
@@ -56,12 +66,7 @@ fn a_run_the_port_refuses_is_not_remembered() {
     let before = next_git_id(&mut fixture.app);
     fixture.git.refuse_next_request();
 
-    let refused = fixture.app.git_run(
-        Work::Undo {
-            repositories: vec!["api".into()],
-        },
-        vec![delete_in(&api)],
-    );
+    let refused = fixture.app.git_run(removal(), vec![delete_in(&api)]);
 
     let Err(GitError::Unavailable(_)) = refused else {
         panic!("expected the port to refuse the run: {refused:?}");
@@ -97,12 +102,7 @@ fn a_run_the_port_accepts_keeps_the_repositories_busy_until_its_event() {
 
     let request = fixture
         .app
-        .git_run(
-            Work::Undo {
-                repositories: vec!["api".into()],
-            },
-            vec![delete_in(&api)],
-        )
+        .git_run(removal(), vec![delete_in(&api)])
         .unwrap_or_else(|error| panic!("expected the port to accept the run: {error}"));
 
     assert!(fixture.app.git_queue.is_busy(&api));
@@ -123,12 +123,7 @@ fn a_refused_request_leaves_no_owner() {
         .app
         .git_query(reading(), vec![GitQuery::Inspect(api.clone())]);
     fixture.git.refuse_next_request();
-    let _ = fixture.app.git_run(
-        Work::Undo {
-            repositories: vec!["api".into()],
-        },
-        vec![delete_in(&api)],
-    );
+    let _ = fixture.app.git_run(removal(), vec![delete_in(&api)]);
 
     assert!(fixture.app.ids.owns_no_git());
 }

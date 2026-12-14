@@ -11,5 +11,6 @@ mod review;
 mod settings_dialog;
 mod split;
 mod updates;
+mod workspaces;
 
 pub(super) use prompt_drafts::saved as saved_drafts;

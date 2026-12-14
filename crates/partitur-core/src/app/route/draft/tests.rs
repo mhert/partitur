@@ -2045,8 +2045,9 @@ fn keep_busy(fixture: &mut Fixture, repository: &Path) {
     fixture
         .app
         .git_run(
-            Work::Undo {
-                repositories: vec!["api".into()],
+            Work::Remove {
+                project: ProjectId::new(),
+                repository: "api".into(),
             },
             vec![step],
         )
