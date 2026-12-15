@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use crate::app::scheduler::Generated;
+use crate::app::generated::Generated;
 use crate::app::test_support::{
     Family, Fixture, answer_files, family, prompts, read_request, select, send, status,
 };

@@ -10,7 +10,7 @@
 //! decision approves the child's gate or asks for changes, and a prompt answers its question;
 //! either is recorded as the orchestrator's.
 
-use super::scheduler::{Generated, NO_FINAL_MESSAGE};
+use super::generated::{Generated, NO_FINAL_MESSAGE};
 use super::splits::checked_children;
 use super::transcripts::AfterLoad;
 use super::workflow::Closing;

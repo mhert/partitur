@@ -879,7 +879,7 @@ fn send_to_child_without_a_decision_is_refused_while_the_child_waits_at_its_gate
         before
     );
     assert_eq!(prompts(&fixture.backend, &child).len(), 1);
-    assert!(fixture.app.deferred_of(&child).is_none());
+    assert!(fixture.app.turns.deferred(&child).next().is_none());
     assert_eq!(status_of(&fixture, &child), Status::WaitingForYou);
 }
 

@@ -140,7 +140,7 @@
 //! belongs to is built for the files requests and for the git requests; every request at the git
 //! port belongs to a component, and a hold belongs to the queue.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -202,6 +202,7 @@ mod draft;
 mod env_cards;
 mod files_ask;
 mod folders;
+mod generated;
 mod git_ask;
 mod git_queue;
 mod ids;
@@ -222,7 +223,6 @@ mod review_flow;
 mod review_tab;
 mod reviews;
 mod route;
-mod scheduler;
 mod sessions;
 mod settings;
 pub(crate) mod settings_dialog;
@@ -245,6 +245,7 @@ mod workspaces;
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
 use draft::{Draft, Launch, WarmSession};
+use generated::Generated;
 pub use lookups::FilesAnswers;
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
@@ -252,7 +253,6 @@ use permissions::{PermissionCall, Permissions, Verdict, allowing_option, own_too
 use requests::{Request, Requests};
 pub use resume::RESUME_PROMPT;
 pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
-use scheduler::Generated;
 use splits::Approving;
 pub use splits::{Approval, ChildChoice};
 use standing::Standing;
@@ -1056,11 +1056,6 @@ impl App {
     /// Whether a model change of `session` waits for the agent's answer.
     fn effort_pending(&self, session: &SessionId) -> bool {
         self.agents.effort_pending(session)
-    }
-
-    /// The prompts Partitur deferred for `session`, oldest first; `None` when there are none.
-    fn deferred_of(&self, session: &SessionId) -> Option<&VecDeque<Generated>> {
-        self.turns.deferred(session)
     }
 
     /// Whether anything `App` keeps per session still mentions `session`: the session list, its
@@ -3196,6 +3191,7 @@ impl App {
 
     /// Whether a permission request of the session waits for an answer, as
     /// [`Standing::waits`] counts it.
+    #[cfg(test)]
     fn has_waiting_permission(&self, id: &SessionId) -> bool {
         self.standing().waits(id).permission
     }

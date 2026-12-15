@@ -15,7 +15,6 @@
     clippy::indexing_slicing
 )]
 
-use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -23,7 +22,7 @@ use tempfile::TempDir;
 
 use crate::GitEvent;
 use crate::Role;
-use crate::app::scheduler::Generated;
+use crate::app::generated::Generated;
 use crate::app::{App, AppError, Approval, ChildChoice};
 use crate::backend::AgentUpdate;
 use crate::backend::{
@@ -702,7 +701,7 @@ pub(crate) fn finish(fixture: &mut Fixture, child: &SessionId, answer: &str) {
 }
 
 pub(crate) fn deferred(app: &App, session: &SessionId) -> usize {
-    app.deferred_of(session).map_or(0, VecDeque::len)
+    app.turns.deferred(session).count()
 }
 
 pub(crate) fn status(app: &App, session: &SessionId) -> Status {
@@ -805,6 +804,11 @@ impl App {
     /// Whether no session has an undecided proposal.
     pub(crate) fn no_proposals(&self) -> bool {
         self.undecided.is_empty()
+    }
+
+    /// [`Standing::delegates`](crate::app::Standing::delegates).
+    pub(crate) fn delegates(&self, child: &SessionId) -> bool {
+        self.standing().delegates(child)
     }
 
     /// Whether no prompt is deferred for any session.
@@ -1107,9 +1111,8 @@ pub(crate) fn ended_with_question(fixture: &mut Fixture, child: &SessionId) {
 
 /// The children whose `child waits` prompts the orchestrator `parent` has queued, in order.
 pub(crate) fn queued_waits<'a>(app: &'a App, parent: &SessionId) -> Vec<&'a SessionId> {
-    app.deferred_of(parent)
-        .into_iter()
-        .flatten()
+    app.turns
+        .deferred(parent)
         .filter_map(|generated| match generated {
             Generated::ChildResult { child, state, .. } if state.waits.is_some() => Some(child),
             _ => None,

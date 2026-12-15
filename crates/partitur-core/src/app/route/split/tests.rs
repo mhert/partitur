@@ -6,14 +6,13 @@
     clippy::indexing_slicing
 )]
 
-use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
 
 use tempfile::TempDir;
 
 use crate::Role;
-use crate::app::scheduler::Generated;
+use crate::app::generated::Generated;
 use crate::app::{App, AppError};
 use crate::app::{Approval, ChildChoice};
 use crate::ids::ProposalId;
@@ -1498,7 +1497,7 @@ fn a_decision_starts_the_deferred_results_before_the_wake() {
     );
     assert_eq!(deferred(&fixture.app, &parent), 2);
     assert_eq!(
-        fixture.app.deferred_of(&parent).and_then(VecDeque::back),
+        fixture.app.turns.deferred(&parent).last(),
         Some(&Generated::Wake(children_started_prompt(&approved(
             &fixture.app,
             &parent,

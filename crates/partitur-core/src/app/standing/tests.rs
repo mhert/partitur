@@ -3,11 +3,14 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::app::generated::Generated;
 use crate::app::test_support::stored_session;
-use crate::ids::{PermissionId, ProjectId, ProposalId, QuestionId, ReviewId};
+use crate::archive::Archived;
+use crate::backend::{ChildOutcome, StopReason, TurnOrigin};
+use crate::ids::{PermissionId, ProjectId, ProposalId, QuestionId, RepositoryId, ReviewId};
 use crate::project::Project;
 use crate::review::ReviewState;
-use crate::session::Fold;
+use crate::session::{Fold, Role, Scope};
 use crate::workflow::{WorkflowEvent, apply};
 
 /// Everything a session can wait for, one at a time.
@@ -62,8 +65,39 @@ impl World {
         let mut session = stored_session(&project, "standing", 1);
         session.status = status;
         let id = session.id.clone();
+        self.sessions.add_project(project);
         self.sessions.add(session);
         id
+    }
+
+    /// Adds an orchestrator that is idle and a child of it in `api` that waits for you at a
+    /// gate, a wait its orchestrator heard of; returns the orchestrator and the child.
+    fn family(&mut self) -> (SessionId, SessionId) {
+        let parent = self.add(Status::Idle);
+        self.change(&parent, |orchestrator| {
+            orchestrator.role = Role::Orchestrator;
+        });
+        let child = self.add(Status::WaitingForYou);
+        self.change(&child, |spawned| {
+            spawned.role = Role::Child {
+                parent: parent.clone(),
+            };
+            spawned.scope = Scope::Repository(RepositoryId::try_from("api").unwrap());
+        });
+        self.hold(&child, Hold::Gate);
+        self.mark_reported(&child);
+        (parent, child)
+    }
+
+    /// Marks the wait `session` waits for now as the one its orchestrator heard of.
+    fn mark_reported(&mut self, session: &SessionId) {
+        let mark = self.standing().wait_mark(session);
+        self.change(session, |reported| reported.wait_reported = mark);
+    }
+
+    /// Queues for `parent` the `child waits` prompt of `child`.
+    fn queue_wait(&mut self, parent: &SessionId, child: &SessionId) {
+        self.turns.defer(parent, child_result(child, true));
     }
 
     /// Makes `hold` of `session` wait.
@@ -107,6 +141,25 @@ impl World {
     /// Applies `change` to `session` through the repository.
     fn change(&mut self, session: &SessionId, change: impl FnOnce(&mut Session)) {
         self.sessions.update(session, change).unwrap();
+    }
+}
+
+/// A result of `child`'s turn, a `child waits` when `waits` is set.
+fn child_result(child: &SessionId, waits: bool) -> Generated {
+    Generated::ChildResult {
+        child: child.clone(),
+        repository: RepositoryId::try_from("api").unwrap(),
+        title: "standing".into(),
+        origin: TurnOrigin::Orchestrator,
+        outcome: ChildOutcome::Ended(StopReason::EndTurn),
+        text: "done".into(),
+        state: ChildState {
+            step: None,
+            waits: waits.then(|| ChildWait::Gate {
+                word: "checkpoint".into(),
+            }),
+        },
+        settings: None,
     }
 }
 
@@ -343,4 +396,464 @@ fn a_session_without_a_review_or_unknown_does_not_await_a_review() {
 
     assert!(!world.standing().awaits_review(&session));
     assert!(!world.standing().awaits_review(&SessionId::new()));
+}
+
+#[test]
+fn a_child_of_a_live_orchestrator_is_delegated() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+
+    assert!(world.standing().delegates(&child));
+}
+
+#[test]
+fn a_child_of_a_session_that_does_not_orchestrate_is_not_delegated() {
+    let mut world = World::default();
+    let (parent, child) = world.family();
+    world.change(&parent, |plain| plain.role = Role::Plain);
+
+    assert!(!world.standing().delegates(&child));
+}
+
+#[test]
+fn a_child_of_an_archived_orchestrator_is_not_delegated() {
+    let mut world = World::default();
+    let (parent, child) = world.family();
+    world.change(&parent, |archived| {
+        archived.archived = Some(Archived { at: 5 });
+    });
+
+    assert!(!world.standing().delegates(&child));
+}
+
+#[test]
+fn a_child_whose_orchestrator_is_gone_is_not_delegated() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    world.change(&child, |orphan| {
+        orphan.role = Role::Child {
+            parent: SessionId::new(),
+        };
+    });
+
+    assert!(!world.standing().delegates(&child));
+}
+
+#[test]
+fn a_session_without_a_parent_or_unknown_is_not_delegated() {
+    let mut world = World::default();
+    let (parent, _) = world.family();
+
+    assert!(!world.standing().delegates(&parent));
+    assert!(!world.standing().delegates(&SessionId::new()));
+}
+
+#[test]
+fn a_wait_whose_mark_was_reported_is_heard() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+
+    assert!(world.standing().wait_heard(&child));
+}
+
+#[test]
+fn a_wait_queued_for_the_parent_is_heard() {
+    let mut world = World::default();
+    let (parent, child) = world.family();
+    world.change(&child, |unreported| unreported.wait_reported = None);
+    assert!(!world.standing().wait_heard(&child));
+
+    world.queue_wait(&parent, &child);
+
+    assert!(world.standing().wait_heard(&child));
+}
+
+#[test]
+fn a_queued_result_without_a_wait_or_a_wait_of_another_child_is_not_heard() {
+    let mut world = World::default();
+    let (parent, child) = world.family();
+    world.change(&child, |unreported| unreported.wait_reported = None);
+
+    world.turns.defer(&parent, child_result(&child, false));
+    world.queue_wait(&parent, &SessionId::new());
+
+    assert!(!world.standing().wait_heard(&child));
+}
+
+#[test]
+fn a_wait_whose_reported_mark_is_an_older_one_is_not_heard() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    world.change(&child, |older| {
+        older.wait_reported = Some(WaitMark::Gate { since: 1 });
+    });
+
+    assert!(!world.standing().wait_heard(&child));
+}
+
+#[test]
+fn an_unknown_session_hears_of_no_wait() {
+    let world = World::default();
+
+    assert!(!world.standing().wait_heard(&SessionId::new()));
+}
+
+#[test]
+fn a_child_at_a_gate_or_with_a_question_open_waits_for_its_orchestrator() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    assert!(world.standing().waits_for_orchestrator(&child));
+
+    world.change(&child, |asked| {
+        asked.workflow = None;
+        asked.question = Some(QuestionId::new());
+    });
+    world.mark_reported(&child);
+
+    assert!(world.standing().waits_for_orchestrator(&child));
+}
+
+#[test]
+fn a_child_not_waiting_for_you_does_not_wait_for_its_orchestrator() {
+    for status in STATUSES
+        .into_iter()
+        .filter(|status| *status != Status::WaitingForYou)
+    {
+        let mut world = World::default();
+        let (_, child) = world.family();
+        world.change(&child, |changed| changed.status = status);
+
+        assert!(
+            !world.standing().waits_for_orchestrator(&child),
+            "{status:?}"
+        );
+    }
+}
+
+#[test]
+fn a_child_with_neither_a_gate_nor_a_question_open_does_not_wait_for_its_orchestrator() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    world.change(&child, |free| free.workflow = None);
+    world.mark_reported(&child);
+
+    assert!(!world.standing().waits_for_orchestrator(&child));
+}
+
+#[test]
+fn a_child_with_a_review_open_does_not_wait_for_its_orchestrator() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    world.hold(&child, Hold::Review);
+
+    assert!(!world.standing().waits_for_orchestrator(&child));
+}
+
+#[test]
+fn a_child_its_parent_does_not_decide_for_does_not_wait_for_it() {
+    let mut world = World::default();
+    let (parent, child) = world.family();
+    world.change(&parent, |archived| {
+        archived.archived = Some(Archived { at: 5 });
+    });
+
+    assert!(!world.standing().waits_for_orchestrator(&child));
+}
+
+#[test]
+fn a_child_whose_wait_was_not_heard_does_not_wait_for_its_orchestrator() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    world.change(&child, |unreported| unreported.wait_reported = None);
+
+    assert!(!world.standing().waits_for_orchestrator(&child));
+}
+
+#[test]
+fn a_child_with_a_permission_request_waiting_does_not_wait_for_its_orchestrator() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    world.hold(&child, Hold::Permission);
+
+    assert!(!world.standing().waits_for_orchestrator(&child));
+}
+
+#[test]
+fn an_unknown_session_does_not_wait_for_an_orchestrator() {
+    let world = World::default();
+
+    assert!(!world.standing().waits_for_orchestrator(&SessionId::new()));
+}
+
+#[test]
+fn the_delegated_sessions_are_those_that_wait_for_their_orchestrator() {
+    let mut world = World::default();
+    let (parent, child) = world.family();
+    let other = world.add(Status::WaitingForYou);
+    world.change(&other, |sibling| {
+        sibling.role = Role::Child {
+            parent: parent.clone(),
+        };
+    });
+    world.hold(&other, Hold::Gate);
+
+    assert_eq!(world.standing().delegated(), HashSet::from([child]));
+}
+
+#[test]
+fn the_wait_mark_is_the_open_question_before_the_open_gate() {
+    let mut world = World::default();
+    let session = world.add(Status::WaitingForYou);
+    assert_eq!(world.standing().wait_mark(&session), None);
+
+    world.hold(&session, Hold::Gate);
+    assert_eq!(
+        world.standing().wait_mark(&session),
+        Some(WaitMark::Gate { since: 100 })
+    );
+
+    let question = QuestionId::new();
+    world.change(&session, |asked| asked.question = Some(question.clone()));
+    assert_eq!(
+        world.standing().wait_mark(&session),
+        Some(WaitMark::Question(question))
+    );
+    assert_eq!(world.standing().wait_mark(&SessionId::new()), None);
+}
+
+#[test]
+fn a_session_holding_nothing_in_an_open_project_is_not_parked() {
+    let mut world = World::default();
+    let session = world.add(Status::Idle);
+
+    assert!(!world.standing().parked(&session).unwrap());
+}
+
+#[test]
+fn a_closed_project_or_an_archive_mark_alone_parks_a_session() {
+    let mut world = World::default();
+    let closed = world.add(Status::Idle);
+    let project = world.sessions.get(&closed).unwrap().project.clone();
+    world
+        .sessions
+        .update_project(&project, |shut| shut.closed = true);
+    let archived = world.add(Status::Idle);
+    world.change(&archived, |marked| {
+        marked.archived = Some(Archived { at: 5 });
+    });
+
+    assert!(world.standing().parked(&closed).unwrap());
+    assert!(world.standing().parked(&archived).unwrap());
+}
+
+#[test]
+fn a_gate_a_question_or_a_review_alone_parks_a_session_and_no_other_hold() {
+    for hold in HOLDS {
+        let mut world = World::default();
+        let session = world.add(Status::Idle);
+        world.hold(&session, hold);
+
+        assert_eq!(
+            world.standing().parked(&session).unwrap(),
+            matches!(hold, Hold::Gate | Hold::Question | Hold::Review),
+            "{hold:?}"
+        );
+    }
+}
+
+#[test]
+fn parked_answers_unknown_session_before_it_looks_for_the_project() {
+    let world = World::default();
+    let unknown = SessionId::new();
+
+    assert!(matches!(
+        world.standing().parked(&unknown),
+        Err(AppError::UnknownSession(id)) if id == unknown
+    ));
+}
+
+#[test]
+fn parked_answers_unknown_project_for_a_session_whose_project_is_gone() {
+    let mut world = World::default();
+    let orphan = stored_session(
+        &Project {
+            id: ProjectId::new(),
+            root: PathBuf::from("/work/gone"),
+            name: "gone".into(),
+            repositories: Vec::new(),
+            instruction_files: Vec::new(),
+            closed: false,
+            fold: Fold::Open,
+        },
+        "orphan",
+        1,
+    );
+    let (session, project) = (orphan.id.clone(), orphan.project.clone());
+    world.sessions.add(orphan);
+
+    assert!(matches!(
+        world.standing().parked(&session),
+        Err(AppError::UnknownProject(id)) if id == project
+    ));
+    assert!(matches!(
+        world.standing().may_start_generated(&session),
+        Err(AppError::UnknownProject(id)) if id == project
+    ));
+    world.change(&session, |running| running.status = Status::Running);
+    assert!(!world.standing().may_start_generated(&session).unwrap());
+}
+
+#[test]
+fn a_generated_prompt_starts_a_turn_of_a_free_session_with_nothing_deferred() {
+    let mut world = World::default();
+    let session = world.add(Status::Idle);
+
+    assert!(world.standing().may_start_generated(&session).unwrap());
+}
+
+#[test]
+fn a_session_in_a_turn_parked_or_with_a_prompt_deferred_takes_no_generated_prompt() {
+    let mut world = World::default();
+    let running = world.add(Status::Running);
+    let parked = world.add(Status::Idle);
+    world.hold(&parked, Hold::Question);
+    let queued = world.add(Status::Idle);
+    world.turns.defer(&queued, Generated::Wake("first".into()));
+
+    for session in [running, parked, queued] {
+        assert!(!world.standing().may_start_generated(&session).unwrap());
+    }
+}
+
+#[test]
+fn may_start_generated_answers_unknown_session_for_an_unknown_one() {
+    let world = World::default();
+    let unknown = SessionId::new();
+
+    assert!(matches!(
+        world.standing().may_start_generated(&unknown),
+        Err(AppError::UnknownSession(id)) if id == unknown
+    ));
+}
+
+#[test]
+fn a_waiting_child_whose_wait_was_not_reported_is_an_unreported_wait() {
+    let mut world = World::default();
+    let (parent, child) = world.family();
+    world.change(&child, |unreported| unreported.wait_reported = None);
+
+    assert_eq!(world.standing().unreported_waits(&parent), vec![child]);
+}
+
+#[test]
+fn each_filter_alone_keeps_a_child_from_the_unreported_waits() {
+    type Change = fn(&mut World, &SessionId, &SessionId);
+    let changes: [(&str, Change); 6] = [
+        ("another parent", |world, _, child| {
+            world.change(child, |moved| {
+                moved.role = Role::Child {
+                    parent: SessionId::new(),
+                };
+            });
+        }),
+        ("not waiting for you", |world, _, child| {
+            world.change(child, |done| done.status = Status::Done);
+        }),
+        ("in a turn", |world, _, child| {
+            world.hold(child, Hold::Permission);
+        }),
+        ("no wait", |world, _, child| {
+            world.change(child, |free| free.workflow = None);
+        }),
+        ("reported", |world, _, child| world.mark_reported(child)),
+        ("queued", |world, parent, child| {
+            world.queue_wait(parent, child);
+        }),
+    ];
+    for (name, change) in changes {
+        let mut world = World::default();
+        let (parent, child) = world.family();
+        world.change(&child, |unreported| unreported.wait_reported = None);
+
+        change(&mut world, &parent, &child);
+
+        assert!(
+            world.standing().unreported_waits(&parent).is_empty(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_turn_that_ended_with_nothing_open_reports() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    world.change(&child, |free| free.workflow = None);
+
+    assert!(!world.standing().reports_nothing(&child, true));
+}
+
+#[test]
+fn a_turn_that_ended_at_a_gate_or_with_a_question_reports_only_to_an_orchestrator() {
+    for hold in [Hold::Gate, Hold::Question] {
+        let mut world = World::default();
+        let (parent, child) = world.family();
+        world.change(&child, |free| free.workflow = None);
+        world.hold(&child, hold);
+        assert!(!world.standing().reports_nothing(&child, true), "{hold:?}");
+
+        world.change(&parent, |plain| plain.role = Role::Plain);
+
+        assert!(world.standing().reports_nothing(&child, true), "{hold:?}");
+    }
+}
+
+#[test]
+fn a_turn_that_ended_with_a_review_open_reports_nothing_even_to_an_orchestrator() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    world.hold(&child, Hold::Review);
+
+    assert!(world.standing().reports_nothing(&child, true));
+}
+
+#[test]
+fn a_failed_turn_reports_whatever_is_open() {
+    let mut world = World::default();
+    let (parent, child) = world.family();
+    world.hold(&child, Hold::Question);
+    world.hold(&child, Hold::Review);
+    world.change(&parent, |plain| plain.role = Role::Plain);
+
+    assert!(!world.standing().reports_nothing(&child, false));
+}
+
+#[test]
+fn the_state_of_a_child_names_its_step_and_its_open_gate() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+
+    let state = world.standing().child_state(&child, None).unwrap();
+
+    assert!(state.step.is_some());
+    assert!(matches!(state.waits, Some(ChildWait::Gate { .. })));
+}
+
+#[test]
+fn the_state_of_a_child_without_a_workflow_and_with_a_question_but_no_transcript_is_empty() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    world.change(&child, |asked| {
+        asked.workflow = None;
+        asked.question = Some(QuestionId::new());
+    });
+
+    assert_eq!(
+        world.standing().child_state(&child, None).unwrap(),
+        ChildState::default()
+    );
+    assert!(matches!(
+        world.standing().child_state(&SessionId::new(), None),
+        Err(AppError::UnknownSession(_))
+    ));
 }

@@ -26,9 +26,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use super::generated::Generated;
 use super::ids::Ids;
 use super::peers::PeerRead;
-use super::scheduler::Generated;
 use crate::backend::{ChildOutcome, TurnOrigin};
 use crate::ids::{ProjectId, SessionId};
 use crate::record::TranscriptRecord;

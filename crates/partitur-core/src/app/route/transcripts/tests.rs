@@ -586,7 +586,7 @@ fn a_report_reads_the_childs_turn_as_it_ended_not_the_prompt_after_it() {
         .app
         .deliver(
             &child,
-            crate::app::scheduler::Generated::FromOrchestrator("next".into()),
+            crate::app::generated::Generated::FromOrchestrator("next".into()),
         )
         .unwrap();
 
@@ -1119,7 +1119,7 @@ fn a_report_reads_what_the_child_got_while_its_load_was_on_its_way() {
         .app
         .deliver(
             &child,
-            crate::app::scheduler::Generated::FromOrchestrator("next".into()),
+            crate::app::generated::Generated::FromOrchestrator("next".into()),
         )
         .unwrap();
     assert!(prompts(&fixture.backend, &parent).is_empty());

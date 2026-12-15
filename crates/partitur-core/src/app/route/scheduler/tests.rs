@@ -6,7 +6,7 @@
 )]
 
 use crate::Role;
-use crate::app::scheduler::{Generated, final_message};
+use crate::app::generated::{Generated, final_message};
 use crate::app::{App, AppError};
 use crate::backend::{AgentUpdate, ChildState, ChildWait, SessionFailure};
 use crate::transcript::Transcript;
@@ -25,7 +25,6 @@ use crate::tool_call::ToolRole;
 use crate::transcript::Entry;
 use crate::workflow::bmad_v6_12;
 
-use super::super::tests::load_request;
 use crate::app::test_support::{
     CHECKPOINT, Family, Fixture, GATE_FOOTER, api_proposal, ask_merge_or_pr, at_task_four,
     attached_child, attached_session, build_plan_gate, call_decide, call_propose_title,
@@ -36,6 +35,7 @@ use crate::app::test_support::{
     turn_at_build_plan, two_children, unattached_child,
 };
 use crate::app::test_support::{select, settle_store};
+use crate::app::tests::load_request;
 
 #[test]
 fn generated_prompts_are_recorded_by_their_kind_and_sent_as_written() {

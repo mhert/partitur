@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use super::scheduler::Generated;
+use super::generated::Generated;
 use crate::backend::TurnOrigin;
 use crate::ids::SessionId;
 
@@ -130,12 +130,12 @@ impl Turns {
             .is_some_and(|turn| turn.stopped)
     }
 
-    /// The prompts deferred for `session`, oldest first; `None` when there are none.
-    pub(super) fn deferred(&self, session: &SessionId) -> Option<&VecDeque<Generated>> {
+    /// The prompts deferred for `session`, oldest first; empty when there are none.
+    pub(super) fn deferred(&self, session: &SessionId) -> impl Iterator<Item = &Generated> {
         self.by_session
             .get(session)
-            .map(|turn| &turn.deferred)
-            .filter(|queue| !queue.is_empty())
+            .into_iter()
+            .flat_map(|turn| turn.deferred.iter())
     }
 
     /// Whether `session` has an entry here.

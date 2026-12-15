@@ -1,25 +1,31 @@
-//! Where a session stands: whether it is in a turn, what it waits for, and what a finished turn
-//! of it leaves. Each is a pure query over shared references to the sessions, their permission
-//! requests, their undecided proposals and the state of their turns; the router builds a
-//! [`Standing`] where it asks one of them.
+//! Where a session stands: whether it is in a turn, what it waits for, what a finished turn
+//! of it leaves, whether its orchestrator decides for it, whether it takes a generated prompt
+//! now and what the end of its turn reports. Each is a pure query over shared references to the
+//! sessions, their permission requests, their undecided proposals and the state of their turns;
+//! the router builds a [`Standing`] where it asks one of them.
+
+use std::collections::HashSet;
 
 use crate::app::AppError;
+use crate::app::generated::is_wait_of;
 use crate::app::permissions::Permissions;
 use crate::app::reviews;
 use crate::app::sessions::Sessions;
 use crate::app::turns::Turns;
 use crate::app::undecided::Undecided;
-use crate::ids::SessionId;
+use crate::backend::{ChildState, ChildWait};
+use crate::ids::{ProjectId, SessionId};
+use crate::project::Project;
 use crate::review::OpenReview;
-use crate::session::{Session, Status};
-use crate::workflow::{GateKind, ModuleId};
+use crate::session::{Session, Status, WaitMark};
+use crate::transcript::Transcript;
+use crate::workflow::{self, GateKind, ModuleId};
 
 /// The components the rules about where a session stands read.
 pub(super) struct Standing<'a> {
     sessions: &'a Sessions,
     permissions: &'a Permissions,
     undecided: &'a Undecided,
-    #[expect(dead_code, reason = "no rule of the standing reads the turns yet")]
     turns: &'a Turns,
 }
 
@@ -69,6 +75,17 @@ impl<'a> Standing<'a> {
         self.sessions
             .get(id)
             .ok_or_else(|| AppError::UnknownSession(id.clone()))
+    }
+
+    /// The project `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownProject`] when no project has this id.
+    fn project(&self, id: &ProjectId) -> Result<&'a Project, AppError> {
+        self.sessions
+            .project(id)
+            .ok_or_else(|| AppError::UnknownProject(id.clone()))
     }
 
     /// Whether the session is in a turn: [`Running`](Status::Running), or
@@ -166,6 +183,171 @@ impl<'a> Standing<'a> {
             && !waits.question
             && !waits.proposal
             && !waits.permission
+    }
+
+    /// Where `child` stands in its workflow: the step of its tree cell, `None` without a
+    /// workflow, and what it waits for: its open question, taken from `transcript`, the child's
+    /// transcript as far as the caller wants it read, or else its open gate, named by the gate's
+    /// word; `None` when neither is open.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no such session exists.
+    pub(super) fn child_state(
+        &self,
+        child: &SessionId,
+        transcript: Option<&Transcript>,
+    ) -> Result<ChildState, AppError> {
+        let session = self.session(child)?;
+        let step = session
+            .workflow
+            .as_ref()
+            .map(|status| workflow::step_cell(status).label);
+        let question = match session.question.clone() {
+            Some(open) => transcript
+                .and_then(Transcript::open_question)
+                .filter(|(id, _)| **id == open)
+                .map(|(_, question)| ChildWait::Question(question.clone())),
+            None => None,
+        };
+        let waits = question.or_else(|| {
+            self.gate_open(child).map(|(module, kind)| ChildWait::Gate {
+                word: workflow::gate_texts(module, &kind).word.to_owned(),
+            })
+        });
+        Ok(ChildState { step, waits })
+    }
+
+    /// Whether `child` has an orchestrator to decide its gates and answer its questions: its
+    /// parent exists, is an orchestrator and is not archived.
+    pub(super) fn delegates(&self, child: &SessionId) -> bool {
+        self.session(child)
+            .ok()
+            .and_then(|session| session.role.parent())
+            .and_then(|parent| self.session(parent).ok())
+            .is_some_and(|parent| parent.role.is_orchestrator() && parent.archived.is_none())
+    }
+
+    /// Whether `session` waits for its orchestrator rather than for the user: it waits for
+    /// you at a gate or with a question open, its orchestrator
+    /// [decides for it](Self::delegates) and [hears of the wait](Self::wait_heard), and no
+    /// permission request of it waits, which stays the user's to answer. A session with a
+    /// review open waits for the user, whose decision it is.
+    pub(super) fn waits_for_orchestrator(&self, session: &SessionId) -> bool {
+        self.session(session)
+            .is_ok_and(|waiting| waiting.status == Status::WaitingForYou)
+            && (self.gate_open(session).is_some() || self.question_open(session))
+            && self.review_open(session).is_none()
+            && self.delegates(session)
+            && self.wait_heard(session)
+            && !self.permissions.any_of(session)
+    }
+
+    /// Whether the orchestrator of `child` heard, or will hear, of what the child waits for
+    /// now: its last `child waits` told of this very wait, or one is queued for it. A child
+    /// whose report failed, at start for instance, keeps its wait for the user instead.
+    fn wait_heard(&self, child: &SessionId) -> bool {
+        self.session(child).is_ok_and(|session| {
+            self.wait_mark(child) == session.wait_reported
+                || session.role.parent().is_some_and(|parent| {
+                    self.turns
+                        .deferred(parent)
+                        .any(|generated| is_wait_of(generated, child))
+                })
+        })
+    }
+
+    /// The sessions that [wait for their orchestrator](Self::waits_for_orchestrator).
+    pub(super) fn delegated(&self) -> HashSet<SessionId> {
+        self.sessions
+            .all()
+            .iter()
+            .map(|session| &session.id)
+            .filter(|session| self.waits_for_orchestrator(session))
+            .cloned()
+            .collect()
+    }
+
+    /// The children of `orchestrator` that wait and were not reported yet: each is not in a
+    /// turn, waits for you with a gate or a question open, and its wait is neither the one
+    /// whose `child waits` last started a turn of the orchestrator nor already queued for it.
+    pub(super) fn unreported_waits(&self, orchestrator: &SessionId) -> Vec<SessionId> {
+        self.sessions
+            .all()
+            .iter()
+            .filter(|child| {
+                child.role.parent() == Some(orchestrator) && child.status == Status::WaitingForYou
+            })
+            .filter(|child| self.in_turn(&child.id).is_ok_and(|busy| !busy))
+            .filter(|child| {
+                let mark = self.wait_mark(&child.id);
+                mark.is_some() && mark != child.wait_reported
+            })
+            .filter(|child| {
+                !self
+                    .turns
+                    .deferred(orchestrator)
+                    .any(|generated| is_wait_of(generated, &child.id))
+            })
+            .map(|child| child.id.clone())
+            .collect()
+    }
+
+    /// The mark of what `child` waits for now: its open question, or else its open gate;
+    /// `None` when neither is open or the child does not exist.
+    pub(super) fn wait_mark(&self, child: &SessionId) -> Option<WaitMark> {
+        let session = self.session(child).ok()?;
+        if let Some(question) = &session.question {
+            return Some(WaitMark::Question(question.clone()));
+        }
+        let gate = session.workflow.as_ref()?.gate.as_ref()?;
+        Some(WaitMark::Gate { since: gate.since })
+    }
+
+    /// Whether the session takes no generated prompt for now: its project is closed, the
+    /// session is archived, it waits at a gate of its own, or it has a question or a review
+    /// open. Its generated prompts wait until it is reopened or restored, or its gate was
+    /// decided, its question answered or dismissed or its review decided: a child result would
+    /// otherwise drive an orchestrator past its gate, a follow-up would drive a child past the
+    /// gate or question its orchestrator is about to decide, or past the review the user is
+    /// about to decide, and a turn either started could supersede the question and lose the
+    /// pending answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no such session exists and
+    /// [`AppError::UnknownProject`] when its project does not exist.
+    pub(super) fn parked(&self, session: &SessionId) -> Result<bool, AppError> {
+        let parked = self.session(session)?;
+        Ok(self.project(&parked.project)?.closed
+            || parked.archived.is_some()
+            || self.gate_open(session).is_some()
+            || parked.question.is_some()
+            || self.review_open(session).is_some())
+    }
+
+    /// Whether a generated prompt may start a turn of the session now: it is not
+    /// [in a turn](Self::in_turn), it is not [parked](Self::parked), and no older generated
+    /// prompt waits for it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no such session exists and
+    /// [`AppError::UnknownProject`] when its project does not exist.
+    pub(super) fn may_start_generated(&self, session: &SessionId) -> Result<bool, AppError> {
+        let nothing_deferred = self.turns.deferred(session).next().is_none();
+        Ok(!self.in_turn(session)? && !self.parked(session)? && nothing_deferred)
+    }
+
+    /// Whether the end of a turn of `child`, a session with a parent and a repository scope,
+    /// reports nothing to the parent: the turn `ended` (did not fail) with a gate or a question
+    /// of the child open and no orchestrator that [decides for it](Self::delegates), or with a
+    /// review of the child open.
+    pub(super) fn reports_nothing(&self, child: &SessionId, ended: bool) -> bool {
+        ended
+            && (((self.gate_open(child).is_some() || self.question_open(child))
+                && !self.delegates(child))
+                || self.review_open(child).is_some())
     }
 }
 

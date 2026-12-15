@@ -893,7 +893,9 @@ fn a_sibling_never_reports_back() {
         proposer
             .fixture
             .app
-            .deferred_of(&proposer.session)
+            .turns
+            .deferred(&proposer.session)
+            .next()
             .is_none()
     );
 }

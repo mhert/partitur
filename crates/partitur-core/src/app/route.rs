@@ -11,6 +11,7 @@ mod probes;
 mod prompt_drafts;
 mod reports;
 mod review;
+mod scheduler;
 mod settings_dialog;
 mod split;
 mod transcripts;

@@ -22,10 +22,7 @@ fn proposal(child: &SessionId, proposed: &str) -> Generated {
 
 /// The prompts deferred for `session`, oldest first.
 fn deferred(turns: &Turns, session: &SessionId) -> Vec<Generated> {
-    turns
-        .deferred(session)
-        .map(|queue| queue.iter().cloned().collect())
-        .unwrap_or_default()
+    turns.deferred(session).cloned().collect()
 }
 
 #[test]
@@ -33,7 +30,7 @@ fn an_unknown_session_reads_as_empty_and_taking_makes_no_entry() {
     let mut turns = Turns::default();
     let session = SessionId::new();
     assert!(!turns.was_stopped(&session));
-    assert!(turns.deferred(&session).is_none());
+    assert!(turns.deferred(&session).next().is_none());
     assert!(turns.take_origin(&session).is_none());
     assert!(turns.next(&session).is_none());
     assert!(turns.take_applied(&session).is_none());
@@ -86,6 +83,30 @@ fn defer_appends_in_arrival_order() {
 }
 
 #[test]
+fn deferred_is_empty_for_a_session_whose_entry_holds_no_prompt() {
+    let mut turns = Turns::default();
+    let session = SessionId::new();
+    turns.started(&session, TurnOrigin::User);
+
+    assert!(turns.holds(&session));
+    assert_eq!(turns.deferred(&session).count(), 0);
+}
+
+#[test]
+fn deferred_reads_the_prompts_of_its_own_session_only_in_arrival_order() {
+    let mut turns = Turns::default();
+    let (session, other) = (SessionId::new(), SessionId::new());
+    turns.defer(&session, wake("first"));
+    turns.defer(&other, wake("other"));
+    turns.defer(&session, wake("second"));
+
+    assert_eq!(
+        turns.deferred(&session).collect::<Vec<_>>(),
+        vec![&wake("first"), &wake("second")]
+    );
+}
+
+#[test]
 fn defer_replaces_the_prompt_it_supersedes_in_its_place() {
     let mut turns = Turns::default();
     let (session, child) = (SessionId::new(), SessionId::new());
@@ -108,7 +129,7 @@ fn next_takes_the_oldest_and_after_the_last_none_is_deferred_but_the_entry_stays
 
     assert_eq!(turns.next(&session), Some(wake("first")));
     assert_eq!(turns.next(&session), Some(wake("second")));
-    assert!(turns.deferred(&session).is_none());
+    assert!(turns.deferred(&session).next().is_none());
     assert_eq!(turns.next(&session), None);
     assert!(turns.holds(&session));
 }
@@ -194,7 +215,7 @@ fn forget_leaves_nothing_of_the_session_and_all_of_another() {
 
     assert!(!turns.holds(&session));
     assert!(!turns.was_stopped(&session));
-    assert!(turns.deferred(&session).is_none());
+    assert!(turns.deferred(&session).next().is_none());
     assert!(turns.take_applied(&session).is_none());
     assert!(turns.take_origin(&session).is_none());
     assert!(turns.holds(&other));

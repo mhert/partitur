@@ -13,7 +13,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::Role;
-use crate::app::scheduler::Generated;
+use crate::app::generated::Generated;
 use crate::app::test_support::{Guarded, app_and_files_on, app_on};
 use crate::app::test_support::{deferred, select};
 use crate::backend::{
