@@ -336,3 +336,120 @@ fn as_seen_reads_the_loaded_records_and_the_ones_seen_after() {
     );
     assert_eq!(as_seen(&records, 2, 2), None);
 }
+
+/// A read of a session titled `title`, answered through `reply`.
+fn peer_read(title: &str, reply: &Arc<RecordingReply>) -> PeerRead {
+    PeerRead::for_test(
+        title,
+        Arc::clone(reply) as Arc<dyn crate::tool_call::ToolReply>,
+    )
+}
+
+/// The title of the read `answered` hands back, `None` when it is not a read.
+fn read_title(answered: Answered) -> Option<String> {
+    match answered {
+        Answered::Read(read) => Some(read.title().to_owned()),
+        Answered::Transcript(_) | Answered::Stale => None,
+    }
+}
+
+#[test]
+fn a_read_is_answered_once_under_its_id_and_leaves_the_state_as_it_was() {
+    let reply = RecordingReply::new();
+    for state in 0..3 {
+        let mut transcripts = Transcripts::default();
+        let mut ids = Ids::new();
+        let a = session();
+        match state {
+            1 => {
+                loading(&mut transcripts, &mut ids, &a);
+            }
+            2 => transcripts.failed_load(&a),
+            _ => {}
+        }
+        let before = says(&transcripts, &a);
+
+        let ask = transcripts.read(a.clone(), project(), peer_read("a", &reply), &mut ids);
+
+        assert_eq!((ask.project, ask.session.clone()), (project(), a.clone()));
+        assert_eq!(says(&transcripts, &a), before);
+        assert_eq!(
+            read_title(transcripts.answered(ask.request, &a)),
+            Some("a".to_owned())
+        );
+        assert!(matches!(
+            transcripts.answered(ask.request, &a),
+            Answered::Stale
+        ));
+        assert_eq!(says(&transcripts, &a), before);
+    }
+}
+
+#[test]
+fn a_read_and_a_transcript_load_of_one_session_are_told_apart_by_id() {
+    let reply = RecordingReply::new();
+    for read_first in [true, false] {
+        let mut transcripts = Transcripts::default();
+        let mut ids = Ids::new();
+        let a = session();
+        let load = loading(&mut transcripts, &mut ids, &a);
+        transcripts.wait(&a, deliver("kept"));
+        let ask = transcripts.read(a.clone(), project(), peer_read("a", &reply), &mut ids);
+        assert_ne!(load, ask.request);
+
+        let answers = if read_first {
+            [ask.request, load]
+        } else {
+            [load, ask.request]
+        };
+        let mut told = Vec::new();
+        for request in answers {
+            told.push(match transcripts.answered(request, &a) {
+                Answered::Read(read) => format!("read {}", read.title()),
+                Answered::Transcript(arrived) => format!("transcript {}", arrived.waiting.len()),
+                Answered::Stale => "stale".to_owned(),
+            });
+        }
+        let expected = if read_first {
+            ["read a", "transcript 1"]
+        } else {
+            ["transcript 1", "read a"]
+        };
+        assert_eq!(told, expected);
+        assert_eq!(says(&transcripts, &a), (false, false, false, false));
+    }
+}
+
+#[test]
+fn forget_keeps_the_reads() {
+    let reply = RecordingReply::new();
+    let mut transcripts = Transcripts::default();
+    let mut ids = Ids::new();
+    let a = session();
+    let ask = transcripts.read(a.clone(), project(), peer_read("a", &reply), &mut ids);
+
+    assert!(transcripts.forget(&a).is_empty());
+
+    assert_eq!(
+        read_title(transcripts.answered(ask.request, &a)),
+        Some("a".to_owned())
+    );
+}
+
+#[test]
+fn an_id_nothing_waits_for_is_stale() {
+    let mut transcripts = Transcripts::default();
+    let mut ids = Ids::new();
+    let a = session();
+    let request = loading(&mut transcripts, &mut ids, &a);
+
+    assert!(matches!(
+        transcripts.answered(LoadId(99), &a),
+        Answered::Stale
+    ));
+    assert!(matches!(
+        transcripts.answered(request, &session()),
+        Answered::Stale
+    ));
+    assert_eq!(says(&transcripts, &a), (false, true, false, true));
+}

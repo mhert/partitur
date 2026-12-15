@@ -184,7 +184,7 @@ use crate::session::{
     ReportedWorkspace, Role, Scope, Session, Status, TitleSource, Workspace, split_skill,
 };
 use crate::settings::{GlobalSettings, ProjectSettings};
-use crate::store::{LoadId, Store, StoreCommand, StoreError, StoreEvent, StoreQueue};
+use crate::store::{Store, StoreCommand, StoreError, StoreEvent, StoreQueue};
 use crate::tool_call::{ToolCall, ToolReply};
 use crate::tool_notes::ToolNotes;
 use crate::transcript::Transcript;
@@ -246,7 +246,6 @@ use live::{LiveSession, owned};
 pub use lookups::FilesAnswers;
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
-use peers::PeerRead;
 use permissions::{PermissionCall, Permissions, Verdict, allowing_option, own_tool, verdict};
 use requests::{Request, Requests};
 pub use resume::RESUME_PROMPT;
@@ -446,8 +445,6 @@ pub struct App {
     clock: Box<dyn Clock>,
     /// The note of each session's proposal tools, shared with the tool server.
     tool_notes: ToolNotes,
-    /// The `read_session` calls whose loads are queued, by load; their answers are not kept.
-    reads: HashMap<LoadId, PeerRead>,
     /// Whether every session has its search file.
     search_indexed: bool,
     /// The readings of start commits and the `request_review` calls waiting for git.
@@ -643,7 +640,6 @@ impl App {
             lookups: lookups::Lookups::default(),
             clock,
             tool_notes: ToolNotes::default(),
-            reads: HashMap::new(),
             search_indexed: false,
             review_flow: review_flow::ReviewFlow::default(),
             workspace_reports: reported::WorkspaceReports::default(),
@@ -699,12 +695,15 @@ impl App {
                 request,
                 session,
                 records,
-            } => match self.reads.remove(&request) {
-                Some(read) => {
+            } => match self.transcripts.answered(request, &session) {
+                transcripts::Answered::Read(read) => {
                     self.answer_read(&session, read, records);
                     Ok(())
                 }
-                None => self.transcript_loaded(request, &session, records),
+                transcripts::Answered::Transcript(arrived) => {
+                    self.transcript_loaded(&session, arrived, records)
+                }
+                transcripts::Answered::Stale => Ok(()),
             },
         }
     }

@@ -9,16 +9,25 @@
 //! for the transcript, in the order it came. A loaded transcript gets every record at once; an
 //! unloaded or failed one gets none, and its next load reads them from the store.
 //!
-//! The answer to a load counts only when the session is loading under that id:
-//! [`Transcripts::arrived`] then hands back the records kept aside and what waited, and leaves
-//! the session unloaded while the router builds the transcript and puts it in with
-//! [`Transcripts::loaded`], or marks it [failed](Transcripts::failed_load). A failed transcript
-//! stays failed until something needs it again. The component never runs what waited: the
-//! router does, in order.
+//! A `read_session` call of a session that is not loaded waits here too, under a load id of its
+//! own: [`Transcripts::read`] draws it and returns the [`LoadAsk`], and leaves the session's
+//! own state as it was, so a read never satisfies or disturbs a transcript load, nor the other
+//! way round. The component is the only owner of load ids, and [`Transcripts::answered`] tells
+//! the answer to a load by its id: a read that waited for it, the awaited load of a transcript,
+//! or none of them. A read is looked up first.
+//!
+//! The answer to a transcript load counts only when the session is loading under that id: it
+//! then hands back the records kept aside and what waited ([`Arrived`]), and leaves the session
+//! unloaded while the router builds the transcript and puts it in with [`Transcripts::loaded`],
+//! or marks it [failed](Transcripts::failed_load). A failed transcript stays failed until
+//! something needs it again. The component never runs what waited, and never answers a read:
+//! the router does. A read waits until its load arrives, also when its session is deleted
+//! meanwhile ([`Transcripts::forget`] leaves the reads); the router then has it refused.
 
 use std::collections::{HashMap, VecDeque};
 
 use super::ids::Ids;
+use super::peers::PeerRead;
 use super::scheduler::Generated;
 use crate::backend::{ChildOutcome, TurnOrigin};
 use crate::ids::{ProjectId, SessionId};
@@ -94,12 +103,24 @@ pub(super) struct Arrived {
     pub(super) waiting: VecDeque<AfterLoad>,
 }
 
+/// What the answer to a load is for.
+pub(super) enum Answered {
+    /// A `read_session` call waited for it.
+    Read(PeerRead),
+    /// The session is loading under it.
+    Transcript(Arrived),
+    /// Nothing waits for it any more.
+    Stale,
+}
+
 /// The transcripts of the sessions opened in this process and their loads. A session without
 /// an entry is unloaded.
 #[derive(Default)]
 pub(super) struct Transcripts {
     /// The sessions that are loading, failed or loaded.
     states: HashMap<SessionId, TranscriptState>,
+    /// The `read_session` calls whose loads are queued, by load; their answers are not kept.
+    reads: HashMap<LoadId, PeerRead>,
 }
 
 impl Transcripts {
@@ -193,9 +214,38 @@ impl Transcripts {
         }
     }
 
+    /// Keeps `read`, a `read_session` call of `session`, a session of `project`, under the next
+    /// load id and returns the load to queue. The session's own transcript does not change.
+    pub(super) fn read(
+        &mut self,
+        session: SessionId,
+        project: ProjectId,
+        read: PeerRead,
+        ids: &mut Ids,
+    ) -> LoadAsk {
+        let request = ids.load();
+        self.reads.insert(request, read);
+        LoadAsk {
+            request,
+            project,
+            session,
+        }
+    }
+
+    /// Takes what the answer to the load `request` of `session` is for: the read that waited
+    /// for it, else the transcript load of `session` under it, which leaves the session
+    /// unloaded; [`Answered::Stale`], and no change, otherwise.
+    pub(super) fn answered(&mut self, request: LoadId, session: &SessionId) -> Answered {
+        if let Some(read) = self.reads.remove(&request) {
+            return Answered::Read(read);
+        }
+        self.arrived(request, session)
+            .map_or(Answered::Stale, Answered::Transcript)
+    }
+
     /// Takes what the load `request` of `session` brings when the session is loading under
     /// that id, and leaves the session unloaded; `None`, and no change, otherwise.
-    pub(super) fn arrived(&mut self, request: LoadId, session: &SessionId) -> Option<Arrived> {
+    fn arrived(&mut self, request: LoadId, session: &SessionId) -> Option<Arrived> {
         if !matches!(
             self.states.get(session),
             Some(TranscriptState::Loading { request: expected, .. }) if *expected == request

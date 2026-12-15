@@ -16,8 +16,10 @@
 //! always did. A child's report that waited for its transcript reads it as it stood when the
 //! turn ended, without a prompt that went out after it.
 //!
-//! [`Transcripts`](crate::app::transcripts::Transcripts) keeps the transcripts, the loads and
-//! what waits for them; this module queues the loads and runs what waited.
+//! [`Transcripts`](crate::app::transcripts::Transcripts) keeps the transcripts, the loads, what
+//! waits for them and the `read_session` calls waiting for a load of their own, and tells the
+//! answer to a load by its id; this module queues the loads, runs what waited for a
+//! transcript, and leaves a read to `App::answer_read` in `peers.rs`.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -25,9 +27,9 @@ use std::sync::Arc;
 use crate::app::live::owned;
 use crate::app::transcripts::{AfterLoad, Arrived, LoadAsk, as_seen};
 use crate::app::{App, AppError};
-use crate::ids::{ProjectId, SessionId};
+use crate::ids::SessionId;
 use crate::record::TranscriptRecord;
-use crate::store::{LoadId, StoreCommand, StoreError};
+use crate::store::{StoreCommand, StoreError};
 use crate::transcript::Transcript;
 
 impl App {
@@ -79,19 +81,8 @@ impl App {
         Ok(())
     }
 
-    /// Queues the load of the records of `session`, a session of `project`, and returns its id.
-    pub(in crate::app) fn queue_load(&mut self, project: ProjectId, session: SessionId) -> LoadId {
-        let request = self.ids.load();
-        self.perform_load(LoadAsk {
-            request,
-            project,
-            session,
-        });
-        request
-    }
-
     /// Queues `ask` on the store.
-    fn perform_load(&mut self, ask: LoadAsk) {
+    pub(in crate::app) fn perform_load(&mut self, ask: LoadAsk) {
         let LoadAsk {
             request,
             project,
@@ -104,8 +95,8 @@ impl App {
         });
     }
 
-    /// Takes up the answer to the load `request` of the transcript of `session`, as the module
-    /// describes.
+    /// Takes up the answer to the load of the transcript of `session` that `arrived`, as the
+    /// module describes.
     ///
     /// # Errors
     ///
@@ -113,13 +104,11 @@ impl App {
     /// for the transcript; what comes after a failure runs all the same.
     pub(in crate::app) fn transcript_loaded(
         &mut self,
-        request: LoadId,
         session: &SessionId,
+        arrived: Arrived,
         records: Result<Vec<TranscriptRecord>, Arc<StoreError>>,
     ) -> Result<(), AppError> {
-        let Some(Arrived { later, waiting }) = self.transcripts.arrived(request, session) else {
-            return Ok(());
-        };
+        let Arrived { later, waiting } = arrived;
         let loaded = records.as_ref().map_or(0, Vec::len);
         let built = records
             .map_err(|error| AppError::Store(owned(error)))

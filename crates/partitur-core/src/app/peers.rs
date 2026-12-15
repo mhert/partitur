@@ -7,7 +7,9 @@
 //!
 //! `read_session` answers from memory when the session's transcript is loaded. Otherwise it
 //! queues a load of the stored records on the store's queue, behind every write queued
-//! before it, and answers when the load arrives, off the update loop; such a read does not
+//! before it, and answers when the load arrives, off the update loop. The call waits as a
+//! [`PeerRead`] in [`Transcripts`](super::transcripts::Transcripts), under the load's id, and
+//! `App::answer_read` answers it; such a read does not
 //! keep the transcript in the app, so the session still counts as not opened. A session
 //! deleted before its read is answered is refused as one of another project is, and a load
 //! that fails is answered with the failure's text.
@@ -29,7 +31,8 @@ use crate::tool_call::{PeerTool, ToolAnswer, ToolReply};
 use crate::transcript::Transcript;
 use crate::workflow;
 
-/// A `read_session` call waiting for its load.
+/// A `read_session` call waiting for its load, kept by
+/// [`Transcripts`](super::transcripts::Transcripts).
 pub(super) struct PeerRead {
     /// The title of the session read, as it was when the call came.
     title: String,
@@ -37,6 +40,23 @@ pub(super) struct PeerRead {
     page: Option<usize>,
     /// Where the answer goes.
     reply: Arc<dyn ToolReply>,
+}
+
+#[cfg(test)]
+impl PeerRead {
+    /// A read of a session titled `title`, for the last page, answered through `reply`.
+    pub(super) fn for_test(title: &str, reply: Arc<dyn ToolReply>) -> Self {
+        Self {
+            title: title.to_owned(),
+            page: None,
+            reply,
+        }
+    }
+
+    /// The title the read was made with.
+    pub(super) fn title(&self) -> &str {
+        &self.title
+    }
 }
 
 /// The error result of `propose_session` with a blank prompt.
@@ -109,13 +129,15 @@ impl App {
                 page,
             )));
         }
-        let request = self.queue_load(project, target.clone());
         let read = PeerRead {
             title,
             page,
             reply: Arc::clone(reply),
         };
-        self.reads.insert(request, read);
+        let ask = self
+            .transcripts
+            .read(target.clone(), project, read, &mut self.ids);
+        self.perform_load(ask);
         Ok(None)
     }
 
