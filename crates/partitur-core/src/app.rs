@@ -470,7 +470,9 @@ pub struct App {
     settings: settings::Settings,
     /// Backend requests that have not been answered yet.
     requests: Requests,
-    /// Permission requests waiting for the user's answer.
+    /// The permission requests waiting for an answer: those Partitur answers itself, those
+    /// waiting for the user, those whose paths are being resolved, and the status a session
+    /// returns to once they are answered.
     permissions: Permissions,
     /// The approval cards of undecided proposals: what git answered about their children's
     /// repositories, the rows checked last, and the approval in flight or why the last one
@@ -3273,14 +3275,13 @@ impl App {
         }
     }
 
-    /// Records the request `permission` for `call`, offering `options`, and answers it as
-    /// [`apply_event`](Self::apply_event) describes, a Partitur tool at once with the option
-    /// [`own_tool`] finds, or leaves it waiting for the user. An
-    /// orchestrator's read or edit naming paths waits for the files port to resolve them
-    /// first, as [`resolve_paths`](Self::resolve_paths) describes. A request that arrives
+    /// Records the request `permission` for `call`, offering `options`. A request that arrives
     /// outside a turn (a subagent's, after its parent's turn ended) remembers the session's
     /// status, unless an earlier request or the turn's end already did: the session goes back
-    /// to it once its requests are answered.
+    /// to it once its requests are answered. A Partitur tool is answered at once with the
+    /// option [`own_tool`] finds. An orchestrator's read or edit naming paths waits for the
+    /// files port to resolve them first, as [`resolve_paths`](Self::resolve_paths) describes.
+    /// Every other request is decided by [`permission_decided`](Self::permission_decided).
     fn permission_requested(
         &mut self,
         session: &SessionId,

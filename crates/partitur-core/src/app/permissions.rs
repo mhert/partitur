@@ -44,7 +44,7 @@ pub(super) struct PermissionCall {
 
 /// A permission request of an orchestrator waiting for the paths it names to be resolved.
 #[derive(Debug)]
-pub(super) struct Resolving {
+struct Resolving {
     /// The request to the files port; only its answer decides.
     request: FilesRequestId,
     /// The tool call the permission is asked for.
@@ -161,11 +161,8 @@ impl Permissions {
             .iter()
             .find(|(_, resolving)| resolving.request == request)
             .map(|(key, _)| key.clone())?;
-        let resolving = self.resolving.remove(&key);
-        let options = self.waiting.remove(&key);
-        let (Some(resolving), Some(options)) = (resolving, options) else {
-            return None;
-        };
+        let resolving = self.resolving.remove(&key)?;
+        let options = self.waiting.remove(&key)?;
         let (session, permission) = key;
         Some(Resolved {
             session,

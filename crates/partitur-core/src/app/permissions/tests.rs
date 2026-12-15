@@ -439,6 +439,40 @@ fn an_orchestrators_read_in_worktrees_without_an_allowing_option_falls_through_t
 }
 
 #[test]
+fn an_orchestrators_read_in_worktrees_is_allowed_although_its_kind_is_restrained() {
+    let call = call_of(ToolKind::Edit, "Change it", false);
+
+    let verdict = verdict(&call, &options(), true, decision(true, false), false);
+
+    assert_eq!(verdict, Verdict::Allow(allow()));
+}
+
+#[test]
+fn an_orchestrators_read_in_worktrees_without_an_allowing_option_is_denied_when_restrained() {
+    let call = call_of(ToolKind::Edit, "Change it", false);
+    let rejecting = [option("reject", PermissionKind::RejectOnce)];
+
+    let verdict = verdict(&call, &rejecting, true, decision(true, false), false);
+
+    assert_eq!(
+        verdict,
+        Verdict::Deny {
+            option: Some(reject()),
+            notice: denial_notice("edit", "Change it"),
+        }
+    );
+}
+
+#[test]
+fn an_orchestrators_unrestrained_call_is_allowed_with_auto_allow() {
+    let call = call_of(ToolKind::Read, "Read a.rs", false);
+
+    let verdict = verdict(&call, &options(), true, decision(false, false), true);
+
+    assert_eq!(verdict, Verdict::Allow(allow()));
+}
+
+#[test]
 fn an_orchestrators_restrained_call_is_denied_with_the_notice() {
     let call = call_of(ToolKind::Edit, "Change it", false);
 
