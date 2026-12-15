@@ -5,6 +5,7 @@ mod env_cards;
 mod files;
 mod git;
 mod notices;
+mod permissions;
 mod probes;
 mod prompt_drafts;
 mod reports;

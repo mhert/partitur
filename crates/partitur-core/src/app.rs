@@ -152,7 +152,7 @@ use crate::archive::Archived;
 use crate::backend::{
     AgentUpdate, ApprovedChild, Backend, BackendError, BackendEvent, ChildOutcome, ConfigCategory,
     ConfigChoice, ConfigOption, Decision, PermissionKind, PermissionOption, PromptContent,
-    ProposedChild, SentAttachment, SessionSetup, StopReason, ToolKind, TurnOrigin,
+    ProposedChild, SentAttachment, SessionSetup, StopReason, TurnOrigin,
 };
 use crate::child_settings::ProposedSettings;
 use crate::clock::Clock;
@@ -211,13 +211,13 @@ mod notices;
 mod notifications;
 mod opening;
 mod peers;
+mod permissions;
 mod probes;
 mod prompt_drafts;
 pub(crate) mod proposal_options;
 mod question;
 mod reported;
 mod requests;
-mod resolution;
 mod resume;
 mod review_flow;
 mod review_tab;
@@ -242,11 +242,12 @@ mod workspaces;
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
 use draft::{Draft, Launch, WarmSession};
-use live::{LiveSession, Permissions, TranscriptState, owned};
+use live::{LiveSession, TranscriptState, owned};
 pub use lookups::FilesAnswers;
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
 use peers::PeerRead;
+use permissions::{PermissionCall, Permissions};
 use requests::{Request, Requests};
 pub use resume::RESUME_PROMPT;
 pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
@@ -1316,14 +1317,10 @@ impl App {
         self.heal_marks(&project, id, updates);
         let mut transcript = Transcript::from_updates(updates);
         self.refresh_workflow(id, &transcript, updates)?;
+        let waiting = self.permissions.of(id);
         let stale: Vec<PermissionId> = transcript
             .unanswered_permissions()
-            .filter(|permission| {
-                !self
-                    .permissions
-                    .waiting
-                    .contains_key(&(id.clone(), *permission))
-            })
+            .filter(|permission| !waiting.iter().any(|(waiting, _)| waiting == permission))
             .collect();
         for permission in stale {
             let lapsed = TranscriptRecord::PermissionAnswered {
@@ -1688,11 +1685,10 @@ impl App {
                 self.supersede_proposals(id)?;
             }
         }
-        let live = self.live_entry(id);
-        live.turn_origin = Some(origin);
+        self.live_entry(id).turn_origin = Some(origin);
         // A request still waiting here, such as one whose paths are being checked, belongs to
         // the turn now.
-        live.after_permissions = None;
+        self.permissions.turn_started(id);
         for record in records {
             self.apply_update(id, record)?;
         }
@@ -1768,7 +1764,7 @@ impl App {
             self.set_status(id.clone(), Status::Idle)?;
             return self.settle_turn(&id, ChildOutcome::Ended(StopReason::Cancelled), false);
         }
-        for (permission, _) in self.waiting_permissions(&id) {
+        for (permission, _) in self.permissions.of(&id) {
             self.settle_permission(id.clone(), permission, None)?;
         }
         self.backend.cancel(id)?;
@@ -1815,27 +1811,15 @@ impl App {
         permission: PermissionId,
         option: Option<PermissionOptionId>,
     ) -> Result<Option<SessionId>, AppError> {
-        let waiting = (session, permission);
-        let Some(options) = self.permissions.waiting.get(&waiting) else {
-            return Ok(None);
-        };
-        if self.permissions.resolving.contains_key(&waiting)
-            && option
-                .as_ref()
-                .is_some_and(|chosen| !rejects(options, chosen))
+        if !self
+            .permissions
+            .may_answer(&session, permission, option.as_ref())
         {
             return Ok(None);
         }
-        let (session, permission) = waiting;
         self.backend
             .respond_permission(session.clone(), permission, option.clone())?;
-        self.permissions
-            .waiting
-            .remove(&(session.clone(), permission));
-        self.permissions
-            .resolving
-            .remove(&(session.clone(), permission));
-        self.drop_asked(&session, permission);
+        self.permissions.answered(&session, permission);
         let answered = TranscriptRecord::PermissionAnswered {
             id: permission,
             option,
@@ -1859,10 +1843,7 @@ impl App {
     /// [`WaitingForYou`](Status::WaitingForYou) is read again as the end of a turn reads it,
     /// so a proposal, gate or question opened or closed while the requests waited counts.
     fn restored_status(&mut self, session: &SessionId) -> Result<Option<Status>, AppError> {
-        let Some(remembered) = self
-            .live_mut(session)
-            .and_then(|live| live.after_permissions.take())
-        else {
+        let Some(remembered) = self.permissions.returned(session) else {
             return Ok(None);
         };
         Ok(Some(match remembered {
@@ -1889,20 +1870,6 @@ impl App {
             || self.review_open(session).is_some())
     }
 
-    /// The permission requests of `session` whose paths are still being resolved, oldest
-    /// first.
-    fn resolving_permissions(&self, session: &SessionId) -> Vec<PermissionId> {
-        let mut resolving: Vec<PermissionId> = self
-            .permissions
-            .resolving
-            .keys()
-            .filter(|(resolving, _)| resolving == session)
-            .map(|(_, permission)| *permission)
-            .collect();
-        resolving.sort_by_key(|permission| permission.0);
-        resolving
-    }
-
     /// The permission requests of the direct children of `orchestrator` that wait for the
     /// user, oldest first by the order they arrived in, each with the child's repository, the
     /// request's title and its options. Answering one with
@@ -1911,24 +1878,19 @@ impl App {
     /// turn.
     pub fn child_permissions(&self, orchestrator: &SessionId) -> Vec<ChildPermission> {
         self.permissions
-            .asked
-            .iter()
-            .filter_map(|(child, permission, title)| {
-                let session = self.session(child).ok()?;
+            .asked_of_all()
+            .filter_map(|asked| {
+                let session = self.session(asked.session).ok()?;
                 if session.role.parent() != Some(orchestrator) {
                     return None;
                 }
                 let project = self.project(&session.project).ok()?;
-                let options = self
-                    .permissions
-                    .waiting
-                    .get(&(child.clone(), *permission))?;
                 Some(ChildPermission {
-                    child: child.clone(),
+                    child: asked.session.clone(),
                     repository: scope_label(project, &session.scope),
-                    permission: *permission,
-                    title: title.clone(),
-                    options: options.clone(),
+                    permission: asked.permission,
+                    title: asked.title.to_owned(),
+                    options: asked.options.to_vec(),
                 })
             })
             .collect()
@@ -1946,7 +1908,7 @@ impl App {
     /// when an answer cannot be queued.
     pub fn set_auto_allow(&mut self, session: SessionId, enabled: bool) -> Result<(), AppError> {
         if enabled {
-            for (permission, options) in self.waiting_permissions(&session) {
+            for (permission, options) in self.permissions.of(&session) {
                 if let Some(option) = allowing_option(&options) {
                     self.answer_permission(session.clone(), permission, Some(option))?;
                 }
@@ -2207,7 +2169,7 @@ impl App {
         view.load_failed = self.load_failed_for(&session.id);
         view.approval = self.approval_view(&session.id);
         view.child_permissions = self.child_permissions(&session.id);
-        view.resolving_permissions = self.resolving_permissions(&session.id);
+        view.resolving_permissions = self.permissions.resolving_of(&session.id);
         view.resumable = self.resumable(&session.id);
         view.attachment_dir = self
             .store
@@ -2427,7 +2389,7 @@ impl App {
             && self.gate_open(session).is_none()
             && !self.question_open(session)
             && !self.awaits_decision(session)
-            && !self.has_waiting_permission(session)
+            && !self.permissions.any_of(session)
     }
 
     /// The sessions that [wait only at a review](Self::awaits_review).
@@ -3090,15 +3052,7 @@ impl App {
         &self,
         session: &SessionId,
     ) -> Vec<(PermissionId, Vec<PermissionOption>)> {
-        let mut waiting: Vec<_> = self
-            .permissions
-            .waiting
-            .iter()
-            .filter(|((waiting, _), _)| waiting == session)
-            .map(|((_, permission), options)| (*permission, options.clone()))
-            .collect();
-        waiting.sort_by_key(|(permission, _)| permission.0);
-        waiting
+        self.permissions.of(session)
     }
 
     /// Replaces a stored backend session that no longer loads with a fresh one.
@@ -3177,7 +3131,7 @@ impl App {
     fn in_turn(&self, id: &SessionId) -> Result<bool, AppError> {
         Ok(match self.session(id)?.status {
             Status::Running => true,
-            Status::WaitingForYou => self.has_waiting_permission(id),
+            Status::WaitingForYou => self.permissions.any_of(id),
             Status::Idle | Status::Interrupted | Status::Done | Status::Failed => false,
         })
     }
@@ -3186,10 +3140,7 @@ impl App {
     /// waiting permission requests, if any, are not ones that outlasted their turn's end or
     /// arrived outside a turn.
     fn turn_open(&self, id: &SessionId) -> Result<bool, AppError> {
-        Ok(self.in_turn(id)?
-            && self
-                .live(id)
-                .is_none_or(|live| live.after_permissions.is_none()))
+        Ok(self.in_turn(id)? && !self.permissions.outlasted(id))
     }
 
     /// Whether a permission request of the session waits for an answer.
@@ -3300,9 +3251,8 @@ impl App {
                 options,
             ),
             TranscriptRecord::TurnStarted => {
-                let live = self.live_entry(session);
-                live.turn_origin = Some(TurnOrigin::Agent);
-                live.after_permissions = None;
+                self.live_entry(session).turn_origin = Some(TurnOrigin::Agent);
+                self.permissions.turn_started(session);
                 let status = if self.permissions.any_of(session) {
                     Status::WaitingForYou
                 } else {
@@ -3340,16 +3290,12 @@ impl App {
     ) -> Result<(), AppError> {
         if !self.in_turn(session)? {
             let status = self.session(session)?.status;
-            self.live_entry(session)
-                .after_permissions
-                .get_or_insert(status);
+            self.permissions.outside_turn(session, status);
         }
         if call.partitur_tool
             && let Some(option) = allowing_option(&options)
         {
-            self.permissions
-                .waiting
-                .insert((session.clone(), permission), options);
+            self.permissions.held(session, permission, options);
             return self.answer_permission(session.clone(), permission, Some(option));
         }
         let found = self.session(session)?;
@@ -3389,9 +3335,7 @@ impl App {
             if decision.reads_in_worktrees
                 && let Some(option) = allowing_option(&options)
             {
-                self.permissions
-                    .waiting
-                    .insert((session.clone(), permission), options);
+                self.permissions.held(session, permission, options);
                 return self.answer_permission(session.clone(), permission, Some(option));
             }
             if !call.partitur_tool
@@ -3399,9 +3343,7 @@ impl App {
                 && let Some(word) = restrained(call.kind)
             {
                 let rejection = rejecting_option(&options);
-                self.permissions
-                    .waiting
-                    .insert((session.clone(), permission), options);
+                self.permissions.held(session, permission, options);
                 self.answer_permission(session.clone(), permission, rejection)?;
                 return self.apply_update(
                     session,
@@ -3414,23 +3356,13 @@ impl App {
         } else {
             None
         };
-        self.permissions
-            .waiting
-            .insert((session.clone(), permission), options);
         if let Some(option) = automatic {
+            self.permissions.held(session, permission, options);
             return self.answer_permission(session.clone(), permission, Some(option));
         }
         self.permissions
-            .asked
-            .push((session.clone(), permission, title.to_owned()));
+            .asked(session, permission, options, title.to_owned());
         self.set_status(session.clone(), Status::WaitingForYou)
-    }
-
-    /// Forgets that the request `permission` of `session` waits for the user.
-    fn drop_asked(&mut self, session: &SessionId, permission: PermissionId) {
-        self.permissions
-            .asked
-            .retain(|(asked, id, _)| (asked, *id) != (session, permission));
     }
 
     /// The worktrees of the session's children.
@@ -3478,7 +3410,7 @@ impl App {
         };
         match outcome {
             ChildOutcome::Ended(StopReason::Cancelled) => {
-                for (permission, _) in self.waiting_permissions(session) {
+                for (permission, _) in self.permissions.of(session) {
                     // A cancel the backend refuses lapses below with the requests it leaves.
                     let _ = self.settle_permission(session.clone(), permission, None);
                 }
@@ -3489,7 +3421,7 @@ impl App {
         }
         let waiting = self.permissions.any_of(session);
         let shown = if waiting {
-            self.live_entry(session).after_permissions = Some(status);
+            self.permissions.outlast(session, status);
             Status::WaitingForYou
         } else {
             status
@@ -3506,17 +3438,9 @@ impl App {
     /// The status the session would have returned to once they were answered is forgotten;
     /// the caller sets the one it takes.
     fn lapse_permissions(&mut self, session: &SessionId) -> Result<(), AppError> {
-        if let Some(live) = self.live_mut(session) {
-            live.after_permissions = None;
-        }
-        for (permission, _) in self.waiting_permissions(session) {
-            self.permissions
-                .waiting
-                .remove(&(session.clone(), permission));
-            self.permissions
-                .resolving
-                .remove(&(session.clone(), permission));
-            self.drop_asked(session, permission);
+        self.permissions.turn_started(session);
+        for (permission, _) in self.permissions.of(session) {
+            self.permissions.answered(session, permission);
             let lapsed = TranscriptRecord::PermissionAnswered {
                 id: permission,
                 option: None,
@@ -4166,7 +4090,7 @@ impl App {
         }
         let (session, _) = undecided;
         let waited_for_proposals = self.session(&session)?.status == Status::WaitingForYou
-            && self.waiting_permissions(&session).is_empty()
+            && !self.permissions.any_of(&session)
             && !self.awaits_decision(&session)
             && self.gate_open(&session).is_none();
         if waited_for_proposals {
@@ -4284,19 +4208,6 @@ fn event_session(event: &BackendEvent) -> &SessionId {
     }
 }
 
-/// The tool call a permission request is about.
-#[derive(Debug)]
-struct PermissionCall {
-    /// Human-readable summary of the call.
-    title: String,
-    /// What the call does.
-    kind: ToolKind,
-    /// Whether the tool belongs to Partitur's own tool server.
-    partitur_tool: bool,
-    /// The paths the call is about.
-    locations: Vec<PathBuf>,
-}
-
 /// The option an auto-allowing session answers with: the first that allows once, else the
 /// first that allows always.
 fn allowing_option(options: &[PermissionOption]) -> Option<PermissionOptionId> {
@@ -4313,17 +4224,6 @@ fn rejecting_option(options: &[PermissionOption]) -> Option<PermissionOptionId> 
         options,
         [PermissionKind::RejectOnce, PermissionKind::RejectAlways],
     )
-}
-
-/// Whether `chosen` is one of the `options` that reject the call.
-fn rejects(options: &[PermissionOption], chosen: &PermissionOptionId) -> bool {
-    options.iter().any(|option| {
-        option.id == *chosen
-            && matches!(
-                option.kind,
-                PermissionKind::RejectOnce | PermissionKind::RejectAlways
-            )
-    })
 }
 
 /// The first option of the first of `kinds` that `options` offers.

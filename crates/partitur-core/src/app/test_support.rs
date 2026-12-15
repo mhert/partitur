@@ -120,7 +120,16 @@ pub(crate) fn assert_nothing_stranded(app: &App) {
         waiting.is_empty(),
         "prompts still wait for their files: {waiting:?}; answer them with answer_files"
     );
-    let resolving: Vec<_> = app.permissions.resolving.keys().collect();
+    let resolving: Vec<_> = app
+        .live
+        .keys()
+        .flat_map(|session| {
+            app.permissions
+                .resolving_of(session)
+                .into_iter()
+                .map(move |permission| (session, permission))
+        })
+        .collect();
     assert!(
         resolving.is_empty(),
         "permission requests still wait for their paths: {resolving:?}; answer them with answer_files"

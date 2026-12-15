@@ -624,8 +624,7 @@ fn cancel_keeps_waiting_for_a_permission_request() {
     fixture
         .app
         .permissions
-        .waiting
-        .insert((session.clone(), crate::ids::PermissionId(1)), Vec::new());
+        .held(&session, crate::ids::PermissionId(1), Vec::new());
 
     fixture.app.cancel_question(session.clone()).unwrap();
 

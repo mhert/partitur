@@ -193,11 +193,7 @@ impl App {
 
     /// The title of the first permission request of `session` that waits for the user.
     fn asked_title(&self, session: &SessionId) -> Option<&str> {
-        self.permissions
-            .asked
-            .iter()
-            .find(|(asked, _, _)| asked == session)
-            .map(|(_, _, title)| title.as_str())
+        self.permissions.asked_title(session)
     }
 
     /// The notice of `session` of `project` for `event`, under `key`.

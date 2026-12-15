@@ -210,7 +210,7 @@ impl App {
     }
 
     /// Sends each request in `asks` to the files port, in order.
-    fn perform_files(&mut self, asks: impl IntoIterator<Item = FilesAsk>) {
+    pub(in crate::app) fn perform_files(&mut self, asks: impl IntoIterator<Item = FilesAsk>) {
         for ask in asks {
             self.files.query(ask.request, ask.queries);
         }

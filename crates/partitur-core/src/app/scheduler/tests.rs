@@ -2463,7 +2463,7 @@ fn child_permissions_lists_waiting_requests_of_children() {
         )
         .unwrap();
     assert!(fixture.app.child_permissions(&parent).is_empty());
-    assert!(fixture.app.permissions.asked.is_empty());
+    assert_eq!(fixture.app.permissions.asked_of_all().count(), 0);
 }
 
 #[test]
@@ -2539,7 +2539,7 @@ fn child_permissions_come_oldest_first_and_leave_once_settled() {
         child_asks(&fixture.app, &parent),
         [ask(&web, 1, "Edit web.rs")]
     );
-    assert_eq!(fixture.app.permissions.asked.len(), 1);
+    assert_eq!(fixture.app.permissions.asked_of_all().count(), 1);
 }
 
 /// A child of the family whose turn, started by its orchestrator, ended normally while its
@@ -2964,7 +2964,7 @@ fn a_request_answered_at_once_is_never_listed() {
     send(&mut fixture, &child, asking(1, "Read src/x.rs"));
 
     assert!(fixture.app.child_permissions(&parent).is_empty());
-    assert!(fixture.app.permissions.asked.is_empty());
+    assert_eq!(fixture.app.permissions.asked_of_all().count(), 0);
 }
 
 #[test]

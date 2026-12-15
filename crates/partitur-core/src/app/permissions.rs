@@ -1,0 +1,315 @@
+//! The permission requests waiting for an answer.
+//!
+//! A request of a session waits, under its session and its id, with the options it offers,
+//! until it is answered, lapses or its session is forgotten. Partitur answers some at once:
+//! they wait only for that answer. The others wait for the user and are listed in the order
+//! they arrived, with their titles. An orchestrator's request that names paths waits for the
+//! files port to resolve them first: [`Permissions::resolve`] draws the id of that request
+//! from [`Ids`] and returns it with the check's queries as a [`FilesAsk`], and
+//! [`Permissions::resolved`] finds the request again by that id. Until then nothing grants
+//! it: only a rejection or a cancel may answer it.
+//!
+//! [`Permissions`] also keeps the status a session returns to once none of its requests
+//! waits: the one its turn's end gave it, or the one it had when a request arrived outside a
+//! turn. None is kept while the requests belong to a running turn. Kept in memory only: after
+//! a restart no request waits.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use super::files_ask::FilesAsk;
+use super::ids::{FilesOwner, Ids};
+use crate::backend::{PermissionKind, PermissionOption, ToolKind};
+use crate::files::FilesRequestId;
+use crate::ids::{PermissionId, PermissionOptionId, SessionId};
+use crate::orchestrator::PathCheck;
+use crate::session::Status;
+
+/// The tool call a permission request is about.
+#[derive(Debug)]
+pub(super) struct PermissionCall {
+    /// Human-readable summary of the call.
+    pub(super) title: String,
+    /// What the call does.
+    pub(super) kind: ToolKind,
+    /// Whether the tool belongs to Partitur's own tool server.
+    pub(super) partitur_tool: bool,
+    /// The paths the call is about.
+    pub(super) locations: Vec<PathBuf>,
+}
+
+/// A permission request of an orchestrator waiting for the paths it names to be resolved.
+#[derive(Debug)]
+pub(super) struct Resolving {
+    /// The request to the files port; only its answer decides.
+    request: FilesRequestId,
+    /// The tool call the permission is asked for.
+    call: PermissionCall,
+    /// What the decision looks at.
+    check: PathCheck,
+}
+
+/// A request whose paths the files port answered, taken off the waiting ones to be decided.
+#[derive(Debug)]
+pub(super) struct Resolved {
+    /// The session that asked.
+    pub(super) session: SessionId,
+    /// The request.
+    pub(super) permission: PermissionId,
+    /// The tool call the permission is asked for.
+    pub(super) call: PermissionCall,
+    /// The options the request offers.
+    pub(super) options: Vec<PermissionOption>,
+    /// What the decision looks at.
+    pub(super) check: PathCheck,
+}
+
+/// A request that waits for the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Asked<'a> {
+    /// The session that asked.
+    pub(super) session: &'a SessionId,
+    /// The request.
+    pub(super) permission: PermissionId,
+    /// Its title.
+    pub(super) title: &'a str,
+    /// The options it offers.
+    pub(super) options: &'a [PermissionOption],
+}
+
+/// The permission requests waiting for an answer, and the status each session returns to once
+/// none of them waits.
+#[derive(Debug, Default)]
+pub(super) struct Permissions {
+    /// Every waiting request, by session and request, with the options it offers.
+    waiting: HashMap<(SessionId, PermissionId), Vec<PermissionOption>>,
+    /// The requests of `waiting` that wait for the user, in the order they arrived, with
+    /// their titles; a request Partitur answers at once never joins them.
+    asked: Vec<(SessionId, PermissionId, String)>,
+    /// The requests of `waiting` whose decision waits for the files port to resolve the paths
+    /// they name; none of them is granted until it is decided.
+    resolving: HashMap<(SessionId, PermissionId), Resolving>,
+    /// The status a session takes once none of its requests waits, kept only while requests
+    /// that outlasted their turn's end or arrived outside a turn may wait.
+    after: HashMap<SessionId, Status>,
+}
+
+impl Permissions {
+    /// Keeps the request `permission` of `session`, offering `options`, waiting for an answer
+    /// Partitur gives at once.
+    pub(super) fn held(
+        &mut self,
+        session: &SessionId,
+        permission: PermissionId,
+        options: Vec<PermissionOption>,
+    ) {
+        self.waiting.insert((session.clone(), permission), options);
+    }
+
+    /// Keeps the request `permission` of `session`, offering `options` and titled `title`,
+    /// waiting for the user, last in arrival order.
+    pub(super) fn asked(
+        &mut self,
+        session: &SessionId,
+        permission: PermissionId,
+        options: Vec<PermissionOption>,
+        title: String,
+    ) {
+        self.held(session, permission, options);
+        self.asked.push((session.clone(), permission, title));
+    }
+
+    /// Keeps the request `permission` of `session` for `call`, offering `options`, waiting
+    /// for the paths `check` needs, and returns the request that asks the files port for them,
+    /// under an id drawn for [`FilesOwner::Paths`].
+    pub(super) fn resolve(
+        &mut self,
+        session: &SessionId,
+        permission: PermissionId,
+        call: PermissionCall,
+        options: Vec<PermissionOption>,
+        check: PathCheck,
+        ids: &mut Ids,
+    ) -> FilesAsk {
+        let request = ids.files(FilesOwner::Paths);
+        let queries = check.queries();
+        let key = (session.clone(), permission);
+        self.waiting.insert(key.clone(), options);
+        self.resolving.insert(
+            key,
+            Resolving {
+                request,
+                call,
+                check,
+            },
+        );
+        FilesAsk { request, queries }
+    }
+
+    /// Takes the request that waited for the files `request` off the waiting and the
+    /// resolving ones, to be decided; `None` when none waits for it.
+    pub(super) fn resolved(&mut self, request: FilesRequestId) -> Option<Resolved> {
+        let key = self
+            .resolving
+            .iter()
+            .find(|(_, resolving)| resolving.request == request)
+            .map(|(key, _)| key.clone())?;
+        let resolving = self.resolving.remove(&key);
+        let options = self.waiting.remove(&key);
+        let (Some(resolving), Some(options)) = (resolving, options) else {
+            return None;
+        };
+        let (session, permission) = key;
+        Some(Resolved {
+            session,
+            permission,
+            call: resolving.call,
+            options,
+            check: resolving.check,
+        })
+    }
+
+    /// Takes the request `permission` of `session` off the waiting ones, the resolving ones
+    /// and the ones asked of the user.
+    pub(super) fn answered(&mut self, session: &SessionId, permission: PermissionId) {
+        let key = (session.clone(), permission);
+        self.waiting.remove(&key);
+        self.resolving.remove(&key);
+        self.asked
+            .retain(|(asked, id, _)| (asked, *id) != (session, permission));
+    }
+
+    /// Remembers `status` as the one `session` returns to, unless one is remembered: a
+    /// request arrived outside a turn.
+    pub(super) fn outside_turn(&mut self, session: &SessionId, status: Status) {
+        self.after.entry(session.clone()).or_insert(status);
+    }
+
+    /// Remembers `status` as the one `session` returns to, replacing an earlier one: its
+    /// requests outlasted the end of its turn.
+    pub(super) fn outlast(&mut self, session: &SessionId, status: Status) {
+        self.after.insert(session.clone(), status);
+    }
+
+    /// Takes the status `session` returns to, `None` when its requests belong to a running
+    /// turn.
+    pub(super) fn returned(&mut self, session: &SessionId) -> Option<Status> {
+        self.after.remove(session)
+    }
+
+    /// Forgets the status `session` returns to: its requests belong to the turn that started,
+    /// or lapse.
+    pub(super) fn turn_started(&mut self, session: &SessionId) {
+        self.after.remove(session);
+    }
+
+    /// Drops every request of `session` and the status it returns to.
+    pub(super) fn forget(&mut self, session: &SessionId) {
+        self.waiting.retain(|(waiting, _), _| waiting != session);
+        self.asked.retain(|(asked, _, _)| asked != session);
+        self.resolving
+            .retain(|(resolving, _), _| resolving != session);
+        self.after.remove(session);
+    }
+
+    /// Whether a request of `session` waits for an answer.
+    pub(super) fn any_of(&self, session: &SessionId) -> bool {
+        self.waiting.keys().any(|(waiting, _)| waiting == session)
+    }
+
+    /// Whether the request `permission` of `session` may be answered with `option`: it waits,
+    /// and while its paths are being resolved `option` is none or rejects the call.
+    pub(super) fn may_answer(
+        &self,
+        session: &SessionId,
+        permission: PermissionId,
+        option: Option<&PermissionOptionId>,
+    ) -> bool {
+        let key = (session.clone(), permission);
+        let Some(options) = self.waiting.get(&key) else {
+            return false;
+        };
+        !(self.resolving.contains_key(&key)
+            && option.is_some_and(|chosen| !rejects(options, chosen)))
+    }
+
+    /// The waiting requests of `session`, oldest first by id, with their options.
+    pub(super) fn of(&self, session: &SessionId) -> Vec<(PermissionId, Vec<PermissionOption>)> {
+        let mut waiting: Vec<_> = self
+            .waiting
+            .iter()
+            .filter(|((waiting, _), _)| waiting == session)
+            .map(|((_, permission), options)| (*permission, options.clone()))
+            .collect();
+        waiting.sort_by_key(|(permission, _)| permission.0);
+        waiting
+    }
+
+    /// The requests of `session` whose paths are being resolved, oldest first by id.
+    pub(super) fn resolving_of(&self, session: &SessionId) -> Vec<PermissionId> {
+        let mut resolving: Vec<PermissionId> = self
+            .resolving
+            .keys()
+            .filter(|(resolving, _)| resolving == session)
+            .map(|(_, permission)| *permission)
+            .collect();
+        resolving.sort_by_key(|permission| permission.0);
+        resolving
+    }
+
+    /// The requests of every session that wait for the user, in the order they arrived; one
+    /// that no longer waits is left out.
+    pub(super) fn asked_of_all(&self) -> impl Iterator<Item = Asked<'_>> {
+        self.asked
+            .iter()
+            .filter_map(|(session, permission, title)| {
+                let options = self.waiting.get(&(session.clone(), *permission))?;
+                Some(Asked {
+                    session,
+                    permission: *permission,
+                    title,
+                    options,
+                })
+            })
+    }
+
+    /// The title of the first request of `session` that waits for the user.
+    pub(super) fn asked_title(&self, session: &SessionId) -> Option<&str> {
+        self.asked
+            .iter()
+            .find(|(asked, _, _)| asked == session)
+            .map(|(_, _, title)| title.as_str())
+    }
+
+    /// Whether a status is remembered for `session` to return to: its requests outlasted
+    /// their turn's end or arrived outside a turn.
+    pub(super) fn outlasted(&self, session: &SessionId) -> bool {
+        self.after.contains_key(session)
+    }
+
+    /// Whether anything here still mentions `session`.
+    #[cfg(test)]
+    pub(super) fn holds(&self, session: &SessionId) -> bool {
+        self.any_of(session)
+            || self.asked.iter().any(|(asked, _, _)| asked == session)
+            || self
+                .resolving
+                .keys()
+                .any(|(resolving, _)| resolving == session)
+            || self.after.contains_key(session)
+    }
+}
+
+/// Whether `chosen` is one of the `options` that reject the call.
+fn rejects(options: &[PermissionOption], chosen: &PermissionOptionId) -> bool {
+    options.iter().any(|option| {
+        option.id == *chosen
+            && matches!(
+                option.kind,
+                PermissionKind::RejectOnce | PermissionKind::RejectAlways
+            )
+    })
+}
+
+#[cfg(test)]
+mod tests;

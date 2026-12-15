@@ -1,16 +1,17 @@
 //! What `App` keeps in memory about each session it has dealt with in this process, in one
-//! place. A [`LiveSession`] holds one session's transcript as far as it is loaded, the options its backend
-//! offers, whether it is attached, the prompts waiting for it, who started its turn, its
-//! background tasks, the prompts Partitur deferred for it, its unanswered option changes, its
-//! undecided proposals, its latest git reading, its delete sheet, the files its first
-//! prompt and its Env tab draw on and the status it returns to once its permission requests
-//! are answered. A session without an
-//! entry has none of these: each field's empty value means the same as no entry.
+//! place. A [`LiveSession`] holds one session's transcript as far as it is loaded, the options
+//! its backend offers, whether it is attached, the prompts waiting for it, who started its
+//! turn, its background tasks, the prompts Partitur deferred for it, its unanswered option
+//! changes, its undecided proposals, the files its first prompt and its Env tab draw on,
+//! whether its latest turn was stopped and the settings that applied when a turn ended. A
+//! session without an entry has none of these: each field's empty value means the same as no
+//! entry.
 //!
-//! The permission requests waiting for an answer and the unanswered backend requests are
-//! kept apart, in [`Permissions`] and [`Requests`](super::requests::Requests), since they
-//! are looked up by their own ids. Each forgets everything it holds for a session at once,
-//! as when the session is deleted.
+//! The permission requests waiting for an answer, with the status a session returns to once
+//! they are answered, and the unanswered backend requests are kept apart, in
+//! [`Permissions`](super::permissions::Permissions) and
+//! [`Requests`](super::requests::Requests), since they are looked up by their own ids. Each
+//! forgets everything it holds for a session at once, as when the session is deleted.
 //!
 //! A session's transcript is loaded in the background, through the store's queue, the first
 //! time something needs it: [`App::with_transcript`] runs what needs it at once when it is
@@ -34,15 +35,12 @@ use std::sync::Arc;
 use super::context::ContextRead;
 use super::scheduler::Generated;
 use super::tools::DELETED_SESSION;
-use super::{App, AppError, PermissionCall, QueuedPrompt};
-use crate::backend::{ChildOutcome, ConfigOption, PermissionOption, ProposedChild, TurnOrigin};
+use super::{App, AppError, QueuedPrompt};
+use crate::backend::{ChildOutcome, ConfigOption, ProposedChild, TurnOrigin};
 use crate::child_settings::ProposedSettings;
 use crate::context::SessionContext;
-use crate::files::FilesRequestId;
-use crate::ids::{ConfigId, ConfigValueId, PermissionId, ProjectId, ProposalId, SessionId};
-use crate::orchestrator::PathCheck;
+use crate::ids::{ConfigId, ConfigValueId, ProjectId, ProposalId, SessionId};
 use crate::record::TranscriptRecord;
-use crate::session::Status;
 use crate::store::{LoadId, StoreCommand, StoreError};
 use crate::tool_call::ToolCall;
 use crate::transcript::Transcript;
@@ -134,11 +132,6 @@ pub(super) struct LiveSession {
     pub(super) context: Option<SessionContext>,
     /// The read of the context on its way; only its answer is taken.
     pub(super) context_read: Option<ContextRead>,
-    /// The status the session takes once none of its permission requests waits: the one its
-    /// turn's end gave it, or the one it had when a request arrived outside a turn. Set only
-    /// while such requests wait; `None` means [`Running`](Status::Running), for requests
-    /// inside a running turn. Kept in memory only: after a restart no request waits.
-    pub(super) after_permissions: Option<Status>,
     /// Whether the session's latest turn was stopped or ended as cancelled, until a turn ends
     /// otherwise. A stopped session stays quiet
     /// until the user prompts it, so settling requests that outlasted that turn, or came
@@ -162,56 +155,6 @@ impl LiveState for HashMap<SessionId, LiveSession> {
 
     fn background(&self, session: &SessionId) -> usize {
         self.get(session).map_or(0, |live| live.background)
-    }
-}
-
-/// The permission requests waiting for an answer.
-#[derive(Default)]
-pub(super) struct Permissions {
-    /// Every waiting request, by session and request, with the options it offers.
-    pub(super) waiting: HashMap<(SessionId, PermissionId), Vec<PermissionOption>>,
-    /// The requests of `waiting` that wait for the user, in the order they arrived, with
-    /// their titles; a request Partitur answers at once never joins them.
-    pub(super) asked: Vec<(SessionId, PermissionId, String)>,
-    /// The requests of `waiting` whose decision waits for the files port to resolve the paths
-    /// they name; none of them is granted until it is decided.
-    pub(super) resolving: HashMap<(SessionId, PermissionId), Resolving>,
-}
-
-/// A permission request of an orchestrator waiting for the paths it names to be resolved.
-#[derive(Debug)]
-pub(super) struct Resolving {
-    /// The request to the files port; only its answer decides.
-    pub(super) request: FilesRequestId,
-    /// The tool call the permission is asked for.
-    pub(super) call: PermissionCall,
-    /// What the decision looks at.
-    pub(super) check: PathCheck,
-}
-
-impl Permissions {
-    /// Whether a request of `session` waits for an answer.
-    pub(super) fn any_of(&self, session: &SessionId) -> bool {
-        self.waiting.keys().any(|(waiting, _)| waiting == session)
-    }
-
-    /// Drops every request of `session`.
-    pub(super) fn forget(&mut self, session: &SessionId) {
-        self.waiting.retain(|(waiting, _), _| waiting != session);
-        self.asked.retain(|(asked, _, _)| asked != session);
-        self.resolving
-            .retain(|(resolving, _), _| resolving != session);
-    }
-
-    /// Whether anything here still mentions `session`.
-    #[cfg(test)]
-    pub(super) fn holds(&self, session: &SessionId) -> bool {
-        self.any_of(session)
-            || self.asked.iter().any(|(asked, _, _)| asked == session)
-            || self
-                .resolving
-                .keys()
-                .any(|(resolving, _)| resolving == session)
     }
 }
 
@@ -448,7 +391,8 @@ impl App {
     }
 
     /// Drops everything this process keeps about `session`, its waiting permission requests
-    /// and its unanswered backend requests among them.
+    /// with the status it returns to once they are answered, and its unanswered backend
+    /// requests among them.
     ///
     /// The tool calls that waited for its transcript are answered that the session was deleted.
     pub(super) fn forget_live(&mut self, session: &SessionId) {
