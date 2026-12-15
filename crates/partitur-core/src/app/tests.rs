@@ -9876,11 +9876,9 @@ fn a_model_change_left_on_its_way_by_a_closed_connection_does_not_hold_the_next_
         })
         .unwrap();
 
-    // The agent already runs the recorded model, so nothing waits for its answer.
-    assert_eq!(
-        last_call(&fixture.backend),
-        prompt_call(&old.id, "once more")
-    );
+    // The agent already runs the recorded model, so nothing waits for its answer; the prompt
+    // the closed connection dropped does not come back with it.
+    assert_eq!(prompts(&fixture.backend, &old.id), ["once more"]);
 }
 
 #[test]
@@ -10074,7 +10072,7 @@ fn deleting_a_session_forgets_what_it_kept_of_its_agent() {
     fixture.app.delete(session.clone(), &[]).unwrap();
 
     assert!(!fixture.app.holds_anything_for(&session));
-    // What the agent still reports about the deleted session is ignored.
+    // Late reports about the deleted session are refused; they must not bring anything back.
     for update in [
         AgentUpdate::RunningBackground(1),
         AgentUpdate::TurnStarted,
@@ -10108,6 +10106,7 @@ fn deleting_a_session_drops_the_prompt_waiting_for_its_agent() {
 
     assert!(!fixture.app.holds_anything_for(&session));
     let (request, _, _) = new_session_request(&fixture.backend);
+    // The answer to the create arrives late and is refused; it delivers nothing.
     let _ = fixture.app.apply_event(BackendEvent::SessionCreated {
         request,
         session: session.clone(),
@@ -10116,4 +10115,64 @@ fn deleting_a_session_drops_the_prompt_waiting_for_its_agent() {
     });
     assert!(!fixture.app.holds_anything_for(&session));
     assert!(prompts(&fixture.backend, &session).is_empty());
+}
+
+#[test]
+fn a_backend_switch_drops_the_prompt_waiting_for_the_old_agent() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
+    let project = fixture.open(dir.path());
+    let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+    // The prompt waits for the files of its context to be read; the turn ends meanwhile.
+    fixture.app.submit_prompt("dropped").unwrap();
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+
+    fixture
+        .app
+        .switch_backend(session.clone(), backend_id("b"))
+        .unwrap();
+    fixture.app.submit_prompt("fresh").unwrap();
+    let (request, _, _) = new_session_request(&fixture.backend);
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionCreated {
+            request,
+            session: session.clone(),
+            backend_session: BackendSessionId::new("b-new"),
+            config: Vec::new(),
+        })
+        .unwrap();
+    answer_files(&mut fixture);
+
+    let sent = prompts(&fixture.backend, &session);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].ends_with("fresh"), "{}", sent[0]);
+}
+
+#[test]
+fn a_backend_switch_zeroes_the_background_count_of_a_session_with_nothing_waiting() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
+    let project = fixture.open(dir.path());
+    let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+    fixture.app.submit_prompt("go").unwrap();
+    answer_files(&mut fixture);
+    send(&mut fixture, &session, AgentUpdate::RunningBackground(2));
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(tree_node(&fixture.app, &session).background, 2);
+
+    fixture
+        .app
+        .switch_backend(session.clone(), backend_id("b"))
+        .unwrap();
+
+    assert_eq!(tree_node(&fixture.app, &session).background, 0);
 }
