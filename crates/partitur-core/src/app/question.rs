@@ -101,7 +101,7 @@ impl App {
             .as_ref()
     }
 
-    /// [`Standing::question_open`](super::standing::Standing::question_open).
+    /// [`Standing::question_open`](crate::app::Standing::question_open).
     pub(super) fn question_open(&self, session: &SessionId) -> bool {
         self.standing().question_open(session)
     }

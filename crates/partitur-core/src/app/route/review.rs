@@ -347,7 +347,7 @@ impl App {
         self.session(session).is_ok_and(reviews::waits_at_review)
     }
 
-    /// [`Standing::review_open`](crate::app::standing::Standing::review_open).
+    /// [`Standing::review_open`](crate::app::Standing::review_open).
     pub(in crate::app) fn review_open(&self, session: &SessionId) -> Option<&OpenReview> {
         self.standing().review_open(session)
     }

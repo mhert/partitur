@@ -6528,11 +6528,11 @@ fn deleting_a_session_leaves_what_others_wait_for() {
     fixture.app.delete(deleted.clone(), &[]).unwrap();
 
     assert_eq!(
-        fixture.app.waiting_permissions(&waiting).len(),
+        fixture.app.permissions.of(&waiting).len(),
         1,
         "the other session's request still waits"
     );
-    assert!(fixture.app.waiting_permissions(&deleted).is_empty());
+    assert!(fixture.app.permissions.of(&deleted).is_empty());
     assert!(!fixture.app.config_of(&waiting).is_empty());
     assert!(fixture.app.config_of(&deleted).is_empty());
     assert!(fixture.app.transcript(&deleted).is_none());

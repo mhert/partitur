@@ -162,7 +162,7 @@ fn permission_waits_for_resolution() {
         .unwrap();
     fixture.app.set_auto_allow(parent.clone(), true).unwrap();
     assert!(responses(fixture).is_empty());
-    assert!(fixture.app.has_waiting_permission(&parent));
+    assert!(fixture.app.standing().waits(&parent).permission);
     let resolving = |fixture: &Fixture| fixture.app.session_view().unwrap().resolving_permissions;
     assert_eq!(resolving(fixture), [PermissionId(1)]);
 
@@ -266,7 +266,7 @@ fn a_request_cancelled_while_resolving_takes_no_decision() {
     answer_files(fixture);
 
     assert_eq!(responses(fixture), [cancelled(&parent)]);
-    assert!(!fixture.app.has_waiting_permission(&parent));
+    assert!(!fixture.app.standing().waits(&parent).permission);
 }
 
 #[test]
@@ -344,7 +344,7 @@ fn a_request_still_resolving_at_the_turn_end_is_decided_afterwards() {
     answer_files(fixture);
 
     assert_eq!(responses(fixture), [allowed(&parent)]);
-    assert!(!fixture.app.has_waiting_permission(&parent));
+    assert!(!fixture.app.standing().waits(&parent).permission);
     assert_eq!(status(&fixture.app, &parent), Status::Done);
 }
 
@@ -482,7 +482,7 @@ fn a_read_in_a_worktree_without_an_allowing_option_is_asked() {
     answer_files(fixture);
 
     assert!(responses(fixture).is_empty());
-    assert!(fixture.app.has_waiting_permission(&parent));
+    assert!(fixture.app.standing().waits(&parent).permission);
     assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
 }
 
@@ -507,7 +507,7 @@ fn the_resolution_of_a_request_answered_meanwhile_does_not_decide_one_asked_unde
     answer_files(fixture);
 
     assert_eq!(responses(fixture), [cancelled(&parent)]);
-    assert!(fixture.app.has_waiting_permission(&parent));
+    assert!(fixture.app.standing().waits(&parent).permission);
     assert!(
         fixture
             .app
@@ -539,14 +539,14 @@ fn the_resolution_of_a_request_lapsed_meanwhile_does_not_decide_one_asked_under_
     );
     send(fixture, &parent, AgentUpdate::Failed("crashed".into()));
     assert_eq!(status(&fixture.app, &parent), Status::Failed);
-    assert!(!fixture.app.has_waiting_permission(&parent));
+    assert!(!fixture.app.standing().waits(&parent).permission);
 
     // The agent asks again under the same id, a request nothing needs resolved.
     send(fixture, &parent, read_request());
     answer_files(fixture);
 
     assert!(responses(fixture).is_empty());
-    assert!(fixture.app.has_waiting_permission(&parent));
+    assert!(fixture.app.standing().waits(&parent).permission);
     assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
 }
 

@@ -132,7 +132,7 @@ impl App {
         free.then(|| kind.clone())
     }
 
-    /// [`Standing::gate_open`](super::standing::Standing::gate_open).
+    /// [`Standing::gate_open`](crate::app::Standing::gate_open).
     pub(super) fn gate_open(&self, session: &SessionId) -> Option<(ModuleId, GateKind)> {
         self.standing().gate_open(session)
     }

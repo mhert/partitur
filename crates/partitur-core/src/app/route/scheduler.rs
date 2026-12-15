@@ -38,7 +38,7 @@ use crate::app::transcripts::AfterLoad;
 use crate::app::{App, AppError};
 use crate::backend::{ChildOutcome, ChildState, StopReason, TurnOrigin};
 use crate::ids::SessionId;
-use crate::session::{Scope, WaitMark};
+use crate::session::WaitMark;
 use crate::transcript::Transcript;
 
 impl App {
@@ -52,8 +52,12 @@ impl App {
         self.standing().child_state(child, self.transcript(child))
     }
 
-    /// Whether `session` waits for its orchestrator rather than for the user, as
-    /// `Standing::waits_for_orchestrator` describes.
+    /// Whether `session` waits for its orchestrator rather than for the user: it waits for
+    /// you at a gate or with a question open, its orchestrator decides for it (its parent is
+    /// an orchestrator that is not archived) and has heard of this very wait, or a
+    /// `child waits` for it is queued, and no permission request of it waits, which stays the
+    /// user's to answer. A session with a review open waits for the user, whose decision it
+    /// is. `false` for a session that does not exist.
     pub fn waits_for_orchestrator(&self, session: &SessionId) -> bool {
         self.standing().waits_for_orchestrator(session)
     }
@@ -167,7 +171,8 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::UnknownSession`] when no such session exists and [`AppError::Backend`]
+    /// Returns [`AppError::UnknownSession`] when no such session exists,
+    /// [`AppError::UnknownProject`] when its project does not exist and [`AppError::Backend`]
     /// when the backend cannot queue the prompt.
     pub(in crate::app) fn deliver(
         &mut self,
@@ -187,7 +192,8 @@ impl App {
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::UnknownSession`] when no such session exists and [`AppError::Backend`]
+    /// Returns [`AppError::UnknownSession`] when no such session exists,
+    /// [`AppError::UnknownProject`] when its project does not exist and [`AppError::Backend`]
     /// when the backend cannot queue the prompt.
     pub(in crate::app) fn deliver_next(&mut self, session: &SessionId) -> Result<(), AppError> {
         if self.standing().parked(session)? {
@@ -264,8 +270,8 @@ impl App {
         outcome: ChildOutcome,
         origin: TurnOrigin,
     ) -> Result<(), AppError> {
-        let session = self.session(child)?;
-        if session.role.parent().is_none() || session.scope == Scope::Project {
+        self.session(child)?;
+        if self.standing().reports_to(child).is_none() {
             return Ok(());
         }
         self.with_transcript(
@@ -298,8 +304,7 @@ impl App {
         at_end: Option<&Transcript>,
     ) -> Result<(), AppError> {
         let session = self.session(child)?;
-        let (Some(parent), Scope::Repository(repository)) = (session.role.parent(), &session.scope)
-        else {
+        let Some((parent, repository)) = self.standing().reports_to(child) else {
             return Ok(());
         };
         let ended = matches!(outcome, ChildOutcome::Ended(_));

@@ -1754,9 +1754,9 @@ fn child_without_live_orchestrator_still_withholds() {
             child,
             ..
         } = family();
-        assert!(fixture.app.delegates(&child));
+        assert!(fixture.app.standing().delegates(&child));
         fixture.app.change_session(parent.clone(), change).unwrap();
-        assert!(!fixture.app.delegates(&child));
+        assert!(!fixture.app.standing().delegates(&child));
         orchestrate(&mut fixture, &child);
         reach_checkpoint(&mut fixture, &child);
 
@@ -1777,8 +1777,8 @@ fn only_a_child_of_an_existing_orchestrator_delegates() {
         ..
     } = family();
 
-    assert!(!fixture.app.delegates(&parent));
-    assert!(!fixture.app.delegates(&SessionId::new()));
+    assert!(!fixture.app.standing().delegates(&parent));
+    assert!(!fixture.app.standing().delegates(&SessionId::new()));
     fixture
         .app
         .change_session(child.clone(), |orphan| {
@@ -1787,7 +1787,7 @@ fn only_a_child_of_an_existing_orchestrator_delegates() {
             };
         })
         .unwrap();
-    assert!(!fixture.app.delegates(&child));
+    assert!(!fixture.app.standing().delegates(&child));
 }
 
 #[test]
@@ -2653,7 +2653,7 @@ fn a_close_after_the_turn_ended_with_a_request_open_reports_nothing_more() {
     assert_eq!(prompts(&fixture.backend, &parent).len(), reported);
     assert_eq!(status(&fixture.app, &child), Status::Done);
     assert!(child_asks(&fixture.app, &parent).is_empty());
-    assert!(!fixture.app.has_waiting_permission(&child));
+    assert!(!fixture.app.standing().waits(&child).permission);
 }
 
 #[test]
@@ -2671,7 +2671,7 @@ fn a_failed_create_after_the_turn_ended_with_a_request_open_reports_nothing_more
     assert_eq!(prompts(&fixture.backend, &parent).len(), reported);
     assert_eq!(status(&fixture.app, &child), Status::Failed);
     assert!(child_asks(&fixture.app, &parent).is_empty());
-    assert!(!fixture.app.has_waiting_permission(&child));
+    assert!(!fixture.app.standing().waits(&child).permission);
 }
 
 /// Closes the connection of `session` as an agent crash would.

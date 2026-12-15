@@ -806,11 +806,6 @@ impl App {
         self.undecided.is_empty()
     }
 
-    /// [`Standing::delegates`](crate::app::Standing::delegates).
-    pub(crate) fn delegates(&self, child: &SessionId) -> bool {
-        self.standing().delegates(child)
-    }
-
     /// Whether no prompt is deferred for any session.
     pub(crate) fn nothing_deferred(&self) -> bool {
         self.turns.nothing_deferred()

@@ -9,6 +9,8 @@ use crate::archive::Archived;
 use crate::backend::{ChildOutcome, StopReason, TurnOrigin};
 use crate::ids::{PermissionId, ProjectId, ProposalId, QuestionId, RepositoryId, ReviewId};
 use crate::project::Project;
+use crate::question::Question;
+use crate::record::TranscriptRecord;
 use crate::review::ReviewState;
 use crate::session::{Fold, Role, Scope};
 use crate::workflow::{WorkflowEvent, apply};
@@ -174,15 +176,6 @@ fn only(hold: Hold) -> Waits {
     }
 }
 
-/// The waits with nothing set.
-const NOTHING: Waits = Waits {
-    permission: false,
-    proposal: false,
-    gate: false,
-    question: false,
-    review: false,
-};
-
 const STATUSES: [Status; 6] = [
     Status::Idle,
     Status::Running,
@@ -262,7 +255,7 @@ fn a_session_holding_nothing_waits_for_nothing() {
     let mut world = World::default();
     let session = world.add(Status::WaitingForYou);
 
-    assert_eq!(world.standing().waits(&session), NOTHING);
+    assert_eq!(world.standing().waits(&session), Waits::default());
 }
 
 #[test]
@@ -283,7 +276,7 @@ fn an_unknown_session_waits_for_nothing_even_with_a_request_and_a_proposal_held(
     world.hold(&unknown, Hold::Permission);
     world.hold(&unknown, Hold::Proposal);
 
-    assert_eq!(world.standing().waits(&unknown), NOTHING);
+    assert_eq!(world.standing().waits(&unknown), Waits::default());
 }
 
 #[test]
@@ -662,7 +655,7 @@ fn a_gate_a_question_or_a_review_alone_parks_a_session_and_no_other_hold() {
 }
 
 #[test]
-fn parked_answers_unknown_session_before_it_looks_for_the_project() {
+fn parked_answers_unknown_session_for_an_unknown_one() {
     let world = World::default();
     let unknown = SessionId::new();
 
@@ -856,4 +849,118 @@ fn the_state_of_a_child_without_a_workflow_and_with_a_question_but_no_transcript
         world.standing().child_state(&SessionId::new(), None),
         Err(AppError::UnknownSession(_))
     ));
+}
+
+/// A question to ask.
+fn question() -> Question {
+    Question {
+        text: "Which?".into(),
+        options: Vec::new(),
+    }
+}
+
+/// A transcript in which the question `id` is open.
+fn asking(id: &QuestionId) -> Transcript {
+    Transcript::from_updates(&[TranscriptRecord::QuestionAsked {
+        id: id.clone(),
+        question: question(),
+    }])
+}
+
+#[test]
+fn the_state_of_a_child_with_the_open_question_of_its_transcript_names_the_question() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    world.hold(&child, Hold::Question);
+    let open = world
+        .sessions
+        .get(&child)
+        .unwrap()
+        .question
+        .clone()
+        .unwrap();
+
+    let state = world
+        .standing()
+        .child_state(&child, Some(&asking(&open)))
+        .unwrap();
+
+    assert_eq!(state.waits, Some(ChildWait::Question(question())));
+}
+
+#[test]
+fn the_state_of_a_child_whose_open_question_is_not_the_transcripts_falls_to_its_gate() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    world.hold(&child, Hold::Question);
+    let other = asking(&QuestionId::new());
+
+    let state = world.standing().child_state(&child, Some(&other)).unwrap();
+    assert!(matches!(state.waits, Some(ChildWait::Gate { .. })));
+
+    world.change(&child, |free| free.workflow = None);
+    let state = world.standing().child_state(&child, Some(&other)).unwrap();
+    assert_eq!(state.waits, None);
+}
+
+#[test]
+fn gate_open_is_none_for_a_session_with_a_workflow_and_no_gate() {
+    let mut world = World::default();
+    let session = world.add(Status::WaitingForYou);
+    world.hold(&session, Hold::Gate);
+    world.change(&session, |closed| {
+        closed.workflow.as_mut().unwrap().gate = None;
+    });
+
+    assert_eq!(world.standing().gate_open(&session), None);
+    assert!(!world.standing().waits(&session).gate);
+}
+
+#[test]
+fn a_wait_whose_reported_mark_is_an_older_one_is_still_unreported() {
+    let mut world = World::default();
+    let (parent, child) = world.family();
+    world.change(&child, |older| {
+        older.wait_reported = Some(WaitMark::Gate { since: 1 });
+    });
+
+    assert_eq!(world.standing().unreported_waits(&parent), vec![child]);
+}
+
+#[test]
+fn a_child_of_a_parent_in_a_repository_reports_to_the_parent_and_the_repository() {
+    let mut world = World::default();
+    let (parent, child) = world.family();
+
+    assert_eq!(
+        world.standing().reports_to(&child),
+        Some((&parent, &RepositoryId::try_from("api").unwrap()))
+    );
+}
+
+#[test]
+fn a_session_without_a_parent_reports_to_nobody_also_in_a_repository() {
+    let mut world = World::default();
+    let session = world.add(Status::Done);
+    world.change(&session, |plain| {
+        plain.scope = Scope::Repository(RepositoryId::try_from("api").unwrap());
+    });
+
+    assert_eq!(world.standing().reports_to(&session), None);
+}
+
+#[test]
+fn a_project_scoped_session_with_a_parent_reports_to_nobody() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    world.change(&child, |wide| wide.scope = Scope::Project);
+
+    assert_eq!(world.standing().reports_to(&child), None);
+}
+
+#[test]
+fn a_session_that_does_not_exist_reports_to_nobody() {
+    let world = World::default();
+
+    assert_eq!(world.standing().reports_to(&SessionId::new()), None);
 }

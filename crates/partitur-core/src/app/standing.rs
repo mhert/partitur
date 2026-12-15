@@ -14,10 +14,10 @@ use crate::app::sessions::Sessions;
 use crate::app::turns::Turns;
 use crate::app::undecided::Undecided;
 use crate::backend::{ChildState, ChildWait};
-use crate::ids::{ProjectId, SessionId};
+use crate::ids::{ProjectId, RepositoryId, SessionId};
 use crate::project::Project;
 use crate::review::OpenReview;
-use crate::session::{Session, Status, WaitMark};
+use crate::session::{Scope, Session, Status, WaitMark};
 use crate::transcript::Transcript;
 use crate::workflow::{self, GateKind, ModuleId};
 
@@ -31,7 +31,7 @@ pub(super) struct Standing<'a> {
 
 /// What of a session waits, a field for each thing a session can wait for: each is `true` while
 /// that thing of the session waits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each thing a session can wait for is a field of its own, read by name"
@@ -139,21 +139,18 @@ impl<'a> Standing<'a> {
     /// What of the session waits; all `false` for a session that does not exist. A permission
     /// request counts while it waits, also while its paths are being resolved.
     pub(super) fn waits(&self, session: &SessionId) -> Waits {
-        if self.sessions.get(session).is_none() {
-            return Waits {
-                permission: false,
-                proposal: false,
-                gate: false,
-                question: false,
-                review: false,
-            };
-        }
+        let Some(found) = self.sessions.get(session) else {
+            return Waits::default();
+        };
         Waits {
             permission: self.permissions.any_of(session),
             proposal: self.undecided.any_of(session),
-            gate: self.gate_open(session).is_some(),
-            question: self.question_open(session),
-            review: self.review_open(session).is_some(),
+            gate: found
+                .workflow
+                .as_ref()
+                .is_some_and(|status| status.gate.is_some()),
+            question: found.question.is_some(),
+            review: reviews::open_of(found).is_some(),
         }
     }
 
@@ -337,6 +334,20 @@ impl<'a> Standing<'a> {
     pub(super) fn may_start_generated(&self, session: &SessionId) -> Result<bool, AppError> {
         let nothing_deferred = self.turns.deferred(session).next().is_none();
         Ok(!self.in_turn(session)? && !self.parked(session)? && nothing_deferred)
+    }
+
+    /// The parent and the repository of `child` when its turn can report to a parent: it has a
+    /// parent and a repository scope. `None` for a session without a parent, for a
+    /// project-scoped session, which is never a child, and for one that does not exist.
+    pub(super) fn reports_to(
+        &self,
+        child: &SessionId,
+    ) -> Option<(&'a SessionId, &'a RepositoryId)> {
+        let session = self.sessions.get(child)?;
+        match (session.role.parent(), &session.scope) {
+            (Some(parent), Scope::Repository(repository)) => Some((parent, repository)),
+            _ => None,
+        }
     }
 
     /// Whether the end of a turn of `child`, a session with a parent and a repository scope,

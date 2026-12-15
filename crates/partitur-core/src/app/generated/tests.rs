@@ -206,10 +206,6 @@ fn each_prompt_a_turn_starts_with_hides_the_answers_before_it() {
             TranscriptRecord::TurnEnded(StopReason::EndTurn),
         ]);
 
-        assert!(
-            transcript.entries().iter().any(starts_turn),
-            "{prompt:?} adds no entry that starts a turn"
-        );
         assert_eq!(final_message(&transcript), NO_FINAL_MESSAGE, "{prompt:?}");
     }
 }

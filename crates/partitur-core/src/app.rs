@@ -1933,7 +1933,7 @@ impl App {
         }))
     }
 
-    /// [`Standing::waits_for_you`].
+    /// [`Standing::waits_for_you`](crate::app::Standing::waits_for_you).
     fn waits_for_you(&self, session: &SessionId) -> Result<bool, AppError> {
         self.standing().waits_for_you(session)
     }
@@ -2440,8 +2440,9 @@ impl App {
         )
     }
 
-    /// Whether the review of its commits is all `session` waits for you for, as
-    /// `Standing::awaits_review` describes; `false` for a session that does not exist.
+    /// Whether the review of its commits is all `session` waits for you for: it waits for you
+    /// with a review open, and no gate, question, undecided proposal or permission request of
+    /// it waits as well. `false` for a session that does not exist.
     #[must_use]
     pub fn awaits_review(&self, session: &SessionId) -> bool {
         self.standing().awaits_review(session)
@@ -3094,19 +3095,6 @@ impl App {
         Ok((Some(value), sent))
     }
 
-    /// The session's permission requests waiting for an answer, oldest first, with their
-    /// options.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only the tests list the requests")
-    )]
-    fn waiting_permissions(
-        &self,
-        session: &SessionId,
-    ) -> Vec<(PermissionId, Vec<PermissionOption>)> {
-        self.permissions.of(session)
-    }
-
     /// Replaces a stored backend session that no longer loads with a fresh one.
     fn fall_back_to_new_session(&mut self, id: &SessionId) -> Result<(), AppError> {
         self.change_session(id.clone(), |session| {
@@ -3179,21 +3167,14 @@ impl App {
         )
     }
 
-    /// [`Standing::in_turn`].
+    /// [`Standing::in_turn`](crate::app::Standing::in_turn).
     fn in_turn(&self, id: &SessionId) -> Result<bool, AppError> {
         self.standing().in_turn(id)
     }
 
-    /// [`Standing::turn_open`].
+    /// [`Standing::turn_open`](crate::app::Standing::turn_open).
     fn turn_open(&self, id: &SessionId) -> Result<bool, AppError> {
         self.standing().turn_open(id)
-    }
-
-    /// Whether a permission request of the session waits for an answer, as
-    /// [`Standing::waits`] counts it.
-    #[cfg(test)]
-    fn has_waiting_permission(&self, id: &SessionId) -> bool {
-        self.standing().waits(id).permission
     }
 
     /// Sends `prompt` to the session's attached backend session, with the instruction chain
@@ -4193,10 +4174,10 @@ impl App {
         Ok(id)
     }
 
-    /// Whether the session has a proposal the user has not decided yet, as
-    /// [`Standing::waits`] counts it.
+    /// Whether the session has a proposal the user has not decided yet; it mirrors
+    /// `Waits::proposal`.
     fn awaits_decision(&self, session: &SessionId) -> bool {
-        self.standing().waits(session).proposal
+        self.undecided.any_of(session)
     }
 }
 

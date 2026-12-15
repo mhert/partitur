@@ -131,9 +131,9 @@ impl App {
         }
     }
 
-    // What follows works out a session's standing for notifying. It reads the sessions,
-    // settings and permissions, which are not components yet; in phase 5, when they are, it
-    // becomes a pure query.
+    // What follows works out a session's standing for notifying. It asks the queries of
+    // `Standing` through `App`'s one-line methods, reads the sessions, the settings and the
+    // permissions, and builds the notice the hub gets.
 
     /// What `session` stands at now, or `None` when it is unknown or may not notify.
     fn notice_standing(&self, session: &SessionId) -> Option<Seen> {
