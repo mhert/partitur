@@ -4506,7 +4506,7 @@ fn a_prompt_after_a_restart_supersedes_the_restored_proposals_in_the_transcripts
 }
 
 #[test]
-fn a_newer_proposal_supersedes_two_undecided_ones_in_the_transcripts_order() {
+fn a_newer_proposal_supersedes_the_two_undecided_ones_a_refused_approval_left() {
     let mut split = git_split(&["api", "web"]);
     let children = [worktree_in("api", "feat/x")];
     split.checked(&children);

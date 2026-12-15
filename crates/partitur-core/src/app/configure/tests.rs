@@ -2017,49 +2017,84 @@ fn a_proposal_of_children_leaves_the_undecided_settings_proposal_and_it_still_ho
     assert_eq!(settings_decision(&family, &settings), None);
 }
 
-/// The sessions list the store was asked to save while the user rejected the one proposal of
-/// children of an orchestrator that waited for you, with a settings proposal undecided beside
-/// it when `beside` says so.
-fn saves_while_rejecting_the_proposal_of_children(beside: bool) -> usize {
+/// An orchestrator that ended its turn with an open question, an undecided proposal of
+/// children when `children` says so and an undecided settings proposal when `settings` says
+/// so; the user then rejects the settings proposal when `reject_settings` says so, else the
+/// proposal of children. The question parks the orchestrator, so the wake the decision sends
+/// waits. Returns its status and how many prompts wait for it.
+fn status_after_rejecting_while_asked(
+    children: bool,
+    settings: bool,
+    reject_settings: bool,
+) -> (Status, usize) {
     let mut family = with_options();
-    let (parent, project) = (family.parent.clone(), family.project.clone());
+    let parent = family.parent.clone();
     select(
         &mut family.fixture.app,
         &family.fixture.store,
         parent.clone(),
     );
     family.fixture.app.submit_prompt("Plan it").unwrap();
-    if beside {
-        propose_settings_through_the_tool(&mut family, wish(None, Some("opus"), None));
+    let settings = settings
+        .then(|| propose_settings_through_the_tool(&mut family, wish(None, Some("opus"), None)));
+    if children {
+        call_propose(&mut family.fixture, &parent, two_children()).unwrap();
     }
-    call_propose(&mut family.fixture, &parent, two_children()).unwrap();
-    let children = the_proposal_of_children(&family);
+    crate::app::test_support::ask_merge_or_pr(&mut family.fixture, &parent);
     send(
         &mut family.fixture,
         &parent,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
     assert_eq!(status(&family.fixture.app, &parent), Status::WaitingForYou);
-    let before = family.fixture.store.session_saves(&project);
+    let decided = if reject_settings {
+        settings.unwrap()
+    } else {
+        the_proposal_of_children(&family)
+    };
 
     family
         .fixture
         .app
-        .reject_proposal(parent.clone(), children, None)
+        .reject_proposal(parent.clone(), decided, None)
         .unwrap();
 
-    assert_eq!(status(&family.fixture.app, &parent), Status::Running);
-    family.fixture.store.session_saves(&project) - before
+    (
+        status(&family.fixture.app, &parent),
+        deferred(&family.fixture.app, &parent),
+    )
 }
 
 #[test]
-fn deciding_the_last_undecided_proposal_makes_the_orchestrator_idle_before_the_wake() {
-    // The wake starts a turn either way; the orchestrator is made idle for it only when no
-    // other proposal holds it, which costs one more save of the session.
-    let alone = saves_while_rejecting_the_proposal_of_children(false);
-    let beside_a_settings_proposal = saves_while_rejecting_the_proposal_of_children(true);
+fn rejecting_the_last_undecided_proposal_of_children_leaves_the_orchestrator_idle() {
+    let (status, waiting) = status_after_rejecting_while_asked(true, false, false);
 
-    assert_eq!(alone, beside_a_settings_proposal + 1);
+    assert_eq!(status, Status::Idle);
+    assert_eq!(waiting, 1);
+}
+
+#[test]
+fn rejecting_a_proposal_of_children_beside_an_undecided_settings_proposal_keeps_waiting() {
+    let (status, waiting) = status_after_rejecting_while_asked(true, true, false);
+
+    assert_eq!(status, Status::WaitingForYou);
+    assert_eq!(waiting, 1);
+}
+
+#[test]
+fn rejecting_the_last_undecided_settings_proposal_leaves_the_orchestrator_idle() {
+    let (status, waiting) = status_after_rejecting_while_asked(false, true, true);
+
+    assert_eq!(status, Status::Idle);
+    assert_eq!(waiting, 1);
+}
+
+#[test]
+fn rejecting_a_settings_proposal_beside_an_undecided_proposal_of_children_keeps_waiting() {
+    let (status, waiting) = status_after_rejecting_while_asked(true, true, true);
+
+    assert_eq!(status, Status::WaitingForYou);
+    assert_eq!(waiting, 1);
 }
 
 /// The app of `family` started anew over its store; the folder of the project goes with it.
