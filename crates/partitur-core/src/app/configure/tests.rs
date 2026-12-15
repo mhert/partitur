@@ -1481,7 +1481,16 @@ fn a_card_whose_child_was_deleted_can_only_be_rejected() {
     let mut family = family();
     let (parent, child) = (family.parent.clone(), family.child.clone());
     let id = propose(&mut family, vec![(&child, wish(None, None, None))]);
-    family.fixture.app.sessions.retain(|kept| kept.id != child);
+    let kept = family
+        .fixture
+        .app
+        .sessions
+        .all()
+        .iter()
+        .filter(|kept| kept.id != child)
+        .cloned()
+        .collect();
+    family.fixture.app.sessions.replace(kept);
 
     let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
     assert!(rows.is_empty());

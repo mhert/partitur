@@ -707,7 +707,7 @@ fn a_probe_stays_out_of_the_sessions() {
     let (_dir, mut fixture, session) = proposer(None);
     fixture.app.set_tool_notes(ToolNotes::default());
     rows(&mut fixture, &session, &[("api", None)]).unwrap();
-    let sessions = fixture.app.sessions.len();
+    let sessions = fixture.app.sessions.all().len();
     let tree = fixture.app.tree();
 
     let probe = created(&mut fixture, options(&["opus"], "opus", &["low"]));
@@ -721,7 +721,7 @@ fn a_probe_stays_out_of_the_sessions() {
         })
         .unwrap();
 
-    assert_eq!(fixture.app.sessions.len(), sessions);
+    assert_eq!(fixture.app.sessions.all().len(), sessions);
     assert_eq!(fixture.app.tree(), tree);
     assert_eq!(fixture.app.tool_notes.note(&probe), None);
     assert!(fixture.app.session(&probe).is_err());

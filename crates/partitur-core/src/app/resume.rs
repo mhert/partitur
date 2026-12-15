@@ -56,6 +56,7 @@ impl App {
         };
         let interrupted: Vec<SessionId> = self
             .sessions
+            .all()
             .iter()
             .filter(|session| {
                 session.status == Status::Interrupted

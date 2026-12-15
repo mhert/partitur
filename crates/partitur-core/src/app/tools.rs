@@ -183,7 +183,7 @@ impl App {
     /// The role of the session a call comes from, or why the call is refused whatever it asks
     /// for: the session was deleted, or does not exist or is not attached.
     fn caller_role(&self, session: &SessionId) -> Result<ToolRole, &'static str> {
-        if self.deleted.contains(session) {
+        if self.sessions.is_deleted(session) {
             return Err(DELETED_SESSION);
         }
         match self.session(session) {
@@ -470,6 +470,7 @@ impl App {
                 .map_or_else(|_| Vec::new(), |()| vec![child.clone()]),
             PartiturTool::Orchestrator(OrchestratorTool::ListChildren) => self
                 .sessions
+                .all()
                 .iter()
                 .filter(|child| child.role.parent() == Some(caller) && child.question.is_some())
                 .map(|child| child.id.clone())
@@ -511,6 +512,7 @@ impl App {
     fn list_children(&mut self, session: &SessionId) -> Result<String, AppError> {
         let children: Vec<(SessionId, String, &'static str)> = self
             .sessions
+            .all()
             .iter()
             .filter_map(|child| match (child.role.parent(), &child.scope) {
                 (Some(parent), Scope::Repository(repository)) if parent == session => {

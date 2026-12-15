@@ -1582,7 +1582,15 @@ fn a_waiting_proposal_whose_child_is_gone_goes_out_as_made() {
     busy(&mut fixture, &parent);
     call_propose_title(&mut fixture, &child, "Auth endpoint").unwrap();
 
-    fixture.app.sessions.retain(|session| session.id != child);
+    let kept = fixture
+        .app
+        .sessions
+        .all()
+        .iter()
+        .filter(|session| session.id != child)
+        .cloned()
+        .collect();
+    fixture.app.sessions.replace(kept);
     send(
         &mut fixture,
         &parent,

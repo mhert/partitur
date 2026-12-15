@@ -22,7 +22,8 @@ use std::sync::Arc;
 use crate::app::git_ask::GitAsk;
 use crate::app::review_flow::{Requested, ReviewEffect};
 use crate::app::reviews::Found;
-use crate::app::{App, AppError, reviews, session_in};
+use crate::app::sessions::Sessions;
+use crate::app::{App, AppError, reviews};
 use crate::git::GitEvent;
 use crate::ids::{ReviewId, SessionId};
 use crate::record::TranscriptRecord;
@@ -49,7 +50,9 @@ impl App {
         &mut self,
         session: &SessionId,
     ) -> Result<(), AppError> {
-        let found = session_in(&self.sessions, session)
+        let found = self
+            .sessions
+            .get(session)
             .ok_or_else(|| AppError::UnknownSession(session.clone()))?;
         let Some(ask) = self.review_flow.start(found, &mut self.ids) else {
             return Ok(());
@@ -78,7 +81,9 @@ impl App {
         summary: String,
         reply: &Arc<dyn ToolReply>,
     ) -> Result<Option<ToolAnswer>, AppError> {
-        let found = session_in(&self.sessions, session)
+        let found = self
+            .sessions
+            .get(session)
             .ok_or_else(|| AppError::UnknownSession(session.clone()))?;
         match self
             .review_flow
@@ -135,7 +140,7 @@ impl App {
     /// it has no review.
     #[must_use]
     pub fn review_view(&self) -> Option<ReviewView> {
-        let id = self.current.as_ref()?;
+        let id = self.sessions.current()?;
         let session = self.session(id).ok()?;
         reviews::view(session, self.transcript(id), self.review_tab.shown())
     }
@@ -145,7 +150,7 @@ impl App {
     /// finished loading, after the tab last loaded. Cheap enough to ask after every message.
     #[must_use]
     pub fn review_needs_load(&self) -> bool {
-        let Some(id) = self.current.as_ref() else {
+        let Some(id) = self.sessions.current() else {
             return false;
         };
         self.session(id).is_ok_and(|session| {
@@ -171,7 +176,11 @@ impl App {
         review: Option<ReviewId>,
         scope: ReviewScope,
     ) -> Result<(), AppError> {
-        let id = self.current.clone().ok_or(AppError::NoCurrentSession)?;
+        let id = self
+            .sessions
+            .current()
+            .cloned()
+            .ok_or(AppError::NoCurrentSession)?;
         let (session, found) = review_of(
             &self.sessions,
             self.live.transcript(&id),
@@ -192,7 +201,11 @@ impl App {
     /// Returns [`AppError::NoReview`] when nothing is shown for the selected session and
     /// [`AppError::Git`] when the git port cannot queue the request.
     pub fn retry_review(&mut self) -> Result<(), AppError> {
-        let id = self.current.clone().ok_or(AppError::NoCurrentSession)?;
+        let id = self
+            .sessions
+            .current()
+            .cloned()
+            .ok_or(AppError::NoCurrentSession)?;
         let (review, scope) = self
             .review_tab
             .shown()
@@ -215,7 +228,7 @@ impl App {
     /// Unfolds file `index` of the loaded diff the Review tab shows; anything else changes
     /// nothing.
     pub fn expand_review_file(&mut self, index: usize) {
-        self.review_tab.expand(self.current.as_ref(), index);
+        self.review_tab.expand(self.sessions.current(), index);
     }
 
     /// Applies `event` to the start commit reading its request was made for: records the
@@ -249,7 +262,7 @@ impl App {
         let session = self
             .review_flow
             .session_of(request)
-            .and_then(|caller| session_in(&self.sessions, caller));
+            .and_then(|caller| self.sessions.get(caller));
         match self
             .review_flow
             .answered(request, answers, session, &mut self.ids)
@@ -311,7 +324,7 @@ impl App {
     /// prompt, as [`approve_review`](Self::approve_review) requires. `None` otherwise, and when no session is selected.
     /// Cheap enough to ask on every frame.
     pub fn approvable_review(&self) -> Option<ReviewId> {
-        let id = self.current.as_ref()?;
+        let id = self.sessions.current()?;
         let open = self.review_open(id)?;
         self.check_promptable(id).is_ok().then(|| open.id.clone())
     }
@@ -321,8 +334,8 @@ impl App {
     /// is only its children's default. Cheap enough to ask on every frame.
     #[must_use]
     pub fn has_reviews(&self) -> bool {
-        self.current
-            .as_ref()
+        self.sessions
+            .current()
             .and_then(|id| self.session(id).ok())
             .is_some_and(reviews::has_tab)
     }
@@ -344,12 +357,12 @@ impl App {
 /// The session `id` among `sessions` with its review `wanted` (its open one, else its latest,
 /// when `None`), as its loaded `history` and its state know it; `None` when either is gone.
 fn review_of<'a>(
-    sessions: &'a [Session],
+    sessions: &'a Sessions,
     history: Option<&Transcript>,
     id: &SessionId,
     wanted: Option<&ReviewId>,
 ) -> Option<(&'a Session, Found)> {
-    let session = session_in(sessions, id)?;
+    let session = sessions.get(id)?;
     reviews::find(session, history, wanted).map(|found| (session, found))
 }
 

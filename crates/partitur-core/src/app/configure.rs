@@ -98,7 +98,7 @@ impl App {
     /// of a card whose orchestrator is gone or whose proposal is no longer undecided, or on a
     /// backend that is not configured.
     pub(super) fn settings_card_demand(&self) -> Vec<ModelDemand> {
-        let shown = self.current.as_ref();
+        let shown = self.sessions.current();
         let mut cards: Vec<(&ProposalId, &SettingsCard, &ProjectId)> = self
             .settings_cards
             .iter()
@@ -399,6 +399,7 @@ impl App {
     pub(super) fn apply_pending_at_load(mut self) -> Self {
         let pending: Vec<(SessionId, ChildSettings)> = self
             .sessions
+            .all()
             .iter()
             .filter_map(|session| {
                 session

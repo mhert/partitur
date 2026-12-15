@@ -43,6 +43,7 @@ impl App {
             {
                 let outsiders: Vec<&Session> = self
                     .sessions
+                    .all()
                     .iter()
                     .filter(|other| other.project == member.project && !family.contains(&other.id))
                     .collect();
@@ -89,7 +90,7 @@ impl App {
         confirmed: Confirmed,
     ) -> Vec<AppError> {
         let busy = |path: &std::path::Path| self.git_queue.is_busy(path);
-        let users = users(&self.sessions, &self.projects, Some(project));
+        let users = users(self.sessions.all(), &self.projects, Some(project));
         let Removals { kept, asks } =
             self.workspaces
                 .remove(project, confirmed, &users, &busy, &mut self.ids);
@@ -131,7 +132,7 @@ impl App {
             return Ok(());
         };
         let project = self.workspaces.cleaned_by(request).cloned();
-        let users = users(&self.sessions, &self.projects, project.as_ref());
+        let users = users(self.sessions.all(), &self.projects, project.as_ref());
         let Some(read) = self
             .workspaces
             .removal_read(request, answers, &users, &mut self.ids)

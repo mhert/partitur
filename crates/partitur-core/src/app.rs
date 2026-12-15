@@ -216,6 +216,7 @@ mod review_tab;
 mod reviews;
 mod route;
 mod scheduler;
+mod sessions;
 mod settings;
 pub(crate) mod settings_dialog;
 mod settings_view;
@@ -458,9 +459,10 @@ pub struct App {
     git_queue: git_queue::GitQueue,
     /// The projects, open and closed, in the order they were first opened.
     projects: Vec<Project>,
-    /// The sessions of every project, in the order they were created. A closed project's
-    /// sessions stay here, so events that arrive after closing it still apply.
-    sessions: Vec<Session>,
+    /// The sessions of every project, in the order they were created, the selected one and
+    /// the ones deleted in this process. A closed project's sessions stay here, so events that
+    /// arrive after closing it still apply.
+    sessions: sessions::Sessions,
     /// What this process keeps about each session beyond what is stored; a session without
     /// an entry has no transcript loaded and nothing else kept.
     live: HashMap<SessionId, LiveSession>,
@@ -475,9 +477,6 @@ pub struct App {
     /// repositories, the rows checked last, and the approval in flight or why the last one
     /// failed.
     splits: splits::Splits,
-    /// The sessions deleted, and warm sessions discarded, in this process, whose late
-    /// backend events are ignored.
-    deleted: HashSet<SessionId>,
     /// The session being prepared in the new-session sheet, outside `sessions` and the store
     /// until it is created.
     draft: Draft,
@@ -494,7 +493,6 @@ pub struct App {
     env_cards: env_cards::EnvCards,
     /// Where every request id comes from.
     ids: ids::Ids,
-    current: Option<SessionId>,
     /// The drawing the last tool call asked to show, until the UI takes it.
     drawing: Option<Drawing>,
     /// The port every desktop notification goes to.
@@ -591,7 +589,7 @@ impl App {
             return Err(AppError::NoBackends);
         }
         let projects = store.load_projects()?;
-        let mut sessions = Vec::new();
+        let mut sessions = sessions::Sessions::default();
         let mut interrupted = HashSet::new();
         for project in &projects {
             let mut loaded = store.load_sessions(project.id.clone())?;
@@ -621,14 +619,14 @@ impl App {
             if changed {
                 store.save_sessions(project.id.clone(), &loaded)?;
             }
-            sessions.extend(loaded);
+            sessions.load(loaded);
         }
         let mut settings = settings::Settings::new(global, backends, default);
         for project in &projects {
             settings.set_project(project.id.clone(), read_settings(&*store, &project.id));
         }
         let updates = UpdateCheck::new(store.load_dismissed_update().ok().flatten());
-        let prompt_drafts = PromptDrafts::new(route::saved_drafts(store.as_ref(), &sessions));
+        let prompt_drafts = PromptDrafts::new(route::saved_drafts(store.as_ref(), sessions.all()));
         Ok(Self {
             queue,
             backend,
@@ -653,14 +651,12 @@ impl App {
             requests: Requests::default(),
             permissions: Permissions::default(),
             splits: splits::Splits::default(),
-            deleted: HashSet::new(),
             draft: Draft::default(),
             workspaces: workspaces::Workspaces::default(),
             probes: probes::Probes::new(),
             settings_cards: HashMap::new(),
             env_cards: env_cards::EnvCards::default(),
             ids: ids::Ids::new(),
-            current: None,
             drawing: None,
             notifier: Box::new(NoNotifier),
             notifications: notifications::Notifications::new(),
@@ -749,11 +745,8 @@ impl App {
         }
         let turns: Vec<SessionId> = self
             .sessions
-            .iter()
-            .filter(|session| {
-                session.project == project
-                    && matches!(session.status, Status::Running | Status::WaitingForYou)
-            })
+            .of(&project)
+            .filter(|session| matches!(session.status, Status::Running | Status::WaitingForYou))
             .map(|session| session.id.clone())
             .collect();
         self.mark_closed(&project, true);
@@ -766,10 +759,10 @@ impl App {
                 }
             }
         }
-        if let Some(current) = &self.current
+        if let Some(current) = self.sessions.current()
             && self.session(current)?.project == project
         {
-            self.current = None;
+            self.sessions.select(None);
         }
         self.save_projects();
         self.drop_project_page(&project);
@@ -806,6 +799,7 @@ impl App {
         let family = self.family(&session);
         let turns: Vec<SessionId> = self
             .sessions
+            .all()
             .iter()
             .filter(|member| {
                 family.contains(&member.id)
@@ -887,8 +881,8 @@ impl App {
         self.mark_archived(&family, None);
         self.save_sessions(&project);
         if self
-            .current
-            .as_ref()
+            .sessions
+            .current()
             .is_some_and(|shown| family.contains(shown))
             && self.env_cards.is_open()
         {
@@ -949,8 +943,8 @@ impl App {
         let family = self.family(&session);
         let remaining: Vec<Session> = self
             .sessions
-            .iter()
-            .filter(|kept| kept.project == project && !family.contains(&kept.id))
+            .of(&project)
+            .filter(|kept| !family.contains(&kept.id))
             .cloned()
             .collect();
         self.queue.send(StoreCommand::SaveSessions {
@@ -979,8 +973,7 @@ impl App {
     /// member always waits for another member: a child's result for its parent, an
     /// orchestrator's prompt for its child.
     fn forget(&mut self, family: &[SessionId]) {
-        let member = |session: &SessionId| family.contains(session);
-        self.sessions.retain(|session| !member(&session.id));
+        self.sessions.forget(family);
         self.forget_splits(family);
         self.workspaces.forget(family);
         self.env_cards.forget(family);
@@ -988,10 +981,6 @@ impl App {
             self.forget_live(session);
             self.forget_prompt_draft(session);
         }
-        if self.current.as_ref().is_some_and(member) {
-            self.current = None;
-        }
-        self.deleted.extend(family.iter().cloned());
     }
 
     /// Whether anything `App` keeps per session still mentions `session`: the session list,
@@ -1003,8 +992,8 @@ impl App {
     /// forgotten split leaves behind no longer names its session, so it counts for every
     /// session: worktree folders still shown for a proposal no split is left for, and a hold
     /// that keeps repositories busy for no waiting Create or approval.
-    /// `deleted` is left out on purpose: a forgotten session stays in it, so its late events,
-    /// loads and reads are refused.
+    /// Whether it is known as deleted is left out on purpose: a forgotten session stays known
+    /// as deleted, so its late events, loads and reads are refused.
     #[cfg(test)]
     pub(crate) fn holds_anything_for(&self, session: &SessionId) -> bool {
         let owned_holds: Vec<crate::ids::GitRequestId> = self
@@ -1012,7 +1001,7 @@ impl App {
             .into_iter()
             .chain(self.draft_hold())
             .collect();
-        self.sessions.iter().any(|kept| &kept.id == session)
+        self.sessions.get(session).is_some()
             || self.live.contains_key(session)
             || self.requests.any_for(session)
             || self.permissions.holds(session)
@@ -1021,7 +1010,7 @@ impl App {
             || self.workspaces.reads_for(session)
             || self.is_draft(session)
             || self.prompt_drafts.holds(session)
-            || self.current.as_ref() == Some(session)
+            || self.sessions.current() == Some(session)
             || self
                 .folders
                 .proposals()
@@ -1147,22 +1136,12 @@ impl App {
 
     /// `session` and every session below it, `session` first.
     fn family(&self, session: &SessionId) -> Vec<SessionId> {
-        let mut family = vec![session.clone()];
-        for child in &self.sessions {
-            if child.role.parent() == Some(session) {
-                family.extend(self.family(&child.id));
-            }
-        }
-        family
+        self.sessions.family(session)
     }
 
     /// Sets the archive mark of every session in `family` in memory; the caller saves.
     fn mark_archived(&mut self, family: &[SessionId], mark: Option<Archived>) {
-        for member in &mut self.sessions {
-            if family.contains(&member.id) {
-                member.archived = mark;
-            }
-        }
+        self.sessions.archive(family, mark);
     }
 
     /// Whether the session is archived.
@@ -1209,7 +1188,7 @@ impl App {
             choices,
             Workspace::CheckedOut,
         )?;
-        self.current = Some(id.clone());
+        self.sessions.select(Some(id.clone()));
         Ok(id)
     }
 
@@ -1289,7 +1268,7 @@ impl App {
             .pending
             .insert(request, (id.clone(), Request::Create));
         self.live_entry(&id).transcript = TranscriptState::Loaded(Transcript::default());
-        self.sessions.push(session);
+        self.sessions.add(session);
         self.save_sessions(&project);
         self.refresh_tool_notes();
         Ok(id)
@@ -1316,7 +1295,7 @@ impl App {
             self.save_sessions(&project);
         }
         self.notices_opened(&session);
-        self.current = Some(session);
+        self.sessions.select(Some(session));
         self.sync_probes();
         Ok(())
     }
@@ -1379,13 +1358,14 @@ impl App {
     /// the store failed to write or a version that kept no marks, are healed so.
     fn heal_marks(&mut self, project: &ProjectId, id: &SessionId, updates: &[TranscriptRecord]) {
         let marks = Some(HistoryMarks::of(updates));
-        let stale = self
-            .sessions
-            .iter_mut()
-            .find(|session| &session.id == id)
-            .filter(|session| session.history != marks);
-        if let Some(session) = stale {
-            session.history = marks;
+        let healed = self.sessions.update(id, |session| {
+            let stale = session.history != marks;
+            if stale {
+                session.history = marks;
+            }
+            stale
+        });
+        if healed.is_some_and(|(_, stale)| stale) {
             self.save_sessions(project);
         }
     }
@@ -1399,13 +1379,14 @@ impl App {
 
     /// The selected session, if any.
     pub fn current_session(&self) -> Option<SessionId> {
-        self.current.clone()
+        self.sessions.current().cloned()
     }
 
     /// The sessions that are not archived, of every project, in the order the app holds
     /// them. Cheaper than [`tree`](Self::tree) for telling whether sessions came or went.
     pub fn live_sessions(&self) -> Vec<SessionId> {
         self.sessions
+            .all()
             .iter()
             .filter(|session| session.archived.is_none())
             .map(|session| session.id.clone())
@@ -1424,7 +1405,7 @@ impl App {
         let (delegated, reviewing) = (self.delegated(), self.reviewing());
         let mut tree = TreeModel::build(
             &self.projects,
-            &self.sessions,
+            self.sessions.all(),
             self.live_view(&delegated, &reviewing),
         );
         for project in &mut tree.projects {
@@ -1518,7 +1499,11 @@ impl App {
     /// # }
     /// ```
     pub fn submit_prompt(&mut self, text: &str) -> Result<(), AppError> {
-        let id = self.current.clone().ok_or(AppError::NoCurrentSession)?;
+        let id = self
+            .sessions
+            .current()
+            .cloned()
+            .ok_or(AppError::NoCurrentSession)?;
         self.check_promptable(&id)?;
         if text.trim().is_empty() {
             return Ok(());
@@ -1740,7 +1725,11 @@ impl App {
     /// Returns [`AppError::NoCurrentSession`] when no session is selected and [`AppError::Backend`]
     /// when the backend cannot queue the command.
     pub fn cancel(&mut self) -> Result<(), AppError> {
-        let id = self.current.clone().ok_or(AppError::NoCurrentSession)?;
+        let id = self
+            .sessions
+            .current()
+            .cloned()
+            .ok_or(AppError::NoCurrentSession)?;
         self.stop_turn(id)
     }
 
@@ -1761,6 +1750,7 @@ impl App {
         self.session(session)?;
         let children: Vec<SessionId> = self
             .sessions
+            .all()
             .iter()
             .filter(|child| child.role.parent() == Some(session))
             .map(|child| child.id.clone())
@@ -2206,13 +2196,13 @@ impl App {
     /// [loading](SessionViewModel::loading); after a load that failed it has none and says
     /// so with [`load_failed`](SessionViewModel::load_failed).
     pub fn session_view(&self) -> Option<SessionViewModel<'_>> {
-        let session = self.session(self.current.as_ref()?).ok()?;
+        let session = self.session(self.sessions.current()?).ok()?;
         let project = self.project(&session.project).ok()?;
         let transcript = self.shown_transcript(&session.id)?;
         let (delegated, reviewing) = (self.delegated(), self.reviewing());
         let mut view = SessionViewModel::build(
             project,
-            &self.sessions,
+            self.sessions.all(),
             self.live_view(&delegated, &reviewing),
             session,
             transcript,
@@ -2240,12 +2230,12 @@ impl App {
     /// the Env tab is shown; until it first arrives the view lists none and says they were
     /// not read yet.
     pub fn env_view(&self) -> Option<EnvViewModel> {
-        let session = self.session(self.current.as_ref()?).ok()?;
+        let session = self.session(self.sessions.current()?).ok()?;
         let project = self.project(&session.project).ok()?;
         let transcript = self.shown_transcript(&session.id)?;
         let mut model = EnvViewModel::build(
             project,
-            &self.sessions,
+            self.sessions.all(),
             session,
             self.context_of(&session.id)
                 .map(|context| context.chain.clone()),
@@ -2297,8 +2287,11 @@ impl App {
     /// archived or after a restart, so no path is resolved on the caller's thread. A session
     /// that is gone saves nothing.
     fn keep_folder(&mut self, session: &SessionId, top: PathBuf) {
-        let found = self.sessions.iter_mut().find(|kept| &kept.id == session);
-        if let Some(project) = found.and_then(|found| resolve_into(found, top)) {
+        let resolved = self
+            .sessions
+            .update(session, |found| resolve_into(found, top))
+            .and_then(|(_, changed)| changed);
+        if let Some(project) = resolved {
             self.save_sessions(&project);
         }
     }
@@ -2308,19 +2301,16 @@ impl App {
     /// readings of the Env tab's Git card are compared with. A session that is gone saves
     /// nothing.
     fn remember_branch(&mut self, session: &SessionId, name: String) {
-        let Some(found) = self
-            .sessions
-            .iter_mut()
-            .find(|candidate| &candidate.id == session)
-        else {
-            return;
-        };
-        if found.workspace != Workspace::CheckedOut || found.seen_branch.is_some() {
-            return;
+        let remembered = self.sessions.update(session, |found| {
+            let unseen = found.workspace == Workspace::CheckedOut && found.seen_branch.is_none();
+            if unseen {
+                found.seen_branch = Some(name);
+            }
+            unseen
+        });
+        if let Some((project, true)) = remembered {
+            self.save_sessions(&project);
         }
-        found.seen_branch = Some(name);
-        let project = found.project.clone();
-        self.save_sessions(&project);
     }
 
     /// Records `start`, the commit its session started from, as the session's start commit
@@ -2449,6 +2439,7 @@ impl App {
     /// The sessions that [wait only at a review](Self::awaits_review).
     fn reviewing(&self) -> HashSet<SessionId> {
         self.sessions
+            .all()
             .iter()
             .map(|session| &session.id)
             .filter(|session| self.awaits_review(session))
@@ -2495,17 +2486,18 @@ impl App {
         to: &Arc<dyn ToolReply>,
     ) {
         let at = self.clock.now();
-        let Ok(reporter) = self.session_mut(session) else {
+        let recorded = self.sessions.update(session, |reporter| {
+            reporter.add_reported(ReportedWorkspace {
+                repository: report.repository,
+                branch: report.branch,
+                worktree: report.worktree,
+                at,
+            })
+        });
+        let Some((project, added)) = recorded else {
             to.send(Err(tools::DELETED_SESSION.to_owned()));
             return;
         };
-        let added = reporter.add_reported(ReportedWorkspace {
-            repository: report.repository,
-            branch: report.branch,
-            worktree: report.worktree,
-            at,
-        });
-        let project = reporter.project.clone();
         self.save_sessions(&project);
         let answer = if added {
             reported::RECORDED
@@ -2532,7 +2524,7 @@ impl App {
         }
         // The save itself is queued and cannot fail here.
         let id = self.save_session(session);
-        self.current = Some(id.clone());
+        self.sessions.select(Some(id.clone()));
         // Queued before the agent starts, so git reads the head before any turn can commit.
         let queued = self.queue_start_commit(&id);
         let started = if fresh {
@@ -2555,7 +2547,7 @@ impl App {
         self.forget(std::slice::from_ref(&warm.id));
         let closed = self.backend.close_session(warm.id);
         self.live_entry(&id).transcript = TranscriptState::Loaded(Transcript::default());
-        self.current = Some(id.clone());
+        self.sessions.select(Some(id.clone()));
         let requested = self.request_backend_session(id);
         closed.map_err(AppError::from).and(requested)
     }
@@ -2563,7 +2555,7 @@ impl App {
     /// Adds `session` to the session list and queues its save, returning its id.
     fn save_session(&mut self, session: Session) -> SessionId {
         let (id, project) = (session.id.clone(), session.project.clone());
-        self.sessions.push(session);
+        self.sessions.add(session);
         self.save_sessions(&project);
         self.refresh_tool_notes();
         id
@@ -2687,7 +2679,7 @@ impl App {
     ///
     /// As [`apply_event`](Self::apply_event).
     fn take_event(&mut self, event: BackendEvent) -> Result<(), AppError> {
-        if self.deleted.contains(event_session(&event)) {
+        if self.sessions.is_deleted(event_session(&event)) {
             return Ok(());
         }
         self.remember_reported_options(&event);
@@ -2830,13 +2822,8 @@ impl App {
     }
 
     fn session(&self, id: &SessionId) -> Result<&Session, AppError> {
-        session_in(&self.sessions, id).ok_or_else(|| AppError::UnknownSession(id.clone()))
-    }
-
-    fn session_mut(&mut self, id: &SessionId) -> Result<&mut Session, AppError> {
         self.sessions
-            .iter_mut()
-            .find(|session| &session.id == id)
+            .get(id)
             .ok_or_else(|| AppError::UnknownSession(id.clone()))
     }
 
@@ -2846,11 +2833,9 @@ impl App {
         id: SessionId,
         change: impl FnOnce(&mut Session),
     ) -> Result<(), AppError> {
-        let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) else {
+        let Some((project, ())) = self.sessions.update(&id, change) else {
             return Err(AppError::UnknownSession(id));
         };
-        change(session);
-        let project = session.project.clone();
         self.save_sessions(&project);
         Ok(())
     }
@@ -3067,9 +3052,12 @@ impl App {
             }
             self.reapplied(session, ConfigCategory::Effort, effort)?.0
         };
-        let reapplied = self.session_mut(session)?;
-        reapplied.model = model;
-        reapplied.effort = effort;
+        self.sessions
+            .update(session, |reapplied| {
+                reapplied.model = model;
+                reapplied.effort = effort;
+            })
+            .ok_or_else(|| AppError::UnknownSession(session.clone()))?;
         Ok(())
     }
 
@@ -3270,9 +3258,12 @@ impl App {
         }
         content.extend(prompt.attachments);
         self.backend.prompt(id.clone(), content)?;
-        let sent = self.session_mut(id)?;
-        sent.instructions_injected = true;
-        sent.review_note = false;
+        self.sessions
+            .update(id, |sent| {
+                sent.instructions_injected = true;
+                sent.review_note = false;
+            })
+            .ok_or_else(|| AppError::UnknownSession(id.clone()))?;
         Ok(skipped)
     }
 
@@ -3451,6 +3442,7 @@ impl App {
     /// The worktrees of the session's children.
     fn child_worktrees(&self, session: &SessionId) -> Vec<&Path> {
         self.sessions
+            .all()
             .iter()
             .filter(|child| child.role.parent() == Some(session))
             .filter_map(|child| child.workspace.worktree())
@@ -3718,10 +3710,13 @@ impl App {
     fn append(&mut self, project: &ProjectId, session: SessionId, record: TranscriptRecord) {
         let marked = self
             .sessions
-            .iter_mut()
-            .find(|marked| marked.id == session)
-            .and_then(|marked| marked.history.as_mut())
-            .is_some_and(|marks| marks.apply(&record));
+            .update(&session, |marked| {
+                marked
+                    .history
+                    .as_mut()
+                    .is_some_and(|marks| marks.apply(&record))
+            })
+            .is_some_and(|(_, marked)| marked);
         let unread = self.note_unread(&session, &record);
         self.queue.send(StoreCommand::Append {
             project: project.clone(),
@@ -3771,24 +3766,12 @@ impl App {
 
     /// Queues the save of the sessions of `project`.
     fn save_sessions(&self, project: &ProjectId) {
-        let sessions: Vec<Session> = self
-            .sessions
-            .iter()
-            .filter(|session| &session.project == project)
-            .cloned()
-            .collect();
+        let sessions: Vec<Session> = self.sessions.of(project).cloned().collect();
         self.queue.send(StoreCommand::SaveSessions {
             project: project.clone(),
             sessions,
         });
     }
-}
-
-/// The session `id` among `sessions`, `None` when there is none. It is what `App::session`
-/// looks up, for a caller that borrows other fields of `App` mutably meanwhile, such as `ids`
-/// and a component: `App::session` borrows the whole `App`, which forbids that.
-fn session_in<'a>(sessions: &'a [Session], id: &SessionId) -> Option<&'a Session> {
-    sessions.iter().find(|session| &session.id == id)
 }
 
 /// Whether `session`, not left in a turn, waits for you at load: at an open gate, with a
@@ -3857,6 +3840,7 @@ impl App {
         let mut notes = HashMap::new();
         let sessions = self
             .sessions
+            .all()
             .iter()
             .map(|session| (&session.id, &session.project))
             .chain(self.draft_session());

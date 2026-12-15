@@ -94,7 +94,10 @@ impl App {
     /// it is cheap enough to ask on every frame, like
     /// [`current_workflow`](Self::current_workflow).
     pub fn current_question(&self) -> Option<&QuestionId> {
-        self.session(self.current.as_ref()?).ok()?.question.as_ref()
+        self.session(self.sessions.current()?)
+            .ok()?
+            .question
+            .as_ref()
     }
 
     /// Whether the session has a question the user has not closed yet.

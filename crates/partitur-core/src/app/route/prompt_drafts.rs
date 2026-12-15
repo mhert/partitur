@@ -56,7 +56,7 @@ impl App {
     /// Queues the save of every unsaved draft; an empty one removes the saved draft. Nothing
     /// is unsaved afterwards.
     pub fn save_prompt_drafts(&mut self) {
-        let effects = self.prompt_drafts.save(&self.sessions);
+        let effects = self.prompt_drafts.save(self.sessions.all());
         self.perform_prompt_drafts(effects);
     }
 

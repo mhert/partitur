@@ -1,0 +1,251 @@
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use super::*;
+use crate::app::test_support::{project_dir, stored_session};
+use crate::project::Project;
+use crate::session::Role;
+use crate::testing::discovered;
+
+/// A project of its own, in a folder of its own.
+fn a_project() -> Project {
+    let dir = project_dir(&[]);
+    discovered(dir.path())
+}
+
+/// A plain session of `project` titled `title`.
+fn plain(project: &Project, title: &str) -> Session {
+    stored_session(project, title, 1)
+}
+
+/// A child of `parent` in `project`, titled `title`.
+fn child_of(project: &Project, parent: &SessionId, title: &str) -> Session {
+    let mut child = stored_session(project, title, 1);
+    child.role = Role::Child {
+        parent: parent.clone(),
+    };
+    child
+}
+
+/// The repository holding `sessions` added in their order.
+fn holding(sessions: &[Session]) -> Sessions {
+    let mut repository = Sessions::default();
+    for session in sessions {
+        repository.add(session.clone());
+    }
+    repository
+}
+
+/// The titles of every session the repository holds, in its order.
+fn titles(sessions: &Sessions) -> Vec<&str> {
+    sessions
+        .all()
+        .iter()
+        .map(|session| session.title.as_str())
+        .collect()
+}
+
+/// The ids of `sessions`, in their order.
+fn ids(sessions: &[&Session]) -> Vec<SessionId> {
+    sessions.iter().map(|session| session.id.clone()).collect()
+}
+
+#[test]
+fn a_session_is_found_by_its_id_and_an_unknown_one_is_not() {
+    let project = a_project();
+    let (first, second) = (plain(&project, "first"), plain(&project, "second"));
+    let sessions = holding(&[first.clone(), second.clone()]);
+
+    assert_eq!(sessions.get(&first.id), Some(&first));
+    assert_eq!(sessions.get(&second.id), Some(&second));
+    assert_eq!(sessions.get(&SessionId::new()), None);
+}
+
+#[test]
+fn sessions_keep_the_order_they_were_added_in() {
+    let project = a_project();
+    let sessions = holding(&[
+        plain(&project, "b"),
+        plain(&project, "c"),
+        plain(&project, "a"),
+    ]);
+
+    assert_eq!(titles(&sessions), ["b", "c", "a"]);
+}
+
+#[test]
+fn the_sessions_of_a_project_come_in_list_order() {
+    let (mine, other) = (a_project(), a_project());
+    let sessions = holding(&[
+        plain(&mine, "one"),
+        plain(&other, "stranger"),
+        plain(&mine, "two"),
+        plain(&other, "another stranger"),
+        plain(&mine, "three"),
+    ]);
+
+    let of_mine: Vec<&str> = sessions
+        .of(&mine.id)
+        .map(|session| session.title.as_str())
+        .collect();
+    assert_eq!(of_mine, ["one", "two", "three"]);
+}
+
+#[test]
+fn an_update_changes_the_session_in_place_and_names_its_project() {
+    let (mine, other) = (a_project(), a_project());
+    let (before, changed, after) = (
+        plain(&other, "before"),
+        plain(&mine, "changed"),
+        plain(&other, "after"),
+    );
+    let mut sessions = holding(&[before, changed.clone(), after]);
+
+    let outcome = sessions.update(&changed.id, |session| {
+        session.title = "renamed".into();
+        7
+    });
+
+    assert_eq!(outcome, Some((mine.id.clone(), 7)));
+    assert_eq!(titles(&sessions), ["before", "renamed", "after"]);
+    assert_eq!(sessions.get(&changed.id).unwrap().title, "renamed");
+}
+
+#[test]
+fn an_update_of_an_unknown_session_does_nothing() {
+    let project = a_project();
+    let kept = plain(&project, "kept");
+    let mut sessions = holding(std::slice::from_ref(&kept));
+    let mut called = false;
+
+    let outcome = sessions.update(&SessionId::new(), |_| called = true);
+
+    assert_eq!(outcome, None);
+    assert!(!called);
+    assert_eq!(sessions.all(), [kept]);
+}
+
+#[test]
+fn a_family_is_the_session_then_each_child_with_its_family_in_list_order() {
+    let project = a_project();
+    let root = plain(&project, "root");
+    let stranger = plain(&project, "stranger");
+    let first = child_of(&project, &root.id, "first");
+    let other_root = plain(&project, "other root");
+    let second = child_of(&project, &root.id, "second");
+    let foreign = child_of(&project, &other_root.id, "foreign");
+    let grandchild = child_of(&project, &first.id, "grandchild");
+    let sessions = holding(&[
+        root.clone(),
+        stranger,
+        first.clone(),
+        other_root,
+        second.clone(),
+        foreign,
+        grandchild.clone(),
+    ]);
+
+    assert_eq!(
+        sessions.family(&root.id),
+        ids(&[&root, &first, &grandchild, &second])
+    );
+}
+
+#[test]
+fn the_family_of_an_unknown_session_is_only_itself() {
+    let project = a_project();
+    let sessions = holding(&[plain(&project, "kept")]);
+    let unknown = SessionId::new();
+
+    assert_eq!(sessions.family(&unknown), [unknown]);
+}
+
+#[test]
+fn forgetting_a_family_keeps_the_others_findable_and_in_order() {
+    let project = a_project();
+    let first = plain(&project, "gone first");
+    let kept_a = plain(&project, "kept a");
+    let middle = plain(&project, "gone middle");
+    let kept_b = plain(&project, "kept b");
+    let kept_c = plain(&project, "kept c");
+    let last = plain(&project, "gone last");
+    let mut sessions = holding(&[
+        first.clone(),
+        kept_a.clone(),
+        middle.clone(),
+        kept_b.clone(),
+        kept_c.clone(),
+        last.clone(),
+    ]);
+
+    sessions.forget(&[first.id.clone(), middle.id.clone(), last.id.clone()]);
+
+    assert_eq!(titles(&sessions), ["kept a", "kept b", "kept c"]);
+    for gone in [&first, &middle, &last] {
+        assert_eq!(sessions.get(&gone.id), None);
+    }
+    for kept in [&kept_a, &kept_b, &kept_c] {
+        assert_eq!(sessions.get(&kept.id), Some(kept));
+    }
+    let outcome = sessions.update(&kept_c.id, |session| {
+        session.title = "kept c, changed".into();
+    });
+    assert_eq!(outcome, Some((project.id.clone(), ())));
+    assert_eq!(sessions.get(&kept_c.id).unwrap().title, "kept c, changed");
+    let added = plain(&project, "added");
+    sessions.add(added.clone());
+    assert_eq!(sessions.get(&added.id), Some(&added));
+    assert_eq!(
+        titles(&sessions),
+        ["kept a", "kept b", "kept c, changed", "added"]
+    );
+}
+
+#[test]
+fn a_forgotten_session_is_remembered_as_deleted_and_a_marked_one_too() {
+    let project = a_project();
+    let (forgotten, kept) = (plain(&project, "forgotten"), plain(&project, "kept"));
+    let mut sessions = holding(&[forgotten.clone(), kept.clone()]);
+    let warm = SessionId::new();
+
+    sessions.forget(std::slice::from_ref(&forgotten.id));
+    sessions.mark_deleted(warm.clone());
+
+    assert!(sessions.is_deleted(&forgotten.id));
+    assert!(sessions.is_deleted(&warm));
+    assert!(!sessions.is_deleted(&kept.id));
+}
+
+#[test]
+fn forgetting_the_current_session_deselects_it_and_another_does_not() {
+    let project = a_project();
+    let (shown, other) = (plain(&project, "shown"), plain(&project, "other"));
+    let mut sessions = holding(&[shown.clone(), other.clone()]);
+    sessions.select(Some(shown.id.clone()));
+
+    sessions.forget(std::slice::from_ref(&other.id));
+    assert_eq!(sessions.current(), Some(&shown.id));
+
+    sessions.forget(std::slice::from_ref(&shown.id));
+    assert_eq!(sessions.current(), None);
+}
+
+#[test]
+fn archiving_marks_exactly_the_family() {
+    let project = a_project();
+    let root = plain(&project, "root");
+    let child = child_of(&project, &root.id, "child");
+    let stranger = plain(&project, "stranger");
+    let mut sessions = holding(&[root.clone(), stranger.clone(), child.clone()]);
+    let mark = Some(Archived { at: 42 });
+
+    sessions.archive(&[root.id.clone(), child.id.clone()], mark);
+
+    assert_eq!(sessions.get(&root.id).unwrap().archived, mark);
+    assert_eq!(sessions.get(&child.id).unwrap().archived, mark);
+    assert_eq!(sessions.get(&stranger.id).unwrap().archived, None);
+
+    sessions.archive(&[root.id.clone(), child.id.clone()], None);
+
+    assert_eq!(sessions.get(&root.id).unwrap().archived, None);
+    assert_eq!(sessions.get(&child.id).unwrap().archived, None);
+}

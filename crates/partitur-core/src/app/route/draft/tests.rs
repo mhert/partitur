@@ -2494,21 +2494,13 @@ fn new_branch_is_refused_while_another_live_session_works_in_the_checkout() {
     fixture.app.draft_mode(BranchMode::Worktree).unwrap();
     assert_eq!(blocker(&fixture), None);
 
-    let session = |fixture: &mut Fixture| {
-        fixture
-            .app
-            .sessions
-            .iter_mut()
-            .find(|session| session.id == id)
-            .unwrap()
-            .clone()
-    };
+    let session = |fixture: &mut Fixture| fixture.app.sessions.get(&id).unwrap().clone();
     let mut archived = session(&mut fixture);
     archived.archived = Some(Archived { at: 1 });
     let mut elsewhere = session(&mut fixture);
     elsewhere.cwd = repo_path(&dir, "api-wt/other");
     for changed in [archived, elsewhere] {
-        fixture.app.sessions = vec![changed];
+        fixture.app.sessions.replace(vec![changed]);
         fixture.app.draft_mode(BranchMode::NewBranch).unwrap();
         assert_eq!(blocker(&fixture), None);
     }

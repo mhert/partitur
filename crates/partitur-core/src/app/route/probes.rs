@@ -104,7 +104,7 @@ impl App {
                     Ok(())
                 }
                 ProbeEffect::Dropped { session } => {
-                    self.deleted.insert(session.clone());
+                    self.sessions.mark_deleted(session.clone());
                     Ok(())
                 }
             };

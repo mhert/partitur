@@ -1749,7 +1749,7 @@ fn arrive(fixture: &mut Fixture, title: &str, repository: &str, cwd: &Path, work
         cwd: cwd.to_path_buf(),
         ..session(&project, title, repository, workspace)
     };
-    fixture.app.sessions.push(late);
+    fixture.app.sessions.add(late);
 }
 
 /// The reasons the `errors` give for what was kept, all in `api`.
@@ -1795,7 +1795,7 @@ fn a_worktree_taken_into_use_after_the_sheet_read_it_is_kept() {
     let (mut fixture, id, wt) = read_worktree_session(0, true);
     fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
     let project = fixture.app.project(&fixture.project).unwrap().clone();
-    fixture.app.sessions.push(Session {
+    fixture.app.sessions.add(Session {
         resolved_cwd: Some(wt.clone()),
         ..session(&project, "late", "api", Workspace::CheckedOut)
     });

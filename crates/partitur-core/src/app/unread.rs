@@ -15,7 +15,7 @@ impl App {
     /// selected one; returns whether its flag changed.
     pub(super) fn note_unread(&mut self, session: &SessionId, record: &TranscriptRecord) -> bool {
         if !matches!(record, TranscriptRecord::AgentText(_))
-            || self.current.as_ref() == Some(session)
+            || self.sessions.current() == Some(session)
         {
             return false;
         }
@@ -30,9 +30,10 @@ impl App {
     /// Sets the unread flag of `session` to `unread`; returns whether it changed.
     fn set_unread(&mut self, session: &SessionId, unread: bool) -> bool {
         self.sessions
-            .iter_mut()
-            .find(|stored| &stored.id == session)
-            .is_some_and(|stored| std::mem::replace(&mut stored.unread, unread) != unread)
+            .update(session, |stored| {
+                std::mem::replace(&mut stored.unread, unread) != unread
+            })
+            .is_some_and(|(_, changed)| changed)
     }
 }
 

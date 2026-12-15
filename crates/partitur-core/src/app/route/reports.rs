@@ -34,8 +34,7 @@ impl App {
         // `ids` and `workspace_reports` are borrowed mutably here.
         let found = self
             .sessions
-            .iter()
-            .find(|caller| &caller.id == session)
+            .get(session)
             .ok_or_else(|| AppError::UnknownSession(session.clone()))
             .and_then(|caller| {
                 self.projects

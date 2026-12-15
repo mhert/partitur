@@ -95,8 +95,8 @@ impl App {
         let project = self.session(caller)?.project.clone();
         let Some(read) = self
             .sessions
-            .iter()
-            .find(|session| &session.id == target && session.project == project)
+            .get(target)
+            .filter(|session| session.project == project)
         else {
             return Ok(Some(Err(not_in_project(target))));
         };
@@ -130,7 +130,7 @@ impl App {
     ) {
         let PeerRead { title, page, reply } = read;
         let answer = match records {
-            _ if self.deleted.contains(target) => Err(not_in_project(target)),
+            _ if self.sessions.is_deleted(target) => Err(not_in_project(target)),
             Ok(records) => {
                 let transcript = Transcript::from_updates(&records);
                 read_page(target, &title, &pages(transcript.entries()), page)
@@ -205,6 +205,7 @@ impl App {
         let project = self.session(caller)?.project.clone();
         let mut sessions: Vec<_> = self
             .sessions
+            .all()
             .iter()
             .filter(|session| session.project == project)
             .collect();

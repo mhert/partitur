@@ -47,13 +47,13 @@ impl App {
     /// Returns [`AppError::UnknownProject`] or [`AppError::UnknownRepository`] when `project`
     /// or the scope's repository does not exist; nothing changes then.
     pub fn prepare_session(&mut self, project: ProjectId, scope: Scope) -> Result<(), AppError> {
-        let choice = seed_branch(newest(&self.sessions, &project));
+        let choice = seed_branch(newest(self.sessions.all(), &project));
         let orchestrator = is_orchestrator(self.project(&project)?, &scope);
         let place = self.place(&project, &scope, orchestrator, choice)?;
         // The open draft is gone even when its close cannot be queued; only the outcome of
         // the new warm-up is reported, in the draft.
         drop(self.discard_draft());
-        let newest = newest(&self.sessions, &project);
+        let newest = newest(self.sessions.all(), &project);
         let seed = Seed {
             default_backend: self.settings.default_backend(),
             newest,
@@ -364,7 +364,7 @@ impl App {
     pub fn create_from_draft(&mut self) -> Result<Created, AppError> {
         let now = self.clock.now();
         let pressed = branch_context(
-            &self.sessions,
+            self.sessions.all(),
             &self.settings,
             &self.git_queue,
             &self.folders,
@@ -408,7 +408,7 @@ impl App {
             self.release(hold);
         }
         let resumed = branch_context(
-            &self.sessions,
+            self.sessions.all(),
             &self.settings,
             &self.git_queue,
             &self.folders,
@@ -427,7 +427,7 @@ impl App {
             return;
         };
         let checked = branch_context(
-            &self.sessions,
+            self.sessions.all(),
             &self.settings,
             &self.git_queue,
             &self.folders,
@@ -504,7 +504,7 @@ impl App {
     /// go to.
     pub(in crate::app) fn refresh_draft(&mut self) {
         let refreshed = branch_context(
-            &self.sessions,
+            self.sessions.all(),
             &self.settings,
             &self.git_queue,
             &self.folders,
@@ -519,7 +519,7 @@ impl App {
     /// nothing.
     pub(in crate::app) fn recheck_draft(&mut self) {
         branch_context(
-            &self.sessions,
+            self.sessions.all(),
             &self.settings,
             &self.git_queue,
             &self.folders,
@@ -539,7 +539,7 @@ impl App {
         change: impl FnOnce(&mut Branching) -> Result<(), String>,
     ) -> Result<(), AppError> {
         let changed = branch_context(
-            &self.sessions,
+            self.sessions.all(),
             &self.settings,
             &self.git_queue,
             &self.folders,
@@ -589,7 +589,7 @@ impl App {
             .map_err(|error| error.to_string());
         let mut place = Place::new(found, cwd, orchestrator, target, choice, settings);
         let shown = branch_context(
-            &self.sessions,
+            self.sessions.all(),
             &self.settings,
             &self.git_queue,
             &self.folders,

@@ -75,6 +75,7 @@ impl App {
     pub fn sync_notifications(&mut self) {
         let standings = self
             .sessions
+            .all()
             .iter()
             .filter_map(|session| {
                 notifying_project(&self.projects, session)
@@ -90,6 +91,7 @@ impl App {
     pub(in crate::app) fn notices_opened(&mut self, session: &SessionId) {
         let children: Vec<SessionId> = self
             .sessions
+            .all()
             .iter()
             .filter(|child| child.role.parent() == Some(session))
             .map(|child| child.id.clone())
@@ -135,12 +137,9 @@ impl App {
 
     /// What `session` stands at now, or `None` when it is unknown or may not notify.
     fn standing(&self, session: &SessionId) -> Option<Seen> {
-        self.sessions
-            .iter()
-            .find(|seen| &seen.id == session)
-            .and_then(|seen| {
-                notifying_project(&self.projects, seen).map(|project| self.seen(seen, project))
-            })
+        self.sessions.get(session).and_then(|seen| {
+            notifying_project(&self.projects, seen).map(|project| self.seen(seen, project))
+        })
     }
 
     /// What `session` of `project` notifies for now: its reason with its notice.

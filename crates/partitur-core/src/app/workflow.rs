@@ -82,6 +82,7 @@ impl App {
     /// session waits.
     pub fn next_gate(&self) -> Option<SessionId> {
         self.sessions
+            .all()
             .iter()
             .filter(|session| session.archived.is_none())
             .filter(|session| !self.waits_for_orchestrator(&session.id))
@@ -113,7 +114,10 @@ impl App {
     /// reports none. Unlike [`session_view`](Self::session_view) it looks at no transcript,
     /// so it is cheap enough to ask on every frame.
     pub fn current_workflow(&self) -> Option<&WorkflowStatus> {
-        self.session(self.current.as_ref()?).ok()?.workflow.as_ref()
+        self.session(self.sessions.current()?)
+            .ok()?
+            .workflow
+            .as_ref()
     }
 
     /// The kind of the gate the selected session waits at, when it can be approved now: the
@@ -121,7 +125,7 @@ impl App {
     /// selected. Cheap enough to ask on every frame, like
     /// [`current_workflow`](Self::current_workflow).
     pub fn approvable_gate(&self) -> Option<GateKind> {
-        let id = self.current.as_ref()?;
+        let id = self.sessions.current()?;
         let session = self.session(id).ok()?;
         let kind = &session.workflow.as_ref()?.gate.as_ref()?.kind;
         let free = session.archived.is_none() && !self.in_turn(id).ok()?;

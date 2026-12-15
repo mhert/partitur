@@ -745,7 +745,7 @@ fn a_sibling_proposal_with_not_exactly_one_row_is_refused() {
     ] {
         let mut proposer = proposer();
         let before = proposer.fixture.backend.calls().len();
-        let sessions = proposer.fixture.app.sessions.len();
+        let sessions = proposer.fixture.app.sessions.all().len();
 
         let error = proposer
             .fixture
@@ -758,7 +758,7 @@ fn a_sibling_proposal_with_not_exactly_one_row_is_refused() {
             "{error:?}"
         );
         assert_eq!(proposer.fixture.backend.calls().len(), before);
-        assert_eq!(proposer.fixture.app.sessions.len(), sessions);
+        assert_eq!(proposer.fixture.app.sessions.all().len(), sessions);
     }
 }
 

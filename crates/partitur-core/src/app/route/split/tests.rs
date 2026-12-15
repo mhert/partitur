@@ -1022,7 +1022,7 @@ fn invalid_children_change_nothing() {
     } = family();
     let id = propose_now(&mut fixture, &parent, two_children());
     let calls = fixture.backend.calls();
-    let sessions = fixture.app.sessions.len();
+    let sessions = fixture.app.sessions.all().len();
 
     let empty = invalid(
         fixture
@@ -1058,7 +1058,7 @@ fn invalid_children_change_nothing() {
         Some("cannot start these children: child 2 has an empty prompt")
     );
     assert_eq!(fixture.backend.calls(), calls);
-    assert_eq!(fixture.app.sessions.len(), sessions);
+    assert_eq!(fixture.app.sessions.all().len(), sessions);
     assert_eq!(
         fixture.app.loaded(&parent).pending_proposal(&id),
         Some(two_children().as_slice())
@@ -1074,7 +1074,7 @@ fn a_backend_failure_while_approving_leaves_the_proposal_undecided() {
         ..
     } = family();
     let id = propose_now(&mut fixture, &parent, two_children());
-    let sessions = fixture.app.sessions.len();
+    let sessions = fixture.app.sessions.all().len();
     fixture.backend.fail_next_call();
 
     let result = fixture.app.approve_proposal(
@@ -1084,7 +1084,7 @@ fn a_backend_failure_while_approving_leaves_the_proposal_undecided() {
     );
 
     assert!(matches!(result, Err(AppError::Backend(_))), "{result:?}");
-    assert_eq!(fixture.app.sessions.len(), sessions);
+    assert_eq!(fixture.app.sessions.all().len(), sessions);
     assert_eq!(
         fixture.app.loaded(&parent).pending_proposal(&id),
         Some(two_children().as_slice())
@@ -1784,6 +1784,7 @@ impl GitSplit {
         self.fixture
             .app
             .sessions
+            .all()
             .iter()
             .filter(|session| session.role.parent() == Some(&self.parent))
             .map(|session| session.id.clone())

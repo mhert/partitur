@@ -279,7 +279,7 @@ impl App {
             }
         }
         let checked = branch_context(
-            &self.sessions,
+            self.sessions.all(),
             &self.settings,
             &self.git_queue,
             &self.folders,
@@ -332,7 +332,7 @@ impl App {
     /// the [`probes`](crate::app::probes) module describes, without the rows of a card whose
     /// proposer is gone or in a closed project, or on a backend that is not configured.
     pub(in crate::app) fn card_demand(&self) -> Vec<ModelDemand> {
-        let shown = self.current.as_ref();
+        let shown = self.sessions.current();
         let order: Vec<&ProposalId> = shown
             .and_then(|session| self.transcript(session))
             .map(|transcript| transcript.pending_proposals().map(|(id, _)| id).collect())
@@ -454,7 +454,7 @@ impl App {
             }
         };
         let replanned = branch_context(
-            &self.sessions,
+            self.sessions.all(),
             &self.settings,
             &self.git_queue,
             &self.folders,

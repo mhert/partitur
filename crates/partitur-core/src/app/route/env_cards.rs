@@ -23,7 +23,7 @@ impl App {
             return;
         }
         self.check_env_git();
-        if let Some(current) = self.current.clone() {
+        if let Some(current) = self.sessions.current().cloned() {
             // A current session is always known; a project gone since has no files to read.
             let _ = self.read_context(&current);
         }
@@ -51,7 +51,7 @@ impl App {
     /// The current session, its repository's path and its folder, when it is live and runs in
     /// a repository the project still has.
     fn env_target(&self) -> Option<(SessionId, PathBuf, PathBuf)> {
-        let session = self.session(self.current.as_ref()?).ok()?;
+        let session = self.session(self.sessions.current()?).ok()?;
         if session.archived.is_some() {
             return None;
         }
@@ -63,7 +63,7 @@ impl App {
     /// Reads the current session again when the Env tab is open on it, as after a turn of
     /// `session` ended, however it ended.
     pub(in crate::app) fn recheck_env_git(&mut self, session: &SessionId) {
-        if self.env_cards.is_open() && self.current.as_ref() == Some(session) {
+        if self.env_cards.is_open() && self.sessions.current() == Some(session) {
             self.check_env_git();
         }
     }

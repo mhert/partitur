@@ -62,7 +62,7 @@ fn titles(nodes: &[SessionNode]) -> Vec<&str> {
 }
 
 fn session_status(app: &App, id: &SessionId) -> Status {
-    app.sessions.iter().find(|s| &s.id == id).unwrap().status
+    app.sessions.get(id).unwrap().status
 }
 
 #[test]
@@ -136,24 +136,14 @@ fn load_marks_sessions_left_in_a_turn_as_interrupted() {
                 .is_empty()
         );
     }
-    let restored = fixture
-        .app
-        .sessions
-        .iter()
-        .find(|s| s.id == archived.id)
-        .unwrap();
+    let restored = fixture.app.sessions.get(&archived.id).unwrap();
     assert_eq!(restored.archived, Some(Archived { at: 10 }));
     let saved = store.load_sessions(project.id.clone()).unwrap();
     assert_eq!(
         saved.iter().find(|s| s.id == running.id).unwrap().status,
         Status::Interrupted
     );
-    let restored = fixture
-        .app
-        .sessions
-        .iter()
-        .find(|s| s.id == running.id)
-        .unwrap();
+    let restored = fixture.app.sessions.get(&running.id).unwrap();
     assert_eq!(restored.backend_session, running.backend_session);
     assert!(fixture.backend.calls().is_empty());
     assert_eq!(fixture.app.current_session(), None);
@@ -453,16 +443,7 @@ fn sessions_without_a_backend_get_the_default_on_load_and_are_saved_once() {
 
     let fixture = fixture_on(store.clone(), backends_a_and_b(), backend_id("a"));
 
-    let backend_of = |id: &SessionId| {
-        fixture
-            .app
-            .sessions
-            .iter()
-            .find(|session| &session.id == id)
-            .unwrap()
-            .backend
-            .clone()
-    };
+    let backend_of = |id: &SessionId| fixture.app.sessions.get(id).unwrap().backend.clone();
     assert_eq!(backend_of(&old.id), backend_id("a"));
     assert_eq!(backend_of(&on_b.id), backend_id("b"));
     assert_eq!(backend_of(&untouched.id), backend_id("b"));
@@ -865,7 +846,7 @@ fn a_new_project_session_runs_in_the_root_and_a_repository_session_in_the_reposi
 
     assert_eq!(project_cwd, dir.path());
     assert_eq!(repository_cwd, dir.path().join("api"));
-    let stored = fixture.app.sessions.clone();
+    let stored = fixture.app.sessions.all().to_vec();
     let project_session = stored.iter().find(|s| s.id == in_project).unwrap();
     let repository_session = stored.iter().find(|s| s.id == in_repository).unwrap();
     assert_eq!(project_session.scope, Scope::Project);
@@ -896,7 +877,7 @@ fn new_session_asks_the_backend_for_a_session_and_becomes_current() {
     assert_ne!(first_request, second_request);
     assert_eq!(fixture.backend.calls().len(), 2);
     assert_eq!(fixture.app.current_session(), Some(second.clone()));
-    let session = fixture.app.sessions.iter().find(|s| s.id == first).unwrap();
+    let session = fixture.app.sessions.get(&first).unwrap();
     assert_eq!(session.title, "untitled");
     assert_eq!(session.status, Status::Idle);
     assert_eq!(session.project, project);
@@ -907,7 +888,7 @@ fn new_session_asks_the_backend_for_a_session_and_becomes_current() {
     assert_eq!(session.created_at, fixture.clock.now());
     assert_eq!(
         fixture.store.load_sessions(project).unwrap(),
-        fixture.app.sessions
+        fixture.app.sessions.all()
     );
     assert!(fixture.app.requests.pending.contains_key(&first_request));
     assert!(fixture.app.transcript(&first).is_some());
@@ -961,7 +942,7 @@ fn new_session_rejects_unknown_projects_and_repositories() {
         matches!(no_repository, Err(AppError::UnknownRepository(id)) if id == unknown_repository)
     );
     assert!(fixture.backend.calls().is_empty());
-    assert!(fixture.app.sessions.is_empty());
+    assert!(fixture.app.sessions.all().is_empty());
 }
 
 #[test]
@@ -982,7 +963,7 @@ fn a_backend_that_cannot_queue_the_create_leaves_no_session_behind() {
         Err(AppError::Backend(BackendError::Unavailable(_)))
     ));
     assert_eq!(fixture.app.current_session(), Some(before));
-    assert_eq!(fixture.app.sessions.len(), 1);
+    assert_eq!(fixture.app.sessions.all().len(), 1);
     assert_eq!(fixture.app.requests.pending.len(), 1);
     assert_eq!(fixture.store.load_sessions(project).unwrap().len(), 1);
 }
@@ -1014,7 +995,7 @@ fn session_created_records_the_backend_id_and_config_options() {
         Some(BackendSessionId::new("b-1"))
     );
     assert_eq!(
-        fixture.app.sessions[0].backend_session,
+        fixture.app.sessions.all()[0].backend_session,
         Some(BackendSessionId::new("b-1"))
     );
     assert_eq!(fixture.app.config_of(&session), vec![model_option()]);
@@ -1028,7 +1009,13 @@ fn session_loaded_remembers_the_config_options_and_clears_the_pending_request() 
     let project = fixture.open(dir.path());
     let session = fixture.app.new_session(project, Scope::Project).unwrap();
     let backend_session = BackendSessionId::new("kept");
-    fixture.app.sessions[0].backend_session = Some(backend_session.clone());
+    fixture
+        .app
+        .sessions
+        .update(&session, |kept| {
+            kept.backend_session = Some(backend_session.clone());
+        })
+        .unwrap();
     fixture.app.requests.pending.clear();
     fixture
         .app
@@ -1048,7 +1035,7 @@ fn session_loaded_remembers_the_config_options_and_clears_the_pending_request() 
     assert_eq!(fixture.app.config_of(&session), vec![model_option()]);
     assert!(fixture.app.requests.pending.is_empty());
     assert_eq!(
-        fixture.app.sessions[0].backend_session,
+        fixture.app.sessions.all()[0].backend_session,
         Some(backend_session)
     );
 }
@@ -2748,10 +2735,10 @@ fn the_session_view_shows_an_orchestrators_child_defaults() {
     fixture
         .app
         .sessions
-        .iter_mut()
-        .find(|session| session.id == orchestrator)
-        .unwrap()
-        .child_defaults = Some(defaults.clone());
+        .update(&orchestrator, |session| {
+            session.child_defaults = Some(defaults.clone());
+        })
+        .unwrap();
 
     let view = fixture.app.session_view().unwrap();
 
@@ -2803,12 +2790,12 @@ fn the_session_view_knows_when_a_child_waits() {
     fixture
         .app
         .sessions
-        .iter_mut()
-        .find(|session| session.id == child)
-        .unwrap()
-        .role = Role::Child {
-        parent: parent.clone(),
-    };
+        .update(&child, |session| {
+            session.role = Role::Child {
+                parent: parent.clone(),
+            };
+        })
+        .unwrap();
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
     send(
@@ -4379,7 +4366,7 @@ fn switching_a_session_without_entries_creates_on_the_new_backend_without_a_noti
     };
     assert!(stamped > 0);
     assert_eq!(saved(&fixture.store, &project.id, &old.id), expected);
-    assert_eq!(fixture.app.sessions, [expected]);
+    assert_eq!(fixture.app.sessions.all(), [expected]);
     assert!(entries(&fixture.app).is_empty());
     assert!(
         fixture
@@ -4462,7 +4449,7 @@ fn a_switch_whose_history_could_not_be_read_at_start_changes_nothing() {
     store.set_corrupt_updates(true);
     let mut fixture = fixture_on(store, backends_a_and_b(), backend_id("a"));
     assert_eq!(
-        fixture.app.sessions,
+        fixture.app.sessions.all(),
         [old.clone()],
         "no marks without a history"
     );
@@ -4471,7 +4458,7 @@ fn a_switch_whose_history_could_not_be_read_at_start_changes_nothing() {
 
     assert!(matches!(switched, Err(AppError::Store(_))));
     assert_eq!(saved(&fixture.store, &project.id, &old.id), old);
-    assert_eq!(fixture.app.sessions, [old]);
+    assert_eq!(fixture.app.sessions.all(), [old]);
     assert!(fixture.backend.calls().is_empty());
 }
 
@@ -4729,7 +4716,12 @@ fn switching_closes_waiting_permissions() {
     );
     // Every event that ends a turn settles its permission requests; force a finished
     // session that still has one, so switching is shown to close it all the same.
-    fixture.app.sessions[0].status = Status::Failed;
+    let first = fixture.app.sessions.all()[0].id.clone();
+    fixture
+        .app
+        .sessions
+        .update(&first, |failed| failed.status = Status::Failed)
+        .unwrap();
 
     fixture
         .app
@@ -5464,7 +5456,7 @@ fn a_status_change_stamps_last_activity() {
 // Archiving and restoring sessions.
 
 fn archived(app: &App, id: &SessionId) -> Option<Archived> {
-    app.sessions.iter().find(|s| &s.id == id).unwrap().archived
+    app.sessions.get(id).unwrap().archived
 }
 
 /// An open project with a session that finished a turn.
@@ -7641,12 +7633,12 @@ fn a_parent_with_a_child_running_background_tasks_shows_running() {
         fixture
             .app
             .sessions
-            .iter_mut()
-            .find(|found| found.id == *session)
-            .unwrap()
-            .role = Role::Child {
-            parent: parent.clone(),
-        };
+            .update(session, |found| {
+                found.role = Role::Child {
+                    parent: parent.clone(),
+                };
+            })
+            .unwrap();
     }
 
     assert_eq!(tree_node(&fixture.app, &parent).status, Status::Running);
@@ -7941,16 +7933,16 @@ fn repository_session_with(make: impl FnOnce(&Path) -> Workspace) -> (Fixture, T
         Vec::new(),
     );
     let workspace = make(dir.path());
-    let session = fixture
+    fixture
         .app
         .sessions
-        .iter_mut()
-        .find(|s| s.id == id)
+        .update(&id, |session| {
+            if let Workspace::Worktree { path, .. } = &workspace {
+                session.cwd.clone_from(path);
+            }
+            session.workspace = workspace;
+        })
         .unwrap();
-    if let Workspace::Worktree { path, .. } = &workspace {
-        session.cwd.clone_from(path);
-    }
-    session.workspace = workspace;
     (fixture, dir, id)
 }
 
@@ -7979,13 +7971,11 @@ fn env_view_of_a_checked_out_session_expects_the_branch_it_first_saw() {
     let (mut fixture, _dir, id) = repository_session_with(|_| Workspace::CheckedOut);
     assert_eq!(fixture.app.env_view().unwrap().git.unwrap().expected, None);
 
-    let session = fixture
+    fixture
         .app
         .sessions
-        .iter_mut()
-        .find(|s| s.id == id)
+        .update(&id, |session| session.seen_branch = Some("dev".into()))
         .unwrap();
-    session.seen_branch = Some("dev".into());
     let card = fixture.app.env_view().unwrap().git.unwrap();
 
     assert_eq!(card.expected.as_deref(), Some("dev"));
@@ -8151,7 +8141,7 @@ fn a_checked_out_session_remembers_the_first_branch_it_saw() {
     assert_eq!(card.expected.as_deref(), Some("dev"));
     assert!(card.expected_seen);
     assert_eq!(card.branch_drift(), None);
-    let project = fixture.app.sessions[0].project.clone();
+    let project = fixture.app.sessions.all()[0].project.clone();
     let saved = fixture.store.load_sessions(project).unwrap();
     let saved = saved.iter().find(|s| s.id == id).unwrap();
     assert_eq!(saved.seen_branch.as_deref(), Some("dev"));
@@ -8371,7 +8361,7 @@ fn a_folder_reached_through_a_symlink_is_found_as_git_resolves_it() {
     fixture.app.check_env_git();
     assert!(git_card(&fixture).outside.is_empty());
     // It is saved, so an archived session, or one after a restart, still knows it.
-    let project = fixture.app.sessions[0].project.clone();
+    let project = fixture.app.sessions.all()[0].project.clone();
     let saved = fixture.store.load_sessions(project).unwrap();
     let saved = saved.iter().find(|s| s.id == id).unwrap();
     assert_eq!(saved.resolved_cwd, Some(root.join("api-feat-x")));
@@ -8384,7 +8374,7 @@ fn a_folder_reached_through_a_symlink_is_found_as_git_resolves_it() {
 #[test]
 fn an_answer_without_an_owner_and_a_branch_for_a_session_that_is_gone_are_dropped() {
     let (mut fixture, _dir) = checked_worktree(on("feat/x"));
-    let sessions = fixture.app.sessions.clone();
+    let sessions = fixture.app.sessions.all().to_vec();
     let project = sessions[0].project.clone();
     let saves = fixture.store.session_saves(&project);
 
@@ -8395,20 +8385,20 @@ fn an_answer_without_an_owner_and_a_branch_for_a_session_that_is_gone_are_droppe
     fixture.app.apply_git_event(unknown).unwrap();
     fixture.app.remember_branch(&SessionId::new(), "dev".into());
 
-    assert_eq!(fixture.app.sessions, sessions);
+    assert_eq!(fixture.app.sessions.all(), sessions);
     assert_eq!(fixture.store.session_saves(&project), saves);
 }
 
 #[test]
 fn a_resolved_folder_of_a_session_that_is_gone_is_dropped() {
     let (mut fixture, _dir) = checked_worktree(on("feat/x"));
-    let sessions = fixture.app.sessions.clone();
+    let sessions = fixture.app.sessions.all().to_vec();
 
     fixture
         .app
         .keep_folder(&SessionId::new(), PathBuf::from("/elsewhere"));
 
-    assert_eq!(fixture.app.sessions, sessions);
+    assert_eq!(fixture.app.sessions.all(), sessions);
 }
 
 #[test]
@@ -8445,7 +8435,7 @@ fn an_answer_for_a_session_no_longer_shown_does_not_reach_the_new_one() {
         api_repo(root, on("main"), Some(on("feat/x"))),
     );
     fixture.app.set_env_open(true);
-    let project = fixture.app.sessions[0].project.clone();
+    let project = fixture.app.sessions.all()[0].project.clone();
     let second = created_session(
         &mut fixture,
         &project,
@@ -8535,9 +8525,9 @@ fn a_turn_cut_short_by_a_closed_connection_rechecks_while_env_is_open() {
 #[test]
 fn a_turn_end_elsewhere_does_not_recheck() {
     let (mut fixture, _dir) = checked_worktree(on("feat/x"));
-    let project = fixture.app.sessions[0].project.clone();
+    let project = fixture.app.sessions.all()[0].project.clone();
     let other = created_session(&mut fixture, &project, Scope::Project, Vec::new());
-    let shown = fixture.app.sessions[0].id.clone();
+    let shown = fixture.app.sessions.all()[0].id.clone();
     select(&mut fixture.app, &fixture.store, shown);
     let before = fixture.git.calls().len();
 
@@ -8684,7 +8674,7 @@ fn a_superseded_reading_changes_nothing_whichever_answer_comes_first() {
     fixture
         .git
         .add_repository(root.join("api"), api_repo(root, on("dev"), None));
-    let project = fixture.app.sessions[0].project.clone();
+    let project = fixture.app.sessions.all()[0].project.clone();
     fixture.git.set_changes(&root.join("api"), 2);
     fixture.app.set_env_open(true);
     let earlier = fixture.git.answer();
@@ -8706,7 +8696,12 @@ fn a_superseded_reading_changes_nothing_whichever_answer_comes_first() {
         fixture.app.session(&id).unwrap().seen_branch.as_deref(),
         Some("dev")
     );
-    fixture.app.sessions[0].seen_branch = None;
+    let first = fixture.app.sessions.all()[0].id.clone();
+    fixture
+        .app
+        .sessions
+        .update(&first, |unseen| unseen.seen_branch = None)
+        .unwrap();
     let saves = fixture.store.session_saves(&project);
     for event in earlier {
         fixture.app.apply_git_event(event).unwrap();
@@ -8748,7 +8743,7 @@ fn a_reading_for_a_session_deleted_meanwhile_changes_nothing() {
     fixture
         .git
         .add_repository(root.join("api"), api_repo(root, on("dev"), None));
-    let project = fixture.app.sessions[0].project.clone();
+    let project = fixture.app.sessions.all()[0].project.clone();
     fixture.app.set_env_open(true);
     assert_eq!(fixture.git.waiting(), 1);
 
@@ -8760,7 +8755,7 @@ fn a_reading_for_a_session_deleted_meanwhile_changes_nothing() {
     }
 
     assert_eq!(fixture.store.session_saves(&project), saves);
-    assert!(fixture.app.sessions.is_empty());
+    assert!(fixture.app.sessions.all().is_empty());
     assert!(!fixture.app.holds_anything_for(&id));
     assert_eq!(fixture.app.current_session(), None);
     assert!(env_left_nothing(&fixture, root));
@@ -9022,7 +9017,13 @@ fn a_loaded_session_fills_the_cache() {
     let mut fixture = fixture();
     let project = fixture.open(dir.path());
     let session = fixture.app.new_session(project, Scope::Project).unwrap();
-    fixture.app.sessions[0].backend_session = Some(BackendSessionId::new("kept"));
+    fixture
+        .app
+        .sessions
+        .update(&session, |kept| {
+            kept.backend_session = Some(BackendSessionId::new("kept"));
+        })
+        .unwrap();
     fixture.app.requests.pending.clear();
     fixture
         .app

@@ -224,6 +224,7 @@ impl App {
     /// The sessions that [wait for their orchestrator](Self::waits_for_orchestrator).
     pub(super) fn delegated(&self) -> HashSet<SessionId> {
         self.sessions
+            .all()
             .iter()
             .map(|session| &session.id)
             .filter(|session| self.waits_for_orchestrator(session))
@@ -245,6 +246,7 @@ impl App {
     pub fn report_waiting_at_start(&mut self) -> Result<(), AppError> {
         let orchestrators: Vec<SessionId> = self
             .sessions
+            .all()
             .iter()
             .filter(|session| session.role.is_orchestrator())
             .map(|session| session.id.clone())
@@ -292,6 +294,7 @@ impl App {
     fn unreported_waits(&self, orchestrator: &SessionId) -> Vec<SessionId> {
         let queue = self.deferred_of(orchestrator);
         self.sessions
+            .all()
             .iter()
             .filter(|child| {
                 child.role.parent() == Some(orchestrator) && child.status == Status::WaitingForYou

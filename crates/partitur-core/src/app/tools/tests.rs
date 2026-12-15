@@ -1116,7 +1116,11 @@ fn cancel_child_drops_a_waiting_prompt_whatever_the_status_shows() {
     let (child, _) = unattached_child(&mut fixture, &project, &parent);
     orchestrate(&mut fixture, &child);
     // The prompt has not gone out, though the child no longer shows a turn.
-    fixture.app.session_mut(&child).unwrap().status = Status::Idle;
+    fixture
+        .app
+        .sessions
+        .update(&child, |idle| idle.status = Status::Idle)
+        .unwrap();
 
     let answer = call_cancel_child(&mut fixture, &parent, &child);
 
