@@ -128,7 +128,7 @@ impl App {
 
     /// Drops the live entry of `session`, its transcript with its load and what waited for it,
     /// its context and the read of it on its way, its undecided proposals of children and of
-    /// settings, its waiting permission requests with the status it returns to once they are
+    /// settings, its permission requests with the status it returns to once they are
     /// answered, and its unanswered backend requests.
     ///
     /// The tool calls that waited for its transcript are answered that the session was deleted.
