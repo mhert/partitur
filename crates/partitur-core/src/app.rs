@@ -463,13 +463,15 @@ pub struct App {
     sessions: sessions::Sessions,
     /// The state of each session's turn: who started it, taken when it ends; whether the
     /// latest one was stopped or ended as cancelled, until a turn ends otherwise. While it
-    /// is, no deferred prompt goes out at the turn's end, when a permission request that
-    /// outlasted the turn is settled (`settle_permission`) or when the agent is lost without
-    /// an open turn (`close_session`); a user's action (answering or cancelling a question,
-    /// a review release, a decided proposal) still sends one. The state also keeps the
-    /// prompts Partitur deferred for the session, one of which goes out each time its turn
-    /// ends; and the line of settings that applied when a turn of it ended, taken by the next
-    /// child result or `child waits` of the session that goes out to its orchestrator.
+    /// is, three things send no deferred prompt: the drain when that turn ends, the settling
+    /// of a permission request that outlasted it (`settle_permission`) and the loss of the
+    /// agent when no turn is open (`close_session`). Everything else that sends one still
+    /// does, for example the user answering or cancelling a question, a review release, a
+    /// decided proposal, reviving the family (`deliver_waiting`) and the loss of the agent in
+    /// an open turn. The state also keeps the prompts Partitur deferred for the session, one
+    /// of which goes out each time its turn ends; and the line of settings that applied when a
+    /// turn of it ended, taken by the next child result or `child waits` of the session that
+    /// goes out to its orchestrator.
     turns: turns::Turns,
     /// The link to each session's agent: its options, whether it is attached, the prompts
     /// waiting for it, a pending model change, its unanswered option changes and its
@@ -1010,12 +1012,11 @@ impl App {
     /// stopped or ended as cancelled, the prompts Partitur deferred for it and the line of
     /// applied settings), the link to its agent (its options, whether it is attached, the
     /// prompts waiting for it, a pending model change, its unanswered option changes and its
-    /// background tasks), its
-    /// transcript with its load and what waited for it, its context and the read of it on its
-    /// way, its undecided proposals of children and of settings, its permission requests with
-    /// the status it returns to once they are answered, and its unanswered backend requests.
-    /// The `read_session` calls waiting for a load of the session stay: they are refused when
-    /// their load arrives.
+    /// background tasks), its transcript with its load and what waited for it, its context and
+    /// the read of it on its way, its undecided proposals of children and of settings, its
+    /// permission requests with the status it returns to once they are answered, and its
+    /// unanswered backend requests. The `read_session` calls waiting for a load of the session
+    /// stay: they are refused when their load arrives.
     ///
     /// The tool calls that waited for its transcript are answered that the session was deleted.
     fn forget_session(&mut self, session: &SessionId) {
@@ -1834,8 +1835,10 @@ impl App {
 
     /// Stops the session's turn as [`cancel`](Self::cancel) describes. A child whose prompt
     /// is dropped before it went out reports its turn to its parent as cancelled; prompts
-    /// Partitur deferred for the session stay queued, and settling a permission request that
-    /// comes later sends none of them until a turn ends otherwise.
+    /// Partitur deferred for the session stay queued. Until a turn ends otherwise, the drain
+    /// when the stopped turn ends, the settling of a permission request that comes later and
+    /// the loss of the agent when no turn is open send none of them; other ways to send a
+    /// deferred prompt, such as the user answering a question or reviving the family, still do.
     fn stop_turn(&mut self, id: SessionId) -> Result<(), AppError> {
         self.turns.stopped(&id);
         if !self.agents.take_queued(&id).is_empty() {
