@@ -357,9 +357,9 @@ impl Workspaces {
     }
 
     /// Plans the removal of what `confirmed` checks in `project`, line by line: what one of
-    /// the `sessions` works in or on now is held back and kept, a worktree's branch with it; a line
-    /// with something left in a repository that is `busy` is kept too. The rest is read afresh,
-    /// one reading per repository, each under a new id recorded as asked.
+    /// the `sessions` works in or on now is held back and kept, a worktree's branch with it; a
+    /// line with something left in a repository that is `busy` is kept too. The rest is read
+    /// afresh, one reading per repository, each under a new id recorded as asked.
     pub(super) fn remove(
         &mut self,
         project: &ProjectId,
@@ -426,9 +426,9 @@ impl Workspaces {
     }
 
     /// Plans the removal waiting for `request` again from its fresh reading `answers`: what
-    /// one of the `sessions` works in or on now, or what no longer is what the sheet showed, is kept;
-    /// the rest is handed out to run under a new id, recorded as asked. A repository git could
-    /// not read keeps everything. `None` for a request no removal waits for.
+    /// one of the `sessions` works in or on now, or what no longer is what the sheet showed, is
+    /// kept; the rest is handed out to run under a new id, recorded as asked. A repository git
+    /// could not read keeps everything. `None` for a request no removal waits for.
     pub(super) fn removal_read(
         &mut self,
         request: GitRequestId,
