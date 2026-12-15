@@ -607,11 +607,7 @@ fn propose(family: &mut Family, children: Vec<(&SessionId, Suggested)>) -> Propo
         OrchestratorTool::ConfigureChildren(children),
     )
     .unwrap();
-    let ids: Vec<ProposalId> = family.fixture.app.live[&parent]
-        .configurations
-        .keys()
-        .cloned()
-        .collect();
+    let ids = settings_proposals(&family.fixture.app, &parent);
     assert_eq!(ids.len(), 1);
     ids[0].clone()
 }
@@ -1518,11 +1514,7 @@ fn a_card_whose_child_was_deleted_can_only_be_rejected() {
 /// the proposals it made before, and returns the new proposal's id.
 fn propose_another(family: &mut Family, children: Vec<(&SessionId, Suggested)>) -> ProposalId {
     let parent = family.parent.clone();
-    let before: Vec<ProposalId> = family.fixture.app.live[&parent]
-        .configurations
-        .keys()
-        .cloned()
-        .collect();
+    let before = settings_proposals(&family.fixture.app, &parent);
     let children = children
         .into_iter()
         .map(|(child, suggested)| ProposedSettings {
@@ -1536,12 +1528,20 @@ fn propose_another(family: &mut Family, children: Vec<(&SessionId, Suggested)>) 
         OrchestratorTool::ConfigureChildren(children),
     )
     .unwrap();
-    family.fixture.app.live[&parent]
-        .configurations
-        .keys()
+    settings_proposals(&family.fixture.app, &parent)
+        .into_iter()
         .find(|id| !before.contains(id))
-        .cloned()
         .unwrap()
+}
+
+/// The undecided settings proposals of `session`, in the order of its loaded transcript.
+fn settings_proposals(app: &App, session: &SessionId) -> Vec<ProposalId> {
+    app.loaded(session)
+        .pending_settings_proposals()
+        .map(|(id, _)| id)
+        .filter(|id| app.undecided.has_settings(session, id))
+        .cloned()
+        .collect()
 }
 
 #[test]

@@ -241,10 +241,14 @@ fn propose_session(repository: Option<&str>, title: &str, prompt: &str) -> PeerT
 
 /// The id and children of the session's only undecided proposal.
 fn proposal(app: &App, session: &SessionId) -> (ProposalId, Vec<ProposedChild>) {
-    let found: Vec<_> = app.live[session]
-        .proposals
-        .iter()
-        .map(|(id, children)| (id.clone(), children.clone()))
+    let found: Vec<_> = app
+        .undecided
+        .proposals_of(session)
+        .into_iter()
+        .map(|id| {
+            let children = app.undecided.children(session, &id).to_vec();
+            (id, children)
+        })
         .collect();
     assert_eq!(found.len(), 1);
     found[0].clone()
@@ -404,7 +408,7 @@ fn settings_of(backend: Option<&str>, model: Option<&str>) -> crate::Suggested {
 
 /// How many undecided proposals `session` has.
 fn proposals(app: &App, session: &SessionId) -> usize {
-    app.live.get(session).map_or(0, |live| live.proposals.len())
+    app.undecided.proposals_of(session).len()
 }
 
 #[test]

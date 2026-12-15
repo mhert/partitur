@@ -1,0 +1,224 @@
+#![allow(clippy::unwrap_used)]
+
+use super::*;
+use crate::ids::RepositoryId;
+use crate::proposal_settings::Suggested;
+use crate::session::TitleSource;
+
+/// One proposed child, working in `repository` on `prompt`.
+fn child(repository: &str, prompt: &str) -> ProposedChild {
+    ProposedChild {
+        repository: RepositoryId::try_from(repository).unwrap(),
+        prompt: prompt.into(),
+        title: prompt.into(),
+        title_source: TitleSource::Given,
+        base: None,
+        suggested: Suggested::default(),
+    }
+}
+
+/// New settings proposed for `child`.
+fn settings(child: &SessionId) -> ProposedSettings {
+    ProposedSettings {
+        child: child.clone(),
+        suggested: Suggested::default(),
+    }
+}
+
+#[test]
+fn a_proposal_holds_its_session_only() {
+    let mut undecided = Undecided::default();
+    let session = SessionId::new();
+    let other = SessionId::new();
+
+    undecided.proposed(&session, ProposalId::new(), vec![child("api", "fix it")]);
+
+    assert!(undecided.any_of(&session));
+    assert!(!undecided.any_of(&other));
+    assert!(undecided.holds(&session));
+    assert!(!undecided.is_empty());
+}
+
+#[test]
+fn a_settings_proposal_holds_its_session_only() {
+    let mut undecided = Undecided::default();
+    let session = SessionId::new();
+    let other = SessionId::new();
+
+    undecided.settings_proposed(&session, ProposalId::new(), vec![settings(&other)]);
+
+    assert!(undecided.any_of(&session));
+    assert!(!undecided.any_of(&other));
+    assert!(undecided.holds(&session));
+    assert!(!undecided.is_empty());
+}
+
+#[test]
+fn nothing_is_undecided_at_first() {
+    let undecided = Undecided::default();
+    let session = SessionId::new();
+
+    assert!(undecided.is_empty());
+    assert!(!undecided.any_of(&session));
+    assert!(!undecided.holds(&session));
+    assert!(undecided.proposals_of(&session).is_empty());
+}
+
+#[test]
+fn deciding_takes_a_proposal_off_both_tables() {
+    let mut undecided = Undecided::default();
+    let session = SessionId::new();
+    let proposal = ProposalId::new();
+    undecided.proposed(&session, proposal.clone(), vec![child("api", "fix it")]);
+    undecided.settings_proposed(&session, proposal.clone(), vec![settings(&session)]);
+
+    undecided.decided(&session, &proposal);
+
+    assert!(undecided.proposals_of(&session).is_empty());
+    assert!(!undecided.has_settings(&session, &proposal));
+    assert!(!undecided.any_of(&session));
+    assert!(undecided.is_empty());
+}
+
+#[test]
+fn deciding_one_proposal_keeps_the_others() {
+    let mut undecided = Undecided::default();
+    let session = SessionId::new();
+    let decided = ProposalId::new();
+    let kept = ProposalId::new();
+    let settings_kept = ProposalId::new();
+    undecided.proposed(&session, decided.clone(), vec![child("api", "fix it")]);
+    undecided.proposed(&session, kept.clone(), vec![child("web", "style it")]);
+    undecided.settings_proposed(&session, settings_kept.clone(), vec![settings(&session)]);
+
+    undecided.decided(&session, &decided);
+
+    assert_eq!(undecided.proposals_of(&session), [kept]);
+    assert!(undecided.has_settings(&session, &settings_kept));
+    assert!(undecided.any_of(&session));
+}
+
+#[test]
+fn superseding_leaves_a_settings_proposal_with_the_same_id() {
+    let mut undecided = Undecided::default();
+    let session = SessionId::new();
+    let proposal = ProposalId::new();
+    undecided.proposed(&session, proposal.clone(), vec![child("api", "fix it")]);
+    undecided.settings_proposed(&session, proposal.clone(), vec![settings(&session)]);
+
+    undecided.superseded(&session, &proposal);
+
+    assert!(undecided.proposals_of(&session).is_empty());
+    assert!(undecided.children(&session, &proposal).is_empty());
+    assert!(undecided.has_settings(&session, &proposal));
+    assert!(undecided.any_of(&session));
+}
+
+#[test]
+fn superseding_the_last_proposal_leaves_nothing() {
+    let mut undecided = Undecided::default();
+    let session = SessionId::new();
+    let proposal = ProposalId::new();
+    undecided.proposed(&session, proposal.clone(), vec![child("api", "fix it")]);
+
+    undecided.superseded(&session, &proposal);
+
+    assert!(!undecided.holds(&session));
+    assert!(undecided.is_empty());
+}
+
+#[test]
+fn proposals_of_lists_the_proposals_and_no_settings_proposals() {
+    let mut undecided = Undecided::default();
+    let session = SessionId::new();
+    let first = ProposalId::new();
+    let second = ProposalId::new();
+    let settings_proposal = ProposalId::new();
+    undecided.proposed(&session, first.clone(), vec![child("api", "fix it")]);
+    undecided.proposed(&session, second.clone(), vec![child("web", "style it")]);
+    undecided.settings_proposed(&session, settings_proposal, vec![settings(&session)]);
+    undecided.proposed(
+        &SessionId::new(),
+        ProposalId::new(),
+        vec![child("api", "x")],
+    );
+
+    let mut listed = undecided.proposals_of(&session);
+    listed.sort_by_key(ToString::to_string);
+    let mut expected = vec![first, second];
+    expected.sort_by_key(ToString::to_string);
+
+    assert_eq!(listed, expected);
+}
+
+#[test]
+fn children_gives_the_recorded_children() {
+    let mut undecided = Undecided::default();
+    let session = SessionId::new();
+    let proposal = ProposalId::new();
+    let children = vec![child("api", "fix it"), child("web", "style it")];
+    undecided.proposed(&session, proposal.clone(), children.clone());
+
+    assert_eq!(undecided.children(&session, &proposal), children.as_slice());
+}
+
+#[test]
+fn children_are_empty_for_an_unknown_proposal_or_session() {
+    let mut undecided = Undecided::default();
+    let session = SessionId::new();
+    let proposal = ProposalId::new();
+    undecided.proposed(&session, proposal.clone(), vec![child("api", "fix it")]);
+    let settings_proposal = ProposalId::new();
+    undecided.settings_proposed(
+        &session,
+        settings_proposal.clone(),
+        vec![settings(&session)],
+    );
+
+    assert!(undecided.children(&session, &ProposalId::new()).is_empty());
+    assert!(undecided.children(&session, &settings_proposal).is_empty());
+    assert!(undecided.children(&SessionId::new(), &proposal).is_empty());
+}
+
+#[test]
+fn has_settings_names_only_the_undecided_settings_proposals_of_the_session() {
+    let mut undecided = Undecided::default();
+    let session = SessionId::new();
+    let settings_proposal = ProposalId::new();
+    let proposal = ProposalId::new();
+    undecided.settings_proposed(
+        &session,
+        settings_proposal.clone(),
+        vec![settings(&session)],
+    );
+    undecided.proposed(&session, proposal.clone(), vec![child("api", "fix it")]);
+
+    assert!(undecided.has_settings(&session, &settings_proposal));
+    assert!(!undecided.has_settings(&session, &proposal));
+    assert!(!undecided.has_settings(&SessionId::new(), &settings_proposal));
+}
+
+#[test]
+fn forget_leaves_nothing_of_the_session_and_all_of_another() {
+    let mut undecided = Undecided::default();
+    let session = SessionId::new();
+    let other = SessionId::new();
+    let other_proposal = ProposalId::new();
+    let other_settings = ProposalId::new();
+    undecided.proposed(&session, ProposalId::new(), vec![child("api", "fix it")]);
+    undecided.settings_proposed(&session, ProposalId::new(), vec![settings(&session)]);
+    undecided.proposed(
+        &other,
+        other_proposal.clone(),
+        vec![child("web", "style it")],
+    );
+    undecided.settings_proposed(&other, other_settings.clone(), vec![settings(&other)]);
+
+    undecided.forget(&session);
+
+    assert!(!undecided.holds(&session));
+    assert!(undecided.proposals_of(&session).is_empty());
+    assert_eq!(undecided.children(&other, &other_proposal).len(), 1);
+    assert_eq!(undecided.proposals_of(&other), [other_proposal]);
+    assert!(undecided.has_settings(&other, &other_settings));
+}

@@ -77,9 +77,8 @@ fn left_undecided(
         .unwrap();
     fixture
         .app
-        .live_entry(session)
-        .proposals
-        .insert(id.clone(), children);
+        .undecided
+        .proposed(session, id.clone(), children);
     id
 }
 
@@ -1063,7 +1062,7 @@ fn invalid_children_change_nothing() {
         fixture.app.loaded(&parent).pending_proposal(&id),
         Some(two_children().as_slice())
     );
-    assert!(fixture.app.live[&parent].proposals.contains_key(&id));
+    assert!(fixture.app.undecided.proposals_of(&parent).contains(&id));
 }
 
 #[test]
@@ -1089,7 +1088,7 @@ fn a_backend_failure_while_approving_leaves_the_proposal_undecided() {
         fixture.app.loaded(&parent).pending_proposal(&id),
         Some(two_children().as_slice())
     );
-    assert!(fixture.app.live[&parent].proposals.contains_key(&id));
+    assert!(fixture.app.undecided.proposals_of(&parent).contains(&id));
     assert!(prompts(&fixture.backend, &parent).is_empty());
 }
 
@@ -1794,8 +1793,9 @@ impl GitSplit {
     fn undecided(&self) -> bool {
         self.fixture
             .app
-            .live(&self.parent)
-            .is_some_and(|live| live.proposals.contains_key(&self.id))
+            .undecided
+            .proposals_of(&self.parent)
+            .contains(&self.id)
     }
 }
 
@@ -4633,11 +4633,13 @@ fn a_prompt_supersedes_several_undecided_proposals_oldest_first() {
     // A newer proposal leaves the one being approved; when that approval fails, both are
     // undecided.
     call_propose(&mut split.fixture, &split.parent, two_children()).unwrap();
-    let newer = split.fixture.app.live[&split.parent]
-        .proposals
-        .keys()
-        .find(|id| **id != split.id)
-        .cloned()
+    let newer = split
+        .fixture
+        .app
+        .undecided
+        .proposals_of(&split.parent)
+        .into_iter()
+        .find(|id| *id != split.id)
         .unwrap();
     let events = split.fixture.git.answer();
     split.fixture.git.refuse_next_request();

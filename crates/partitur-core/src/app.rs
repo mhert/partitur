@@ -233,6 +233,7 @@ pub(crate) mod test_support;
 mod titles;
 mod tools;
 mod transcripts;
+mod undecided;
 mod unread;
 mod updates;
 mod workflow;
@@ -467,6 +468,8 @@ pub struct App {
     transcripts: transcripts::Transcripts,
     /// The latest context of each session that arrived, and the latest read of it on its way.
     contexts: contexts::Contexts,
+    /// The proposals of children and of settings each session's user has not decided yet.
+    undecided: undecided::Undecided,
     /// The global settings, the configured backends with the one new sessions run on, and
     /// every project's `settings.toml`.
     settings: settings::Settings,
@@ -654,6 +657,7 @@ impl App {
             permissions: Permissions::default(),
             transcripts: transcripts::Transcripts::default(),
             contexts: contexts::Contexts::default(),
+            undecided: undecided::Undecided::default(),
             splits: splits::Splits::default(),
             draft: Draft::default(),
             workspaces: workspaces::Workspaces::default(),
@@ -1012,6 +1016,7 @@ impl App {
             || self.live.contains_key(session)
             || self.transcripts.opened(session)
             || self.contexts.holds(session)
+            || self.undecided.holds(session)
             || self.requests.any_for(session)
             || self.permissions.holds(session)
             || self.splits.any_of(session)
@@ -1341,13 +1346,13 @@ impl App {
             self.append(&project, id.clone(), lapsed.clone());
             transcript.apply(&lapsed);
         }
-        let live = self.live_entry(id);
         for (proposal, children) in transcript.pending_proposals() {
-            live.proposals.insert(proposal.clone(), children.to_vec());
+            self.undecided
+                .proposed(id, proposal.clone(), children.to_vec());
         }
         for (proposal, children) in transcript.pending_settings_proposals() {
-            live.configurations
-                .insert(proposal.clone(), children.to_vec());
+            self.undecided
+                .settings_proposed(id, proposal.clone(), children.to_vec());
         }
         self.transcripts.loaded(id, transcript);
         self.notices_loaded(id);
@@ -4073,10 +4078,7 @@ impl App {
             .hide(&folders::Owner::Proposal(proposal.clone()));
         self.sync_probes();
         let undecided = (session, proposal);
-        if let Some(live) = self.live_mut(&undecided.0) {
-            live.proposals.remove(&undecided.1);
-            live.configurations.remove(&undecided.1);
-        }
+        self.undecided.decided(&undecided.0, &undecided.1);
         let (session, _) = undecided;
         let waited_for_proposals = self.session(&session)?.status == Status::WaitingForYou
             && !self.permissions.any_of(&session)
@@ -4100,10 +4102,7 @@ impl App {
     ///
     /// Returns [`AppError::UnknownSession`] when the session does not exist.
     fn supersede_proposals(&mut self, session: &SessionId) -> Result<(), AppError> {
-        let Some(live) = self.live(session) else {
-            return Ok(());
-        };
-        let mut undecided: Vec<ProposalId> = live.proposals.keys().cloned().collect();
+        let mut undecided = self.undecided.proposals_of(session);
         if let Some(transcript) = self.transcript(session) {
             let order: Vec<&ProposalId> =
                 transcript.pending_proposals().map(|(id, _)| id).collect();
@@ -4124,9 +4123,7 @@ impl App {
             self.folders
                 .hide(&folders::Owner::Proposal(proposal.clone()));
             self.sync_probes();
-            if let Some(live) = self.live_mut(session) {
-                live.proposals.remove(&proposal);
-            }
+            self.undecided.superseded(session, &proposal);
         }
         Ok(())
     }
@@ -4152,7 +4149,7 @@ impl App {
             children: children.clone(),
         };
         self.apply_update(session, &proposal)?;
-        self.live_entry(session).proposals.insert(id, children);
+        self.undecided.proposed(session, id, children);
         Ok(())
     }
 
@@ -4173,16 +4170,14 @@ impl App {
             children: children.clone(),
         };
         self.apply_update(session, &proposal)?;
-        self.live_entry(session)
-            .configurations
-            .insert(id.clone(), children);
+        self.undecided
+            .settings_proposed(session, id.clone(), children);
         Ok(id)
     }
 
     /// Whether the session has a proposal the user has not decided yet.
     fn awaits_decision(&self, session: &SessionId) -> bool {
-        self.live(session)
-            .is_some_and(|live| !live.proposals.is_empty() || !live.configurations.is_empty())
+        self.undecided.any_of(session)
     }
 }
 

@@ -87,8 +87,8 @@ fn a_proposal_is_recorded_and_answered_at_once() {
         })
     );
     assert_eq!(
-        fixture.app.live[&parent].proposals.get(&id),
-        Some(&children)
+        fixture.app.undecided.children(&parent, &id),
+        children.as_slice()
     );
     assert_eq!(status(&fixture.app, &parent), Status::Running);
 }

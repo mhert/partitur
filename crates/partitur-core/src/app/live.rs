@@ -2,17 +2,18 @@
 //! place. A [`LiveSession`] holds the options its backend offers, whether it is attached, the
 //! prompts waiting for it, who started its turn, its background tasks, the prompts Partitur
 //! deferred for it, whether the model change sent when it attached waits for the agent's
-//! answer, its unanswered option changes, its undecided proposals of children and of settings,
-//! whether its latest turn was stopped and the settings that applied when a turn ended. A
-//! session without an entry has none of these: each field's empty value means the same as no
-//! entry.
+//! answer, its unanswered option changes, whether its latest turn was stopped and the settings
+//! that applied when a turn ended. A session without an entry has none of these: each field's
+//! empty value means the same as no entry.
 //!
 //! The session's transcript, as far as it is loaded, and its load are kept apart, in
 //! [`Transcripts`](super::transcripts::Transcripts), and so are the files its first prompt and
 //! its Env tab draw on, with the read of them on its way, in
-//! [`Contexts`](super::contexts::Contexts). The permission requests waiting for an answer, with
-//! the status a session returns to once they are answered, and the unanswered backend requests
-//! are kept apart too, in [`Permissions`](super::permissions::Permissions) and
+//! [`Contexts`](super::contexts::Contexts), and its undecided proposals of children and of
+//! settings, in [`Undecided`](super::undecided::Undecided). The permission requests waiting
+//! for an answer, with the status a session returns to once they are answered, and the
+//! unanswered backend requests are kept apart too, in
+//! [`Permissions`](super::permissions::Permissions) and
 //! [`Requests`](super::requests::Requests), since they are looked up by their own ids. Each
 //! forgets everything it holds for a session at once, as when the session is deleted, except
 //! `Transcripts`: its `forget` drops the transcript, its load and what waited for it, but keeps
@@ -26,9 +27,8 @@ use super::scheduler::Generated;
 use super::tools::DELETED_SESSION;
 use super::transcripts::AfterLoad;
 use super::{App, AppError, QueuedPrompt};
-use crate::backend::{ConfigOption, ProposedChild, TurnOrigin};
-use crate::child_settings::ProposedSettings;
-use crate::ids::{ConfigId, ConfigValueId, ProposalId, SessionId};
+use crate::backend::{ConfigOption, TurnOrigin};
+use crate::ids::{ConfigId, ConfigValueId, SessionId};
 use crate::store::StoreError;
 use crate::view_model::BackgroundTasks;
 
@@ -57,12 +57,6 @@ pub(super) struct LiveSession {
     /// For each option Partitur changed and the agent has not answered yet, the value the
     /// agent reported last: a change the agent rejects puts it back.
     pub(super) unconfirmed: HashMap<ConfigId, ConfigValueId>,
-    /// The proposals the user has not decided yet, with their children: the ones made in this
-    /// process and the undecided ones of the transcript loaded from the store.
-    pub(super) proposals: HashMap<ProposalId, Vec<ProposedChild>>,
-    /// The settings proposals the user has not decided yet, with their settings: the ones made
-    /// in this process and the undecided ones of the transcript loaded from the store.
-    pub(super) configurations: HashMap<ProposalId, Vec<ProposedSettings>>,
     /// Whether the session's latest turn was stopped or ended as cancelled, until a turn ends
     /// otherwise. A stopped session stays quiet
     /// until the user prompts it, so settling requests that outlasted that turn, or came
@@ -133,8 +127,9 @@ impl App {
     }
 
     /// Drops everything this process keeps about `session`, its transcript, its context and the
-    /// read of it on its way, its waiting permission requests with the status it returns to
-    /// once they are answered, and its unanswered backend requests among them.
+    /// read of it on its way, its undecided proposals of children and of settings, its waiting
+    /// permission requests with the status it returns to once they are answered, and its
+    /// unanswered backend requests among them.
     ///
     /// The tool calls that waited for its transcript are answered that the session was deleted.
     pub(super) fn forget_live(&mut self, session: &SessionId) {
@@ -145,6 +140,7 @@ impl App {
             }
         }
         self.contexts.forget(session);
+        self.undecided.forget(session);
         self.permissions.forget(session);
         self.requests.forget(session);
     }

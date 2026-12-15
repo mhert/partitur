@@ -102,10 +102,7 @@ impl App {
         let mut cards: Vec<(&ProposalId, &SettingsCard, &ProjectId)> = self
             .settings_cards
             .iter()
-            .filter(|(proposal, card)| {
-                self.live(&card.session)
-                    .is_some_and(|live| live.configurations.contains_key(*proposal))
-            })
+            .filter(|(proposal, card)| self.undecided.has_settings(&card.session, proposal))
             .filter_map(|(proposal, card)| {
                 let project = &self.session(&card.session).ok()?.project;
                 Some((proposal, card, project))

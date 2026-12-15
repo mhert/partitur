@@ -607,9 +607,8 @@ fn cancel_keeps_waiting_for_an_undecided_proposal() {
     asked_and_ended(&mut fixture, &session);
     fixture
         .app
-        .live_entry(&session)
-        .proposals
-        .insert(crate::ids::ProposalId::new(), Vec::new());
+        .undecided
+        .proposed(&session, crate::ids::ProposalId::new(), Vec::new());
 
     fixture.app.cancel_question(session.clone()).unwrap();
 

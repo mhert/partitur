@@ -111,10 +111,7 @@ impl App {
         self.check_proposed(&session, &proposal)?;
         self.check_not_approving(&proposal)?;
         let project = self.session(&session)?.project.clone();
-        let recorded = self
-            .live(&session)
-            .and_then(|live| live.proposals.get(&proposal))
-            .map_or(&[][..], Vec::as_slice);
+        let recorded = self.undecided.children(&session, &proposal);
         let (children, titles) = titled_children(self.project(&project)?, recorded, children)?;
         let checked = self.split_checked(&session, &proposal, &children, true)?;
         let approve =

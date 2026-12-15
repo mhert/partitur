@@ -71,9 +71,10 @@ fn check(
 ) -> Result<(), AppError> {
     let pending = fixture
         .app
-        .live
-        .get(session)
-        .and_then(|live| live.proposals.keys().next().cloned());
+        .undecided
+        .proposals_of(session)
+        .into_iter()
+        .next();
     let proposal = if let Some(proposal) = pending {
         proposal
     } else {
@@ -1009,12 +1010,13 @@ fn the_shown_sessions_older_proposal_picks_the_folder() {
         .app
         .record_proposal(&session, vec![proposed("web", "Do it", "")])
         .unwrap();
-    let newer = fixture.app.live[&session]
-        .proposals
-        .keys()
-        .find(|id| **id != older)
-        .unwrap()
-        .clone();
+    let newer = fixture
+        .app
+        .undecided
+        .proposals_of(&session)
+        .into_iter()
+        .find(|id| *id != older)
+        .unwrap();
     fixture
         .app
         .check_split(&session, &newer, &[row("web", None)])

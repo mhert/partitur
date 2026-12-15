@@ -802,9 +802,7 @@ impl App {
 
     /// Whether no session has an undecided proposal.
     pub(crate) fn no_proposals(&self) -> bool {
-        self.live
-            .values()
-            .all(|live| live.proposals.is_empty() && live.configurations.is_empty())
+        self.undecided.is_empty()
     }
 
     /// Whether no prompt is deferred for any session.
@@ -825,7 +823,7 @@ impl App {
 
 /// The id of the session's only undecided proposal.
 pub(crate) fn proposal_id(app: &App, session: &SessionId) -> ProposalId {
-    let ids: Vec<_> = app.live[session].proposals.keys().cloned().collect();
+    let ids = app.undecided.proposals_of(session);
     assert_eq!(ids.len(), 1);
     ids[0].clone()
 }
