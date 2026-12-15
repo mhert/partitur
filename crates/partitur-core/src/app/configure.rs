@@ -610,7 +610,7 @@ impl App {
             if model_sent {
                 // The options list the old model's efforts until the agent reports the new
                 // model's: the recorded effort is applied against those.
-                self.live_entry(child).effort_pending = true;
+                self.agents.effort_waits(child);
             } else if let Some(value) = &effort {
                 self.try_set_config(child, ConfigCategory::Effort, value)?;
             }

@@ -98,10 +98,9 @@ pub(crate) fn assert_nothing_stranded(app: &App) {
     }
     let mut loading: Vec<&SessionId> = app.transcripts.stranded();
     let queued: Vec<&SessionId> = app
-        .live
-        .iter()
-        .filter(|(session, live)| !live.queued.is_empty() && app.transcripts.loading(session))
-        .map(|(session, _)| session)
+        .agents
+        .sessions()
+        .filter(|session| app.agents.has_queued(session) && app.transcripts.loading(session))
         .filter(|session| !loading.contains(session))
         .collect();
     loading.extend(queued);
@@ -110,18 +109,21 @@ pub(crate) fn assert_nothing_stranded(app: &App) {
         "work still waits for a transcript load: {loading:?}; let the store answer it"
     );
     let waiting: Vec<&SessionId> = app
-        .live
-        .iter()
-        .filter(|(session, live)| !live.queued.is_empty() && app.awaits_context(session))
-        .map(|(session, _)| session)
+        .agents
+        .sessions()
+        .filter(|session| app.agents.has_queued(session) && app.awaits_context(session))
         .collect();
     assert!(
         waiting.is_empty(),
         "prompts still wait for their files: {waiting:?}; answer them with answer_files"
     );
-    // Every session the app knows, and every one it keeps a live entry for.
+    // Every session the app knows, and every one it keeps a live entry or an agent's link for.
     let mut sessions: Vec<&SessionId> = app.sessions.all().iter().map(|s| &s.id).collect();
-    sessions.extend(app.live.keys().filter(|id| app.sessions.get(id).is_none()));
+    for held in app.live.keys().chain(app.agents.sessions()) {
+        if app.sessions.get(held).is_none() && !sessions.contains(&held) {
+            sessions.push(held);
+        }
+    }
     let resolving: Vec<_> = sessions
         .into_iter()
         .flat_map(|session| {
@@ -812,12 +814,12 @@ impl App {
 
     /// Whether no prompt waits for any session to be attached.
     pub(crate) fn nothing_queued(&self) -> bool {
-        self.live.values().all(|live| live.queued.is_empty())
+        self.agents.nothing_queued()
     }
 
     /// Whether no session has config options.
     pub(crate) fn no_config(&self) -> bool {
-        self.live.values().all(|live| live.config.is_empty())
+        self.agents.no_options()
     }
 }
 

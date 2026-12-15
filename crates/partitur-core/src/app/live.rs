@@ -1,16 +1,15 @@
-//! What `App` keeps in memory about each session's agent and turn in this process. A
-//! [`LiveSession`] holds the options its backend offers, whether it is attached, the
-//! prompts waiting for it, who started its turn, its background tasks, the prompts Partitur
-//! deferred for it, whether the model change sent when it attached waits for the agent's
-//! answer, its unanswered option changes, whether its latest turn was stopped and the settings
-//! that applied when a turn ended. A session without an entry has none of these: each field's
-//! empty value means the same as no entry.
+//! What `App` keeps in memory about each session's turn in this process. A [`LiveSession`]
+//! holds who started its turn, the prompts Partitur deferred for it, whether its latest turn
+//! was stopped and the settings that applied when a turn ended. A session without an entry has
+//! none of these: each field's empty value means the same as no entry.
 //!
-//! The session's transcript, as far as it is loaded, and its load are kept apart, in
-//! [`Transcripts`](super::transcripts::Transcripts), and so are the files its first prompt and
-//! its Env tab draw on, with the read of them on its way, in
-//! [`Contexts`](super::contexts::Contexts), and its undecided proposals of children and of
-//! settings, in [`Undecided`](super::undecided::Undecided). The permission requests waiting
+//! The link to the session's agent (its options, whether it is attached, the prompts waiting
+//! for it, a pending model change, its unanswered option changes and its background tasks) is
+//! kept apart, in [`Agents`](super::agents::Agents). The session's transcript, as far as it is
+//! loaded, and its load are kept apart, in [`Transcripts`](super::transcripts::Transcripts),
+//! and so are the files its first prompt and its Env tab draw on, with the read of them on its
+//! way, in [`Contexts`](super::contexts::Contexts), and its undecided proposals of children and
+//! of settings, in [`Undecided`](super::undecided::Undecided). The permission requests waiting
 //! for an answer, with the status a session returns to once they are answered, and the
 //! unanswered backend requests are kept apart too, in
 //! [`Permissions`](super::permissions::Permissions) and
@@ -20,43 +19,25 @@
 //! the `read_session` calls waiting for a load of that session, which are refused when their
 //! load arrives.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::scheduler::Generated;
 use super::tools::DELETED_SESSION;
 use super::transcripts::AfterLoad;
-use super::{App, AppError, QueuedPrompt};
-use crate::backend::{ConfigOption, TurnOrigin};
-use crate::ids::{ConfigId, ConfigValueId, SessionId};
+use super::{App, AppError};
+use crate::backend::TurnOrigin;
+use crate::ids::SessionId;
 use crate::store::StoreError;
-use crate::view_model::BackgroundTasks;
 
 /// What `App` keeps in memory about one session.
 #[derive(Default)]
 pub(super) struct LiveSession {
-    /// The options the session's backend offers.
-    pub(super) config: Vec<ConfigOption>,
-    /// Whether the session's backend session was created or loaded by this process, so
-    /// prompts can go to it directly. A backend id restored from the store is not attached.
-    pub(super) attached: bool,
-    /// Prompts waiting for the session to be attached, oldest first.
-    pub(super) queued: Vec<QueuedPrompt>,
     /// Who started the running turn; taken when the turn ends.
     pub(super) turn_origin: Option<TurnOrigin>,
-    /// How many background tasks the session's agent runs. Kept in memory only: the
-    /// background tasks end with the agent's process.
-    pub(super) background: usize,
     /// Prompts Partitur generated for the session while it was running or waiting, oldest
     /// first; one goes out each time its turn ends. Kept in memory only: a restart drops them.
     pub(super) deferred: VecDeque<Generated>,
-    /// Whether the model change sent when the session attached waits for the agent's answer:
-    /// until the options for the new model arrive, or the agent rejects the change, the
-    /// recorded effort is kept as it is and the prompts waiting for the session stay queued.
-    pub(super) effort_pending: bool,
-    /// For each option Partitur changed and the agent has not answered yet, the value the
-    /// agent reported last: a change the agent rejects puts it back.
-    pub(super) unconfirmed: HashMap<ConfigId, ConfigValueId>,
     /// Whether the session's latest turn was stopped or ended as cancelled, until a turn ends
     /// otherwise. A stopped session stays quiet
     /// until the user prompts it, so settling requests that outlasted that turn, or came
@@ -66,12 +47,6 @@ pub(super) struct LiveSession {
     /// the next child result or `child waits` of the session that goes out to its
     /// orchestrator. Kept in memory only.
     pub(super) applied_settings: Option<String>,
-}
-
-impl BackgroundTasks for HashMap<SessionId, LiveSession> {
-    fn background(&self, session: &SessionId) -> usize {
-        self.get(session).map_or(0, |live| live.background)
-    }
 }
 
 impl App {
@@ -105,18 +80,17 @@ impl App {
 
     /// Whether `session`'s backend session is attached, without checking it exists.
     pub(super) fn attached(&self, session: &SessionId) -> bool {
-        self.live(session).is_some_and(|live| live.attached)
+        self.agents.is_attached(session)
     }
 
     /// Whether prompts wait for `session` to be attached.
     pub(super) fn has_queued(&self, session: &SessionId) -> bool {
-        self.live(session)
-            .is_some_and(|live| !live.queued.is_empty())
+        self.agents.has_queued(session)
     }
 
     /// Whether a model change of `session` waits for the agent's answer.
     pub(super) fn effort_pending(&self, session: &SessionId) -> bool {
-        self.live(session).is_some_and(|live| live.effort_pending)
+        self.agents.effort_pending(session)
     }
 
     /// The prompts Partitur deferred for `session`, oldest first; `None` when there are none.
@@ -126,14 +100,18 @@ impl App {
             .filter(|queue| !queue.is_empty())
     }
 
-    /// Drops the live entry of `session`, its transcript with its load and what waited for it,
-    /// its context and the read of it on its way, its undecided proposals of children and of
-    /// settings, its permission requests with the status it returns to once they are
-    /// answered, and its unanswered backend requests.
+    /// Drops the live entry of `session` (who started its turn, the prompts Partitur deferred
+    /// for it, whether its latest turn was stopped and the line of applied settings), the link
+    /// to its agent (its options, whether it is attached, the prompts waiting for it, a
+    /// pending model change, its unanswered option changes and its background tasks), its
+    /// transcript with its load and what waited for it, its context and the read of it on its
+    /// way, its undecided proposals of children and of settings, its permission requests with
+    /// the status it returns to once they are answered, and its unanswered backend requests.
     ///
     /// The tool calls that waited for its transcript are answered that the session was deleted.
     pub(super) fn forget_live(&mut self, session: &SessionId) {
         self.live.remove(session);
+        self.agents.forget(session);
         for then in self.transcripts.forget(session) {
             if let AfterLoad::Tool(call) = then {
                 call.reply.send(Err(DELETED_SESSION.to_owned()));

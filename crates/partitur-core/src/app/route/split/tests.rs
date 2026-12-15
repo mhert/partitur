@@ -150,7 +150,7 @@ fn approved_child_with(prompt: &str, title: &str, approved: &str) -> (Fixture, S
             .unwrap(),
     );
     // The started child's connection is open.
-    fixture.app.live_entry(&children[0]).attached = true;
+    fixture.app.agents.attached(&children[0]);
     answer_files(&mut fixture);
     (fixture, children[0].clone())
 }

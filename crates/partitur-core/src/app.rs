@@ -195,6 +195,7 @@ use crate::view_model::{
 };
 use crate::workflow::{Decider, GateCloser};
 
+mod agents;
 mod configure;
 mod contexts;
 mod draft;
@@ -461,9 +462,13 @@ pub struct App {
     /// this process. A closed project's sessions stay here, so events that arrive after closing
     /// it still apply. Components get it only as `&Sessions`; it never saves by itself.
     sessions: sessions::Sessions,
-    /// The link to each session's agent and the state of its turn, as [`LiveSession`] lists
-    /// them; a session without an entry has none of these.
+    /// The state of each session's turn, as [`LiveSession`] lists it; a session without an
+    /// entry has none of it.
     live: HashMap<SessionId, LiveSession>,
+    /// The link to each session's agent: its options, whether it is attached, the prompts
+    /// waiting for it, a pending model change, its unanswered option changes and its
+    /// background tasks.
+    agents: agents::Agents,
     /// The transcripts loaded so far, the loads on their way and what waits for them.
     transcripts: transcripts::Transcripts,
     /// The latest context of each session that arrived, and the latest read of it on its way.
@@ -652,6 +657,7 @@ impl App {
             git_queue: git_queue::GitQueue::default(),
             sessions,
             live: HashMap::new(),
+            agents: agents::Agents::default(),
             settings,
             requests: Requests::default(),
             permissions: Permissions::default(),
@@ -995,13 +1001,15 @@ impl App {
     }
 
     /// Whether anything `App` keeps per session still mentions `session`: the session list,
-    /// its live entry, its transcript, its context and the read of it on its way, its undecided
-    /// proposals and settings proposals, the requests, permissions and splits made for it, whether
-    /// `EnvCards` still keeps its Env tab's Git card (asked through `EnvCards::reads_for`, true
-    /// while the card exists, checking or read), whether `Workspaces` still keeps a delete sheet
-    /// of it (asked through `Workspaces::reads_for`, true while the sheet exists, loading or
-    /// read), the draft whose warm session it is, its unsent prompt, and the shown session. What a
-    /// forgotten split leaves behind no longer names its session, so it counts for every
+    /// its live entry, its entry in `Agents` (true from the first change recorded for it, even
+    /// when every value is back to empty), its transcript, its context and the read of it on
+    /// its way, its undecided proposals and settings proposals, the requests, permissions and
+    /// splits made for it, whether `EnvCards` still keeps its Env tab's Git card (asked
+    /// through `EnvCards::reads_for`, true while the card exists, checking or read), whether
+    /// `Workspaces` still keeps a delete sheet of it (asked through `Workspaces::reads_for`,
+    /// true while the sheet exists, loading or read), the draft whose warm session it is, its
+    /// unsent prompt, and the shown session. What a forgotten split leaves behind no longer
+    /// names its session, so it counts for every
     /// session: worktree folders still shown for a proposal no split is left for, and a hold
     /// that keeps repositories busy for no waiting Create or approval.
     /// Whether it is known as deleted is left out on purpose: a forgotten session stays known
@@ -1015,6 +1023,7 @@ impl App {
             .collect();
         self.sessions.get(session).is_some()
             || self.live.contains_key(session)
+            || self.agents.holds(session)
             || self.transcripts.opened(session)
             || self.contexts.holds(session)
             || self.undecided.holds(session)
@@ -1128,7 +1137,7 @@ impl App {
     ) -> Live<'a> {
         Live {
             transcripts: &self.transcripts,
-            background: &self.live,
+            background: &self.agents,
             delegated,
             reviewing,
         }
@@ -1136,18 +1145,12 @@ impl App {
 
     /// How many background tasks `session`'s agent runs.
     fn background_of(&self, session: &SessionId) -> usize {
-        self.live(session).map_or(0, |live| live.background)
+        self.agents.background(session)
     }
 
     /// Records that `session`'s agent runs `count` background tasks.
     fn set_background(&mut self, session: &SessionId, count: usize) {
-        if count == 0 {
-            if let Some(live) = self.live_mut(session) {
-                live.background = 0;
-            }
-        } else {
-            self.live_entry(session).background = count;
-        }
+        self.agents.background_reported(session, count);
     }
 
     /// `session` and every session below it, `session` first.
@@ -1685,7 +1688,7 @@ impl App {
             if !self.attached(id) {
                 self.request_backend_session(id.clone())?;
             }
-            self.live_entry(id).queued.push(prompt);
+            self.agents.queue(id, prompt);
             Vec::new()
         };
         if let Some(Closing {
@@ -1775,9 +1778,8 @@ impl App {
     /// Partitur deferred for the session stay queued, and settling a permission request that
     /// comes later sends none of them until a turn ends otherwise.
     fn stop_turn(&mut self, id: SessionId) -> Result<(), AppError> {
-        let live = self.live_entry(&id);
-        live.stopped = true;
-        if !std::mem::take(&mut live.queued).is_empty() {
+        self.live_entry(&id).stopped = true;
+        if !self.agents.take_queued(&id).is_empty() {
             self.set_status(id.clone(), Status::Idle)?;
             return self.settle_turn(&id, ChildOutcome::Ended(StopReason::Cancelled), false);
         }
@@ -2133,12 +2135,7 @@ impl App {
             return Ok(());
         }
         let notify = self.has_entries(&session)?;
-        if let Some(live) = self.live_mut(&session) {
-            live.attached = false;
-            live.background = 0;
-            live.queued.clear();
-            live.config.clear();
-        }
+        self.agents.backend_switched(&session);
         self.requests.forget(&session);
         self.lapse_permissions(&session)?;
         if notify {
@@ -2557,9 +2554,9 @@ impl App {
             .map(|option| option.id.clone());
         self.store_config(&id, config);
         if let Some((model, running)) = model.zip(switching.clone()) {
-            self.live_entry(&id).unconfirmed.insert(model, running);
+            self.agents.change_on_its_way(&id, model, running);
         }
-        self.live_entry(&id).attached = true;
+        self.agents.attached(&id);
         for update in warm.held {
             match update {
                 TranscriptRecord::Title(title) => self.apply_agent_title(&id, title)?,
@@ -2883,8 +2880,7 @@ impl App {
     }
 
     fn config_of(&self, session: &SessionId) -> &[ConfigOption] {
-        self.live(session)
-            .map_or(&[], |live| live.config.as_slice())
+        self.agents.options(session)
     }
 
     fn working_directory(&self, project: &ProjectId, scope: &Scope) -> Result<PathBuf, AppError> {
@@ -2973,7 +2969,7 @@ impl App {
     /// options of the new model, and unless they wait for the context.
     fn attach(&mut self, session: &SessionId, config: Vec<ConfigOption>) -> Result<(), AppError> {
         self.store_config(session, config);
-        self.live_entry(session).attached = true;
+        self.agents.attached(session);
         self.ensure_context_read(session)?;
         self.reapply_choices(session, false)?;
         if !self.effort_pending(session) {
@@ -2989,11 +2985,7 @@ impl App {
         if self.loading(session) || self.awaits_context(session) {
             return Ok(());
         }
-        let queued = self
-            .live_mut(session)
-            .map(|live| std::mem::take(&mut live.queued))
-            .unwrap_or_default();
-        for prompt in queued {
+        for prompt in self.agents.take_queued(session) {
             let skipped = self.send_prompt(session, prompt)?;
             self.report_skipped(session, skipped)?;
         }
@@ -3016,12 +3008,10 @@ impl App {
         let (model, effort) = (recorded.model.clone(), recorded.effort.clone());
         let (model, sent) = self.reapplied(session, ConfigCategory::Model, model)?;
         let effort = if switching || sent {
-            self.live_entry(session).effort_pending = true;
+            self.agents.effort_waits(session);
             effort
         } else {
-            if let Some(live) = self.live_mut(session) {
-                live.effort_pending = false;
-            }
+            self.agents.effort_settled(session);
             self.reapplied(session, ConfigCategory::Effort, effort)?.0
         };
         self.sessions
@@ -3095,11 +3085,7 @@ impl App {
     fn close_session(&mut self, id: &SessionId, error: &str) -> Result<(), AppError> {
         let turn_open = self.turn_open(id)?;
         let restored = self.restored_status(id)?;
-        if let Some(live) = self.live_mut(id) {
-            live.attached = false;
-            live.background = 0;
-            live.queued.clear();
-        }
+        self.agents.closed(id);
         self.lapse_permissions(id)?;
         let notice = format!("connection to the agent closed: {error}");
         self.apply_update(id, &TranscriptRecord::Notice(notice.clone()))?;
@@ -3127,10 +3113,7 @@ impl App {
     /// session that cannot be created would only fail them again.
     fn fail_session(&mut self, id: &SessionId, error: String) -> Result<(), AppError> {
         let turn_open = self.turn_open(id)?;
-        if let Some(live) = self.live_mut(id) {
-            live.queued.clear();
-            live.background = 0;
-        }
+        self.agents.failed(id);
         self.lapse_permissions(id)?;
         self.set_status(id.clone(), Status::Failed)?;
         self.apply_update(id, &TranscriptRecord::Notice(error.clone()))?;
@@ -3480,9 +3463,7 @@ impl App {
         session: &SessionId,
         current: Option<ConfigValueId>,
     ) -> Result<Option<ConfigValueId>, AppError> {
-        let pending = self
-            .live_mut(session)
-            .is_some_and(|live| std::mem::take(&mut live.effort_pending));
+        let pending = self.agents.effort_settled(session);
         if pending && current.is_some() {
             let recorded = self.session(session)?.effort.clone();
             return Ok(self
@@ -3507,24 +3488,10 @@ impl App {
         option: &ConfigId,
         value: &ConfigValueId,
     ) -> Result<(), AppError> {
-        let Some(LiveSession {
-            config,
-            unconfirmed,
-            ..
-        }) = self.live.get_mut(session)
-        else {
+        let Some(category) = self.agents.rejected(session, option, value) else {
             return Ok(());
         };
-        let Some((rejected, reported)) = config
-            .iter_mut()
-            .find(|candidate| candidate.id == *option)
-            .filter(|rejected| rejected.current == *value)
-            .and_then(|rejected| Some((rejected, unconfirmed.remove(option)?)))
-        else {
-            return Ok(());
-        };
-        rejected.current = reported;
-        let model_refused = rejected.category == ConfigCategory::Model;
+        let model_refused = category == ConfigCategory::Model;
         let options = self.config_of(session);
         let model = current_value(options, &ConfigCategory::Model);
         let mut effort = current_value(options, &ConfigCategory::Effort);
@@ -3545,9 +3512,7 @@ impl App {
     /// values kept for its unanswered changes are dropped: the report says what the agent
     /// runs now.
     fn store_config(&mut self, session: &SessionId, options: Vec<ConfigOption>) {
-        let live = self.live_entry(session);
-        live.unconfirmed.clear();
-        live.config = options;
+        self.agents.options_reported(session, options);
     }
 
     /// Asks the backend to set the session's option of `category` to `value` and records the
@@ -3560,23 +3525,15 @@ impl App {
         value: &ConfigValueId,
     ) -> Result<(), AppError> {
         self.session(session)?;
-        let Some(LiveSession {
-            config,
-            unconfirmed,
-            ..
-        }) = self.live.get_mut(session)
+        let Some(option) = self
+            .agents
+            .option_of(session, &category)
+            .map(|option| option.id.clone())
         else {
             return Err(AppError::NoSuchConfig(category));
         };
-        let Some(option) = config.iter_mut().find(|option| option.category == category) else {
-            return Err(AppError::NoSuchConfig(category));
-        };
-        self.backend
-            .set_config(session.clone(), &option.id, value)?;
-        unconfirmed
-            .entry(option.id.clone())
-            .or_insert_with(|| option.current.clone());
-        option.current = value.clone();
+        self.backend.set_config(session.clone(), &option, value)?;
+        self.agents.changed(session, &option, value);
         Ok(())
     }
 

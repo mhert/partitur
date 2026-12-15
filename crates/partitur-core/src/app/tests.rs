@@ -1343,7 +1343,7 @@ fn updates_for_a_session_not_yet_opened_are_only_persisted() {
         .unwrap();
     let mut fixture = fixture_with(store);
     // Its connection is open although its transcript was never shown.
-    fixture.app.live_entry(&stored.id).attached = true;
+    fixture.app.agents.attached(&stored.id);
 
     fixture
         .app
@@ -1408,7 +1408,7 @@ fn a_permission_a_session_still_waits_on_stays_open_when_its_transcript_loads() 
         .unwrap();
     let mut fixture = fixture_with(store);
     // Its connection is open although its transcript was never shown.
-    fixture.app.live_entry(&stored.id).attached = true;
+    fixture.app.agents.attached(&stored.id);
     send(
         &mut fixture,
         &stored.id,
@@ -3601,7 +3601,7 @@ fn an_update_the_store_rejects_still_shows_and_is_reported() {
     let old = stored_session(&project, "old", 1);
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
     select(&mut fixture.app, &fixture.store, old.id.clone());
-    fixture.app.live_entry(&old.id).attached = true;
+    fixture.app.agents.attached(&old.id);
     fixture.store.save_sessions(project.id, &[]).unwrap();
 
     fixture
@@ -5491,7 +5491,7 @@ fn plain_project_session_in_multi_repo_project_stays_plain() {
     assert_eq!(stored.role, Role::Plain);
     let store = store_with(&project, std::slice::from_ref(&stored));
     let mut fixture = fixture_with(store);
-    fixture.app.live_entry(&stored.id).attached = true;
+    fixture.app.agents.attached(&stored.id);
 
     let session = fixture.app.session(&stored.id).unwrap();
     assert!(!session.role.is_orchestrator());
