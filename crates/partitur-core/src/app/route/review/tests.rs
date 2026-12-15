@@ -1301,6 +1301,75 @@ mod deciding {
     }
 
     #[test]
+    fn a_session_in_its_turn_with_a_review_open_does_not_await_the_review() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        select(
+            &mut family.fixture.app,
+            &family.fixture.store,
+            session.clone(),
+        );
+        family.fixture.app.submit_prompt("Go").unwrap();
+        open_in_turn(&mut family, &session);
+
+        assert_eq!(status(&family.fixture.app, &session), Status::Running);
+        assert!(!family.fixture.app.awaits_review(&session));
+
+        end_with(&mut family.fixture, &session, "Committed.");
+
+        assert!(family.fixture.app.awaits_review(&session));
+    }
+
+    #[test]
+    fn a_session_at_a_gate_as_well_does_not_await_only_the_review() {
+        let mut family = family();
+        let child = family.child.clone();
+        family
+            .fixture
+            .app
+            .change_session(child.clone(), |reviewed| {
+                reviewed.review = ReviewMode::EachUnit;
+                reviewed.review_state = Some(ReviewState::started("base".to_owned()));
+            })
+            .unwrap();
+        orchestrate(&mut family.fixture, &child);
+        crate::app::test_support::at_task_four(&mut family.fixture, &child);
+        crate::app::test_support::reach_checkpoint(&mut family.fixture, &child);
+        open_in_turn(&mut family, &child);
+        end_with(&mut family.fixture, &child, "Task 4 is done.");
+
+        assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+        assert!(state(&family, &child).open.is_some());
+        let workflow = family.fixture.app.session(&child).unwrap().workflow.clone();
+        assert!(workflow.unwrap().gate.is_some());
+        assert!(!family.fixture.app.awaits_review(&child));
+    }
+
+    #[test]
+    fn a_session_with_a_permission_request_waiting_as_well_does_not_await_only_the_review() {
+        let mut family = family();
+        let session = waiting(&mut family);
+        assert!(family.fixture.app.awaits_review(&session));
+
+        crate::app::test_support::send(
+            &mut family.fixture,
+            &session,
+            crate::app::test_support::read_request(),
+        );
+
+        assert_eq!(status(&family.fixture.app, &session), Status::WaitingForYou);
+        assert!(state(&family, &session).open.is_some());
+        assert!(!family.fixture.app.awaits_review(&session));
+    }
+
+    #[test]
+    fn awaits_review_is_false_for_a_session_that_does_not_exist() {
+        let family = family();
+
+        assert!(!family.fixture.app.awaits_review(&SessionId::new()));
+    }
+
+    #[test]
     fn a_review_is_counted_apart_from_the_gates() {
         let mut family = family();
         assert_eq!(family.fixture.app.tree().reviews_waiting(), 0);

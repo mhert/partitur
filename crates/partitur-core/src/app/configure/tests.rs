@@ -590,6 +590,77 @@ fn superseding_the_review_keeps_a_child_with_an_open_question_waiting() {
     assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
 }
 
+#[test]
+fn superseding_the_review_of_a_child_that_does_not_wait_for_you_leaves_its_status() {
+    let mut family = family();
+    let child = family.child.clone();
+    open_review(&mut family);
+    assert_eq!(status(&family.fixture.app, &child), Status::Idle);
+
+    apply(&mut family, settings("claude", None, None));
+
+    assert!(
+        family
+            .fixture
+            .app
+            .session(&child)
+            .unwrap()
+            .review_state
+            .as_ref()
+            .unwrap()
+            .open
+            .is_none()
+    );
+    assert_eq!(status(&family.fixture.app, &child), Status::Idle);
+}
+
+#[test]
+fn superseding_the_review_keeps_a_child_at_a_gate_waiting() {
+    let mut family = family();
+    let child = family.child.clone();
+    orchestrate(&mut family.fixture, &child);
+    at_task_four(&mut family.fixture, &child);
+    reach_checkpoint(&mut family.fixture, &child);
+    end_with(&mut family.fixture, &child, "Task 4 is done.");
+    open_review(&mut family);
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+
+    apply(&mut family, settings("claude", None, None));
+
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+}
+
+#[test]
+fn superseding_the_review_of_a_child_with_a_permission_request_waiting_waits_for_the_answer() {
+    let mut family = waiting_at_review();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    call_send_to_child(&mut family.fixture, &parent, &child, "Also add tests").unwrap();
+    send(&mut family.fixture, &child, read_request());
+    assert_eq!(deferred(&family.fixture.app, &child), 1);
+    let sent = prompts(&family.fixture.backend, &child).len();
+
+    apply(&mut family, settings("claude", None, None));
+
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+    assert_eq!(deferred(&family.fixture.app, &child), 1);
+    assert_eq!(prompts(&family.fixture.backend, &child).len(), sent);
+
+    // The answer lets the pending settings apply, and the follow-up goes out.
+    family
+        .fixture
+        .app
+        .answer_permission(
+            child.clone(),
+            PermissionId(1),
+            Some(PermissionOptionId::new("allow")),
+        )
+        .unwrap();
+
+    assert_eq!(status(&family.fixture.app, &child), Status::Running);
+    assert_eq!(deferred(&family.fixture.app, &child), 0);
+    assert!(last_prompt(&family.fixture.backend, &child).ends_with("Also add tests"));
+}
+
 /// Lets the orchestrator propose new settings for each child as `children` suggests and
 /// returns the proposal's id.
 fn propose(family: &mut Family, children: Vec<(&SessionId, Suggested)>) -> ProposalId {

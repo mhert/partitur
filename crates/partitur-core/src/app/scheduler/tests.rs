@@ -3236,3 +3236,463 @@ fn deleting_a_family_after_a_stopped_turn_forgets_what_waited_behind_it() {
     assert!(!fixture.app.holds_anything_for(&parent));
     assert!(fixture.app.nothing_deferred());
 }
+
+/// A child at its checkpoint whose wait its orchestrator heard, and that waits for it.
+fn heard_at_its_checkpoint() -> Family {
+    let mut family = family();
+    let child = family.child.clone();
+    ended_at_checkpoint(&mut family.fixture, &child);
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+    assert!(family.fixture.app.waits_for_orchestrator(&child));
+    family
+}
+
+#[test]
+fn a_child_in_a_turn_the_agent_started_at_a_gate_its_orchestrator_heard_of_does_not_wait_for_it() {
+    let mut family = heard_at_its_checkpoint();
+    let child = family.child.clone();
+
+    send(&mut family.fixture, &child, AgentUpdate::TurnStarted);
+
+    assert_eq!(status(&family.fixture.app, &child), Status::Running);
+    assert!(
+        family
+            .fixture
+            .app
+            .session(&child)
+            .unwrap()
+            .workflow
+            .as_ref()
+            .unwrap()
+            .gate
+            .is_some()
+    );
+    assert!(!family.fixture.app.waits_for_orchestrator(&child));
+}
+
+#[test]
+fn a_child_with_a_review_open_at_a_gate_its_orchestrator_heard_of_waits_for_the_user() {
+    let mut family = heard_at_its_checkpoint();
+    let child = family.child.clone();
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |reviewed| {
+            reviewed.review = crate::review::ReviewMode::EachUnit;
+            reviewed.review_state = Some(crate::review::ReviewState::started("base".to_owned()));
+        })
+        .unwrap();
+    send(&mut family.fixture, &child, AgentUpdate::TurnStarted);
+    open_review(&mut family, &child);
+    end_with(&mut family.fixture, &child, "Committed.");
+
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+    let session = family.fixture.app.session(&child).unwrap();
+    assert!(session.review_state.as_ref().unwrap().open.is_some());
+    assert!(session.workflow.as_ref().unwrap().gate.is_some());
+    assert_eq!(
+        session.wait_reported,
+        Some(crate::WaitMark::Gate {
+            since: session
+                .workflow
+                .as_ref()
+                .unwrap()
+                .gate
+                .as_ref()
+                .unwrap()
+                .since
+        })
+    );
+    assert!(!family.fixture.app.waits_for_orchestrator(&child));
+}
+
+#[test]
+fn a_permission_request_waiting_takes_a_heard_wait_back_to_the_user_until_it_is_answered() {
+    let mut family = heard_at_its_checkpoint();
+    let child = family.child.clone();
+
+    send(&mut family.fixture, &child, read_request());
+
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+    assert!(!family.fixture.app.waits_for_orchestrator(&child));
+
+    allow(&mut family.fixture, &child, 1);
+
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+    assert!(family.fixture.app.waits_for_orchestrator(&child));
+}
+
+#[test]
+fn a_failed_turn_at_a_gate_marks_no_wait_as_reported() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    at_task_four(&mut fixture, &child);
+    reach_checkpoint(&mut fixture, &child);
+
+    send(&mut fixture, &child, AgentUpdate::Failed("boom".into()));
+
+    assert_eq!(prompts(&fixture.backend, &parent).len(), 1);
+    assert!(prompts(&fixture.backend, &parent)[0].starts_with("child result"));
+    assert_eq!(fixture.app.session(&child).unwrap().wait_reported, None);
+}
+
+#[test]
+fn a_failed_turn_at_a_gate_reports_although_no_orchestrator_decides_for_the_child() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    at_task_four(&mut fixture, &child);
+    reach_checkpoint(&mut fixture, &child);
+    send(&mut fixture, &child, AgentUpdate::AgentText("Half".into()));
+    fixture.app.archive(parent.clone()).unwrap();
+
+    send(&mut fixture, &child, AgentUpdate::Failed("boom".into()));
+
+    assert!(prompts(&fixture.backend, &parent).is_empty());
+    assert_eq!(deferred(&fixture.app, &parent), 1);
+    fixture.app.restore(parent.clone()).unwrap();
+    assert_eq!(
+        prompts(&fixture.backend, &parent),
+        [format!(
+            "child result · api · API endpoint\nsession {child}\n{CHECKPOINT}\n(failed: boom)\n\nHalf"
+        )]
+    );
+    assert_eq!(fixture.app.session(&child).unwrap().wait_reported, None);
+}
+
+#[test]
+fn a_turn_ended_with_a_question_open_reports_nothing_while_no_orchestrator_decides_for_the_child() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    ask_merge_or_pr(&mut fixture, &child);
+    fixture.app.archive(parent.clone()).unwrap();
+
+    end_with(&mut fixture, &child, "Tests pass.");
+
+    assert!(prompts(&fixture.backend, &parent).is_empty());
+    assert_eq!(deferred(&fixture.app, &parent), 0);
+    assert_eq!(status(&fixture.app, &child), Status::WaitingForYou);
+    assert_eq!(fixture.app.session(&child).unwrap().wait_reported, None);
+
+    fixture.app.restore(parent.clone()).unwrap();
+
+    let sent = prompts(&fixture.backend, &parent);
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].starts_with("child waits"), "{}", sent[0]);
+}
+
+/// What the orchestrator reads of an idle child whose stored history holds an answer of an
+/// earlier turn, then `starting` as the prompt of the latest turn, which ended without an
+/// answer.
+fn result_after(starting: TranscriptRecord) -> String {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    let project = fixture.store.project_of(&child).unwrap();
+    for record in [
+        TranscriptRecord::AgentText("earlier".into()),
+        TranscriptRecord::TurnEnded(StopReason::EndTurn),
+        starting,
+        TranscriptRecord::TurnEnded(StopReason::EndTurn),
+    ] {
+        fixture
+            .store
+            .append_record(project.clone(), child.clone(), &record)
+            .unwrap();
+    }
+    fixture.app.unload(&child);
+
+    call_tool(
+        &mut fixture,
+        &parent,
+        OrchestratorTool::GetChildResult {
+            child: child.clone(),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_earlier_answer_is_read_when_the_latest_turn_has_no_start_that_ends_the_search() {
+    let answer = result_after(TranscriptRecord::Notice("heads up".into()));
+
+    assert!(answer.ends_with("\n\nearlier"), "{answer}");
+}
+
+#[test]
+fn the_search_for_the_final_message_ends_at_the_prompt_of_the_user() {
+    let answer = result_after(TranscriptRecord::UserText("again".into()));
+
+    assert!(answer.contains("has no result yet"), "{answer}");
+}
+
+#[test]
+fn the_search_for_the_final_message_ends_at_the_prompt_of_the_orchestrator() {
+    let answer = result_after(TranscriptRecord::OrchestratorPrompt("again".into()));
+
+    assert!(answer.contains("has no result yet"), "{answer}");
+}
+
+#[test]
+fn the_search_for_the_final_message_ends_at_a_prompt_of_partitur() {
+    let answer = result_after(TranscriptRecord::PartiturPrompt("again".into()));
+
+    assert!(answer.contains("has no result yet"), "{answer}");
+}
+
+#[test]
+fn the_search_for_the_final_message_ends_at_a_child_result() {
+    let answer = result_after(TranscriptRecord::ChildResult {
+        child: SessionId::new(),
+        repository: repository("api"),
+        title: "API endpoint".into(),
+        origin: TurnOrigin::Orchestrator,
+        outcome: ChildOutcome::Ended(StopReason::EndTurn),
+        text: "x".into(),
+        state: ChildState::default(),
+    });
+
+    assert!(answer.contains("has no result yet"), "{answer}");
+}
+
+#[test]
+fn the_search_for_the_final_message_ends_at_a_title_proposal() {
+    let answer = result_after(TranscriptRecord::TitleProposed(TitleProposal {
+        child: SessionId::new(),
+        repository: repository("api"),
+        title: "API endpoint".into(),
+        proposed: "Endpoint".into(),
+        by_user: false,
+    }));
+
+    assert!(answer.contains("has no result yet"), "{answer}");
+}
+
+#[test]
+fn the_search_for_the_final_message_ends_at_a_turn_the_agent_started() {
+    let answer = result_after(TranscriptRecord::TurnStarted);
+
+    assert!(answer.contains("has no result yet"), "{answer}");
+}
+
+#[test]
+fn each_orchestrator_hears_at_start_only_of_its_own_waiting_children() {
+    let Family {
+        dir: _dir,
+        mut fixture,
+        project,
+        parent,
+        child,
+    } = family();
+    let other = attached_session(&mut fixture, &project, Scope::Project);
+    let web = attached_child(&mut fixture, &project, &other, "web", "Web page");
+    busy(&mut fixture, &parent);
+    busy(&mut fixture, &other);
+    ended_at_checkpoint(&mut fixture, &child);
+    ended_at_checkpoint(&mut fixture, &web);
+    assert_eq!(waits_recorded(&fixture.store, &parent), 0);
+    assert_eq!(waits_recorded(&fixture.store, &other), 0);
+
+    let restarted = started(&fixture.store);
+    drop(fixture);
+
+    assert_eq!(waits_recorded(&restarted.store, &parent), 1);
+    assert_eq!(waits_recorded(&restarted.store, &other), 1);
+    assert!(queued_waits(&restarted.app, &parent).is_empty());
+    assert!(queued_waits(&restarted.app, &other).is_empty());
+}
+
+#[test]
+fn a_wait_that_failed_to_reach_a_busy_orchestrator_is_not_heard_because_other_waits_are_queued() {
+    let Family {
+        dir: _dir,
+        mut fixture,
+        project,
+        parent,
+        child,
+    } = family();
+    let web = attached_child(&mut fixture, &project, &parent, "web", "Web page");
+    let docs = attached_child(&mut fixture, &project, &parent, "web", "Docs page");
+    busy(&mut fixture, &parent);
+    ended_at_checkpoint(&mut fixture, &child);
+    ended_at_checkpoint(&mut fixture, &web);
+    ended_at_checkpoint(&mut fixture, &docs);
+    let mut restarted = fixture_with(fixture.store.clone());
+    drop(fixture);
+    restarted.store.set_corrupt_updates_of(child.clone());
+
+    restarted.app.report_waiting_at_start().unwrap();
+    let _failed = apply_store(&mut restarted.app, &restarted.store);
+
+    // The orchestrator runs on the first wait that went out, the second one waits behind it.
+    assert_eq!(status(&restarted.app, &parent), Status::Running);
+    assert_eq!(queued_waits(&restarted.app, &parent), [&docs]);
+    assert!(restarted.app.waits_for_orchestrator(&web));
+    assert!(restarted.app.waits_for_orchestrator(&docs));
+    assert!(!restarted.app.waits_for_orchestrator(&child));
+}
+
+#[test]
+fn a_restored_orchestrator_stops_at_the_first_wait_it_cannot_report() {
+    let Family {
+        dir: _dir,
+        mut fixture,
+        project,
+        parent,
+        child,
+    } = family();
+    let web = attached_child(&mut fixture, &project, &parent, "web", "Web page");
+    orchestrate(&mut fixture, &child);
+    at_task_four(&mut fixture, &child);
+    reach_checkpoint(&mut fixture, &child);
+    orchestrate(&mut fixture, &web);
+    at_task_four(&mut fixture, &web);
+    reach_checkpoint(&mut fixture, &web);
+    fixture.app.archive(parent.clone()).unwrap();
+    end_with(&mut fixture, &child, "Task 4 is done.");
+    end_with(&mut fixture, &web, "Task 4 is done.");
+    assert!(prompts(&fixture.backend, &parent).is_empty());
+    fixture.backend.fail_next_call();
+
+    let restored = fixture.app.restore(parent.clone());
+
+    assert!(
+        matches!(restored, Err(AppError::Backend(_))),
+        "{restored:?}"
+    );
+    // The child that failed was tried, the one after it was not.
+    let marked = |session: &SessionId| {
+        fixture
+            .app
+            .session(session)
+            .unwrap()
+            .wait_reported
+            .is_some()
+    };
+    assert_eq!([marked(&child), marked(&web)], [false, false]);
+    let attempted = prompts(&fixture.backend, &parent);
+    assert_eq!(attempted.len(), 1, "{attempted:?}");
+    assert!(
+        attempted[0].starts_with("child waits · api"),
+        "{}",
+        attempted[0]
+    );
+    assert!(queued_waits(&fixture.app, &parent).is_empty());
+}
+
+#[test]
+fn a_wait_that_fails_to_go_out_at_start_is_returned_and_the_others_are_still_reported() {
+    let Family {
+        dir: _dir,
+        mut fixture,
+        project,
+        parent,
+        child,
+    } = family();
+    let web = attached_child(&mut fixture, &project, &parent, "web", "Web page");
+    busy(&mut fixture, &parent);
+    ended_at_checkpoint(&mut fixture, &child);
+    ended_at_checkpoint(&mut fixture, &web);
+    let mut restarted = fixture_with(fixture.store.clone());
+    drop(fixture);
+    for session in [&parent, &child, &web] {
+        select(&mut restarted.app, &restarted.store, session.clone());
+    }
+    restarted.backend.fail_next_call();
+
+    let reported = restarted.app.report_waiting_at_start();
+
+    assert!(
+        matches!(reported, Err(AppError::Backend(_))),
+        "{reported:?}"
+    );
+    settle_store(&mut restarted);
+    assert_eq!(restarted.app.session(&child).unwrap().wait_reported, None);
+    assert!(restarted.app.session(&web).unwrap().wait_reported.is_some());
+    assert_eq!(waits_recorded(&restarted.store, &parent), 1);
+    assert!(!restarted.app.waits_for_orchestrator(&child));
+    assert!(restarted.app.waits_for_orchestrator(&web));
+}
+
+#[test]
+fn a_generated_prompt_for_a_session_that_does_not_exist_is_refused() {
+    let Family { mut fixture, .. } = family();
+    let unknown = SessionId::new();
+
+    let delivered = fixture
+        .app
+        .deliver(&unknown, Generated::Wake("children started".into()));
+    let next = fixture.app.deliver_next(&unknown);
+
+    assert!(matches!(delivered, Err(AppError::UnknownSession(id)) if id == unknown));
+    assert!(matches!(next, Err(AppError::UnknownSession(id)) if id == unknown));
+    assert_eq!(deferred(&fixture.app, &unknown), 0);
+}
+
+/// A child reviewed after each unit that ended its turn with a question and a review open.
+fn asking_with_a_review_open() -> Family {
+    let mut family = family();
+    let child = family.child.clone();
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |reviewed| {
+            reviewed.review = crate::review::ReviewMode::EachUnit;
+            reviewed.review_state = Some(crate::review::ReviewState::started("base".to_owned()));
+        })
+        .unwrap();
+    orchestrate(&mut family.fixture, &child);
+    ask_merge_or_pr(&mut family.fixture, &child);
+    open_review(&mut family, &child);
+    end_with(&mut family.fixture, &child, "Committed.");
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+    family
+}
+
+#[test]
+fn dismissing_the_question_of_a_child_with_a_review_open_leaves_it_done_as_it_stands() {
+    // The review is still open, and the child waits for the user at it, but it is done.
+    let mut family = asking_with_a_review_open();
+    let child = family.child.clone();
+
+    family.fixture.app.cancel_question(child.clone()).unwrap();
+
+    assert_eq!(status(&family.fixture.app, &child), Status::Done);
+    let open = family
+        .fixture
+        .app
+        .session(&child)
+        .unwrap()
+        .review_state
+        .as_ref()
+        .unwrap()
+        .open
+        .is_some();
+    assert!(open);
+    assert!(
+        family
+            .fixture
+            .app
+            .session(&child)
+            .unwrap()
+            .question
+            .is_none()
+    );
+}
