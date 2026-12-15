@@ -216,6 +216,7 @@ mod prompt_drafts;
 pub(crate) mod proposal_options;
 mod question;
 mod reported;
+mod requests;
 mod resolution;
 mod resume;
 mod review_flow;
@@ -241,11 +242,12 @@ mod workspaces;
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
 use draft::{Draft, Launch, WarmSession};
-use live::{LiveSession, Permissions, Requests, TranscriptState, owned};
+use live::{LiveSession, Permissions, TranscriptState, owned};
 pub use lookups::FilesAnswers;
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
 use peers::PeerRead;
+use requests::{Request, Requests};
 pub use resume::RESUME_PROMPT;
 pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
 use scheduler::Generated;
@@ -403,15 +405,6 @@ pub struct Prepared {
     pub content: PromptContent,
     /// What the transcript shows of it afterwards.
     pub sent: SentAttachment,
-}
-
-/// What an unanswered backend request asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Request {
-    /// [`Backend::new_session`].
-    Create,
-    /// [`Backend::load_session`].
-    Load,
 }
 
 /// A prompt waiting for its session's backend session to be created or loaded.
@@ -1267,9 +1260,7 @@ impl App {
         )?;
         let id = session.id.clone();
         let project = session.project.clone();
-        self.requests
-            .pending
-            .insert(request, (id.clone(), Request::Create));
+        self.requests.sent(request, id.clone(), Request::Create);
         self.live_entry(&id).transcript = TranscriptState::Loaded(Transcript::default());
         self.sessions.add(session);
         self.save_sessions(&project);
@@ -2579,9 +2570,7 @@ impl App {
         let id = warm.id;
         self.live_entry(&id).transcript = TranscriptState::Loaded(Transcript::default());
         let Some(draft::Agent { config, switching }) = warm.agent else {
-            self.requests
-                .pending
-                .insert(warm.request, (id, Request::Create));
+            self.requests.sent(warm.request, id, Request::Create);
             return Ok(());
         };
         let model = config
@@ -2962,7 +2951,7 @@ impl App {
                 .new_session(request, id.clone(), &session.backend, &session.cwd, setup)?;
             Request::Create
         };
-        self.requests.pending.insert(request, (id, kind));
+        self.requests.sent(request, id, kind);
         Ok(())
     }
 
@@ -2996,7 +2985,7 @@ impl App {
         session: &SessionId,
     ) -> Result<Option<Request>, AppError> {
         self.session(session)?;
-        Ok(self.requests.pending.remove(&request).map(|(_, kind)| kind))
+        Ok(self.requests.answered(request))
     }
 
     /// Completes a successful create or load: the session is attached, its context is read

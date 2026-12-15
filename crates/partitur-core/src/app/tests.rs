@@ -890,7 +890,7 @@ fn new_session_asks_the_backend_for_a_session_and_becomes_current() {
         fixture.store.load_sessions(project).unwrap(),
         fixture.app.sessions.all()
     );
-    assert!(fixture.app.requests.pending.contains_key(&first_request));
+    assert!(fixture.app.requests.holds(first_request));
     assert!(fixture.app.transcript(&first).is_some());
 }
 
@@ -964,7 +964,7 @@ fn a_backend_that_cannot_queue_the_create_leaves_no_session_behind() {
     ));
     assert_eq!(fixture.app.current_session(), Some(before));
     assert_eq!(fixture.app.sessions.all().len(), 1);
-    assert_eq!(fixture.app.requests.pending.len(), 1);
+    assert_eq!(fixture.app.requests.len(), 1);
     assert_eq!(fixture.store.load_sessions(project).unwrap().len(), 1);
 }
 
@@ -999,7 +999,7 @@ fn session_created_records_the_backend_id_and_config_options() {
         Some(BackendSessionId::new("b-1"))
     );
     assert_eq!(fixture.app.config_of(&session), vec![model_option()]);
-    assert!(fixture.app.requests.pending.is_empty());
+    assert_eq!(fixture.app.requests.len(), 0);
 }
 
 #[test]
@@ -1016,12 +1016,11 @@ fn session_loaded_remembers_the_config_options_and_clears_the_pending_request() 
             kept.backend_session = Some(backend_session.clone());
         })
         .unwrap();
-    fixture.app.requests.pending.clear();
+    fixture.app.requests.clear();
     fixture
         .app
         .requests
-        .pending
-        .insert(RequestId(99), (session.clone(), Request::Load));
+        .sent(RequestId(99), session.clone(), Request::Load);
 
     fixture
         .app
@@ -1033,7 +1032,7 @@ fn session_loaded_remembers_the_config_options_and_clears_the_pending_request() 
         .unwrap();
 
     assert_eq!(fixture.app.config_of(&session), vec![model_option()]);
-    assert!(fixture.app.requests.pending.is_empty());
+    assert_eq!(fixture.app.requests.len(), 0);
     assert_eq!(
         fixture.app.sessions.all()[0].backend_session,
         Some(backend_session)
@@ -1116,7 +1115,7 @@ fn a_failed_create_marks_the_session_failed_with_a_notice() {
             .unwrap(),
         vec![TranscriptRecord::Notice("agent did not start".into())]
     );
-    assert!(fixture.app.requests.pending.is_empty());
+    assert_eq!(fixture.app.requests.len(), 0);
 }
 
 #[test]
@@ -2394,7 +2393,7 @@ fn a_load_the_backend_cannot_queue_leaves_the_stored_session_unchanged() {
         last_call(&fixture.backend),
         Call::LoadSession { .. }
     ));
-    assert!(fixture.app.requests.pending.is_empty());
+    assert_eq!(fixture.app.requests.len(), 0);
     assert!(fixture.app.nothing_queued());
     assert_eq!(status(&fixture.app), Status::Idle);
     assert!(entries(&fixture.app).is_empty());
@@ -4770,7 +4769,7 @@ fn a_switch_whose_create_cannot_be_queued_is_kept_and_the_next_prompt_creates_ag
     assert_eq!(stored.backend, backend_id("b"));
     assert_eq!(stored.backend_session, None);
     assert_eq!(stored.status, Status::Idle);
-    assert!(fixture.app.requests.pending.is_empty());
+    assert_eq!(fixture.app.requests.len(), 0);
 
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -6444,7 +6443,7 @@ fn a_session_deleted_while_being_created_ignores_its_creation() {
             session: session.clone()
         }
     );
-    assert!(fixture.app.requests.pending.is_empty());
+    assert_eq!(fixture.app.requests.len(), 0);
     assert!(fixture.app.nothing_queued());
     assert!(!fixture.app.attached(&session));
 }
@@ -9421,12 +9420,11 @@ fn a_loaded_session_fills_the_cache() {
             kept.backend_session = Some(BackendSessionId::new("kept"));
         })
         .unwrap();
-    fixture.app.requests.pending.clear();
+    fixture.app.requests.clear();
     fixture
         .app
         .requests
-        .pending
-        .insert(RequestId(99), (session.clone(), Request::Load));
+        .sent(RequestId(99), session.clone(), Request::Load);
 
     fixture
         .app

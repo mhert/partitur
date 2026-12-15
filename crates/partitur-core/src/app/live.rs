@@ -8,9 +8,9 @@
 //! entry has none of these: each field's empty value means the same as no entry.
 //!
 //! The permission requests waiting for an answer and the unanswered backend requests are
-//! kept apart, in [`Permissions`] and [`Requests`], since they are looked up by their own
-//! ids. Each forgets everything it holds for a session at once, as when the session is
-//! deleted.
+//! kept apart, in [`Permissions`] and [`Requests`](super::requests::Requests), since they
+//! are looked up by their own ids. Each forgets everything it holds for a session at once,
+//! as when the session is deleted.
 //!
 //! A session's transcript is loaded in the background, through the store's queue, the first
 //! time something needs it: [`App::with_transcript`] runs what needs it at once when it is
@@ -34,14 +34,12 @@ use std::sync::Arc;
 use super::context::ContextRead;
 use super::scheduler::Generated;
 use super::tools::DELETED_SESSION;
-use super::{App, AppError, PermissionCall, QueuedPrompt, Request};
+use super::{App, AppError, PermissionCall, QueuedPrompt};
 use crate::backend::{ChildOutcome, ConfigOption, PermissionOption, ProposedChild, TurnOrigin};
 use crate::child_settings::ProposedSettings;
 use crate::context::SessionContext;
 use crate::files::FilesRequestId;
-use crate::ids::{
-    ConfigId, ConfigValueId, PermissionId, ProjectId, ProposalId, RequestId, SessionId,
-};
+use crate::ids::{ConfigId, ConfigValueId, PermissionId, ProjectId, ProposalId, SessionId};
 use crate::orchestrator::PathCheck;
 use crate::record::TranscriptRecord;
 use crate::session::Status;
@@ -214,25 +212,6 @@ impl Permissions {
                 .resolving
                 .keys()
                 .any(|(resolving, _)| resolving == session)
-    }
-}
-
-/// The backend requests that have not been answered yet.
-#[derive(Default)]
-pub(super) struct Requests {
-    /// Each request's session and what it asked for.
-    pub(super) pending: HashMap<RequestId, (SessionId, Request)>,
-}
-
-impl Requests {
-    /// Whether a request made for `session` is unanswered.
-    pub(super) fn any_for(&self, session: &SessionId) -> bool {
-        self.pending.values().any(|(made, _)| made == session)
-    }
-
-    /// Drops every request made for `session`.
-    pub(super) fn forget(&mut self, session: &SessionId) {
-        self.pending.retain(|_, (made, _)| made != session);
     }
 }
 
