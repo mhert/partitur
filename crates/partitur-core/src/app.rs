@@ -218,7 +218,6 @@ pub(crate) mod proposal_options;
 mod question;
 mod reported;
 mod requests;
-mod resume;
 mod review_flow;
 mod review_tab;
 mod reviews;
@@ -236,7 +235,6 @@ mod tools;
 mod transcripts;
 mod turns;
 mod undecided;
-mod unread;
 mod updates;
 mod workflow;
 mod workspace;
@@ -251,8 +249,8 @@ pub use notices::NotifierOutcome;
 use notices::SessionNotices;
 use permissions::{PermissionCall, Permissions, Verdict, allowing_option, own_tool, verdict};
 use requests::{Request, Requests};
-pub use resume::RESUME_PROMPT;
 pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
+pub use route::resume::RESUME_PROMPT;
 use splits::Approving;
 pub use splits::{Approval, ChildChoice};
 use standing::Standing;
@@ -1362,7 +1360,7 @@ impl App {
     /// unchanged then.
     pub fn select_session(&mut self, session: SessionId) -> Result<(), AppError> {
         self.start_load(&session)?;
-        if self.note_read(&session) {
+        if self.sessions.read(&session) {
             let project = self.session(&session)?.project.clone();
             self.save_sessions(&project);
         }
@@ -3621,7 +3619,7 @@ impl App {
                     .is_some_and(|marks| marks.apply(&record))
             })
             .is_some_and(|(_, marked)| marked);
-        let unread = self.note_unread(&session, &record);
+        let unread = self.sessions.agent_recorded(&session, &record);
         self.queue.send(StoreCommand::Append {
             project: project.clone(),
             session,

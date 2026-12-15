@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::app::test_support::{project_dir, stored_session};
+use crate::backend::StopReason;
 use crate::project::Project;
 use crate::session::Role;
 use crate::testing::discovered;
@@ -447,4 +448,83 @@ fn replaced_projects_find_the_first_of_a_duplicate_id() {
     assert_eq!(sessions.project(&after.id), Some(&after));
     sessions.update_project(&first.id, |project| project.name = "first, changed".into());
     assert_eq!(names(&sessions), ["first, changed", "duplicate", "after"]);
+}
+
+/// Two sessions of one project, `shown` selected and `other` not.
+fn shown_and_other() -> (Sessions, SessionId, SessionId) {
+    let project = a_project();
+    let (shown, other) = (plain(&project, "shown"), plain(&project, "other"));
+    let mut sessions = holding(&[shown.clone(), other.clone()]);
+    sessions.select(Some(shown.id.clone()));
+    (sessions, shown.id, other.id)
+}
+
+/// Whether the session `id` is unread.
+fn unread(sessions: &Sessions, id: &SessionId) -> bool {
+    sessions.get(id).unwrap().unread
+}
+
+/// An answer of the agent.
+fn answer() -> TranscriptRecord {
+    TranscriptRecord::AgentText("done".into())
+}
+
+#[test]
+fn an_answer_marks_a_session_not_selected_unread_once() {
+    let (mut sessions, shown, other) = shown_and_other();
+
+    assert!(sessions.agent_recorded(&other, &answer()));
+    assert!(unread(&sessions, &other));
+    assert!(!sessions.agent_recorded(&other, &answer()));
+    assert!(unread(&sessions, &other));
+    assert!(!unread(&sessions, &shown));
+}
+
+#[test]
+fn an_answer_leaves_the_selected_session_read() {
+    let (mut sessions, shown, _) = shown_and_other();
+
+    assert!(!sessions.agent_recorded(&shown, &answer()));
+    assert!(!unread(&sessions, &shown));
+}
+
+#[test]
+fn no_record_but_an_answer_marks_a_session_unread() {
+    let others = [
+        TranscriptRecord::UserText("go".into()),
+        TranscriptRecord::UserAttachments(Vec::new()),
+        TranscriptRecord::AgentThought("hmm".into()),
+        TranscriptRecord::Title("a title".into()),
+        TranscriptRecord::RunningBackground(1),
+        TranscriptRecord::ConfigOptions(Vec::new()),
+        TranscriptRecord::Notice("note".into()),
+        TranscriptRecord::TurnStarted,
+        TranscriptRecord::TurnEnded(StopReason::EndTurn),
+    ];
+    for record in others {
+        let (mut sessions, _, other) = shown_and_other();
+
+        assert!(!sessions.agent_recorded(&other, &record), "{record:?}");
+        assert!(!unread(&sessions, &other), "{record:?}");
+    }
+}
+
+#[test]
+fn an_answer_for_an_unknown_session_changes_nothing() {
+    let (mut sessions, shown, other) = shown_and_other();
+
+    assert!(!sessions.agent_recorded(&SessionId::new(), &answer()));
+    assert!(!unread(&sessions, &shown));
+    assert!(!unread(&sessions, &other));
+}
+
+#[test]
+fn reading_an_unread_session_marks_it_read_once() {
+    let (mut sessions, _, other) = shown_and_other();
+    sessions.agent_recorded(&other, &answer());
+
+    assert!(sessions.read(&other));
+    assert!(!unread(&sessions, &other));
+    assert!(!sessions.read(&other));
+    assert!(!sessions.read(&SessionId::new()));
 }

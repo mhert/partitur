@@ -2,28 +2,26 @@
 //!
 //! Resuming a session sends [`RESUME_PROMPT`] as the user's own prompt, so the transcript
 //! shows what went out and the turn runs like any other the user started. Only an
-//! [`Interrupted`](Status::Interrupted) session resumes, and only while nothing of it waits
-//! for the user's answer: a gate, a question or a review it opened before Partitur closed, or
-//! a proposal not decided yet, stays open for the user, since a prompt would close it as if
-//! answered. Any other session is left as it is. Resuming
-//! all of them takes every interrupted session that is not archived, of the projects that are
-//! open, in the order the app holds them, and goes on past one that cannot resume.
+//! [`Interrupted`](crate::session::Status::Interrupted) session resumes, and only while nothing
+//! of it waits for the user's answer: a gate, a question or a review it opened before Partitur
+//! closed, or a proposal not decided yet, stays open for the user, since a prompt would close it
+//! as if answered. Any other session is left as it is. Resuming all of them takes every interrupted
+//! session that is not archived, of the projects that are open, in the order the app holds
+//! them, and goes on past one that cannot resume. Which sessions can resume, and which were
+//! interrupted, are queries of [`Standing`](crate::app::Standing).
 
-use super::{App, AppError};
+use crate::app::{App, AppError};
 use crate::ids::SessionId;
-use crate::session::Status;
 
 /// The prompt that resumes an interrupted session.
 pub const RESUME_PROMPT: &str = "Continue where you left off.";
 
 impl App {
     /// Whether `session` can be [resumed](Self::resume): it is
-    /// [`Interrupted`](Status::Interrupted) and no gate, question, review or proposal of it
-    /// waits for the user's answer. An unknown session cannot.
+    /// [`Interrupted`](crate::session::Status::Interrupted) and no gate, question, review or
+    /// proposal of it waits for the user's answer. An unknown session cannot.
     pub fn resumable(&self, session: &SessionId) -> bool {
-        self.session(session)
-            .is_ok_and(|found| found.status == Status::Interrupted)
-            && !self.waits_for_you(session).unwrap_or(true)
+        self.standing().resumable(session)
     }
 
     /// Resumes `session` with [`RESUME_PROMPT`] when it is [resumable](Self::resumable); any
@@ -50,21 +48,7 @@ impl App {
     ///
     /// Returns the first error a session's resuming returned, after trying every other one.
     pub fn resume_all(&mut self) -> Result<(), AppError> {
-        let open = |app: &Self, session: &crate::session::Session| {
-            app.project(&session.project)
-                .is_ok_and(|project| !project.closed)
-        };
-        let interrupted: Vec<SessionId> = self
-            .sessions
-            .all()
-            .iter()
-            .filter(|session| {
-                session.status == Status::Interrupted
-                    && session.archived.is_none()
-                    && open(self, session)
-            })
-            .map(|session| session.id.clone())
-            .collect();
+        let interrupted = self.standing().interrupted();
         let mut first = None;
         for session in &interrupted {
             if let Err(error) = self.resume(session) {

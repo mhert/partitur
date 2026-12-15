@@ -16,12 +16,19 @@
 //!
 //! The sessions deleted in this process, and the warm sessions discarded, stay known as
 //! deleted, so whatever arrives for them late is refused.
+//!
+//! A session is unread when an agent message arrived for it while it was not the selected
+//! session, and stays so until it is selected. Only the agent's answer counts; its thoughts,
+//! tool calls, plans and notices, and what Partitur records itself, do not. The selected session
+//! never becomes unread, whichever tab is up. Children and orchestrators follow the same rule,
+//! and the flag is kept on the stored [`Session`], so it survives a restart.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::archive::Archived;
 use crate::ids::{ProjectId, SessionId};
 use crate::project::Project;
+use crate::record::TranscriptRecord;
 use crate::session::Session;
 
 #[cfg(test)]
@@ -222,6 +229,32 @@ impl Sessions {
     /// Selects `session`, or nothing.
     pub(super) fn select(&mut self, session: Option<SessionId>) {
         self.current = session;
+    }
+
+    /// Marks `session` unread when `record` is an agent message and the session is not the
+    /// selected one; returns whether its flag changed.
+    pub(super) fn agent_recorded(
+        &mut self,
+        session: &SessionId,
+        record: &TranscriptRecord,
+    ) -> bool {
+        if !matches!(record, TranscriptRecord::AgentText(_)) || self.current() == Some(session) {
+            return false;
+        }
+        self.set_unread(session, true)
+    }
+
+    /// Counts `session` read; returns whether its flag changed.
+    pub(super) fn read(&mut self, session: &SessionId) -> bool {
+        self.set_unread(session, false)
+    }
+
+    /// Sets the unread flag of `session` to `unread`; returns whether it changed.
+    fn set_unread(&mut self, session: &SessionId, unread: bool) -> bool {
+        self.update(session, |stored| {
+            std::mem::replace(&mut stored.unread, unread) != unread
+        })
+        .is_some_and(|(_, changed)| changed)
     }
 
     /// Holds `sessions` instead of every session held, in their order.

@@ -964,3 +964,103 @@ fn a_session_that_does_not_exist_reports_to_nobody() {
 
     assert_eq!(world.standing().reports_to(&SessionId::new()), None);
 }
+
+#[test]
+fn only_an_interrupted_session_holding_nothing_is_resumable() {
+    for status in STATUSES {
+        let mut world = World::default();
+        let session = world.add(status);
+
+        assert_eq!(
+            world.standing().resumable(&session),
+            status == Status::Interrupted,
+            "{status:?}"
+        );
+    }
+}
+
+#[test]
+fn a_proposal_a_gate_a_question_or_a_review_alone_keeps_a_session_from_resuming() {
+    for hold in HOLDS {
+        let mut world = World::default();
+        let session = world.add(Status::Interrupted);
+        world.hold(&session, hold);
+
+        assert_eq!(
+            world.standing().resumable(&session),
+            matches!(hold, Hold::Permission),
+            "{hold:?}"
+        );
+    }
+}
+
+#[test]
+fn an_unknown_session_is_not_resumable() {
+    let world = World::default();
+
+    assert!(!world.standing().resumable(&SessionId::new()));
+}
+
+#[test]
+fn the_interrupted_sessions_come_in_the_order_they_were_added() {
+    let mut world = World::default();
+    let second = world.add(Status::Interrupted);
+    let idle = world.add(Status::Idle);
+    let first = world.add(Status::Interrupted);
+    let third = world.add(Status::Interrupted);
+
+    assert_eq!(world.standing().interrupted(), vec![second, first, third]);
+    assert!(!world.standing().interrupted().contains(&idle));
+}
+
+#[test]
+fn each_filter_alone_keeps_a_session_from_the_interrupted_ones() {
+    type Change = fn(&mut World, &SessionId);
+    let changes: [(&str, Change); 3] = [
+        ("not interrupted", |world, session| {
+            world.change(session, |done| done.status = Status::Done);
+        }),
+        ("archived", |world, session| {
+            world.change(session, |marked| {
+                marked.archived = Some(Archived { at: 5 });
+            });
+        }),
+        ("project closed", |world, session| {
+            let project = world.sessions.get(session).unwrap().project.clone();
+            world
+                .sessions
+                .update_project(&project, |shut| shut.closed = true);
+        }),
+    ];
+    for (name, change) in changes {
+        let mut world = World::default();
+        let session = world.add(Status::Interrupted);
+        assert_eq!(world.standing().interrupted(), vec![session.clone()]);
+
+        change(&mut world, &session);
+
+        assert!(world.standing().interrupted().is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn a_session_whose_project_is_unknown_is_not_among_the_interrupted_ones() {
+    let mut world = World::default();
+    let mut orphan = stored_session(
+        &Project {
+            id: ProjectId::new(),
+            root: PathBuf::from("/work/gone"),
+            name: "gone".into(),
+            repositories: Vec::new(),
+            instruction_files: Vec::new(),
+            closed: false,
+            fold: Fold::Open,
+        },
+        "orphan",
+        1,
+    );
+    orphan.status = Status::Interrupted;
+    world.sessions.add(orphan);
+
+    assert!(world.standing().interrupted().is_empty());
+}

@@ -1,8 +1,9 @@
 //! Where a session stands: whether it is in a turn, what it waits for, what a finished turn
 //! of it leaves, whether its orchestrator decides for it, whether it takes a generated prompt
-//! now and what the end of its turn reports. Each is a pure query over shared references to the
-//! sessions, their permission requests, their undecided proposals and the state of their turns;
-//! the router builds a [`Standing`] where it asks one of them.
+//! now, what the end of its turn reports and whether it can be resumed, and which sessions were
+//! interrupted. Each is a pure query over shared references to the sessions, their permission
+//! requests, their undecided proposals and the state of their turns; the router builds a
+//! [`Standing`] where it asks one of them.
 
 use std::collections::HashSet;
 
@@ -348,6 +349,33 @@ impl<'a> Standing<'a> {
             (Some(parent), Scope::Repository(repository)) => Some((parent, repository)),
             _ => None,
         }
+    }
+
+    /// Whether `session` can be resumed: it is [`Interrupted`](Status::Interrupted) and it does
+    /// not [wait for you](Self::waits_for_you), so no gate, question, review or proposal of it
+    /// waits for the user's answer. `false` for a session that does not exist.
+    pub(super) fn resumable(&self, session: &SessionId) -> bool {
+        self.sessions
+            .get(session)
+            .is_some_and(|found| found.status == Status::Interrupted)
+            && self.waits_for_you(session).is_ok_and(|waits| !waits)
+    }
+
+    /// Every session that is [`Interrupted`](Status::Interrupted), not archived and of a
+    /// project that exists and is open, in the order they were added.
+    pub(super) fn interrupted(&self) -> Vec<SessionId> {
+        self.sessions
+            .all()
+            .iter()
+            .filter(|session| {
+                session.status == Status::Interrupted
+                    && session.archived.is_none()
+                    && self
+                        .project(&session.project)
+                        .is_ok_and(|project| !project.closed)
+            })
+            .map(|session| session.id.clone())
+            .collect()
     }
 
     /// Whether the end of a turn of `child`, a session with a parent and a repository scope,
