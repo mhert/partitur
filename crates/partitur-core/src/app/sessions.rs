@@ -4,12 +4,15 @@
 //! The projects and the sessions are held in the order they were added, which is the order they
 //! are saved and shown in; a removed session is taken out and the rest keep their order. A
 //! project or a session is looked up by its id through an index, never by a scan. When the store
-//! held one id twice, both entries are kept, so the list is saved as it was loaded. Every lookup
-//! and every change by that id ([`Sessions::get`], [`Sessions::update`], [`Sessions::archive`],
-//! [`Sessions::project`], [`Sessions::update_project`]) reaches the first entry only; the later
-//! copies are left as loaded. No project or session leaves here to be changed: a change goes
-//! through [`Sessions::update_project`] or [`Sessions::update`], the latter naming the project of
-//! the changed session so the caller can save its list. The repository does not save.
+//! held one id twice, both entries are kept, so the list is saved as it was loaded. A lookup or
+//! a change by that id through the index ([`Sessions::get`], [`Sessions::update`],
+//! [`Sessions::archive`], [`Sessions::project`], [`Sessions::update_project`]) reaches the first
+//! entry only and leaves the later copies as loaded. [`Sessions::all`], [`Sessions::of`],
+//! [`Sessions::family`] and [`Sessions::projects`] still list every copy, and
+//! [`Sessions::forget`] removes every copy of an id. No project or session leaves here to be
+//! changed: a change goes through [`Sessions::update_project`] or [`Sessions::update`], the
+//! latter naming the project of the changed session so the caller can save its list. The
+//! repository does not save.
 //!
 //! The sessions deleted in this process, and the warm sessions discarded, stay known as
 //! deleted, so whatever arrives for them late is refused.
@@ -71,9 +74,8 @@ impl Sessions {
         self.projects.push(project);
     }
 
-    /// Appends the stored `projects` in their order. An id held twice keeps both entries; every
-    /// lookup and every change by that id reaches the first only, and the later copies are left
-    /// as loaded.
+    /// Appends the stored `projects` in their order. An id held twice keeps both entries and the
+    /// index finds the first.
     pub(super) fn load_projects(&mut self, projects: Vec<Project>) {
         for project in projects {
             self.project_index
@@ -153,9 +155,8 @@ impl Sessions {
         self.list.push(session);
     }
 
-    /// Appends the stored `sessions` in their order. An id held twice keeps both entries; every
-    /// lookup and every change by that id reaches the first only, and the later copies are left
-    /// as loaded.
+    /// Appends the stored `sessions` in their order. An id held twice keeps both entries and the
+    /// index finds the first.
     pub(super) fn load(&mut self, sessions: Vec<Session>) {
         for session in sessions {
             self.index
