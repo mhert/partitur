@@ -22,6 +22,7 @@ use crate::backend::{AgentUpdate, BackendEvent, PromptContent, SessionFailure, S
 use crate::backend::{Decision, OrchestratorTool};
 use crate::child_settings::{ChildSettings, ConfigOutcome};
 use crate::child_settings::{ConfiguredChild, ProposedSettings};
+use crate::clock::Clock as _;
 use crate::ids::ProposalId;
 use crate::ids::{
     BackendInfo, BackendSessionId, ConfigId, ConfigValueId, PermissionId, PermissionOptionId,
@@ -1006,6 +1007,89 @@ fn a_suggested_model_keeps_the_childs_effort_only_where_it_offers_it() {
     draft.set_effort(0, Some(value("high")));
     draft.set_model(&family.fixture.app, 0, Some(value("opus")));
     assert_eq!(draft.rows()[0].settings.effort, Some(value("high")));
+}
+
+#[test]
+fn a_settings_row_starts_on_the_suggested_backend_only_when_it_is_configured_and_allowed() {
+    let backend_of = |mut family: Family, name: &str, allowed: Option<&[&str]>| {
+        let (parent, child) = (family.parent.clone(), family.child.clone());
+        let id = propose(&mut family, vec![(&child, wish(Some(name), None, None))]);
+        // The project's rules change after the proposal was made.
+        let project = family.project.clone();
+        family
+            .fixture
+            .app
+            .settings
+            .set_project(project, Ok(proposal_settings(allowed, None)));
+        let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+        rows[0].settings.backend.clone()
+    };
+
+    assert_eq!(backend_of(family(), "WORK", None), backend_id("work"));
+    assert_eq!(backend_of(family(), "nope", None), backend_id("claude"));
+    assert_eq!(
+        backend_of(family(), "work", Some(&["claude"])),
+        backend_id("claude")
+    );
+}
+
+#[test]
+fn a_suggested_effort_the_model_offers_is_the_rows_and_one_it_does_not_is_not() {
+    let settings_of = |effort: &str| {
+        let mut family = with_options();
+        let (parent, child) = (family.parent.clone(), family.child.clone());
+        let id = propose(&mut family, vec![(&child, wish(None, None, Some(effort)))]);
+        let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+        rows[0].settings.clone()
+    };
+
+    assert_eq!(
+        settings_of("low"),
+        settings("claude", Some("sonnet"), Some("low"))
+    );
+    assert_eq!(
+        settings_of("xhigh"),
+        settings("claude", Some("sonnet"), Some("high"))
+    );
+}
+
+#[test]
+fn a_row_on_another_backend_does_not_keep_the_childs_effort_the_model_offers() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let now = family.fixture.clock.now();
+    family
+        .fixture
+        .app
+        .probes
+        .remember(&backend_id("work"), &agent_options("opus"), now);
+    let id = propose(
+        &mut family,
+        vec![(&child, wish(Some("work"), Some("opus"), None))],
+    );
+
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+
+    assert_eq!(rows[0].settings, settings("work", Some("opus"), None));
+}
+
+#[test]
+fn a_child_on_the_agents_default_model_keeps_its_effort() {
+    let mut family = family();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |running| {
+            running.model = None;
+            running.effort = Some(value("high"));
+        })
+        .unwrap();
+    let id = propose(&mut family, vec![(&child, Suggested::default())]);
+
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+
+    assert_eq!(rows[0].settings, settings("claude", None, Some("high")));
 }
 
 /// Lets the orchestrator propose `opus` for the child, starts a turn of the child and

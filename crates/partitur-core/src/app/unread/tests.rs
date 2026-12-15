@@ -154,3 +154,14 @@ fn a_childs_answer_marks_the_child_unread_while_its_orchestrator_is_shown() {
     assert!(saved(&fixture.store, &project, &child).unread);
     assert!(!saved(&fixture.store, &project, &parent).unread);
 }
+
+#[test]
+fn an_answer_saves_the_session_list_for_its_flag_when_the_history_marks_stay() {
+    let (_dir, mut fixture, project, _a, b) = two_sessions(fixture());
+    send(&mut fixture, &b, AgentUpdate::AgentThought("hmm".into()));
+    assert!(!saved(&fixture.store, &project, &b).unread);
+
+    send(&mut fixture, &b, answer("done"));
+
+    assert!(saved(&fixture.store, &project, &b).unread);
+}

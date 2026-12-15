@@ -1981,6 +1981,65 @@ fn a_child_outside_a_repository_proposes_nothing() {
 }
 
 #[test]
+fn a_blank_rename_is_refused_before_its_target_is_looked_at() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let nested = attached_child(&mut fixture, &project, &child, "web", "Nested");
+    let unknown = SessionId::new();
+
+    let foreign = call_rename(&mut fixture, &parent, Some(&nested), "  ");
+    let missing = call_rename(&mut fixture, &parent, Some(&unknown), "\n");
+
+    assert_eq!(foreign, Err("rename_session needs a title".to_owned()));
+    assert_eq!(missing, Err("rename_session needs a title".to_owned()));
+    assert_eq!(title_of(&fixture.app, &nested).0, "Nested");
+}
+
+#[test]
+fn a_blank_proposal_is_refused_before_the_childs_repository_is_looked_at() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    fixture
+        .app
+        .change_session(child.clone(), |moved| moved.scope = Scope::Project)
+        .unwrap();
+
+    let answer = call_propose_title(&mut fixture, &child, " \t ");
+
+    assert_eq!(answer, Err("propose_title needs a title".to_owned()));
+    assert!(prompts(&fixture.backend, &parent).is_empty());
+}
+
+#[test]
+fn a_proposal_from_a_child_whose_title_an_orchestrator_chose_is_not_marked_as_the_users() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    call_rename(&mut fixture, &parent, Some(&child), "Chosen name").unwrap();
+    assert_eq!(title_of(&fixture.app, &child).1, TitleSource::Chosen);
+
+    call_propose_title(&mut fixture, &child, "Auth endpoint").unwrap();
+
+    let expected = crate::orchestrator::title_proposal_prompt(&crate::backend::TitleProposal {
+        title: "Chosen name".into(),
+        ..api_proposal(&child, "Auth endpoint", false)
+    });
+    assert_eq!(last_prompt(&fixture.backend, &parent), expected);
+}
+
+#[test]
 fn rename_collapses_a_multi_line_title_to_one_line() {
     let Family {
         mut fixture,

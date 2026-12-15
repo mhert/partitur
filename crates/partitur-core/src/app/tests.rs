@@ -14,9 +14,9 @@ use tempfile::TempDir;
 use super::*;
 use crate::app::test_support::select;
 use crate::app::test_support::{
-    Fixture, app_on, backend_id, backends_a_and_b, closed, fixture, fixture_on, fixture_with,
-    new_session_request, next_git_id, only_request, project_dir, prompts, rejected, saved, send,
-    store_with, stored_session, tree_node,
+    Family, Fixture, app_on, backend_id, backends_a_and_b, call_propose, closed, family, fixture,
+    fixture_on, fixture_with, new_session_request, next_git_id, only_request, project_dir, prompts,
+    rejected, saved, send, settle_store, store_with, stored_session, tree_node, two_children,
 };
 use crate::app::test_support::{answer_files, disk_chain, disk_preamble};
 use crate::archive::Archived;
@@ -379,6 +379,165 @@ fn resume_all_goes_on_past_a_session_it_cannot_resume() {
     assert!(matches!(result, Err(AppError::UnknownBackend(_))));
     assert_eq!(session_status(&fixture.app, &gone.id), Status::Interrupted);
     assert_eq!(session_status(&fixture.app, &kept.id), Status::Running);
+    answer_files(&mut fixture);
+}
+
+/// The sessions the backend was asked to load, in the order it was asked.
+fn loaded_sessions(backend: &RecordingBackend) -> Vec<SessionId> {
+    backend
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::LoadSession { session, .. } => Some(session),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn resume_leaves_an_interrupted_session_at_a_gate_or_with_a_review_open_alone() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let mut gated = left_running(&project, "gated", 1);
+    gated.workflow = crate::workflow::apply(
+        None,
+        &crate::workflow::WorkflowEvent::from(crate::SuperpowersV7Event::RequestDesignApproval {
+            path: "design.md".into(),
+        }),
+        100,
+    );
+    let mut reviewed = left_running(&project, "reviewed", 2);
+    reviewed.review_state = Some(crate::review::ReviewState {
+        open: Some(crate::review::OpenReview {
+            id: crate::ids::ReviewId::new(),
+            from: "base".into(),
+            to: "c1".into(),
+            summary: "up to c1".into(),
+            requested_at: 10,
+            rewritten: false,
+        }),
+        ..crate::review::ReviewState::started("base".into())
+    });
+    let plain = left_running(&project, "plain", 3);
+    let mut fixture = loaded(&[(
+        project,
+        vec![gated.clone(), reviewed.clone(), plain.clone()],
+    )]);
+    assert!(fixture.app.session(&gated.id).unwrap().workflow.is_some());
+    assert!(!fixture.app.resumable(&gated.id));
+    assert!(!fixture.app.resumable(&reviewed.id));
+    assert!(fixture.app.resumable(&plain.id));
+
+    fixture.app.resume(&gated.id).unwrap();
+    fixture.app.resume(&reviewed.id).unwrap();
+
+    assert_eq!(session_status(&fixture.app, &gated.id), Status::Interrupted);
+    assert_eq!(
+        session_status(&fixture.app, &reviewed.id),
+        Status::Interrupted
+    );
+    assert_eq!(prompts_of(&fixture.backend), 0);
+}
+
+#[test]
+fn resume_leaves_an_interrupted_orchestrator_with_an_undecided_proposal_alone() {
+    let Family {
+        mut fixture,
+        parent,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    fixture.app.submit_prompt("Plan it").unwrap();
+    call_propose(&mut fixture, &parent, two_children()).unwrap();
+    let mut restarted = fixture_with(fixture.store.clone());
+    select(&mut restarted.app, &restarted.store, parent.clone());
+    settle_store(&mut restarted);
+    assert_eq!(session_status(&restarted.app, &parent), Status::Interrupted);
+    let before = prompts_of(&restarted.backend);
+
+    assert!(!restarted.app.resumable(&parent));
+    restarted.app.resume(&parent).unwrap();
+    restarted.app.resume_all().unwrap();
+
+    assert_eq!(session_status(&restarted.app, &parent), Status::Interrupted);
+    assert_eq!(prompts_of(&restarted.backend), before);
+}
+
+#[test]
+fn resume_answers_the_unknown_session_and_then_the_refusal_of_the_first_failed_check() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let mut archived = left_running(&project, "archived", 1);
+    archived.archived = Some(Archived { at: 10 });
+    let mut gone = left_running(&project, "gone", 2);
+    gone.backend = backend_id("gone");
+    let mut archived_and_gone = left_running(&project, "archived and gone", 3);
+    archived_and_gone.archived = Some(Archived { at: 10 });
+    archived_and_gone.backend = backend_id("gone");
+    let mut fixture = loaded(&[(
+        project,
+        vec![archived.clone(), gone.clone(), archived_and_gone.clone()],
+    )]);
+    let unknown = SessionId::new();
+
+    assert!(matches!(
+        fixture.app.resume(&unknown),
+        Err(AppError::UnknownSession(id)) if id == unknown
+    ));
+    assert!(matches!(
+        fixture.app.resume(&archived.id),
+        Err(AppError::Archived(id)) if id == archived.id
+    ));
+    assert!(matches!(
+        fixture.app.resume(&gone.id),
+        Err(AppError::UnknownBackend(backend)) if backend == backend_id("gone")
+    ));
+    assert!(matches!(
+        fixture.app.resume(&archived_and_gone.id),
+        Err(AppError::Archived(id)) if id == archived_and_gone.id
+    ));
+    for id in [&archived.id, &gone.id, &archived_and_gone.id] {
+        assert_eq!(session_status(&fixture.app, id), Status::Interrupted);
+    }
+    assert_eq!(prompts_of(&fixture.backend), 0);
+}
+
+#[test]
+fn resume_all_resumes_in_the_apps_order_and_returns_the_first_error() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let mut first_gone = left_running(&project, "first gone", 1);
+    first_gone.backend = backend_id("gone-first");
+    let first_kept = left_running(&project, "first kept", 2);
+    let mut second_gone = left_running(&project, "second gone", 3);
+    second_gone.backend = backend_id("gone-second");
+    let second_kept = left_running(&project, "second kept", 4);
+    let mut fixture = loaded(&[(
+        project,
+        vec![
+            first_gone.clone(),
+            first_kept.clone(),
+            second_gone.clone(),
+            second_kept.clone(),
+        ],
+    )]);
+    let order: Vec<SessionId> = fixture
+        .app
+        .sessions
+        .all()
+        .iter()
+        .map(|session| session.id.clone())
+        .filter(|id| *id == first_kept.id || *id == second_kept.id)
+        .collect();
+    assert_eq!(order.len(), 2);
+
+    let result = fixture.app.resume_all();
+
+    assert!(matches!(
+        result,
+        Err(AppError::UnknownBackend(backend)) if backend == backend_id("gone-first")
+    ));
+    assert_eq!(loaded_sessions(&fixture.backend), order);
     answer_files(&mut fixture);
 }
 

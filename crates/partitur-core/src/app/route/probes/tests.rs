@@ -302,6 +302,20 @@ fn a_restricted_backend_still_probes_for_efforts() {
 }
 
 #[test]
+fn a_row_without_a_model_has_no_efforts_loading_while_its_models_do() {
+    let (_dir, mut fixture, session) = proposer(None);
+    rows(&mut fixture, &session, &[("api", None)]).unwrap();
+
+    let options = fixture
+        .app
+        .proposal_options(&session, &backend_id("claude-main"), None)
+        .unwrap();
+
+    assert!(options.models_loading);
+    assert!(!options.efforts_loading);
+}
+
+#[test]
 fn the_probes_lists_fill_the_cache() {
     let (_dir, mut fixture, session) = proposer(None);
     rows(&mut fixture, &session, &[("api", None)]).unwrap();
