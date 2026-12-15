@@ -10,10 +10,10 @@ use std::sync::Arc;
 use crate::app::reviews::{REVIEWS_OFF_NOTE, review_instructions};
 use crate::app::test_support::{
     CHECKPOINT, Fixture, answer_files, app_on, at_task_four, attached_child, attached_session,
-    backend_id, call_send_to_child, call_tool, deferred, end_with, ended_at_checkpoint, finish,
-    fixture_on, last_prompt, orchestrate, project_dir, prompts, proposal_id, proposal_settings,
-    proposed, reach_checkpoint, read_request, repository, saved, select, send, status,
-    unattached_child,
+    backend_id, call_propose, call_send_to_child, call_tool, decision, deferred, end_with,
+    ended_at_checkpoint, finish, fixture_on, last_prompt, orchestrate, project_dir, prompts,
+    proposal_id, proposal_settings, proposed, reach_checkpoint, read_request, repository, saved,
+    select, send, status, two_children, unattached_child,
 };
 use crate::app::tests::agent_options;
 use crate::app::{App, AppError};
@@ -1913,6 +1913,223 @@ fn a_settings_card_row_on_a_backend_whose_lists_are_known_wants_nothing() {
         .unwrap();
 
     assert!(probe_creates(&family).is_empty());
+}
+
+/// Lets the orchestrator propose new settings for the child as `suggested` says, through its
+/// tool, and returns the proposal's id, read from its transcript.
+fn propose_settings_through_the_tool(family: &mut Family, suggested: Suggested) -> ProposalId {
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    call_tool(
+        &mut family.fixture,
+        &parent,
+        OrchestratorTool::ConfigureChildren(vec![ProposedSettings { child, suggested }]),
+    )
+    .unwrap();
+    let pending: Vec<ProposalId> = family
+        .fixture
+        .app
+        .loaded(&parent)
+        .pending_settings_proposals()
+        .map(|(id, _)| id.clone())
+        .collect();
+    assert_eq!(pending.len(), 1);
+    pending[0].clone()
+}
+
+/// The undecided proposal of children of the orchestrator, read from its transcript.
+fn the_proposal_of_children(family: &Family) -> ProposalId {
+    let pending: Vec<ProposalId> = family
+        .fixture
+        .app
+        .loaded(&family.parent)
+        .pending_proposals()
+        .map(|(id, _)| id.clone())
+        .collect();
+    assert_eq!(pending.len(), 1);
+    pending[0].clone()
+}
+
+#[test]
+fn a_settings_proposal_leaves_the_undecided_proposal_of_children() {
+    let mut family = with_options();
+    let parent = family.parent.clone();
+    select(
+        &mut family.fixture.app,
+        &family.fixture.store,
+        parent.clone(),
+    );
+    family.fixture.app.submit_prompt("Plan it").unwrap();
+    call_propose(&mut family.fixture, &parent, two_children()).unwrap();
+    let children = the_proposal_of_children(&family);
+
+    let settings = propose_settings_through_the_tool(&mut family, wish(None, Some("opus"), None));
+
+    assert_eq!(decision(&family.fixture.app, &parent, &children), None);
+    assert_eq!(settings_decision(&family, &settings), None);
+    assert_eq!(the_proposal_of_children(&family), children);
+}
+
+#[test]
+fn a_proposal_of_children_leaves_the_undecided_settings_proposal_and_it_still_holds_the_turn() {
+    let mut family = with_options();
+    let parent = family.parent.clone();
+    select(
+        &mut family.fixture.app,
+        &family.fixture.store,
+        parent.clone(),
+    );
+    family.fixture.app.submit_prompt("Plan it").unwrap();
+    let settings = propose_settings_through_the_tool(&mut family, wish(None, Some("opus"), None));
+    call_propose(&mut family.fixture, &parent, two_children()).unwrap();
+    let older = the_proposal_of_children(&family);
+
+    call_propose(
+        &mut family.fixture,
+        &parent,
+        vec![proposed("api", "Add the endpoint and its docs", "API")],
+    )
+    .unwrap();
+
+    assert_eq!(
+        decision(&family.fixture.app, &parent, &older),
+        Some(Decision::Superseded)
+    );
+    assert_eq!(settings_decision(&family, &settings), None);
+    // The children are decided, and the settings proposal alone holds the orchestrator.
+    let newer = the_proposal_of_children(&family);
+    family
+        .fixture
+        .app
+        .reject_proposal(parent.clone(), newer, None)
+        .unwrap();
+    send(
+        &mut family.fixture,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(status(&family.fixture.app, &parent), Status::Running);
+    send(
+        &mut family.fixture,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(status(&family.fixture.app, &parent), Status::WaitingForYou);
+    assert_eq!(settings_decision(&family, &settings), None);
+}
+
+/// The sessions list the store was asked to save while the user rejected the one proposal of
+/// children of an orchestrator that waited for you, with a settings proposal undecided beside
+/// it when `beside` says so.
+fn saves_while_rejecting_the_proposal_of_children(beside: bool) -> usize {
+    let mut family = with_options();
+    let (parent, project) = (family.parent.clone(), family.project.clone());
+    select(
+        &mut family.fixture.app,
+        &family.fixture.store,
+        parent.clone(),
+    );
+    family.fixture.app.submit_prompt("Plan it").unwrap();
+    if beside {
+        propose_settings_through_the_tool(&mut family, wish(None, Some("opus"), None));
+    }
+    call_propose(&mut family.fixture, &parent, two_children()).unwrap();
+    let children = the_proposal_of_children(&family);
+    send(
+        &mut family.fixture,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(status(&family.fixture.app, &parent), Status::WaitingForYou);
+    let before = family.fixture.store.session_saves(&project);
+
+    family
+        .fixture
+        .app
+        .reject_proposal(parent.clone(), children, None)
+        .unwrap();
+
+    assert_eq!(status(&family.fixture.app, &parent), Status::Running);
+    family.fixture.store.session_saves(&project) - before
+}
+
+#[test]
+fn deciding_the_last_undecided_proposal_makes_the_orchestrator_idle_before_the_wake() {
+    // The wake starts a turn either way; the orchestrator is made idle for it only when no
+    // other proposal holds it, which costs one more save of the session.
+    let alone = saves_while_rejecting_the_proposal_of_children(false);
+    let beside_a_settings_proposal = saves_while_rejecting_the_proposal_of_children(true);
+
+    assert_eq!(alone, beside_a_settings_proposal + 1);
+}
+
+/// The app of `family` started anew over its store; the folder of the project goes with it.
+fn restarted(family: Family) -> (Fixture, tempfile::TempDir) {
+    let Family {
+        _dir: dir, fixture, ..
+    } = family;
+    let backends = ["claude", "work"]
+        .into_iter()
+        .map(|name| BackendInfo {
+            id: backend_id(name),
+            name: name.into(),
+            command: format!("agent-{name}"),
+        })
+        .collect();
+    let restarted = fixture_on(fixture.store.clone(), backends, backend_id("claude"));
+    drop(fixture);
+    (restarted, dir)
+}
+
+#[test]
+fn a_settings_proposal_survives_a_restart_with_its_card_and_holds_the_orchestrator() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(Some("work"), None, None))]);
+    let (mut restarted, _dir) = restarted(family);
+    select(&mut restarted.app, &restarted.store, parent.clone());
+
+    // The card of the restored proposal wants its rows' model lists.
+    let rows = restarted.app.settings_start(&parent, &id).unwrap();
+    restarted
+        .app
+        .sync_settings_rows(&parent, &id, &rows)
+        .unwrap();
+    let probes = restarted
+        .backend
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, Call::NewSession { session, .. } if restarted.app.session(session).is_err()))
+        .count();
+    assert_eq!(probes, 1);
+
+    // A prompt supersedes no settings proposal, and the turn it starts ends waiting for you.
+    restarted.app.submit_prompt("Go on").unwrap();
+    restarted
+        .app
+        .apply_event(BackendEvent::SessionLoaded {
+            request: crate::app::tests::load_request(&restarted.backend),
+            session: parent.clone(),
+            config: Vec::new(),
+        })
+        .unwrap();
+    send(
+        &mut restarted,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(status(&restarted.app, &parent), Status::WaitingForYou);
+}
+
+#[test]
+fn deleting_a_session_with_an_undecided_settings_proposal_leaves_nothing() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    propose(&mut family, vec![(&child, wish(Some("work"), None, None))]);
+
+    family.fixture.app.delete(parent.clone(), &[]).unwrap();
+
+    assert!(!family.fixture.app.holds_anything_for(&parent));
+    assert!(!family.fixture.app.holds_anything_for(&child));
 }
 
 #[test]

@@ -4442,6 +4442,188 @@ fn a_newer_proposal_supersedes_the_undecided_ones() {
     assert_eq!(decision(&fixture.app, &parent, &newer), None);
 }
 
+/// Records `count` more undecided proposals of the orchestrator `session` in its transcript
+/// and the store, as a history from before newer proposals superseded older ones holds them;
+/// returns their ids, oldest first. A restart restores them.
+fn left_in_the_history(
+    fixture: &mut Fixture,
+    session: &SessionId,
+    count: usize,
+) -> Vec<ProposalId> {
+    (0..count)
+        .map(|number| {
+            let id = ProposalId::new();
+            fixture
+                .app
+                .apply_update(
+                    session,
+                    &TranscriptRecord::ChildrenProposed {
+                        id: id.clone(),
+                        children: vec![proposed("web", &format!("Page {number}"), "Web page")],
+                    },
+                )
+                .unwrap();
+            id
+        })
+        .collect()
+}
+
+/// The proposals the store recorded as superseded for `session`, in the order recorded.
+fn superseded_in_the_store(fixture: &Fixture, session: &SessionId) -> Vec<ProposalId> {
+    let project = fixture.store.project_of(session).unwrap();
+    fixture
+        .store
+        .load_records(project, session.clone())
+        .unwrap()
+        .into_iter()
+        .filter_map(|record| match record {
+            TranscriptRecord::ProposalDecided {
+                id,
+                decision: Decision::Superseded,
+            } => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_prompt_after_a_restart_supersedes_the_restored_proposals_in_the_transcripts_order() {
+    let Family {
+        dir: _dir,
+        mut fixture,
+        parent,
+        ..
+    } = family();
+    let mut older = vec![propose_now(&mut fixture, &parent, two_children())];
+    older.extend(left_in_the_history(&mut fixture, &parent, 5));
+    let mut restarted = fixture_with(fixture.store.clone());
+    drop(fixture);
+    select(&mut restarted.app, &restarted.store, parent.clone());
+
+    restarted.app.submit_prompt("Plan it").unwrap();
+
+    assert_eq!(superseded_in_the_store(&restarted, &parent), older);
+}
+
+#[test]
+fn a_newer_proposal_supersedes_two_undecided_ones_in_the_transcripts_order() {
+    let mut split = git_split(&["api", "web"]);
+    let children = [worktree_in("api", "feat/x")];
+    split.checked(&children);
+    assert_eq!(split.approve(&children).unwrap(), Approval::Pending);
+    // A newer proposal leaves the one being approved; when that approval fails, both are
+    // undecided.
+    call_propose(&mut split.fixture, &split.parent, two_children()).unwrap();
+    let events = split.fixture.git.answer();
+    split.fixture.git.refuse_next_request();
+    for event in events {
+        split.fixture.app.apply_git_event(event).unwrap();
+    }
+    let older = split.id.clone();
+    let second: Vec<ProposalId> = split
+        .fixture
+        .app
+        .loaded(&split.parent)
+        .pending_proposals()
+        .map(|(id, _)| id.clone())
+        .filter(|id| *id != older)
+        .collect();
+    assert_eq!(second.len(), 1);
+    assert_eq!(decision(&split.fixture.app, &split.parent, &older), None);
+    assert_eq!(
+        decision(&split.fixture.app, &split.parent, &second[0]),
+        None
+    );
+
+    let newest = propose_now_beside(&mut split, &[older.clone(), second[0].clone()]);
+
+    assert_eq!(
+        superseded_in_the_store(&split.fixture, &split.parent),
+        [older, second[0].clone()]
+    );
+    assert_eq!(decision(&split.fixture.app, &split.parent, &newest), None);
+}
+
+/// Lets the orchestrator of `split` propose a child; returns the new proposal's id, the one
+/// undecided proposal that is not among `others`.
+fn propose_now_beside(split: &mut GitSplit, others: &[ProposalId]) -> ProposalId {
+    call_propose(
+        &mut split.fixture,
+        &split.parent,
+        vec![proposed("api", "Add the endpoint and its docs", "API")],
+    )
+    .unwrap();
+    let pending: Vec<ProposalId> = split
+        .fixture
+        .app
+        .loaded(&split.parent)
+        .pending_proposals()
+        .map(|(id, _)| id.clone())
+        .filter(|id| !others.contains(id))
+        .collect();
+    assert_eq!(pending.len(), 1);
+    pending[0].clone()
+}
+
+#[test]
+fn deleting_an_orchestrator_with_an_undecided_proposal_leaves_nothing() {
+    let Family {
+        dir: _dir,
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    propose_now(&mut fixture, &parent, two_children());
+
+    fixture.app.delete(parent.clone(), &[]).unwrap();
+
+    assert!(!fixture.app.holds_anything_for(&parent));
+    assert!(!fixture.app.holds_anything_for(&child));
+}
+
+#[test]
+fn approving_a_restored_proposal_takes_the_children_it_recorded() {
+    let Family {
+        dir: _dir,
+        mut fixture,
+        parent,
+        ..
+    } = family();
+    let id = propose_now(
+        &mut fixture,
+        &parent,
+        vec![
+            proposed("api", "Add the endpoint", "Endpoint"),
+            proposed("web", "Add the page", "Web page"),
+        ],
+    );
+    let mut restarted = fixture_with(fixture.store.clone());
+    drop(fixture);
+    select(&mut restarted.app, &restarted.store, parent.clone());
+
+    let children = restarted
+        .app
+        .approve_proposal(
+            parent.clone(),
+            id,
+            vec![
+                choice("api", "Add the endpoint", "Endpoint", false),
+                choice("web", "Add the page", "Web page", false),
+            ],
+        )
+        .map(started_ids)
+        .unwrap();
+    answer_files(&mut restarted);
+
+    // A title left as the proposal recorded it is chosen, not given by the user.
+    let sources: Vec<TitleSource> = children
+        .iter()
+        .map(|child| restarted.app.session(child).unwrap().title_source)
+        .collect();
+    assert_eq!(sources, [TitleSource::Chosen, TitleSource::Chosen]);
+}
+
 #[test]
 fn a_prompt_supersedes_several_undecided_proposals_oldest_first() {
     let mut split = git_split(&["api", "web"]);
