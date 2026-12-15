@@ -37,9 +37,8 @@ impl App {
             .get(session)
             .ok_or_else(|| AppError::UnknownSession(session.clone()))
             .and_then(|caller| {
-                self.projects
-                    .iter()
-                    .find(|project| project.id == caller.project)
+                self.sessions
+                    .project(&caller.project)
                     .map(|project| (caller, project))
                     .ok_or_else(|| AppError::UnknownProject(caller.project.clone()))
             });

@@ -2110,16 +2110,22 @@ fn orchestrator_draft(api: RepoInfo, web: RepoInfo, root: bool) -> (TempDir, Fix
         // whose root and children are all repositories.
         let path = partitur_process::canonical(dir.path()).unwrap();
         let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-        fixture.app.projects[0].repositories.insert(
-            0,
-            Repository {
-                id: RepositoryId::try_from(name.as_str()).unwrap(),
-                path,
-                name,
-                instruction_files: Vec::new(),
-                is_root: true,
-            },
-        );
+        let first_project = fixture.app.sessions.projects()[0].id.clone();
+        fixture
+            .app
+            .sessions
+            .update_project(&first_project, |project| {
+                project.repositories.insert(
+                    0,
+                    Repository {
+                        id: RepositoryId::try_from(name.as_str()).unwrap(),
+                        path,
+                        name,
+                        instruction_files: Vec::new(),
+                        is_root: true,
+                    },
+                );
+            });
     }
     fixture.git.add_repository(repo_path(&dir, "api"), api);
     fixture.git.add_repository(repo_path(&dir, "web"), web);

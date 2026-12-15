@@ -401,13 +401,7 @@ fn groups_follow_the_tree_and_list_every_repository() {
         .projects
         .iter()
         .map(|node| {
-            let project = pages
-                .fixture
-                .app
-                .projects
-                .iter()
-                .find(|project| project.id == node.id)
-                .unwrap();
+            let project = pages.fixture.app.sessions.project(&node.id).unwrap();
             SettingsGroup {
                 project: project.id.clone(),
                 name: project.name.clone(),
@@ -1376,9 +1370,8 @@ fn a_project_opened_while_the_dialog_shows_gets_its_page() {
     let root = pages
         .fixture
         .app
-        .projects
-        .iter()
-        .find(|known| known.id == project)
+        .sessions
+        .project(&project)
         .unwrap()
         .root
         .clone();

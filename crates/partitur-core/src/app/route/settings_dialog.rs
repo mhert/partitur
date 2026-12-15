@@ -146,13 +146,13 @@ impl App {
     /// `<id>/…` in `models`, in the order they were first opened.
     #[must_use]
     pub fn projects_naming(&self, id: &BackendId) -> Vec<String> {
-        settings_view::projects_naming(&self.settings, &self.projects, id)
+        settings_view::projects_naming(&self.settings, self.sessions.projects(), id)
     }
 
     /// The open projects the dialog lists, in the tree's order, each with every repository.
     #[must_use]
     pub fn settings_groups(&self) -> Vec<SettingsGroup> {
-        settings_view::settings_groups(&self.projects)
+        settings_view::settings_groups(self.sessions.projects())
     }
 
     /// Why the file of `project`'s page does not apply: the problem its reading found, else
@@ -165,7 +165,7 @@ impl App {
         settings_view::project_problem(
             &self.settings_editor,
             &self.settings,
-            &self.projects,
+            self.sessions.projects(),
             project,
         )
     }
@@ -180,7 +180,7 @@ impl App {
         settings_view::project_editable(
             &self.settings_editor,
             &self.settings,
-            &self.projects,
+            self.sessions.projects(),
             project,
             scope,
             key,
@@ -241,7 +241,7 @@ impl App {
         settings_view::settings_demand(
             &self.settings_editor,
             &self.settings,
-            &self.projects,
+            self.sessions.projects(),
             &self.probes,
             self.clock.now(),
         )
@@ -279,7 +279,7 @@ impl App {
             project,
             scope,
             field,
-            &self.projects,
+            self.sessions.projects(),
             &self.settings,
             &mut self.ids,
         );
@@ -298,7 +298,7 @@ impl App {
             project,
             scope,
             inherited,
-            &self.projects,
+            self.sessions.projects(),
             &self.settings,
             &mut self.ids,
         );
@@ -318,7 +318,7 @@ impl App {
             project,
             scope,
             event,
-            &self.projects,
+            self.sessions.projects(),
             &self.settings,
             &mut self.ids,
         );
@@ -346,7 +346,7 @@ impl App {
     fn read_project_pages(&mut self) {
         let effects = self
             .settings_editor
-            .read_project_pages(&self.projects, &mut self.ids);
+            .read_project_pages(self.sessions.projects(), &mut self.ids);
         self.perform_config(effects);
     }
 
@@ -363,7 +363,7 @@ impl App {
         let effects = self.settings_editor.toggle_project_backend(
             project,
             entry,
-            &self.projects,
+            self.sessions.projects(),
             &self.settings,
             &mut self.ids,
         );
@@ -378,7 +378,7 @@ impl App {
             project,
             entry,
             shift,
-            &self.projects,
+            self.sessions.projects(),
             &self.settings,
             &mut self.ids,
         );
@@ -394,7 +394,7 @@ impl App {
             backend,
             model,
             self.probes.cached_models(backend, now),
-            &self.projects,
+            self.sessions.projects(),
             &self.settings,
             &mut self.ids,
         );
@@ -410,7 +410,7 @@ impl App {
             backend,
             model,
             self.probes.cached_models(backend, now),
-            &self.projects,
+            self.sessions.projects(),
             &self.settings,
             &mut self.ids,
         );
@@ -422,7 +422,7 @@ impl App {
     pub fn apply_project_settings_event(&mut self, event: ProjectSettingsEvent) {
         let effects = self.settings_editor.project_answered(
             event,
-            &self.projects,
+            self.sessions.projects(),
             &self.settings,
             &mut self.ids,
         );

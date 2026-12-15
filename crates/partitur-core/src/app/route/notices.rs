@@ -78,7 +78,7 @@ impl App {
             .all()
             .iter()
             .filter_map(|session| {
-                notifying_project(&self.projects, session)
+                notifying_project(self.sessions.projects(), session)
                     .map(|project| (session.id.clone(), self.seen(session, project)))
             })
             .collect();
@@ -138,7 +138,8 @@ impl App {
     /// What `session` stands at now, or `None` when it is unknown or may not notify.
     fn standing(&self, session: &SessionId) -> Option<Seen> {
         self.sessions.get(session).and_then(|seen| {
-            notifying_project(&self.projects, seen).map(|project| self.seen(seen, project))
+            notifying_project(self.sessions.projects(), seen)
+                .map(|project| self.seen(seen, project))
         })
     }
 

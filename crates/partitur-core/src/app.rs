@@ -61,6 +61,13 @@
 //!    its answer leads to a change, the router hands that answer to the component that owns
 //!    the state.
 //!
+//! The projects, the sessions of every project, the sessions deleted in this process and the
+//! current session are one component, `Sessions`, a repository. It keeps the projects and the
+//! sessions in the order they were added, each with an index by id, and hands neither out to be
+//! changed: a project changes only inside `update_project`, a session only inside `update`, each
+//! taking a closure. It never saves by itself; the router saves the project list, or a project's
+//! session list, where a change needs it. Other components are handed it only as `&Sessions`.
+//!
 //! # When a port refuses
 //!
 //! A port may refuse an effect at once, and the component has returned by then. The router
@@ -457,11 +464,10 @@ pub struct App {
     review_tab: review_tab::ReviewTab,
     /// The git requests in flight and holds, with the repositories each keeps busy.
     git_queue: git_queue::GitQueue,
-    /// The projects, open and closed, in the order they were first opened.
-    projects: Vec<Project>,
-    /// The sessions of every project, in the order they were created, the selected one and
-    /// the ones deleted in this process. A closed project's sessions stay here, so events that
-    /// arrive after closing it still apply.
+    /// The projects, open and closed, in the order they were first opened, the sessions of
+    /// every project, in the order they were created, the selected one and the ones deleted in
+    /// this process. A closed project's sessions stay here, so events that arrive after closing
+    /// it still apply. Components get it only as `&Sessions`; it never saves by itself.
     sessions: sessions::Sessions,
     /// What this process keeps about each session beyond what is stored; a session without
     /// an entry has no transcript loaded and nothing else kept.
@@ -625,6 +631,7 @@ impl App {
         for project in &projects {
             settings.set_project(project.id.clone(), read_settings(&*store, &project.id));
         }
+        sessions.load_projects(projects);
         let updates = UpdateCheck::new(store.load_dismissed_update().ok().flatten());
         let prompt_drafts = PromptDrafts::new(route::saved_drafts(store.as_ref(), sessions.all()));
         Ok(Self {
@@ -644,7 +651,6 @@ impl App {
             workspace_reports: reported::WorkspaceReports::default(),
             review_tab: review_tab::ReviewTab::default(),
             git_queue: git_queue::GitQueue::default(),
-            projects,
             sessions,
             live: HashMap::new(),
             settings,
@@ -736,10 +742,10 @@ impl App {
     /// Returns [`AppError::UnknownProject`] when no open project has this id and
     /// [`AppError::Backend`] when a turn cannot be stopped (the project stays open then).
     pub fn close_project(&mut self, project: ProjectId) -> Result<(), AppError> {
-        if !self
-            .projects
-            .iter()
-            .any(|open| open.id == project && !open.closed)
+        if self
+            .sessions
+            .project(&project)
+            .is_none_or(|open| open.closed)
         {
             return Err(AppError::UnknownProject(project));
         }
@@ -1151,11 +1157,8 @@ impl App {
 
     /// Marks the project closed or open in memory; the caller saves the project list.
     fn mark_closed(&mut self, project: &ProjectId, closed: bool) {
-        for marked in &mut self.projects {
-            if &marked.id == project {
-                marked.closed = closed;
-            }
-        }
+        self.sessions
+            .update_project(project, |marked| marked.closed = closed);
     }
 
     /// Creates a session in `project`, asks the backend to start it and selects it.
@@ -1404,7 +1407,7 @@ impl App {
     pub fn tree(&self) -> TreeModel {
         let (delegated, reviewing) = (self.delegated(), self.reviewing());
         let mut tree = TreeModel::build(
-            &self.projects,
+            self.sessions.projects(),
             self.sessions.all(),
             self.live_view(&delegated, &reviewing),
         );
@@ -2776,10 +2779,13 @@ impl App {
     ///
     /// Returns [`AppError::UnknownProject`] when no such project exists.
     pub fn toggle_project(&mut self, project: ProjectId) -> Result<(), AppError> {
-        let Some(found) = self.projects.iter_mut().find(|open| open.id == project) else {
+        if self
+            .sessions
+            .update_project(&project, |found| found.fold = found.fold.toggled())
+            .is_none()
+        {
             return Err(AppError::UnknownProject(project));
-        };
-        found.fold = found.fold.toggled();
+        }
         self.save_projects();
         Ok(())
     }
@@ -2815,9 +2821,8 @@ impl App {
     }
 
     fn project(&self, id: &ProjectId) -> Result<&Project, AppError> {
-        self.projects
-            .iter()
-            .find(|project| &project.id == id)
+        self.sessions
+            .project(id)
             .ok_or_else(|| AppError::UnknownProject(id.clone()))
     }
 
@@ -3731,9 +3736,11 @@ impl App {
     /// Rescans the known `project` with `listing`, opens it again and queues the save of the
     /// project list.
     fn reopen_project(&mut self, project: &ProjectId, listing: &ProjectListing) {
-        if let Some(found) = self.projects.iter_mut().find(|known| &known.id == project) {
+        let found = self.sessions.update_project(project, |found| {
             rescan(found, listing);
             found.closed = false;
+        });
+        if found.is_some() {
             self.save_projects();
         }
     }
@@ -3742,7 +3749,7 @@ impl App {
     /// of the project list, and writes the notes of the proposal tools anew.
     fn add_project(&mut self, project: Project, settings: Result<ProjectSettings, String>) {
         self.settings.set_project(project.id.clone(), settings);
-        self.projects.push(project);
+        self.sessions.add_project(project);
         self.save_projects();
         self.refresh_tool_notes();
     }
@@ -3760,8 +3767,9 @@ impl App {
 
     /// Queues the save of the project list.
     fn save_projects(&self) {
-        self.queue
-            .send(StoreCommand::SaveProjects(self.projects.clone()));
+        self.queue.send(StoreCommand::SaveProjects(
+            self.sessions.projects().to_vec(),
+        ));
     }
 
     /// Queues the save of the sessions of `project`.

@@ -79,7 +79,9 @@ impl App {
     /// # }
     /// ```
     pub fn open_project(&mut self, root: &Path) {
-        let ask = self.openings.open(root, &self.projects, &mut self.ids);
+        let ask = self
+            .openings
+            .open(root, self.sessions.projects(), &mut self.ids);
         self.perform_files(ask);
     }
 
@@ -180,7 +182,7 @@ impl App {
     ) -> Result<Option<ProjectId>, AppError> {
         let effects = self
             .openings
-            .answered(request, answers, &self.projects, &mut self.ids)
+            .answered(request, answers, self.sessions.projects(), &mut self.ids)
             .map_err(AppError::Files)?;
         Ok(self.perform_opening(effects))
     }

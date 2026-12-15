@@ -249,3 +249,142 @@ fn archiving_marks_exactly_the_family() {
     assert_eq!(sessions.get(&root.id).unwrap().archived, None);
     assert_eq!(sessions.get(&child.id).unwrap().archived, None);
 }
+
+#[test]
+fn loaded_sessions_are_found_and_keep_their_order() {
+    let project = a_project();
+    let (b, c, a) = (
+        plain(&project, "b"),
+        plain(&project, "c"),
+        plain(&project, "a"),
+    );
+    let mut sessions = Sessions::default();
+
+    sessions.load(vec![b.clone(), c.clone()]);
+    sessions.load(vec![a.clone()]);
+
+    assert_eq!(titles(&sessions), ["b", "c", "a"]);
+    for loaded in [&b, &c, &a] {
+        assert_eq!(sessions.get(&loaded.id), Some(loaded));
+    }
+}
+
+#[test]
+fn a_duplicate_loaded_session_is_kept_and_the_first_is_found() {
+    let project = a_project();
+    let first = plain(&project, "first");
+    let mut duplicate = plain(&project, "duplicate");
+    duplicate.id = first.id.clone();
+    let after = plain(&project, "after");
+    let mut sessions = Sessions::default();
+
+    sessions.load(vec![first.clone(), duplicate, after.clone()]);
+
+    assert_eq!(titles(&sessions), ["first", "duplicate", "after"]);
+    assert_eq!(sessions.get(&first.id), Some(&first));
+    assert_eq!(sessions.get(&after.id), Some(&after));
+    let outcome = sessions.update(&first.id, |session| {
+        session.title = "first, changed".into();
+    });
+    assert_eq!(outcome, Some((project.id.clone(), ())));
+    assert_eq!(titles(&sessions), ["first, changed", "duplicate", "after"]);
+}
+
+/// A project of its own named `name`.
+fn named(name: &str) -> Project {
+    let mut project = a_project();
+    project.name = name.into();
+    project
+}
+
+/// The names of every project the repository holds, in its order.
+fn names(sessions: &Sessions) -> Vec<&str> {
+    sessions
+        .projects()
+        .iter()
+        .map(|project| project.name.as_str())
+        .collect()
+}
+
+#[test]
+fn a_project_is_found_by_its_id_and_an_unknown_one_is_not() {
+    let (first, second) = (named("first"), named("second"));
+    let mut sessions = Sessions::default();
+    sessions.add_project(first.clone());
+    sessions.add_project(second.clone());
+
+    assert_eq!(sessions.project(&first.id), Some(&first));
+    assert_eq!(sessions.project(&second.id), Some(&second));
+    assert_eq!(sessions.project(&ProjectId::new()), None);
+}
+
+#[test]
+fn projects_keep_the_order_they_were_added_in() {
+    let mut sessions = Sessions::default();
+    sessions.load_projects(vec![named("b"), named("c")]);
+    sessions.add_project(named("a"));
+
+    assert_eq!(names(&sessions), ["b", "c", "a"]);
+}
+
+#[test]
+fn an_update_changes_the_project_in_place_and_an_unknown_one_does_nothing() {
+    let (before, changed, after) = (named("before"), named("changed"), named("after"));
+    let mut sessions = Sessions::default();
+    sessions.load_projects(vec![before, changed.clone(), after]);
+
+    let outcome = sessions.update_project(&changed.id, |project| {
+        project.name = "renamed".into();
+        7
+    });
+
+    assert_eq!(outcome, Some(7));
+    assert_eq!(names(&sessions), ["before", "renamed", "after"]);
+    assert_eq!(sessions.project(&changed.id).unwrap().name, "renamed");
+
+    let mut called = false;
+    let outcome = sessions.update_project(&ProjectId::new(), |_| called = true);
+
+    assert_eq!(outcome, None);
+    assert!(!called);
+    assert_eq!(names(&sessions), ["before", "renamed", "after"]);
+}
+
+#[test]
+fn replaced_projects_are_found_by_their_ids() {
+    let (gone, first, second) = (named("gone"), named("first"), named("second"));
+    let mut sessions = Sessions::default();
+    sessions.load_projects(vec![gone.clone(), first.clone()]);
+
+    sessions.replace_projects(vec![second.clone(), first.clone()]);
+
+    assert_eq!(names(&sessions), ["second", "first"]);
+    assert_eq!(sessions.project(&gone.id), None);
+    assert_eq!(sessions.project(&first.id), Some(&first));
+    assert_eq!(sessions.project(&second.id), Some(&second));
+    let outcome = sessions.update_project(&first.id, |project| {
+        project.name = "first, changed".into();
+    });
+    assert_eq!(outcome, Some(()));
+    assert_eq!(names(&sessions), ["second", "first, changed"]);
+    let added = named("added");
+    sessions.add_project(added.clone());
+    assert_eq!(sessions.project(&added.id), Some(&added));
+}
+
+#[test]
+fn a_duplicate_loaded_project_is_kept_and_the_first_is_found() {
+    let first = named("first");
+    let mut duplicate = named("duplicate");
+    duplicate.id = first.id.clone();
+    let after = named("after");
+    let mut sessions = Sessions::default();
+
+    sessions.load_projects(vec![first.clone(), duplicate, after.clone()]);
+
+    assert_eq!(names(&sessions), ["first", "duplicate", "after"]);
+    assert_eq!(sessions.project(&first.id), Some(&first));
+    assert_eq!(sessions.project(&after.id), Some(&after));
+    sessions.update_project(&first.id, |project| project.name = "first, changed".into());
+    assert_eq!(names(&sessions), ["first, changed", "duplicate", "after"]);
+}

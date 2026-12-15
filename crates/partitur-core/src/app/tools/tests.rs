@@ -123,7 +123,7 @@ fn a_root_only_orchestrator_proposes_children_in_the_root() {
     let dir = project_dir(&["."]);
     let mut fixture = fixture_with(MemoryStore::new());
     let project = fixture.open(dir.path());
-    let root = fixture.app.projects[0].repositories[0].clone();
+    let root = fixture.app.sessions.projects()[0].repositories[0].clone();
     assert!(root.is_root);
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     fixture
@@ -163,16 +163,22 @@ fn a_proposal_for_the_root_beside_nested_repositories_is_refused() {
     // whose root and children are all repositories.
     let path = partitur_process::canonical(dir.path()).unwrap();
     let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-    fixture.app.projects[0].repositories.insert(
-        0,
-        Repository {
-            id: RepositoryId::try_from(name.as_str()).unwrap(),
-            path,
-            name: name.clone(),
-            instruction_files: Vec::new(),
-            is_root: true,
-        },
-    );
+    let first_project = fixture.app.sessions.projects()[0].id.clone();
+    fixture
+        .app
+        .sessions
+        .update_project(&first_project, |project| {
+            project.repositories.insert(
+                0,
+                Repository {
+                    id: RepositoryId::try_from(name.as_str()).unwrap(),
+                    path,
+                    name: name.clone(),
+                    instruction_files: Vec::new(),
+                    is_root: true,
+                },
+            );
+        });
 
     let answer = call_propose(
         &mut fixture,

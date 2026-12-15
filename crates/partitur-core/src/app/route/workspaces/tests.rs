@@ -2450,7 +2450,11 @@ fn a_session_never_selected_or_archived_has_a_sheet_that_the_delete_takes() {
 fn a_new_summary_without_lines_drops_the_old_sheet() {
     let (mut fixture, id, _) = read_worktree_session(0, true);
     assert_eq!(fixture.app.cleanup(&id).len(), 1);
-    fixture.app.projects[0].repositories.clear();
+    let first_project = fixture.app.sessions.projects()[0].id.clone();
+    fixture
+        .app
+        .sessions
+        .update_project(&first_project, |project| project.repositories.clear());
 
     let summary = fixture.app.delete_summary(&id).unwrap();
 
@@ -2498,7 +2502,7 @@ fn answered_instead(events: &[GitEvent]) -> GitEvent {
 #[test]
 fn an_event_of_the_wrong_kind_for_an_undo_forgets_it_and_reports_nothing() {
     let mut fixture = fixture(|_| Vec::new());
-    let api = fixture.app.projects[0]
+    let api = fixture.app.sessions.projects()[0]
         .repositories
         .iter()
         .find(|repository| repository.path == fixture.api)

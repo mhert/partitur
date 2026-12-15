@@ -697,7 +697,7 @@ fn reopening_a_project_whose_folder_is_gone_reports_it_and_keeps_the_project() {
     );
     assert!(fixture.app.tree().projects.is_empty());
     assert!(fixture.app.tree().opening.is_empty());
-    assert_eq!(fixture.app.projects, saved);
+    assert_eq!(fixture.app.sessions.projects(), saved);
     assert_eq!(fixture.store.load_projects().unwrap(), saved);
 }
 
@@ -8564,7 +8564,11 @@ fn opening_env_with_no_session_selected_checks_nothing() {
 #[test]
 fn a_session_whose_repository_left_the_project_is_not_checked() {
     let (mut fixture, _dir, _) = repository_session_with(feat_x_worktree);
-    fixture.app.projects[0].repositories.clear();
+    let first_project = fixture.app.sessions.projects()[0].id.clone();
+    fixture
+        .app
+        .sessions
+        .update_project(&first_project, |project| project.repositories.clear());
 
     fixture.app.set_env_open(true);
 
@@ -8877,7 +8881,7 @@ fn with_temp_dirs(fixture: &mut Fixture, temp_dirs: Vec<PathBuf>) {
         kept.backends().to_vec(),
         kept.default_backend().clone(),
     );
-    for project in &fixture.app.projects {
+    for project in fixture.app.sessions.projects() {
         if let Some(read) = kept.project(&project.id) {
             settings.set_project(project.id.clone(), read.clone());
         }

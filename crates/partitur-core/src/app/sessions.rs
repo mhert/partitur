@@ -1,10 +1,13 @@
-//! The sessions of every project, the one selected and the ones deleted in this process.
+//! The projects, the sessions of every project, the one selected and the ones deleted in this
+//! process.
 //!
-//! The sessions are held in the order they were added, which is the order they are saved and
-//! shown in; a removed session is taken out and the rest keep their order. A session is looked
-//! up by its id through an index, never by a scan. No session leaves here to be changed: a
-//! change goes through [`Sessions::update`], which names the project of the changed session so
-//! the caller can save its list. The repository does not save.
+//! The projects and the sessions are held in the order they were added, which is the order they
+//! are saved and shown in; a removed session is taken out and the rest keep their order. A
+//! project or a session is looked up by its id through an index, never by a scan. When the store
+//! held one id twice, both entries are kept, so the list is saved as it was loaded, and the id
+//! finds the first. No project or session leaves here to be changed: a change goes through
+//! [`Sessions::update_project`] or [`Sessions::update`], the latter naming the project of the
+//! changed session so the caller can save its list. The repository does not save.
 //!
 //! The sessions deleted in this process, and the warm sessions discarded, stay known as
 //! deleted, so whatever arrives for them late is refused.
@@ -13,19 +16,24 @@ use std::collections::{HashMap, HashSet};
 
 use crate::archive::Archived;
 use crate::ids::{ProjectId, SessionId};
+use crate::project::Project;
 use crate::session::Session;
 
 #[cfg(test)]
 mod tests;
 
-/// The sessions of every project, in the order they were added, with an index by id, the
-/// selected session and the sessions deleted in this process.
+/// The projects and the sessions of every project, each in the order they were added with an
+/// index by id, the selected session and the sessions deleted in this process.
 #[derive(Debug, Default)]
 pub(super) struct Sessions {
+    /// The projects, open and closed, in the order they were first opened.
+    projects: Vec<Project>,
+    /// The position of each project in `projects`, by id; the first of an id held twice.
+    project_index: HashMap<ProjectId, usize>,
     /// Every session, open project or closed, in the order they were added. A closed
     /// project's sessions stay here, so events that arrive after closing it still apply.
     list: Vec<Session>,
-    /// The position of each session in `list`, by id.
+    /// The position of each session in `list`, by id; the first of an id held twice.
     index: HashMap<SessionId, usize>,
     /// The sessions deleted, and warm sessions discarded, in this process.
     deleted: HashSet<SessionId>,
@@ -34,6 +42,69 @@ pub(super) struct Sessions {
 }
 
 impl Sessions {
+    /// The project `id`, `None` when there is none.
+    pub(super) fn project(&self, id: &ProjectId) -> Option<&Project> {
+        let position = *self.project_index.get(id)?;
+        self.projects.get(position)
+    }
+
+    /// Every project, open and closed, in the order they were added.
+    pub(super) fn projects(&self) -> &[Project] {
+        &self.projects
+    }
+
+    /// Appends the new `project`. A project whose id is held already is refused, which never
+    /// happens while ids are unique, and fails a debug build.
+    pub(super) fn add_project(&mut self, project: Project) {
+        debug_assert!(
+            !self.project_index.contains_key(&project.id),
+            "project {} added twice",
+            project.id
+        );
+        if self.project_index.contains_key(&project.id) {
+            return;
+        }
+        self.project_index
+            .insert(project.id.clone(), self.projects.len());
+        self.projects.push(project);
+    }
+
+    /// Appends the stored `projects` in their order. An id held twice keeps both entries, and
+    /// the id finds the first.
+    pub(super) fn load_projects(&mut self, projects: Vec<Project>) {
+        for project in projects {
+            self.project_index
+                .entry(project.id.clone())
+                .or_insert(self.projects.len());
+            self.projects.push(project);
+        }
+    }
+
+    /// Applies `change` to the project `id` in place, returning what `change` returned; `None`
+    /// for an unknown `id`, which leaves `change` uncalled. The id of a project never changes,
+    /// which fails a debug build.
+    pub(super) fn update_project<R>(
+        &mut self,
+        id: &ProjectId,
+        change: impl FnOnce(&mut Project) -> R,
+    ) -> Option<R> {
+        let position = *self.project_index.get(id)?;
+        let project = self.projects.get_mut(position)?;
+        let returned = change(project);
+        debug_assert!(
+            &project.id == id,
+            "an update changed the id of project {id}"
+        );
+        Some(returned)
+    }
+
+    /// Holds `projects` instead of every project held, in their order.
+    #[cfg(test)]
+    pub(super) fn replace_projects(&mut self, projects: Vec<Project>) {
+        self.projects = projects;
+        self.project_index = first_positions(&self.projects, |project| &project.id);
+    }
+
     /// The session `id`, `None` when there is none.
     pub(super) fn get(&self, id: &SessionId) -> Option<&Session> {
         let position = *self.index.get(id)?;
@@ -64,7 +135,7 @@ impl Sessions {
         family
     }
 
-    /// Appends `session`. A session whose id is held already is refused, which never happens
+    /// Appends the new `session`. A session whose id is held already is refused, which never happens
     /// while ids are unique, and fails a debug build.
     pub(super) fn add(&mut self, session: Session) {
         debug_assert!(
@@ -79,10 +150,14 @@ impl Sessions {
         self.list.push(session);
     }
 
-    /// Appends `sessions` in their order, as [`add`](Self::add) does each of them.
+    /// Appends the stored `sessions` in their order. An id held twice keeps both entries, and
+    /// the id finds the first.
     pub(super) fn load(&mut self, sessions: Vec<Session>) {
         for session in sessions {
-            self.add(session);
+            self.index
+                .entry(session.id.clone())
+                .or_insert(self.list.len());
+            self.list.push(session);
         }
     }
 
@@ -151,13 +226,20 @@ impl Sessions {
         self.reindex();
     }
 
-    /// Builds the index anew from the list.
+    /// Builds the index of the sessions anew from the list.
     fn reindex(&mut self) {
-        self.index = self
-            .list
-            .iter()
-            .enumerate()
-            .map(|(position, session)| (session.id.clone(), position))
-            .collect();
+        self.index = first_positions(&self.list, |session| &session.id);
     }
+}
+
+/// The position of each entry of `list` by its id, the first of an id held twice.
+fn first_positions<T, Id>(list: &[T], id: impl Fn(&T) -> &Id) -> HashMap<Id, usize>
+where
+    Id: Clone + Eq + std::hash::Hash,
+{
+    let mut positions = HashMap::new();
+    for (position, entry) in list.iter().enumerate() {
+        positions.entry(id(entry).clone()).or_insert(position);
+    }
+    positions
 }
