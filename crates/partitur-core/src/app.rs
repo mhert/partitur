@@ -462,11 +462,14 @@ pub struct App {
     /// it still apply. Components get it only as `&Sessions`; it never saves by itself.
     sessions: sessions::Sessions,
     /// The state of each session's turn: who started it, taken when it ends; whether the
-    /// latest one was stopped or ended as cancelled, which keeps the deferred prompts back
-    /// until a turn ends otherwise; the prompts Partitur deferred for the session, one of which
-    /// goes out each time its turn ends; and the line of settings that applied when a turn of
-    /// it ended, taken by the next child result or `child waits` of the session that goes out
-    /// to its orchestrator.
+    /// latest one was stopped or ended as cancelled, until a turn ends otherwise. While it
+    /// is, no deferred prompt goes out at the turn's end, when a permission request that
+    /// outlasted the turn is settled (`settle_permission`) or when the agent is lost without
+    /// an open turn (`close_session`); a user's action (answering or cancelling a question,
+    /// a review release, a decided proposal) still sends one. The state also keeps the
+    /// prompts Partitur deferred for the session, one of which goes out each time its turn
+    /// ends; and the line of settings that applied when a turn of it ended, taken by the next
+    /// child result or `child waits` of the session that goes out to its orchestrator.
     turns: turns::Turns,
     /// The link to each session's agent: its options, whether it is attached, the prompts
     /// waiting for it, a pending model change, its unanswered option changes and its
@@ -998,15 +1001,16 @@ impl App {
         self.workspaces.forget(family);
         self.env_cards.forget(family);
         for session in family {
-            self.forget_live(session);
+            self.forget_session(session);
             self.forget_prompt_draft(session);
         }
     }
 
     /// Drops the state of `session`'s turn (who started it, whether the latest one was
-    /// stopped, the prompts Partitur deferred for it and the line of applied settings), the
-    /// link to its agent (its options, whether it is attached, the prompts waiting for it, a
-    /// pending model change, its unanswered option changes and its background tasks), its
+    /// stopped or ended as cancelled, the prompts Partitur deferred for it and the line of
+    /// applied settings), the link to its agent (its options, whether it is attached, the
+    /// prompts waiting for it, a pending model change, its unanswered option changes and its
+    /// background tasks), its
     /// transcript with its load and what waited for it, its context and the read of it on its
     /// way, its undecided proposals of children and of settings, its permission requests with
     /// the status it returns to once they are answered, and its unanswered backend requests.
@@ -1014,7 +1018,7 @@ impl App {
     /// their load arrives.
     ///
     /// The tool calls that waited for its transcript are answered that the session was deleted.
-    fn forget_live(&mut self, session: &SessionId) {
+    fn forget_session(&mut self, session: &SessionId) {
         self.turns.forget(session);
         self.agents.forget(session);
         for then in self.transcripts.forget(session) {
@@ -1035,15 +1039,10 @@ impl App {
     ///
     /// As [`send_queued`](Self::send_queued).
     fn send_after_load(&mut self, session: &SessionId) -> Result<(), AppError> {
-        if self.attached(session) && !self.effort_pending(session) {
+        if self.agents.is_attached(session) && !self.effort_pending(session) {
             return self.send_queued(session);
         }
         Ok(())
-    }
-
-    /// Whether `session`'s backend session is attached, without checking it exists.
-    fn attached(&self, session: &SessionId) -> bool {
-        self.agents.is_attached(session)
     }
 
     /// Whether prompts wait for `session` to be attached.
@@ -1069,9 +1068,9 @@ impl App {
     /// `EnvCards::reads_for`, true while the card exists, checking or read), whether `Workspaces`
     /// still keeps a delete sheet of it (asked through `Workspaces::reads_for`, true while the
     /// sheet exists, loading or read), the draft whose warm session it is, its unsent prompt, and
-    /// the shown session. What a forgotten split leaves behind no longer names its session, so it
-    /// counts for every session: worktree folders still shown for a proposal no split is left for,
-    /// and a hold that keeps repositories busy for no waiting Create or approval.
+    /// the shown session. What a forgotten split leaves behind no longer names its session, so
+    /// it counts for every session: worktree folders still shown for a proposal no split is
+    /// left for, and a hold that keeps repositories busy for no waiting Create or approval.
     /// Whether it is known as deleted is left out on purpose: a forgotten session stays known
     /// as deleted, so its late events, loads and reads are refused.
     #[cfg(test)]
@@ -1691,7 +1690,7 @@ impl App {
         if session.archived.is_some() {
             return Err(AppError::Archived(id.clone()));
         }
-        if !self.attached(id) && !self.is_configured(&session.backend) {
+        if !self.agents.is_attached(id) && !self.is_configured(&session.backend) {
             return Err(AppError::UnknownBackend(session.backend.clone()));
         }
         if self.in_turn(id)? {
@@ -1745,7 +1744,7 @@ impl App {
         let skipped = if self.is_attached(id)? && !self.loading(id) && !self.awaits_context(id) {
             self.send_prompt(id, prompt)?
         } else {
-            if !self.attached(id) {
+            if !self.agents.is_attached(id) {
                 self.request_backend_session(id.clone())?;
             }
             self.agents.queue(id, prompt);
@@ -1914,7 +1913,7 @@ impl App {
             // before the next deferred prompt goes out.
             self.apply_pending(&session)?;
         }
-        Ok((restored.is_some() && !self.stopped(&session)).then_some(session))
+        Ok((restored.is_some() && !self.turns.was_stopped(&session)).then_some(session))
     }
 
     /// Takes the status the session returns to once none of its permission requests waits,
@@ -1932,11 +1931,6 @@ impl App {
             Status::Done | Status::WaitingForYou => Status::Done,
             other => other,
         }))
-    }
-
-    /// Whether the session's latest turn was stopped or ended as cancelled.
-    fn stopped(&self, session: &SessionId) -> bool {
-        self.turns.was_stopped(session)
     }
 
     /// Whether a finished turn of the session leaves it waiting for you: a proposal of it is
@@ -2895,7 +2889,7 @@ impl App {
     /// process, and it has neither closed nor switched backends since.
     fn is_attached(&self, id: &SessionId) -> Result<bool, AppError> {
         self.session(id)?;
-        Ok(self.attached(id))
+        Ok(self.agents.is_attached(id))
     }
 
     /// Whether the session's transcript has at least one entry, by the session's
@@ -3157,7 +3151,7 @@ impl App {
             // The turn the requests outlasted is over: its pending settings apply onto the
             // record before the next deferred prompt goes out.
             self.apply_pending(id)?;
-            if self.stopped(id) {
+            if self.turns.was_stopped(id) {
                 return Ok(());
             }
             return self.deliver_next(id);

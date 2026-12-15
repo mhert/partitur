@@ -161,6 +161,25 @@ fn keep_applied_keeps_a_line_only_when_none_is_kept() {
 }
 
 #[test]
+fn forget_of_an_unknown_session_changes_nothing_of_another() {
+    let mut turns = Turns::default();
+    let (known, unknown) = (SessionId::new(), SessionId::new());
+    turns.started(&known, TurnOrigin::User);
+    turns.stopped(&known);
+    turns.defer(&known, wake("waits"));
+    turns.settings_applied(&known, "line".into());
+
+    turns.forget(&unknown);
+
+    assert!(!turns.holds(&unknown));
+    assert!(turns.holds(&known));
+    assert!(turns.was_stopped(&known));
+    assert_eq!(deferred(&turns, &known), vec![wake("waits")]);
+    assert_eq!(turns.take_applied(&known), Some("line".to_owned()));
+    assert_eq!(turns.take_origin(&known), Some(TurnOrigin::User));
+}
+
+#[test]
 fn forget_leaves_nothing_of_the_session_and_all_of_another() {
     let mut turns = Turns::default();
     let (session, other) = (SessionId::new(), SessionId::new());

@@ -210,7 +210,7 @@ fn the_agent_default_sends_nothing_and_settings_equal_to_the_current_change_noth
 fn a_child_without_agent_gets_the_settings_recorded() {
     let mut family = family();
     let child = family.child.clone();
-    family.fixture.app.forget_live(&child);
+    family.fixture.app.forget_session(&child);
     let calls = family.fixture.backend.calls().len();
 
     let outcome = apply(&mut family, settings("work", Some("opus"), Some("high")));
@@ -230,7 +230,7 @@ fn a_child_without_agent_and_with_a_transcript_gets_the_switch_notice() {
     let mut family = family();
     let child = family.child.clone();
     finish(&mut family.fixture, &child, "Done.");
-    family.fixture.app.forget_live(&child);
+    family.fixture.app.forget_session(&child);
 
     apply(&mut family, settings("work", None, None));
 
@@ -316,12 +316,12 @@ fn a_child_whose_agent_is_still_starting_switches_to_the_new_backend() {
             config: Vec::new(),
         });
     let app = &family.fixture.app;
-    assert!(!app.attached(&child));
+    assert!(!app.agents.is_attached(&child));
     assert_eq!(app.session(&child).unwrap().backend_session, None);
     assert_eq!(app.session(&child).unwrap().backend, backend_id("work"));
     create_answered(&mut family, Vec::new());
     let app = &family.fixture.app;
-    assert!(app.attached(&child));
+    assert!(app.agents.is_attached(&child));
     assert_eq!(
         app.session(&child).unwrap().backend_session,
         Some(BackendSessionId::new("fresh"))

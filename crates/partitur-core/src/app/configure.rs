@@ -458,7 +458,7 @@ impl App {
             effort,
             review,
         } = settings;
-        let starting = self.attached(child) || self.requests.any_for(child);
+        let starting = self.agents.is_attached(child) || self.requests.any_for(child);
         if self.session(child)?.backend != backend && !self.is_configured(&backend) {
             return Err(AppError::UnknownBackend(backend));
         }
@@ -601,7 +601,7 @@ impl App {
         if !new_model && !new_effort {
             return Ok(());
         }
-        let attached = self.attached(child);
+        let attached = self.agents.is_attached(child);
         let mut model_sent = false;
         if let Some(value) = model.as_ref().filter(|_| new_model && attached) {
             model_sent = self.try_set_config(child, ConfigCategory::Model, value)?;

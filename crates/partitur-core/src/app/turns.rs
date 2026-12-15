@@ -1,6 +1,6 @@
 //! The state of each session's turn in this process: who started the running turn, whether
-//! the latest turn was stopped, the prompts Partitur deferred for the session and the line of
-//! settings that applied when a turn of it ended.
+//! the latest turn was stopped or ended as cancelled, the prompts Partitur deferred for the
+//! session and the line of settings that applied when a turn of it ended.
 //!
 //! A session gets an entry with the first change that records something for it: a turn
 //! [starts](Turns::started), a turn is [stopped](Turns::stopped) or
@@ -88,11 +88,15 @@ impl Turns {
             .and_then(|turn| turn.deferred.pop_front())
     }
 
-    /// Drops the prompts deferred for `session` that `drop` matches; the others keep their
-    /// order.
-    pub(super) fn drop_deferred(&mut self, session: &SessionId, drop: impl Fn(&Generated) -> bool) {
+    /// Drops the prompts deferred for `session` for which `matches` holds; the others keep
+    /// their order.
+    pub(super) fn drop_deferred(
+        &mut self,
+        session: &SessionId,
+        matches: impl Fn(&Generated) -> bool,
+    ) {
         if let Some(turn) = self.by_session.get_mut(session) {
-            turn.deferred.retain(|generated| !drop(generated));
+            turn.deferred.retain(|generated| !matches(generated));
         }
     }
 

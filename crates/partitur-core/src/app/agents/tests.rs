@@ -107,7 +107,7 @@ fn backend_switched_resets_as_closed_and_drops_the_options() {
 }
 
 #[test]
-fn the_resets_make_no_entry_for_an_unknown_session() {
+fn a_change_of_an_existing_entry_makes_none_for_an_unknown_session() {
     let mut agents = Agents::default();
     let session = SessionId::new();
     agents.closed(&session);
@@ -168,9 +168,20 @@ fn options_reported_replaces_the_options() {
 #[test]
 fn options_reported_drops_every_kept_value() {
     let (mut agents, session) = linked();
-    agents.options_reported(&session, vec![model("new", &["old", "new"])]);
+    agents.changed(&session, &ConfigId::new("effort"), &value("low"));
+    agents.options_reported(
+        &session,
+        vec![
+            model("new", &["old", "new"]),
+            effort("low", &["low", "high"]),
+        ],
+    );
     assert_eq!(
         agents.rejected(&session, &ConfigId::new("model"), &value("new")),
+        None
+    );
+    assert_eq!(
+        agents.rejected(&session, &ConfigId::new("effort"), &value("low")),
         None
     );
     assert_eq!(
@@ -240,12 +251,21 @@ fn rejected_of_the_current_value_restores_it_and_ends_the_change() {
         current(&agents, &session, &ConfigCategory::Model),
         value("old")
     );
+    assert_eq!(
+        agents.rejected(&session, &ConfigId::new("model"), &value("old")),
+        None,
+        "the change ended, so a second rejection of the restored value finds no kept value"
+    );
+    assert_eq!(
+        current(&agents, &session, &ConfigCategory::Model),
+        value("old")
+    );
     agents.changed(&session, &ConfigId::new("model"), &value("new"));
     agents.options_reported(&session, vec![model("new", &["old", "new"])]);
     assert_eq!(
         agents.rejected(&session, &ConfigId::new("model"), &value("new")),
         None,
-        "the change ended, so a second rejection finds no kept value"
+        "a report drops the kept value"
     );
 }
 

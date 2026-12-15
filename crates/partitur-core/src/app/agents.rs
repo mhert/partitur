@@ -113,8 +113,8 @@ impl Agents {
     }
 
     /// Records `value` as the current one of `session`'s option `option`, and keeps the value
-    /// the agent reported last for it unless one is kept already. Changes nothing when the
-    /// session has no such option.
+    /// the agent reported last for it unless one is kept already. Option ids are unique within
+    /// a session's options. Changes nothing when the session has no such option.
     pub(super) fn changed(
         &mut self,
         session: &SessionId,

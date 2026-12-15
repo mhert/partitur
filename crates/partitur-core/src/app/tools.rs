@@ -187,7 +187,7 @@ impl App {
             return Err(DELETED_SESSION);
         }
         match self.session(session) {
-            Ok(caller) if self.attached(session) => Ok(caller.tool_role()),
+            Ok(caller) if self.agents.is_attached(session) => Ok(caller.tool_role()),
             _ => Err(UNKNOWN_SESSION),
         }
     }

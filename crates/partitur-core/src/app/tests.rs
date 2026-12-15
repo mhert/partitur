@@ -3745,7 +3745,7 @@ fn no_second_load_goes_out_while_the_first_is_unanswered() {
         })
         .unwrap();
     answer_files(&mut fixture);
-    assert!(fixture.app.attached(&old.id));
+    assert!(fixture.app.agents.is_attached(&old.id));
     assert!(matches!(
         last_call(&fixture.backend),
         Call::Prompt { session, .. } if session == old.id
@@ -3989,7 +3989,7 @@ fn updates_for_a_session_this_process_never_opened_are_dropped() {
             .unwrap()
             .is_empty()
     );
-    assert!(!fixture.app.attached(&session));
+    assert!(!fixture.app.agents.is_attached(&session));
 }
 
 #[test]
@@ -5022,7 +5022,7 @@ fn a_late_creation_from_the_old_backend_delivers_no_prompt_after_a_switch() {
     answer_files(&mut fixture);
 
     assert_eq!(fixture.backend.calls().len(), calls);
-    assert!(!fixture.app.attached(&session));
+    assert!(!fixture.app.agents.is_attached(&session));
     assert_eq!(
         saved(&fixture.store, &project, &session).backend_session,
         None
@@ -5343,7 +5343,7 @@ fn a_session_being_created_still_receives_its_creation() {
         AgentUpdate::AgentText("hello".into()),
     );
 
-    assert!(fixture.app.attached(&session));
+    assert!(fixture.app.agents.is_attached(&session));
     assert_eq!(entries(&fixture.app), [Entry::Agent("hello".into())]);
     assert_eq!(
         fixture.app.session_view().unwrap().model.unwrap().current,
@@ -6498,7 +6498,7 @@ fn a_session_deleted_while_being_created_ignores_its_creation() {
     );
     assert_eq!(fixture.app.requests.len(), 0);
     assert!(fixture.app.nothing_queued());
-    assert!(!fixture.app.attached(&session));
+    assert!(!fixture.app.agents.is_attached(&session));
 }
 
 #[test]
@@ -6547,7 +6547,7 @@ fn deleting_a_session_leaves_what_others_wait_for() {
             config: Vec::new(),
         })
         .unwrap();
-    assert!(fixture.app.attached(&creating));
+    assert!(fixture.app.agents.is_attached(&creating));
 }
 
 // ---- Pins for the move of the session and project lists into a repository ----
