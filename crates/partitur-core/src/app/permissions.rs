@@ -147,7 +147,10 @@ impl Permissions {
     }
 
     /// Takes the request that waited for the files `request` off the waiting and the
-    /// resolving ones, to be decided; `None` when none waits for it.
+    /// resolving ones, to be decided; `None` when none waits for it. A request being resolved
+    /// always waits too: every insert into the resolving ones inserts into the waiting ones,
+    /// and every removal from the waiting ones removes from the resolving ones, so a request
+    /// resolving without waiting cannot arise.
     pub(super) fn resolved(&mut self, request: FilesRequestId) -> Option<Resolved> {
         let key = self
             .resolving

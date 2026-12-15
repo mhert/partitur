@@ -1,11 +1,12 @@
 //! What `App` keeps in memory about each session it has dealt with in this process, in one
 //! place. A [`LiveSession`] holds one session's transcript as far as it is loaded, the options
 //! its backend offers, whether it is attached, the prompts waiting for it, who started its
-//! turn, its background tasks, the prompts Partitur deferred for it, its unanswered option
-//! changes, its undecided proposals, the files its first prompt and its Env tab draw on,
-//! whether its latest turn was stopped and the settings that applied when a turn ended. A
-//! session without an entry has none of these: each field's empty value means the same as no
-//! entry.
+//! turn, its background tasks, the prompts Partitur deferred for it, whether the model change
+//! sent when it attached waits for the agent's answer, its unanswered option changes, its
+//! undecided proposals of children and of settings, the files its first prompt and its Env tab
+//! draw on and the read of them on its way, whether its latest turn was stopped and the
+//! settings that applied when a turn ended. A session without an entry has none of these: each
+//! field's empty value means the same as no entry.
 //!
 //! The permission requests waiting for an answer, with the status a session returns to once
 //! they are answered, and the unanswered backend requests are kept apart, in

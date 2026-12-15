@@ -12,9 +12,9 @@ use crate::ids::{RequestId, SessionId};
 /// What an unanswered backend request asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Request {
-    /// [`Backend::new_session`].
+    /// [`Backend::new_session`](crate::backend::Backend::new_session).
     Create,
-    /// [`Backend::load_session`].
+    /// [`Backend::load_session`](crate::backend::Backend::load_session).
     Load,
 }
 

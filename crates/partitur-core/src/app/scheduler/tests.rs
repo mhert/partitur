@@ -2418,6 +2418,22 @@ fn child_asks(app: &App, parent: &SessionId) -> Vec<(SessionId, u64, String)> {
         .collect()
 }
 
+/// The first title asked of the user for each session of `app` and each of `forgotten`, which
+/// `app` no longer knows, as `(session, title)`, for the sessions with one; read from the
+/// asked requests as they are kept, whether or not they still wait.
+fn asked_titles(app: &App, forgotten: &[&SessionId]) -> Vec<(SessionId, String)> {
+    app.sessions
+        .all()
+        .iter()
+        .map(|session| &session.id)
+        .chain(forgotten.iter().copied())
+        .filter_map(|session| {
+            let title = app.permissions.asked_title(session)?;
+            Some((session.clone(), title.to_owned()))
+        })
+        .collect()
+}
+
 #[test]
 fn child_permissions_lists_waiting_requests_of_children() {
     let Family {
@@ -2464,6 +2480,7 @@ fn child_permissions_lists_waiting_requests_of_children() {
         .unwrap();
     assert!(fixture.app.child_permissions(&parent).is_empty());
     assert_eq!(fixture.app.permissions.asked_of_all().count(), 0);
+    assert!(asked_titles(&fixture.app, &[]).is_empty());
 }
 
 #[test]
@@ -2540,6 +2557,10 @@ fn child_permissions_come_oldest_first_and_leave_once_settled() {
         [ask(&web, 1, "Edit web.rs")]
     );
     assert_eq!(fixture.app.permissions.asked_of_all().count(), 1);
+    assert_eq!(
+        asked_titles(&fixture.app, &[&api]),
+        [(web.clone(), "Edit web.rs".to_owned())]
+    );
 }
 
 /// A child of the family whose turn, started by its orchestrator, ended normally while its
@@ -2965,6 +2986,7 @@ fn a_request_answered_at_once_is_never_listed() {
 
     assert!(fixture.app.child_permissions(&parent).is_empty());
     assert_eq!(fixture.app.permissions.asked_of_all().count(), 0);
+    assert!(asked_titles(&fixture.app, &[]).is_empty());
 }
 
 #[test]

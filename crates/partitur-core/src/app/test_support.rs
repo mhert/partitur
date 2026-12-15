@@ -120,9 +120,11 @@ pub(crate) fn assert_nothing_stranded(app: &App) {
         waiting.is_empty(),
         "prompts still wait for their files: {waiting:?}; answer them with answer_files"
     );
-    let resolving: Vec<_> = app
-        .live
-        .keys()
+    // Every session the app knows, and every one it keeps a live entry for.
+    let mut sessions: Vec<&SessionId> = app.sessions.all().iter().map(|s| &s.id).collect();
+    sessions.extend(app.live.keys().filter(|id| app.sessions.get(id).is_none()));
+    let resolving: Vec<_> = sessions
+        .into_iter()
         .flat_map(|session| {
             app.permissions
                 .resolving_of(session)
