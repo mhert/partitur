@@ -3753,6 +3753,246 @@ fn no_second_load_goes_out_while_the_first_is_unanswered() {
 }
 
 #[test]
+fn a_create_answered_once_is_not_applied_again_by_a_duplicate_answer() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let session = fixture.app.new_session(project, Scope::Project).unwrap();
+    let (request, _, _) = new_session_request(&fixture.backend);
+    fixture.app.submit_prompt("go").unwrap();
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionCreated {
+            request,
+            session: session.clone(),
+            backend_session: BackendSessionId::new("first"),
+            config: Vec::new(),
+        })
+        .unwrap();
+    answer_files(&mut fixture);
+    let calls = fixture.backend.calls();
+
+    for event in [
+        BackendEvent::SessionCreated {
+            request,
+            session: session.clone(),
+            backend_session: BackendSessionId::new("second"),
+            config: Vec::new(),
+        },
+        BackendEvent::RequestFailed {
+            request,
+            session: session.clone(),
+            error: SessionFailure::RequestFailed("again".into()),
+        },
+    ] {
+        fixture.app.apply_event(event).unwrap();
+    }
+
+    assert_eq!(fixture.backend.calls(), calls);
+    assert_eq!(
+        fixture.app.session(&session).unwrap().backend_session,
+        Some(BackendSessionId::new("first"))
+    );
+    assert_eq!(status(&fixture.app), Status::Running);
+}
+
+#[test]
+fn a_load_answered_once_is_not_applied_again_by_a_duplicate_answer() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let old = stored_session(&project, "old", 1);
+    let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
+    select(&mut fixture.app, &fixture.store, old.id.clone());
+    fixture.app.submit_prompt("again").unwrap();
+    answer_files(&mut fixture);
+    let request = load_request(&fixture.backend);
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionLoaded {
+            request,
+            session: old.id.clone(),
+            config: Vec::new(),
+        })
+        .unwrap();
+    answer_files(&mut fixture);
+    let calls = fixture.backend.calls();
+
+    for event in [
+        BackendEvent::SessionLoaded {
+            request,
+            session: old.id.clone(),
+            config: vec![model_option()],
+        },
+        BackendEvent::RequestFailed {
+            request,
+            session: old.id.clone(),
+            error: SessionFailure::RequestFailed("again".into()),
+        },
+    ] {
+        fixture.app.apply_event(event).unwrap();
+    }
+
+    assert_eq!(fixture.backend.calls(), calls);
+    assert_eq!(fixture.app.session_view().unwrap().model, None);
+    assert_eq!(status(&fixture.app), Status::Running);
+}
+
+#[test]
+fn an_answered_load_does_not_block_the_next_load() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let old = stored_session(&project, "old", 1);
+    let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
+    select(&mut fixture.app, &fixture.store, old.id.clone());
+    fixture.app.submit_prompt("one").unwrap();
+    answer_files(&mut fixture);
+    let first = load_request(&fixture.backend);
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionLoaded {
+            request: first,
+            session: old.id.clone(),
+            config: Vec::new(),
+        })
+        .unwrap();
+    answer_files(&mut fixture);
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: old.id.clone(),
+            error: SessionFailure::AgentExited,
+        })
+        .unwrap();
+
+    fixture.app.submit_prompt("two").unwrap();
+    answer_files(&mut fixture);
+
+    let second = load_request(&fixture.backend);
+    assert_ne!(second, first);
+    assert!(matches!(
+        last_call(&fixture.backend),
+        Call::LoadSession { request, .. } if request == second
+    ));
+}
+
+#[test]
+fn a_status_remembered_before_a_cancelled_end_is_forgotten() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let session = prompted_session(&mut fixture, dir.path());
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::Failed("crashed".into()),
+    );
+    assert_eq!(status(&fixture.app), Status::Failed);
+    // Two requests outside a turn remember `Failed`; the agent refuses the first cancel.
+    send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
+    send(&mut fixture, &session, permission(2, &ALLOW_ONCE));
+    fixture.backend.fail_next_call();
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::TurnEnded(StopReason::Cancelled),
+    );
+    assert_eq!(status(&fixture.app), Status::Done);
+
+    send(&mut fixture, &session, permission(3, &ALLOW_ONCE));
+    fixture
+        .app
+        .answer_permission(session.clone(), PermissionId(3), None)
+        .unwrap();
+
+    assert_eq!(status(&fixture.app), Status::Done);
+}
+
+#[test]
+fn a_status_remembered_before_a_backend_switch_is_forgotten() {
+    let dir = project_dir(&["api", "web"]);
+    let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
+    let project = fixture.open(dir.path());
+    let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+    fixture.app.submit_prompt("go").unwrap();
+    answer_files(&mut fixture);
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(status(&fixture.app), Status::Done);
+    // An orchestrator's read waits for its paths to be resolved: the status stays `Done`
+    // and the session is not in a turn, so it can switch.
+    let mut request = permission_for(1, "Read main.rs", ToolKind::Read, None, &ALLOW_ONCE);
+    if let AgentUpdate::PermissionRequested { locations, .. } = &mut request {
+        locations.push(dir.path().join("api/src/main.rs"));
+    }
+    send(&mut fixture, &session, request);
+    assert_eq!(status(&fixture.app), Status::Done);
+
+    fixture
+        .app
+        .switch_backend(session.clone(), backend_id("b"))
+        .unwrap();
+    assert_eq!(status(&fixture.app), Status::Idle);
+    let (created, _, _) = new_session_request(&fixture.backend);
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionCreated {
+            request: created,
+            session: session.clone(),
+            backend_session: BackendSessionId::new("b-new"),
+            config: Vec::new(),
+        })
+        .unwrap();
+    answer_files(&mut fixture);
+    send(&mut fixture, &session, permission(2, &ALLOW_ONCE));
+    fixture
+        .app
+        .answer_permission(session.clone(), PermissionId(2), None)
+        .unwrap();
+
+    assert_eq!(status(&fixture.app), Status::Idle);
+}
+
+#[test]
+fn updates_for_a_session_this_process_never_opened_are_dropped() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let mut stored = stored_session(&project, "old", 1);
+    stored.status = Status::Done;
+    let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&stored)));
+    let session = stored.id.clone();
+    let before = fixture.app.session(&session).unwrap().status;
+    let saves = fixture.store.session_saves(&project.id);
+
+    for update in [
+        permission(1, &ALLOW_ONCE),
+        AgentUpdate::TurnStarted,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+        AgentUpdate::TurnEnded(StopReason::Cancelled),
+        AgentUpdate::Failed("crashed".into()),
+    ] {
+        send(&mut fixture, &session, update);
+    }
+    fixture
+        .app
+        .answer_permission(session.clone(), PermissionId(1), None)
+        .unwrap();
+
+    assert_eq!(fixture.app.session(&session).unwrap().status, before);
+    assert!(fixture.backend.calls().is_empty());
+    assert_eq!(fixture.store.session_saves(&project.id), saves);
+    assert!(
+        fixture
+            .store
+            .load_records(project.id.clone(), session.clone())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!fixture.app.attached(&session));
+}
+
+#[test]
 fn a_restored_model_is_reapplied_after_the_load_when_the_backend_differs() {
     let dir = project_dir(&[]);
     let project = discovered(dir.path());
