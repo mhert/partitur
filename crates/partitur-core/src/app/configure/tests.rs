@@ -2184,3 +2184,93 @@ fn syncing_the_rows_of_a_proposal_that_is_not_undecided_is_refused() {
         .sync_settings_rows(&SessionId::new(), &id, &rows);
     assert!(matches!(unknown, Err(AppError::UnknownSession(_))));
 }
+
+/// Starts a turn of the child as its orchestrator would and lets it end with `answer`, then
+/// ends the orchestrator's turn the result started.
+fn another_turn_ends(family: &mut Family, answer: &str) {
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    orchestrate(&mut family.fixture, &child);
+    end_with(&mut family.fixture, &child, answer);
+    send(
+        &mut family.fixture,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+}
+
+#[test]
+fn the_applied_line_goes_out_with_one_result_only() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    approved_mid_turn(&mut family, &settings("claude", Some("opus"), None));
+    end_with(&mut family.fixture, &child, "Endpoint added.");
+    assert!(
+        last_prompt(&family.fixture.backend, &parent).contains("\nsettings applied: "),
+        "the first result names the settings"
+    );
+    send(
+        &mut family.fixture,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+
+    another_turn_ends(&mut family, "Tests added.");
+
+    let second = last_prompt(&family.fixture.backend, &parent);
+    assert!(second.ends_with("Tests added."), "{second}");
+    assert!(!second.contains("settings applied"), "{second}");
+}
+
+#[test]
+fn a_result_that_could_not_go_out_leaves_the_applied_line_for_the_next_one() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    approved_mid_turn(&mut family, &settings("claude", Some("opus"), None));
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::AgentText("Endpoint added.".into()),
+    );
+    // The settings go to the child first; the result to the parent cannot be queued.
+    family.fixture.backend.fail_call_after(1);
+
+    let failed = family.fixture.app.apply_event(BackendEvent::Update {
+        session: child.clone(),
+        update: AgentUpdate::TurnEnded(StopReason::EndTurn),
+    });
+
+    assert!(matches!(failed, Err(AppError::Backend(_))), "{failed:?}");
+
+    another_turn_ends(&mut family, "Tests added.");
+
+    let result = last_prompt(&family.fixture.backend, &parent);
+    assert!(
+        result.contains("\nsettings applied: claude · opus · agent default · review none\n")
+            && result.ends_with("Tests added."),
+        "{result}"
+    );
+}
+
+#[test]
+fn deleting_a_family_forgets_the_line_of_applied_settings_its_child_kept() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    orchestrate(&mut family.fixture, &child);
+    open_review(&mut family);
+    let opus = ChildSettings {
+        review: ReviewMode::EachUnit,
+        ..settings("claude", Some("opus"), Some("high"))
+    };
+    approved_mid_turn(&mut family, &opus);
+    // The review holds the result back, so the line waits for the next one.
+    end_with(&mut family.fixture, &child, "Committed.");
+    let before = prompts(&family.fixture.backend, &parent).len();
+
+    assert!(family.fixture.app.holds_anything_for(&child));
+
+    family.fixture.app.delete(parent.clone(), &[]).unwrap();
+
+    assert!(!family.fixture.app.holds_anything_for(&child));
+    assert!(!family.fixture.app.holds_anything_for(&parent));
+    assert_eq!(prompts(&family.fixture.backend, &parent).len(), before);
+}

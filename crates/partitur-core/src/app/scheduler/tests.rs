@@ -3091,3 +3091,148 @@ fn dismissing_a_question_while_a_permission_waits_sends_nothing() {
     assert_eq!(prompts(&fixture.backend, &child), ["Add the endpoint"]);
     assert_eq!(deferred(&fixture.app, &child), 1);
 }
+
+#[test]
+fn a_turn_end_without_a_started_turn_reports_the_user_after_the_origin_went_out() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    finish(&mut fixture, &child, "started");
+    assert_eq!(
+        last_prompt(&fixture.backend, &parent),
+        result_text(
+            &child,
+            TurnOrigin::Orchestrator,
+            &ChildOutcome::Ended(StopReason::EndTurn),
+            "started"
+        )
+    );
+    send(
+        &mut fixture,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+
+    // The origin went to the first report; no turn was started since.
+    send(
+        &mut fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+
+    assert_eq!(
+        last_prompt(&fixture.backend, &parent),
+        result_text(
+            &child,
+            TurnOrigin::User,
+            &ChildOutcome::Ended(StopReason::EndTurn),
+            "started"
+        )
+    );
+}
+
+#[test]
+fn a_newer_proposal_takes_the_place_of_the_one_it_replaces() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let web = attached_child(&mut fixture, &project, &parent, "web", "Web page");
+    busy(&mut fixture, &parent);
+
+    call_propose_title(&mut fixture, &child, "First").unwrap();
+    call_propose_title(&mut fixture, &web, "Login page").unwrap();
+    call_propose_title(&mut fixture, &child, "Second").unwrap();
+    for _ in 0..2 {
+        send(
+            &mut fixture,
+            &parent,
+            AgentUpdate::TurnEnded(StopReason::EndTurn),
+        );
+    }
+
+    let sent = prompts(&fixture.backend, &parent);
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(sent[1], proposal_text(&child, "Second", false));
+    assert!(sent[2].contains("Login page"), "{}", sent[2]);
+}
+
+#[test]
+fn a_stopped_turn_holds_back_the_deferred_prompts_only_until_a_turn_ends_otherwise() {
+    let Family {
+        mut fixture, child, ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    orchestrate(&mut fixture, &child);
+    send(
+        &mut fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::Cancelled),
+    );
+    assert_eq!(prompts(&fixture.backend, &child).len(), 1);
+
+    // The agent starts a turn of its own; a request of it outlasts its end.
+    send(&mut fixture, &child, AgentUpdate::TurnStarted);
+    send(&mut fixture, &child, asking(1, "Read api.rs"));
+    send(
+        &mut fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(prompts(&fixture.backend, &child).len(), 1);
+    fixture
+        .app
+        .answer_permission(child.clone(), PermissionId(1), None)
+        .unwrap();
+
+    assert_eq!(prompts(&fixture.backend, &child).len(), 2);
+}
+
+#[test]
+fn deleting_a_family_forgets_the_turn_of_its_child_and_the_prompts_deferred_for_it() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    orchestrate(&mut fixture, &child);
+    assert!(fixture.app.holds_anything_for(&child));
+
+    fixture.app.delete(parent.clone(), &[]).unwrap();
+
+    assert!(!fixture.app.holds_anything_for(&child));
+    assert!(!fixture.app.holds_anything_for(&parent));
+    assert!(fixture.app.nothing_deferred());
+}
+
+#[test]
+fn deleting_a_family_after_a_stopped_turn_forgets_what_waited_behind_it() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    orchestrate(&mut fixture, &child);
+    send(
+        &mut fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::Cancelled),
+    );
+    assert!(fixture.app.holds_anything_for(&child));
+
+    fixture.app.delete(parent.clone(), &[]).unwrap();
+
+    assert!(!fixture.app.holds_anything_for(&child));
+    assert!(!fixture.app.holds_anything_for(&parent));
+    assert!(fixture.app.nothing_deferred());
+}

@@ -15,8 +15,8 @@ use super::*;
 use crate::app::test_support::select;
 use crate::app::test_support::{
     Fixture, app_on, backend_id, backends_a_and_b, closed, fixture, fixture_on, fixture_with,
-    new_session_request, next_git_id, only_request, project_dir, rejected, saved, send, store_with,
-    stored_session, tree_node,
+    new_session_request, next_git_id, only_request, project_dir, prompts, rejected, saved, send,
+    store_with, stored_session, tree_node,
 };
 use crate::app::test_support::{answer_files, disk_chain, disk_preamble};
 use crate::archive::Archived;
@@ -9755,4 +9755,365 @@ fn a_damaged_history_is_reported_as_a_store_error() {
         "/data/s/history.jsonl is corrupt: 2 lines could not be read and were skipped; \
          the rest of the history is shown"
     );
+}
+
+/// A stored session that took part in an earlier conversation, so its prompts carry no
+/// instructions and wait for no context.
+fn stored_with_instructions(
+    project: &Project,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Session {
+    let mut old = stored_session(project, "old", 1);
+    old.instructions_injected = true;
+    old.model = model.map(ConfigValueId::new);
+    old.effort = effort.map(ConfigValueId::new);
+    old
+}
+
+/// The model change that goes out when `old` attaches to an agent that starts on `sonnet`,
+/// after the user prompted `old` with `again`.
+fn attached_with_a_model_change_on_its_way(old: &Session, project: &Project) -> Fixture {
+    let mut fixture = fixture_with(store_with(project, std::slice::from_ref(old)));
+    select(&mut fixture.app, &fixture.store, old.id.clone());
+    fixture.app.submit_prompt("again").unwrap();
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionLoaded {
+            request: load_request(&fixture.backend),
+            session: old.id.clone(),
+            config: agent_options("sonnet"),
+        })
+        .unwrap();
+    fixture
+}
+
+#[test]
+fn prompts_that_waited_for_the_history_go_out_oldest_first() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let old = stored_with_instructions(&project, None, None);
+    let store = MemoryStore::held();
+    store.save_projects(std::slice::from_ref(&project)).unwrap();
+    store
+        .save_sessions(project.id.clone(), std::slice::from_ref(&old))
+        .unwrap();
+    let mut fixture = fixture_with(store);
+    fixture.app.select_session(old.id.clone()).unwrap();
+    fixture.app.submit_prompt("first").unwrap();
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionLoaded {
+            request: load_request(&fixture.backend),
+            session: old.id.clone(),
+            config: Vec::new(),
+        })
+        .unwrap();
+    // The agent's own turn ends while the history is still on its way: the session takes
+    // a second prompt, which waits behind the first.
+    send(
+        &mut fixture,
+        &old.id,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    fixture.app.submit_prompt("second").unwrap();
+    assert!(prompts(&fixture.backend, &old.id).is_empty());
+
+    fixture.store.release();
+    let errors = apply_store(&mut fixture.app, &fixture.store);
+
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(prompts(&fixture.backend, &old.id), ["first", "second"]);
+}
+
+#[test]
+fn a_prompt_waits_on_attach_for_the_model_change_that_goes_out() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let old = stored_with_instructions(&project, Some("opus"), Some("xhigh"));
+    let mut fixture = attached_with_a_model_change_on_its_way(&old, &project);
+
+    assert_eq!(
+        fixture.backend.calls()[1..],
+        [set_call(&old.id, "model", "opus")]
+    );
+    send(
+        &mut fixture,
+        &old.id,
+        AgentUpdate::ConfigOptions(agent_options("opus")),
+    );
+    assert_eq!(
+        fixture.backend.calls()[2..],
+        [
+            set_call(&old.id, "effort", "xhigh"),
+            prompt_call(&old.id, "again")
+        ]
+    );
+}
+
+#[test]
+fn a_model_change_left_on_its_way_by_a_closed_connection_does_not_hold_the_next_attach() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let old = stored_with_instructions(&project, Some("opus"), Some("xhigh"));
+    let mut fixture = attached_with_a_model_change_on_its_way(&old, &project);
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: old.id.clone(),
+            error: SessionFailure::AgentExited,
+        })
+        .unwrap();
+    assert!(prompts(&fixture.backend, &old.id).is_empty());
+
+    fixture.app.submit_prompt("once more").unwrap();
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionLoaded {
+            request: load_request(&fixture.backend),
+            session: old.id.clone(),
+            config: agent_options("opus"),
+        })
+        .unwrap();
+
+    // The agent already runs the recorded model, so nothing waits for its answer.
+    assert_eq!(
+        last_call(&fixture.backend),
+        prompt_call(&old.id, "once more")
+    );
+}
+
+#[test]
+fn the_effort_the_new_model_reports_is_recorded_when_none_was_recorded() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let old = stored_with_instructions(&project, Some("opus"), None);
+    let mut fixture = attached_with_a_model_change_on_its_way(&old, &project);
+    assert_eq!(
+        fixture.backend.calls()[1..],
+        [set_call(&old.id, "model", "opus")]
+    );
+
+    send(
+        &mut fixture,
+        &old.id,
+        AgentUpdate::ConfigOptions(agent_options("opus")),
+    );
+
+    assert_eq!(
+        saved(&fixture.store, &project.id, &old.id).effort,
+        Some(ConfigValueId::new("high"))
+    );
+    assert_eq!(last_call(&fixture.backend), prompt_call(&old.id, "again"));
+}
+
+/// A session created with the options of a Sonnet agent, selected and prompted with `go`,
+/// whose turn ended.
+fn done_with_options() -> (TempDir, Fixture, ProjectId, SessionId) {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let session = created_session(
+        &mut fixture,
+        &project,
+        Scope::Project,
+        agent_options("sonnet"),
+    );
+    fixture.app.submit_prompt("go").unwrap();
+    answer_files(&mut fixture);
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    (dir, fixture, project, session)
+}
+
+#[test]
+fn a_closed_connection_keeps_the_options_the_session_offers() {
+    let (_dir, mut fixture, _project, session) = done_with_options();
+
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: session.clone(),
+            error: SessionFailure::AgentExited,
+        })
+        .unwrap();
+
+    fixture
+        .app
+        .set_model(session.clone(), ConfigValueId::new("opus"))
+        .unwrap();
+    assert_eq!(
+        last_call(&fixture.backend),
+        set_call(&session, "model", "opus")
+    );
+    assert_eq!(
+        fixture.app.session_view().unwrap().model.unwrap().current,
+        ConfigValueId::new("opus")
+    );
+}
+
+#[test]
+fn a_failed_create_keeps_the_options_the_session_offers() {
+    let (_dir, mut fixture, _project, session) = done_with_options();
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: session.clone(),
+            error: SessionFailure::AgentExited,
+        })
+        .unwrap();
+    fixture.app.submit_prompt("again").unwrap();
+    answer_files(&mut fixture);
+    // The stored backend session no longer loads, so a new one is created, which fails too.
+    fixture
+        .app
+        .apply_event(BackendEvent::RequestFailed {
+            request: load_request(&fixture.backend),
+            session: session.clone(),
+            error: SessionFailure::RequestFailed("session not found".into()),
+        })
+        .unwrap();
+    let (request, created, _) = new_session_request(&fixture.backend);
+    assert_eq!(created, session);
+
+    fixture
+        .app
+        .apply_event(BackendEvent::RequestFailed {
+            request,
+            session: session.clone(),
+            error: SessionFailure::RequestFailed("no agent".into()),
+        })
+        .unwrap();
+
+    assert_eq!(status(&fixture.app), Status::Failed);
+    fixture
+        .app
+        .set_model(session.clone(), ConfigValueId::new("opus"))
+        .unwrap();
+    assert_eq!(
+        last_call(&fixture.backend),
+        set_call(&session, "model", "opus")
+    );
+}
+
+#[test]
+fn a_session_the_agent_never_reported_options_for_answers_no_such_config() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let old = stored_session(&project, "old", 1);
+    let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
+    select(&mut fixture.app, &fixture.store, old.id.clone());
+
+    let refused = fixture
+        .app
+        .set_model(old.id.clone(), ConfigValueId::new("opus"));
+    let refused_effort = fixture
+        .app
+        .set_effort(old.id.clone(), ConfigValueId::new("high"));
+
+    assert!(matches!(
+        refused,
+        Err(AppError::NoSuchConfig(ConfigCategory::Model))
+    ));
+    assert!(matches!(
+        refused_effort,
+        Err(AppError::NoSuchConfig(ConfigCategory::Effort))
+    ));
+    assert!(fixture.backend.calls().is_empty());
+}
+
+#[test]
+fn a_change_the_backend_cannot_queue_leaves_the_option_and_what_the_agent_reported() {
+    let (_dir, mut fixture, project, session) = resumed_on_sonnet("sonnet", "high");
+    fixture.backend.fail_next_call();
+
+    let refused = fixture
+        .app
+        .set_model(session.clone(), ConfigValueId::new("opus"));
+
+    assert!(matches!(refused, Err(AppError::Backend(_))));
+    assert_eq!(
+        fixture.app.session_view().unwrap().model.unwrap().current,
+        ConfigValueId::new("sonnet")
+    );
+    assert_eq!(
+        saved(&fixture.store, &project, &session).model,
+        Some(ConfigValueId::new("sonnet"))
+    );
+    // A rejection of the refused pick finds no change to undo.
+    send(&mut fixture, &session, rejected("model", "opus"));
+    assert_eq!(
+        fixture.app.session_view().unwrap().model.unwrap().current,
+        ConfigValueId::new("sonnet")
+    );
+}
+
+#[test]
+fn deleting_a_session_forgets_what_it_kept_of_its_agent() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let session = created_session(
+        &mut fixture,
+        &project,
+        Scope::Project,
+        agent_options("sonnet"),
+    );
+    fixture.app.submit_prompt("go").unwrap();
+    answer_files(&mut fixture);
+    send(&mut fixture, &session, AgentUpdate::RunningBackground(2));
+    fixture
+        .app
+        .set_model(session.clone(), ConfigValueId::new("opus"))
+        .unwrap();
+    assert!(fixture.app.holds_anything_for(&session));
+
+    fixture.app.delete(session.clone(), &[]).unwrap();
+
+    assert!(!fixture.app.holds_anything_for(&session));
+    // What the agent still reports about the deleted session is ignored.
+    for update in [
+        AgentUpdate::RunningBackground(1),
+        AgentUpdate::TurnStarted,
+        AgentUpdate::ConfigOptions(agent_options("opus")),
+    ] {
+        let _ = fixture.app.apply_event(BackendEvent::Update {
+            session: session.clone(),
+            update,
+        });
+    }
+    let _ = fixture.app.apply_event(BackendEvent::SessionClosed {
+        session: session.clone(),
+        error: SessionFailure::AgentExited,
+    });
+    assert!(!fixture.app.holds_anything_for(&session));
+}
+
+#[test]
+fn deleting_a_session_drops_the_prompt_waiting_for_its_agent() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let session = fixture
+        .app
+        .new_session(project.clone(), Scope::Project)
+        .unwrap();
+    fixture.app.submit_prompt("go").unwrap();
+    assert!(fixture.app.holds_anything_for(&session));
+
+    fixture.app.delete(session.clone(), &[]).unwrap();
+
+    assert!(!fixture.app.holds_anything_for(&session));
+    let (request, _, _) = new_session_request(&fixture.backend);
+    let _ = fixture.app.apply_event(BackendEvent::SessionCreated {
+        request,
+        session: session.clone(),
+        backend_session: BackendSessionId::new("late"),
+        config: agent_options("sonnet"),
+    });
+    assert!(!fixture.app.holds_anything_for(&session));
+    assert!(prompts(&fixture.backend, &session).is_empty());
 }
