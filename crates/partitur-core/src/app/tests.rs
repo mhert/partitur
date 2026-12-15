@@ -6123,6 +6123,879 @@ fn deleting_a_session_leaves_what_others_wait_for() {
     assert!(fixture.app.attached(&creating));
 }
 
+// ---- Pins for the move of the session and project lists into a repository ----
+//
+// They observe the order of the lists through what the store saved and the tree shows, the
+// families through the order in which a delete closes and an archive stops sessions, and the
+// saves through the store's count of saved session lists. None of them reads the lists of
+// `App` itself.
+
+/// A session of `project` in `scope` that is attached and titled `title`.
+fn titled(fixture: &mut Fixture, project: &ProjectId, scope: Scope, title: &str) -> SessionId {
+    let session = crate::app::test_support::attached_session(fixture, project, scope);
+    fixture.app.rename_session(session.clone(), title).unwrap();
+    session
+}
+
+/// An attached top-level session of `project` working in `web`, titled `title`.
+fn plain_titled(fixture: &mut Fixture, project: &ProjectId, title: &str) -> SessionId {
+    let web = Scope::Repository(RepositoryId::try_from("web").unwrap());
+    titled(fixture, project, web, title)
+}
+
+/// An attached orchestrator of `project`, titled `title`.
+fn orchestrator_titled(fixture: &mut Fixture, project: &ProjectId, title: &str) -> SessionId {
+    titled(fixture, project, Scope::Project, title)
+}
+
+/// An attached child of `parent` working in `api`, titled `title`.
+fn child_titled(
+    fixture: &mut Fixture,
+    project: &ProjectId,
+    parent: &SessionId,
+    title: &str,
+) -> SessionId {
+    crate::app::test_support::attached_child(fixture, project, parent, "api", title)
+}
+
+/// The titles of the sessions of `project` as the store holds them, in saved order.
+fn stored_titles(store: &MemoryStore, project: &ProjectId) -> Vec<String> {
+    store
+        .load_sessions(project.clone())
+        .unwrap()
+        .into_iter()
+        .map(|session| session.title)
+        .collect()
+}
+
+/// The titles of the sessions of `project` the store holds as archived, in saved order.
+fn stored_archived_titles(store: &MemoryStore, project: &ProjectId) -> Vec<String> {
+    store
+        .load_sessions(project.clone())
+        .unwrap()
+        .into_iter()
+        .filter(|session| session.archived.is_some())
+        .map(|session| session.title)
+        .collect()
+}
+
+/// The titles of the live sessions of `project` in the tree, each followed by its children.
+fn tree_titles(app: &App, project: &ProjectId) -> Vec<String> {
+    fn walk(nodes: &[SessionNode], titles: &mut Vec<String>) {
+        for node in nodes {
+            titles.push(node.title.clone());
+            walk(&node.children, titles);
+        }
+    }
+    let tree = app.tree();
+    let node = tree
+        .projects
+        .iter()
+        .find(|node| &node.id == project)
+        .unwrap();
+    let mut titles = Vec::new();
+    walk(&node.sessions, &mut titles);
+    titles
+}
+
+/// The titles of the archived sessions of `project` in the tree, each followed by its children.
+fn tree_archived_titles(app: &App, project: &ProjectId) -> Vec<String> {
+    fn walk(nodes: &[SessionNode], titles: &mut Vec<String>) {
+        for node in nodes {
+            titles.push(node.title.clone());
+            walk(&node.children, titles);
+        }
+    }
+    let tree = app.tree();
+    let node = tree
+        .projects
+        .iter()
+        .find(|node| &node.id == project)
+        .unwrap();
+    let mut titles = Vec::new();
+    walk(&node.archived, &mut titles);
+    titles
+}
+
+fn strings(titles: &[&str]) -> Vec<String> {
+    titles.iter().map(|title| (*title).to_owned()).collect()
+}
+
+/// A project of two repositories, `api` and `web`, with the sessions "A" (an orchestrator),
+/// "a1" (its child), "p1", "B" (an orchestrator), "b1" (its child), "p2", "C" (an
+/// orchestrator) and "c1" (its child), added in that order, and another project with one
+/// session "other".
+struct Crowd {
+    dirs: (TempDir, TempDir),
+    fixture: Fixture,
+    project: ProjectId,
+    elsewhere: ProjectId,
+    sessions: Vec<(&'static str, SessionId)>,
+}
+
+impl Crowd {
+    fn new() -> Self {
+        let (dir, other_dir) = (project_dir(&["api", "web"]), project_dir(&["api", "web"]));
+        let mut fixture = fixture();
+        let elsewhere = fixture.open(other_dir.path());
+        plain_titled(&mut fixture, &elsewhere, "other");
+        let project = fixture.open(dir.path());
+        let mut sessions = Vec::new();
+        let a = orchestrator_titled(&mut fixture, &project, "A");
+        sessions.push(("a1", child_titled(&mut fixture, &project, &a, "a1")));
+        sessions.push(("A", a));
+        sessions.push(("p1", plain_titled(&mut fixture, &project, "p1")));
+        let b = orchestrator_titled(&mut fixture, &project, "B");
+        sessions.push(("b1", child_titled(&mut fixture, &project, &b, "b1")));
+        sessions.push(("B", b));
+        sessions.push(("p2", plain_titled(&mut fixture, &project, "p2")));
+        let c = orchestrator_titled(&mut fixture, &project, "C");
+        sessions.push(("c1", child_titled(&mut fixture, &project, &c, "c1")));
+        sessions.push(("C", c));
+        Self {
+            dirs: (dir, other_dir),
+            fixture,
+            project,
+            elsewhere,
+            sessions,
+        }
+    }
+
+    fn id(&self, title: &str) -> SessionId {
+        self.sessions
+            .iter()
+            .find(|(known, _)| *known == title)
+            .map(|(_, id)| id.clone())
+            .unwrap()
+    }
+
+    fn stored(&self) -> Vec<String> {
+        stored_titles(&self.fixture.store, &self.project)
+    }
+
+    fn saves(&self) -> usize {
+        self.fixture.store.session_saves(&self.project)
+    }
+
+    fn saves_elsewhere(&self) -> usize {
+        self.fixture.store.session_saves(&self.elsewhere)
+    }
+}
+
+#[test]
+fn the_sessions_of_a_project_keep_their_order_after_families_at_every_place_are_deleted() {
+    let mut crowd = Crowd::new();
+    let all = ["A", "a1", "p1", "B", "b1", "p2", "C", "c1"];
+    assert_eq!(crowd.stored(), strings(&all));
+    let before = tree_titles(&crowd.fixture.app, &crowd.project);
+    // All of them were last active at the same time, so the later one is shown first.
+    assert_eq!(
+        before,
+        strings(&["C", "c1", "p2", "B", "b1", "p1", "A", "a1"])
+    );
+    let elsewhere = crowd.saves_elsewhere();
+
+    // The family in the middle: one save, without it, in the order of adding.
+    let saves = crowd.saves();
+    crowd.fixture.app.delete(crowd.id("B"), &[]).unwrap();
+    assert_eq!(crowd.saves(), saves + 1);
+    assert_eq!(crowd.stored(), strings(&["A", "a1", "p1", "p2", "C", "c1"]));
+    let kept: Vec<String> = before
+        .iter()
+        .filter(|title| !["B", "b1"].contains(&title.as_str()))
+        .cloned()
+        .collect();
+    assert_eq!(tree_titles(&crowd.fixture.app, &crowd.project), kept);
+
+    // A session that stood behind the removed ones is found and changed in place.
+    let saves = crowd.saves();
+    crowd
+        .fixture
+        .app
+        .rename_session(crowd.id("p2"), "p2 renamed")
+        .unwrap();
+    assert_eq!(crowd.saves(), saves + 1);
+    assert_eq!(
+        crowd.stored(),
+        strings(&["A", "a1", "p1", "p2 renamed", "C", "c1"])
+    );
+    let saves = crowd.saves();
+    crowd.fixture.app.toggle_children(crowd.id("C")).unwrap();
+    assert_eq!(crowd.saves(), saves + 1);
+    let saved_c = saved(&crowd.fixture.store, &crowd.project, &crowd.id("C"));
+    assert_eq!(saved_c.children, Fold::Open);
+    assert_eq!(crowd.stored().len(), 6);
+
+    // The family at the start.
+    let saves = crowd.saves();
+    crowd.fixture.app.delete(crowd.id("A"), &[]).unwrap();
+    assert_eq!(crowd.saves(), saves + 1);
+    assert_eq!(crowd.stored(), strings(&["p1", "p2 renamed", "C", "c1"]));
+    let saves = crowd.saves();
+    crowd
+        .fixture
+        .app
+        .rename_session(crowd.id("c1"), "c1 renamed")
+        .unwrap();
+    assert_eq!(crowd.saves(), saves + 1);
+    assert_eq!(
+        crowd.stored(),
+        strings(&["p1", "p2 renamed", "C", "c1 renamed"])
+    );
+
+    // The family at the end.
+    let saves = crowd.saves();
+    crowd.fixture.app.delete(crowd.id("C"), &[]).unwrap();
+    assert_eq!(crowd.saves(), saves + 1);
+    assert_eq!(crowd.stored(), strings(&["p1", "p2 renamed"]));
+    crowd
+        .fixture
+        .app
+        .rename_session(crowd.id("p2"), "p2 again")
+        .unwrap();
+    assert_eq!(crowd.stored(), strings(&["p1", "p2 again"]));
+
+    // A session added afterwards is found and saved last.
+    let added = crowd
+        .fixture
+        .app
+        .new_session(crowd.project.clone(), Scope::Project)
+        .unwrap();
+    assert_eq!(crowd.stored().len(), 3);
+    assert_eq!(
+        crowd.stored().last().map(String::as_str),
+        Some(NEW_SESSION_TITLE)
+    );
+    let saves = crowd.saves();
+    crowd
+        .fixture
+        .app
+        .rename_session(added.clone(), "added")
+        .unwrap();
+    assert_eq!(crowd.saves(), saves + 1);
+    assert_eq!(crowd.stored(), strings(&["p1", "p2 again", "added"]));
+    let tree = tree_titles(&crowd.fixture.app, &crowd.project);
+    assert_eq!(tree.len(), 3);
+    assert!(tree.contains(&"added".to_owned()));
+
+    // The other project saw none of it.
+    assert_eq!(crowd.saves_elsewhere(), elsewhere);
+    assert_eq!(
+        stored_titles(&crowd.fixture.store, &crowd.elsewhere),
+        strings(&["other"])
+    );
+}
+
+#[test]
+fn a_deleted_session_is_unknown_to_every_way_of_asking_for_it() {
+    let mut crowd = Crowd::new();
+    crowd.fixture.app.delete(crowd.id("A"), &[]).unwrap();
+    let saves = crowd.saves();
+
+    for title in ["A", "a1"] {
+        let gone = crowd.id(title);
+        let app = &mut crowd.fixture.app;
+        assert!(matches!(
+            app.rename_session(gone.clone(), "x"),
+            Err(AppError::UnknownSession(id)) if id == gone
+        ));
+        assert!(matches!(
+            app.toggle_children(gone.clone()),
+            Err(AppError::UnknownSession(id)) if id == gone
+        ));
+        assert!(matches!(
+            app.select_session(gone.clone()),
+            Err(AppError::UnknownSession(id)) if id == gone
+        ));
+        assert!(matches!(
+            app.archive(gone.clone()),
+            Err(AppError::UnknownSession(id)) if id == gone
+        ));
+        assert!(matches!(
+            app.restore(gone.clone()),
+            Err(AppError::UnknownSession(id)) if id == gone
+        ));
+        assert!(matches!(
+            app.delete(gone.clone(), &[]),
+            Err(AppError::UnknownSession(id)) if id == gone
+        ));
+    }
+
+    assert_eq!(crowd.saves(), saves);
+    assert_eq!(crowd.stored(), strings(&["p1", "B", "b1", "p2", "C", "c1"]));
+}
+
+#[test]
+fn archiving_and_restoring_keep_the_order_and_save_once_each() {
+    let mut crowd = Crowd::new();
+    let all = strings(&["A", "a1", "p1", "B", "b1", "p2", "C", "c1"]);
+    let live = tree_titles(&crowd.fixture.app, &crowd.project);
+    let elsewhere = crowd.saves_elsewhere();
+
+    let saves = crowd.saves();
+    crowd.fixture.app.archive(crowd.id("B")).unwrap();
+    assert_eq!(crowd.saves(), saves + 1);
+    assert_eq!(crowd.stored(), all);
+    assert_eq!(
+        stored_archived_titles(&crowd.fixture.store, &crowd.project),
+        strings(&["B", "b1"])
+    );
+    assert_eq!(
+        tree_archived_titles(&crowd.fixture.app, &crowd.project),
+        strings(&["B", "b1"])
+    );
+    let still_live: Vec<String> = live
+        .iter()
+        .filter(|title| !["B", "b1"].contains(&title.as_str()))
+        .cloned()
+        .collect();
+    assert_eq!(tree_titles(&crowd.fixture.app, &crowd.project), still_live);
+
+    // Something added while the family is archived goes last.
+    let added = plain_titled(&mut crowd.fixture, &crowd.project, "added");
+    let mut with_added = all.clone();
+    with_added.push("added".to_owned());
+    assert_eq!(crowd.stored(), with_added);
+
+    let saves = crowd.saves();
+    crowd.fixture.app.restore(crowd.id("B")).unwrap();
+    assert_eq!(crowd.saves(), saves + 1);
+    assert_eq!(crowd.stored(), with_added);
+    assert!(stored_archived_titles(&crowd.fixture.store, &crowd.project).is_empty());
+    assert!(tree_archived_titles(&crowd.fixture.app, &crowd.project).is_empty());
+    let mut live_again = live.clone();
+    live_again.push("added".to_owned());
+    let mut shown = tree_titles(&crowd.fixture.app, &crowd.project);
+    shown.sort();
+    live_again.sort();
+    assert_eq!(shown, live_again);
+
+    // A session behind the restored family is still found.
+    crowd
+        .fixture
+        .app
+        .rename_session(added, "added too")
+        .unwrap();
+    assert_eq!(crowd.stored().last().map(String::as_str), Some("added too"));
+
+    // The family at the start, then a delete of the one archived.
+    crowd.fixture.app.archive(crowd.id("A")).unwrap();
+    assert_eq!(
+        stored_archived_titles(&crowd.fixture.store, &crowd.project),
+        strings(&["A", "a1"])
+    );
+    crowd.fixture.app.delete(crowd.id("A"), &[]).unwrap();
+    assert_eq!(
+        crowd.stored(),
+        strings(&["p1", "B", "b1", "p2", "C", "c1", "added too"])
+    );
+    assert_eq!(crowd.saves_elsewhere(), elsewhere);
+}
+
+/// A project of two repositories with the orchestrators "A" and "B", the plain sessions "p1"
+/// and "p2" and the children below them added interleaved, in this order of adding:
+/// A, p1, a1, B, a2, b1, a2g (a child of a2), p2, a1g (a child of a1).
+struct Tangle {
+    _dir: TempDir,
+    fixture: Fixture,
+    project: ProjectId,
+    sessions: Vec<(&'static str, SessionId)>,
+}
+
+impl Tangle {
+    fn new() -> Self {
+        let dir = project_dir(&["api", "web"]);
+        let mut fixture = fixture();
+        let project = fixture.open(dir.path());
+        let mut sessions = Vec::new();
+        let a = orchestrator_titled(&mut fixture, &project, "A");
+        sessions.push(("p1", plain_titled(&mut fixture, &project, "p1")));
+        let a1 = child_titled(&mut fixture, &project, &a, "a1");
+        let b = orchestrator_titled(&mut fixture, &project, "B");
+        let a2 = child_titled(&mut fixture, &project, &a, "a2");
+        sessions.push(("b1", child_titled(&mut fixture, &project, &b, "b1")));
+        sessions.push(("a2g", child_titled(&mut fixture, &project, &a2, "a2g")));
+        sessions.push(("p2", plain_titled(&mut fixture, &project, "p2")));
+        sessions.push(("a1g", child_titled(&mut fixture, &project, &a1, "a1g")));
+        sessions.extend([("A", a), ("a1", a1), ("B", b), ("a2", a2)]);
+        Self {
+            _dir: dir,
+            fixture,
+            project,
+            sessions,
+        }
+    }
+
+    fn id(&self, title: &str) -> SessionId {
+        self.sessions
+            .iter()
+            .find(|(known, _)| *known == title)
+            .map(|(_, id)| id.clone())
+            .unwrap()
+    }
+
+    /// The ids of `titles`, in that order.
+    fn ids(&self, titles: &[&str]) -> Vec<SessionId> {
+        titles.iter().map(|title| self.id(title)).collect()
+    }
+
+    /// Lets the session run a turn, so that an archive has to stop it.
+    fn run(&mut self, title: &str) {
+        let session = self.id(title);
+        self.fixture.app.select_session(session).unwrap();
+        self.fixture.app.submit_prompt("go").unwrap();
+        answer_files(&mut self.fixture);
+    }
+}
+
+#[test]
+fn a_delete_takes_a_family_depth_first_whatever_stands_between_its_members() {
+    let mut tangle = Tangle::new();
+    assert_eq!(
+        stored_titles(&tangle.fixture.store, &tangle.project),
+        strings(&["A", "p1", "a1", "B", "a2", "b1", "a2g", "p2", "a1g"])
+    );
+
+    tangle.fixture.app.delete(tangle.id("A"), &[]).unwrap();
+
+    assert_eq!(
+        closed(&tangle.fixture.backend),
+        tangle.ids(&["A", "a1", "a1g", "a2", "a2g"])
+    );
+    assert_eq!(
+        stored_titles(&tangle.fixture.store, &tangle.project),
+        strings(&["p1", "B", "b1", "p2"])
+    );
+    for gone in ["A", "a1", "a1g", "a2", "a2g"] {
+        assert!(!tangle.fixture.store.has_records(&tangle.id(gone)));
+        assert!(matches!(
+            tangle.fixture.app.select_session(tangle.id(gone)),
+            Err(AppError::UnknownSession(_))
+        ));
+    }
+    for kept in ["p1", "B", "b1", "p2"] {
+        tangle.fixture.app.select_session(tangle.id(kept)).unwrap();
+    }
+}
+
+#[test]
+fn deleting_the_other_family_closes_only_its_members_in_family_order() {
+    let mut tangle = Tangle::new();
+
+    tangle.fixture.app.delete(tangle.id("B"), &[]).unwrap();
+
+    assert_eq!(closed(&tangle.fixture.backend), tangle.ids(&["B", "b1"]));
+    assert_eq!(
+        stored_titles(&tangle.fixture.store, &tangle.project),
+        strings(&["A", "p1", "a1", "a2", "a2g", "p2", "a1g"])
+    );
+}
+
+#[test]
+fn an_archive_takes_the_family_and_stops_its_turns_in_the_order_of_the_list() {
+    let mut tangle = Tangle::new();
+    for title in ["p1", "A", "a1", "a2", "a2g", "a1g", "b1"] {
+        tangle.run(title);
+    }
+    let before = tangle.fixture.backend.calls().len();
+
+    tangle.fixture.app.archive(tangle.id("A")).unwrap();
+
+    let stopped: Vec<SessionId> = tangle.fixture.backend.calls()[before..]
+        .iter()
+        .filter_map(|call| match call {
+            Call::Cancel { session } => Some(session.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stopped, tangle.ids(&["A", "a1", "a2", "a2g", "a1g"]));
+    assert_eq!(
+        stored_archived_titles(&tangle.fixture.store, &tangle.project),
+        strings(&["A", "a1", "a2", "a2g", "a1g"])
+    );
+    assert_eq!(
+        stored_titles(&tangle.fixture.store, &tangle.project),
+        strings(&["A", "p1", "a1", "B", "a2", "b1", "a2g", "p2", "a1g"])
+    );
+    let mut shown = tree_archived_titles(&tangle.fixture.app, &tangle.project);
+    shown.sort();
+    assert_eq!(shown, strings(&["A", "a1", "a1g", "a2", "a2g"]));
+}
+
+#[test]
+fn restoring_takes_every_member_of_the_family_back_and_no_other() {
+    let mut tangle = Tangle::new();
+    tangle.fixture.app.archive(tangle.id("B")).unwrap();
+    tangle.fixture.app.archive(tangle.id("A")).unwrap();
+    assert_eq!(
+        stored_archived_titles(&tangle.fixture.store, &tangle.project).len(),
+        7
+    );
+
+    tangle.fixture.app.restore(tangle.id("A")).unwrap();
+
+    assert_eq!(
+        stored_archived_titles(&tangle.fixture.store, &tangle.project),
+        strings(&["B", "b1"])
+    );
+}
+
+#[test]
+fn deleting_a_family_that_holds_the_current_session_deselects_it_another_delete_does_not() {
+    let mut tangle = Tangle::new();
+    let [a, b, p1, p2, a2g] = ["A", "B", "p1", "p2", "a2g"].map(|title| tangle.id(title));
+    let app = &mut tangle.fixture.app;
+    app.select_session(a2g.clone()).unwrap();
+
+    app.delete(b, &[]).unwrap();
+    assert_eq!(app.current_session(), Some(a2g));
+    assert!(app.session_view().is_some());
+
+    app.delete(a, &[]).unwrap();
+    assert_eq!(app.current_session(), None);
+    assert!(app.session_view().is_none());
+
+    app.select_session(p1.clone()).unwrap();
+    app.delete(p2, &[]).unwrap();
+    assert_eq!(app.current_session(), Some(p1.clone()));
+    app.delete(p1, &[]).unwrap();
+    assert_eq!(app.current_session(), None);
+}
+
+#[test]
+fn closing_a_project_deselects_only_a_current_session_of_that_project() {
+    let mut crowd = Crowd::new();
+    let other = crowd
+        .fixture
+        .app
+        .tree()
+        .projects
+        .iter()
+        .find(|node| node.id == crowd.elsewhere)
+        .map(|node| node.sessions[0].id.clone())
+        .unwrap();
+    let app = &mut crowd.fixture.app;
+
+    // The current session of the other project stays.
+    app.select_session(other.clone()).unwrap();
+    app.close_project(crowd.project.clone()).unwrap();
+    assert_eq!(app.current_session(), Some(other.clone()));
+
+    // The current session of the closed project goes, and reopening does not bring it back.
+    let root = crowd.dirs.0.path().to_path_buf();
+    crowd.fixture.open(&root);
+    let app = &mut crowd.fixture.app;
+    app.select_session(crowd.sessions[0].1.clone()).unwrap();
+    app.close_project(crowd.elsewhere.clone()).unwrap();
+    assert_eq!(app.current_session(), Some(crowd.sessions[0].1.clone()));
+    app.close_project(crowd.project.clone()).unwrap();
+    assert_eq!(app.current_session(), None);
+    assert!(app.session_view().is_none());
+    crowd.fixture.open(&root);
+    assert_eq!(crowd.fixture.app.current_session(), None);
+}
+
+#[test]
+fn what_a_deleted_family_still_sends_is_refused_however_much_happens_after() {
+    let mut tangle = Tangle::new();
+    let family = ["A", "a1", "a1g", "a2", "a2g"];
+    tangle.fixture.app.delete(tangle.id("A"), &[]).unwrap();
+    // Later changes of the lists must not make a deleted id known again.
+    let added = tangle
+        .fixture
+        .app
+        .new_session(tangle.project.clone(), Scope::Project)
+        .unwrap();
+    tangle.fixture.app.delete(tangle.id("p2"), &[]).unwrap();
+    tangle.fixture.app.archive(tangle.id("B")).unwrap();
+    tangle.fixture.app.restore(tangle.id("B")).unwrap();
+    tangle.fixture.app.rename_session(added, "added").unwrap();
+    let calls = tangle.fixture.backend.calls().len();
+
+    for title in family {
+        let gone = tangle.id(title);
+        for update in [
+            AgentUpdate::AgentText("late".into()),
+            AgentUpdate::TurnEnded(StopReason::EndTurn),
+        ] {
+            tangle
+                .fixture
+                .app
+                .apply_event(BackendEvent::Update {
+                    session: gone.clone(),
+                    update,
+                })
+                .unwrap();
+        }
+        tangle
+            .fixture
+            .app
+            .apply_event(BackendEvent::SessionClosed {
+                session: gone.clone(),
+                error: SessionFailure::AgentExited,
+            })
+            .unwrap();
+        let answer = crate::app::test_support::call_session_tool(
+            &mut tangle.fixture,
+            &gone,
+            crate::tool_call::SessionTool::Rename {
+                title: "late".into(),
+                session: None,
+            },
+        );
+        assert_eq!(answer, Err("the session was deleted".to_owned()));
+        assert!(!tangle.fixture.store.has_records(&gone));
+    }
+
+    assert_eq!(tangle.fixture.backend.calls().len(), calls);
+    assert_eq!(
+        stored_titles(&tangle.fixture.store, &tangle.project),
+        strings(&["p1", "B", "b1", "added"])
+    );
+}
+
+#[test]
+fn projects_are_saved_in_the_order_they_were_opened_whatever_is_closed_reopened_or_toggled() {
+    let dirs = [project_dir(&[]), project_dir(&[]), project_dir(&[])];
+    let mut fixture = fixture_with(MemoryStore::held());
+    let ids: Vec<ProjectId> = dirs.iter().map(|dir| fixture.open(dir.path())).collect();
+    let stored = |fixture: &Fixture| -> Vec<ProjectId> {
+        fixture
+            .store
+            .load_projects()
+            .unwrap()
+            .into_iter()
+            .map(|project| project.id)
+            .collect()
+    };
+    let shown = |fixture: &Fixture| -> Vec<ProjectId> {
+        fixture
+            .app
+            .tree()
+            .projects
+            .into_iter()
+            .map(|node| node.id)
+            .collect()
+    };
+    assert_eq!(stored(&fixture), ids);
+    assert_eq!(shown(&fixture), ids);
+
+    // Each of them saves the list once.
+    fixture.app.close_project(ids[1].clone()).unwrap();
+    assert_eq!(fixture.store.held_commands(), 1);
+    assert_eq!(stored(&fixture), ids);
+    assert_eq!(shown(&fixture), [ids[0].clone(), ids[2].clone()]);
+
+    fixture.app.toggle_project(ids[2].clone()).unwrap();
+    assert_eq!(fixture.store.held_commands(), 1);
+    assert_eq!(stored(&fixture), ids);
+    assert_eq!(fixture.store.load_projects().unwrap()[2].fold, Fold::Folded);
+
+    fixture.open(dirs[1].path());
+    assert_eq!(fixture.store.held_commands(), 1);
+    assert_eq!(stored(&fixture), ids);
+    assert_eq!(shown(&fixture), ids);
+    assert!(!fixture.store.load_projects().unwrap()[1].closed);
+
+    // A project opened afterwards stands last, and every earlier one is still found.
+    let late = project_dir(&[]);
+    let added = fixture.open(late.path());
+    let mut all = ids.clone();
+    all.push(added);
+    assert_eq!(stored(&fixture), all);
+    assert_eq!(shown(&fixture), all);
+    fixture.app.close_project(ids[0].clone()).unwrap();
+    fixture.app.toggle_project(ids[0].clone()).unwrap();
+    fixture.store.release();
+    assert_eq!(stored(&fixture), all);
+
+    // A project nobody knows saves nothing.
+    let ghost = ProjectId::new();
+    assert!(matches!(
+        fixture.app.toggle_project(ghost.clone()),
+        Err(AppError::UnknownProject(id)) if id == ghost
+    ));
+    assert!(matches!(
+        fixture.app.close_project(ghost.clone()),
+        Err(AppError::UnknownProject(id)) if id == ghost
+    ));
+    assert_eq!(fixture.store.held_commands(), 0);
+}
+
+#[test]
+fn a_change_saves_the_list_of_the_sessions_project_once_with_the_change_in_it() {
+    let mut crowd = Crowd::new();
+    let elsewhere = crowd.saves_elsewhere();
+    let saves = crowd.saves();
+
+    crowd.fixture.app.toggle_children(crowd.id("b1")).unwrap();
+
+    assert_eq!(crowd.saves(), saves + 1);
+    assert_eq!(crowd.saves_elsewhere(), elsewhere);
+    let toggled = saved(&crowd.fixture.store, &crowd.project, &crowd.id("b1"));
+    assert_eq!(toggled.children, Fold::Open);
+    let untouched = saved(&crowd.fixture.store, &crowd.project, &crowd.id("c1"));
+    assert_eq!(untouched.children, Fold::Folded);
+    assert_eq!(crowd.stored().len(), 8);
+
+    crowd
+        .fixture
+        .app
+        .rename_session(crowd.id("c1"), "renamed")
+        .unwrap();
+
+    assert_eq!(crowd.saves(), saves + 2);
+    assert_eq!(crowd.saves_elsewhere(), elsewhere);
+    assert_eq!(crowd.stored()[7], "renamed");
+
+    // An id nobody knows changes and saves nothing, in no project.
+    let ghost = SessionId::new();
+    assert!(matches!(
+        crowd.fixture.app.toggle_children(ghost.clone()),
+        Err(AppError::UnknownSession(id)) if id == ghost
+    ));
+    assert!(matches!(
+        crowd.fixture.app.rename_session(ghost.clone(), "x"),
+        Err(AppError::UnknownSession(id)) if id == ghost
+    ));
+    assert_eq!(crowd.saves(), saves + 2);
+    assert_eq!(crowd.saves_elsewhere(), elsewhere);
+}
+
+#[test]
+fn a_reading_saves_the_folder_and_the_first_branch_only_when_they_changed() {
+    let dir = project_dir(&["api"]);
+    let root = dir.path();
+    let mut fixture = fixture();
+    let project = fixture.open(root);
+    let session = created_session(
+        &mut fixture,
+        &project,
+        Scope::Repository(RepositoryId::try_from("api").unwrap()),
+        Vec::new(),
+    );
+    fixture
+        .git
+        .add_repository(root.join("api"), api_repo(root, on("dev"), None));
+    let saves = fixture.store.session_saves(&project);
+
+    // The first reading remembers the branch: one save, with it in.
+    fixture.app.set_env_open(true);
+    answer_git(&mut fixture);
+    assert_eq!(fixture.store.session_saves(&project), saves + 1);
+    let kept = saved(&fixture.store, &project, &session);
+    assert_eq!(kept.seen_branch.as_deref(), Some("dev"));
+    assert_eq!(kept.resolved_cwd, None);
+
+    // The same reading again, and one on another branch, change nothing.
+    fixture.app.check_env_git();
+    answer_git(&mut fixture);
+    fixture
+        .git
+        .add_repository(root.join("api"), api_repo(root, on("main"), None));
+    fixture.app.check_env_git();
+    answer_git(&mut fixture);
+    assert_eq!(fixture.store.session_saves(&project), saves + 1);
+    let kept = saved(&fixture.store, &project, &session);
+    assert_eq!(kept.seen_branch.as_deref(), Some("dev"));
+
+    // A folder git resolves to another spelling is saved once, then not again.
+    let alias = root.join("api-alias");
+    fixture.git.set_toplevel(&root.join("api"), &alias);
+    fixture.app.check_env_git();
+    answer_git(&mut fixture);
+    assert_eq!(fixture.store.session_saves(&project), saves + 2);
+    let kept = saved(&fixture.store, &project, &session);
+    assert_eq!(kept.resolved_cwd, Some(alias));
+    fixture.app.check_env_git();
+    answer_git(&mut fixture);
+    assert_eq!(fixture.store.session_saves(&project), saves + 2);
+}
+
+#[test]
+fn a_folder_and_a_branch_save_nothing_for_a_session_that_is_gone_or_works_elsewhere() {
+    // The session works in a worktree, so it has no first branch to remember.
+    let (mut fixture, _dir) = checked_worktree(on("feat/x"));
+    let id = fixture.app.current_session().unwrap();
+    let project = fixture.app.session(&id).unwrap().project.clone();
+    let saves = fixture.store.session_saves(&project);
+
+    fixture.app.remember_branch(&id, "dev".into());
+    assert_eq!(fixture.store.session_saves(&project), saves);
+    assert_eq!(saved(&fixture.store, &project, &id).seen_branch, None);
+
+    // A session that is gone changes and saves nothing, in no project.
+    fixture
+        .app
+        .keep_folder(&SessionId::new(), PathBuf::from("/elsewhere"));
+    fixture.app.remember_branch(&SessionId::new(), "dev".into());
+    assert_eq!(fixture.store.session_saves(&project), saves);
+
+    // A folder is saved once with the session, and the same one again is not saved.
+    fixture.app.keep_folder(&id, PathBuf::from("/elsewhere"));
+    assert_eq!(fixture.store.session_saves(&project), saves + 1);
+    assert_eq!(
+        saved(&fixture.store, &project, &id).resolved_cwd,
+        Some(PathBuf::from("/elsewhere"))
+    );
+    fixture.app.keep_folder(&id, PathBuf::from("/elsewhere"));
+    assert_eq!(fixture.store.session_saves(&project), saves + 1);
+}
+
+#[test]
+fn a_session_resumed_on_another_model_saves_once_with_the_value_it_ends_up_on() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let mut old = stored_session(&project, "old", 1);
+    old.model = Some(ConfigValueId::new("opus"));
+    let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
+    select(&mut fixture.app, &fixture.store, old.id.clone());
+    fixture.app.submit_prompt("again").unwrap();
+    answer_files(&mut fixture);
+    let saves = fixture.store.session_saves(&project.id);
+
+    // The step that re-applies the recorded choices changes the session without saving; the
+    // attach it belongs to saves the list once.
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionLoaded {
+            request: load_request(&fixture.backend),
+            session: old.id.clone(),
+            config: vec![option(
+                "model",
+                ConfigCategory::Model,
+                "sonnet",
+                &[("sonnet", "Sonnet")],
+            )],
+        })
+        .unwrap();
+
+    assert_eq!(fixture.store.session_saves(&project.id), saves + 1);
+    assert_eq!(
+        saved(&fixture.store, &project.id, &old.id).model,
+        Some(ConfigValueId::new("sonnet"))
+    );
+    answer_files(&mut fixture);
+}
+
+#[test]
+fn the_first_prompt_of_a_session_marks_the_instructions_as_sent_and_saves_with_the_turn() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+    assert!(!fixture.app.session(&session).unwrap().instructions_injected);
+    let saves = fixture.store.session_saves(&project);
+
+    fixture.app.submit_prompt("go").unwrap();
+    answer_files(&mut fixture);
+
+    assert!(fixture.app.session(&session).unwrap().instructions_injected);
+    // The count is that of the whole call: the status change, the sending and what follows.
+    assert_eq!(fixture.store.session_saves(&project), saves + 4);
+    assert!(saved(&fixture.store, &project, &session).instructions_injected);
+}
+
 #[test]
 fn the_delete_summary_tells_about_live_and_archived_sessions() {
     let dir = project_dir(&[]);

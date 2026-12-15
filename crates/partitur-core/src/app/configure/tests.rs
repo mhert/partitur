@@ -1833,6 +1833,62 @@ fn a_settings_cards_rows_want_their_model_lists_until_the_proposal_is_decided() 
 }
 
 #[test]
+fn what_a_dropped_probe_still_reports_is_refused_as_that_of_a_deleted_session() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(Some("work"), None, None))]);
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+    family
+        .fixture
+        .app
+        .sync_settings_rows(&parent, &id, &rows)
+        .unwrap();
+    let (probe, backend, _, _) = probe_creates(&family).remove(0);
+    let request = family
+        .fixture
+        .backend
+        .calls()
+        .iter()
+        .find_map(|call| match call {
+            Call::NewSession {
+                request, session, ..
+            } if *session == probe => Some(*request),
+            _ => None,
+        })
+        .unwrap();
+    family
+        .fixture
+        .app
+        .reject_proposal(parent, id, None)
+        .unwrap();
+    assert_eq!(closed(&family), std::slice::from_ref(&probe));
+    let calls = family.fixture.backend.calls().len();
+
+    family
+        .fixture
+        .app
+        .apply_event(BackendEvent::SessionCreated {
+            request,
+            session: probe.clone(),
+            backend_session: crate::ids::BackendSessionId::new("late"),
+            config: agent_options("opus"),
+        })
+        .unwrap();
+    family
+        .fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: probe,
+            error: SessionFailure::AgentExited,
+        })
+        .unwrap();
+
+    assert_eq!(family.fixture.backend.calls().len(), calls);
+    let work = crate::app::test_support::backend_id(&backend);
+    assert!(family.fixture.app.cached_models(&work).is_none());
+}
+
+#[test]
 fn a_settings_card_row_on_a_backend_whose_lists_are_known_wants_nothing() {
     let mut family = with_options();
     let (parent, child) = (family.parent.clone(), family.child.clone());

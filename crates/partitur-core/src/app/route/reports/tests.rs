@@ -454,6 +454,36 @@ fn a_session_deleted_meanwhile_gets_deleted_session() {
 }
 
 #[test]
+fn a_report_saves_the_list_once_even_when_it_adds_nothing_and_a_deleted_session_saves_none() {
+    let mut family = family();
+    api_knows(&family, Vec::new());
+    let (child, project) = (family.child.clone(), family.project.clone());
+    let plain = attached_session(
+        &mut family.fixture,
+        &project,
+        Scope::Repository(repository("api")),
+    );
+    let saves = family.fixture.store.session_saves(&project);
+
+    call(&mut family.fixture, &child, None, "feat/x", None);
+    answer(&mut family.fixture);
+    assert_eq!(family.fixture.store.session_saves(&project), saves + 1);
+
+    // The record step changes the session and saves the list itself, as the second report,
+    // which adds nothing, shows.
+    call(&mut family.fixture, &child, None, "feat/x", None);
+    answer(&mut family.fixture);
+    assert_eq!(reported(&family.fixture, &child).len(), 1);
+    assert_eq!(family.fixture.store.session_saves(&project), saves + 2);
+
+    call(&mut family.fixture, &plain, None, "feat/x", None);
+    family.fixture.app.delete(plain.clone(), &[]).unwrap();
+    let saves = family.fixture.store.session_saves(&project);
+    answer(&mut family.fixture);
+    assert_eq!(family.fixture.store.session_saves(&project), saves);
+}
+
+#[test]
 fn two_reports_in_flight_each_get_their_answer() {
     let mut family = family();
     api_knows(&family, Vec::new());
