@@ -2919,8 +2919,7 @@ mod load {
                 state.open(other);
             })
             .unwrap();
-        family.fixture.app.live_entry(&session).transcript =
-            crate::app::live::TranscriptState::Unloaded;
+        family.fixture.app.transcripts.unload(&session);
         assert!(family.fixture.app.review_needs_load());
     }
 
@@ -2958,8 +2957,7 @@ mod load {
             .app
             .close_review(&session, ReviewDecision::Changes, Decider::User)
             .unwrap();
-        family.fixture.app.live_entry(&session).transcript =
-            crate::app::live::TranscriptState::Unloaded;
+        family.fixture.app.transcripts.unload(&session);
         family.fixture.app.select_session(session.clone()).unwrap();
         // While the history loads no review is known: nothing shows and nothing loads.
         assert!(matches!(
@@ -3127,8 +3125,7 @@ mod load {
             })
             .unwrap();
         // Selecting queues the history's load, which has not been answered.
-        family.fixture.app.live_entry(&session).transcript =
-            crate::app::live::TranscriptState::Unloaded;
+        family.fixture.app.transcripts.unload(&session);
         family.fixture.app.select_session(session).unwrap();
 
         let view = family.fixture.app.review_view().unwrap();

@@ -12,6 +12,7 @@ mod reports;
 mod review;
 mod settings_dialog;
 mod split;
+mod transcripts;
 mod updates;
 mod workspaces;
 

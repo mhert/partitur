@@ -29,7 +29,7 @@
 
 use std::collections::HashSet;
 
-use super::live::AfterLoad;
+use super::transcripts::AfterLoad;
 use super::{App, AppError};
 use crate::backend::{ChildOutcome, ChildState, ChildWait, StopReason, TitleProposal, TurnOrigin};
 use crate::ids::{RepositoryId, SessionId};

@@ -232,6 +232,7 @@ mod splits;
 pub(crate) mod test_support;
 mod titles;
 mod tools;
+mod transcripts;
 mod unread;
 mod updates;
 mod workflow;
@@ -241,7 +242,7 @@ mod workspaces;
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
 use draft::{Draft, Launch, WarmSession};
-use live::{LiveSession, TranscriptState, owned};
+use live::{LiveSession, owned};
 pub use lookups::FilesAnswers;
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
@@ -462,9 +463,11 @@ pub struct App {
     /// this process. A closed project's sessions stay here, so events that arrive after closing
     /// it still apply. Components get it only as `&Sessions`; it never saves by itself.
     sessions: sessions::Sessions,
-    /// What this process keeps about each session beyond what is stored; a session without
-    /// an entry has no transcript loaded and nothing else kept.
+    /// What this process keeps about each session beyond what is stored and its transcript; a
+    /// session without an entry has nothing kept.
     live: HashMap<SessionId, LiveSession>,
+    /// The transcripts loaded so far, the loads on their way and what waits for them.
+    transcripts: transcripts::Transcripts,
     /// The global settings, the configured backends with the one new sessions run on, and
     /// every project's `settings.toml`.
     settings: settings::Settings,
@@ -651,6 +654,7 @@ impl App {
             settings,
             requests: Requests::default(),
             permissions: Permissions::default(),
+            transcripts: transcripts::Transcripts::default(),
             splits: splits::Splits::default(),
             draft: Draft::default(),
             workspaces: workspaces::Workspaces::default(),
@@ -985,11 +989,11 @@ impl App {
     }
 
     /// Whether anything `App` keeps per session still mentions `session`: the session list,
-    /// its live entry, the requests, permissions and splits made for it, whether `EnvCards`
-    /// still keeps its Env tab's Git card (asked through `EnvCards::reads_for`, true while the
-    /// card exists, checking or read), whether `Workspaces` still keeps a delete sheet of it
-    /// (asked through `Workspaces::reads_for`, true while the sheet exists, loading or read), the
-    /// draft whose warm session it is, its unsent prompt, and the shown session. What a
+    /// its live entry, its transcript, the requests, permissions and splits made for it, whether
+    /// `EnvCards` still keeps its Env tab's Git card (asked through `EnvCards::reads_for`, true
+    /// while the card exists, checking or read), whether `Workspaces` still keeps a delete sheet
+    /// of it (asked through `Workspaces::reads_for`, true while the sheet exists, loading or
+    /// read), the draft whose warm session it is, its unsent prompt, and the shown session. What a
     /// forgotten split leaves behind no longer names its session, so it counts for every
     /// session: worktree folders still shown for a proposal no split is left for, and a hold
     /// that keeps repositories busy for no waiting Create or approval.
@@ -1004,6 +1008,7 @@ impl App {
             .collect();
         self.sessions.get(session).is_some()
             || self.live.contains_key(session)
+            || self.transcripts.opened(session)
             || self.requests.any_for(session)
             || self.permissions.holds(session)
             || self.splits.any_of(session)
@@ -1113,7 +1118,8 @@ impl App {
         reviewing: &'a HashSet<SessionId>,
     ) -> Live<'a> {
         Live {
-            state: &self.live,
+            transcripts: &self.transcripts,
+            background: &self.live,
             delegated,
             reviewing,
         }
@@ -1263,7 +1269,7 @@ impl App {
         let id = session.id.clone();
         let project = session.project.clone();
         self.requests.sent(request, id.clone(), Request::Create);
-        self.live_entry(&id).transcript = TranscriptState::Loaded(Transcript::default());
+        self.transcripts.start_empty(&id);
         self.sessions.add(session);
         self.save_sessions(&project);
         self.refresh_tool_notes();
@@ -1339,7 +1345,7 @@ impl App {
             live.configurations
                 .insert(proposal.clone(), children.to_vec());
         }
-        live.transcript = TranscriptState::Loaded(transcript);
+        self.transcripts.loaded(id, transcript);
         self.notices_loaded(id);
         Ok(())
     }
@@ -2210,11 +2216,10 @@ impl App {
     /// The transcript the views of `session` show: the loaded one, an empty one while it
     /// loads or after its load failed, and `None` when it was never asked for.
     fn shown_transcript(&self, session: &SessionId) -> Option<&Transcript> {
-        match &self.live(session)?.transcript {
-            TranscriptState::Loaded(transcript) => Some(transcript),
-            TranscriptState::Loading { .. } | TranscriptState::Failed => Some(&NOT_LOADED),
-            TranscriptState::Unloaded => None,
+        if let Some(transcript) = self.transcripts.get(session) {
+            return Some(transcript);
         }
+        self.transcripts.opened(session).then_some(&*NOT_LOADED)
     }
 
     /// Where `session` works, for the Git card's files outside its folder: its folder as it is
@@ -2503,7 +2508,7 @@ impl App {
         self.folders.hide(&folders::Owner::Draft);
         self.forget(std::slice::from_ref(&warm.id));
         let closed = self.backend.close_session(warm.id);
-        self.live_entry(&id).transcript = TranscriptState::Loaded(Transcript::default());
+        self.transcripts.start_empty(&id);
         self.sessions.select(Some(id.clone()));
         let requested = self.request_backend_session(id);
         closed.map_err(AppError::from).and(requested)
@@ -2531,7 +2536,7 @@ impl App {
     fn adopt(&mut self, warm: WarmSession) -> Result<(), AppError> {
         self.folders.hide(&folders::Owner::Draft);
         let id = warm.id;
-        self.live_entry(&id).transcript = TranscriptState::Loaded(Transcript::default());
+        self.transcripts.start_empty(&id);
         let Some(draft::Agent { config, switching }) = warm.agent else {
             self.requests.sent(warm.request, id, Request::Create);
             return Ok(());
@@ -3597,11 +3602,7 @@ impl App {
     ) -> Result<(), AppError> {
         let project = self.session(session)?.project.clone();
         self.append(&project, session.clone(), record.clone());
-        match self.live_mut(session).map(|live| &mut live.transcript) {
-            Some(TranscriptState::Loaded(transcript)) => transcript.apply(record),
-            Some(TranscriptState::Loading { later, .. }) => later.push(record.clone()),
-            Some(TranscriptState::Unloaded | TranscriptState::Failed) | None => {}
-        }
+        self.transcripts.record(session, record);
         Ok(())
     }
 

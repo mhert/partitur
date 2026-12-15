@@ -31,7 +31,7 @@ use crate::review::{OpenReview, ReviewScope};
 use crate::session::Session;
 use crate::tool_call::{ToolAnswer, ToolReply};
 use crate::transcript::Transcript;
-use crate::view_model::{LiveState, ReviewView};
+use crate::view_model::ReviewView;
 
 impl App {
     /// Queues the reading of the commit `session` works from, when its review is on and it
@@ -183,7 +183,7 @@ impl App {
             .ok_or(AppError::NoCurrentSession)?;
         let (session, found) = review_of(
             &self.sessions,
-            self.live.transcript(&id),
+            self.transcripts.get(&id),
             &id,
             review.as_ref(),
         )
@@ -214,7 +214,7 @@ impl App {
             .ok_or_else(|| AppError::NoReview(id.clone()))?;
         let (session, found) = review_of(
             &self.sessions,
-            self.live.transcript(&id),
+            self.transcripts.get(&id),
             &id,
             Some(&review),
         )
@@ -284,7 +284,7 @@ impl App {
         let again = self.review_tab.shown().and_then(|shown| {
             review_of(
                 &self.sessions,
-                self.live.transcript(shown.session),
+                self.transcripts.get(shown.session),
                 shown.session,
                 Some(shown.review),
             )

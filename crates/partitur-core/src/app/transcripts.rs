@@ -1,0 +1,268 @@
+//! The transcripts of the sessions, as far as they are loaded in this process, and the loads
+//! that bring them in.
+//!
+//! A session's transcript is unloaded until something needs it. [`Transcripts::need`] then
+//! makes it loading under a load id it draws from [`Ids`], and returns the [`LoadAsk`] the
+//! router queues on the store; while it is loading or loaded, nothing more is asked. While the
+//! load is on its way, [`Transcripts::record`] keeps every record the session gets aside, since
+//! the load sees only the writes queued before it, and [`Transcripts::wait`] keeps what waits
+//! for the transcript, in the order it came. A loaded transcript gets every record at once; an
+//! unloaded or failed one gets none, and its next load reads them from the store.
+//!
+//! The answer to a load counts only when the session is loading under that id:
+//! [`Transcripts::arrived`] then hands back the records kept aside and what waited, and leaves
+//! the session unloaded while the router builds the transcript and puts it in with
+//! [`Transcripts::loaded`], or marks it [failed](Transcripts::failed_load). A failed transcript
+//! stays failed until something needs it again. The component never runs what waited: the
+//! router does, in order.
+
+use std::collections::{HashMap, VecDeque};
+
+use super::ids::Ids;
+use super::scheduler::Generated;
+use crate::backend::{ChildOutcome, TurnOrigin};
+use crate::ids::{ProjectId, SessionId};
+use crate::record::TranscriptRecord;
+use crate::store::LoadId;
+use crate::tool_call::ToolCall;
+use crate::transcript::Transcript;
+use crate::view_model::LoadedTranscripts;
+
+/// Where the transcript of a session stands in this process, when it is not unloaded.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a session's transcript is loaded for most of its life, so a box would only add a \
+              step to every update"
+)]
+enum TranscriptState {
+    /// Its latest load failed; the next one is asked when something needs it again.
+    Failed,
+    /// The load `request` is queued behind the store's writes and has not arrived.
+    Loading {
+        /// The load's id; an answer with another id is dropped.
+        request: LoadId,
+        /// The records the session got after the load was queued, oldest first. The load does
+        /// not hold them, so they are applied after it.
+        later: Vec<TranscriptRecord>,
+        /// What waits for the transcript, in the order it came.
+        waiting: VecDeque<AfterLoad>,
+    },
+    /// Loaded, and kept up to date with every record the session gets.
+    Loaded(Transcript),
+}
+
+/// What waits for a session's transcript to be loaded.
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(super) enum AfterLoad {
+    /// A prompt Partitur generated for the session, delivered as
+    /// [`deliver`](super::App::deliver) decides.
+    Deliver(Generated),
+    /// The end of the session's turn, reported to its parent as
+    /// [`report_to_parent`](super::App::report_to_parent) describes.
+    Report {
+        /// How the turn ended.
+        outcome: ChildOutcome,
+        /// Who started it.
+        origin: TurnOrigin,
+        /// How many records the session had got since its load was queued when the turn
+        /// ended: the report reads the transcript as far as them, not a prompt that went out
+        /// after the turn.
+        seen: usize,
+    },
+    /// A tool call whose answer reads the transcript, taken up again.
+    Tool(ToolCall),
+}
+
+/// The load of a session's records to queue on the store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct LoadAsk {
+    /// The load's id.
+    pub(super) request: LoadId,
+    /// The project of the session.
+    pub(super) project: ProjectId,
+    /// The session whose records are loaded.
+    pub(super) session: SessionId,
+}
+
+/// What an awaited load hands back: the records the session got while it was on its way and
+/// what waited for it.
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub(super) struct Arrived {
+    /// The records the session got after the load was queued, oldest first.
+    pub(super) later: Vec<TranscriptRecord>,
+    /// What waited for the transcript, in the order it came.
+    pub(super) waiting: VecDeque<AfterLoad>,
+}
+
+/// The transcripts of the sessions opened in this process and their loads. A session without
+/// an entry is unloaded.
+#[derive(Default)]
+pub(super) struct Transcripts {
+    /// The sessions that are loading, failed or loaded.
+    states: HashMap<SessionId, TranscriptState>,
+}
+
+impl Transcripts {
+    /// The loaded transcript of `session`, `None` while it is not loaded.
+    pub(super) fn get(&self, session: &SessionId) -> Option<&Transcript> {
+        match self.states.get(session)? {
+            TranscriptState::Loaded(transcript) => Some(transcript),
+            TranscriptState::Failed | TranscriptState::Loading { .. } => None,
+        }
+    }
+
+    /// Whether the load of `session`'s transcript is on its way.
+    pub(super) fn loading(&self, session: &SessionId) -> bool {
+        matches!(
+            self.states.get(session),
+            Some(TranscriptState::Loading { .. })
+        )
+    }
+
+    /// Whether the latest load of `session`'s transcript failed.
+    pub(super) fn failed(&self, session: &SessionId) -> bool {
+        matches!(self.states.get(session), Some(TranscriptState::Failed))
+    }
+
+    /// Whether `session`'s transcript was asked for: it is loaded, loading or failed.
+    pub(super) fn opened(&self, session: &SessionId) -> bool {
+        self.states.contains_key(session)
+    }
+
+    /// Makes `session`'s transcript loaded and empty, for a session made in this process.
+    pub(super) fn start_empty(&mut self, session: &SessionId) {
+        self.states.insert(
+            session.clone(),
+            TranscriptState::Loaded(Transcript::default()),
+        );
+    }
+
+    /// Makes `session`, a session of `project`, loading under the next load id, with nothing
+    /// kept aside or waiting, and returns the load to queue; `None`, and no change, when it is
+    /// loaded or loading already.
+    pub(super) fn need(
+        &mut self,
+        session: &SessionId,
+        project: ProjectId,
+        ids: &mut Ids,
+    ) -> Option<LoadAsk> {
+        if matches!(
+            self.states.get(session),
+            Some(TranscriptState::Loading { .. } | TranscriptState::Loaded(_))
+        ) {
+            return None;
+        }
+        let request = ids.load();
+        self.states.insert(
+            session.clone(),
+            TranscriptState::Loading {
+                request,
+                later: Vec::new(),
+                waiting: VecDeque::new(),
+            },
+        );
+        Some(LoadAsk {
+            request,
+            project,
+            session: session.clone(),
+        })
+    }
+
+    /// Keeps `then` waiting for `session`'s transcript, behind what waits already; a report
+    /// gets as `seen` the number of records kept aside so far. Nothing is kept unless the
+    /// session is loading.
+    pub(super) fn wait(&mut self, session: &SessionId, then: AfterLoad) {
+        let Some(TranscriptState::Loading { later, waiting, .. }) = self.states.get_mut(session)
+        else {
+            return;
+        };
+        let mut then = then;
+        if let AfterLoad::Report { seen, .. } = &mut then {
+            *seen = later.len();
+        }
+        waiting.push_back(then);
+    }
+
+    /// Applies `record` to `session`'s transcript when it is loaded, keeps it aside for after
+    /// the load when it is loading, and drops it otherwise.
+    pub(super) fn record(&mut self, session: &SessionId, record: &TranscriptRecord) {
+        match self.states.get_mut(session) {
+            Some(TranscriptState::Loaded(transcript)) => transcript.apply(record),
+            Some(TranscriptState::Loading { later, .. }) => later.push(record.clone()),
+            Some(TranscriptState::Failed) | None => {}
+        }
+    }
+
+    /// Takes what the load `request` of `session` brings when the session is loading under
+    /// that id, and leaves the session unloaded; `None`, and no change, otherwise.
+    pub(super) fn arrived(&mut self, request: LoadId, session: &SessionId) -> Option<Arrived> {
+        if !matches!(
+            self.states.get(session),
+            Some(TranscriptState::Loading { request: expected, .. }) if *expected == request
+        ) {
+            return None;
+        }
+        match self.states.remove(session)? {
+            TranscriptState::Loading { later, waiting, .. } => Some(Arrived { later, waiting }),
+            TranscriptState::Failed | TranscriptState::Loaded(_) => None,
+        }
+    }
+
+    /// Makes `transcript` the loaded transcript of `session`.
+    pub(super) fn loaded(&mut self, session: &SessionId, transcript: Transcript) {
+        self.states
+            .insert(session.clone(), TranscriptState::Loaded(transcript));
+    }
+
+    /// Marks the latest load of `session`'s transcript failed.
+    pub(super) fn failed_load(&mut self, session: &SessionId) {
+        self.states.insert(session.clone(), TranscriptState::Failed);
+    }
+
+    /// Drops `session` and hands back what waited for its load, empty when nothing did.
+    pub(super) fn forget(&mut self, session: &SessionId) -> VecDeque<AfterLoad> {
+        match self.states.remove(session) {
+            Some(TranscriptState::Loading { waiting, .. }) => waiting,
+            Some(TranscriptState::Failed | TranscriptState::Loaded(_)) | None => VecDeque::new(),
+        }
+    }
+
+    /// Makes `session` unloaded, as if it had never been opened.
+    #[cfg(test)]
+    pub(super) fn unload(&mut self, session: &SessionId) {
+        self.states.remove(session);
+    }
+
+    /// The sessions loading with something waiting for their transcript.
+    #[cfg(test)]
+    pub(super) fn stranded(&self) -> Vec<&SessionId> {
+        self.states
+            .iter()
+            .filter(|(_, state)| {
+                matches!(state, TranscriptState::Loading { waiting, .. } if !waiting.is_empty())
+            })
+            .map(|(session, _)| session)
+            .collect()
+    }
+}
+
+impl LoadedTranscripts for Transcripts {
+    fn transcript(&self, session: &SessionId) -> Option<&Transcript> {
+        self.get(session)
+    }
+}
+
+/// The transcript of the first `loaded + seen` of `records`: what a load of `loaded` records
+/// shows with the first `seen` records that came after it; `None` when there are fewer.
+pub(super) fn as_seen(
+    records: &[TranscriptRecord],
+    loaded: usize,
+    seen: usize,
+) -> Option<Transcript> {
+    records
+        .get(..loaded.saturating_add(seen))
+        .map(Transcript::from_updates)
+}
+
+#[cfg(test)]
+mod tests;

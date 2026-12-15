@@ -94,11 +94,14 @@ pub struct ProjectNode {
     pub fold: Fold,
 }
 
-/// What `App` knows of each session beyond what is stored: its transcript, when loaded, and
-/// how many background tasks its agent runs.
-pub(crate) trait LiveState {
+/// The transcripts `App` has loaded.
+pub(crate) trait LoadedTranscripts {
     /// The transcript of `session`, `None` while it is not loaded.
     fn transcript(&self, session: &SessionId) -> Option<&Transcript>;
+}
+
+/// How many background tasks each session's agent runs, as `App` knows it.
+pub(crate) trait BackgroundTasks {
     /// The number of background tasks `session`'s agent runs; 0 when none.
     fn background(&self, session: &SessionId) -> usize;
 }
@@ -108,8 +111,10 @@ pub(crate) trait LiveState {
 /// for their orchestrator and which wait for the user only at a review.
 #[derive(Clone, Copy)]
 pub(crate) struct Live<'a> {
-    /// The transcripts loaded so far and the background tasks running.
-    pub(crate) state: &'a dyn LiveState,
+    /// The transcripts loaded so far.
+    pub(crate) transcripts: &'a dyn LoadedTranscripts,
+    /// The background tasks running.
+    pub(crate) background: &'a dyn BackgroundTasks,
     /// The sessions that wait for their orchestrator, not for the user.
     pub(crate) delegated: &'a HashSet<SessionId>,
     /// The sessions that wait for the user only at the review of their commits.
@@ -119,7 +124,7 @@ pub(crate) struct Live<'a> {
 impl Live<'_> {
     /// The number of background tasks `session`'s agent runs.
     fn background(&self, session: &SessionId) -> usize {
-        self.state.background(session)
+        self.background.background(session)
     }
 }
 
@@ -1332,7 +1337,7 @@ fn session_nodes(
                 backend: session.backend.to_string(),
                 orchestrator: session.role.is_orchestrator(),
                 usage: live
-                    .state
+                    .transcripts
                     .transcript(&session.id)
                     .and_then(Transcript::usage),
                 first_prompt: session.first_prompt.clone(),
@@ -1537,12 +1542,15 @@ mod tests {
         }
     }
 
-    /// The loaded transcripts, with no session running background tasks.
-    impl LiveState for HashMap<SessionId, Transcript> {
+    /// The loaded transcripts.
+    impl LoadedTranscripts for HashMap<SessionId, Transcript> {
         fn transcript(&self, session: &SessionId) -> Option<&Transcript> {
             self.get(session)
         }
+    }
 
+    /// No session runs background tasks.
+    impl BackgroundTasks for HashMap<SessionId, Transcript> {
         fn background(&self, _session: &SessionId) -> usize {
             0
         }
@@ -1555,7 +1563,8 @@ mod tests {
     /// for its orchestrator.
     fn live(transcripts: &HashMap<SessionId, Transcript>) -> Live<'_> {
         Live {
-            state: transcripts,
+            transcripts,
+            background: transcripts,
             delegated: &NO_DELEGATED,
             reviewing: &NO_DELEGATED,
         }
@@ -2488,7 +2497,8 @@ mod tests {
                 &project,
                 sessions,
                 Live {
-                    state: &HashMap::<SessionId, Transcript>::new(),
+                    transcripts: &HashMap::<SessionId, Transcript>::new(),
+                    background: &HashMap::<SessionId, Transcript>::new(),
                     delegated: &marked,
                     reviewing: &HashSet::new(),
                 },

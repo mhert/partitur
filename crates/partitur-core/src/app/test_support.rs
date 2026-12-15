@@ -23,7 +23,6 @@ use tempfile::TempDir;
 
 use crate::GitEvent;
 use crate::Role;
-use crate::app::live::TranscriptState;
 use crate::app::scheduler::Generated;
 use crate::app::{App, AppError, Approval, ChildChoice};
 use crate::backend::AgentUpdate;
@@ -97,15 +96,15 @@ pub(crate) fn assert_nothing_stranded(app: &App) {
     if std::thread::panicking() {
         return;
     }
-    let loading: Vec<&SessionId> = app
+    let mut loading: Vec<&SessionId> = app.transcripts.stranded();
+    let queued: Vec<&SessionId> = app
         .live
         .iter()
-        .filter(|(_, live)| {
-            matches!(&live.transcript, TranscriptState::Loading { waiting, .. }
-                if !waiting.is_empty() || !live.queued.is_empty())
-        })
+        .filter(|(session, live)| !live.queued.is_empty() && app.transcripts.loading(session))
         .map(|(session, _)| session)
+        .filter(|session| !loading.contains(session))
         .collect();
+    loading.extend(queued);
     assert!(
         loading.is_empty(),
         "work still waits for a transcript load: {loading:?}; let the store answer it"
@@ -798,9 +797,7 @@ impl App {
 
     /// Drops the loaded transcript of `session`, as if it had never been opened.
     pub(crate) fn unload(&mut self, session: &SessionId) {
-        if let Some(live) = self.live_mut(session) {
-            live.transcript = crate::app::live::TranscriptState::Unloaded;
-        }
+        self.transcripts.unload(session);
     }
 
     /// Whether no session has an undecided proposal.
