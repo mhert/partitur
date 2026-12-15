@@ -4495,6 +4495,32 @@ fn a_suggestion_the_row_does_not_have_gets_a_note_whichever_choice_it_is_listed_
 }
 
 #[test]
+fn rules_that_allow_no_backend_leave_the_row_on_the_proposers_backend() {
+    let (_dir, mut fixture, parent) = on_two_backends(Some(&[]), None);
+    fixture
+        .app
+        .change_session(parent.clone(), |orchestrator| {
+            orchestrator.backend = backend_id("copilot-private");
+        })
+        .unwrap();
+
+    let start = fixture
+        .app
+        .proposal_start(&parent, &suggesting_child(Suggested::default()))
+        .unwrap();
+
+    assert!(
+        fixture
+            .app
+            .proposal_options(&parent, &backend_id("claude-work"), None)
+            .unwrap()
+            .backends
+            .is_empty()
+    );
+    assert_eq!(start.backend, backend_id("copilot-private"));
+}
+
+#[test]
 fn switching_backend_drops_the_old_model() {
     let (_dir, mut fixture, parent) = on_two_backends(None, None);
     cache(

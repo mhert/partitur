@@ -158,6 +158,7 @@ fn a_childs_answer_marks_the_child_unread_while_its_orchestrator_is_shown() {
 #[test]
 fn an_answer_saves_the_session_list_for_its_flag_when_the_history_marks_stay() {
     let (_dir, mut fixture, project, _a, b) = two_sessions(fixture());
+    // The thought sets the history marks; the answer after it leaves them as they are.
     send(&mut fixture, &b, AgentUpdate::AgentThought("hmm".into()));
     assert!(!saved(&fixture.store, &project, &b).unread);
 
