@@ -3696,3 +3696,145 @@ fn dismissing_the_question_of_a_child_with_a_review_open_leaves_it_done_as_it_st
             .is_none()
     );
 }
+
+/// The orchestrator, waiting for the decision on its proposal of children, with a review of
+/// it open as well; only a changed session can have both.
+fn proposing_with_a_review_open() -> (Family, crate::ids::ProposalId) {
+    let mut family = family();
+    let parent = family.parent.clone();
+    let proposal =
+        crate::app::test_support::waiting_on_the_card(&mut family.fixture, &parent, two_children());
+    family
+        .fixture
+        .app
+        .change_session(parent, |reviewed| {
+            let mut state = crate::review::ReviewState::started("base".to_owned());
+            state.open(crate::review::OpenReview {
+                id: crate::ids::ReviewId::new(),
+                from: "base".into(),
+                to: "h1".into(),
+                summary: "Adds the endpoint".into(),
+                requested_at: 0,
+                rewritten: false,
+            });
+            reviewed.review_state = Some(state);
+        })
+        .unwrap();
+    (family, proposal)
+}
+
+#[test]
+fn a_session_with_an_undecided_proposal_as_well_does_not_await_only_the_review() {
+    let (family, _) = proposing_with_a_review_open();
+    let parent = &family.parent;
+
+    assert_eq!(status(&family.fixture.app, parent), Status::WaitingForYou);
+    assert!(
+        family
+            .fixture
+            .app
+            .session(parent)
+            .unwrap()
+            .review_state
+            .as_ref()
+            .unwrap()
+            .open
+            .is_some()
+    );
+    assert!(!family.fixture.app.awaits_review(parent));
+}
+
+#[test]
+fn deciding_the_last_proposal_leaves_the_session_idle_although_a_review_of_it_is_open() {
+    // The review is not looked at: the oversight stays as it is.
+    let (mut family, proposal) = proposing_with_a_review_open();
+    let parent = family.parent.clone();
+
+    family
+        .fixture
+        .app
+        .reject_proposal(parent.clone(), proposal, None)
+        .unwrap();
+
+    assert_eq!(status(&family.fixture.app, &parent), Status::Idle);
+    assert!(
+        family
+            .fixture
+            .app
+            .session(&parent)
+            .unwrap()
+            .review_state
+            .as_ref()
+            .unwrap()
+            .open
+            .is_some()
+    );
+    // The review parks the wake, which waits.
+    assert_eq!(deferred(&family.fixture.app, &parent), 1);
+}
+
+#[test]
+fn a_generated_prompt_for_a_session_in_a_turn_of_an_unknown_project_waits() {
+    // A session the store holds under a project it names no longer: the list of that project
+    // is saved with it, the project itself is not known.
+    let dir = crate::app::test_support::project_dir(&["api"]);
+    let project = crate::testing::discovered(dir.path());
+    let mut stored = crate::app::test_support::stored_session(&project, "stray", 1);
+    stored.project = crate::ids::ProjectId::new();
+    let store = crate::app::test_support::store_with(&project, &[stored.clone()]);
+    let mut fixture = fixture_with(store);
+    let session = stored.id;
+    fixture
+        .app
+        .change_session(session.clone(), |running| running.status = Status::Running)
+        .unwrap();
+
+    let delivered = fixture.app.deliver(
+        &session,
+        Generated::FromOrchestrator("Also add tests".into()),
+    );
+
+    assert!(matches!(delivered, Ok(false)), "{delivered:?}");
+    assert_eq!(deferred(&fixture.app, &session), 1);
+}
+
+#[test]
+fn a_result_of_the_child_without_a_wait_queued_does_not_make_its_wait_heard() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    at_task_four(&mut fixture, &child);
+    reach_checkpoint(&mut fixture, &child);
+    fixture.app.archive(parent.clone()).unwrap();
+    end_with(&mut fixture, &child, "Task 4 is done.");
+    fixture
+        .app
+        .change_session(parent.clone(), |restored| restored.archived = None)
+        .unwrap();
+    busy(&mut fixture, &parent);
+    fixture
+        .app
+        .deliver(
+            &parent,
+            Generated::ChildResult {
+                child: child.clone(),
+                repository: repository("api"),
+                title: "API endpoint".into(),
+                origin: TurnOrigin::Orchestrator,
+                outcome: ChildOutcome::Ended(StopReason::EndTurn),
+                text: "Earlier".into(),
+                state: ChildState::default(),
+                settings: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(deferred(&fixture.app, &parent), 1);
+    assert!(queued_waits(&fixture.app, &parent).is_empty());
+
+    assert_eq!(status(&fixture.app, &child), Status::WaitingForYou);
+    assert!(!fixture.app.waits_for_orchestrator(&child));
+}
