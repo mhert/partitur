@@ -196,7 +196,7 @@ use crate::view_model::{
 use crate::workflow::{Decider, GateCloser};
 
 mod configure;
-mod context;
+mod contexts;
 mod draft;
 mod env_cards;
 mod files_ask;
@@ -465,6 +465,8 @@ pub struct App {
     live: HashMap<SessionId, LiveSession>,
     /// The transcripts loaded so far, the loads on their way and what waits for them.
     transcripts: transcripts::Transcripts,
+    /// The latest context of each session that arrived, and the latest read of it on its way.
+    contexts: contexts::Contexts,
     /// The global settings, the configured backends with the one new sessions run on, and
     /// every project's `settings.toml`.
     settings: settings::Settings,
@@ -651,6 +653,7 @@ impl App {
             requests: Requests::default(),
             permissions: Permissions::default(),
             transcripts: transcripts::Transcripts::default(),
+            contexts: contexts::Contexts::default(),
             splits: splits::Splits::default(),
             draft: Draft::default(),
             workspaces: workspaces::Workspaces::default(),
@@ -1008,6 +1011,7 @@ impl App {
         self.sessions.get(session).is_some()
             || self.live.contains_key(session)
             || self.transcripts.opened(session)
+            || self.contexts.holds(session)
             || self.requests.any_for(session)
             || self.permissions.holds(session)
             || self.splits.any_of(session)

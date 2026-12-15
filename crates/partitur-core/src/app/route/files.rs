@@ -125,12 +125,6 @@ impl App {
         Ok(None)
     }
 
-    /// The id of the next request to the files port, which `owner` asks; its answer is
-    /// routed to `owner` by [`apply_files_event`](Self::apply_files_event).
-    pub(in crate::app) fn files_request(&mut self, owner: FilesOwner) -> FilesRequestId {
-        self.ids.files(owner)
-    }
-
     /// Asks whether the folder `path` exists, unless that is on its way already; with
     /// `again` unset, only when it was never answered either.
     pub(in crate::app) fn ask_folder(&mut self, path: &Path, again: bool) {

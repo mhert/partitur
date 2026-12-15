@@ -50,7 +50,6 @@ const FORBIDDEN_PATHS: &[&str] = &[
 /// step of the break-up removes the modules it converts; the list only shrinks.
 const UNCONVERTED: &[&str] = &[
     "configure.rs",
-    "context.rs",
     "live.rs",
     "peers.rs",
     "proposal_options.rs",
@@ -81,7 +80,7 @@ const ID_ALLOCATOR_MAY: &[&str] = &[
 
 /// The most entries [`UNCONVERTED`] may hold. It is lowered whenever an entry is removed and
 /// never raised.
-const UNCONVERTED_AT_MOST: usize = 12;
+const UNCONVERTED_AT_MOST: usize = 11;
 
 /// The router files that still hold a rule that depends on domain state, as paths relative to
 /// `app/` and joined onto it, so `../app.rs` is `app.rs` itself. A source scan cannot tell a

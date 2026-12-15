@@ -6,7 +6,8 @@
 //! unless a read is on its way already, each time the Env tab is shown for it, and whenever a
 //! prompt that carries the instructions is sent, so that prompt takes the files as they are
 //! then. Only the latest read's answer is taken; one for a session deleted meanwhile is
-//! dropped.
+//! dropped. The contexts and the reads on their way are kept in
+//! [`Contexts`](crate::app::contexts::Contexts).
 //!
 //! A prompt that carries the instructions, the first a backend session gets, waits among the
 //! session's queued prompts until the context is read, as it waits while the transcript
@@ -14,35 +15,24 @@
 //! no model change waits for the agent. Until a session's context first arrives, its Env tab
 //! lists no instruction files.
 
-use super::ids::FilesOwner;
-use super::{App, AppError};
-use crate::context::{SessionContext, Wanted, context_from, context_queries, context_reads};
-use crate::files::{FilesAnswer, FilesError, FilesRequestId};
+use crate::app::{App, AppError, FilesAnswers};
+use crate::context::{SessionContext, context_reads};
+use crate::files::FilesRequestId;
 use crate::ids::SessionId;
 
-/// A read of a session's context on its way.
-#[derive(Debug)]
-pub(super) struct ContextRead {
-    /// The request; only its answer is taken.
-    request: FilesRequestId,
-    /// The files it reads, each with what it is read for, in query order.
-    reads: Vec<(std::path::PathBuf, Wanted)>,
-}
-
 impl App {
-    /// Asks the files port for the context of `session`, as the module describes; a read on
-    /// its way already is superseded.
+    /// Asks the files port for the context of `session`, as the [module](self) describes; a
+    /// read on its way already is superseded.
     ///
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when no such session exists and
     /// [`AppError::UnknownProject`] when its project is gone.
-    pub(super) fn read_context(&mut self, session: &SessionId) -> Result<(), AppError> {
+    pub(in crate::app) fn read_context(&mut self, session: &SessionId) -> Result<(), AppError> {
         let found = self.session(session)?;
         let reads = context_reads(self.project(&found.project)?, found);
-        let request = self.files_request(FilesOwner::Context);
-        self.files.query(request, context_queries(&reads));
-        self.live_entry(session).context_read = Some(ContextRead { request, reads });
+        let ask = self.contexts.read(session, reads, &mut self.ids);
+        self.perform_files([ask]);
         Ok(())
     }
 
@@ -51,11 +41,11 @@ impl App {
     /// # Errors
     ///
     /// As [`read_context`](Self::read_context).
-    pub(super) fn ensure_context_read(&mut self, session: &SessionId) -> Result<(), AppError> {
-        if self
-            .live(session)
-            .is_some_and(|live| live.context_read.is_some())
-        {
+    pub(in crate::app) fn ensure_context_read(
+        &mut self,
+        session: &SessionId,
+    ) -> Result<(), AppError> {
+        if self.contexts.reading(session) {
             return Ok(());
         }
         self.read_context(session)
@@ -69,23 +59,16 @@ impl App {
     /// # Errors
     ///
     /// As [`send_after_load`](Self::send_after_load).
-    pub(super) fn context_answered(
+    pub(in crate::app) fn context_answered(
         &mut self,
         request: FilesRequestId,
-        answers: Vec<Result<FilesAnswer, FilesError>>,
-    ) -> Result<Option<Vec<Result<FilesAnswer, FilesError>>>, AppError> {
-        let Some((session, live)) = self.live.iter_mut().find(|(_, live)| {
-            live.context_read
-                .as_ref()
-                .is_some_and(|read| read.request == request)
-        }) else {
-            return Ok(Some(answers));
+        answers: FilesAnswers,
+    ) -> Result<Option<FilesAnswers>, AppError> {
+        let session = match self.contexts.answered(request, answers) {
+            Ok(session) => session,
+            Err(answers) => return Ok(Some(answers)),
         };
-        let session = session.clone();
-        let waiting = !live.queued.is_empty();
-        if let Some(read) = live.context_read.take() {
-            live.context = Some(context_from(read.reads, answers));
-        }
+        let waiting = self.has_queued(&session);
         self.send_after_load(&session)?;
         if waiting {
             // A prompt that went out has the instructions marked as sent.
@@ -96,19 +79,16 @@ impl App {
 
     /// Whether a prompt to `session` has to wait for its context: it carries the
     /// instructions, and the context has not arrived or a read is on its way.
-    pub(super) fn awaits_context(&self, session: &SessionId) -> bool {
+    pub(in crate::app) fn awaits_context(&self, session: &SessionId) -> bool {
         let injected = self
             .session(session)
             .is_ok_and(|found| found.instructions_injected);
-        !injected
-            && self
-                .live(session)
-                .is_none_or(|live| live.context.is_none() || live.context_read.is_some())
+        !injected && self.contexts.awaited(session)
     }
 
     /// The latest context of `session` that arrived, `None` before the first.
-    pub(super) fn context_of(&self, session: &SessionId) -> Option<&SessionContext> {
-        self.live(session)?.context.as_ref()
+    pub(in crate::app) fn context_of(&self, session: &SessionId) -> Option<&SessionContext> {
+        self.contexts.of(session)
     }
 }
 
