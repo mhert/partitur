@@ -11,18 +11,18 @@ use std::sync::Arc;
 use tempfile::TempDir;
 
 use crate::app::test_support::{
-    Family, Fixture, attached_session, call_propose_title, ended_with_question, family, family_on,
-    finish, fixture_with, last_prompt, orchestrate, project_dir, prompts, read_request,
-    result_text, send, settle_store, stored_session,
+    Family, Fixture, attached_child, attached_session, call_propose_title, ended_with_question,
+    family, family_on, finish, fixture_with, last_prompt, orchestrate, project_dir, prompts,
+    read_request, result_text, send, settle_store, stored_session, tree_node,
 };
 use crate::backend::{AgentUpdate, BackendEvent, ChildOutcome, StopReason, TurnOrigin};
 use crate::ids::{PermissionId, SessionId};
 use crate::record::TranscriptRecord;
 use crate::session::Scope;
-use crate::store::{Store as _, StoreError};
+use crate::store::{LoadId, Store as _, StoreError, StoreEvent};
 use crate::testing::discovered;
 use crate::testing::{Call, MemoryStore, RecordingReply, apply_store};
-use crate::tool_call::{PartiturTool, ToolCall};
+use crate::tool_call::{PartiturTool, SessionTool, ToolCall};
 use crate::transcript::Entry;
 use crate::{AppError, OrchestratorTool};
 
@@ -638,4 +638,509 @@ fn a_failed_load_shows_in_the_view_and_selecting_again_retries() {
     let view = stored.fixture.app.session_view().unwrap();
     assert!(!view.load_failed);
     assert_eq!(view.entries, [Entry::user("hi")]);
+}
+
+/// The records `session` has in the store, oldest first.
+fn stored_records(fixture: &Fixture, session: &SessionId) -> Vec<TranscriptRecord> {
+    let project = fixture.store.project_of(session).unwrap();
+    fixture
+        .store
+        .load_records(project, session.clone())
+        .unwrap()
+}
+
+#[test]
+fn a_record_to_an_unloaded_session_is_stored_only_and_comes_with_its_load() {
+    let mut stored = stored(MemoryStore::new());
+    let session = stored.session.clone();
+
+    notice(&mut stored, "meanwhile");
+
+    // Stored at once, and kept nowhere else: nothing is applied or kept aside.
+    assert_eq!(
+        stored_records(&stored.fixture, &session),
+        [
+            TranscriptRecord::UserText("hi".into()),
+            TranscriptRecord::Notice("meanwhile".into())
+        ]
+    );
+    assert!(stored.fixture.app.transcript(&session).is_none());
+    assert!(!stored.fixture.app.loading(&session));
+    stored.select();
+    settle_store(&mut stored.fixture);
+    assert_eq!(
+        stored.entries(),
+        [Entry::user("hi"), Entry::Notice("meanwhile".into())]
+    );
+}
+
+#[test]
+fn a_record_after_a_failed_load_is_stored_only_and_comes_with_the_next_load() {
+    let mut stored = stored(MemoryStore::new());
+    let session = stored.session.clone();
+    stored.fixture.store.set_corrupt_updates(true);
+    stored.select();
+    assert_eq!(
+        apply_store(&mut stored.fixture.app, &stored.fixture.store).len(),
+        1
+    );
+
+    notice(&mut stored, "after the failure");
+
+    // Not applied: the view still shows nothing, and no load is on its way.
+    let view = stored.fixture.app.session_view().unwrap();
+    assert!(view.load_failed);
+    assert!(view.entries.is_empty());
+    assert!(!stored.fixture.app.loading(&session));
+    assert!(stored.fixture.store.take_events().is_empty());
+    stored.fixture.store.set_corrupt_updates(false);
+    stored.select();
+    settle_store(&mut stored.fixture);
+    // Not kept aside either: it shows once.
+    assert_eq!(
+        stored.entries(),
+        [Entry::user("hi"), Entry::Notice("after the failure".into())]
+    );
+    assert_eq!(stored_records(&stored.fixture, &session).len(), 2);
+}
+
+#[test]
+fn a_record_during_a_load_is_stored_once_behind_the_load() {
+    let mut stored = stored(MemoryStore::held());
+    let session = stored.session.clone();
+    stored.select();
+    let held = stored.fixture.store.held_commands();
+
+    notice(&mut stored, "during");
+
+    // Queued for the store at once, behind the load.
+    assert!(stored.fixture.store.held_commands() > held);
+    stored.fixture.store.release();
+    settle_store(&mut stored.fixture);
+    let during = TranscriptRecord::Notice("during".into());
+    let records = stored_records(&stored.fixture, &session);
+    assert_eq!(
+        records.iter().filter(|record| **record == during).count(),
+        1
+    );
+    assert_eq!(
+        stored.entries(),
+        [Entry::user("hi"), Entry::Notice("during".into())]
+    );
+}
+
+#[test]
+fn a_late_answer_of_a_load_a_retry_replaced_is_dropped() {
+    let mut stored = stored(MemoryStore::held());
+    let session = stored.session.clone();
+    stored.fixture.store.set_corrupt_updates(true);
+    stored.select();
+    stored.fixture.store.release();
+    let failed = stored.fixture.store.take_events();
+    assert_eq!(failed.len(), 1);
+    assert!(
+        stored
+            .fixture
+            .app
+            .apply_store_event(failed[0].clone())
+            .is_err()
+    );
+    assert!(stored.fixture.app.session_view().unwrap().load_failed);
+    // The retry queues a second load; the first one's answer arrives again behind it.
+    stored.fixture.store.set_corrupt_updates(false);
+    stored.select();
+    assert!(stored.fixture.app.loading(&session));
+
+    let late = stored.fixture.app.apply_store_event(failed[0].clone());
+
+    assert!(late.is_ok(), "{late:?}");
+    assert!(stored.fixture.app.loading(&session));
+    let view = stored.fixture.app.session_view().unwrap();
+    assert!(view.loading);
+    assert!(!view.load_failed);
+    stored.fixture.store.release();
+    settle_store(&mut stored.fixture);
+    assert_eq!(stored.entries(), [Entry::user("hi")]);
+}
+
+#[test]
+fn a_load_nobody_asked_for_is_ignored() {
+    let mut stored = stored(MemoryStore::new());
+    let session = stored.session.clone();
+    let events = || StoreEvent::Loaded {
+        request: LoadId(4242),
+        session: session.clone(),
+        records: Ok(vec![TranscriptRecord::UserText("somebody else's".into())]),
+    };
+
+    // A session never selected.
+    stored.fixture.app.apply_store_event(events()).unwrap();
+    assert!(stored.fixture.app.transcript(&session).is_none());
+    assert!(!stored.fixture.app.loading(&session));
+    // A session that was opened and dropped from memory.
+    stored.select();
+    settle_store(&mut stored.fixture);
+    stored.fixture.app.unload(&session);
+    stored.fixture.app.apply_store_event(events()).unwrap();
+    assert!(stored.fixture.app.transcript(&session).is_none());
+    assert!(!stored.fixture.app.loading(&session));
+    assert!(stored.fixture.app.session_view().is_none());
+    // A session that is loaded keeps its transcript.
+    stored.select();
+    settle_store(&mut stored.fixture);
+    stored.fixture.app.apply_store_event(events()).unwrap();
+    assert_eq!(stored.entries(), [Entry::user("hi")]);
+    assert!(stored.fixture.store.take_events().is_empty());
+}
+
+/// Lets `child` propose the title `title` for itself and returns the reply, answered or not.
+fn propose_title(fixture: &mut Fixture, child: &SessionId, title: &str) -> Arc<RecordingReply> {
+    let reply = RecordingReply::new();
+    fixture
+        .app
+        .call_tool(ToolCall {
+            session: child.clone(),
+            tool: SessionTool::ProposeTitle {
+                title: title.into(),
+            }
+            .into(),
+            reply: reply.clone(),
+        })
+        .unwrap();
+    reply
+}
+
+/// The first line of each prompt `session` was sent, oldest first.
+fn prompt_heads(fixture: &Fixture, session: &SessionId) -> Vec<String> {
+    prompts(&fixture.backend, session)
+        .iter()
+        .map(|prompt| prompt.lines().next().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// Ends the turn of `session` and lets whatever was deferred for it go out, one prompt a turn.
+fn end_turns(fixture: &mut Fixture, session: &SessionId, turns: usize) {
+    for _ in 0..turns {
+        send(
+            fixture,
+            session,
+            AgentUpdate::TurnEnded(StopReason::EndTurn),
+        );
+    }
+}
+
+#[test]
+fn what_waited_runs_in_the_order_it_came_behind_the_prompts_sent_meanwhile() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let web = attached_child(&mut fixture, &project, &parent, "web", "Web page");
+    fixture.app.unload(&parent);
+    fixture.app.select_session(parent.clone()).unwrap();
+    fixture.app.submit_prompt("again").unwrap();
+    let title = propose_title(&mut fixture, &child, "Endpoint");
+    finish(&mut fixture, &child, "All done");
+    orchestrate(&mut fixture, &web);
+    send(
+        &mut fixture,
+        &web,
+        AgentUpdate::AgentText("web done".into()),
+    );
+    send(
+        &mut fixture,
+        &web,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert!(prompts(&fixture.backend, &parent).is_empty());
+    assert!(title.answers().is_empty());
+
+    settle_store(&mut fixture);
+
+    // The parent runs the prompt sent meanwhile, so what waited is deferred, in order.
+    assert_eq!(prompt_heads(&fixture, &parent), ["again"]);
+    assert_eq!(title.answers().len(), 1);
+    end_turns(&mut fixture, &parent, 3);
+    assert_eq!(
+        prompt_heads(&fixture, &parent),
+        [
+            "again",
+            "title proposal · api · API endpoint",
+            "child result · api · API endpoint",
+            "child result · web · Web page",
+        ]
+    );
+}
+
+#[test]
+fn an_error_of_what_waited_does_not_stop_the_next() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let web = attached_child(&mut fixture, &project, &parent, "web", "Web page");
+    fixture.app.unload(&parent);
+    finish(&mut fixture, &child, "All done");
+    orchestrate(&mut fixture, &web);
+    send(
+        &mut fixture,
+        &web,
+        AgentUpdate::AgentText("web done".into()),
+    );
+    send(
+        &mut fixture,
+        &web,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    // The first result to go out is the one that fails.
+    fixture.backend.fail_next_call();
+
+    let errors = apply_store(&mut fixture.app, &fixture.store);
+
+    assert!(
+        matches!(errors.as_slice(), [AppError::Backend(_)]),
+        "{errors:?}"
+    );
+    assert_eq!(
+        prompt_heads(&fixture, &parent),
+        [
+            "child result · api · API endpoint",
+            "child result · web · Web page"
+        ]
+    );
+}
+
+#[test]
+fn a_failed_load_drops_the_deliveries_that_waited_but_sends_the_prompts_meanwhile() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    fixture.app.unload(&parent);
+    fixture.store.set_corrupt_updates_of(parent.clone());
+    fixture.app.select_session(parent.clone()).unwrap();
+    fixture.app.submit_prompt("again").unwrap();
+    finish(&mut fixture, &child, "All done");
+
+    let errors = apply_store(&mut fixture.app, &fixture.store);
+
+    assert!(matches!(
+        errors.as_slice(),
+        [AppError::Store(StoreError::Corrupt { .. })]
+    ));
+    assert_eq!(prompt_heads(&fixture, &parent), ["again"]);
+    end_turns(&mut fixture, &parent, 2);
+    assert_eq!(prompt_heads(&fixture, &parent), ["again"]);
+    assert!(fixture.app.session_view().unwrap().load_failed);
+}
+
+#[test]
+fn a_deleted_sessions_load_drops_what_waited_for_it() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family_on(MemoryStore::held());
+    fixture.app.unload(&parent);
+    finish(&mut fixture, &child, "All done");
+    let title = propose_title(&mut fixture, &child, "Endpoint");
+
+    fixture.app.delete(parent.clone(), &[]).unwrap();
+    fixture.store.release();
+    let errors = apply_store(&mut fixture.app, &fixture.store);
+
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(title.answers(), [Err("the session was deleted".to_owned())]);
+    assert!(prompts(&fixture.backend, &parent).is_empty());
+    assert!(fixture.app.transcript(&parent).is_none());
+}
+
+#[test]
+fn needing_a_transcript_again_while_it_loads_queues_no_second_load() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family_on(MemoryStore::held());
+    fixture.app.unload(&parent);
+    fixture.store.release();
+    let loads = fixture.store.update_loads();
+
+    finish(&mut fixture, &child, "All done");
+    let title = propose_title(&mut fixture, &child, "Endpoint");
+    fixture.store.release();
+    settle_store(&mut fixture);
+
+    assert_eq!(fixture.store.update_loads(), loads + 1);
+    assert_eq!(title.answers().len(), 1);
+    assert!(fixture.app.transcript(&parent).is_some());
+    assert_eq!(
+        prompt_heads(&fixture, &parent),
+        ["child result · api · API endpoint"]
+    );
+}
+
+#[test]
+fn a_failed_load_is_retried_when_a_call_needs_the_transcript_again() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    fixture.app.unload(&parent);
+    fixture.store.set_corrupt_updates(true);
+    fixture.app.select_session(parent.clone()).unwrap();
+    assert_eq!(apply_store(&mut fixture.app, &fixture.store).len(), 1);
+    assert!(fixture.app.session_view().unwrap().load_failed);
+    fixture.store.set_corrupt_updates(false);
+
+    // Until something needs the transcript, nothing is asked for.
+    assert!(!fixture.app.loading(&parent));
+    assert!(fixture.store.take_events().is_empty());
+    let title = propose_title(&mut fixture, &child, "Endpoint");
+
+    assert!(fixture.app.loading(&parent));
+    assert!(title.answers().is_empty());
+    let view = fixture.app.session_view().unwrap();
+    assert!(view.loading);
+    assert!(!view.load_failed);
+    settle_store(&mut fixture);
+    assert_eq!(title.answers().len(), 1);
+    assert!(
+        fixture
+            .app
+            .loaded(&parent)
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::TitleProposal(_)))
+    );
+    assert!(!fixture.app.session_view().unwrap().load_failed);
+}
+
+#[test]
+fn the_view_of_a_session_is_none_while_unopened_and_loading_is_not_failed() {
+    let mut stored = stored(MemoryStore::new());
+    let session = stored.session.clone();
+    stored.select();
+    settle_store(&mut stored.fixture);
+    stored.fixture.app.unload(&session);
+
+    // Selected but never asked for in this process: no view at all.
+    assert!(stored.fixture.app.session_view().is_none());
+    assert!(stored.fixture.app.env_view().is_none());
+    stored.select();
+    let view = stored.fixture.app.session_view().unwrap();
+    assert!(view.loading);
+    assert!(!view.load_failed);
+    assert!(view.entries.is_empty());
+    assert!(stored.fixture.app.env_view().is_some());
+    settle_store(&mut stored.fixture);
+    let view = stored.fixture.app.session_view().unwrap();
+    assert!(!view.loading);
+    assert!(!view.load_failed);
+}
+
+#[test]
+fn the_tree_reads_only_a_loaded_transcript() {
+    let mut stored = stored(MemoryStore::new());
+    let session = stored.session.clone();
+    let project = stored.fixture.store.project_of(&session).unwrap();
+    stored
+        .fixture
+        .store
+        .append_record(
+            project,
+            session.clone(),
+            &TranscriptRecord::Usage {
+                used: 10,
+                size: 100,
+            },
+        )
+        .unwrap();
+    stored.fixture.store.set_corrupt_updates(true);
+    stored.select();
+    // While it loads, as after a failure, the tree knows no usage.
+    assert_eq!(tree_node(&stored.fixture.app, &session).usage, None);
+    assert_eq!(
+        apply_store(&mut stored.fixture.app, &stored.fixture.store).len(),
+        1
+    );
+    assert_eq!(tree_node(&stored.fixture.app, &session).usage, None);
+
+    stored.fixture.store.set_corrupt_updates(false);
+    stored.select();
+    assert_eq!(tree_node(&stored.fixture.app, &session).usage, None);
+    settle_store(&mut stored.fixture);
+
+    assert_eq!(
+        tree_node(&stored.fixture.app, &session).usage,
+        Some((10, 100))
+    );
+    assert_eq!(
+        stored.fixture.app.session_view().unwrap().usage,
+        Some((10, 100))
+    );
+}
+
+#[test]
+fn a_report_reads_what_the_child_got_while_its_load_was_on_its_way() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family_on(MemoryStore::held());
+    orchestrate(&mut fixture, &child);
+    fixture.app.unload(&child);
+    fixture.app.select_session(child.clone()).unwrap();
+    // Kept aside behind the load: the report's cut counts it, not what comes after the turn.
+    send(
+        &mut fixture,
+        &child,
+        AgentUpdate::AgentText("All done".into()),
+    );
+    send(
+        &mut fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    fixture
+        .app
+        .deliver(
+            &child,
+            crate::app::scheduler::Generated::FromOrchestrator("next".into()),
+        )
+        .unwrap();
+    assert!(prompts(&fixture.backend, &parent).is_empty());
+
+    fixture.store.release();
+    settle_store(&mut fixture);
+
+    assert_eq!(
+        last_prompt(&fixture.backend, &parent),
+        result_text(
+            &child,
+            TurnOrigin::Orchestrator,
+            &ChildOutcome::Ended(StopReason::EndTurn),
+            "All done"
+        )
+    );
+    assert!(
+        fixture
+            .app
+            .loaded(&child)
+            .entries()
+            .contains(&Entry::OrchestratorPrompt("next".into()))
+    );
 }

@@ -25,7 +25,7 @@ use crate::orchestrator::PROPOSAL_RECORDED;
 use crate::peers::{session_started_prompt, sibling_note};
 use crate::record::TranscriptRecord;
 use crate::session::{BranchMode, Scope, Status, TitleSource};
-use crate::store::Store;
+use crate::store::{Store, StoreEvent};
 use crate::testing::{Call, MemoryStore, RecordingReply, apply_store};
 use crate::tool_call::ToolCall;
 use crate::transcript::Entry;
@@ -1048,6 +1048,98 @@ fn a_read_sees_what_was_queued_for_the_session_before_it() {
         [Ok(format!(
             "session {target} · s2 · page 1 of 1\n\nuser: fix it\n\nagent: doneand more"
         ))]
+    );
+}
+
+/// The answers of the loads the store reported, in the order it queued them.
+fn loads(reading: &Reading) -> Vec<StoreEvent> {
+    reading.store.release();
+    let events = reading.store.take_events();
+    assert!(
+        events
+            .iter()
+            .all(|event| matches!(event, StoreEvent::Loaded { .. }))
+    );
+    events
+}
+
+#[test]
+fn a_read_leaves_the_transcript_load_of_the_session_under_way_alone() {
+    let mut reading = reading_over(MemoryStore::held());
+    let target = reading.target.clone();
+    unload(&mut reading);
+    reading.fixture.app.select_session(target.clone()).unwrap();
+    // Kept aside for the transcript, whose load does not hold it; the read's does.
+    send(
+        &mut reading.fixture,
+        &target,
+        AgentUpdate::AgentText(" and more".into()),
+    );
+    let reply = read(&mut reading, &target, None);
+    let events = loads(&reading);
+    assert_eq!(events.len(), 2);
+
+    // The transcript's load arrives first and does not answer the read.
+    reading
+        .fixture
+        .app
+        .apply_store_event(events[0].clone())
+        .unwrap();
+    assert!(reply.answers().is_empty());
+    assert!(reading.fixture.app.transcript(&target).is_some());
+    // The read's arrives behind it and neither loads the transcript again nor changes it.
+    reading
+        .fixture
+        .app
+        .apply_store_event(events[1].clone())
+        .unwrap();
+
+    assert_eq!(
+        reply.answers(),
+        [Ok(format!(
+            "session {target} · s2 · page 1 of 1\n\nuser: fix it\n\nagent: done and more"
+        ))]
+    );
+    assert!(!reading.fixture.app.loading(&target));
+    let entries = reading.fixture.app.loaded(&target).entries().to_vec();
+    assert_eq!(
+        entries,
+        [Entry::user("fix it"), Entry::Agent("done and more".into())]
+    );
+}
+
+#[test]
+fn a_transcript_load_leaves_the_read_of_the_session_under_way_alone() {
+    let mut reading = reading_over(MemoryStore::held());
+    let target = reading.target.clone();
+    unload(&mut reading);
+    let reply = read(&mut reading, &target, None);
+    reading.fixture.app.select_session(target.clone()).unwrap();
+    let events = loads(&reading);
+    assert_eq!(events.len(), 2);
+
+    // The read's load arrives first: it answers the read and does not load the transcript.
+    reading
+        .fixture
+        .app
+        .apply_store_event(events[0].clone())
+        .unwrap();
+    assert_eq!(reply.answers(), [Ok(whole_target(&reading))]);
+    assert!(reading.fixture.app.transcript(&target).is_none());
+    assert!(reading.fixture.app.loading(&target));
+    assert!(reading.fixture.app.session_view().unwrap().loading);
+    // The transcript's arrives behind it, and the read is not answered a second time.
+    reading
+        .fixture
+        .app
+        .apply_store_event(events[1].clone())
+        .unwrap();
+
+    assert_eq!(reply.answers().len(), 1);
+    assert!(!reading.fixture.app.loading(&target));
+    assert_eq!(
+        reading.fixture.app.loaded(&target).entries(),
+        [Entry::user("fix it"), Entry::Agent("done".into())]
     );
 }
 

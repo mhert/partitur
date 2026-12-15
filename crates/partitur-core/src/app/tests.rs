@@ -4148,6 +4148,58 @@ fn a_resumed_effort_waits_for_the_options_of_the_model_it_switches_to() {
 }
 
 #[test]
+fn a_prompt_sent_while_loading_waits_for_a_model_change_on_its_way() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let mut old = stored_session(&project, "old", 1);
+    old.model = Some(ConfigValueId::new("opus"));
+    old.effort = Some(ConfigValueId::new("xhigh"));
+    let store = MemoryStore::held();
+    store.save_projects(std::slice::from_ref(&project)).unwrap();
+    store
+        .save_sessions(project.id.clone(), std::slice::from_ref(&old))
+        .unwrap();
+    let mut fixture = fixture_with(store);
+    fixture.app.select_session(old.id.clone()).unwrap();
+    fixture.app.submit_prompt("again").unwrap();
+    answer_files(&mut fixture);
+    // The agent answers first and the model change goes out; the history is still on its way.
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionLoaded {
+            request: load_request(&fixture.backend),
+            session: old.id.clone(),
+            config: agent_options("sonnet"),
+        })
+        .unwrap();
+    answer_files(&mut fixture);
+    assert!(fixture.app.effort_pending(&old.id));
+
+    fixture.store.release();
+    let errors = apply_store(&mut fixture.app, &fixture.store);
+
+    // The history arrived, but the prompt waits for the options of the new model.
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(fixture.app.transcript(&old.id).is_some());
+    assert_eq!(
+        fixture.backend.calls()[1..],
+        [set_call(&old.id, "model", "opus")]
+    );
+    send(
+        &mut fixture,
+        &old.id,
+        AgentUpdate::ConfigOptions(agent_options("opus")),
+    );
+    assert_eq!(
+        fixture.backend.calls()[2..],
+        [
+            set_call(&old.id, "effort", "xhigh"),
+            prompt_call(&old.id, "again")
+        ]
+    );
+}
+
+#[test]
 fn deleting_a_session_with_pending_effort_forgets_it() {
     let (_dir, mut fixture, _project, session) = resumed_on_sonnet("opus", "xhigh");
     assert!(fixture.app.effort_pending(&session));
