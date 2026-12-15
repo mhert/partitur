@@ -2749,6 +2749,174 @@ fn a_turn_the_agent_starts_while_a_late_request_waits_takes_the_request() {
     assert_eq!(prompts(&fixture.backend, &child).len(), 2);
 }
 
+/// Opens a review of `session` over its commits, as its agent does while it is in a turn.
+fn open_review(family: &mut Family, session: &SessionId) {
+    crate::app::test_support::git_knows(family, session, "h1", "base", "base");
+    crate::app::test_support::request(&mut family.fixture, session, "Adds the endpoint");
+    assert!(crate::testing::settle(&mut family.fixture.app, &family.fixture.git).is_empty());
+}
+
+/// Answers the request `permission` of `session` with its allowing option.
+fn allow(fixture: &mut Fixture, session: &SessionId, permission: u64) {
+    fixture
+        .app
+        .answer_permission(
+            session.clone(),
+            PermissionId(permission),
+            Some(PermissionOptionId::new("allow")),
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_request_that_outlasts_a_turn_leaving_a_proposal_open_keeps_the_session_waiting() {
+    let Family {
+        mut fixture,
+        parent,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    fixture.app.submit_prompt("Plan it").unwrap();
+    send(&mut fixture, &parent, read_request());
+    propose_now(&mut fixture, &parent, two_children());
+    send(
+        &mut fixture,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+
+    allow(&mut fixture, &parent, 1);
+
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+}
+
+#[test]
+fn a_proposal_made_while_a_late_request_waits_keeps_the_session_waiting_after_the_answer() {
+    let Family {
+        mut fixture,
+        parent,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    fixture.app.submit_prompt("Plan it").unwrap();
+    send(
+        &mut fixture,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(status(&fixture.app, &parent), Status::Done);
+    send(&mut fixture, &parent, read_request());
+    propose_now(&mut fixture, &parent, two_children());
+
+    allow(&mut fixture, &parent, 1);
+
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+}
+
+#[test]
+fn a_request_that_outlasts_a_turn_leaving_a_gate_open_keeps_the_session_waiting() {
+    let Family {
+        mut fixture, child, ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    at_task_four(&mut fixture, &child);
+    reach_checkpoint(&mut fixture, &child);
+    send(&mut fixture, &child, asking(1, "Read api.rs"));
+    end_with(&mut fixture, &child, "Task 4 is done.");
+    assert_eq!(status(&fixture.app, &child), Status::WaitingForYou);
+
+    allow(&mut fixture, &child, 1);
+
+    assert_eq!(status(&fixture.app, &child), Status::WaitingForYou);
+}
+
+#[test]
+fn a_gate_opened_while_a_late_request_waits_keeps_the_session_waiting_after_the_answer() {
+    let Family {
+        mut fixture, child, ..
+    } = family();
+    finish(&mut fixture, &child, "done");
+    assert_eq!(status(&fixture.app, &child), Status::Done);
+    send(&mut fixture, &child, asking(1, "Read api.rs"));
+    at_task_four(&mut fixture, &child);
+    reach_checkpoint(&mut fixture, &child);
+
+    allow(&mut fixture, &child, 1);
+
+    assert_eq!(status(&fixture.app, &child), Status::WaitingForYou);
+}
+
+#[test]
+fn a_request_that_outlasts_a_turn_leaving_a_review_open_keeps_the_session_waiting() {
+    let mut family = family();
+    let session = crate::app::test_support::reviewed(
+        &mut family,
+        crate::review::ReviewMode::EachUnit,
+        Some("base"),
+    );
+    select(
+        &mut family.fixture.app,
+        &family.fixture.store,
+        session.clone(),
+    );
+    family.fixture.app.submit_prompt("Go").unwrap();
+    open_review(&mut family, &session);
+    send(&mut family.fixture, &session, read_request());
+    end_with(&mut family.fixture, &session, "Committed.");
+    assert_eq!(status(&family.fixture.app, &session), Status::WaitingForYou);
+
+    allow(&mut family.fixture, &session, 1);
+
+    assert_eq!(status(&family.fixture.app, &session), Status::WaitingForYou);
+}
+
+#[test]
+fn a_review_opened_while_a_late_request_waits_keeps_the_session_waiting_after_the_answer() {
+    let mut family = family();
+    let session = crate::app::test_support::reviewed(
+        &mut family,
+        crate::review::ReviewMode::EachUnit,
+        Some("base"),
+    );
+    select(
+        &mut family.fixture.app,
+        &family.fixture.store,
+        session.clone(),
+    );
+    family.fixture.app.submit_prompt("Go").unwrap();
+    end_with(&mut family.fixture, &session, "Nothing yet.");
+    assert_eq!(status(&family.fixture.app, &session), Status::Done);
+    send(&mut family.fixture, &session, read_request());
+    open_review(&mut family, &session);
+
+    allow(&mut family.fixture, &session, 1);
+
+    assert_eq!(status(&family.fixture.app, &session), Status::WaitingForYou);
+}
+
+#[test]
+fn a_request_lapsed_with_a_failed_turn_leaves_the_list_and_asked_again_is_listed_once() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    send(&mut fixture, &child, asking(1, "Read api.rs"));
+    send(&mut fixture, &child, AgentUpdate::Failed("crashed".into()));
+    assert!(child_asks(&fixture.app, &parent).is_empty());
+    orchestrate(&mut fixture, &child);
+
+    send(&mut fixture, &child, asking(1, "Read lib.rs"));
+
+    assert_eq!(
+        child_asks(&fixture.app, &parent),
+        [(child.clone(), 1, "Read lib.rs".to_owned())]
+    );
+}
+
 #[test]
 fn an_automatic_answer_after_a_stop_outside_a_turn_sends_no_deferred_prompt() {
     let Family {

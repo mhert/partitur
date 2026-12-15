@@ -418,3 +418,152 @@ fn deleting_another_session_keeps_a_request_resolving() {
 
     assert_eq!(responses(fixture), [allowed(&parent)]);
 }
+
+#[test]
+fn auto_allow_turned_on_while_resolving_is_read_when_the_answer_comes() {
+    let (mut family, _) = mid_turn();
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    let cwd = cwd(fixture, &parent);
+    send(
+        fixture,
+        &parent,
+        request_at(
+            ToolKind::Edit,
+            &[cwd.join("docs/superpowers/specs/x-design.md")],
+        ),
+    );
+
+    fixture.app.set_auto_allow(parent.clone(), true).unwrap();
+    assert!(responses(fixture).is_empty());
+    answer_files(fixture);
+
+    assert_eq!(responses(fixture), [allowed(&parent)]);
+    assert_eq!(status(&fixture.app, &parent), Status::Running);
+}
+
+#[test]
+fn a_read_in_a_worktree_without_an_allowing_option_is_asked() {
+    let (mut family, worktree) = mid_turn();
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    let AgentUpdate::PermissionRequested {
+        id,
+        tool_call_id,
+        title,
+        kind,
+        locations,
+        partitur_tool,
+        name,
+        ..
+    } = request_at(ToolKind::Read, &[worktree.join("src/main.rs")])
+    else {
+        unreachable!("request_at is a permission request")
+    };
+    send(
+        fixture,
+        &parent,
+        AgentUpdate::PermissionRequested {
+            id,
+            tool_call_id,
+            title,
+            kind,
+            options: vec![PermissionOption {
+                id: PermissionOptionId::new("reject"),
+                name: "Reject".into(),
+                kind: PermissionKind::RejectOnce,
+            }],
+            name,
+            locations,
+            partitur_tool,
+        },
+    );
+
+    answer_files(fixture);
+
+    assert!(responses(fixture).is_empty());
+    assert!(fixture.app.has_waiting_permission(&parent));
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+}
+
+#[test]
+fn the_resolution_of_a_request_answered_meanwhile_does_not_decide_one_asked_under_its_id() {
+    let (mut family, worktree) = mid_turn();
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    send(
+        fixture,
+        &parent,
+        request_at(ToolKind::Read, &[worktree.join("src/main.rs")]),
+    );
+    fixture
+        .app
+        .answer_permission(parent.clone(), PermissionId(1), None)
+        .unwrap();
+    assert_eq!(responses(fixture), [cancelled(&parent)]);
+
+    // The agent asks again under the same id, a request nothing needs resolved.
+    send(fixture, &parent, read_request());
+    answer_files(fixture);
+
+    assert_eq!(responses(fixture), [cancelled(&parent)]);
+    assert!(fixture.app.has_waiting_permission(&parent));
+    assert!(
+        fixture
+            .app
+            .session_view()
+            .unwrap()
+            .resolving_permissions
+            .is_empty()
+    );
+    fixture
+        .app
+        .answer_permission(
+            parent.clone(),
+            PermissionId(1),
+            Some(PermissionOptionId::new("allow")),
+        )
+        .unwrap();
+    assert_eq!(responses(fixture), [cancelled(&parent), allowed(&parent)]);
+}
+
+#[test]
+fn the_resolution_of_a_request_lapsed_meanwhile_does_not_decide_one_asked_under_its_id() {
+    let (mut family, worktree) = mid_turn();
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    send(
+        fixture,
+        &parent,
+        request_at(ToolKind::Read, &[worktree.join("src/main.rs")]),
+    );
+    send(fixture, &parent, AgentUpdate::Failed("crashed".into()));
+    assert_eq!(status(&fixture.app, &parent), Status::Failed);
+    assert!(!fixture.app.has_waiting_permission(&parent));
+
+    // The agent asks again under the same id, a request nothing needs resolved.
+    send(fixture, &parent, read_request());
+    answer_files(fixture);
+
+    assert!(responses(fixture).is_empty());
+    assert!(fixture.app.has_waiting_permission(&parent));
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+}
+
+#[test]
+fn a_session_deleted_while_its_request_is_resolving_holds_nothing() {
+    let (mut family, worktree) = mid_turn();
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    send(
+        fixture,
+        &parent,
+        request_at(ToolKind::Read, &[worktree.join("src/main.rs")]),
+    );
+
+    fixture.app.delete(parent.clone(), &[]).unwrap();
+    assert!(!fixture.app.holds_anything_for(&parent));
+    answer_files(fixture);
+
+    assert!(!fixture.app.holds_anything_for(&parent));
+}

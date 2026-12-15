@@ -3703,6 +3703,56 @@ fn cancel_answers_waiting_permissions_before_cancelling_the_turn() {
 }
 
 #[test]
+fn no_second_load_goes_out_while_the_first_is_unanswered() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let old = stored_session(&project, "old", 1);
+    let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
+    select(&mut fixture.app, &fixture.store, old.id.clone());
+    let loads = |fixture: &Fixture| {
+        fixture
+            .backend
+            .calls()
+            .iter()
+            .filter(|call| matches!(call, Call::LoadSession { .. }))
+            .count()
+    };
+    fixture.app.submit_prompt("one").unwrap();
+    answer_files(&mut fixture);
+    let request = load_request(&fixture.backend);
+    assert_eq!(loads(&fixture), 1);
+    // The turn is stopped before the agent answered the load, and the user prompts again.
+    fixture.app.cancel().unwrap();
+    assert_eq!(status(&fixture.app), Status::Idle);
+
+    fixture.app.submit_prompt("two").unwrap();
+    answer_files(&mut fixture);
+
+    assert_eq!(loads(&fixture), 1);
+    assert!(
+        fixture
+            .backend
+            .calls()
+            .iter()
+            .all(|call| !matches!(call, Call::NewSession { .. }))
+    );
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionLoaded {
+            request,
+            session: old.id.clone(),
+            config: Vec::new(),
+        })
+        .unwrap();
+    answer_files(&mut fixture);
+    assert!(fixture.app.attached(&old.id));
+    assert!(matches!(
+        last_call(&fixture.backend),
+        Call::Prompt { session, .. } if session == old.id
+    ));
+}
+
+#[test]
 fn a_restored_model_is_reapplied_after_the_load_when_the_backend_differs() {
     let dir = project_dir(&[]);
     let project = discovered(dir.path());
@@ -5293,6 +5343,37 @@ fn partitur_tool_calls_are_allowed_without_asking() {
 }
 
 #[test]
+fn a_partitur_tool_call_without_an_allowing_option_is_asked() {
+    let dir = project_dir(&["api", "web"]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+    fixture.app.submit_prompt("go").unwrap();
+    answer_files(&mut fixture);
+    let calls = fixture.backend.calls().len();
+
+    let mut request = permission_for(
+        1,
+        "propose_children",
+        ToolKind::Edit,
+        Some("mcp__partitur__propose_children"),
+        &[("reject", PermissionKind::RejectOnce)],
+    );
+    if let AgentUpdate::PermissionRequested { partitur_tool, .. } = &mut request {
+        *partitur_tool = true;
+    }
+    send(&mut fixture, &session, request);
+
+    assert_eq!(fixture.backend.calls().len(), calls);
+    assert_eq!(status(&fixture.app), Status::WaitingForYou);
+    assert!(
+        entries(&fixture.app)
+            .iter()
+            .all(|entry| !matches!(entry, Entry::Notice(_)))
+    );
+}
+
+#[test]
 fn a_partitur_named_request_without_the_flag_is_restrained() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
@@ -5552,6 +5633,78 @@ fn archiving_a_running_session_stops_its_turn() {
     );
     assert_eq!(session_status(&fixture.app, &session), Status::Done);
     assert!(archived(&fixture.app, &session).is_some());
+}
+
+#[test]
+fn deleting_a_session_with_a_request_that_came_outside_a_turn_leaves_nothing() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let session = prompted_session(&mut fixture, dir.path());
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
+    assert_eq!(status(&fixture.app), Status::WaitingForYou);
+
+    fixture.app.delete(session.clone(), &[]).unwrap();
+
+    assert!(!fixture.app.holds_anything_for(&session));
+}
+
+#[test]
+fn deleting_a_session_with_a_request_that_outlasted_its_turn_leaves_nothing() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let session = prompted_session(&mut fixture, dir.path());
+    send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(status(&fixture.app), Status::WaitingForYou);
+
+    fixture.app.delete(session.clone(), &[]).unwrap();
+
+    assert!(!fixture.app.holds_anything_for(&session));
+}
+
+#[test]
+fn deleting_a_session_with_a_request_in_its_turn_leaves_nothing() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let session = prompted_session(&mut fixture, dir.path());
+    send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
+
+    fixture.app.delete(session.clone(), &[]).unwrap();
+
+    assert!(!fixture.app.holds_anything_for(&session));
+}
+
+#[test]
+fn deleting_a_session_whose_backend_session_is_being_created_leaves_nothing() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let session = fixture.app.new_session(project, Scope::Project).unwrap();
+    fixture.app.submit_prompt("go").unwrap();
+    let (request, _, _) = new_session_request(&fixture.backend);
+
+    fixture.app.delete(session.clone(), &[]).unwrap();
+    assert!(!fixture.app.holds_anything_for(&session));
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionCreated {
+            request,
+            session: session.clone(),
+            backend_session: BackendSessionId::new("b-1"),
+            config: Vec::new(),
+        })
+        .unwrap();
+
+    assert!(!fixture.app.holds_anything_for(&session));
 }
 
 #[test]
