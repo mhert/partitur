@@ -1144,3 +1144,69 @@ fn a_report_reads_what_the_child_got_while_its_load_was_on_its_way() {
             .contains(&Entry::OrchestratorPrompt("next".into()))
     );
 }
+
+#[test]
+fn an_error_of_the_prompts_sent_meanwhile_does_not_stop_what_waited() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    fixture.app.unload(&parent);
+    fixture.app.select_session(parent.clone()).unwrap();
+    fixture.app.submit_prompt("again").unwrap();
+    let title = propose_title(&mut fixture, &child, "Endpoint");
+    finish(&mut fixture, &child, "All done");
+    // The prompt sent meanwhile is the first call the arriving load makes, and it fails.
+    fixture.backend.fail_next_call();
+
+    let errors = apply_store(&mut fixture.app, &fixture.store);
+
+    assert!(
+        matches!(errors.as_slice(), [AppError::Backend(_)]),
+        "{errors:?}"
+    );
+    // What waited ran all the same: the tool call is answered and the result is deferred.
+    assert_eq!(title.answers().len(), 1);
+    assert!(fixture.app.transcript(&parent).is_some());
+    end_turns(&mut fixture, &parent, 2);
+    assert_eq!(
+        prompt_heads(&fixture, &parent),
+        [
+            "again",
+            "title proposal · api · API endpoint",
+            "child result · api · API endpoint"
+        ]
+    );
+}
+
+#[test]
+fn a_failed_load_returns_the_error_of_the_prompts_sent_meanwhile_before_its_own() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    fixture.app.unload(&parent);
+    fixture.store.set_corrupt_updates_of(parent.clone());
+    fixture.app.select_session(parent.clone()).unwrap();
+    fixture.app.submit_prompt("again").unwrap();
+    let title = propose_title(&mut fixture, &child, "Endpoint");
+    fixture.backend.fail_next_call();
+
+    let errors = apply_store(&mut fixture.app, &fixture.store);
+
+    // The prompt's error comes back, the load's does not; the failure shows all the same and
+    // the call that waited is answered with it.
+    assert!(
+        matches!(errors.as_slice(), [AppError::Backend(_)]),
+        "{errors:?}"
+    );
+    assert!(fixture.app.session_view().unwrap().load_failed);
+    let answers = title.answers();
+    assert_eq!(answers.len(), 1);
+    assert!(answers[0].is_err());
+    assert_eq!(prompt_heads(&fixture, &parent), ["again"]);
+}

@@ -2983,6 +2983,78 @@ mod load {
     }
 
     #[test]
+    fn a_review_of_a_history_that_failed_to_load_is_not_known_either() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        git_knows(&family, &session, "h1", "base", "base");
+        request(&mut family.fixture, &session, "One");
+        settle_all(&mut family);
+        family
+            .fixture
+            .app
+            .close_review(&session, ReviewDecision::Changes, Decider::User)
+            .unwrap();
+        family.fixture.app.unload(&session);
+        family.fixture.store.set_corrupt_updates_of(session.clone());
+        family.fixture.app.select_session(session.clone()).unwrap();
+        let errors = crate::testing::apply_store(&mut family.fixture.app, &family.fixture.store);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(family.fixture.app.session_view().unwrap().load_failed);
+
+        // As while it loads: no review is known, nothing shows and nothing loads.
+        assert!(matches!(
+            family.fixture.app.show_review(None, ReviewScope::Round),
+            Err(AppError::NoReview(_))
+        ));
+        assert_eq!(family.fixture.app.review_view(), None);
+        assert!(!family.fixture.app.review_needs_load());
+    }
+
+    #[test]
+    fn a_failed_history_shows_the_open_review_without_a_past() {
+        let mut family = family();
+        let session = reviewed(&mut family, ReviewMode::EachUnit, Some("base"));
+        let review = OpenReview {
+            id: ReviewId::new(),
+            from: "base".into(),
+            to: "h2".into(),
+            summary: "Two".into(),
+            requested_at: 1,
+            rewritten: false,
+        };
+        family
+            .fixture
+            .app
+            .change_session(session.clone(), |reviewed| {
+                let state = reviewed.review_state.as_mut().unwrap();
+                state.open(review.clone());
+                state.open(review);
+            })
+            .unwrap();
+        family.fixture.app.unload(&session);
+        family.fixture.store.set_corrupt_updates_of(session.clone());
+        family.fixture.app.select_session(session).unwrap();
+        let errors = crate::testing::apply_store(&mut family.fixture.app, &family.fixture.store);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+
+        let view = family.fixture.app.review_view().unwrap();
+
+        assert_eq!(view.review.summary, "Two");
+        assert_eq!(view.number, 2);
+        assert!(view.open);
+        assert_eq!(view.past, []);
+        // The open review is known, so the tab asks to be loaded, as it does while loading.
+        assert!(family.fixture.app.review_needs_load());
+        assert!(matches!(
+            family
+                .fixture
+                .app
+                .show_review(Some(ReviewId::new()), ReviewScope::Round),
+            Err(AppError::NoReview(_))
+        ));
+    }
+
+    #[test]
     fn an_open_review_missing_from_the_history_is_still_shown() {
         let mut family = family();
         let session = open(&mut family);

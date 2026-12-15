@@ -13,15 +13,18 @@ use tempfile::TempDir;
 use crate::app::AppError;
 use crate::app::test_support::{
     Fixture, answer_files, attached_session, backend_id, choice, closed, fixture_on, project_dir,
-    proposal_id, proposal_settings, proposed, select,
+    proposal_id, proposal_settings, proposed, select, send,
 };
 use crate::app::{Approval, ChildChoice};
 use crate::backend::{
     AgentUpdate, BackendEvent, ConfigCategory, ConfigChoice, ConfigOption, SessionFailure,
 };
 use crate::clock::Clock as _;
-use crate::ids::{BackendInfo, BackendSessionId, ConfigId, ConfigValueId, RequestId, SessionId};
+use crate::ids::{
+    BackendInfo, BackendSessionId, ConfigId, ConfigValueId, ProposalId, RequestId, SessionId,
+};
 use crate::proposal_settings::CACHE_TTL;
+use crate::record::TranscriptRecord;
 use crate::session::{BranchChoice, BranchMode, Scope};
 use crate::testing::{Call, MemoryStore, repo_info, settle};
 use crate::tool_call::ToolRole;
@@ -1024,4 +1027,98 @@ fn the_shown_sessions_older_proposal_picks_the_folder() {
     let started = creates(&fixture).split_off(before);
     assert_eq!(started.len(), 1);
     assert_eq!(started[0].3, api);
+}
+
+/// A proposer with two undecided proposals, `older` in `api` and `newer` in `web`, whose cards
+/// check one row each, and an unrelated session `other`, while the cache knows the lists; `older` has the greater id, so the
+/// order of the proposals in the transcript and the order of their ids disagree.
+fn proposer_with_two_cards() -> (TempDir, Fixture, SessionId, SessionId) {
+    let (dir, mut fixture, session) = proposer(None);
+    for repository in ["api", "web"] {
+        let folder = dir.path().join(repository);
+        fixture
+            .git
+            .add_repository(folder.clone(), repo_info(&folder, "main", &["main"], &[]));
+    }
+    let (mut older, mut newer) = (ProposalId::new(), ProposalId::new());
+    if older.to_string() < newer.to_string() {
+        std::mem::swap(&mut older, &mut newer);
+    }
+    for (id, repository) in [(&older, "api"), (&newer, "web")] {
+        fixture
+            .app
+            .record(
+                &session,
+                &TranscriptRecord::ChildrenProposed {
+                    id: id.clone(),
+                    children: vec![proposed(repository, "Do it", "")],
+                },
+            )
+            .unwrap();
+    }
+    // The proposals are known to the app once the history is loaded.
+    fixture.app.unload(&session);
+    select(&mut fixture.app, &fixture.store, session.clone());
+    cache(&mut fixture, &["opus"], "opus", &["low"]);
+    fixture
+        .app
+        .check_split(&session, &older, &[row("api", None)])
+        .unwrap();
+    fixture
+        .app
+        .check_split(&session, &newer, &[row("web", None)])
+        .unwrap();
+    let project = fixture.app.session(&session).unwrap().project.clone();
+    let other = attached_session(&mut fixture, &project, Scope::Project);
+    select(&mut fixture.app, &fixture.store, session.clone());
+    (dir, fixture, session, other)
+}
+
+/// The folder of the one probe that starts when `other`, an unrelated session of the project,
+/// sends an event and the probes are synced.
+fn folder_of_the_probe_started_by(fixture: &mut Fixture, other: &SessionId) -> PathBuf {
+    fixture.clock.advance(CACHE_TTL + 1);
+    let before = creates(fixture).len();
+    send(fixture, other, AgentUpdate::Notice("anything".into()));
+    let started = creates(fixture).split_off(before);
+    assert_eq!(started.len(), 1);
+    started[0].3.clone()
+}
+
+#[test]
+fn the_shown_sessions_proposals_are_ordered_as_its_loaded_transcript_has_them() {
+    let (dir, mut fixture, _session, other) = proposer_with_two_cards();
+
+    let folder = folder_of_the_probe_started_by(&mut fixture, &other);
+
+    assert_eq!(folder, dir.path().join("api"));
+}
+
+#[test]
+fn while_the_shown_transcript_loads_its_proposals_are_ordered_by_their_ids() {
+    let (dir, mut fixture, session, other) = proposer_with_two_cards();
+    fixture.app.unload(&session);
+    fixture.app.select_session(session.clone()).unwrap();
+    assert!(fixture.app.loading(&session));
+
+    let folder = folder_of_the_probe_started_by(&mut fixture, &other);
+
+    assert_eq!(folder, dir.path().join("web"));
+    let errors = crate::testing::apply_store(&mut fixture.app, &fixture.store);
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn after_a_failed_load_the_shown_sessions_proposals_are_ordered_by_their_ids() {
+    let (dir, mut fixture, session, other) = proposer_with_two_cards();
+    fixture.app.unload(&session);
+    fixture.store.set_corrupt_updates_of(session.clone());
+    fixture.app.select_session(session.clone()).unwrap();
+    let errors = crate::testing::apply_store(&mut fixture.app, &fixture.store);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(fixture.app.session_view().unwrap().load_failed);
+
+    let folder = folder_of_the_probe_started_by(&mut fixture, &other);
+
+    assert_eq!(folder, dir.path().join("web"));
 }
