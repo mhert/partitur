@@ -6282,6 +6282,52 @@ impl Crowd {
     }
 }
 
+/// After "B" was deleted: every survivor, also those behind it, is found as itself, and an
+/// event of one of them changes that session and no other.
+fn survivors_of_the_middle_delete_are_themselves(crowd: &mut Crowd) {
+    // Every survivor, also those behind the removed ones, is found as itself.
+    for title in ["A", "a1", "p1", "p2", "C", "c1"] {
+        let found = crowd.fixture.app.session(&crowd.id(title)).unwrap();
+        assert_eq!((&found.id, found.title.as_str()), (&crowd.id(title), title));
+    }
+    assert!(crowd.fixture.app.session(&crowd.id("B")).is_err());
+    assert!(crowd.fixture.app.session(&crowd.id("b1")).is_err());
+    // An event of a session behind them lands on exactly that session.
+    let untouched: Vec<Status> = ["A", "a1", "C"]
+        .iter()
+        .map(|title| saved(&crowd.fixture.store, &crowd.project, &crowd.id(title)).status)
+        .collect();
+    for title in ["p2", "p1"] {
+        crowd.fixture.app.select_session(crowd.id(title)).unwrap();
+        crowd.fixture.app.submit_prompt("go").unwrap();
+        answer_files(&mut crowd.fixture);
+    }
+    let status = |crowd: &Crowd, title: &str| {
+        saved(&crowd.fixture.store, &crowd.project, &crowd.id(title)).status
+    };
+    for title in ["p2", "p1"] {
+        assert_eq!(status(crowd, title), Status::Running, "{title}");
+    }
+    let now: Vec<Status> = ["A", "a1", "C"]
+        .iter()
+        .map(|title| status(crowd, title))
+        .collect();
+    assert_eq!(now, untouched);
+    let ending = crowd.id("p2");
+    send(
+        &mut crowd.fixture,
+        &ending,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_ne!(status(crowd, "p2"), Status::Running);
+    assert_eq!(status(crowd, "p1"), Status::Running);
+    let now: Vec<Status> = ["A", "a1", "C"]
+        .iter()
+        .map(|title| status(crowd, title))
+        .collect();
+    assert_eq!(now, untouched);
+}
+
 #[test]
 fn the_sessions_of_a_project_keep_their_order_after_families_at_every_place_are_deleted() {
     let mut crowd = Crowd::new();
@@ -6306,6 +6352,7 @@ fn the_sessions_of_a_project_keep_their_order_after_families_at_every_place_are_
         .cloned()
         .collect();
     assert_eq!(tree_titles(&crowd.fixture.app, &crowd.project), kept);
+    survivors_of_the_middle_delete_are_themselves(&mut crowd);
 
     // A session that stood behind the removed ones is found and changed in place.
     let saves = crowd.saves();
@@ -6574,6 +6621,8 @@ fn a_delete_takes_a_family_depth_first_whatever_stands_between_its_members() {
         ));
     }
     for kept in ["p1", "B", "b1", "p2"] {
+        let found = tangle.fixture.app.session(&tangle.id(kept)).unwrap();
+        assert_eq!((&found.id, found.title.as_str()), (&tangle.id(kept), kept));
         tangle.fixture.app.select_session(tangle.id(kept)).unwrap();
     }
 }
@@ -6940,6 +6989,125 @@ fn a_folder_and_a_branch_save_nothing_for_a_session_that_is_gone_or_works_elsewh
     );
     fixture.app.keep_folder(&id, PathBuf::from("/elsewhere"));
     assert_eq!(fixture.store.session_saves(&project), saves + 1);
+}
+
+/// The stored sessions "a", "b", "b1" (a child of "b"), "c" and "d" of `project`, oldest first.
+fn stored_family_list(project: &Project, names: [&str; 5], first: u64) -> Vec<Session> {
+    let mut sessions: Vec<Session> = names
+        .iter()
+        .zip(first..)
+        .map(|(title, at)| stored_session(project, title, at))
+        .collect();
+    let parent = sessions[1].id.clone();
+    sessions[2].role = Role::Child { parent };
+    sessions
+}
+
+#[test]
+fn sessions_loaded_at_the_start_keep_their_order_and_are_found_after_a_delete() {
+    let (dir, other_dir) = (project_dir(&[]), project_dir(&[]));
+    let (first, second) = (discovered(dir.path()), discovered(other_dir.path()));
+    let mine = stored_family_list(&first, ["a", "b", "b1", "c", "d"], 1);
+    let theirs = stored_family_list(&second, ["w", "x", "x1", "y", "z"], 11);
+    let store = MemoryStore::new();
+    store
+        .save_projects(&[first.clone(), second.clone()])
+        .unwrap();
+    store.save_sessions(first.id.clone(), &mine).unwrap();
+    store.save_sessions(second.id.clone(), &theirs).unwrap();
+    let mut fixture = fixture_with(store);
+    let titles_of = |fixture: &Fixture, project: &ProjectId| stored_titles(&fixture.store, project);
+
+    // The load keeps the order: in the tree, and in what the store holds.
+    assert_eq!(
+        tree_titles(&fixture.app, &first.id),
+        strings(&["d", "c", "b", "b1", "a"])
+    );
+    assert_eq!(
+        tree_titles(&fixture.app, &second.id),
+        strings(&["z", "y", "x", "x1", "w"])
+    );
+    assert_eq!(
+        titles_of(&fixture, &first.id),
+        strings(&["a", "b", "b1", "c", "d"])
+    );
+    assert_eq!(
+        titles_of(&fixture, &second.id),
+        strings(&["w", "x", "x1", "y", "z"])
+    );
+    for session in mine.iter().chain(&theirs) {
+        assert_eq!(
+            fixture.app.session(&session.id).unwrap().title,
+            session.title
+        );
+    }
+
+    // A family in the middle of the first project goes: one save, without it, in order.
+    let (saves, saves_other) = (
+        fixture.store.session_saves(&first.id),
+        fixture.store.session_saves(&second.id),
+    );
+    fixture.app.delete(mine[1].id.clone(), &[]).unwrap();
+    assert_eq!(fixture.store.session_saves(&first.id), saves + 1);
+    assert_eq!(titles_of(&fixture, &first.id), strings(&["a", "c", "d"]));
+    assert_eq!(fixture.store.session_saves(&second.id), saves_other);
+    assert_eq!(
+        titles_of(&fixture, &second.id),
+        strings(&["w", "x", "x1", "y", "z"])
+    );
+
+    // A session behind it changes in place, and so does one of the other project.
+    fixture
+        .app
+        .rename_session(mine[4].id.clone(), "d renamed")
+        .unwrap();
+    assert_eq!(fixture.store.session_saves(&first.id), saves + 2);
+    assert_eq!(fixture.store.session_saves(&second.id), saves_other);
+    assert_eq!(
+        titles_of(&fixture, &first.id),
+        strings(&["a", "c", "d renamed"])
+    );
+    fixture
+        .app
+        .rename_session(theirs[3].id.clone(), "y renamed")
+        .unwrap();
+    assert_eq!(fixture.store.session_saves(&first.id), saves + 2);
+    assert_eq!(fixture.store.session_saves(&second.id), saves_other + 1);
+    assert_eq!(
+        titles_of(&fixture, &second.id),
+        strings(&["w", "x", "x1", "y renamed", "z"])
+    );
+    assert_eq!(
+        titles_of(&fixture, &first.id),
+        strings(&["a", "c", "d renamed"])
+    );
+    assert_eq!(fixture.app.session(&mine[3].id).unwrap().title, "c");
+    assert_eq!(fixture.app.session(&theirs[4].id).unwrap().title, "z");
+
+    // The deleted ids are unknown, and a session added afterwards is found and saved last.
+    for gone in [&mine[1].id, &mine[2].id] {
+        assert!(matches!(
+            fixture.app.rename_session(gone.clone(), "x"),
+            Err(AppError::UnknownSession(id)) if &id == gone
+        ));
+    }
+    let added = fixture
+        .app
+        .new_session(first.id.clone(), Scope::Project)
+        .unwrap();
+    assert_eq!(
+        titles_of(&fixture, &first.id),
+        strings(&["a", "c", "d renamed", NEW_SESSION_TITLE])
+    );
+    fixture.app.rename_session(added, "added").unwrap();
+    assert_eq!(
+        titles_of(&fixture, &first.id),
+        strings(&["a", "c", "d renamed", "added"])
+    );
+    assert_eq!(
+        titles_of(&fixture, &second.id),
+        strings(&["w", "x", "x1", "y renamed", "z"])
+    );
 }
 
 #[test]
