@@ -228,6 +228,7 @@ mod settings;
 pub(crate) mod settings_dialog;
 mod settings_view;
 mod splits;
+mod standing;
 #[cfg(test)]
 pub(crate) mod test_support;
 mod titles;
@@ -254,6 +255,7 @@ pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
 use scheduler::Generated;
 use splits::Approving;
 pub use splits::{Approval, ChildChoice};
+use standing::Standing;
 use updates::UpdateCheck;
 use workspace::{Planned, workspace_of};
 pub use workspaces::Cleanup;
@@ -1936,14 +1938,9 @@ impl App {
         }))
     }
 
-    /// Whether a finished turn of the session leaves it waiting for you: a proposal of it is
-    /// undecided, or a gate, a question or a review of it is open.
+    /// [`Standing::waits_for_you`].
     fn waits_for_you(&self, session: &SessionId) -> Result<bool, AppError> {
-        self.session(session)?;
-        Ok(self.awaits_decision(session)
-            || self.gate_open(session).is_some()
-            || self.question_open(session)
-            || self.review_open(session).is_some())
+        self.standing().waits_for_you(session)
     }
 
     /// The permission requests of the direct children of `orchestrator` that wait for the
@@ -2448,18 +2445,11 @@ impl App {
         )
     }
 
-    /// Whether the review of its commits is all `session` waits for you for: it waits for
-    /// you with a review open, and no gate, question, undecided proposal or permission
-    /// request of it waits as well. `false` for a session that does not exist.
+    /// Whether the review of its commits is all `session` waits for you for, as
+    /// `Standing::awaits_review` describes; `false` for a session that does not exist.
     #[must_use]
     pub fn awaits_review(&self, session: &SessionId) -> bool {
-        self.session(session)
-            .is_ok_and(|found| found.status == Status::WaitingForYou)
-            && self.review_open(session).is_some()
-            && self.gate_open(session).is_none()
-            && !self.question_open(session)
-            && !self.awaits_decision(session)
-            && !self.permissions.any_of(session)
+        self.standing().awaits_review(session)
     }
 
     /// The sessions that [wait only at a review](Self::awaits_review).
@@ -3111,6 +3101,10 @@ impl App {
 
     /// The session's permission requests waiting for an answer, oldest first, with their
     /// options.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the tests list the requests")
+    )]
     fn waiting_permissions(
         &self,
         session: &SessionId,
@@ -3180,28 +3174,30 @@ impl App {
         self.settle_turn(id, ChildOutcome::Failed(error), false)
     }
 
-    /// Whether the session is in a turn: [`Running`](Status::Running), or
-    /// [`WaitingForYou`](Status::WaitingForYou) with a permission request of its turn waiting
-    /// for an answer. An orchestrator that waits for you only for the decision on its proposal
-    /// is not in a turn.
+    /// The rules about where a session stands, over the components they read.
+    fn standing(&self) -> Standing<'_> {
+        Standing::new(
+            &self.sessions,
+            &self.permissions,
+            &self.undecided,
+            &self.turns,
+        )
+    }
+
+    /// [`Standing::in_turn`].
     fn in_turn(&self, id: &SessionId) -> Result<bool, AppError> {
-        Ok(match self.session(id)?.status {
-            Status::Running => true,
-            Status::WaitingForYou => self.permissions.any_of(id),
-            Status::Idle | Status::Interrupted | Status::Done | Status::Failed => false,
-        })
+        self.standing().in_turn(id)
     }
 
-    /// Whether a turn of the session is open: it is [in a turn](Self::in_turn), and its
-    /// waiting permission requests, if any, are not ones that outlasted their turn's end or
-    /// arrived outside a turn.
+    /// [`Standing::turn_open`].
     fn turn_open(&self, id: &SessionId) -> Result<bool, AppError> {
-        Ok(self.in_turn(id)? && !self.permissions.outlasted(id))
+        self.standing().turn_open(id)
     }
 
-    /// Whether a permission request of the session waits for an answer.
+    /// Whether a permission request of the session waits for an answer, as
+    /// [`Standing::waits`] counts it.
     fn has_waiting_permission(&self, id: &SessionId) -> bool {
-        self.permissions.any_of(id)
+        self.standing().waits(id).permission
     }
 
     /// Sends `prompt` to the session's attached backend session, with the instruction chain
@@ -4105,10 +4101,11 @@ impl App {
         let ids = (session, proposal);
         self.undecided.decided(&ids.0, &ids.1);
         let (session, _) = ids;
+        let waits = self.standing().waits(&session);
         let waited_for_proposals = self.session(&session)?.status == Status::WaitingForYou
-            && !self.permissions.any_of(&session)
-            && !self.awaits_decision(&session)
-            && self.gate_open(&session).is_none();
+            && !waits.permission
+            && !waits.proposal
+            && !waits.gate;
         if waited_for_proposals {
             self.set_status(session.clone(), Status::Idle)?;
         }
@@ -4200,9 +4197,10 @@ impl App {
         Ok(id)
     }
 
-    /// Whether the session has a proposal the user has not decided yet.
+    /// Whether the session has a proposal the user has not decided yet, as
+    /// [`Standing::waits`] counts it.
     fn awaits_decision(&self, session: &SessionId) -> bool {
-        self.undecided.any_of(session)
+        self.standing().waits(session).proposal
     }
 }
 

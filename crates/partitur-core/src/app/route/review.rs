@@ -347,10 +347,9 @@ impl App {
         self.session(session).is_ok_and(reviews::waits_at_review)
     }
 
-    /// The review `session` waits for, `None` when none is open or the session does not
-    /// exist.
+    /// [`Standing::review_open`](crate::app::standing::Standing::review_open).
     pub(in crate::app) fn review_open(&self, session: &SessionId) -> Option<&OpenReview> {
-        reviews::open_of(self.session(session).ok()?)
+        self.standing().review_open(session)
     }
 }
 

@@ -96,7 +96,7 @@ impl App {
             .filter(|child| child.role.parent() == Some(session))
             .map(|child| child.id.clone())
             .collect();
-        let standing = self.standing(session);
+        let standing = self.notice_standing(session);
         let changes = self.notices.opened(session, &children, standing);
         self.perform_notices(changes);
     }
@@ -104,7 +104,7 @@ impl App {
     /// Notes that the history of `session` was just loaded: what it brought back counts as
     /// seen, while what changes after it in the same update still notifies.
     pub(in crate::app) fn notices_loaded(&mut self, session: &SessionId) {
-        let standing = self.standing(session);
+        let standing = self.notice_standing(session);
         self.notices.loaded(session, standing);
     }
 
@@ -136,7 +136,7 @@ impl App {
     // becomes a pure query.
 
     /// What `session` stands at now, or `None` when it is unknown or may not notify.
-    fn standing(&self, session: &SessionId) -> Option<Seen> {
+    fn notice_standing(&self, session: &SessionId) -> Option<Seen> {
         self.sessions.get(session).and_then(|seen| {
             notifying_project(self.sessions.projects(), seen)
                 .map(|project| self.seen(seen, project))

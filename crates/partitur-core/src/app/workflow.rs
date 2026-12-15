@@ -132,11 +132,9 @@ impl App {
         free.then(|| kind.clone())
     }
 
-    /// The module and the kind of the gate the session waits at, `None` when no gate is open
-    /// or the session does not exist.
+    /// [`Standing::gate_open`](super::standing::Standing::gate_open).
     pub(super) fn gate_open(&self, session: &SessionId) -> Option<(ModuleId, GateKind)> {
-        let status = self.session(session).ok()?.workflow.as_ref()?;
-        Some((status.module(), status.gate.as_ref()?.kind.clone()))
+        self.standing().gate_open(session)
     }
 
     /// Closes the session's open gate, closed `by` the user or an orchestrator as `decider`

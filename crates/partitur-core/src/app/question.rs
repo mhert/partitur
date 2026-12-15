@@ -76,10 +76,11 @@ impl App {
             return Err(AppError::NoQuestion(session));
         }
         self.close_question(&session, QuestionOutcome::Cancelled, Decider::User)?;
+        let waits = self.standing().waits(&session);
         let waited_only_for_the_question = self.session(&session)?.status == Status::WaitingForYou
-            && self.gate_open(&session).is_none()
-            && !self.awaits_decision(&session)
-            && self.waiting_permissions(&session).is_empty();
+            && !waits.gate
+            && !waits.proposal
+            && !waits.permission;
         if waited_only_for_the_question {
             self.set_status(session.clone(), Status::Done)?;
         }
@@ -100,10 +101,9 @@ impl App {
             .as_ref()
     }
 
-    /// Whether the session has a question the user has not closed yet.
+    /// [`Standing::question_open`](super::standing::Standing::question_open).
     pub(super) fn question_open(&self, session: &SessionId) -> bool {
-        self.session(session)
-            .is_ok_and(|asked| asked.question.is_some())
+        self.standing().question_open(session)
     }
 
     /// `ask_user`: records `question` in the session's transcript and answers at once, without

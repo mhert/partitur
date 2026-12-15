@@ -576,11 +576,12 @@ impl App {
     /// [`Done`](Status::Done), as [`release_from_review`](Self::release_from_review)
     /// describes; sends nothing.
     fn end_review_wait(&mut self, child: &SessionId) -> Result<(), AppError> {
+        let waits = self.standing().waits(child);
         let waited_only_for_the_review = self.session(child)?.status == Status::WaitingForYou
-            && self.gate_open(child).is_none()
-            && !self.question_open(child)
-            && !self.awaits_decision(child)
-            && self.waiting_permissions(child).is_empty();
+            && !waits.gate
+            && !waits.question
+            && !waits.proposal
+            && !waits.permission;
         if waited_only_for_the_review {
             self.set_status(child.clone(), Status::Done)?;
         }
