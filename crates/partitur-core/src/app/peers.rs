@@ -9,10 +9,10 @@
 //! queues a load of the stored records on the store's queue, behind every write queued
 //! before it, and answers when the load arrives, off the update loop. The call waits as a
 //! [`PeerRead`] in [`Transcripts`](super::transcripts::Transcripts), under the load's id, and
-//! `App::answer_read` answers it; such a read does not
-//! keep the transcript in the app, so the session still counts as not opened. A session
-//! deleted before its read is answered is refused as one of another project is, and a load
-//! that fails is answered with the failure's text.
+//! `App::answer_read` answers it. A read answered from a load does not keep the transcript
+//! in the app, so the session still counts as not opened. A session deleted before its read
+//! is answered is refused as one of another project is, and a load that fails is answered
+//! with the failure's text.
 
 use std::sync::Arc;
 

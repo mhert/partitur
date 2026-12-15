@@ -12,7 +12,10 @@
 //! for an answer, with the status a session returns to once they are answered, and the
 //! unanswered backend requests, in [`Permissions`](super::permissions::Permissions) and
 //! [`Requests`](super::requests::Requests), since they are looked up by their own ids. Each
-//! forgets everything it holds for a session at once, as when the session is deleted.
+//! forgets everything it holds for a session at once, as when the session is deleted, except
+//! `Transcripts`: its `forget` drops the transcript, its load and what waited for it, but keeps
+//! the `read_session` calls waiting for a load of that session, which are refused when their
+//! load arrives.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;

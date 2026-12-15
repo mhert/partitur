@@ -155,6 +155,7 @@ fn a_record_while_loading_is_kept_aside_for_after_the_load() {
 #[test]
 fn a_record_to_a_failed_or_unknown_session_is_dropped() {
     let mut transcripts = Transcripts::default();
+    let mut ids = Ids::new();
     let a = session();
     let b = session();
     transcripts.failed_load(&a);
@@ -164,6 +165,12 @@ fn a_record_to_a_failed_or_unknown_session_is_dropped() {
 
     assert_eq!(says(&transcripts, &a), (false, false, true, true));
     assert_eq!(says(&transcripts, &b), (false, false, false, false));
+    for id in [&a, &b] {
+        let request = loading(&mut transcripts, &mut ids, id);
+        let arrived = transcripts.arrived(request, id).unwrap();
+        assert!(arrived.later.is_empty());
+        assert!(arrived.waiting.is_empty());
+    }
 }
 
 #[test]
@@ -353,26 +360,30 @@ fn read_title(answered: Answered) -> Option<String> {
     }
 }
 
+/// Puts a session in the state a case starts from.
+type Setup = fn(&mut Transcripts, &mut Ids, &SessionId);
+
 #[test]
 fn a_read_is_answered_once_under_its_id_and_leaves_the_state_as_it_was() {
     let reply = RecordingReply::new();
-    for state in 0..3 {
+    let cases: [(&str, Setup); 3] = [
+        ("unloaded", |_, _, _| {}),
+        ("loading", |transcripts, ids, a| {
+            loading(transcripts, ids, a);
+        }),
+        ("failed", |transcripts, _, a| transcripts.failed_load(a)),
+    ];
+    for (name, setup) in cases {
         let mut transcripts = Transcripts::default();
         let mut ids = Ids::new();
         let a = session();
-        match state {
-            1 => {
-                loading(&mut transcripts, &mut ids, &a);
-            }
-            2 => transcripts.failed_load(&a),
-            _ => {}
-        }
+        setup(&mut transcripts, &mut ids, &a);
         let before = says(&transcripts, &a);
 
         let ask = transcripts.read(a.clone(), project(), peer_read("a", &reply), &mut ids);
 
         assert_eq!((ask.project, ask.session.clone()), (project(), a.clone()));
-        assert_eq!(says(&transcripts, &a), before);
+        assert_eq!(says(&transcripts, &a), before, "{name}");
         assert_eq!(
             read_title(transcripts.answered(ask.request, &a)),
             Some("a".to_owned())

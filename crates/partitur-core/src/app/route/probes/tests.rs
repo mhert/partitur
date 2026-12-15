@@ -1030,8 +1030,9 @@ fn the_shown_sessions_older_proposal_picks_the_folder() {
 }
 
 /// A proposer with two undecided proposals, `older` in `api` and `newer` in `web`, whose cards
-/// check one row each, and an unrelated session `other`, while the cache knows the lists; `older` has the greater id, so the
-/// order of the proposals in the transcript and the order of their ids disagree.
+/// check one row each, and an unrelated session `other`, while the cache knows the lists;
+/// `older` has the greater id, so the order of the proposals in the transcript and the order
+/// of their ids disagree.
 fn proposer_with_two_cards() -> (TempDir, Fixture, SessionId, SessionId) {
     let (dir, mut fixture, session) = proposer(None);
     for repository in ["api", "web"] {

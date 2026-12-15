@@ -83,7 +83,7 @@ pub(super) enum AfterLoad {
 }
 
 /// The load of a session's records to queue on the store.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug, Clone, PartialEq, Eq))]
 pub(super) struct LoadAsk {
     /// The load's id.
     pub(super) request: LoadId,
@@ -151,6 +151,8 @@ impl Transcripts {
     }
 
     /// Makes `session`'s transcript loaded and empty, for a session made in this process.
+    /// A session that is loading is replaced, and its kept records and waiting entries are
+    /// dropped; no caller does this today.
     pub(super) fn start_empty(&mut self, session: &SessionId) {
         self.states.insert(
             session.clone(),
@@ -190,8 +192,9 @@ impl Transcripts {
     }
 
     /// Keeps `then` waiting for `session`'s transcript, behind what waits already; a report
-    /// gets as `seen` the number of records kept aside so far. Nothing is kept unless the
-    /// session is loading.
+    /// gets as `seen` the number of records kept aside so far. The entry is dropped when the
+    /// session is not loading, so the caller must have made it loading first, as
+    /// `with_transcript` does.
     pub(super) fn wait(&mut self, session: &SessionId, then: AfterLoad) {
         let Some(TranscriptState::Loading { later, waiting, .. }) = self.states.get_mut(session)
         else {
@@ -258,13 +261,17 @@ impl Transcripts {
         }
     }
 
-    /// Makes `transcript` the loaded transcript of `session`.
+    /// Makes `transcript` the loaded transcript of `session`. A session that is loading is
+    /// replaced, and its kept records and waiting entries are dropped; no caller does this
+    /// today, the router calls it after [`answered`](Self::answered) left the session unloaded.
     pub(super) fn loaded(&mut self, session: &SessionId, transcript: Transcript) {
         self.states
             .insert(session.clone(), TranscriptState::Loaded(transcript));
     }
 
-    /// Marks the latest load of `session`'s transcript failed.
+    /// Marks the latest load of `session`'s transcript failed. A session that is loading is
+    /// replaced, and its kept records and waiting entries are dropped; no caller does this
+    /// today, the router calls it after [`answered`](Self::answered) left the session unloaded.
     pub(super) fn failed_load(&mut self, session: &SessionId) {
         self.states.insert(session.clone(), TranscriptState::Failed);
     }

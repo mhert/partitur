@@ -1280,8 +1280,9 @@ impl App {
     /// [loading](SessionViewModel::loading) until the load arrives through
     /// [`apply_store_event`](Self::apply_store_event). Selecting it again meanwhile queues no
     /// second load. A load that fails is reported then, and the view says
-    /// [the history could not be read](SessionViewModel::load_failed) until the session is
-    /// selected again, which loads it again. Selecting it withdraws its desktop notification
+    /// [the history could not be read](SessionViewModel::load_failed) until something needs
+    /// the transcript again, selecting the session among it, which queues a new load.
+    /// Selecting it withdraws its desktop notification
     /// and those of its children's permission requests, and counts what it notified for as
     /// seen. Selecting it counts its agent messages as read.
     ///
