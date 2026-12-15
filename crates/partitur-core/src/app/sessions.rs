@@ -135,8 +135,8 @@ impl Sessions {
         family
     }
 
-    /// Appends the new `session`. A session whose id is held already is refused, which never happens
-    /// while ids are unique, and fails a debug build.
+    /// Appends the new `session`. A session whose id is held already is refused, which never
+    /// happens while ids are unique, and fails a debug build.
     pub(super) fn add(&mut self, session: Session) {
         debug_assert!(
             !self.index.contains_key(&session.id),

@@ -388,3 +388,63 @@ fn a_duplicate_loaded_project_is_kept_and_the_first_is_found() {
     sessions.update_project(&first.id, |project| project.name = "first, changed".into());
     assert_eq!(names(&sessions), ["first, changed", "duplicate", "after"]);
 }
+
+#[test]
+fn forgetting_a_family_keeps_the_first_of_a_duplicate_id_that_stays() {
+    let project = a_project();
+    let first = plain(&project, "first");
+    let mut duplicate = plain(&project, "duplicate");
+    duplicate.id = first.id.clone();
+    let other = plain(&project, "other");
+    let mut sessions = Sessions::default();
+    sessions.load(vec![other.clone(), first.clone(), duplicate]);
+
+    sessions.forget(std::slice::from_ref(&other.id));
+
+    assert_eq!(titles(&sessions), ["first", "duplicate"]);
+    assert_eq!(sessions.get(&first.id), Some(&first));
+    let outcome = sessions.update(&first.id, |session| {
+        session.title = "first, changed".into();
+    });
+    assert_eq!(outcome, Some((project.id.clone(), ())));
+    assert_eq!(titles(&sessions), ["first, changed", "duplicate"]);
+}
+
+#[test]
+fn replaced_sessions_find_the_first_of_a_duplicate_id() {
+    let project = a_project();
+    let first = plain(&project, "first");
+    let mut duplicate = plain(&project, "duplicate");
+    duplicate.id = first.id.clone();
+    let after = plain(&project, "after");
+    let mut sessions = holding(&[plain(&project, "gone")]);
+
+    sessions.replace(vec![first.clone(), duplicate, after.clone()]);
+
+    assert_eq!(titles(&sessions), ["first", "duplicate", "after"]);
+    assert_eq!(sessions.get(&first.id), Some(&first));
+    assert_eq!(sessions.get(&after.id), Some(&after));
+    let outcome = sessions.update(&first.id, |session| {
+        session.title = "first, changed".into();
+    });
+    assert_eq!(outcome, Some((project.id.clone(), ())));
+    assert_eq!(titles(&sessions), ["first, changed", "duplicate", "after"]);
+}
+
+#[test]
+fn replaced_projects_find_the_first_of_a_duplicate_id() {
+    let first = named("first");
+    let mut duplicate = named("duplicate");
+    duplicate.id = first.id.clone();
+    let after = named("after");
+    let mut sessions = Sessions::default();
+    sessions.load_projects(vec![named("gone")]);
+
+    sessions.replace_projects(vec![first.clone(), duplicate, after.clone()]);
+
+    assert_eq!(names(&sessions), ["first", "duplicate", "after"]);
+    assert_eq!(sessions.project(&first.id), Some(&first));
+    assert_eq!(sessions.project(&after.id), Some(&after));
+    sessions.update_project(&first.id, |project| project.name = "first, changed".into());
+    assert_eq!(names(&sessions), ["first, changed", "duplicate", "after"]);
+}
