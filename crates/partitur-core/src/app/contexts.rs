@@ -70,15 +70,11 @@ impl Contexts {
         request: FilesRequestId,
         answers: FilesAnswers,
     ) -> Result<SessionId, FilesAnswers> {
-        let Some(session) = self
+        let Some((session, read)) = self
             .reading
-            .iter()
-            .find(|(_, read)| read.request == request)
-            .map(|(session, _)| session.clone())
+            .extract_if(|_, read| read.request == request)
+            .next()
         else {
-            return Err(answers);
-        };
-        let Some(read) = self.reading.remove(&session) else {
             return Err(answers);
         };
         self.arrived

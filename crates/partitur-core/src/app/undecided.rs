@@ -85,6 +85,16 @@ impl Undecided {
             .unwrap_or_default()
     }
 
+    /// The undecided settings proposals of `session`, in no particular order; its proposals of
+    /// children are left out.
+    #[cfg(test)]
+    pub(super) fn settings_of(&self, session: &SessionId) -> Vec<ProposalId> {
+        self.settings
+            .get(session)
+            .map(|proposals| proposals.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
     /// The children of the undecided proposal `proposal` of `session`, empty when it is not
     /// one.
     pub(super) fn children(&self, session: &SessionId, proposal: &ProposalId) -> &[ProposedChild] {

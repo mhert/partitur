@@ -974,14 +974,7 @@ fn deciding_a_proposal_keeps_an_orchestrator_waiting_at_its_gate() {
     );
     call(&mut fixture, &orchestrator, report(design_gate()));
     answer_and_end(&mut fixture, &orchestrator, "Proposed");
-    let proposal = fixture
-        .app
-        .sessions
-        .all()
-        .iter()
-        .flat_map(|session| fixture.app.undecided.proposals_of(&session.id))
-        .next()
-        .unwrap();
+    let proposal = crate::app::test_support::proposal_id(&fixture.app, &orchestrator);
 
     fixture
         .app
@@ -1059,14 +1052,7 @@ fn deciding_the_last_proposal_frees_an_orchestrator_with_no_gate_open() {
     );
     answer_and_end(&mut fixture, &orchestrator, "Proposed");
     assert_eq!(status_of(&fixture, &orchestrator), Status::WaitingForYou);
-    let proposal = fixture
-        .app
-        .sessions
-        .all()
-        .iter()
-        .flat_map(|session| fixture.app.undecided.proposals_of(&session.id))
-        .next()
-        .unwrap();
+    let proposal = crate::app::test_support::proposal_id(&fixture.app, &orchestrator);
     // In a closed project the wake waits, so the status the decision leaves shows.
     fixture.app.close_project(fixture.project.clone()).unwrap();
 

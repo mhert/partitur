@@ -461,14 +461,14 @@ pub struct App {
     /// this process. A closed project's sessions stay here, so events that arrive after closing
     /// it still apply. Components get it only as `&Sessions`; it never saves by itself.
     sessions: sessions::Sessions,
-    /// What this process keeps about each session beyond what is stored and its transcript; a
-    /// session without an entry has nothing kept.
+    /// The link to each session's agent and the state of its turn, as [`LiveSession`] lists
+    /// them; a session without an entry has none of these.
     live: HashMap<SessionId, LiveSession>,
     /// The transcripts loaded so far, the loads on their way and what waits for them.
     transcripts: transcripts::Transcripts,
     /// The latest context of each session that arrived, and the latest read of it on its way.
     contexts: contexts::Contexts,
-    /// The proposals of children and of settings each session's user has not decided yet.
+    /// Each session's proposals of children and of settings that the user has not decided yet.
     undecided: undecided::Undecided,
     /// The global settings, the configured backends with the one new sessions run on, and
     /// every project's `settings.toml`.
@@ -995,7 +995,8 @@ impl App {
     }
 
     /// Whether anything `App` keeps per session still mentions `session`: the session list,
-    /// its live entry, its transcript, the requests, permissions and splits made for it, whether
+    /// its live entry, its transcript, its context and the read of it on its way, its undecided
+    /// proposals and settings proposals, the requests, permissions and splits made for it, whether
     /// `EnvCards` still keeps its Env tab's Git card (asked through `EnvCards::reads_for`, true
     /// while the card exists, checking or read), whether `Workspaces` still keeps a delete sheet
     /// of it (asked through `Workspaces::reads_for`, true while the sheet exists, loading or
@@ -4077,9 +4078,9 @@ impl App {
         self.folders
             .hide(&folders::Owner::Proposal(proposal.clone()));
         self.sync_probes();
-        let undecided = (session, proposal);
-        self.undecided.decided(&undecided.0, &undecided.1);
-        let (session, _) = undecided;
+        let ids = (session, proposal);
+        self.undecided.decided(&ids.0, &ids.1);
+        let (session, _) = ids;
         let waited_for_proposals = self.session(&session)?.status == Status::WaitingForYou
             && !self.permissions.any_of(&session)
             && !self.awaits_decision(&session)

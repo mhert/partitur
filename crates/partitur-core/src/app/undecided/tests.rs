@@ -222,3 +222,26 @@ fn forget_leaves_nothing_of_the_session_and_all_of_another() {
     assert_eq!(undecided.proposals_of(&other), [other_proposal]);
     assert!(undecided.has_settings(&other, &other_settings));
 }
+
+#[test]
+fn deciding_superseding_or_forgetting_what_is_unknown_changes_nothing() {
+    let mut undecided = Undecided::default();
+    let session = SessionId::new();
+    let (proposal, settings_proposal) = (ProposalId::new(), ProposalId::new());
+    undecided.proposed(&session, proposal.clone(), vec![child("api", "fix it")]);
+    undecided.settings_proposed(
+        &session,
+        settings_proposal.clone(),
+        vec![settings(&session)],
+    );
+    let (unknown_session, unknown_proposal) = (SessionId::new(), ProposalId::new());
+
+    undecided.decided(&unknown_session, &proposal);
+    undecided.superseded(&unknown_session, &proposal);
+    undecided.forget(&unknown_session);
+    undecided.decided(&session, &unknown_proposal);
+    undecided.superseded(&session, &unknown_proposal);
+
+    assert_eq!(undecided.proposals_of(&session), [proposal]);
+    assert_eq!(undecided.settings_of(&session), [settings_proposal]);
+}

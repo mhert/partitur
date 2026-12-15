@@ -1,5 +1,5 @@
-//! What `App` keeps in memory about each session it has dealt with in this process, in one
-//! place. A [`LiveSession`] holds the options its backend offers, whether it is attached, the
+//! What `App` keeps in memory about each session's agent and turn in this process. A
+//! [`LiveSession`] holds the options its backend offers, whether it is attached, the
 //! prompts waiting for it, who started its turn, its background tasks, the prompts Partitur
 //! deferred for it, whether the model change sent when it attached waits for the agent's
 //! answer, its unanswered option changes, whether its latest turn was stopped and the settings
@@ -126,10 +126,10 @@ impl App {
             .filter(|queue| !queue.is_empty())
     }
 
-    /// Drops everything this process keeps about `session`, its transcript, its context and the
-    /// read of it on its way, its undecided proposals of children and of settings, its waiting
-    /// permission requests with the status it returns to once they are answered, and its
-    /// unanswered backend requests among them.
+    /// Drops the live entry of `session`, its transcript with its load and what waited for it,
+    /// its context and the read of it on its way, its undecided proposals of children and of
+    /// settings, its waiting permission requests with the status it returns to once they are
+    /// answered, and its unanswered backend requests.
     ///
     /// The tool calls that waited for its transcript are answered that the session was deleted.
     pub(super) fn forget_live(&mut self, session: &SessionId) {

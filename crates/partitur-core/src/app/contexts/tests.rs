@@ -152,3 +152,18 @@ fn forgetting_a_session_leaves_nothing_and_hands_its_late_answer_back() {
     );
     assert!(!contexts.holds(&session));
 }
+
+#[test]
+fn a_session_is_held_by_a_read_on_its_way_or_by_an_arrived_context() {
+    let mut contexts = Contexts::default();
+    let mut ids = Ids::new();
+    let session = SessionId::new();
+    assert!(!contexts.holds(&session));
+
+    let ask = contexts.read(&session, reads(), &mut ids);
+    assert!(contexts.holds(&session));
+
+    contexts.answered(ask.request, answers("text")).unwrap();
+    assert!(!contexts.reading(&session));
+    assert!(contexts.holds(&session));
+}

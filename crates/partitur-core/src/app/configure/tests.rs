@@ -1534,14 +1534,9 @@ fn propose_another(family: &mut Family, children: Vec<(&SessionId, Suggested)>) 
         .unwrap()
 }
 
-/// The undecided settings proposals of `session`, in the order of its loaded transcript.
+/// The undecided settings proposals of `session`, in no particular order.
 fn settings_proposals(app: &App, session: &SessionId) -> Vec<ProposalId> {
-    app.loaded(session)
-        .pending_settings_proposals()
-        .map(|(id, _)| id)
-        .filter(|id| app.undecided.has_settings(session, id))
-        .cloned()
-        .collect()
+    app.undecided.settings_of(session)
 }
 
 #[test]
