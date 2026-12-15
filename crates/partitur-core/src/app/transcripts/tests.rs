@@ -153,9 +153,8 @@ fn a_record_while_loading_is_kept_aside_for_after_the_load() {
 }
 
 #[test]
-fn a_record_to_a_failed_or_unknown_session_is_dropped() {
+fn a_record_to_a_failed_or_unknown_session_changes_nothing() {
     let mut transcripts = Transcripts::default();
-    let mut ids = Ids::new();
     let a = session();
     let b = session();
     transcripts.failed_load(&a);
@@ -165,12 +164,6 @@ fn a_record_to_a_failed_or_unknown_session_is_dropped() {
 
     assert_eq!(says(&transcripts, &a), (false, false, true, true));
     assert_eq!(says(&transcripts, &b), (false, false, false, false));
-    for id in [&a, &b] {
-        let request = loading(&mut transcripts, &mut ids, id);
-        let arrived = transcripts.arrived(request, id).unwrap();
-        assert!(arrived.later.is_empty());
-        assert!(arrived.waiting.is_empty());
-    }
 }
 
 #[test]

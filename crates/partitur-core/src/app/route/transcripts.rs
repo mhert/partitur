@@ -17,8 +17,8 @@
 //! turn ended, without a prompt that went out after it.
 //!
 //! [`Transcripts`](crate::app::transcripts::Transcripts) keeps the transcripts, the loads, what
-//! waits for them and the `read_session` calls waiting for a load of their own, and tells the
-//! answer to a load by its id. `apply_store_event` in `app.rs` tells the answers apart: it
+//! waits for them and the `read_session` calls waiting for a load of their own, and finds what
+//! a load's id belongs to; `apply_store_event` in `app.rs` then tells the answers apart: it
 //! hands a read's answer to `App::answer_read` in `peers.rs`, drops a stale one, and gives
 //! a transcript's load to this module, which queues the loads, builds the transcript and runs
 //! what waited for it.
@@ -144,7 +144,7 @@ impl App {
 
     /// Settles a load of the transcript of `session` that failed with `error`: the session
     /// shows that its history could not be read until something needs the transcript again,
-    /// which queues a new load, the tool calls in `waiting` are answered with the failure,
+    /// and that queues a new load. The tool calls in `waiting` are answered with the failure,
     /// the rest of it is dropped and the prompts sent meanwhile go out, as they are stored
     /// and a later load shows them.
     ///
