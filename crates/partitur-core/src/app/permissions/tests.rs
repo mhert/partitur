@@ -367,3 +367,217 @@ fn a_remembered_status_alone_is_held() {
     assert!(permissions.holds(&session));
     assert!(!permissions.any_of(&session));
 }
+
+/// A call of `kind` titled `title`, from Partitur's own tool server when `partitur_tool`.
+fn call_of(kind: ToolKind, title: &str, partitur_tool: bool) -> PermissionCall {
+    PermissionCall {
+        title: title.into(),
+        kind,
+        partitur_tool,
+        locations: vec![PathBuf::from("/work/a.rs")],
+    }
+}
+
+/// A decision that found a read in the children's worktrees, an edit in the workflow folders,
+/// both or neither.
+fn decision(reads_in_worktrees: bool, writes_in_workflow_folders: bool) -> PathDecision {
+    PathDecision {
+        reads_in_worktrees,
+        writes_in_workflow_folders,
+    }
+}
+
+/// The allowing option of [`options`].
+fn allow() -> PermissionOptionId {
+    PermissionOptionId::new("allow")
+}
+
+/// The rejecting option of [`options`].
+fn reject() -> PermissionOptionId {
+    PermissionOptionId::new("reject")
+}
+
+#[test]
+fn a_partitur_tool_is_allowed_at_once_with_its_allowing_option() {
+    let call = call_of(ToolKind::Other, "propose_children", true);
+
+    assert_eq!(own_tool(&call, &options()), Some(allow()));
+}
+
+#[test]
+fn a_partitur_tool_without_an_allowing_option_is_not_allowed_at_once() {
+    let call = call_of(ToolKind::Other, "propose_children", true);
+    let rejecting = [option("reject", PermissionKind::RejectOnce)];
+
+    assert_eq!(own_tool(&call, &rejecting), None);
+}
+
+#[test]
+fn another_tool_is_not_allowed_at_once() {
+    let call = call_of(ToolKind::Read, "Read a.rs", false);
+
+    assert_eq!(own_tool(&call, &options()), None);
+}
+
+#[test]
+fn an_orchestrators_read_in_its_childrens_worktrees_is_allowed() {
+    let call = call_of(ToolKind::Read, "Read a.rs", false);
+
+    let verdict = verdict(&call, &options(), true, decision(true, false), false);
+
+    assert_eq!(verdict, Verdict::Allow(allow()));
+}
+
+#[test]
+fn an_orchestrators_read_in_worktrees_without_an_allowing_option_falls_through_to_ask() {
+    let call = call_of(ToolKind::Read, "Read a.rs", false);
+    let rejecting = [option("reject", PermissionKind::RejectOnce)];
+
+    let verdict = verdict(&call, &rejecting, true, decision(true, false), false);
+
+    assert_eq!(verdict, Verdict::Ask);
+}
+
+#[test]
+fn an_orchestrators_restrained_call_is_denied_with_the_notice() {
+    let call = call_of(ToolKind::Edit, "Change it", false);
+
+    let verdict = verdict(&call, &options(), true, decision(false, false), false);
+
+    assert_eq!(
+        verdict,
+        Verdict::Deny {
+            option: Some(reject()),
+            notice: denial_notice("edit", "Change it"),
+        }
+    );
+}
+
+#[test]
+fn an_orchestrators_restrained_call_is_denied_also_with_auto_allow() {
+    let call = call_of(ToolKind::Execute, "Run cargo test", false);
+
+    let verdict = verdict(&call, &options(), true, decision(false, false), true);
+
+    assert_eq!(
+        verdict,
+        Verdict::Deny {
+            option: Some(reject()),
+            notice: denial_notice("execute", "Run cargo test"),
+        }
+    );
+}
+
+#[test]
+fn an_orchestrators_restrained_call_without_a_rejecting_option_is_denied_with_none() {
+    let call = call_of(ToolKind::Delete, "Remove it", false);
+    let allowing = [option("allow", PermissionKind::AllowOnce)];
+
+    let verdict = verdict(&call, &allowing, true, decision(false, false), false);
+
+    assert_eq!(
+        verdict,
+        Verdict::Deny {
+            option: None,
+            notice: denial_notice("delete", "Remove it"),
+        }
+    );
+}
+
+#[test]
+fn an_orchestrators_restrained_partitur_tool_is_not_denied() {
+    let call = call_of(ToolKind::Edit, "propose_children", true);
+
+    let asked = verdict(&call, &options(), true, decision(false, false), false);
+    let allowed = verdict(&call, &options(), true, decision(false, false), true);
+
+    assert_eq!(asked, Verdict::Ask);
+    assert_eq!(allowed, Verdict::Allow(allow()));
+}
+
+#[test]
+fn an_orchestrators_edit_in_its_workflow_folders_is_not_denied() {
+    let call = call_of(ToolKind::Edit, "Write the plan", false);
+
+    let asked = verdict(&call, &options(), true, decision(false, true), false);
+    let allowed = verdict(&call, &options(), true, decision(false, true), true);
+
+    assert_eq!(asked, Verdict::Ask);
+    assert_eq!(allowed, Verdict::Allow(allow()));
+}
+
+#[test]
+fn an_orchestrators_unrestrained_call_outside_its_childrens_worktrees_is_asked() {
+    let call = call_of(ToolKind::Read, "Read a.rs", false);
+
+    let verdict = verdict(&call, &options(), true, decision(false, false), false);
+
+    assert_eq!(verdict, Verdict::Ask);
+}
+
+#[test]
+fn a_session_that_grants_without_asking_allows() {
+    let call = call_of(ToolKind::Edit, "Change it", false);
+
+    let verdict = verdict(&call, &options(), false, decision(false, false), true);
+
+    assert_eq!(verdict, Verdict::Allow(allow()));
+}
+
+#[test]
+fn a_session_that_grants_without_asking_asks_without_an_allowing_option() {
+    let call = call_of(ToolKind::Edit, "Change it", false);
+    let rejecting = [option("reject", PermissionKind::RejectOnce)];
+
+    let verdict = verdict(&call, &rejecting, false, decision(false, false), true);
+
+    assert_eq!(verdict, Verdict::Ask);
+}
+
+#[test]
+fn a_session_that_asks_asks() {
+    let call = call_of(ToolKind::Edit, "Change it", false);
+
+    let verdict = verdict(&call, &options(), false, decision(false, false), false);
+
+    assert_eq!(verdict, Verdict::Ask);
+}
+
+#[test]
+fn a_session_that_is_no_orchestrator_ignores_the_decision() {
+    let read = call_of(ToolKind::Read, "Read a.rs", false);
+    let edit = call_of(ToolKind::Edit, "Change it", false);
+
+    let read_verdict = verdict(&read, &options(), false, decision(true, false), false);
+    let edit_verdict = verdict(&edit, &options(), false, decision(false, false), false);
+
+    assert_eq!(read_verdict, Verdict::Ask);
+    assert_eq!(edit_verdict, Verdict::Ask);
+}
+
+#[test]
+fn allowing_prefers_once_and_rejecting_prefers_once() {
+    let offered = [
+        option("always", PermissionKind::AllowAlways),
+        option("once", PermissionKind::AllowOnce),
+        option("never", PermissionKind::RejectAlways),
+        option("not now", PermissionKind::RejectOnce),
+    ];
+
+    assert_eq!(
+        allowing_option(&offered),
+        Some(PermissionOptionId::new("once"))
+    );
+    assert_eq!(
+        rejecting_option(&offered),
+        Some(PermissionOptionId::new("not now"))
+    );
+    assert_eq!(
+        allowing_option(&[option("always", PermissionKind::AllowAlways)]),
+        Some(PermissionOptionId::new("always"))
+    );
+    assert_eq!(
+        rejecting_option(&[option("never", PermissionKind::RejectAlways)]),
+        Some(PermissionOptionId::new("never"))
+    );
+}

@@ -32,6 +32,7 @@ use crate::ids::{
     PermissionOptionId, ToolCallId,
 };
 use crate::instructions::{InstructionScope, inject};
+use crate::orchestrator::denial_notice;
 use crate::session::{BranchChoice, BranchMode};
 use crate::session::{Fold, title_from_prompt};
 use crate::settings::{Level, ProjectSettings, RepositorySettings, SettingsLayer};

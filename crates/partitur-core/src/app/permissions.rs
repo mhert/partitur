@@ -9,6 +9,10 @@
 //! [`Permissions::resolved`] finds the request again by that id. Until then nothing grants
 //! it: only a rejection or a cancel may answer it.
 //!
+//! What happens to a new request is a rule without state: [`own_tool`] finds the option that
+//! allows a Partitur tool at once, and [`verdict`] decides any other request on the facts the
+//! router gathers.
+//!
 //! [`Permissions`] also keeps the status a session returns to once none of its requests
 //! waits: the one its turn's end gave it, or the one it had when a request arrived outside a
 //! turn. None is kept while the requests belong to a running turn. Kept in memory only: after
@@ -22,7 +26,7 @@ use super::ids::{FilesOwner, Ids};
 use crate::backend::{PermissionKind, PermissionOption, ToolKind};
 use crate::files::FilesRequestId;
 use crate::ids::{PermissionId, PermissionOptionId, SessionId};
-use crate::orchestrator::PathCheck;
+use crate::orchestrator::{PathCheck, PathDecision, denial_notice, restrained};
 use crate::session::Status;
 
 /// The tool call a permission request is about.
@@ -301,6 +305,103 @@ impl Permissions {
                 .any(|(resolving, _)| resolving == session)
             || self.after.contains_key(session)
     }
+}
+
+/// What happens to a permission request that is not a Partitur tool allowed at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Verdict {
+    /// Partitur allows it at once with the option.
+    Allow(PermissionOptionId),
+    /// Partitur denies it at once with the option, none when no option rejects, and tells
+    /// the user why with the notice.
+    Deny {
+        /// The option that rejects the call.
+        option: Option<PermissionOptionId>,
+        /// The notice for the session's transcript.
+        notice: String,
+    },
+    /// It waits for the user.
+    Ask,
+}
+
+/// The option that allows `call` at once because it is a tool of Partitur's own tool server;
+/// `None` when it is none or no option allows it.
+pub(super) fn own_tool(
+    call: &PermissionCall,
+    options: &[PermissionOption],
+) -> Option<PermissionOptionId> {
+    if call.partitur_tool {
+        allowing_option(options)
+    } else {
+        None
+    }
+}
+
+/// What happens to the request for `call`, offering `options`, of a session that is an
+/// `orchestrator` or not and grants without asking when `auto_allow`, once what the call may
+/// do is known as `decision`. Checked in this order: an orchestrator's read inside its
+/// children's worktrees is allowed; an orchestrator's restrained call that is no Partitur
+/// tool and does not edit only in its workflow folders is denied, with the
+/// [`denial_notice`] of the restrained word and the call's title; a session that grants
+/// without asking allows; everything else is asked. Each allowing needs an allowing option
+/// and falls through to the next check without one. `decision` matters only for an
+/// orchestrator.
+pub(super) fn verdict(
+    call: &PermissionCall,
+    options: &[PermissionOption],
+    orchestrator: bool,
+    decision: PathDecision,
+    auto_allow: bool,
+) -> Verdict {
+    if orchestrator {
+        if decision.reads_in_worktrees
+            && let Some(option) = allowing_option(options)
+        {
+            return Verdict::Allow(option);
+        }
+        if !call.partitur_tool
+            && !decision.writes_in_workflow_folders
+            && let Some(word) = restrained(call.kind)
+        {
+            return Verdict::Deny {
+                option: rejecting_option(options),
+                notice: denial_notice(word, &call.title),
+            };
+        }
+    }
+    if auto_allow && let Some(option) = allowing_option(options) {
+        return Verdict::Allow(option);
+    }
+    Verdict::Ask
+}
+
+/// The option an auto-allowing session answers with: the first that allows once, else the
+/// first that allows always.
+pub(super) fn allowing_option(options: &[PermissionOption]) -> Option<PermissionOptionId> {
+    first_option(
+        options,
+        [PermissionKind::AllowOnce, PermissionKind::AllowAlways],
+    )
+}
+
+/// The option an orchestrator denies a restrained call with: the first that rejects once,
+/// else the first that rejects always.
+fn rejecting_option(options: &[PermissionOption]) -> Option<PermissionOptionId> {
+    first_option(
+        options,
+        [PermissionKind::RejectOnce, PermissionKind::RejectAlways],
+    )
+}
+
+/// The first option of the first of `kinds` that `options` offers.
+fn first_option(
+    options: &[PermissionOption],
+    kinds: [PermissionKind; 2],
+) -> Option<PermissionOptionId> {
+    kinds
+        .into_iter()
+        .find_map(|kind| options.iter().find(|option| option.kind == kind))
+        .map(|option| option.id.clone())
 }
 
 /// Whether `chosen` is one of the `options` that reject the call.

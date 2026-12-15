@@ -151,8 +151,8 @@ use self::workflow::Closing;
 use crate::archive::Archived;
 use crate::backend::{
     AgentUpdate, ApprovedChild, Backend, BackendError, BackendEvent, ChildOutcome, ConfigCategory,
-    ConfigChoice, ConfigOption, Decision, PermissionKind, PermissionOption, PromptContent,
-    ProposedChild, SentAttachment, SessionSetup, StopReason, TurnOrigin,
+    ConfigChoice, ConfigOption, Decision, PermissionOption, PromptContent, ProposedChild,
+    SentAttachment, SessionSetup, StopReason, TurnOrigin,
 };
 use crate::child_settings::ProposedSettings;
 use crate::clock::Clock;
@@ -171,8 +171,7 @@ use crate::instructions::{SkippedInstruction, inject};
 use crate::link_opener::LinkOpener;
 use crate::notifier::{NoNotifier, Notifier};
 use crate::orchestrator::{
-    PathCheck, PathDecision, children_started_prompt, denial_notice, is_orchestrator, preamble,
-    restrained,
+    PathCheck, PathDecision, children_started_prompt, is_orchestrator, preamble,
 };
 use crate::peers::{session_started_prompt, sibling_note};
 use crate::project::{Project, rescan};
@@ -247,7 +246,7 @@ pub use lookups::FilesAnswers;
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
 use peers::PeerRead;
-use permissions::{PermissionCall, Permissions};
+use permissions::{PermissionCall, Permissions, Verdict, allowing_option, own_tool, verdict};
 use requests::{Request, Requests};
 pub use resume::RESUME_PROMPT;
 pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
@@ -3275,7 +3274,8 @@ impl App {
     }
 
     /// Records the request `permission` for `call`, offering `options`, and answers it as
-    /// [`apply_event`](Self::apply_event) describes, or leaves it waiting for the user. An
+    /// [`apply_event`](Self::apply_event) describes, a Partitur tool at once with the option
+    /// [`own_tool`] finds, or leaves it waiting for the user. An
     /// orchestrator's read or edit naming paths waits for the files port to resolve them
     /// first, as [`resolve_paths`](Self::resolve_paths) describes. A request that arrives
     /// outside a turn (a subagent's, after its parent's turn ended) remembers the session's
@@ -3292,9 +3292,7 @@ impl App {
             let status = self.session(session)?.status;
             self.permissions.outside_turn(session, status);
         }
-        if call.partitur_tool
-            && let Some(option) = allowing_option(&options)
-        {
+        if let Some(option) = own_tool(&call, &options) {
             self.permissions.held(session, permission, options);
             return self.answer_permission(session.clone(), permission, Some(option));
         }
@@ -3317,10 +3315,11 @@ impl App {
     }
 
     /// Answers the request `permission` for `call`, offering `options`, once what the call
-    /// may do is known as `decision`: an `orchestrator`'s read inside its children's worktrees
-    /// is allowed, and its edit, delete, move or execute is denied unless it edits only in its
-    /// workflow folders; otherwise it is allowed when the session grants without asking, and
-    /// waits for the user when not.
+    /// may do is known as `decision`, as [`verdict`] decides: an `orchestrator`'s read inside
+    /// its children's worktrees is allowed, and its edit, delete, move or execute is denied
+    /// unless it edits only in its workflow folders; otherwise it is allowed when the session
+    /// grants without asking, and waits for the user when not. A denial is answered before its
+    /// notice is recorded.
     fn permission_decided(
         &mut self,
         session: &SessionId,
@@ -3330,39 +3329,23 @@ impl App {
         orchestrator: bool,
         decision: PathDecision,
     ) -> Result<(), AppError> {
-        let title = call.title.as_str();
-        if orchestrator {
-            if decision.reads_in_worktrees
-                && let Some(option) = allowing_option(&options)
-            {
+        let auto_allow = self.session(session)?.auto_allow;
+        match verdict(call, &options, orchestrator, decision, auto_allow) {
+            Verdict::Allow(option) => {
                 self.permissions.held(session, permission, options);
-                return self.answer_permission(session.clone(), permission, Some(option));
+                self.answer_permission(session.clone(), permission, Some(option))
             }
-            if !call.partitur_tool
-                && !decision.writes_in_workflow_folders
-                && let Some(word) = restrained(call.kind)
-            {
-                let rejection = rejecting_option(&options);
+            Verdict::Deny { option, notice } => {
                 self.permissions.held(session, permission, options);
-                self.answer_permission(session.clone(), permission, rejection)?;
-                return self.apply_update(
-                    session,
-                    &TranscriptRecord::Notice(denial_notice(word, title)),
-                );
+                self.answer_permission(session.clone(), permission, option)?;
+                self.apply_update(session, &TranscriptRecord::Notice(notice))
+            }
+            Verdict::Ask => {
+                self.permissions
+                    .asked(session, permission, options, call.title.clone());
+                self.set_status(session.clone(), Status::WaitingForYou)
             }
         }
-        let automatic = if self.session(session)?.auto_allow {
-            allowing_option(&options)
-        } else {
-            None
-        };
-        if let Some(option) = automatic {
-            self.permissions.held(session, permission, options);
-            return self.answer_permission(session.clone(), permission, Some(option));
-        }
-        self.permissions
-            .asked(session, permission, options, title.to_owned());
-        self.set_status(session.clone(), Status::WaitingForYou)
     }
 
     /// The worktrees of the session's children.
@@ -4206,35 +4189,6 @@ fn event_session(event: &BackendEvent) -> &SessionId {
         | BackendEvent::SessionClosed { session, .. }
         | BackendEvent::RequestFailed { session, .. } => session,
     }
-}
-
-/// The option an auto-allowing session answers with: the first that allows once, else the
-/// first that allows always.
-fn allowing_option(options: &[PermissionOption]) -> Option<PermissionOptionId> {
-    first_option(
-        options,
-        [PermissionKind::AllowOnce, PermissionKind::AllowAlways],
-    )
-}
-
-/// The option an orchestrator denies a restrained call with: the first that rejects once,
-/// else the first that rejects always.
-fn rejecting_option(options: &[PermissionOption]) -> Option<PermissionOptionId> {
-    first_option(
-        options,
-        [PermissionKind::RejectOnce, PermissionKind::RejectAlways],
-    )
-}
-
-/// The first option of the first of `kinds` that `options` offers.
-fn first_option(
-    options: &[PermissionOption],
-    kinds: [PermissionKind; 2],
-) -> Option<PermissionOptionId> {
-    kinds
-        .into_iter()
-        .find_map(|kind| options.iter().find(|option| option.kind == kind))
-        .map(|option| option.id.clone())
 }
 
 /// The media type of an image the agent can be sent inline, judged by the file extension.
