@@ -11,6 +11,7 @@ use super::sheet::{Line, line};
 use super::*;
 use crate::app::files_ask::FilesAsk;
 use crate::app::ids::{FilesOwner, GitOwner, Ids};
+use crate::app::sessions::Sessions;
 use crate::app::test_support::stored_session;
 use crate::app::workspace::{Make, Planned, Undo};
 use crate::files::{FilesAnswer, FilesError, FilesQuery, FilesRequestId, ResolvedPath};
@@ -629,12 +630,14 @@ fn confirmed(
     workspaces.confirm(top, &boxes)
 }
 
-/// The sessions `sessions` of `project`, which is still known.
-fn users<'a>(project: &'a Project, sessions: &'a [Session]) -> Users<'a> {
-    Users {
-        sessions,
-        project: Some(project),
+/// The repository of sessions with `project`, which is still known, and `sessions`.
+fn users(project: &Project, sessions: &[Session]) -> Sessions {
+    let mut repository = Sessions::default();
+    repository.add_project(project.clone());
+    for session in sessions {
+        repository.add(session.clone());
     }
+    repository
 }
 
 /// A Worktree session `feat/x` at `wt` in `api` deleted with everything checked, its removal
@@ -712,10 +715,10 @@ fn what_a_session_uses_now_is_kept_and_a_kept_worktree_keeps_its_branch() {
     let mut elsewhere = in_folder(&project, "four", &wt);
     elsewhere.project = ProjectId::new();
     let now = [now[2].clone(), elsewhere];
-    let unknown = Users {
-        sessions: &now,
-        project: None,
-    };
+    let mut unknown = Sessions::default();
+    for session in &now {
+        unknown.add(session.clone());
+    }
     let removals = workspaces.remove(&project.id, checked, &unknown, &never, &mut ids);
     assert!(removals.kept.is_empty());
     assert_eq!(removals.asks.len(), 1);
@@ -741,6 +744,38 @@ fn users_of_another_project_hold_no_branch() {
 
     assert!(removals.kept.is_empty(), "{:?}", removals.kept);
     assert_eq!(removals.asks.len(), 1);
+}
+
+#[test]
+fn a_removal_finds_its_own_project_among_several() {
+    let project = project();
+    let other = Project {
+        id: ProjectId::new(),
+        ..project.clone()
+    };
+    let in_web = session(&project, "page", "web", new_branch("feat/w"));
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let lines = vec![line_of(&project, &in_web)];
+    let checked = confirmed(&mut workspaces, &in_web.id, lines, web_answered(), &mut ids);
+    // Both projects have a session on the branch, the other one listed first: only the
+    // removal's own project counts, and it is found among the projects held.
+    let mut sessions = Sessions::default();
+    sessions.add_project(other.clone());
+    sessions.add_project(project.clone());
+    sessions.add(session(&other, "foreign", "web", new_branch("feat/w")));
+    sessions.add(session(&project, "three", "web", new_branch("feat/w")));
+
+    let removals = workspaces.remove(&project.id, checked, &sessions, &never, &mut ids);
+
+    assert_eq!(
+        removals.kept,
+        vec![Kept {
+            repository: "web".into(),
+            reason: "branch feat/w is in use by \"three\"".into(),
+        }]
+    );
+    assert!(removals.asks.is_empty());
 }
 
 #[test]

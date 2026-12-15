@@ -15,12 +15,12 @@ use crate::GitEvent;
 use crate::app::git_queue::GitQueue;
 use crate::app::workspace::{Planned, Undo};
 use crate::app::workspaces::sheet::line;
-use crate::app::workspaces::{Confirmed, RemovalRead, Removals, Users};
+use crate::app::workspaces::{Confirmed, RemovalRead, Removals};
 use crate::app::{App, AppError};
 use crate::files::{FilesAnswer, FilesError, FilesRequestId};
 use crate::git::Head;
 use crate::ids::{ProjectId, SessionId};
-use crate::project::{Project, Repository};
+use crate::project::Repository;
 use crate::session::{Session, Workspace};
 use crate::view_model::CleanupView;
 
@@ -90,10 +90,9 @@ impl App {
         confirmed: Confirmed,
     ) -> Vec<AppError> {
         let busy = |path: &std::path::Path| self.git_queue.is_busy(path);
-        let users = users(self.sessions.all(), self.sessions.projects(), Some(project));
         let Removals { kept, asks } =
             self.workspaces
-                .remove(project, confirmed, &users, &busy, &mut self.ids);
+                .remove(project, confirmed, &self.sessions, &busy, &mut self.ids);
         let mut failures: Vec<AppError> = kept
             .into_iter()
             .map(|kept| AppError::CleanupKept {
@@ -131,15 +130,9 @@ impl App {
             self.workspaces.drop_request(event.request());
             return Ok(());
         };
-        let project = self.workspaces.cleaned_by(request).cloned();
-        let users = users(
-            self.sessions.all(),
-            self.sessions.projects(),
-            project.as_ref(),
-        );
-        let Some(read) = self
-            .workspaces
-            .removal_read(request, answers, &users, &mut self.ids)
+        let Some(read) =
+            self.workspaces
+                .removal_read(request, answers, &self.sessions, &mut self.ids)
         else {
             return Ok(());
         };
@@ -267,19 +260,6 @@ impl App {
                 })
             }
         }
-    }
-}
-
-/// The sessions there are, as those who may work in or on what a removal in `project`
-/// removes, with the project while it is known.
-fn users<'a>(
-    sessions: &'a [Session],
-    projects: &'a [Project],
-    project: Option<&ProjectId>,
-) -> Users<'a> {
-    Users {
-        sessions,
-        project: project.and_then(|id| projects.iter().find(|known| known.id == *id)),
     }
 }
 

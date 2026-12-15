@@ -4,7 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Cleanup, Users};
+use super::Cleanup;
+use crate::app::sessions::Sessions;
 use crate::files::FilesRequestId;
 use crate::git::{GitAnswer, GitError, GitQuery, GitStep, Head, RepoInfo, WorktreeInfo};
 use crate::ids::{GitRequestId, ProjectId, SessionId};
@@ -428,13 +429,13 @@ fn branch_kept(
 
 /// What still removes what the sheet showed of `removal`, from the fresh reading `info` of its
 /// repository and the `answers` that follow it, as steps in member order, each worktree before
-/// its branch; and why the rest is kept, in the same order. What one of `users` works in or on
-/// now is kept, a worktree's branch with it.
+/// its branch; and why the rest is kept, in the same order. What one of the `sessions` works in
+/// or on now is kept, a worktree's branch with it.
 pub(super) fn plan(
     removal: &Removal,
     info: &RepoInfo,
     mut answers: impl Iterator<Item = Result<GitAnswer, GitError>>,
-    users: &Users<'_>,
+    sessions: &Sessions,
 ) -> (Vec<GitStep>, Vec<String>) {
     let path = &removal.repository.path;
     let mut steps = Vec::new();
@@ -443,7 +444,7 @@ pub(super) fn plan(
         let mut removed = None;
         if let Some(shown) = &member.worktree {
             let changes = change_count(answers.next());
-            let reason = worktree_held(users, &removal.project, shown)
+            let reason = worktree_held(sessions, &removal.project, shown)
                 .or_else(|| worktree_kept(info, shown, changes));
             if let Some(reason) = reason {
                 kept.push(reason);
@@ -467,7 +468,7 @@ pub(super) fn plan(
                         format!("branch {} stays with the worktree {path}", shown.name)
                     });
             let reason = with_kept_worktree
-                .or_else(|| branch_held(users, &removal.project, &removal.repository, shown))
+                .or_else(|| branch_held(sessions, &removal.project, &removal.repository, shown))
                 .or_else(|| branch_kept(info, shown, merged, removed));
             match reason {
                 Some(reason) => kept.push(reason),
@@ -481,17 +482,17 @@ pub(super) fn plan(
     (steps, kept)
 }
 
-/// Takes out of `removing` in `repository` of `project` what one of `users` works in or on
+/// Takes out of `removing` in `repository` of `project` what one of the `sessions` works in or on
 /// now, the branch of a worktree kept with it, and returns why.
 pub(super) fn hold_back(
-    users: &Users<'_>,
+    sessions: &Sessions,
     project: &ProjectId,
     repository: &Repository,
     removing: &mut Removing,
 ) -> Vec<String> {
     let mut held = Vec::new();
     if let Some(shown) = &removing.worktree
-        && let Some(reason) = worktree_held(users, project, shown)
+        && let Some(reason) = worktree_held(sessions, project, shown)
     {
         held.push(reason);
         if let Some(branch) = removing.branch.take() {
@@ -504,7 +505,7 @@ pub(super) fn hold_back(
         removing.worktree = None;
     }
     if let Some(shown) = &removing.branch
-        && let Some(reason) = branch_held(users, project, repository, shown)
+        && let Some(reason) = branch_held(sessions, project, repository, shown)
     {
         held.push(reason);
         removing.branch = None;
@@ -512,31 +513,33 @@ pub(super) fn hold_back(
     held
 }
 
-/// Why the worktree `shown` is kept because one of `users` of `project` works in it now,
+/// Why the worktree `shown` is kept because one of the `sessions` of `project` works in it now,
 /// `None` when none does.
-fn worktree_held(users: &Users<'_>, project: &ProjectId, shown: &ShownWorktree) -> Option<String> {
-    let using = users.sessions.iter().filter(|session| {
-        session.project == *project
-            && std::iter::once(&session.cwd)
-                .chain(&session.resolved_cwd)
-                .any(|folder| shown.folders.contains(folder))
+fn worktree_held(
+    sessions: &Sessions,
+    project: &ProjectId,
+    shown: &ShownWorktree,
+) -> Option<String> {
+    let using = sessions.of(project).filter(|session| {
+        std::iter::once(&session.cwd)
+            .chain(&session.resolved_cwd)
+            .any(|folder| shown.folders.contains(folder))
     });
     let path = shown.path.display();
     in_use_by(using).map(|users| format!("worktree {path} is {users}"))
 }
 
-/// Why the branch `shown` of `repository` is kept because one of `users` of `project` works
-/// on it now, `None` when none does or `users` do not know `project` any more.
+/// Why the branch `shown` of `repository` is kept because one of the `sessions` of `project`
+/// works on it now, `None` when none does or `sessions` do not know `project` any more.
 fn branch_held(
-    users: &Users<'_>,
+    sessions: &Sessions,
     project: &ProjectId,
     repository: &Repository,
     shown: &ShownBranch,
 ) -> Option<String> {
-    let known = users.project.filter(|known| known.id == *project)?;
-    let using = users.sessions.iter().filter(|session| {
-        session.project == *project
-            && session.workspace.branch() == Some(shown.name.as_str())
+    let known = sessions.project(project)?;
+    let using = sessions.of(project).filter(|session| {
+        session.workspace.branch() == Some(shown.name.as_str())
             && repository_of(known, session).is_some_and(|at| at.id == repository.id)
     });
     in_use_by(using).map(|users| format!("branch {} is {users}", shown.name))
