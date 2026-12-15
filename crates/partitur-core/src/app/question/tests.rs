@@ -14,8 +14,8 @@ use tempfile::TempDir;
 use super::*;
 use crate::Role;
 use crate::app::scheduler::Generated;
-use crate::app::test_support::select;
 use crate::app::test_support::{Guarded, app_and_files_on, app_on};
+use crate::app::test_support::{deferred, select};
 use crate::backend::{
     AgentUpdate, BackendEvent, PermissionKind, PermissionOption, PromptContent, StopReason,
     ToolKind,
@@ -686,7 +686,7 @@ fn a_child_result_waits_while_the_orchestrators_question_is_open() {
     end_turn(&mut fixture, &child);
 
     assert_eq!(child_results(&fixture, &parent), 0);
-    assert_eq!(fixture.app.live[&parent].deferred.len(), 1);
+    assert_eq!(deferred(&fixture.app, &parent), 1);
     assert!(fixture.app.question_open(&parent));
     assert_eq!(status(&fixture, &parent), Status::WaitingForYou);
 }

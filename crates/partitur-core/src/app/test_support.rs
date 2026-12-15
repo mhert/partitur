@@ -117,9 +117,9 @@ pub(crate) fn assert_nothing_stranded(app: &App) {
         waiting.is_empty(),
         "prompts still wait for their files: {waiting:?}; answer them with answer_files"
     );
-    // Every session the app knows, and every one it keeps a live entry or an agent's link for.
+    // Every session the app knows, and every one it keeps a turn's state or an agent's link for.
     let mut sessions: Vec<&SessionId> = app.sessions.all().iter().map(|s| &s.id).collect();
-    for held in app.live.keys().chain(app.agents.sessions()) {
+    for held in app.turns.sessions().chain(app.agents.sessions()) {
         if app.sessions.get(held).is_none() && !sessions.contains(&held) {
             sessions.push(held);
         }
@@ -809,7 +809,7 @@ impl App {
 
     /// Whether no prompt is deferred for any session.
     pub(crate) fn nothing_deferred(&self) -> bool {
-        self.live.values().all(|live| live.deferred.is_empty())
+        self.turns.nothing_deferred()
     }
 
     /// Whether no prompt waits for any session to be attached.

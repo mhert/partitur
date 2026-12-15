@@ -26,9 +26,8 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::app::live::owned;
 use crate::app::transcripts::{AfterLoad, Arrived, LoadAsk, as_seen};
-use crate::app::{App, AppError};
+use crate::app::{App, AppError, owned};
 use crate::ids::SessionId;
 use crate::record::TranscriptRecord;
 use crate::store::{StoreCommand, StoreError};

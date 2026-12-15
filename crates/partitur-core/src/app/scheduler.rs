@@ -103,7 +103,7 @@ impl Generated {
 
     /// Whether `newer` takes this prompt's place while both wait: a child's title proposal
     /// replaces the one it made before.
-    fn replaced_by(&self, newer: &Self) -> bool {
+    pub(super) fn replaced_by(&self, newer: &Self) -> bool {
         matches!(
             (self, newer),
             (Self::TitleProposal(older), Self::TitleProposal(newer)) if older.child == newer.child
@@ -339,10 +339,8 @@ impl App {
         else {
             return;
         };
-        if let Some(live) = self.live_mut(&parent) {
-            live.deferred
-                .retain(|generated| !is_wait_of(generated, child));
-        }
+        self.turns
+            .drop_deferred(&parent, |generated| is_wait_of(generated, child));
     }
 
     /// The mark of what `child` waits for now: its open question, or else its open gate;
@@ -377,14 +375,7 @@ impl App {
         generated: Generated,
     ) -> Result<bool, AppError> {
         if !self.may_start_generated(session)? {
-            let queue = &mut self.live_entry(session).deferred;
-            let waiting = queue
-                .iter_mut()
-                .find(|queued| queued.replaced_by(&generated));
-            match waiting {
-                Some(queued) => *queued = generated,
-                None => queue.push_back(generated),
-            }
+            self.turns.defer(session, generated);
             return Ok(false);
         }
         self.start_generated(session, &generated)?;
@@ -402,10 +393,7 @@ impl App {
         if self.parked(session)? {
             return Ok(());
         }
-        let Some(generated) = self
-            .live_mut(session)
-            .and_then(|live| live.deferred.pop_front())
-        else {
+        let Some(generated) = self.turns.next(session) else {
             return Ok(());
         };
         let generated = self.refreshed(generated);
@@ -448,10 +436,7 @@ impl App {
     ) -> Result<(), AppError> {
         self.recheck_env_git(session);
         let applied = self.apply_pending(session);
-        let origin = self
-            .live_mut(session)
-            .and_then(|live| live.turn_origin.take())
-            .unwrap_or(TurnOrigin::User);
+        let origin = self.turns.take_origin(session).unwrap_or(TurnOrigin::User);
         self.report_to_parent(session, outcome, origin)?;
         if drain {
             self.deliver_next(session)?;
@@ -606,9 +591,7 @@ impl App {
         } = &mut generated
             && settings.is_none()
         {
-            *settings = self
-                .live_mut(child)
-                .and_then(|live| live.applied_settings.take());
+            *settings = self.turns.take_applied(child);
         }
         let generated = &generated;
         let started = self.start_turn(
@@ -627,9 +610,7 @@ impl App {
                 ..
             } = generated
             {
-                self.live_entry(child)
-                    .applied_settings
-                    .get_or_insert(line.clone());
+                self.turns.keep_applied(child, line.clone());
             }
             return Err(error);
         }

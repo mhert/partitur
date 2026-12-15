@@ -1,0 +1,168 @@
+//! The state of each session's turn in this process: who started the running turn, whether
+//! the latest turn was stopped, the prompts Partitur deferred for the session and the line of
+//! settings that applied when a turn of it ended.
+//!
+//! A session gets an entry with the first change that records something for it: a turn
+//! [starts](Turns::started), a turn is [stopped](Turns::stopped) or
+//! [ends otherwise](Turns::ended_otherwise), a prompt is [deferred](Turns::defer), or a line of
+//! settings is [recorded](Turns::settings_applied) or [kept](Turns::keep_applied). Taking the
+//! origin, the next deferred prompt or the line, and [dropping](Turns::drop_deferred) deferred
+//! prompts change only an entry there is; the entry stays until the session is
+//! [forgotten](Turns::forget). A session without an entry reads as the empty value of each:
+//! no origin, not stopped, no deferred prompt, no line. Kept in memory only: a restart drops
+//! all of it.
+
+use std::collections::{HashMap, VecDeque};
+
+use super::scheduler::Generated;
+use crate::backend::TurnOrigin;
+use crate::ids::SessionId;
+
+/// The state of one session's turn.
+#[derive(Debug, Default)]
+struct Turn {
+    /// Who started the running turn; taken when the turn ends.
+    origin: Option<TurnOrigin>,
+    /// Whether the session's latest turn was stopped or ended as cancelled, until a turn ends
+    /// otherwise.
+    stopped: bool,
+    /// Prompts Partitur generated for the session that did not go out when they came, oldest
+    /// first.
+    deferred: VecDeque<Generated>,
+    /// The line naming the settings that applied when a turn of the session ended.
+    applied: Option<String>,
+}
+
+/// The state of each session's turn, by session.
+#[derive(Debug, Default)]
+pub(super) struct Turns {
+    /// The entry of each session something was recorded for.
+    by_session: HashMap<SessionId, Turn>,
+}
+
+impl Turns {
+    /// The entry of `session`, made empty when there is none yet.
+    fn entry(&mut self, session: &SessionId) -> &mut Turn {
+        self.by_session.entry(session.clone()).or_default()
+    }
+
+    /// Records that `origin` started a turn of `session`.
+    pub(super) fn started(&mut self, session: &SessionId, origin: TurnOrigin) {
+        self.entry(session).origin = Some(origin);
+    }
+
+    /// Takes who started `session`'s turn; `None` when nobody was recorded.
+    pub(super) fn take_origin(&mut self, session: &SessionId) -> Option<TurnOrigin> {
+        self.by_session
+            .get_mut(session)
+            .and_then(|turn| turn.origin.take())
+    }
+
+    /// Records that `session`'s latest turn was stopped or ended as cancelled.
+    pub(super) fn stopped(&mut self, session: &SessionId) {
+        self.entry(session).stopped = true;
+    }
+
+    /// Records that `session`'s latest turn ended neither stopped nor cancelled.
+    pub(super) fn ended_otherwise(&mut self, session: &SessionId) {
+        self.entry(session).stopped = false;
+    }
+
+    /// Defers `generated` for `session`: it takes the place of the first deferred prompt it
+    /// [replaces](Generated::replaced_by), or else waits after all the others.
+    pub(super) fn defer(&mut self, session: &SessionId, generated: Generated) {
+        let queue = &mut self.entry(session).deferred;
+        match queue
+            .iter_mut()
+            .find(|queued| queued.replaced_by(&generated))
+        {
+            Some(queued) => *queued = generated,
+            None => queue.push_back(generated),
+        }
+    }
+
+    /// Takes the oldest prompt deferred for `session`; `None` when there is none.
+    pub(super) fn next(&mut self, session: &SessionId) -> Option<Generated> {
+        self.by_session
+            .get_mut(session)
+            .and_then(|turn| turn.deferred.pop_front())
+    }
+
+    /// Drops the prompts deferred for `session` that `drop` matches; the others keep their
+    /// order.
+    pub(super) fn drop_deferred(&mut self, session: &SessionId, drop: impl Fn(&Generated) -> bool) {
+        if let Some(turn) = self.by_session.get_mut(session) {
+            turn.deferred.retain(|generated| !drop(generated));
+        }
+    }
+
+    /// Records `line` as the settings that applied when a turn of `session` ended, in place
+    /// of a line kept before.
+    pub(super) fn settings_applied(&mut self, session: &SessionId, line: String) {
+        self.entry(session).applied = Some(line);
+    }
+
+    /// Takes the line of settings kept for `session`; `None` when none is kept.
+    pub(super) fn take_applied(&mut self, session: &SessionId) -> Option<String> {
+        self.by_session
+            .get_mut(session)
+            .and_then(|turn| turn.applied.take())
+    }
+
+    /// Keeps `line` for `session` unless a line is kept already.
+    pub(super) fn keep_applied(&mut self, session: &SessionId, line: String) {
+        self.entry(session).applied.get_or_insert(line);
+    }
+
+    /// Drops everything kept for `session`.
+    pub(super) fn forget(&mut self, session: &SessionId) {
+        self.by_session.remove(session);
+    }
+
+    /// Whether `session`'s latest turn was stopped or ended as cancelled.
+    pub(super) fn was_stopped(&self, session: &SessionId) -> bool {
+        self.by_session
+            .get(session)
+            .is_some_and(|turn| turn.stopped)
+    }
+
+    /// The prompts deferred for `session`, oldest first; `None` when there are none.
+    pub(super) fn deferred(&self, session: &SessionId) -> Option<&VecDeque<Generated>> {
+        self.by_session
+            .get(session)
+            .map(|turn| &turn.deferred)
+            .filter(|queue| !queue.is_empty())
+    }
+
+    /// Whether `session` has an entry here.
+    #[cfg(test)]
+    pub(super) fn holds(&self, session: &SessionId) -> bool {
+        self.by_session.contains_key(session)
+    }
+
+    /// Whether no prompt is deferred for any session.
+    #[cfg(test)]
+    pub(super) fn nothing_deferred(&self) -> bool {
+        self.by_session
+            .values()
+            .all(|turn| turn.deferred.is_empty())
+    }
+
+    /// Who started `session`'s running turn, without taking it; `None` when nobody was
+    /// recorded.
+    #[cfg(test)]
+    pub(super) fn origin(&self, session: &SessionId) -> Option<&TurnOrigin> {
+        self.by_session
+            .get(session)
+            .and_then(|turn| turn.origin.as_ref())
+    }
+
+    /// The sessions that have an entry here, in no particular order.
+    #[cfg(test)]
+    pub(super) fn sessions(&self) -> impl Iterator<Item = &SessionId> {
+        self.by_session.keys()
+    }
+}
+
+#[cfg(test)]
+mod tests;

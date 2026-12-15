@@ -383,7 +383,7 @@ impl App {
             self.end_review_wait(child)?;
         }
         let line = self.applied_line(child)?;
-        self.live_entry(child).applied_settings = Some(line);
+        self.turns.settings_applied(child, line);
         Ok(())
     }
 

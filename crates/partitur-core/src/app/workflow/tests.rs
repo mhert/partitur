@@ -13,8 +13,8 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::Role;
-use crate::app::test_support::select;
 use crate::app::test_support::{Guarded, app_and_files_on, app_on, last_prompt, prompts};
+use crate::app::test_support::{deferred, select};
 use crate::backend::AgentUpdate;
 use crate::backend::{
     BackendEvent, OrchestratorTool, PermissionKind, PermissionOption, ProposedChild, StopReason,
@@ -937,7 +937,7 @@ fn generated_prompts_wait_while_the_session_waits_at_its_gate() {
 
     assert_eq!(prompts(&fixture.backend, &orchestrator).len(), 1);
     // The user approved the child's plan, which dropped its wait; its result waits.
-    assert_eq!(fixture.app.live[&orchestrator].deferred.len(), 1);
+    assert_eq!(deferred(&fixture.app, &orchestrator), 1);
     assert_eq!(status_of(&fixture, &orchestrator), Status::WaitingForYou);
 
     fixture.app.approve_gate(orchestrator.clone()).unwrap();
@@ -983,7 +983,7 @@ fn deciding_a_proposal_keeps_an_orchestrator_waiting_at_its_gate() {
 
     assert_eq!(status_of(&fixture, &orchestrator), Status::WaitingForYou);
     assert_eq!(prompts(&fixture.backend, &orchestrator).len(), 1);
-    assert_eq!(fixture.app.live[&orchestrator].deferred.len(), 1);
+    assert_eq!(deferred(&fixture.app, &orchestrator), 1);
 }
 
 #[test]
@@ -1062,7 +1062,7 @@ fn deciding_the_last_proposal_frees_an_orchestrator_with_no_gate_open() {
         .unwrap();
 
     assert_eq!(status_of(&fixture, &orchestrator), Status::Idle);
-    assert_eq!(fixture.app.live[&orchestrator].deferred.len(), 1);
+    assert_eq!(deferred(&fixture.app, &orchestrator), 1);
 }
 
 #[test]

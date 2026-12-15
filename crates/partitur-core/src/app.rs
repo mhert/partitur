@@ -140,7 +140,7 @@
 //! belongs to is built for the files requests and for the git requests; every request at the git
 //! port belongs to a component, and a hold belongs to the queue.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -205,7 +205,6 @@ mod folders;
 mod git_ask;
 mod git_queue;
 mod ids;
-mod live;
 mod lookups;
 mod notices;
 mod notifications;
@@ -234,6 +233,7 @@ pub(crate) mod test_support;
 mod titles;
 mod tools;
 mod transcripts;
+mod turns;
 mod undecided;
 mod unread;
 mod updates;
@@ -244,7 +244,6 @@ mod workspaces;
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
 use draft::{Draft, Launch, WarmSession};
-use live::{LiveSession, owned};
 pub use lookups::FilesAnswers;
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
@@ -462,9 +461,13 @@ pub struct App {
     /// this process. A closed project's sessions stay here, so events that arrive after closing
     /// it still apply. Components get it only as `&Sessions`; it never saves by itself.
     sessions: sessions::Sessions,
-    /// The state of each session's turn, as [`LiveSession`] lists it; a session without an
-    /// entry has none of it.
-    live: HashMap<SessionId, LiveSession>,
+    /// The state of each session's turn: who started it, taken when it ends; whether the
+    /// latest one was stopped or ended as cancelled, which keeps the deferred prompts back
+    /// until a turn ends otherwise; the prompts Partitur deferred for the session, one of which
+    /// goes out each time its turn ends; and the line of settings that applied when a turn of
+    /// it ended, taken by the next child result or `child waits` of the session that goes out
+    /// to its orchestrator.
+    turns: turns::Turns,
     /// The link to each session's agent: its options, whether it is attached, the prompts
     /// waiting for it, a pending model change, its unanswered option changes and its
     /// background tasks.
@@ -656,7 +659,7 @@ impl App {
             review_tab: review_tab::ReviewTab::default(),
             git_queue: git_queue::GitQueue::default(),
             sessions,
-            live: HashMap::new(),
+            turns: turns::Turns::default(),
             agents: agents::Agents::default(),
             settings,
             requests: Requests::default(),
@@ -1000,18 +1003,75 @@ impl App {
         }
     }
 
-    /// Whether anything `App` keeps per session still mentions `session`: the session list,
-    /// its live entry, its entry in `Agents` (true from the first change recorded for it, even
-    /// when every value is back to empty), its transcript, its context and the read of it on
+    /// Drops the state of `session`'s turn (who started it, whether the latest one was
+    /// stopped, the prompts Partitur deferred for it and the line of applied settings), the
+    /// link to its agent (its options, whether it is attached, the prompts waiting for it, a
+    /// pending model change, its unanswered option changes and its background tasks), its
+    /// transcript with its load and what waited for it, its context and the read of it on its
+    /// way, its undecided proposals of children and of settings, its permission requests with
+    /// the status it returns to once they are answered, and its unanswered backend requests.
+    /// The `read_session` calls waiting for a load of the session stay: they are refused when
+    /// their load arrives.
+    ///
+    /// The tool calls that waited for its transcript are answered that the session was deleted.
+    fn forget_live(&mut self, session: &SessionId) {
+        self.turns.forget(session);
+        self.agents.forget(session);
+        for then in self.transcripts.forget(session) {
+            if let transcripts::AfterLoad::Tool(call) = then {
+                call.reply.send(Err(tools::DELETED_SESSION.to_owned()));
+            }
+        }
+        self.contexts.forget(session);
+        self.undecided.forget(session);
+        self.permissions.forget(session);
+        self.requests.forget(session);
+    }
+
+    /// Sends the prompts the user sent to `session` while its transcript loaded or its
+    /// context was read, once it is attached and no model change waits for the agent's answer.
+    ///
+    /// # Errors
+    ///
+    /// As [`send_queued`](Self::send_queued).
+    fn send_after_load(&mut self, session: &SessionId) -> Result<(), AppError> {
+        if self.attached(session) && !self.effort_pending(session) {
+            return self.send_queued(session);
+        }
+        Ok(())
+    }
+
+    /// Whether `session`'s backend session is attached, without checking it exists.
+    fn attached(&self, session: &SessionId) -> bool {
+        self.agents.is_attached(session)
+    }
+
+    /// Whether prompts wait for `session` to be attached.
+    fn has_queued(&self, session: &SessionId) -> bool {
+        self.agents.has_queued(session)
+    }
+
+    /// Whether a model change of `session` waits for the agent's answer.
+    fn effort_pending(&self, session: &SessionId) -> bool {
+        self.agents.effort_pending(session)
+    }
+
+    /// The prompts Partitur deferred for `session`, oldest first; `None` when there are none.
+    fn deferred_of(&self, session: &SessionId) -> Option<&VecDeque<Generated>> {
+        self.turns.deferred(session)
+    }
+
+    /// Whether anything `App` keeps per session still mentions `session`: the session list, its
+    /// entry in `Agents` and its entry in `Turns` (each true from the first change recorded for it,
+    /// even when every value is back to empty), its transcript, its context and the read of it on
     /// its way, its undecided proposals and settings proposals, the requests, permissions and
-    /// splits made for it, whether `EnvCards` still keeps its Env tab's Git card (asked
-    /// through `EnvCards::reads_for`, true while the card exists, checking or read), whether
-    /// `Workspaces` still keeps a delete sheet of it (asked through `Workspaces::reads_for`,
-    /// true while the sheet exists, loading or read), the draft whose warm session it is, its
-    /// unsent prompt, and the shown session. What a forgotten split leaves behind no longer
-    /// names its session, so it counts for every
-    /// session: worktree folders still shown for a proposal no split is left for, and a hold
-    /// that keeps repositories busy for no waiting Create or approval.
+    /// splits made for it, whether `EnvCards` still keeps its Env tab's Git card (asked through
+    /// `EnvCards::reads_for`, true while the card exists, checking or read), whether `Workspaces`
+    /// still keeps a delete sheet of it (asked through `Workspaces::reads_for`, true while the
+    /// sheet exists, loading or read), the draft whose warm session it is, its unsent prompt, and
+    /// the shown session. What a forgotten split leaves behind no longer names its session, so it
+    /// counts for every session: worktree folders still shown for a proposal no split is left for,
+    /// and a hold that keeps repositories busy for no waiting Create or approval.
     /// Whether it is known as deleted is left out on purpose: a forgotten session stays known
     /// as deleted, so its late events, loads and reads are refused.
     #[cfg(test)]
@@ -1022,8 +1082,8 @@ impl App {
             .chain(self.draft_hold())
             .collect();
         self.sessions.get(session).is_some()
-            || self.live.contains_key(session)
             || self.agents.holds(session)
+            || self.turns.holds(session)
             || self.transcripts.opened(session)
             || self.contexts.holds(session)
             || self.undecided.holds(session)
@@ -1705,7 +1765,7 @@ impl App {
                 self.supersede_proposals(id)?;
             }
         }
-        self.live_entry(id).turn_origin = Some(origin);
+        self.turns.started(id, origin);
         // A request still waiting here, such as one whose paths are being checked, belongs to
         // the turn now.
         self.permissions.turn_started(id);
@@ -1778,7 +1838,7 @@ impl App {
     /// Partitur deferred for the session stay queued, and settling a permission request that
     /// comes later sends none of them until a turn ends otherwise.
     fn stop_turn(&mut self, id: SessionId) -> Result<(), AppError> {
-        self.live_entry(&id).stopped = true;
+        self.turns.stopped(&id);
         if !self.agents.take_queued(&id).is_empty() {
             self.set_status(id.clone(), Status::Idle)?;
             return self.settle_turn(&id, ChildOutcome::Ended(StopReason::Cancelled), false);
@@ -1876,7 +1936,7 @@ impl App {
 
     /// Whether the session's latest turn was stopped or ended as cancelled.
     fn stopped(&self, session: &SessionId) -> bool {
-        self.live(session).is_some_and(|live| live.stopped)
+        self.turns.was_stopped(session)
     }
 
     /// Whether a finished turn of the session leaves it waiting for you: a proposal of it is
@@ -3250,7 +3310,7 @@ impl App {
                 options,
             ),
             TranscriptRecord::TurnStarted => {
-                self.live_entry(session).turn_origin = Some(TurnOrigin::Agent);
+                self.turns.started(session, TurnOrigin::Agent);
                 self.permissions.turn_started(session);
                 let status = if self.permissions.any_of(session) {
                     Status::WaitingForYou
@@ -3410,7 +3470,11 @@ impl App {
         };
         self.set_status(session.clone(), shown)?;
         let stopped = outcome == ChildOutcome::Ended(StopReason::Cancelled);
-        self.live_entry(session).stopped = stopped;
+        if stopped {
+            self.turns.stopped(session);
+        } else {
+            self.turns.ended_otherwise(session);
+        }
         let drain = !waiting && !stopped;
         self.settle_turn(session, outcome, drain)
     }
@@ -3695,6 +3759,12 @@ fn current_value(options: &[ConfigOption], category: &ConfigCategory) -> Option<
         .iter()
         .find(|option| &option.category == category)
         .map(|option| option.current.clone())
+}
+
+/// `error` as the app's own: an event the UI cloned shares its error, whose text is what the
+/// user sees.
+fn owned(error: Arc<StoreError>) -> StoreError {
+    Arc::try_unwrap(error).unwrap_or_else(|shared| StoreError::Unavailable(shared.to_string()))
 }
 
 impl App {

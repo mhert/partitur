@@ -6,6 +6,7 @@
     clippy::indexing_slicing
 )]
 
+use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
 
@@ -1497,7 +1498,7 @@ fn a_decision_starts_the_deferred_results_before_the_wake() {
     );
     assert_eq!(deferred(&fixture.app, &parent), 2);
     assert_eq!(
-        fixture.app.live[&parent].deferred.back(),
+        fixture.app.deferred_of(&parent).and_then(VecDeque::back),
         Some(&Generated::Wake(children_started_prompt(&approved(
             &fixture.app,
             &parent,

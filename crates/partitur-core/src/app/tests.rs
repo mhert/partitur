@@ -6536,18 +6536,8 @@ fn deleting_a_session_leaves_what_others_wait_for() {
     assert!(!fixture.app.config_of(&waiting).is_empty());
     assert!(fixture.app.config_of(&deleted).is_empty());
     assert!(fixture.app.transcript(&deleted).is_none());
-    assert!(
-        fixture
-            .app
-            .live(&deleted)
-            .is_none_or(|live| live.turn_origin.is_none())
-    );
-    assert!(
-        fixture
-            .app
-            .live(&waiting)
-            .is_some_and(|live| live.turn_origin.is_some())
-    );
+    assert!(fixture.app.turns.origin(&deleted).is_none());
+    assert!(fixture.app.turns.origin(&waiting).is_some());
     fixture
         .app
         .apply_event(BackendEvent::SessionCreated {
