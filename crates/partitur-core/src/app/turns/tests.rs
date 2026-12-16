@@ -389,3 +389,27 @@ fn a_deferred_wake_of_a_session_whose_turn_cannot_be_told_fails() {
 
     assert!(matches!(sends, Err(crate::app::AppError::UnknownSession(id)) if id == gone));
 }
+
+#[test]
+fn a_turn_cut_short_by_a_closed_connection_fails_and_sends_the_next_deferred_prompt() {
+    assert_eq!(
+        failed_turn(TurnFailure::ConnectionClosed, "closed".into()),
+        FailedTurn {
+            status: Status::Failed,
+            outcome: ChildOutcome::Failed("closed".into()),
+            drain: true,
+        }
+    );
+}
+
+#[test]
+fn a_turn_whose_backend_session_could_not_be_created_fails_and_keeps_the_deferred_prompts() {
+    assert_eq!(
+        failed_turn(TurnFailure::NotCreated, "no agent".into()),
+        FailedTurn {
+            status: Status::Failed,
+            outcome: ChildOutcome::Failed("no agent".into()),
+            drain: false,
+        }
+    );
+}

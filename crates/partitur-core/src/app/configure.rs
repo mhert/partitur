@@ -34,10 +34,10 @@
 //! whether switching a session's backend is refused or changes anything, [`switches`] and
 //! [`switch_changes_nothing`], what a switch of a session's backend with its agent records,
 //! [`switched_to`], and what the move of a child without an agent records,
-//! [`moved_without_agent`]. The two share only the start afresh of [`Session::start_afresh`]:
-//! the switch forgets the model and effort and moves the pending settings along, the move
-//! writes the wanted model and effort and leaves the pending settings to be dropped
-//! afterwards.
+//! [`moved_without_agent`]. The two share the new backend and the start afresh of
+//! [`Session::start_afresh`]: the switch forgets the model and effort and moves the pending
+//! settings along, the move writes the wanted model and effort and leaves the pending settings
+//! to be dropped afterwards.
 
 use super::{AppError, ChildChoice};
 use crate::backend::ConfigCategory;
@@ -563,6 +563,10 @@ impl ModelEffort {
     /// effort [waits](EffortAfter::Waits) for the options of a new model that was sent, as the
     /// options list the old model's efforts until then; otherwise the effort to send is
     /// [sent](EffortAfter::Send), and else [nothing](EffortAfter::Nothing) is.
+    ///
+    /// Unlike [`choices::reapplying`](super::choices::reapplying), which lets the recorded
+    /// effort wait whenever a model goes out or a model change is on its way, only an effort
+    /// that differs from the recorded one waits here, and only after a model that was sent.
     pub(super) fn effort_after(&self, model_sent: bool) -> EffortAfter {
         if model_sent && self.new_effort {
             return EffortAfter::Waits;

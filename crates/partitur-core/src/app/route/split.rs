@@ -481,13 +481,6 @@ impl App {
     fn end_approval(&mut self, proposal: &ProposalId, error: Option<String>) {
         self.splits.end(proposal, error);
     }
-
-    /// The holds the split cards keep on their repositories while their approvals wait for
-    /// the answers about the worktree folders.
-    #[cfg(test)]
-    pub(in crate::app) fn split_holds(&self) -> Vec<crate::ids::GitRequestId> {
-        self.splits.holds()
-    }
 }
 
 #[cfg(test)]

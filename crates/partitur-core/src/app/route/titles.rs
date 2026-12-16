@@ -3,8 +3,8 @@
 
 use crate::app::generated::Generated;
 use crate::app::titles::{
-    NO_PROPOSED_TITLE, NO_RENAME_TITLE, NO_REPOSITORY, PROPOSAL_SENT, clean_title, proposal,
-    renamed_answer,
+    NO_PROPOSED_TITLE, NO_RENAME_TITLE, NO_REPOSITORY, PROPOSAL_SENT, child_renamed, clean_title,
+    proposal, renamed_answer,
 };
 use crate::app::{App, AppError};
 use crate::ids::SessionId;
@@ -29,7 +29,7 @@ impl App {
         if title.is_empty() {
             return Ok(Err(NO_RENAME_TITLE.to_owned()));
         }
-        let renamed = match target.filter(|target| *target != caller) {
+        let renamed = match child_renamed(caller, target) {
             Some(child) => {
                 if let Err(refusal) = self.tool_query().check_child(caller, child) {
                     return Ok(Err(refusal));

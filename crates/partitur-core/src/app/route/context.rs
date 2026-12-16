@@ -77,8 +77,7 @@ impl App {
         Ok(None)
     }
 
-    /// Whether a prompt to `session` has to wait for its context: it carries the
-    /// instructions, and the context has not arrived or a read is on its way.
+    /// [`prompting::awaits_context`] for `session`, as it stands and as the contexts await it.
     pub(in crate::app) fn awaits_context(&self, session: &SessionId) -> bool {
         prompting::awaits_context(self.session(session).ok(), || {
             self.contexts.awaited(session)

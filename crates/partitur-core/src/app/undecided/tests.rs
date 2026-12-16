@@ -381,3 +381,14 @@ fn a_settings_proposal_is_found_with_its_rows_and_another_is_unknown() {
         ));
     }
 }
+
+#[test]
+fn only_a_proposal_of_children_is_proposed_in_the_transcript_that_holds_it() {
+    let (split, configure, child) = (ProposalId::new(), ProposalId::new(), SessionId::new());
+    let transcript = holding_both(&split, &configure, &child);
+
+    assert!(is_proposed_in(Some(&transcript), &split));
+    assert!(!is_proposed_in(Some(&transcript), &configure));
+    assert!(!is_proposed_in(Some(&transcript), &ProposalId::new()));
+    assert!(!is_proposed_in(None, &split));
+}

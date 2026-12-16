@@ -389,13 +389,6 @@ impl App {
         Ok(Created::Pending)
     }
 
-    /// The hold the draft keeps on its repository while its Create waits for the answer
-    /// about the worktree folder.
-    #[cfg(test)]
-    pub(in crate::app) fn draft_hold(&self) -> Option<crate::ids::GitRequestId> {
-        self.draft.hold()
-    }
-
     /// Goes on with the Create in flight once `request`, the question it asked when pressed,
     /// is answered: the fresh reading it held is checked now.
     pub(in crate::app) fn draft_folder_checked(&mut self, request: FilesRequestId) {

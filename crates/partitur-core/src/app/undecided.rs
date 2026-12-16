@@ -6,8 +6,9 @@
 //! [superseded](Undecided::superseded); a settings proposal is never superseded. A session this
 //! component holds nothing for has no undecided proposal. The order a loaded transcript holds
 //! its pending proposals in is [`pending_order`], whether it holds one undecided is
-//! [`is_pending_in`], and the settings of an undecided settings proposal
-//! [`settings_proposal`]. Kept in memory only: a restart finds them again in the transcripts.
+//! [`is_pending_in`] (of children only, [`is_proposed_in`]), and the settings of an undecided
+//! settings proposal [`settings_proposal`]. Kept in memory only: a restart finds them again in
+//! the transcripts.
 
 use std::collections::HashMap;
 
@@ -148,6 +149,12 @@ pub(super) fn pending_order(transcript: Option<&Transcript>) -> Vec<&ProposalId>
     transcript.map_or_else(Vec::new, |transcript| {
         transcript.pending_proposals().map(|(id, _)| id).collect()
     })
+}
+
+/// Whether `transcript`, a session's loaded history, holds `proposal` undecided as a proposal
+/// of children; `false` without a transcript.
+pub(super) fn is_proposed_in(transcript: Option<&Transcript>, proposal: &ProposalId) -> bool {
+    transcript.is_some_and(|transcript| transcript.pending_proposal(proposal).is_some())
 }
 
 /// Whether `transcript`, a session's loaded history, holds `proposal` undecided, of children or

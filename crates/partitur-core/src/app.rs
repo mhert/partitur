@@ -34,7 +34,9 @@
 //!    `Notifier` or `Clock`. The current time arrives as a value: only the router reads the
 //!    clock (a public method may read it more than once), and a component, a query or a pure
 //!    function is handed a reading and never reads it. A new id, random or counted, comes from
-//!    `Ids`.
+//!    `Ids`, but a question's: `ask` in `route/question.rs` draws `QuestionId::new()` itself, as
+//!    `Ids` may make only session, project, proposal and review ids (`tests/architecture.rs`,
+//!    `ID_ALLOCATOR_MAY`).
 //! 4. A component returns effects. What should happen outside the component (a git request, a
 //!    store write, a backend command, a notification) is returned as a value of the
 //!    component's own effect type. Only the router calls a port. An effect says everything the
@@ -120,8 +122,11 @@
 //!    without an agent and a new review mode record, `ModelEffort::effort_after` what becomes of a
 //!    new effort and `configure::IN_TURN_OUTCOME` what applying settings in a turn is called.
 //!    `undecided::settings_proposal` and `undecided::is_pending_in` look up an undecided proposal.
-//!    `turns::UNSENT_STOP` is what a stop before the prompts went out leaves, and
+//!    `undecided::is_proposed_in` looks up an undecided proposal of children alone.
+//!    `turns::UNSENT_STOP` is what a stop before the prompts went out leaves, `turns::failed_turn`
+//!    what a turn failed by a closed connection or an uncreated backend session leaves, and
 //!    `turns::sends_deferred_after_wake` whether a deferred prompt follows a wake.
+//!    `titles::child_renamed` tells which child a `rename_session` call renames.
 //!    `permissions::lapsed` is the record of a lapsed request, `peers::proposed_session` the child
 //!    `propose_session` proposes and `Seed::of` what seeds the new-session sheet. On `Session`,
 //!    `start_afresh`, `set_title` and `set_model_effort` are what a fresh agent, a title and a
@@ -359,8 +364,8 @@ use splits::Approving;
 pub use splits::{Approval, ChildChoice};
 use standing::Standing;
 use turns::{
-    RequestsAtEnd, UNSENT_STOP, UnsentStop, requests_at_end, sends_deferred_after_wake,
-    started_status, turn_end,
+    FailedTurn, RequestsAtEnd, TurnFailure, UNSENT_STOP, UnsentStop, failed_turn, requests_at_end,
+    sends_deferred_after_wake, started_status, turn_end,
 };
 use updates::UpdateCheck;
 use workspace::{Planned, planned_workspace, unmade};
@@ -2912,8 +2917,13 @@ impl App {
                 self.deliver_next(id)
             }
             AfterClose::TurnFails => {
-                self.set_status(id.clone(), Status::Failed)?;
-                self.settle_turn(id, ChildOutcome::Failed(notice), true)
+                let FailedTurn {
+                    status,
+                    outcome,
+                    drain,
+                } = failed_turn(TurnFailure::ConnectionClosed, notice);
+                self.set_status(id.clone(), status)?;
+                self.settle_turn(id, outcome, drain)
             }
         }
     }
@@ -2927,12 +2937,17 @@ impl App {
         let turn_open = self.turn_open(id)?;
         self.agents.failed(id);
         self.lapse_permissions(id)?;
-        self.set_status(id.clone(), Status::Failed)?;
-        self.apply_update(id, &TranscriptRecord::Notice(error.clone()))?;
+        let FailedTurn {
+            status,
+            outcome,
+            drain,
+        } = failed_turn(TurnFailure::NotCreated, error.clone());
+        self.set_status(id.clone(), status)?;
+        self.apply_update(id, &TranscriptRecord::Notice(error))?;
         if !turn_open {
             return self.apply_pending(id);
         }
-        self.settle_turn(id, ChildOutcome::Failed(error), false)
+        self.settle_turn(id, outcome, drain)
     }
 
     /// The rules about where a session stands, over the components they read.
@@ -3485,11 +3500,7 @@ impl App {
     /// [`AppError::UnknownProposal`] when the proposal is not undecided there.
     fn check_proposed(&self, session: &SessionId, proposal: &ProposalId) -> Result<(), AppError> {
         self.session(session)?;
-        let undecided = self
-            .transcript(session)
-            .and_then(|transcript| transcript.pending_proposal(proposal))
-            .is_some();
-        if undecided {
+        if undecided::is_proposed_in(self.transcript(session), proposal) {
             Ok(())
         } else {
             Err(AppError::UnknownProposal(proposal.clone()))

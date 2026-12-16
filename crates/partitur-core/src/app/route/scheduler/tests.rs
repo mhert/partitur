@@ -885,6 +885,56 @@ fn a_parent_whose_connection_closed_drains_through_a_reattach() {
 }
 
 #[test]
+fn a_parent_whose_new_backend_session_fails_in_a_turn_keeps_its_deferred_prompts() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let web = attached_child(&mut fixture, &project, &parent, "web", "Web page");
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    fixture.app.submit_prompt("Plan it").unwrap();
+    finish(&mut fixture, &child, "api done");
+    finish(&mut fixture, &web, "web done");
+    assert_eq!(deferred(&fixture.app, &parent), 2);
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: parent.clone(),
+            error: SessionFailure::RequestFailed("agent crashed".into()),
+        })
+        .unwrap();
+    let request = load_request(&fixture.backend);
+    fixture
+        .app
+        .apply_event(BackendEvent::RequestFailed {
+            request,
+            session: parent.clone(),
+            error: SessionFailure::RequestFailed("gone".into()),
+        })
+        .unwrap();
+    let (request, session, _) = crate::app::test_support::new_session_request(&fixture.backend);
+    assert_eq!(session, parent);
+    assert_eq!(deferred(&fixture.app, &parent), 1);
+    let calls = fixture.backend.calls().len();
+
+    fixture
+        .app
+        .apply_event(BackendEvent::RequestFailed {
+            request,
+            session: parent.clone(),
+            error: SessionFailure::RequestFailed("no agent".into()),
+        })
+        .unwrap();
+
+    assert_eq!(status(&fixture.app, &parent), Status::Failed);
+    assert_eq!(deferred(&fixture.app, &parent), 1);
+    assert_eq!(fixture.backend.calls().len(), calls);
+}
+
+#[test]
 fn a_generated_prompt_never_jumps_deferred_ones() {
     let Family {
         mut fixture,

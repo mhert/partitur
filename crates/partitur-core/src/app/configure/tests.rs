@@ -1234,7 +1234,7 @@ fn a_new_effort_waits_for_a_new_model_that_was_sent() {
 }
 
 #[test]
-fn an_effort_that_is_not_new_is_sent_after_no_model_and_does_not_wait() {
+fn an_effort_that_is_not_new_is_never_sent_and_never_waits() {
     let change = model_effort(
         &session(1),
         Some(&value("small")),

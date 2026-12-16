@@ -15,8 +15,8 @@
 //! The origin of a turn that ended with none recorded is the user's
 //! ([`Turns::take_ended_origin`]); a wait reported after its turn ended names
 //! [`WAIT_OUTCOME`] and [`WAIT_ORIGIN`]. A turn stopped before its prompts went out leaves
-//! [`UNSENT_STOP`], and whether a deferred prompt follows a delivered wake is
-//! [`sends_deferred_after_wake`].
+//! [`UNSENT_STOP`], a turn that fails without its agent ending it [`failed_turn`], and whether
+//! a deferred prompt follows a delivered wake is [`sends_deferred_after_wake`].
 //!
 //! Where a turn leaves a session is a rule without state: [`started_status`] tells the status
 //! of a turn the agent starts, and [`turn_end`] what the end of a turn leaves, as one
@@ -58,6 +58,42 @@ pub(super) const UNSENT_STOP: UnsentStop = UnsentStop {
     outcome: ChildOutcome::Ended(StopReason::Cancelled),
     drain: false,
 };
+
+/// Why a turn fails without its agent ending it ([`failed_turn`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TurnFailure {
+    /// The connection to the agent closed in the turn.
+    ConnectionClosed,
+    /// The backend session could not be created.
+    NotCreated,
+}
+
+/// What a turn that fails without its agent ending it leaves ([`failed_turn`]): the status the
+/// session takes, how its turn is reported to its parent and whether the next deferred prompt
+/// goes out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FailedTurn {
+    /// The status the session takes.
+    pub(super) status: Status,
+    /// How its turn is reported to its parent.
+    pub(super) outcome: ChildOutcome,
+    /// Whether the next prompt deferred for the session goes out.
+    pub(super) drain: bool,
+}
+
+/// What a turn that fails for `failure` leaves, `notice` being what its parent is told: the
+/// session is [`Failed`](Status::Failed) and the turn is reported as failed with `notice`. After
+/// a [closed connection](TurnFailure::ConnectionClosed) the next deferred prompt goes out, which
+/// loads the backend session again; when the backend session
+/// [could not be created](TurnFailure::NotCreated) the deferred prompts stay queued, since they
+/// would only fail again.
+pub(super) fn failed_turn(failure: TurnFailure, notice: String) -> FailedTurn {
+    FailedTurn {
+        status: Status::Failed,
+        outcome: ChildOutcome::Failed(notice),
+        drain: failure == TurnFailure::ConnectionClosed,
+    }
+}
 
 /// Whether the oldest prompt deferred for a session goes out after a wake of it was delivered:
 /// only when the wake did not go out now, as `went_out` says, and `in_turn` says the session is

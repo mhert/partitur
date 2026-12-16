@@ -181,9 +181,14 @@ pub(super) fn removal_report(
     } else {
         Err(AppError::CleanupKept {
             repository,
-            reason: kept.join("; "),
+            reason: kept_reason(&kept),
         })
     }
+}
+
+/// The reason given for what a repository kept: each of `reasons`, in order, joined by `; `.
+fn kept_reason(reasons: &[String]) -> String {
+    reasons.join("; ")
 }
 
 /// Why nothing but what was kept stays: git refused the run with `error`.
@@ -410,7 +415,7 @@ impl Workspaces {
             if !held.is_empty() {
                 kept.push(Kept {
                     repository: repository.name.clone(),
-                    reason: held.join("; "),
+                    reason: kept_reason(&held),
                 });
             }
             if removing.worktree.is_none() && removing.branch.is_none() {

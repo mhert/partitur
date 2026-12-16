@@ -90,6 +90,10 @@ pub(super) struct Reapplying {
 /// a model change is on its way, because `switching` says one is or because the model is
 /// sent, the effort [waits](EffortStep::Waits) as recorded; otherwise it is
 /// [settled](EffortStep::Settled) and reapplied against the same `options`.
+///
+/// Unlike [`ModelEffort::effort_after`](super::configure::ModelEffort::effort_after), which
+/// lets only a new effort wait after a model that was sent, the recorded effort waits here
+/// whatever it is, and also while a change is on its way without a model sent now.
 pub(super) fn reapplying(
     options: &[ConfigOption],
     model: Option<ConfigValueId>,

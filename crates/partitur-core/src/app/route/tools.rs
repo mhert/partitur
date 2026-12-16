@@ -302,7 +302,7 @@ impl App {
         Ok(Ok(sent_answer(child, sent)))
     }
 
-    /// Whether `child` works: it is in a turn or has a prompt that has not gone out.
+    /// [`tools::child_works`] for `child`.
     ///
     /// # Errors
     ///

@@ -10,11 +10,12 @@
 //! on one line, with every run of whitespace one space, and cuts it like a title derived from a
 //! prompt; a title that is blank then changes nothing and is an error result. Which session may
 //! call which tool is checked before the call reaches the tools' handlers, which are defined
-//! in `route/titles.rs`; this file holds the pure rules and texts they use, and
-//! [`takes_agent_title`], whether the agent's own title still names a session.
+//! in `route/titles.rs`; this file holds the pure rules and texts they use, among them
+//! [`child_renamed`], which child a rename names, and [`takes_agent_title`], whether the
+//! agent's own title still names a session.
 
 use crate::backend::TitleProposal;
-use crate::ids::RepositoryId;
+use crate::ids::{RepositoryId, SessionId};
 use crate::peers::one_line;
 use crate::session::{Session, TitleSource, title_from_prompt};
 
@@ -47,6 +48,16 @@ pub(super) fn child_title_note(title: &str) -> String {
 /// prompt.
 pub(super) fn clean_title(title: &str) -> String {
     title_from_prompt(&one_line(title))
+}
+
+/// The child a `rename_session` call of `caller` that names `target` renames, which must be a
+/// child of the caller: `target` when it names another session. `None` when it names none, or
+/// names the caller itself: the caller renames itself then.
+pub(super) fn child_renamed<'a>(
+    caller: &SessionId,
+    target: Option<&'a SessionId>,
+) -> Option<&'a SessionId> {
+    target.filter(|target| *target != caller)
 }
 
 /// Whether the agent's title names `session`: only while its title is

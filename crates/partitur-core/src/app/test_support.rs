@@ -931,6 +931,18 @@ pub(crate) fn call_send_to_child(
 }
 
 impl App {
+    /// The holds the split cards keep on their repositories while their approvals wait for
+    /// the answers about the worktree folders.
+    pub(in crate::app) fn split_holds(&self) -> Vec<crate::ids::GitRequestId> {
+        self.splits.holds()
+    }
+
+    /// The hold the draft keeps on its repository while its Create waits for the answer
+    /// about the worktree folder.
+    pub(in crate::app) fn draft_hold(&self) -> Option<crate::ids::GitRequestId> {
+        self.draft.hold()
+    }
+
     /// Whether a model change of `session` waits for the agent's answer.
     pub(crate) fn effort_pending(&self, session: &SessionId) -> bool {
         self.agents.effort_pending(session)

@@ -46,8 +46,9 @@ impl App {
         }
     }
 
-    /// Reads the current session again when the Env tab is open on it, as after a turn of
-    /// `session` ended, however it ended.
+    /// Reads the current session again, as [`check_env_git`](Self::check_env_git) does, when
+    /// [`EnvCards::rechecks_after_turn`] says a turn of `session` that ended, however it ended,
+    /// reads it.
     pub(in crate::app) fn recheck_env_git(&mut self, session: &SessionId) {
         if self.env_cards.rechecks_after_turn(&self.sessions, session) {
             self.check_env_git();

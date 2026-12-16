@@ -61,3 +61,12 @@ fn only_a_derived_title_takes_the_agents_title() {
     assert!(!takes_agent_title(&child(TitleSource::Given)));
     assert!(!takes_agent_title(&child(TitleSource::Chosen)));
 }
+
+#[test]
+fn a_rename_names_a_child_only_when_it_names_another_session() {
+    let (caller, other) = (crate::ids::SessionId::new(), crate::ids::SessionId::new());
+
+    assert_eq!(child_renamed(&caller, Some(&other)), Some(&other));
+    assert_eq!(child_renamed(&caller, Some(&caller)), None);
+    assert_eq!(child_renamed(&caller, None), None);
+}
