@@ -200,6 +200,12 @@ impl Agents {
             .is_some_and(|agent| agent.attached)
     }
 
+    /// Whether `session`'s agent takes the prompts waiting for it once nothing else holds them:
+    /// it is attached and no model change waits for its answer.
+    pub(super) fn takes_prompts(&self, session: &SessionId) -> bool {
+        self.is_attached(session) && !self.effort_pending(session)
+    }
+
     /// Whether prompts wait for `session` to be attached.
     pub(super) fn has_queued(&self, session: &SessionId) -> bool {
         self.by_session

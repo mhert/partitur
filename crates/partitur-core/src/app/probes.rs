@@ -57,7 +57,8 @@
 //! demand, the folder its probe would start in; they draw their request ids from [`Ids`] and
 //! return [`ProbeEffect`]s, which the router in `app/route/probes.rs` performs in order. A
 //! create or a model switch the backend refuses is handed back through [`Probes::refused`].
-//! The probes also keep the cache of the models and efforts every agent reported.
+//! The probes also keep the cache of the models and efforts every agent reported; the backend
+//! whose cache takes the options a session reports is [`reporting_backend`].
 //!
 //! [`App::check_split`]: super::App::check_split
 //! [`App::recheck_split`]: super::App::recheck_split
@@ -76,6 +77,18 @@ use crate::proposal_settings::{CACHE_TTL, ModelCache};
 
 #[cfg(test)]
 mod tests;
+
+/// The backend whose cache takes the options a session reports: the one its probe runs on when
+/// `probe` finds one, else the one the new-session sheet's warm session runs on when `draft`
+/// finds one, else the one `session` finds in the session's record, `None` when none finds one.
+/// Each lookup is made only when the ones before it found nothing.
+pub(super) fn reporting_backend<'a>(
+    probe: impl FnOnce() -> Option<&'a BackendId>,
+    draft: impl FnOnce() -> Option<&'a BackendId>,
+    session: impl FnOnce() -> Option<&'a BackendId>,
+) -> Option<&'a BackendId> {
+    probe().or_else(draft).or_else(session)
+}
 
 /// What wants a backend's model lists: an undecided row of a checked proposal card.
 #[derive(Debug, Clone, PartialEq, Eq)]

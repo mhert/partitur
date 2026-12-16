@@ -202,6 +202,20 @@ pub(super) struct Agent {
     pub(super) switching: Option<ConfigValueId>,
 }
 
+impl Agent {
+    /// The change of its model option still on its way: the id of its first model option and
+    /// the model it runs meanwhile, `None` when no change is on its way or it offers no model
+    /// option.
+    pub(super) fn model_change(&self) -> Option<(ConfigId, ConfigValueId)> {
+        let model = self
+            .config
+            .iter()
+            .find(|option| option.category == ConfigCategory::Model)
+            .map(|option| option.id.clone());
+        model.zip(self.switching.clone())
+    }
+}
+
 /// The fresh reading a Create asks for: the reading, the repositories it keeps busy until its
 /// answer arrives, and the worktree folder to ask about now, when the Create makes one.
 #[derive(Debug, Clone, PartialEq, Eq)]

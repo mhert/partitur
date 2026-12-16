@@ -48,3 +48,39 @@ fn forgetting_a_session_drops_its_requests_and_no_others() {
     assert_eq!(requests.answered(RequestId(2)), None);
     assert_eq!(requests.answered(RequestId(3)), Some(Request::Create));
 }
+
+/// A session of a project at `/work/shop` whose record holds `backend_session`.
+fn session_with(backend_session: Option<&str>) -> Session {
+    let project = crate::project::Project {
+        id: crate::ids::ProjectId::new(),
+        root: "/work/shop".into(),
+        name: "shop".into(),
+        repositories: Vec::new(),
+        instruction_files: Vec::new(),
+        closed: false,
+        fold: crate::session::Fold::Open,
+    };
+    let mut session = crate::app::test_support::stored_session(&project, "shop", 1);
+    session.backend_session = backend_session.map(BackendSessionId::new);
+    session
+}
+
+#[test]
+fn a_session_with_a_stored_backend_session_is_opened_by_loading_it() {
+    let session = session_with(Some("stored"));
+
+    let opening = opening(&session);
+
+    assert_eq!(opening, Opening::Load(&BackendSessionId::new("stored")));
+    assert_eq!(opening.request(), Request::Load);
+}
+
+#[test]
+fn a_session_without_a_backend_session_is_opened_by_creating_one() {
+    let session = session_with(None);
+
+    let opening = opening(&session);
+
+    assert_eq!(opening, Opening::Create);
+    assert_eq!(opening.request(), Request::Create);
+}

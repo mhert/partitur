@@ -72,6 +72,10 @@
 //!    turn the agent starts and what the end of a turn leaves (`turn_end`); `permissions`
 //!    tells whose paths wait for the files port (`path_check`) and what the last answered
 //!    request and a closed connection leave (`after_last_answer`, `after_close`), two rules.
+//!    `prompting` tells whether the instructions are still due, whether the queued prompts are
+//!    held back and what becomes of a prompt at the start of a turn; `choices` tells what
+//!    reapplying a session's recorded model and effort sends and records, which effort a
+//!    settled model change leaves and whether a refused change settles it.
 //!
 //! The projects, the sessions of every project, the sessions deleted in this process and the
 //! current session are one component, `Sessions`, a repository. It keeps the projects and the
@@ -209,6 +213,7 @@ use crate::workflow::{Decider, GateCloser};
 
 mod agents;
 mod at_load;
+mod choices;
 mod configure;
 mod contexts;
 mod draft;
@@ -229,6 +234,7 @@ mod peers;
 mod permissions;
 mod probes;
 mod prompt_drafts;
+mod prompting;
 pub(crate) mod proposal_options;
 mod reported;
 mod requests;
@@ -255,6 +261,10 @@ mod workflow;
 mod workspace;
 mod workspaces;
 
+use choices::{
+    EffortStep, Reapply, current_value, reapplying, refusal_settles_effort, settled_effort,
+};
+use configure::{HandPick, picked_by_hand, switch_changes_nothing, switched_to};
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
 use draft::{Draft, Launch, WarmSession};
@@ -267,7 +277,9 @@ use permissions::{
     AfterClose, PermissionCall, Permissions, Verdict, after_close, after_last_answer,
     allowing_option, own_tool, path_check, verdict,
 };
-use requests::{Request, Requests};
+use probes::reporting_backend;
+use prompting::{PromptStart, held_back, needs_instructions, prompt_start};
+use requests::{Opening, Request, Requests, opening};
 pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
 pub use route::resume::RESUME_PROMPT;
 use splits::Approving;
@@ -1011,13 +1023,14 @@ impl App {
     }
 
     /// Sends the prompts the user sent to `session` while its transcript loaded or its
-    /// context was read, once it is attached and no model change waits for the agent's answer.
+    /// context was read, once its agent [takes them](agents::Agents::takes_prompts): it is
+    /// attached and no model change waits for the agent's answer.
     ///
     /// # Errors
     ///
     /// As [`send_queued`](Self::send_queued).
     fn send_after_load(&mut self, session: &SessionId) -> Result<(), AppError> {
-        if self.agents.is_attached(session) && !self.effort_pending(session) {
+        if self.agents.takes_prompts(session) {
             return self.send_queued(session);
         }
         Ok(())
@@ -1679,17 +1692,23 @@ impl App {
         let first = self.session(id)?.first_prompt.is_empty() && !self.has_history(id)?;
         let first_prompt = first.then(|| text.clone());
         let prompt = QueuedPrompt { text, attachments };
-        if !self.session(id)?.instructions_injected {
+        if needs_instructions(self.session(id)?) {
             self.read_context(id)?;
         }
-        let skipped = if self.is_attached(id)? && !self.loading(id) && !self.awaits_context(id) {
-            self.send_prompt(id, prompt)?
-        } else {
-            if !self.agents.is_attached(id) {
-                self.request_backend_session(id.clone())?;
+        let start = prompt_start(
+            self.is_attached(id)?,
+            || self.loading(id),
+            || self.awaits_context(id),
+        );
+        let skipped = match start {
+            PromptStart::Send => self.send_prompt(id, prompt)?,
+            PromptStart::Queue { open } => {
+                if open {
+                    self.request_backend_session(id.clone())?;
+                }
+                self.agents.queue(id, prompt);
+                Vec::new()
             }
-            self.agents.queue(id, prompt);
-            Vec::new()
         };
         if let Some(Closing {
             by,
@@ -1991,17 +2010,7 @@ impl App {
     /// when its backend offers no model option and [`AppError::Backend`] when the backend cannot
     /// queue the command.
     pub fn set_model(&mut self, session: SessionId, value: ConfigValueId) -> Result<(), AppError> {
-        self.set_config(&session, ConfigCategory::Model, &value)?;
-        self.change_session(session, |changed| {
-            if let Some(pending) = changed
-                .pending_settings
-                .as_mut()
-                .filter(|pending| pending.backend == changed.backend)
-            {
-                pending.model = Some(value.clone());
-            }
-            changed.model = Some(value);
-        })
+        self.pick_by_hand(session, HandPick::Model, value)
     }
 
     /// Switches the session to the reasoning effort `value`. Settings an approved proposal
@@ -2014,17 +2023,23 @@ impl App {
     /// when its backend offers no effort option and [`AppError::Backend`] when the backend cannot
     /// queue the command.
     pub fn set_effort(&mut self, session: SessionId, value: ConfigValueId) -> Result<(), AppError> {
-        self.set_config(&session, ConfigCategory::Effort, &value)?;
-        self.change_session(session, |changed| {
-            if let Some(pending) = changed
-                .pending_settings
-                .as_mut()
-                .filter(|pending| pending.backend == changed.backend)
-            {
-                pending.effort = Some(value.clone());
-            }
-            changed.effort = Some(value);
-        })
+        self.pick_by_hand(session, HandPick::Effort, value)
+    }
+
+    /// Sends `value`, picked by hand as the session's model or effort as `pick` says, to its
+    /// agent, then records it as [`picked_by_hand`] says.
+    ///
+    /// # Errors
+    ///
+    /// As [`set_model`](Self::set_model) and [`set_effort`](Self::set_effort).
+    fn pick_by_hand(
+        &mut self,
+        session: SessionId,
+        pick: HandPick,
+        value: ConfigValueId,
+    ) -> Result<(), AppError> {
+        self.set_config(&session, pick.category(), &value)?;
+        self.change_session(session, |changed| picked_by_hand(changed, pick, value))
     }
 
     /// Moves the session to the configured backend `backend`.
@@ -2115,7 +2130,7 @@ impl App {
         if self.in_turn(&session)? {
             return Err(AppError::TurnInProgress);
         }
-        if self.session(&session)?.backend == backend {
+        if switch_changes_nothing(self.session(&session)?, &backend) {
             return Ok(());
         }
         let notify = self.has_entries(&session)?;
@@ -2127,18 +2142,7 @@ impl App {
                 format!("switched to {backend}; the new agent has no memory of earlier turns");
             self.apply_update(&session, &TranscriptRecord::Notice(notice))?;
         }
-        self.change_session(session.clone(), |switched| {
-            if let Some(pending) = switched.pending_settings.as_mut() {
-                pending.backend = backend.clone();
-                pending.model = None;
-                pending.effort = None;
-            }
-            switched.backend = backend;
-            switched.backend_session = None;
-            switched.instructions_injected = false;
-            switched.model = None;
-            switched.effort = None;
-        })?;
+        self.change_session(session.clone(), |switched| switched_to(switched, backend))?;
         self.set_status(session.clone(), Status::Idle)?;
         self.request_backend_session(session)
     }
@@ -2511,16 +2515,14 @@ impl App {
         self.folders.hide(&folders::Owner::Draft);
         let id = warm.id;
         self.transcripts.start_empty(&id);
-        let Some(draft::Agent { config, switching }) = warm.agent else {
+        let Some(agent) = warm.agent else {
             self.requests.sent(warm.request, id, Request::Create);
             return Ok(());
         };
-        let model = config
-            .iter()
-            .find(|option| option.category == ConfigCategory::Model)
-            .map(|option| option.id.clone());
+        let change = agent.model_change();
+        let draft::Agent { config, switching } = agent;
         self.store_config(&id, config);
-        if let Some((model, running)) = model.zip(switching.clone()) {
+        if let Some((model, running)) = change {
             self.agents.change_on_its_way(&id, model, running);
         }
         self.agents.attached(&id);
@@ -2877,21 +2879,27 @@ impl App {
         let request = self.next_request();
         let session = self.session(&id)?;
         let setup = self.setup_of(session);
-        let kind = if let Some(backend_session) = &session.backend_session {
-            self.backend.load_session(
+        let opening = opening(session);
+        match opening {
+            Opening::Load(backend_session) => self.backend.load_session(
                 request,
                 id.clone(),
                 &session.backend,
                 backend_session,
                 &session.cwd,
                 setup,
-            )?;
-            Request::Load
-        } else {
-            self.backend
-                .new_session(request, id.clone(), &session.backend, &session.cwd, setup)?;
-            Request::Create
-        };
+            )?,
+            Opening::Create => {
+                self.backend.new_session(
+                    request,
+                    id.clone(),
+                    &session.backend,
+                    &session.cwd,
+                    setup,
+                )?;
+            }
+        }
+        let kind = opening.request();
         self.requests.sent(request, id, kind);
         Ok(())
     }
@@ -2949,7 +2957,7 @@ impl App {
     /// or the first of them carries the instructions and the session's context is not read:
     /// they wait for the load or the read then.
     fn send_queued(&mut self, session: &SessionId) -> Result<(), AppError> {
-        if self.loading(session) || self.awaits_context(session) {
+        if held_back(self.loading(session), || self.awaits_context(session)) {
             return Ok(());
         }
         for prompt in self.agents.take_queued(session) {
@@ -2969,17 +2977,26 @@ impl App {
     /// its way, because `switching` says one is or because this sends one, the options still
     /// list the old model's efforts: the recorded effort is kept as it is and applied when
     /// the options for the new model arrive, as [`replace_config`](Self::replace_config)
-    /// describes.
+    /// describes. [`reapplying`] decides all of it; this sends what it says, the model first,
+    /// and marks whether the effort waits.
     fn reapply_choices(&mut self, session: &SessionId, switching: bool) -> Result<(), AppError> {
         let recorded = self.session(session)?;
-        let (model, effort) = (recorded.model.clone(), recorded.effort.clone());
-        let (model, sent) = self.reapplied(session, ConfigCategory::Model, model)?;
-        let effort = if switching || sent {
-            self.agents.effort_waits(session);
-            effort
-        } else {
-            self.agents.effort_settled(session);
-            self.reapplied(session, ConfigCategory::Effort, effort)?.0
+        let reapplying = reapplying(
+            self.config_of(session),
+            recorded.model.clone(),
+            recorded.effort.clone(),
+            switching,
+        );
+        let model = self.reapplied(session, ConfigCategory::Model, reapplying.model)?;
+        let effort = match reapplying.effort {
+            EffortStep::Waits(effort) => {
+                self.agents.effort_waits(session);
+                effort
+            }
+            EffortStep::Settled(effort) => {
+                self.agents.effort_settled(session);
+                self.reapplied(session, ConfigCategory::Effort, effort)?
+            }
         };
         self.sessions
             .update(session, |reapplied| {
@@ -2990,33 +3007,22 @@ impl App {
         Ok(())
     }
 
-    /// Re-applies the recorded `value` of `category` as
-    /// [`reapply_choices`](Self::reapply_choices) describes and returns the value the session
-    /// records from now on, and whether it was sent to the backend.
+    /// Performs `reapply` for the session's option of `category`, as
+    /// [`choices::reapply`] decided: the value is sent to the backend when it says so. Returns
+    /// the value the session records from now on.
     fn reapplied(
         &mut self,
         session: &SessionId,
         category: ConfigCategory,
-        value: Option<ConfigValueId>,
-    ) -> Result<(Option<ConfigValueId>, bool), AppError> {
-        let Some(value) = value else {
-            return Ok((None, false));
-        };
-        let Some(option) = self
-            .config_of(session)
-            .iter()
-            .find(|option| option.category == category)
-        else {
-            return Ok((Some(value), false));
-        };
-        if !option.choices.iter().any(|choice| choice.id == value) {
-            return Ok((Some(option.current.clone()), false));
+        reapply: Reapply,
+    ) -> Result<Option<ConfigValueId>, AppError> {
+        match reapply {
+            Reapply::Record(value) => Ok(value),
+            Reapply::Send(value) => {
+                self.set_config(session, category, &value)?;
+                Ok(Some(value))
+            }
         }
-        let sent = option.current != value;
-        if sent {
-            self.set_config(session, category, &value)?;
-        }
-        Ok((Some(value), sent))
     }
 
     /// Replaces a stored backend session that no longer loads with a fresh one.
@@ -3417,14 +3423,10 @@ impl App {
         current: Option<ConfigValueId>,
     ) -> Result<Option<ConfigValueId>, AppError> {
         let pending = self.agents.effort_settled(session);
-        if pending && current.is_some() {
-            let recorded = self.session(session)?.effort.clone();
-            return Ok(self
-                .reapplied(session, ConfigCategory::Effort, recorded)?
-                .0
-                .or(current));
-        }
-        Ok(current)
+        let effort = settled_effort(pending, current, self.config_of(session), || {
+            Ok(self.session(session)?.effort.clone())
+        })?;
+        self.reapplied(session, ConfigCategory::Effort, effort)
     }
 
     /// Undoes the change of the session's option `option` to `value`, which the agent
@@ -3444,11 +3446,10 @@ impl App {
         let Some(category) = self.agents.rejected(session, option, value) else {
             return Ok(());
         };
-        let model_refused = category == ConfigCategory::Model;
         let options = self.config_of(session);
         let model = current_value(options, &ConfigCategory::Model);
         let mut effort = current_value(options, &ConfigCategory::Effort);
-        if model_refused {
+        if refusal_settles_effort(&category) {
             effort = self.settled_effort(session, effort)?;
         }
         self.change_session(session.clone(), |changed| {
@@ -3587,15 +3588,6 @@ impl App {
     }
 }
 
-/// The current value of the first option of `category` in `options`, `None` when no option
-/// has the category.
-fn current_value(options: &[ConfigOption], category: &ConfigCategory) -> Option<ConfigValueId> {
-    options
-        .iter()
-        .find(|option| &option.category == category)
-        .map(|option| option.current.clone())
-}
-
 /// `error` as the app's own: an event the UI cloned shares its error, whose text is what the
 /// user sees.
 fn owned(error: Arc<StoreError>) -> StoreError {
@@ -3701,15 +3693,13 @@ impl App {
             _ => return,
         };
         let session = event_session(event);
-        let backend = match self
-            .probe_backend_of(session)
-            .or_else(|| self.draft_backend_of(session))
-        {
-            Some(backend) => backend.clone(),
-            None => match self.session(session) {
-                Ok(session) => session.backend.clone(),
-                Err(_) => return,
-            },
+        let Some(backend) = reporting_backend(
+            || self.probe_backend_of(session),
+            || self.draft_backend_of(session),
+            || self.session(session).ok().map(|found| &found.backend),
+        )
+        .cloned() else {
+            return;
         };
         let now = self.clock.now();
         self.probes.remember(&backend, options, now);

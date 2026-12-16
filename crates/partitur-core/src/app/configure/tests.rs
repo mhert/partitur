@@ -822,3 +822,127 @@ fn another_backend_without_an_agent_is_switched_on_the_record() {
         BackendMove::SwitchRecord
     );
 }
+
+/// Settings pending on `backend` with model `small` and effort `low`.
+fn pending_on(backend: &str) -> ChildSettings {
+    ChildSettings {
+        model: Some(ConfigValueId::new("small")),
+        effort: Some(ConfigValueId::new("low")),
+        ..on(backend)
+    }
+}
+
+#[test]
+fn the_category_of_a_pick_by_hand_is_its_own() {
+    assert_eq!(HandPick::Model.category(), ConfigCategory::Model);
+    assert_eq!(HandPick::Effort.category(), ConfigCategory::Effort);
+}
+
+#[test]
+fn a_model_picked_by_hand_replaces_the_pending_model_on_the_same_backend_only() {
+    let mut child = session(1);
+    child.pending_settings = Some(pending_on("a"));
+
+    picked_by_hand(&mut child, HandPick::Model, ConfigValueId::new("huge"));
+
+    assert_eq!(child.model, Some(ConfigValueId::new("huge")));
+    assert_eq!(child.effort, Some(ConfigValueId::new("high")));
+    assert_eq!(
+        child.pending_settings,
+        Some(ChildSettings {
+            model: Some(ConfigValueId::new("huge")),
+            ..pending_on("a")
+        })
+    );
+}
+
+#[test]
+fn an_effort_picked_by_hand_replaces_the_pending_effort_on_the_same_backend_only() {
+    let mut child = session(1);
+    child.pending_settings = Some(pending_on("a"));
+
+    picked_by_hand(&mut child, HandPick::Effort, ConfigValueId::new("max"));
+
+    assert_eq!(child.effort, Some(ConfigValueId::new("max")));
+    assert_eq!(child.model, Some(ConfigValueId::new("big")));
+    assert_eq!(
+        child.pending_settings,
+        Some(ChildSettings {
+            effort: Some(ConfigValueId::new("max")),
+            ..pending_on("a")
+        })
+    );
+}
+
+#[test]
+fn a_model_picked_by_hand_leaves_pending_settings_for_another_backend_alone() {
+    let mut child = session(1);
+    child.pending_settings = Some(pending_on("b"));
+
+    picked_by_hand(&mut child, HandPick::Model, ConfigValueId::new("huge"));
+
+    assert_eq!(child.model, Some(ConfigValueId::new("huge")));
+    assert_eq!(child.pending_settings, Some(pending_on("b")));
+}
+
+#[test]
+fn an_effort_picked_by_hand_leaves_pending_settings_for_another_backend_alone() {
+    let mut child = session(1);
+    child.pending_settings = Some(pending_on("b"));
+
+    picked_by_hand(&mut child, HandPick::Effort, ConfigValueId::new("max"));
+
+    assert_eq!(child.effort, Some(ConfigValueId::new("max")));
+    assert_eq!(child.pending_settings, Some(pending_on("b")));
+}
+
+#[test]
+fn a_pick_by_hand_without_pending_settings_records_the_value_alone() {
+    let mut child = session(1);
+
+    picked_by_hand(&mut child, HandPick::Model, ConfigValueId::new("huge"));
+
+    assert_eq!(child.model, Some(ConfigValueId::new("huge")));
+    assert_eq!(child.pending_settings, None);
+}
+
+#[test]
+fn switching_to_the_backend_a_session_runs_changes_nothing() {
+    let child = session(1);
+
+    assert!(switch_changes_nothing(&child, &backend_id("a")));
+    assert!(!switch_changes_nothing(&child, &backend_id("b")));
+}
+
+#[test]
+fn a_switch_with_the_agent_resets_the_record_and_moves_the_pending_settings() {
+    let mut child = session(1);
+    child.instructions_injected = true;
+    child.pending_settings = Some(pending_on("a"));
+
+    switched_to(&mut child, backend_id("b"));
+
+    assert_eq!(child.backend, backend_id("b"));
+    assert_eq!(child.backend_session, None);
+    assert!(!child.instructions_injected);
+    assert_eq!(child.model, None);
+    assert_eq!(child.effort, None);
+    assert_eq!(
+        child.pending_settings,
+        Some(ChildSettings {
+            model: None,
+            effort: None,
+            ..pending_on("b")
+        })
+    );
+    assert_eq!(child.review, ReviewMode::AtEnd);
+}
+
+#[test]
+fn a_switch_with_the_agent_makes_no_pending_settings() {
+    let mut child = session(1);
+
+    switched_to(&mut child, backend_id("b"));
+
+    assert_eq!(child.pending_settings, None);
+}

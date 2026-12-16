@@ -25,8 +25,15 @@
 //! switched child keeps its status, [`keeps_status`], whether it holds pending settings,
 //! [`holds_pending`], what applying settings is called, [`outcome`], and the texts
 //! [`not_applied`], [`applied_line`] and [`switch_notice`].
+//!
+//! It also holds what a model or effort the user picks by hand records, [`picked_by_hand`],
+//! whether switching a session's backend changes nothing, [`switch_changes_nothing`], and what
+//! a switch of a session's backend with its agent records, [`switched_to`]. That last one is
+//! not shared with the move of a child without an agent, which writes the wanted model and
+//! effort and leaves the pending settings to be dropped afterwards.
 
 use super::AppError;
+use crate::backend::ConfigCategory;
 use crate::child_settings::{ChildSettings, ConfigOutcome, ProposedSettings};
 use crate::ids::{BackendId, ConfigValueId, RepositoryId, SessionId};
 use crate::project::Project;
@@ -246,6 +253,76 @@ pub(super) fn backend_move(
     } else {
         BackendMove::SwitchRecord
     }
+}
+
+/// Which of its model and effort the user picks for a session by hand ([`picked_by_hand`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HandPick {
+    /// The model.
+    Model,
+    /// The reasoning effort.
+    Effort,
+}
+
+impl HandPick {
+    /// The category of the agent's option the pick sets.
+    pub(super) fn category(self) -> ConfigCategory {
+        match self {
+            Self::Model => ConfigCategory::Model,
+            Self::Effort => ConfigCategory::Effort,
+        }
+    }
+
+    /// The one of `model` and `effort` the pick sets.
+    fn of<'a>(
+        self,
+        model: &'a mut Option<ConfigValueId>,
+        effort: &'a mut Option<ConfigValueId>,
+    ) -> &'a mut Option<ConfigValueId> {
+        match self {
+            Self::Model => model,
+            Self::Effort => effort,
+        }
+    }
+}
+
+/// Records on `session` the `value` the user picked by hand as its model or effort, as `pick`
+/// says: settings an approved proposal keeps pending for it take `value` too when they are for
+/// the backend it runs, so the end of its turn does not undo the newer choice, and pending
+/// settings for another backend are left alone. The other of model and effort is not touched,
+/// neither recorded nor pending.
+pub(super) fn picked_by_hand(session: &mut Session, pick: HandPick, value: ConfigValueId) {
+    if let Some(pending) = session
+        .pending_settings
+        .as_mut()
+        .filter(|pending| pending.backend == session.backend)
+    {
+        *pick.of(&mut pending.model, &mut pending.effort) = Some(value.clone());
+    }
+    *pick.of(&mut session.model, &mut session.effort) = Some(value);
+}
+
+/// Whether switching `session` to `backend` changes nothing: it runs on `backend` already.
+pub(super) fn switch_changes_nothing(session: &Session, backend: &BackendId) -> bool {
+    session.backend == *backend
+}
+
+/// Records on `session` that it was switched to `backend` with its agent: the backend session
+/// id is dropped, the instructions count as not sent and the model and effort are forgotten,
+/// as their ids mean nothing to `backend`. Settings an approved proposal keeps pending for it
+/// take `backend` too, with the agent's default model and effort. A child without an agent
+/// that is moved by applying settings is recorded otherwise, by its handler.
+pub(super) fn switched_to(session: &mut Session, backend: BackendId) {
+    if let Some(pending) = session.pending_settings.as_mut() {
+        pending.backend = backend.clone();
+        pending.model = None;
+        pending.effort = None;
+    }
+    session.backend = backend;
+    session.backend_session = None;
+    session.instructions_injected = false;
+    session.model = None;
+    session.effort = None;
 }
 
 /// The notice that drops settings which could not be applied for `error`:

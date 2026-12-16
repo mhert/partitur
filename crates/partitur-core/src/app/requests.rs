@@ -4,10 +4,13 @@
 //! event that carries the same id. [`Requests`] keeps, for each id, the session it was made for
 //! and what it asked for, until the answer takes it off. An answer for an id that is not kept,
 //! because it was answered before or forgotten with its session, finds nothing.
+//!
+//! Which of the two a session's backend session is opened with is [`opening`].
 
 use std::collections::HashMap;
 
-use crate::ids::{RequestId, SessionId};
+use crate::ids::{BackendSessionId, RequestId, SessionId};
+use crate::session::Session;
 
 /// What an unanswered backend request asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +19,34 @@ pub(super) enum Request {
     Create,
     /// [`Backend::load_session`](crate::backend::Backend::load_session).
     Load,
+}
+
+/// How a session's backend session is opened ([`opening`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Opening<'a> {
+    /// The stored backend session is loaded.
+    Load(&'a BackendSessionId),
+    /// A backend session is created.
+    Create,
+}
+
+impl Opening<'_> {
+    /// What the request that opens the backend session asks for.
+    pub(super) fn request(self) -> Request {
+        match self {
+            Self::Load(_) => Request::Load,
+            Self::Create => Request::Create,
+        }
+    }
+}
+
+/// How `session`'s backend session is opened: its record's backend session is loaded when it
+/// holds one, else one is created.
+pub(super) fn opening(session: &Session) -> Opening<'_> {
+    match &session.backend_session {
+        Some(backend_session) => Opening::Load(backend_session),
+        None => Opening::Create,
+    }
 }
 
 /// The backend requests that have not been answered yet.

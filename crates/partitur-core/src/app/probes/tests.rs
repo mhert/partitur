@@ -333,3 +333,57 @@ fn an_event_for_no_probe_is_an_unknown_session() {
 
     assert!(matches!(outcome, Err(AppError::UnknownSession(session)) if session == id));
 }
+
+#[test]
+fn the_options_a_probe_reports_go_to_its_backend_without_further_lookups() {
+    let (probe, other) = (backend("probe"), backend("other"));
+    let asked = std::cell::Cell::new(false);
+
+    let found = reporting_backend(
+        || Some(&probe),
+        || {
+            asked.set(true);
+            Some(&other)
+        },
+        || {
+            asked.set(true);
+            Some(&other)
+        },
+    );
+
+    assert_eq!(found, Some(&probe));
+    assert!(!asked.get());
+}
+
+#[test]
+fn the_options_the_warm_session_reports_go_to_its_backend_without_the_record() {
+    let (draft, other) = (backend("draft"), backend("other"));
+    let asked = std::cell::Cell::new(false);
+
+    let found = reporting_backend(
+        || None,
+        || Some(&draft),
+        || {
+            asked.set(true);
+            Some(&other)
+        },
+    );
+
+    assert_eq!(found, Some(&draft));
+    assert!(!asked.get());
+}
+
+#[test]
+fn the_options_a_session_reports_go_to_the_backend_its_record_holds() {
+    let recorded = backend("recorded");
+
+    assert_eq!(
+        reporting_backend(|| None, || None, || Some(&recorded)),
+        Some(&recorded)
+    );
+}
+
+#[test]
+fn the_options_of_a_session_nothing_knows_go_nowhere() {
+    assert_eq!(reporting_backend(|| None, || None, || None), None);
+}

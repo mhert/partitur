@@ -2090,3 +2090,39 @@ fn discarding_while_reading_forgets_the_reading() {
     // A reading is never abandoned: its answer undoes nothing.
     assert_eq!(draft.ran(check.ask.request, Ok(()), NOW), None);
 }
+
+#[test]
+fn an_agent_switching_its_model_has_the_change_of_its_model_option_on_its_way() {
+    let agent = Agent {
+        config: vec![
+            effort("high", &["high"]),
+            model("opus", &["opus", "sonnet"]),
+        ],
+        switching: Some(value("sonnet")),
+    };
+
+    assert_eq!(
+        agent.model_change(),
+        Some((ConfigId::new("model"), value("sonnet")))
+    );
+}
+
+#[test]
+fn an_agent_not_switching_has_no_model_change_on_its_way() {
+    let agent = Agent {
+        config: vec![model("opus", &["opus", "sonnet"])],
+        switching: None,
+    };
+
+    assert_eq!(agent.model_change(), None);
+}
+
+#[test]
+fn an_agent_without_a_model_option_has_no_model_change_on_its_way() {
+    let agent = Agent {
+        config: vec![effort("high", &["high"])],
+        switching: Some(value("sonnet")),
+    };
+
+    assert_eq!(agent.model_change(), None);
+}

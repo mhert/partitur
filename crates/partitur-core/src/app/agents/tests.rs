@@ -396,3 +396,31 @@ fn nothing_queued_and_no_options_look_at_every_session() {
     assert!(!agents.no_options());
     assert_eq!(agents.sessions().collect::<Vec<_>>(), [&session]);
 }
+
+#[test]
+fn an_attached_agent_without_a_model_change_waiting_takes_prompts() {
+    let mut agents = Agents::default();
+    let session = SessionId::new();
+    agents.attached(&session);
+
+    assert!(agents.takes_prompts(&session));
+}
+
+#[test]
+fn an_agent_not_attached_takes_no_prompts() {
+    let mut agents = Agents::default();
+    let session = SessionId::new();
+    agents.queue(&session, prompt("waits"));
+
+    assert!(!agents.takes_prompts(&session));
+}
+
+#[test]
+fn an_attached_agent_takes_no_prompts_while_a_model_change_waits() {
+    let mut agents = Agents::default();
+    let session = SessionId::new();
+    agents.attached(&session);
+    agents.effort_waits(&session);
+
+    assert!(!agents.takes_prompts(&session));
+}
