@@ -13,7 +13,8 @@
 use std::collections::HashMap;
 
 use crate::config_file::AppliedConfig;
-use crate::ids::{BackendId, BackendInfo, ProjectId};
+use crate::ids::{BackendId, BackendInfo, ProjectId, RepositoryId};
+use crate::notify_event::NotifyEvents;
 use crate::proposal_settings::ProposalRules;
 use crate::settings::{GlobalSettings, ProjectSettings};
 
@@ -85,6 +86,21 @@ impl Settings {
             .ok_or_else(|| format!("{project} has no settings read"))?
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    /// The events the `notify` setting switches on for a session of `project`, of `repository`
+    /// when it works on one: the most specific of the repository's, the project's and the
+    /// global layer that sets it, every event when none does, and every event while the
+    /// project's settings cannot be used or were never read.
+    pub(super) fn notify_events(
+        &self,
+        project: &ProjectId,
+        repository: Option<&RepositoryId>,
+    ) -> NotifyEvents {
+        match self.project(project) {
+            Some(Ok(settings)) => settings.notify(&self.global.layer, repository),
+            Some(Err(_)) | None => NotifyEvents::default(),
+        }
     }
 
     /// The backends and models `project` allows a proposal to suggest.

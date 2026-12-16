@@ -113,6 +113,16 @@ pub enum Scope {
     Repository(RepositoryId),
 }
 
+impl Scope {
+    /// The repository the session works on, `None` for the whole project.
+    pub fn repository(&self) -> Option<&RepositoryId> {
+        match self {
+            Self::Project => None,
+            Self::Repository(repository) => Some(repository),
+        }
+    }
+}
+
 /// Where a session stands, shown as a badge next to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
@@ -1151,6 +1161,14 @@ mod tests {
         assert_eq!(session.tool_role(), ToolRole::Child);
         session.role = Role::Orchestrator;
         assert_eq!(session.tool_role(), ToolRole::Orchestrator);
+    }
+
+    #[test]
+    fn a_scope_names_its_repository_and_a_project_scope_none() {
+        let api = RepositoryId::try_from("api").unwrap();
+
+        assert_eq!(Scope::Project.repository(), None);
+        assert_eq!(Scope::Repository(api.clone()).repository(), Some(&api));
     }
 
     #[test]

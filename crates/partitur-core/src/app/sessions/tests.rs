@@ -540,3 +540,35 @@ fn reading_an_unread_session_marks_it_read_once() {
     assert!(!sessions.read(&other));
     assert!(!sessions.read(&SessionId::new()));
 }
+
+#[test]
+fn the_children_of_a_session_are_those_it_spawned_in_list_order_without_grandchildren() {
+    let project = a_project();
+    let root = plain(&project, "root");
+    let first = child_of(&project, &root.id, "first");
+    let other_root = plain(&project, "other root");
+    let foreign = child_of(&project, &other_root.id, "foreign");
+    let second = child_of(&project, &root.id, "second");
+    let grandchild = child_of(&project, &first.id, "grandchild");
+    let sessions = holding(&[
+        root.clone(),
+        first.clone(),
+        other_root,
+        foreign,
+        second.clone(),
+        grandchild,
+    ]);
+
+    let children: Vec<&Session> = sessions.children(&root.id).collect();
+    assert_eq!(ids(&children), [first.id, second.id]);
+}
+
+#[test]
+fn a_session_without_children_and_an_unknown_one_have_none() {
+    let project = a_project();
+    let lone = plain(&project, "lone");
+    let sessions = holding(&[lone.clone(), plain(&project, "other")]);
+
+    assert_eq!(sessions.children(&lone.id).count(), 0);
+    assert_eq!(sessions.children(&SessionId::new()).count(), 0);
+}

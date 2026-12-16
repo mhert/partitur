@@ -135,6 +135,14 @@ impl Sessions {
             .filter(move |session| &session.project == project)
     }
 
+    /// The sessions whose parent is `parent`, in the order they were added; their own children
+    /// are not among them.
+    pub(super) fn children(&self, parent: &SessionId) -> impl Iterator<Item = &Session> {
+        self.list
+            .iter()
+            .filter(move |child| child.role.parent() == Some(parent))
+    }
+
     /// `id` and every session below it, `id` first, then each child with its own family,
     /// children in list order. An unknown `id` is its own family alone.
     pub(super) fn family(&self, id: &SessionId) -> Vec<SessionId> {

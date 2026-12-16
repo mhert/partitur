@@ -30,7 +30,8 @@
 //!
 //! [`SessionNotices`] sees no session, setting or port: it is handed what every session stands
 //! at and returns [`NoticeChange`]s, which the router in `app/route/notices.rs` hands to the
-//! notification hub in order. The router also works out each session's standing.
+//! notification hub in order. The query
+//! [`NoticeQuery`](crate::app::notice_standing::NoticeQuery) works out each session's standing.
 
 use std::collections::{HashMap, HashSet};
 
@@ -173,6 +174,20 @@ impl SessionNotices {
         if self.started {
             self.note_seen(session, standing);
         }
+    }
+
+    /// The session a click on the notice of `notified` opens: the orchestrator of a child whose
+    /// notice is for a permission request, as `parent` finds it, and `notified` itself
+    /// otherwise, also when `parent` finds none. `parent` is asked only for such a child.
+    pub(super) fn to_open(
+        &self,
+        notified: &SessionId,
+        parent: impl FnOnce(&SessionId) -> Option<SessionId>,
+    ) -> SessionId {
+        Some(notified)
+            .filter(|notified| self.known_event(notified) == Some(NotifyEvent::ChildPermission))
+            .and_then(parent)
+            .unwrap_or_else(|| notified.clone())
     }
 
     /// The reason `session` was last seen to notify for.

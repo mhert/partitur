@@ -56,10 +56,12 @@
 //!    component module does not name `App`.
 //! 9. A rule that owns no state is a query. What is derived from several components without
 //!    changing any of them (the tree, a view model, which session the scheduler starts next)
-//!    is a pure function in its own module under `app/`. It takes shared references to the
-//!    components it reads and returns a value. It changes nothing and returns no effects; when
-//!    its answer leads to a change, the router hands that answer to the component that owns
-//!    the state.
+//!    is a pure function in its own module under `app/`, or a method of a query struct there
+//!    that holds shared references to the components it reads, such as `Standing` (where a
+//!    session stands), `NoticeQuery` (where a session stands for its notice), `ToolQuery` and
+//!    `ProposalQuery`. It takes shared references to the components it reads and returns a
+//!    value. It changes nothing and returns no effects; when its answer leads to a
+//!    change, the router hands that answer to the component that owns the state.
 //!
 //! The projects, the sessions of every project, the sessions deleted in this process and the
 //! current session are one component, `Sessions`, a repository. It keeps the projects and the
@@ -133,10 +135,10 @@
 //! the rules yet, which would be exempt; it is empty, and its cap, lowered with every entry
 //! removed, is 0 and never raised. The test does not scan `app.rs` itself or anything under
 //! `app/route/`. Its `ROUTER_DEBT` list names the router files that still hold a rule that
-//! depends on domain state, which breaks rule 1: `app.rs` and `app/route/notices.rs`, due in
-//! phase 6. A scan cannot tell a rule from routing, so review keeps that list; the test checks
-//! only that it has a cap it never exceeds and that every file on it exists. The other rules are
-//! kept by review and by the shape of the signatures. The table of rule 7 that tells which
+//! depends on domain state, which breaks rule 1: `app.rs` alone, due in phase 6. A scan
+//! cannot tell a rule from routing, so review keeps that list; the test checks only that it has
+//! a cap it never exceeds and that every file on it exists. The other rules are kept by review
+//! and by the shape of the signatures. The table of rule 7 that tells which
 //! component an id belongs to is built for the files requests and for the git requests; every
 //! request at the git port belongs to a component, and a hold belongs to the queue.
 
@@ -207,6 +209,7 @@ mod git_ask;
 mod git_queue;
 mod ids;
 mod lookups;
+mod notice_standing;
 mod notices;
 mod notifications;
 mod opening;
@@ -245,6 +248,7 @@ pub use draft::Created;
 use draft::{Draft, Launch, WarmSession};
 use generated::Generated;
 pub use lookups::FilesAnswers;
+use notice_standing::NoticeQuery;
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
 use permissions::{PermissionCall, Permissions, Verdict, allowing_option, own_tool, verdict};
@@ -3163,6 +3167,17 @@ impl App {
         )
     }
 
+    /// The rules about where a session stands for its notice, over the components they read.
+    fn notice_query(&self) -> NoticeQuery<'_> {
+        NoticeQuery::new(
+            &self.sessions,
+            &self.settings,
+            &self.permissions,
+            &self.undecided,
+            &self.turns,
+        )
+    }
+
     /// [`Standing::in_turn`](crate::app::Standing::in_turn).
     fn in_turn(&self, id: &SessionId) -> Result<bool, AppError> {
         self.standing().in_turn(id)
@@ -4143,6 +4158,7 @@ impl App {
 
     /// Whether the session has a proposal the user has not decided yet; it mirrors
     /// `Waits::proposal`.
+    #[cfg(test)]
     fn awaits_decision(&self, session: &SessionId) -> bool {
         self.undecided.any_of(session)
     }

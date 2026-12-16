@@ -74,11 +74,11 @@ const UNCONVERTED_AT_MOST: usize = 0;
 /// `app/` and joined onto it, so `../app.rs` is `app.rs` itself. A source scan cannot tell a
 /// rule from routing, so review keeps this list; the tests check only that it does not grow and
 /// that every file on it exists.
-const ROUTER_DEBT: &[&str] = &["../app.rs", "route/notices.rs"];
+const ROUTER_DEBT: &[&str] = &["../app.rs"];
 
 /// The most entries [`ROUTER_DEBT`] may hold. It is lowered whenever an entry is removed and
 /// never raised.
-const ROUTER_DEBT_AT_MOST: usize = 2;
+const ROUTER_DEBT_AT_MOST: usize = 1;
 
 /// The directory the scan starts in.
 const APP_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/app");

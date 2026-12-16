@@ -131,3 +131,74 @@ fn loading_after_the_first_sync_counts_as_seen() {
     notices.loaded(&a, Some(proposal.clone()));
     assert!(notices.sync(vec![(a.clone(), proposal)]).is_empty());
 }
+
+/// The parent lookup of a session whose parent is `parent`.
+fn parent_is(parent: &SessionId) -> impl FnOnce(&SessionId) -> Option<SessionId> + '_ {
+    move |_| Some(parent.clone())
+}
+
+#[test]
+fn a_click_on_a_childs_permission_notice_opens_its_parent() {
+    let (child, parent) = (SessionId::new(), SessionId::new());
+    let mut notices = SessionNotices::new(HashSet::new());
+    notices.sync(vec![(
+        child.clone(),
+        seen(NotifyEvent::ChildPermission, &child, "asks permission"),
+    )]);
+
+    assert_eq!(notices.to_open(&child, parent_is(&parent)), parent);
+}
+
+#[test]
+fn a_click_on_a_childs_permission_notice_without_a_parent_opens_the_child() {
+    let child = SessionId::new();
+    let mut notices = SessionNotices::new(HashSet::new());
+    notices.sync(vec![(
+        child.clone(),
+        seen(NotifyEvent::ChildPermission, &child, "asks permission"),
+    )]);
+
+    assert_eq!(notices.to_open(&child, |_| None), child);
+}
+
+#[test]
+fn a_click_on_any_other_notice_opens_the_notified_session_without_asking_for_its_parent() {
+    let parent = SessionId::new();
+    for event in NotifyEvent::ALL
+        .into_iter()
+        .filter(|event| *event != NotifyEvent::ChildPermission)
+    {
+        let session = SessionId::new();
+        let mut notices = SessionNotices::new(HashSet::new());
+        notices.sync(vec![(session.clone(), seen(event, &session, "other"))]);
+
+        let asked = std::cell::Cell::new(false);
+
+        let opened = notices.to_open(&session, |_| {
+            asked.set(true);
+            Some(parent.clone())
+        });
+        assert_eq!(opened, session, "{event:?}");
+        assert!(!asked.get(), "{event:?}");
+    }
+    let unknown = SessionId::new();
+    let notices = SessionNotices::new(HashSet::new());
+    assert_eq!(notices.to_open(&unknown, parent_is(&parent)), unknown);
+}
+
+#[test]
+fn the_parent_is_asked_for_the_notified_session() {
+    let child = SessionId::new();
+    let mut notices = SessionNotices::new(HashSet::new());
+    notices.sync(vec![(
+        child.clone(),
+        seen(NotifyEvent::ChildPermission, &child, "asks permission"),
+    )]);
+    let asked = std::cell::RefCell::new(None);
+
+    notices.to_open(&child, |id| {
+        asked.replace(Some(id.clone()));
+        None
+    });
+    assert_eq!(asked.into_inner(), Some(child));
+}
