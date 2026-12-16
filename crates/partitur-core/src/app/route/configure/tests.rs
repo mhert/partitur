@@ -1508,8 +1508,9 @@ fn the_status_a_last_answer_restores_is_saved_before_the_pending_settings_apply(
         .iter()
         .filter(|command| *command == "save sessions")
         .count();
-    // The restored status and the switched backend are each saved before the notice of the
-    // applied settings is written.
+    // Two saves lie between the answer and the first notice: the one that follows the
+    // appended `PermissionAnswered` (it changes the history marks) and the one of the restored
+    // status. Without either, the count is below two.
     assert!(saves >= 2, "{log:?}");
 }
 

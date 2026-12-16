@@ -51,15 +51,7 @@ fn forgetting_a_session_drops_its_requests_and_no_others() {
 
 /// A session of a project at `/work/shop` whose record holds `backend_session`.
 fn session_with(backend_session: Option<&str>) -> Session {
-    let project = crate::project::Project {
-        id: crate::ids::ProjectId::new(),
-        root: "/work/shop".into(),
-        name: "shop".into(),
-        repositories: Vec::new(),
-        instruction_files: Vec::new(),
-        closed: false,
-        fold: crate::session::Fold::Open,
-    };
+    let project = crate::app::test_support::project_at("/work/shop", "shop");
     let mut session = crate::app::test_support::stored_session(&project, "shop", 1);
     session.backend_session = backend_session.map(BackendSessionId::new);
     session

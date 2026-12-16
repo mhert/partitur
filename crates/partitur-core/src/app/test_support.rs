@@ -463,6 +463,20 @@ pub(crate) fn project_dir(repositories: &[&str]) -> TempDir {
     dir
 }
 
+/// An open project named `name` whose root is `root`, with no repositories and no instruction
+/// files.
+pub(crate) fn project_at(root: &str, name: &str) -> Project {
+    Project {
+        id: ProjectId::new(),
+        root: PathBuf::from(root),
+        name: name.into(),
+        repositories: Vec::new(),
+        instruction_files: Vec::new(),
+        closed: false,
+        fold: crate::session::Fold::Open,
+    }
+}
+
 /// An idle project session of `project` titled `title`, as the store holds it, on the
 /// `claude` backend and created at `created_at`.
 pub(crate) fn stored_session(project: &Project, title: &str, created_at: u64) -> Session {

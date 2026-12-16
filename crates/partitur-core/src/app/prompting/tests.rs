@@ -3,22 +3,11 @@
 use std::cell::Cell;
 
 use super::*;
-use crate::app::test_support::stored_session;
-use crate::ids::ProjectId;
-use crate::project::Project;
-use crate::session::Fold;
+use crate::app::test_support::{project_at, stored_session};
 
 /// A session of a project at `/work/shop`, the instructions sent to its agent when `injected`.
 fn session(injected: bool) -> Session {
-    let project = Project {
-        id: ProjectId::new(),
-        root: "/work/shop".into(),
-        name: "shop".into(),
-        repositories: Vec::new(),
-        instruction_files: Vec::new(),
-        closed: false,
-        fold: Fold::Open,
-    };
+    let project = project_at("/work/shop", "shop");
     let mut session = stored_session(&project, "shop", 1);
     session.instructions_injected = injected;
     session

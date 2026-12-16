@@ -3,13 +3,12 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::app::test_support::stored_session;
+use crate::app::test_support::{project_at, stored_session};
 use crate::backend::{PermissionKind, ToolKind};
 use crate::files::FilesQuery;
-use crate::ids::{ProjectId, ToolCallId};
-use crate::project::Project;
+use crate::ids::ToolCallId;
 use crate::record::TranscriptRecord;
-use crate::session::{Fold, Role};
+use crate::session::Role;
 
 /// An option `id` of `kind`.
 fn option(id: &str, kind: PermissionKind) -> PermissionOption {
@@ -696,15 +695,7 @@ fn an_answered_request_is_not_stale() {
 
 /// A session working in `/work` with `role`.
 fn session_with(role: Role) -> Session {
-    let project = Project {
-        id: ProjectId::new(),
-        root: PathBuf::from("/work"),
-        name: "work".into(),
-        repositories: Vec::new(),
-        instruction_files: Vec::new(),
-        closed: false,
-        fold: Fold::Open,
-    };
+    let project = project_at("/work", "work");
     let mut session = stored_session(&project, "asks", 1);
     session.role = role;
     session
