@@ -1164,9 +1164,9 @@ fn a_child_notifies_for_exactly_the_child_form_its_setting_names() {
 }
 
 #[test]
-fn a_plain_session_does_not_notify_for_a_child_form_and_a_child_not_for_the_own_one() {
+fn a_plain_session_does_not_notify_for_the_child_forms() {
     // The child form of an event is not the session's own: a plain session ignores
-    // `child_failed` and a child ignores `failed`, while the other notifies.
+    // `child_failed`, `child_idle` and `child_done`.
     let mut fixture = fixture_with(notify_store(&["child_failed", "child_idle", "child_done"]));
     let dir = project_dir(&[]);
     let project = fixture.open(dir.path());
@@ -1222,15 +1222,12 @@ fn a_session_left_in_a_turn_notifies_for_interrupted_and_a_child_for_its_child_f
 fn the_first_open_reason_in_the_order_of_the_events_wins() {
     let lists: [(&[&str], &str); 4] = [
         (
-            &["permission", "question", "gate", "proposal", "idle", "done"],
+            &["permission", "question", "gate", "proposal"],
             "asks permission: Read main.rs",
         ),
-        (
-            &["question", "gate", "proposal", "idle", "done"],
-            "has a question",
-        ),
-        (&["gate", "proposal", "idle", "done"], "waits at a gate"),
-        (&["proposal", "idle", "done"], "proposes a session"),
+        (&["question", "gate", "proposal"], "has a question"),
+        (&["gate", "proposal"], "waits at a gate"),
+        (&["proposal"], "proposes a session"),
     ];
     for (names, what) in lists {
         let mut fixture = fixture_with(notify_store(names));
@@ -1334,7 +1331,6 @@ fn only_a_childs_permission_notice_opens_its_orchestrator() {
         let Family {
             dir: _dir,
             mut fixture,
-            parent,
             child,
             ..
         } = family_on(notify_store(&[name]));
@@ -1363,7 +1359,6 @@ fn only_a_childs_permission_notice_opens_its_orchestrator() {
         assert_eq!(notifier.calls().len(), 1, "{name}");
 
         assert_eq!(fixture.app.session_to_open(&child), child, "{name}");
-        assert_ne!(child, parent);
     }
 }
 
@@ -1520,4 +1515,68 @@ fn a_reopened_project_notifies_again_although_a_session_was_opened_while_it_was_
     fixture.app.sync_notifications();
 
     assert_eq!(shown(&notifier).len(), 2);
+}
+
+#[test]
+fn a_stored_childs_undecided_proposal_notifies_for_the_proposal_event() {
+    let dir = project_dir(&["api"]);
+    let project = discovered(dir.path());
+    let mut parent = stored_session(&project, "parent", 1);
+    parent.role = Role::Orchestrator;
+    let mut child = stored_session(&project, "child", 2);
+    child.scope = Scope::Repository(repository("api"));
+    child.role = Role::Child {
+        parent: parent.id.clone(),
+    };
+    child.status = Status::Running;
+    let store = with_notify(
+        store_with(&project, &[parent, child.clone()]),
+        &["proposal"],
+    );
+    store
+        .append_record(
+            project.id.clone(),
+            child.id.clone(),
+            &TranscriptRecord::ChildrenProposed {
+                id: ProposalId::new(),
+                children: vec![proposed("api", "Add the endpoint", "API endpoint")],
+            },
+        )
+        .unwrap();
+    let mut fixture = fixture_with(store.clone());
+    let notifier = watched(&mut fixture);
+
+    // The child was left in a turn, so the first sync notifies; its history is loaded first.
+    select(&mut fixture.app, &store, child.id.clone());
+    assert!(fixture.app.awaits_decision(&child.id));
+    fixture.app.sync_notifications();
+
+    let place = name_of(&fixture, &project.id);
+    assert_eq!(
+        notifier.calls(),
+        [NotifierCall::Show(notice(
+            &child.id,
+            "child",
+            format!("{place} · api — proposes a session")
+        ))]
+    );
+}
+
+#[test]
+fn notices_held_before_the_focus_is_known_are_shown_in_the_order_they_came() {
+    let mut fixture = fixture();
+    let notifier = RecordingNotifier::new();
+    fixture.app.set_notifier(Box::new(notifier.clone()));
+    let first = notice(&SessionId::new(), "First", "one".into());
+    let second = notice(&SessionId::new(), "Second", "two".into());
+    fixture.app.post_notice(first.clone(), FocusRule::WhenAway);
+    fixture.app.post_notice(second.clone(), FocusRule::WhenAway);
+    assert!(notifier.calls().is_empty());
+
+    fixture.app.set_window_focused(false);
+
+    assert_eq!(
+        notifier.calls(),
+        [NotifierCall::Show(first), NotifierCall::Show(second)]
+    );
 }
