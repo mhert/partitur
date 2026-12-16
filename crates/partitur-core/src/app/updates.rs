@@ -2,9 +2,10 @@
 //!
 //! Once [`App::set_updates`] provides the check with the running version, the first check
 //! is due a minute after that, each later one a day after the previous one answered, and
-//! an hour after one that failed, so a start without a network does not cost a day. [`App::set_update_check`] switches it on and off while the
-//! app runs; switching on starts the minute again. [`App::tick`] starts a due check, and never while another is
-//! in flight, so an overdue check starts once. While the check is off nothing starts, every
+//! an hour after one that failed, so a start without a network does not cost a day.
+//! [`App::set_update_check`] switches it on and off while the app runs; switching on starts the
+//! minute again. [`App::tick`] starts a due check, and never while another is in flight, so an
+//! overdue check starts once. While the check is off nothing starts, every
 //! answer is ignored and no release is known.
 //!
 //! A release counts as newer only when its version is strictly greater than the running one

@@ -10,8 +10,8 @@
 //! decides it: approving sends the fixed approval as the user's prompt and closes the review
 //! as approved, a prompt that starts with the change prefix closes it as changes, and any
 //! other user prompt as superseded. Each closes only once the backend has taken the prompt.
-//! The methods that do this (`approve_review`, `close_review` and the like) live in `app.rs`
-//! until sessions become a component.
+//! The rules behind them live in [`reviews`] and [`ReviewFlow`]; the methods of this file
+//! (`approve_review`, `close_review` and the like) route.
 //!
 //! [`ReviewFlow`]: crate::app::review_flow::ReviewFlow
 //! [`ReviewTab`]: crate::app::review_tab::ReviewTab
@@ -321,8 +321,8 @@ impl App {
     }
 
     /// The open review of the selected session, when it can be approved now: it takes a user
-    /// prompt, as [`approve_review`](Self::approve_review) requires. `None` otherwise, and when no session is selected.
-    /// Cheap enough to ask on every frame.
+    /// prompt, as [`approve_review`](Self::approve_review) requires. `None` otherwise, and when
+    /// no session is selected. Cheap enough to ask on every frame.
     pub fn approvable_review(&self) -> Option<ReviewId> {
         let id = self.sessions.current()?;
         let open = self.review_open(id)?;

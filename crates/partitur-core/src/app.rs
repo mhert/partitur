@@ -31,9 +31,10 @@
 //!    fields.
 //! 3. A component sees no port, no clock and no randomness. It is never handed a `Backend`,
 //!    `Git`, `Files`, `StoreQueue`, `Store`, `ConfigFile`, `ProjectSettingsFile`, `Updates`,
-//!    `Notifier` or `Clock`. The current time arrives as a value: the router reads the clock
-//!    once per public method and passes that one reading on. A new id, random or counted,
-//!    comes from `Ids`.
+//!    `Notifier` or `Clock`. The current time arrives as a value: only the router reads the
+//!    clock (a public method may read it more than once), and a component, a query or a pure
+//!    function is handed a reading and never reads it. A new id, random or counted, comes from
+//!    `Ids`.
 //! 4. A component returns effects. What should happen outside the component (a git request, a
 //!    store write, a backend command, a notification) is returned as a value of the
 //!    component's own effect type. Only the router calls a port. An effect says everything the
@@ -88,15 +89,16 @@
 //!    or as siblings: their parent, first prompt and skill, and the prompt that wakes the
 //!    proposer; `configure::child_choices` tells what each runs on. A new session's role is
 //!    `orchestrator::role_of`, its folder `Workspace::folder` and its record `Session::new`.
-//!    `ProposalQuery` also tells why a proposal may not suggest what it suggests, for one
-//!    suggestion and as the first refused child of a call, and `proposal_options::tool_notes`
-//!    the note of each session's proposal tools, which needs no time.
+//!    `ProposalQuery` also tells why a suggestion of a proposal is refused, for one suggestion
+//!    (`refused_suggestion`) and as the first refusal among the children of a call
+//!    (`refused_children`), and `proposal_options::tool_notes` the note of each session's
+//!    proposal tools, which needs no time.
 //!    The views are composed by their own modules: `TreeModel::with`, `SessionViewModel::with`
 //!    and `EnvViewModel::with_git` add what the app knows beside the records to what `build`
 //!    made, the router reading the port values they take first (`Store::attachment_dir`; for
 //!    the Git card's `Boundary::of` lazily, only when there is a card); `Transcripts::shown` is
-//!    the transcript a view shows and `family::summary` what the archive and delete
-//!    confirmations show.
+//!    the transcript a view shows and `family::summary` builds the `SessionSummary` the
+//!    archive and delete confirmations show.
 //!
 //! Every field of `App` is a port, a component or `Ids`. `tool_notes` is a port: a map shared
 //! with the tool server's thread, which reads it, and that the app only writes into, whole,
@@ -165,23 +167,38 @@
 //!
 //! # What the test checks
 //!
-//! `tests/architecture.rs` reads the sources under `app/`. It fails a component or query module
-//! that names `App`, a port trait, `Clock` or a concrete port type of the crate (`NoUpdates` and
-//! its like), or that contains `Instant::now` or the constructor of a random id (`SessionId::new`,
-//! `ProjectId::new`, `QuestionId::new`, `ProposalId::new`, `ReviewId::new`, and any other id made
-//! from a UUID) outside a comment. It fails a component that names `files_owner`, `git_owner` or
-//! `forget_git` too, the methods that take a request's owner out of `Ids`. `ids.rs` alone may name
-//! `SessionId::new`, `ProjectId::new`, `ProposalId::new`, `ReviewId::new` and those three methods,
-//! and nothing else of the list. That is the naming half of rules 3 and 8, and the half of rule 3
-//! on randomness and the clock. It also reads every source file of the crate and fails one that
-//! holds an `impl` of `App` outside `app.rs` and `app/route/`, the other half of rule 8. The
-//! router files and the tests (`tests.rs`, `test_support.rs`) are the only files it does not
-//! check, and it keeps no list of modules exempt from it. Tests of the scan itself feed it
-//! source texts and show both failures. A scan cannot tell a rule from routing, so rule 1 and
-//! the other rules are kept by review and by the shape of the signatures. The table of rule 7
-//! that tells which component an id belongs to is built for the files requests and for the git
-//! requests; every request at the git port belongs to a component, and a hold belongs to the
-//! queue.
+//! `tests/architecture.rs` scans source text; it checks names, not what code does.
+//!
+//! - It reads every source file under `app/` that is not under `app/route/` (the router) and
+//!   not named `tests.rs` or `test_support.rs`, the whole file, an inline test module of it
+//!   included. It fails one that names, as a whole identifier, `App`, a port trait, `Clock`,
+//!   `ToolNotes` or a concrete port type of the crate (`NoUpdates` and its like), or
+//!   `files_owner`, `git_owner` or `forget_git` (the methods that take a request's owner out of
+//!   `Ids`), or that contains one of these paths: `Instant::now`, `SystemTime::now`,
+//!   `Uuid::new_v4`, `rand::`, `.send(` (a component may hold an `Arc<dyn ToolReply>` but never
+//!   calls it), and `new` or `default` of `ProjectId`, `ProposalId`, `QuestionId`, `ReviewId`
+//!   and `SessionId`, the ids made from a UUID (their `Default` draws one too). A comment line
+//!   (one that starts with `//`) is not read. `ids.rs` alone may name `SessionId::new`,
+//!   `ProjectId::new`, `ProposalId::new`, `ReviewId::new` and those three methods, and nothing
+//!   else of the list.
+//! - It reads `session.rs`, `view_model.rs`, `git_card.rs`, `review.rs` and `orchestrator.rs`,
+//!   outside `app/`, which hold rules moved out of the router, the same way, but only the code
+//!   before the first `#[cfg(test)]` line, which starts their test module. `project.rs` is not
+//!   read: `discover_project` makes the id of the project it finds.
+//! - It reads every source file of the crate that is not named `tests.rs` or `test_support.rs`
+//!   and is not `app.rs` or under `app/route/`, and fails one with a line, after the attributes
+//!   written on it, that starts with `impl` and names `App`.
+//!
+//! That is the naming half of rules 3 and 8 and the half of rule 3 on randomness and the clock.
+//! The scan has limits it keeps: a name brought in under another one (`use X as Y`) is not
+//! found, an `impl` header split over two lines is not found, a file named `tests.rs` or
+//! `test_support.rs` is never read wherever it lies, and a trailing or block comment is read as
+//! code. Tests of the scan feed it source texts and show each failure. That the router only
+//! routes (rule 1, and a router function holding no rule inline) is not checked by the scan, nor
+//! are the other rules: they are kept by review and by the shape of the signatures. The table
+//! of rule 7 that tells which component an id belongs to is built for the files requests and
+//! for the git requests; every request at the git port belongs to a component, and a hold
+//! belongs to the queue.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -557,7 +574,8 @@ pub struct App {
     env_cards: env_cards::EnvCards,
     /// Where every request id comes from.
     ids: ids::Ids,
-    /// The drawing the last tool call asked to show, until the UI takes it.
+    /// The drawing the last tool call of the selected session asked to show, until the UI takes
+    /// it.
     drawings: drawings::Drawings,
     /// The port every desktop notification goes to.
     notifier: Box<dyn Notifier>,
@@ -727,13 +745,15 @@ impl App {
 
     /// Applies what the store queue reported. A failed write becomes the
     /// [`AppError::Store`] a failed save has always been, for the UI to show; what it would
-    /// have saved stays as it is in memory. A history with skipped lines becomes one too. A load answers the `read_session` call it was
-    /// made for, or brings in the session's transcript, and what waited for it runs then.
+    /// have saved stays as it is in memory. A history with skipped lines becomes one too. A load
+    /// answers the `read_session` call it was made for, or brings in the session's transcript,
+    /// and what waited for it runs then.
     ///
     /// # Errors
     ///
     /// Returns [`AppError::Store`] for a [`StoreEvent::Failed`], for a
-    /// [`StoreEvent::HistoryDamaged`] and for a transcript that could not be loaded, and the first error of what waited for a loaded transcript.
+    /// [`StoreEvent::HistoryDamaged`] and for a transcript that could not be loaded, and the
+    /// first error of what waited for a loaded transcript.
     pub fn apply_store_event(&mut self, event: StoreEvent) -> Result<(), AppError> {
         match event {
             StoreEvent::Failed { error, .. } => Err(AppError::Store(owned(error))),
@@ -819,10 +839,10 @@ impl App {
     /// Archives `session` together with every session below it: they leave the live tree,
     /// keep their transcripts and statuses, and take no turn until they are restored.
     ///
-    /// Each of them that is running or waiting, or whose background tasks still run, is stopped like
-    /// [`cancel`](Self::cancel) stops the current session, and the turn's end settles its
-    /// status as usual; a session
-    /// the backend no longer knows has no turn to stop. The family counts as archived while
+    /// Each of them that is running or waiting, or whose background tasks still run, is stopped
+    /// like [`cancel`](Self::cancel) stops the current session, and the turn's end settles its
+    /// status as usual; a session the backend no longer knows has no turn to stop. The family
+    /// counts as archived while
     /// its turns are stopped, so a child result they report waits in its orchestrator's
     /// queue instead of starting a turn. All of them carry the same archive time. The
     /// current session stays selected.
@@ -1397,7 +1417,9 @@ impl App {
     ///     Call, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, apply_files, open_project,
     ///     single_claude,
     /// };
-    /// use partitur_core::{App, BackendEvent, BackendSessionId, GlobalSettings, PromptContent, Scope};
+    /// use partitur_core::{
+    ///     App, BackendEvent, BackendSessionId, GlobalSettings, PromptContent, Scope,
+    /// };
     ///
     /// let backend = RecordingBackend::new();
     /// let (backends, default) = single_claude();

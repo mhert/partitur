@@ -11,10 +11,11 @@
 //! the branch settings its children start from; settings saved before an existing branch
 //! could be picked read without one. A session keeps its first
 //! prompt and the skill that prompt starts with; its title stays `untitled` until the agent
-//! titles it, unless the user or an orchestrator gave one or an agent renamed the session. A session whose stored workflow
-//! status does not parse loads without one. A child of an orchestrator records which of its
-//! waits, a gate or a question, its orchestrator was last told about, so that wait is not
-//! reported twice; a session saved before this was recorded loads with none told.
+//! titles it, unless the user or an orchestrator gave one or an agent renamed the session. A
+//! session whose stored workflow status does not parse loads without one. A child of an
+//! orchestrator records which of its waits, a gate or a question, its orchestrator was last
+//! told about, so that wait is not reported twice; a session saved before this was recorded
+//! loads with none told.
 //!
 //! A session's role says whether it is plain, an orchestrator or a child of another session.
 //! It is stored as `role`, together with the `orchestrator` flag and the `parent` v0.4.0 reads
@@ -686,8 +687,9 @@ pub(crate) struct SessionChoices {
 }
 
 impl SessionChoices {
-    /// What a session the user opens in the tree starts with: `backend`, the agent's own model
-    /// and effort, asking for every permission, no review and a title the agent derives.
+    /// What a session the user opens in the tree starts with: `backend`, no model or effort
+    /// (the backend's own), no auto-allow (its permission requests wait for the user), no review
+    /// and the [derived](TitleSource::Derived) title source, which nobody has chosen.
     pub(crate) fn opened_on(backend: BackendId) -> Self {
         Self {
             backend,

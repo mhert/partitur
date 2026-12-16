@@ -321,9 +321,9 @@ impl<'a> Standing<'a> {
     }
 
     /// Whether `session`, whose decided proposal was just taken off the undecided ones, becomes
-    /// idle: it is [`WaitingForYou`](Status::WaitingForYou), and no gate, undecided proposal or
-    /// permission request of it waits. An open question or review does not keep it waiting; this
-    /// is kept behaviour. It is the answer of
+    /// idle: it does when it is [`WaitingForYou`](Status::WaitingForYou), and no gate, undecided
+    /// proposal or permission request of it waits. An open question or review does not keep it
+    /// waiting; this is kept behaviour. It is the answer of
     /// [`waits_only_for_question_or_review`](Self::waits_only_for_question_or_review).
     ///
     /// # Errors

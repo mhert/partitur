@@ -8,7 +8,9 @@
 //! A session is at work by [`at_work`]: running, waiting for you, or done or idle while its
 //! agent runs background tasks. [`members_at_work`] are the members archiving stops, and
 //! [`summary_work`] is what the archive and delete confirmations show of the family;
-//! [`summary`] composes what they show of its top.
+//! [`summary`] builds the whole `SessionSummary` of a top-level session from it: the session's
+//! id, title, project name, whether it is an orchestrator, its own background tasks and the
+//! family's work.
 //! The background tasks are handed in by the caller as a closure. Closing a project asks
 //! something else: [`closing_stops`] are the sessions running or waiting for you, by status
 //! alone, so a `Done` session whose background tasks run is not stopped there.

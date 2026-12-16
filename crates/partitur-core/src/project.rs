@@ -49,8 +49,11 @@ pub struct Project {
 
 impl Project {
     /// The folder a session of `scope` works in when it has no worktree of its own: the project
-    /// root for the whole project, else the folder of the repository it names. The id of that
-    /// repository when the project has none of that id.
+    /// root for the whole project, else the folder of the repository it names.
+    ///
+    /// # Errors
+    ///
+    /// Returns the id of the repository when the project has no repository with that id.
     pub(crate) fn folder_of(&self, scope: &Scope) -> Result<PathBuf, RepositoryId> {
         match scope {
             Scope::Project => Ok(self.root.clone()),
