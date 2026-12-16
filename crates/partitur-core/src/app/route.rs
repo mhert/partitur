@@ -19,6 +19,7 @@ mod scheduler;
 mod settings_dialog;
 mod split;
 mod titles;
+mod tools;
 mod transcripts;
 mod updates;
 mod workflow;

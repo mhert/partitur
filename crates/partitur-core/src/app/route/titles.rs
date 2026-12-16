@@ -31,7 +31,7 @@ impl App {
         }
         let renamed = match target.filter(|target| *target != caller) {
             Some(child) => {
-                if let Err(refusal) = self.check_child(caller, child) {
+                if let Err(refusal) = self.tool_query().check_child(caller, child) {
                     return Ok(Err(refusal));
                 }
                 child

@@ -48,7 +48,7 @@ const FORBIDDEN_PATHS: &[&str] = &[
 
 /// The modules under `app/` that do not follow the rules yet, as paths relative to `app/`. Each
 /// step of the break-up removes the modules it converts; the list only shrinks.
-const UNCONVERTED: &[&str] = &["configure.rs", "tools.rs"];
+const UNCONVERTED: &[&str] = &["configure.rs"];
 
 /// The allocator `Ids`, which makes the random ids the components ask it for, as a path relative
 /// to `app/`. It is the one module that may name the constructors in [`ID_ALLOCATOR_MAY`].
@@ -68,7 +68,7 @@ const ID_ALLOCATOR_MAY: &[&str] = &[
 
 /// The most entries [`UNCONVERTED`] may hold. It is lowered whenever an entry is removed and
 /// never raised.
-const UNCONVERTED_AT_MOST: usize = 2;
+const UNCONVERTED_AT_MOST: usize = 1;
 
 /// The router files that still hold a rule that depends on domain state, as paths relative to
 /// `app/` and joined onto it, so `../app.rs` is `app.rs` itself. A source scan cannot tell a
