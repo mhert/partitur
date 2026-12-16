@@ -168,8 +168,9 @@ impl App {
                 let suggested = &wanted.suggested;
                 let session = self.session(child)?;
                 let current = self.effective_settings(child)?;
-                let backend = self.settings_backend(child, &current, suggested)?;
-                let (model, effort) = self.settings_row(child, &current, &backend, suggested)?;
+                let query = self.proposal_query();
+                let backend = query.settings_backend(child, &current, suggested)?;
+                let (model, effort) = query.settings_row(child, &current, &backend, suggested)?;
                 Ok(SettingsChoice {
                     child: child.clone(),
                     repository: self.repository_of(child)?,

@@ -20,11 +20,17 @@
 //! of the backend is finding them, the options say they are loading. A project whose rules
 //! cannot be read restricts nothing here: its cards cannot be approved until the settings are
 //! fixed.
+//!
+//! Each is a pure query of [`ProposalQuery`] over shared references to the sessions, the
+//! settings and the probes; the time the cached lists are checked against arrives as a value.
 
-use super::{App, AppError, ChildChoice};
+use crate::app::probes::Probes;
+use crate::app::sessions::Sessions;
+use crate::app::settings::Settings;
+use crate::app::{AppError, ChildChoice};
 use crate::backend::{ConfigChoice, ProposedChild};
 use crate::child_settings::ChildSettings;
-use crate::ids::{BackendId, ConfigValueId, SessionId};
+use crate::ids::{BackendId, ConfigValueId, ProjectId, SessionId};
 use crate::proposal_settings::{
     Inherited, ProposalOptions, ProposalRules, StartSettings, Suggested, configured_backend,
     find_choice,
@@ -46,14 +52,98 @@ pub(crate) fn chosen(
     find_choice(choices?, wanted?).map(|choice| choice.id.clone())
 }
 
-impl App {
+/// The components the rules about a proposal's rows read, and the time the cached model and
+/// effort lists are checked against.
+pub(crate) struct ProposalQuery<'a> {
+    sessions: &'a Sessions,
+    settings: &'a Settings,
+    probes: &'a Probes,
+    now: u64,
+}
+
+impl<'a> ProposalQuery<'a> {
+    /// The query over `sessions`, `settings` and `probes`, its cached lists checked against
+    /// `now`.
+    pub(super) fn new(
+        sessions: &'a Sessions,
+        settings: &'a Settings,
+        probes: &'a Probes,
+        now: u64,
+    ) -> Self {
+        Self {
+            sessions,
+            settings,
+            probes,
+            now,
+        }
+    }
+
+    /// The session `id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no session has this id.
+    fn session(&self, id: &SessionId) -> Result<&'a Session, AppError> {
+        self.sessions
+            .get(id)
+            .ok_or_else(|| AppError::UnknownSession(id.clone()))
+    }
+
+    /// The backends and models `project` allows a proposal to suggest.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the project's settings were never read, cannot be read or name
+    /// a backend that is not configured.
+    pub(super) fn proposal_rules(&self, project: &ProjectId) -> Result<ProposalRules, String> {
+        let settings = self
+            .settings
+            .project(project)
+            .ok_or_else(|| format!("{project} has no settings read"))?
+            .as_ref()
+            .map_err(Clone::clone)?;
+        ProposalRules::new(&settings.project, self.settings.backends())
+            .map_err(|error| error.to_string())
+    }
+
+    /// The backend the children of the orchestrator `session` run on, and the one a session
+    /// `session` proposes runs on unless it suggests another: its own when it is configured,
+    /// else the default.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no such session exists.
+    fn child_backend(&self, session: &SessionId) -> Result<BackendId, AppError> {
+        let backend = &self.session(session)?.backend;
+        if self.settings.has_backend(backend) {
+            Ok(backend.clone())
+        } else {
+            Ok(self.settings.default_backend().clone())
+        }
+    }
+
+    /// The models `backend` reported, unless that was more than a day before the query's time.
+    fn cached_models(&self, backend: &BackendId) -> Option<&'a [ConfigChoice]> {
+        self.probes.cached_models(backend, self.now)
+    }
+
+    /// The efforts `model` of `backend` reported, unless that was more than a day before the
+    /// query's time.
+    fn cached_efforts(
+        &self,
+        backend: &BackendId,
+        model: &ConfigValueId,
+    ) -> Option<&'a [ConfigChoice]> {
+        self.probes.cached_efforts(backend, model, self.now)
+    }
+
     /// The settings the row of `child`, proposed by `session`, starts from, as the module
     /// describes.
     ///
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when `session` does not exist.
-    pub fn proposal_start(
+    pub(super) fn proposal_start(
         &self,
         session: &SessionId,
         child: &ProposedChild,
@@ -78,7 +168,7 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when `session` does not exist.
-    pub fn proposal_options(
+    pub(super) fn proposal_options(
         &self,
         session: &SessionId,
         backend: &BackendId,
@@ -122,9 +212,9 @@ impl App {
         let efforts = model
             .and_then(|model| self.cached_efforts(backend, model))
             .map(<[ConfigChoice]>::to_vec);
-        let models_loading = models.is_none() && self.probe_finds_models(backend);
+        let models_loading = models.is_none() && self.probes.finds_models(backend);
         let efforts_loading = efforts.is_none()
-            && model.is_some_and(|model| self.probe_finds_efforts(backend, model));
+            && model.is_some_and(|model| self.probes.finds_efforts(backend, model));
         Ok(ProposalOptions {
             backends,
             models,
@@ -139,7 +229,7 @@ impl App {
     /// the order backend, model, effort: each suggested setting the user did not pick whose
     /// value the row does not have, as `asked for model "opus"`. None for an unknown session.
     #[must_use]
-    pub fn asked_notes(&self, session: &SessionId, child: &ChildChoice) -> Vec<String> {
+    pub(super) fn asked_notes(&self, session: &SessionId, child: &ChildChoice) -> Vec<String> {
         let Ok(options) = self.proposal_options(session, &child.backend, child.model.as_ref())
         else {
             return Vec::new();
@@ -184,7 +274,7 @@ impl App {
     /// The recorded values are compared, never what an attached agent offers, so a proposer
     /// that is not attached after a restart compares the same.
     #[must_use]
-    pub fn inherited(&self, session: &SessionId, child: &ChildChoice) -> Inherited {
+    pub(super) fn inherited(&self, session: &SessionId, child: &ChildChoice) -> Inherited {
         let Ok(proposer) = self.session(session) else {
             return Inherited::default();
         };
@@ -205,7 +295,7 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when `child` does not exist.
-    pub(crate) fn settings_backend(
+    pub(super) fn settings_backend(
         &self,
         child: &SessionId,
         current: &ChildSettings,
@@ -233,7 +323,7 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when `child` does not exist.
-    pub(crate) fn settings_row(
+    pub(super) fn settings_row(
         &self,
         child: &SessionId,
         current: &ChildSettings,
@@ -266,7 +356,7 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when `session` does not exist.
-    pub(crate) fn rules_of(&self, session: &SessionId) -> Result<ProposalRules, AppError> {
+    pub(super) fn rules_of(&self, session: &SessionId) -> Result<ProposalRules, AppError> {
         let project = &self.session(session)?.project;
         Ok(self.proposal_rules(project).unwrap_or_default())
     }
@@ -300,7 +390,7 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when `session` does not exist.
-    pub(crate) fn default_row_backend(
+    pub(super) fn default_row_backend(
         &self,
         session: &SessionId,
         rules: &ProposalRules,
@@ -321,7 +411,7 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when `session` does not exist.
-    pub(crate) fn row_model(
+    pub(super) fn row_model(
         &self,
         session: &SessionId,
         backend: &BackendId,
@@ -355,7 +445,7 @@ impl App {
     /// The effort a row on `backend` running `model` that suggests `suggested` runs at,
     /// following the `proposer`'s effort where given; the agent's default when the model is
     /// reported to offer no efforts.
-    pub(crate) fn row_effort(
+    pub(super) fn row_effort(
         &self,
         backend: &BackendId,
         model: Option<&ConfigValueId>,
@@ -377,3 +467,6 @@ impl App {
             .and_then(|proposer| proposer.effort.clone())
     }
 }
+
+#[cfg(test)]
+mod tests;

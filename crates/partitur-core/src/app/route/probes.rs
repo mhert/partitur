@@ -7,7 +7,7 @@
 use crate::app::probes::{ModelDemand, ProbeEffect, Wanted};
 use crate::app::{App, AppError};
 use crate::backend::{BackendEvent, SessionSetup};
-use crate::ids::{BackendId, ConfigValueId, SessionId};
+use crate::ids::{BackendId, SessionId};
 use crate::session::Scope;
 use crate::tool_call::ToolRole;
 
@@ -57,22 +57,6 @@ impl App {
         let effects = self.probes.event(event, now)?;
         self.perform_probes(effects);
         Ok(())
-    }
-
-    /// Whether `backend`'s probe is finding its models, as [the module](crate::app::probes)
-    /// describes.
-    pub(in crate::app) fn probe_finds_models(&self, backend: &BackendId) -> bool {
-        self.probes.finds_models(backend)
-    }
-
-    /// Whether `backend`'s probe is finding the efforts of `model`, as
-    /// [the module](crate::app::probes) describes.
-    pub(in crate::app) fn probe_finds_efforts(
-        &self,
-        backend: &BackendId,
-        model: &ConfigValueId,
-    ) -> bool {
-        self.probes.finds_efforts(backend, model)
     }
 
     /// Performs each effect of the probes on the backend, in order: a create of a session with

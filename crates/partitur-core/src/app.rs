@@ -176,7 +176,7 @@ use crate::orchestrator::{
 use crate::peers::{session_started_prompt, sibling_note};
 use crate::project::{Project, rescan};
 use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
-use crate::proposal_settings::{ProposalRules, Suggested};
+use crate::proposal_settings::Suggested;
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
 use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
@@ -3768,20 +3768,6 @@ impl App {
         self.tool_notes.replace(notes);
     }
 
-    /// The backends and models `project` allows a proposal to suggest.
-    ///
-    /// # Errors
-    ///
-    /// Returns the reason when the project's settings cannot be read or name a backend that is
-    /// not configured.
-    pub(crate) fn proposal_rules(&self, project: &ProjectId) -> Result<ProposalRules, String> {
-        let settings = self
-            .project_settings(project)
-            .map_err(|error| error.to_string())?;
-        ProposalRules::new(&settings.project, self.settings.backends())
-            .map_err(|error| error.to_string())
-    }
-
     /// Why a proposal in `project` may not suggest `suggested`, whose model is meant for
     /// `default` unless it names an allowed backend; `None` when it may, or when the project's
     /// rules cannot be read (the proposal's card then shows why).
@@ -3810,7 +3796,8 @@ impl App {
         children: &[ProposedChild],
     ) -> Result<Option<String>, AppError> {
         let project = &self.session(proposer)?.project;
-        let default = self.default_row_backend(proposer, &self.rules_of(proposer)?)?;
+        let query = self.proposal_query();
+        let default = query.default_row_backend(proposer, &query.rules_of(proposer)?)?;
         Ok(children
             .iter()
             .find_map(|child| self.refused_suggestion(project, &default, &child.suggested)))
@@ -3863,22 +3850,6 @@ impl App {
 }
 
 impl App {
-    /// The backend the children of the orchestrator `session` run on, and the one a session
-    /// `session` proposes runs on unless it suggests another: its own when it is configured,
-    /// else the default.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when no such session exists.
-    fn child_backend(&self, session: &SessionId) -> Result<BackendId, AppError> {
-        let backend = &self.session(session)?.backend;
-        if self.is_configured(backend) {
-            Ok(backend.clone())
-        } else {
-            Ok(self.settings.default_backend().clone())
-        }
-    }
-
     /// Fails unless the session is live and its loaded transcript has the undecided proposal
     /// `proposal`, of a split or of settings.
     ///
