@@ -1283,8 +1283,16 @@ impl crate::StoreQueue for LoggingQueue {
 /// A [`family`] whose app's store queue logs the commands it is sent, with the log; the log
 /// holds what the family's setup sent, so a test takes it before it acts.
 pub(crate) fn logging_family() -> (Family, QueueLog) {
-    let store = MemoryStore::new();
     let (backends, default) = single_claude();
+    logging_family_with(backends, default)
+}
+
+/// [`logging_family`] over `backends`, `default` among them.
+pub(crate) fn logging_family_with(
+    backends: Vec<BackendInfo>,
+    default: BackendId,
+) -> (Family, QueueLog) {
+    let store = MemoryStore::new();
     let backend = RecordingBackend::new();
     let git = MemoryGit::new();
     let files = MemoryFiles::on_disk().with_settings_from(store.clone());

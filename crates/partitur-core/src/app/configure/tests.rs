@@ -43,7 +43,7 @@ use crate::workflow::Decider;
 /// An open project whose app knows the backends `claude` and `work`, with an attached
 /// orchestrator and an attached, idle child of it in `api` on `claude`.
 struct Family {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     fixture: Fixture,
     project: ProjectId,
     parent: SessionId,
@@ -70,7 +70,7 @@ fn family_on(store: MemoryStore) -> Family {
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
     Family {
-        _dir: dir,
+        dir,
         fixture,
         project,
         parent,
@@ -2249,9 +2249,7 @@ fn rejecting_a_settings_proposal_beside_an_undecided_proposal_of_children_keeps_
 
 /// The app of `family` started anew over its store; the folder of the project goes with it.
 fn restarted(family: Family) -> (Fixture, tempfile::TempDir) {
-    let Family {
-        _dir: dir, fixture, ..
-    } = family;
+    let Family { dir, fixture, .. } = family;
     let backends = ["claude", "work"]
         .into_iter()
         .map(|name| BackendInfo {
@@ -2428,4 +2426,1806 @@ fn deleting_a_family_forgets_the_line_of_applied_settings_its_child_kept() {
     assert!(!family.fixture.app.holds_anything_for(&child));
     assert!(!family.fixture.app.holds_anything_for(&parent));
     assert_eq!(prompts(&family.fixture.backend, &parent).len(), before);
+}
+
+// What the move of the settings card and of applying settings could change: the order of
+// the checks of an approval, the order of the effects of applying, and the conditions that
+// decide between them.
+
+/// [`with_options`] with a second attached child `web` in `web` whose agent reported the
+/// options of `sonnet`, and a proposal of settings for both children that suggests `opus`.
+fn with_two_children() -> (Family, SessionId, ProposalId) {
+    let mut family = with_options();
+    let (project, parent, child) = (
+        family.project.clone(),
+        family.parent.clone(),
+        family.child.clone(),
+    );
+    let web = attached_child(&mut family.fixture, &project, &parent, "web", "Web page");
+    send(
+        &mut family.fixture,
+        &web,
+        AgentUpdate::ConfigOptions(agent_options("sonnet")),
+    );
+    let id = propose(
+        &mut family,
+        vec![
+            (&child, wish(None, Some("opus"), None)),
+            (&web, wish(None, Some("opus"), None)),
+        ],
+    );
+    (family, web, id)
+}
+
+fn approve(
+    family: &mut Family,
+    id: &ProposalId,
+    rows: Vec<(SessionId, ChildSettings)>,
+) -> Result<Vec<ConfiguredChild>, AppError> {
+    let parent = family.parent.clone();
+    family
+        .fixture
+        .app
+        .approve_settings(parent, id.clone(), rows)
+}
+
+/// The reason an approval was refused as invalid children.
+fn invalid_children(result: Result<Vec<ConfiguredChild>, AppError>) -> String {
+    match result {
+        Err(AppError::InvalidChildren(reason)) => reason,
+        other => panic!("not refused as invalid children: {other:?}"),
+    }
+}
+
+#[test]
+fn approving_answers_an_unknown_orchestrator_before_anything_else() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    let stranger = SessionId::new();
+
+    let refused = family.fixture.app.approve_settings(
+        stranger.clone(),
+        ProposalId::new(),
+        vec![(child, settings("gone", None, None))],
+    );
+
+    assert!(matches!(refused, Err(AppError::UnknownSession(unknown)) if unknown == stranger));
+}
+
+#[test]
+fn approving_refuses_an_archived_orchestrator_before_the_proposal_and_the_rows() {
+    let mut family = with_options();
+    let parent = family.parent.clone();
+    family
+        .fixture
+        .app
+        .change_session(parent.clone(), |archived| {
+            archived.archived = Some(Archived { at: 9 });
+        })
+        .unwrap();
+
+    let refused =
+        family
+            .fixture
+            .app
+            .approve_settings(parent.clone(), ProposalId::new(), Vec::new());
+
+    assert!(matches!(refused, Err(AppError::Archived(archived)) if archived == parent));
+}
+
+#[test]
+fn approving_refuses_an_unknown_proposal_before_looking_at_the_rows() {
+    let mut family = with_options();
+    let parent = family.parent.clone();
+    let unknown = ProposalId::new();
+
+    let refused = family
+        .fixture
+        .app
+        .approve_settings(parent, unknown.clone(), Vec::new());
+
+    assert!(matches!(refused, Err(AppError::UnknownProposal(refused)) if refused == unknown));
+}
+
+#[test]
+fn approving_refuses_a_child_the_proposal_does_not_name_before_anything_else_about_it() {
+    let (mut family, web, id) = with_two_children();
+    let child = family.child.clone();
+    let stranger = SessionId::new();
+    let other = propose_another(&mut family, vec![(&child, wish(None, None, None))]);
+    family
+        .fixture
+        .app
+        .change_session(web.clone(), |archived| {
+            archived.archived = Some(Archived { at: 9 });
+        })
+        .unwrap();
+
+    // Not a session at all, on a backend that is not configured.
+    let unknown = invalid_children(approve(
+        &mut family,
+        &other,
+        vec![(stranger.clone(), settings("gone", None, None))],
+    ));
+    // An archived session of the project, on a backend that is not configured.
+    let archived = invalid_children(approve(
+        &mut family,
+        &other,
+        vec![(web.clone(), settings("gone", None, None))],
+    ));
+
+    assert_eq!(unknown, format!("{stranger} is not in the proposal"));
+    assert_eq!(archived, format!("{web} is not in the proposal"));
+    assert_eq!(settings_decision(&family, &id), None);
+}
+
+#[test]
+fn approving_names_a_child_twice_before_checking_the_backend_of_its_second_row() {
+    let (mut family, _, id) = with_two_children();
+    let child = family.child.clone();
+
+    let refused = invalid_children(approve(
+        &mut family,
+        &id,
+        vec![
+            (child.clone(), settings("claude", Some("opus"), None)),
+            (child.clone(), settings("gone", None, None)),
+        ],
+    ));
+
+    assert_eq!(refused, format!("{child} is named twice"));
+    assert!(set_configs(&family).is_empty());
+}
+
+#[test]
+fn approving_refuses_an_unknown_child_of_the_proposal_before_its_backend() {
+    let mut family = family();
+    let child = family.child.clone();
+    let id = propose(&mut family, vec![(&child, wish(None, None, None))]);
+    let kept = family
+        .fixture
+        .app
+        .sessions
+        .all()
+        .iter()
+        .filter(|kept| kept.id != child)
+        .cloned()
+        .collect();
+    family.fixture.app.sessions.replace(kept);
+
+    let refused = approve(
+        &mut family,
+        &id,
+        vec![(child.clone(), settings("gone", None, None))],
+    );
+
+    assert!(matches!(refused, Err(AppError::UnknownSession(unknown)) if unknown == child));
+}
+
+#[test]
+fn approving_refuses_an_archived_child_before_its_backend() {
+    let (mut family, web, id) = with_two_children();
+    family
+        .fixture
+        .app
+        .change_session(web.clone(), |archived| {
+            archived.archived = Some(Archived { at: 9 });
+        })
+        .unwrap();
+
+    let refused = approve(
+        &mut family,
+        &id,
+        vec![(web.clone(), settings("gone", None, None))],
+    );
+
+    assert!(matches!(refused, Err(AppError::Archived(archived)) if archived == web));
+}
+
+#[test]
+fn approving_checks_the_rows_one_after_the_other() {
+    let (mut family, _, id) = with_two_children();
+    let (child, stranger) = (family.child.clone(), SessionId::new());
+    let gone = settings("gone", None, None);
+
+    let backend_first = approve(
+        &mut family,
+        &id,
+        vec![
+            (child.clone(), gone.clone()),
+            (stranger.clone(), gone.clone()),
+        ],
+    );
+    let stranger_first = approve(
+        &mut family,
+        &id,
+        vec![(stranger.clone(), gone.clone()), (child.clone(), gone)],
+    );
+
+    assert!(
+        matches!(backend_first, Err(AppError::UnknownBackend(gone)) if gone == backend_id("gone"))
+    );
+    assert_eq!(
+        invalid_children(stranger_first),
+        format!("{stranger} is not in the proposal")
+    );
+}
+
+#[test]
+fn a_row_that_fails_its_check_leaves_the_rows_before_it_unapplied() {
+    type Break = fn(&mut Family, &SessionId) -> Vec<(SessionId, ChildSettings)>;
+    let opus = settings("claude", Some("opus"), None);
+    let breaks: [Break; 3] = [
+        |_, web| vec![(web.clone(), settings("gone", None, None))],
+        |family, web| {
+            family
+                .fixture
+                .app
+                .change_session(web.clone(), |archived| {
+                    archived.archived = Some(Archived { at: 9 });
+                })
+                .unwrap();
+            vec![(web.clone(), settings("claude", Some("opus"), None))]
+        },
+        |family, _| vec![(family.child.clone(), settings("claude", Some("opus"), None))],
+    ];
+    for broken in breaks {
+        let (mut family, web, id) = with_two_children();
+        let child = family.child.clone();
+        let mut rows = vec![(child.clone(), opus.clone())];
+        rows.extend(broken(&mut family, &web));
+
+        let refused = approve(&mut family, &id, rows);
+
+        assert!(refused.is_err());
+        assert!(set_configs(&family).is_empty());
+        let session = family.fixture.app.session(&child).unwrap();
+        assert_eq!(session.model, Some(value("sonnet")));
+        assert_eq!(settings_decision(&family, &id), None);
+        assert!(family.fixture.app.awaits_decision(&family.parent));
+    }
+}
+
+#[test]
+fn a_row_that_keeps_a_backend_no_longer_configured_needs_no_configured_backend() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |moved| {
+            moved.backend = backend_id("gone");
+        })
+        .unwrap();
+    let id = propose(&mut family, vec![(&child, wish(None, Some("opus"), None))]);
+
+    let configured = approve(
+        &mut family,
+        &id,
+        vec![(child.clone(), settings("gone", Some("opus"), Some("high")))],
+    )
+    .unwrap();
+
+    assert_eq!(configured[0].outcome, ConfigOutcome::Applied);
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.backend, backend_id("gone"));
+    assert_eq!(session.model, Some(value("opus")));
+}
+
+#[test]
+fn a_row_equal_to_the_pending_settings_is_unchanged_and_one_equal_to_the_record_is_not() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    let pending = settings("claude", Some("haiku"), Some("high"));
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |waiting| {
+            waiting.pending_settings = Some(pending.clone());
+        })
+        .unwrap();
+    let first = propose(&mut family, vec![(&child, wish(None, None, None))]);
+    let second = propose_another(&mut family, vec![(&child, wish(None, None, None))]);
+
+    let unchanged = approve(&mut family, &first, vec![(child.clone(), pending.clone())]).unwrap();
+
+    assert_eq!(unchanged[0].outcome, ConfigOutcome::Unchanged);
+    assert!(set_configs(&family).is_empty());
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.pending_settings, Some(pending));
+    assert_eq!(session.model, Some(value("sonnet")));
+
+    let own = settings("claude", Some("sonnet"), Some("high"));
+    let applied = approve(&mut family, &second, vec![(child.clone(), own)]).unwrap();
+
+    assert_eq!(applied[0].outcome, ConfigOutcome::Applied);
+    assert!(set_configs(&family).is_empty());
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.pending_settings, None);
+    assert_eq!(session.model, Some(value("sonnet")));
+}
+
+#[test]
+fn an_error_applying_the_second_row_leaves_the_first_applied_and_the_proposal_undecided() {
+    let (mut family, web, id) = with_two_children();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let opus = settings("claude", Some("opus"), Some("high"));
+    let woken = prompts(&family.fixture.backend, &parent).len();
+    // The first row's model change goes out; the second row's does not.
+    family.fixture.backend.fail_call_after(1);
+
+    let failed = approve(
+        &mut family,
+        &id,
+        vec![(child.clone(), opus.clone()), (web.clone(), opus)],
+    );
+
+    assert!(matches!(failed, Err(AppError::Backend(_))), "{failed:?}");
+    let app = &family.fixture.app;
+    assert_eq!(app.session(&child).unwrap().model, Some(value("opus")));
+    assert_eq!(app.session(&web).unwrap().model, Some(value("sonnet")));
+    assert_eq!(settings_decision(&family, &id), None);
+    assert!(app.awaits_decision(&parent));
+    assert_eq!(prompts(&family.fixture.backend, &parent).len(), woken);
+}
+
+#[test]
+fn a_child_whose_permission_request_outlasted_its_turn_keeps_approved_settings_pending() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    let id = propose(&mut family, vec![(&child, wish(None, Some("opus"), None))]);
+    orchestrate(&mut family.fixture, &child);
+    send(&mut family.fixture, &child, read_request());
+    end_with(&mut family.fixture, &child, "Endpoint added.");
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+    let opus = settings("claude", Some("opus"), Some("high"));
+
+    let configured = approve(&mut family, &id, vec![(child.clone(), opus.clone())]).unwrap();
+
+    assert_eq!(configured[0].outcome, ConfigOutcome::AfterTurn);
+    assert!(set_configs(&family).is_empty());
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.pending_settings, Some(opus));
+}
+
+/// [`family`] whose app's store queue logs the commands it is sent, with the log taken empty.
+fn logging() -> (Family, crate::app::test_support::QueueLog) {
+    let backends = ["claude", "work"]
+        .into_iter()
+        .map(|name| BackendInfo {
+            id: backend_id(name),
+            name: name.into(),
+            command: format!("agent-{name}"),
+        })
+        .collect();
+    let (made, log) = crate::app::test_support::logging_family_with(backends, backend_id("claude"));
+    let family = Family {
+        dir: made.dir,
+        fixture: made.fixture,
+        project: made.project,
+        parent: made.parent,
+        child: made.child,
+    };
+    log.take();
+    (family, log)
+}
+
+/// Opens a review of `session`, reviewed after each unit.
+fn open_review_of(family: &mut Family, session: &SessionId) {
+    let review = OpenReview {
+        id: ReviewId::new(),
+        from: "base".into(),
+        to: "h1".into(),
+        summary: "Adds the endpoint".into(),
+        requested_at: 0,
+        rewritten: false,
+    };
+    family
+        .fixture
+        .app
+        .change_session(session.clone(), |reviewed| {
+            reviewed.review = ReviewMode::EachUnit;
+            let mut state = ReviewState::started("base".into());
+            state.open(review);
+            reviewed.review_state = Some(state);
+        })
+        .unwrap();
+}
+
+fn records_of(family: &Family, session: &SessionId) -> Vec<TranscriptRecord> {
+    family
+        .fixture
+        .store
+        .load_records(family.project.clone(), session.clone())
+        .unwrap()
+}
+
+#[test]
+fn approving_applies_every_row_before_it_records_the_decision() {
+    let (mut family, log) = logging();
+    let (child, project, parent) = (
+        family.child.clone(),
+        family.project.clone(),
+        family.parent.clone(),
+    );
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::ConfigOptions(agent_options("sonnet")),
+    );
+    let web = attached_child(&mut family.fixture, &project, &parent, "web", "Web page");
+    let id = propose(
+        &mut family,
+        vec![
+            (&child, wish(None, Some("opus"), None)),
+            (&web, wish(None, None, None)),
+        ],
+    );
+    log.take();
+
+    approve(
+        &mut family,
+        &id,
+        vec![
+            (child, settings("claude", Some("opus"), Some("high"))),
+            (web, settings("work", Some("gpt"), None)),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        log.take(),
+        [
+            "save sessions",
+            "save sessions",
+            "save sessions",
+            "save sessions",
+            "append ProposalDecided",
+            "append PartiturPrompt",
+            "save sessions"
+        ]
+    );
+}
+
+#[test]
+fn an_unconfigured_new_backend_is_refused_before_the_review_changes() {
+    let (mut family, log) = logging();
+    let child = family.child.clone();
+    let saves = family.fixture.store.session_saves(&family.project);
+    log.take();
+
+    let refused = family.fixture.app.apply_settings(
+        &child,
+        ChildSettings {
+            review: ReviewMode::EachUnit,
+            ..settings("gone", Some("opus"), None)
+        },
+    );
+
+    assert!(matches!(refused, Err(AppError::UnknownBackend(gone)) if gone == backend_id("gone")));
+    assert!(log.take().is_empty());
+    assert_eq!(family.fixture.store.session_saves(&family.project), saves);
+    assert_eq!(family.fixture.git.calls(), []);
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.review, ReviewMode::None);
+    assert!(!session.review_note);
+    assert_eq!(session.model, None);
+}
+
+#[test]
+fn a_child_without_agent_has_its_review_closed_before_the_notice_and_the_record() {
+    let (mut family, log) = logging();
+    let child = family.child.clone();
+    finish(&mut family.fixture, &child, "Done.");
+    open_review_of(&mut family, &child);
+    family.fixture.app.forget_session(&child);
+    log.take();
+
+    apply(&mut family, settings("work", Some("opus"), None));
+
+    assert_eq!(
+        log.take(),
+        [
+            "append ReviewClosed",
+            "save sessions",
+            "save sessions",
+            "append Notice",
+            "save sessions"
+        ]
+    );
+}
+
+#[test]
+fn a_child_with_an_agent_has_its_review_closed_before_the_backend_switches() {
+    let (mut family, log) = logging();
+    let child = family.child.clone();
+    finish(&mut family.fixture, &child, "Done.");
+    open_review_of(&mut family, &child);
+    log.take();
+
+    apply(&mut family, settings("work", Some("opus"), None));
+
+    let log = log.take();
+    assert_eq!(&log[..2], ["append ReviewClosed", "save sessions"]);
+    assert_eq!(log[3], "append Notice");
+    assert!(matches!(
+        family.fixture.backend.calls().last(),
+        Some(Call::NewSession { backend, .. }) if *backend == backend_id("work")
+    ));
+}
+
+#[test]
+fn a_child_without_agent_and_without_history_gets_no_switch_notice() {
+    let mut family = family();
+    let child = family.child.clone();
+    family.fixture.app.forget_session(&child);
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |stale| {
+            stale.backend_session = Some(BackendSessionId::new("old"));
+            stale.instructions_injected = true;
+        })
+        .unwrap();
+
+    apply(&mut family, settings("work", Some("opus"), Some("high")));
+
+    assert!(
+        !records_of(&family, &child)
+            .iter()
+            .any(|record| matches!(record, TranscriptRecord::Notice(_)))
+    );
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.backend_session, None);
+    assert!(!session.instructions_injected);
+}
+
+#[test]
+fn a_switched_child_runs_the_model_and_effort_of_the_new_settings() {
+    let mut family = family();
+    let child = family.child.clone();
+
+    apply(&mut family, settings("work", Some("opus"), Some("high")));
+
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.backend, backend_id("work"));
+    assert_eq!(session.model, Some(value("opus")));
+    assert_eq!(session.effort, Some(value("high")));
+}
+
+#[test]
+fn applying_drops_the_pending_settings_on_every_branch() {
+    let pending = settings("claude", Some("haiku"), None);
+    for (applied, attached) in [
+        (settings("claude", Some("opus"), None), true),
+        (settings("work", None, None), true),
+        (settings("work", None, None), false),
+    ] {
+        let mut family = with_options();
+        let child = family.child.clone();
+        if !attached {
+            family.fixture.app.forget_session(&child);
+        }
+        family
+            .fixture
+            .app
+            .change_session(child.clone(), |waiting| {
+                waiting.pending_settings = Some(pending.clone());
+            })
+            .unwrap();
+
+        apply(&mut family, applied);
+
+        let session = family.fixture.app.session(&child).unwrap();
+        assert_eq!(session.pending_settings, None);
+    }
+}
+
+#[test]
+fn a_switched_child_keeps_its_status_only_where_it_still_waits_for_you() {
+    let waiting = |prepare: fn(&mut Family)| {
+        let mut family = family();
+        let child = family.child.clone();
+        prepare(&mut family);
+        family
+            .fixture
+            .app
+            .set_status(child.clone(), Status::WaitingForYou)
+            .unwrap();
+        apply(
+            &mut family,
+            ChildSettings {
+                review: ReviewMode::EachUnit,
+                ..settings("work", None, None)
+            },
+        );
+        status(&family.fixture.app, &child)
+    };
+
+    let nothing = waiting(|_| {});
+    let question = waiting(|family| {
+        family
+            .fixture
+            .app
+            .change_session(family.child.clone(), |asked| {
+                asked.question = Some(QuestionId::new());
+            })
+            .unwrap();
+    });
+    let review = waiting(|family| {
+        let child = family.child.clone();
+        open_review_of(family, &child);
+    });
+
+    // The review mode of the settings is the one the child runs, so the review stays open.
+    assert_eq!(nothing, Status::Idle);
+    assert_eq!(question, Status::WaitingForYou);
+    assert_eq!(review, Status::WaitingForYou);
+}
+
+#[test]
+fn a_switched_child_with_an_undecided_proposal_keeps_waiting() {
+    let mut family = family();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    propose(&mut family, vec![(&child, wish(None, None, None))]);
+    family
+        .fixture
+        .app
+        .set_status(parent.clone(), Status::WaitingForYou)
+        .unwrap();
+
+    family
+        .fixture
+        .app
+        .apply_settings(&parent, settings("work", None, None))
+        .unwrap();
+
+    let app = &family.fixture.app;
+    assert_eq!(app.session(&parent).unwrap().backend, backend_id("work"));
+    assert_eq!(status(app, &parent), Status::WaitingForYou);
+}
+
+#[test]
+fn a_switched_interrupted_child_is_idle_and_a_switched_idle_one_stays_so() {
+    for before in [Status::Interrupted, Status::Idle] {
+        let mut family = family();
+        let child = family.child.clone();
+        family
+            .fixture
+            .app
+            .set_status(child.clone(), before)
+            .unwrap();
+
+        apply(&mut family, settings("work", None, None));
+
+        assert_eq!(status(&family.fixture.app, &child), Status::Idle);
+    }
+}
+
+#[test]
+fn turning_review_off_without_an_open_review_closes_none_and_releases_nothing() {
+    let mut family = family();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    // A turn stopped for its orchestrator leaves a queued follow-up that nothing drains.
+    orchestrate(&mut family.fixture, &child);
+    call_send_to_child(&mut family.fixture, &parent, &child, "Also add tests").unwrap();
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |reviewed| {
+            reviewed.review = ReviewMode::EachUnit;
+            reviewed.review_state = Some(ReviewState::started("base".into()));
+        })
+        .unwrap();
+    family.fixture.app.stop_children(&parent).unwrap();
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::Cancelled),
+    );
+    assert_eq!(deferred(&family.fixture.app, &child), 1);
+    let sent = prompts(&family.fixture.backend, &child).len();
+
+    apply(&mut family, settings("claude", None, None));
+
+    assert!(
+        !records_of(&family, &child)
+            .iter()
+            .any(|record| matches!(record, TranscriptRecord::ReviewClosed { .. }))
+    );
+    assert_eq!(family.fixture.git.calls(), []);
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.review, ReviewMode::None);
+    assert!(session.review_note);
+    assert_eq!(deferred(&family.fixture.app, &child), 1);
+    assert_eq!(prompts(&family.fixture.backend, &child).len(), sent);
+}
+
+#[test]
+fn turning_review_off_with_no_review_state_reads_no_commit() {
+    let mut family = family();
+    let child = family.child.clone();
+    family
+        .fixture
+        .app
+        .change_session(child, |reviewed| reviewed.review = ReviewMode::EachUnit)
+        .unwrap();
+
+    apply(&mut family, settings("claude", None, None));
+
+    assert_eq!(family.fixture.git.calls(), []);
+}
+
+#[test]
+fn changing_the_review_mode_keeps_an_open_review_and_the_wait_for_it() {
+    let mut family = waiting_at_review();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    call_send_to_child(&mut family.fixture, &parent, &child, "Also add tests").unwrap();
+    let sent = prompts(&family.fixture.backend, &child).len();
+
+    apply(
+        &mut family,
+        ChildSettings {
+            review: ReviewMode::AtEnd,
+            ..settings("claude", None, None)
+        },
+    );
+
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.review, ReviewMode::AtEnd);
+    assert!(session.review_note);
+    assert!(session.review_state.as_ref().unwrap().open.is_some());
+    assert!(
+        !records_of(&family, &child)
+            .iter()
+            .any(|record| matches!(record, TranscriptRecord::ReviewClosed { .. }))
+    );
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+    assert_eq!(deferred(&family.fixture.app, &child), 1);
+    assert_eq!(prompts(&family.fixture.backend, &child).len(), sent);
+}
+
+#[test]
+fn the_same_review_mode_sets_no_note_and_leaves_an_open_review() {
+    let mut family = waiting_at_review();
+    let child = family.child.clone();
+
+    apply(
+        &mut family,
+        ChildSettings {
+            review: ReviewMode::EachUnit,
+            ..settings("claude", Some("opus"), None)
+        },
+    );
+
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.model, Some(value("opus")));
+    assert!(!session.review_note);
+    assert!(session.review_state.as_ref().unwrap().open.is_some());
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+}
+
+#[test]
+fn a_start_commit_git_refuses_is_noted_and_no_error() {
+    let (mut family, log) = logging();
+    let child = family.child.clone();
+    family.fixture.git.refuse_next_request();
+    log.take();
+
+    let outcome = family.fixture.app.apply_settings(
+        &child,
+        ChildSettings {
+            review: ReviewMode::EachUnit,
+            ..settings("claude", None, None)
+        },
+    );
+
+    assert_eq!(outcome.unwrap(), ConfigOutcome::Applied);
+    assert_eq!(
+        log.take(),
+        ["save sessions", "append Notice", "save sessions"]
+    );
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.review, ReviewMode::EachUnit);
+    assert!(session.review_note);
+    let records = records_of(&family, &child);
+    assert!(matches!(
+        records.last(),
+        Some(TranscriptRecord::Notice(note)) if note.starts_with("could not read the start commit: ")
+    ));
+}
+
+#[test]
+fn a_new_effort_alone_is_sent_and_the_model_is_not() {
+    let mut family = with_options();
+
+    apply(&mut family, settings("claude", Some("sonnet"), Some("low")));
+
+    assert_eq!(
+        set_configs(&family),
+        [(ConfigId::new("effort"), value("low"))]
+    );
+    let child = family.fixture.app.session(&family.child).unwrap();
+    assert_eq!(child.effort, Some(value("low")));
+}
+
+#[test]
+fn a_model_left_to_the_agent_sends_no_model_and_the_new_effort_goes_out() {
+    let mut family = with_options();
+
+    apply(&mut family, settings("claude", None, Some("low")));
+
+    assert_eq!(
+        set_configs(&family),
+        [(ConfigId::new("effort"), value("low"))]
+    );
+    let child = family.fixture.app.session(&family.child).unwrap();
+    assert_eq!(
+        (child.model.clone(), child.effort.clone()),
+        (None, Some(value("low")))
+    );
+}
+
+#[test]
+fn an_effort_left_to_the_agent_sends_nothing_and_is_recorded() {
+    let mut family = with_options();
+
+    apply(&mut family, settings("claude", Some("sonnet"), None));
+
+    assert!(set_configs(&family).is_empty());
+    let child = family.fixture.app.session(&family.child).unwrap();
+    assert_eq!(child.effort, None);
+}
+
+#[test]
+fn a_new_model_alone_makes_the_effort_wait_for_nothing() {
+    let mut family = with_options();
+    let child = family.child.clone();
+
+    apply(&mut family, settings("claude", Some("opus"), Some("high")));
+
+    assert!(!family.fixture.app.effort_pending(&child));
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::ConfigOptions(agent_options("opus")),
+    );
+    assert_eq!(
+        set_configs(&family),
+        [(ConfigId::new("model"), value("opus"))]
+    );
+}
+
+#[test]
+fn a_model_without_an_option_to_set_lets_the_new_effort_go_out_at_once() {
+    let mut family = family();
+    let child = family.child.clone();
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::ConfigOptions(vec![crate::app::test_support::effort(
+            "high",
+            &["low", "high"],
+        )]),
+    );
+
+    apply(&mut family, settings("claude", Some("opus"), Some("low")));
+
+    assert_eq!(
+        set_configs(&family),
+        [(ConfigId::new("effort"), value("low"))]
+    );
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.model, Some(value("opus")));
+    assert_eq!(session.effort, Some(value("low")));
+}
+
+#[test]
+fn a_command_the_backend_cannot_queue_leaves_the_record_as_it_was() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    family.fixture.backend.fail_next_call();
+
+    let failed = family
+        .fixture
+        .app
+        .apply_settings(&child, settings("claude", Some("opus"), Some("low")));
+
+    assert!(matches!(failed, Err(AppError::Backend(_))), "{failed:?}");
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.model, Some(value("sonnet")));
+    assert_eq!(session.effort, Some(value("high")));
+    assert_eq!(set_configs(&family).len(), 1);
+}
+
+#[test]
+fn a_child_whose_agent_is_not_attached_gets_model_and_effort_recorded_only() {
+    let mut family = family();
+    let parent = family.child.clone();
+    let (starting, _) = unattached_child(&mut family.fixture, &family.project, &parent);
+    let idle = family.child.clone();
+    family.fixture.app.forget_session(&idle);
+    let calls = family.fixture.backend.calls().len();
+
+    let recorded = apply(&mut family, settings("claude", Some("opus"), Some("low")));
+    family.child = starting.clone();
+    let applied = apply(&mut family, settings("claude", Some("opus"), Some("low")));
+
+    assert_eq!(recorded, ConfigOutcome::Recorded);
+    assert_eq!(applied, ConfigOutcome::Applied);
+    assert_eq!(family.fixture.backend.calls().len(), calls);
+    for session in [idle, starting] {
+        let session = family.fixture.app.session(&session).unwrap();
+        assert_eq!(session.model, Some(value("opus")));
+        assert_eq!(session.effort, Some(value("low")));
+    }
+}
+
+#[test]
+fn superseding_the_review_of_a_child_with_an_undecided_proposal_keeps_it_waiting() {
+    let mut family = family();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    propose(&mut family, vec![(&child, wish(None, None, None))]);
+    open_review_of(&mut family, &parent);
+    family
+        .fixture
+        .app
+        .set_status(parent.clone(), Status::WaitingForYou)
+        .unwrap();
+
+    family
+        .fixture
+        .app
+        .apply_settings(&parent, settings("claude", None, None))
+        .unwrap();
+
+    let app = &family.fixture.app;
+    assert_eq!(app.session(&parent).unwrap().review, ReviewMode::None);
+    assert!(app.review_open(&parent).is_none());
+    assert_eq!(status(app, &parent), Status::WaitingForYou);
+}
+
+#[test]
+fn settings_that_fail_at_the_turns_end_for_another_reason_are_dropped_with_its_text() {
+    let (mut family, log) = logging();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::ConfigOptions(agent_options("sonnet")),
+    );
+    orchestrate(&mut family.fixture, &child);
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |pending| {
+            pending.pending_settings = Some(settings("claude", Some("opus"), Some("high")));
+        })
+        .unwrap();
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::AgentText("Endpoint added.".into()),
+    );
+    family.fixture.backend.fail_next_call();
+    log.take();
+
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+
+    let why = AppError::Backend(crate::backend::BackendError::Unavailable(
+        "recording backend".into(),
+    ));
+    let notice = TranscriptRecord::Notice(format!("settings not applied: {why}"));
+    assert_eq!(records_of(&family, &child).last(), Some(&notice));
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.pending_settings, None);
+    assert_eq!(session.model, Some(value("sonnet")));
+    // The notice goes in the transcript before the pending settings leave the record.
+    assert_eq!(
+        log.take()[..5],
+        [
+            "append TurnEnded",
+            "save sessions",
+            "append Notice",
+            "save sessions",
+            "append ChildResult"
+        ]
+    );
+    let result = last_prompt(&family.fixture.backend, &parent);
+    assert!(result.ends_with("Endpoint added."), "{result}");
+    assert!(!result.contains("settings applied"), "{result}");
+}
+
+#[test]
+fn every_sessions_pending_settings_apply_at_load_and_a_failing_one_stops_no_other() {
+    for failing_first in [true, false] {
+        let store = MemoryStore::new();
+        let mut family = family_on(store.clone());
+        let (project, parent, child) = (
+            family.project.clone(),
+            family.parent.clone(),
+            family.child.clone(),
+        );
+        let web = attached_child(&mut family.fixture, &project, &parent, "web", "Web page");
+        // Only `claude` is configured when the app loads again.
+        let (gone, work) = (
+            settings("work", None, None),
+            settings("claude", Some("opus"), None),
+        );
+        let (for_child, for_web) = if failing_first {
+            (gone, work.clone())
+        } else {
+            (work.clone(), gone)
+        };
+        for (session, pending) in [(&child, for_child), (&web, for_web)] {
+            family
+                .fixture
+                .app
+                .change_session(session.clone(), |waiting| {
+                    waiting.pending_settings = Some(pending);
+                })
+                .unwrap();
+        }
+
+        let backend = RecordingBackend::new();
+        let app = app_on(&store, &backend);
+
+        let (applied, dropped) = if failing_first {
+            (&web, &child)
+        } else {
+            (&child, &web)
+        };
+        let session = app.session(applied).unwrap();
+        assert_eq!(session.model, Some(value("opus")));
+        assert_eq!(session.pending_settings, None);
+        assert_eq!(saved(&store, &project, applied).model, Some(value("opus")));
+        assert_eq!(saved(&store, &project, applied).pending_settings, None);
+        let session = app.session(dropped).unwrap();
+        assert_eq!(session.backend, backend_id("claude"));
+        assert_eq!(session.model, None);
+        assert_eq!(session.pending_settings, None);
+        assert_eq!(saved(&store, &project, dropped).pending_settings, None);
+    }
+}
+
+#[test]
+fn a_row_of_a_child_in_a_turn_says_so_and_nothing_on_it_is_picked() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(
+        &mut family,
+        vec![(
+            &child,
+            Suggested {
+                review: Some(ReviewMode::AtEnd),
+                ..Suggested::default()
+            },
+        )],
+    );
+    orchestrate(&mut family.fixture, &child);
+
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+
+    assert!(rows[0].in_turn);
+    assert!(!rows[0].pending);
+    assert_eq!(rows[0].picked, Picked::default());
+    assert!(!rows[0].review_picked);
+    assert_eq!(rows[0].settings.review, ReviewMode::AtEnd);
+    assert_eq!(rows[0].current.review, ReviewMode::None);
+}
+
+#[test]
+fn a_row_whose_child_is_in_a_turn_by_a_waiting_permission_request_says_so() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(None, None, None))]);
+    orchestrate(&mut family.fixture, &child);
+    send(&mut family.fixture, &child, read_request());
+    end_with(&mut family.fixture, &child, "Endpoint added.");
+    assert!(
+        !family
+            .fixture
+            .app
+            .settings_start(&parent, &id)
+            .unwrap()
+            .is_empty()
+    );
+
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+
+    assert!(rows[0].in_turn);
+}
+
+#[test]
+fn the_rows_of_an_unknown_orchestrator_or_proposal_are_refused_in_that_order() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(None, None, None))]);
+    call_tool(
+        &mut family.fixture,
+        &parent,
+        OrchestratorTool::ProposeChildren(vec![proposed("api", "Do it", "Split")]),
+    )
+    .unwrap();
+    let split = proposal_id(&family.fixture.app, &parent);
+    let unknown = ProposalId::new();
+    let app = &family.fixture.app;
+
+    let nobody = app.settings_start(&SessionId::new(), &unknown);
+    let no_proposal = app.settings_start(&parent, &unknown);
+    let not_settings = app.settings_start(&parent, &split);
+    family
+        .fixture
+        .app
+        .reject_proposal(parent.clone(), id.clone(), None)
+        .unwrap();
+    let decided = family.fixture.app.settings_start(&parent, &id);
+
+    assert!(matches!(nobody, Err(AppError::UnknownSession(_))));
+    assert!(matches!(no_proposal, Err(AppError::UnknownProposal(refused)) if refused == unknown));
+    assert!(matches!(not_settings, Err(AppError::UnknownProposal(refused)) if refused == split));
+    assert!(matches!(decided, Err(AppError::UnknownProposal(refused)) if refused == id));
+}
+
+/// A project-wide session that is a child of the orchestrator of `family`.
+fn project_child(family: &mut Family) -> SessionId {
+    let (project, parent) = (family.project.clone(), family.parent.clone());
+    let child = attached_session(&mut family.fixture, &project, Scope::Project);
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |spawned| {
+            spawned.role = crate::session::Role::Child { parent };
+            spawned.title = "Whole project".into();
+        })
+        .unwrap();
+    child
+}
+
+#[test]
+fn a_row_of_a_child_of_the_whole_project_needs_a_repository_at_the_root() {
+    let mut family = family();
+    let (parent, child) = (family.parent.clone(), project_child(&mut family));
+    let id = propose(&mut family, vec![(&child, wish(None, None, None))]);
+
+    let refused = family.fixture.app.settings_start(&parent, &id);
+
+    assert!(
+        matches!(refused, Err(AppError::InvalidChildren(reason)) if reason == format!("{child} works in no repository"))
+    );
+
+    // A project that is a repository itself.
+    // The empty name makes the project folder itself the repository.
+    let dir = project_dir(&[""]);
+    let mut fixture = fixture_on(
+        MemoryStore::new(),
+        vec![BackendInfo {
+            id: backend_id("claude"),
+            name: "claude".into(),
+            command: "agent-claude".into(),
+        }],
+        backend_id("claude"),
+    );
+    let project = fixture.open(dir.path());
+    let parent = attached_session(&mut fixture, &project, Scope::Project);
+    fixture
+        .app
+        .change_session(parent.clone(), |orchestrator| {
+            orchestrator.role = crate::session::Role::Orchestrator;
+        })
+        .unwrap();
+    let mut family = Family {
+        dir,
+        fixture,
+        project,
+        child: parent.clone(),
+        parent,
+    };
+    let (parent, child) = (family.parent.clone(), project_child(&mut family));
+    let id = propose(&mut family, vec![(&child, wish(None, None, None))]);
+
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+
+    let root = family
+        .fixture
+        .app
+        .project(&family.project)
+        .unwrap()
+        .repositories
+        .iter()
+        .find(|repository| repository.is_root)
+        .unwrap()
+        .id
+        .clone();
+    assert_eq!(rows[0].repository, root);
+    assert_eq!(rows[0].title, "Whole project");
+}
+
+/// The rows of the card of `proposal` as the card would report them with every row on
+/// `backend` and `model`.
+fn rows_on(
+    family: &Family,
+    orchestrator: &SessionId,
+    proposal: &ProposalId,
+    backend: &str,
+    model: Option<&str>,
+) -> Vec<crate::SettingsChoice> {
+    let mut rows = family
+        .fixture
+        .app
+        .settings_start(orchestrator, proposal)
+        .unwrap();
+    for row in &mut rows {
+        row.settings = settings(backend, model, None);
+    }
+    rows
+}
+
+/// The folder each probe the backend was told to create works in, in order.
+fn probe_folders(family: &Family) -> Vec<std::path::PathBuf> {
+    probe_creates(family)
+        .into_iter()
+        .map(|(_, _, cwd, _)| cwd)
+        .collect()
+}
+
+/// A second orchestrator of the project with a child in `web`, and what it proposed for it.
+fn second_orchestrator(family: &mut Family) -> (SessionId, SessionId, ProposalId) {
+    let project = family.project.clone();
+    let other = attached_session(&mut family.fixture, &project, Scope::Project);
+    let web = attached_child(&mut family.fixture, &project, &other, "web", "Web page");
+    call_tool(
+        &mut family.fixture,
+        &other,
+        OrchestratorTool::ConfigureChildren(vec![ProposedSettings {
+            child: web.clone(),
+            suggested: Suggested::default(),
+        }]),
+    )
+    .unwrap();
+    let ids = settings_proposals(&family.fixture.app, &other);
+    assert_eq!(ids.len(), 1);
+    (other, web, ids[0].clone())
+}
+
+/// Lets the model lists of `work` be known, reports `cards` of `work` rows and lets them
+/// expire; returns the folder of the one probe that starts at the next event of the child.
+fn folder_of_the_probe_the_cards_start(
+    family: &mut Family,
+    cards: &[(&SessionId, &ProposalId, Vec<crate::SettingsChoice>)],
+    shown: Option<&SessionId>,
+) -> std::path::PathBuf {
+    let now = family.fixture.clock.now();
+    family
+        .fixture
+        .app
+        .probes
+        .remember(&backend_id("work"), &agent_options("sonnet"), now);
+    for (orchestrator, proposal, rows) in cards {
+        family
+            .fixture
+            .app
+            .sync_settings_rows(orchestrator, proposal, rows)
+            .unwrap();
+    }
+    if let Some(shown) = shown {
+        select(
+            &mut family.fixture.app,
+            &family.fixture.store,
+            shown.clone(),
+        );
+    }
+    assert!(probe_creates(family).is_empty());
+    family
+        .fixture
+        .clock
+        .advance(crate::proposal_settings::CACHE_TTL + 1);
+    let child = family.child.clone();
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::Notice("anything".into()),
+    );
+    let folders = probe_folders(family);
+    assert_eq!(folders.len(), 1);
+    folders[0].clone()
+}
+
+#[test]
+fn the_cards_of_the_shown_session_want_their_model_lists_first() {
+    let mut orders = Vec::new();
+    for shown in [0, 1] {
+        let mut family = with_options();
+        let (parent, child) = (family.parent.clone(), family.child.clone());
+        let first = propose(&mut family, vec![(&child, wish(None, None, None))]);
+        let (other, _, second) = second_orchestrator(&mut family);
+        let cards = [
+            (
+                &parent,
+                &first,
+                rows_on(&family, &parent, &first, "work", Some("sonnet")),
+            ),
+            (
+                &other,
+                &second,
+                rows_on(&family, &other, &second, "work", Some("sonnet")),
+            ),
+        ];
+        let sessions = [parent.clone(), other.clone()];
+
+        let folder =
+            folder_of_the_probe_the_cards_start(&mut family, &cards, Some(&sessions[shown]));
+
+        let root = family.dir.path().to_path_buf();
+        orders.push(folder.strip_prefix(&root).unwrap().to_path_buf());
+    }
+    assert_eq!(
+        orders,
+        [
+            std::path::PathBuf::from("api"),
+            std::path::PathBuf::from("web")
+        ]
+    );
+}
+
+#[test]
+fn the_cards_of_sessions_nobody_shows_want_their_model_lists_by_orchestrator() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let first = propose(&mut family, vec![(&child, wish(None, None, None))]);
+    let (other, _, second) = second_orchestrator(&mut family);
+    let cards = [
+        (
+            &other,
+            &second,
+            rows_on(&family, &other, &second, "work", Some("sonnet")),
+        ),
+        (
+            &parent,
+            &first,
+            rows_on(&family, &parent, &first, "work", Some("sonnet")),
+        ),
+    ];
+    let first_by_id = if parent.to_string() < other.to_string() {
+        "api"
+    } else {
+        "web"
+    };
+
+    let folder = folder_of_the_probe_the_cards_start(&mut family, &cards, None);
+
+    assert_eq!(folder, family.dir.path().join(first_by_id));
+}
+
+#[test]
+fn the_cards_of_one_orchestrator_want_their_model_lists_by_proposal() {
+    let mut family = with_options();
+    let (project, parent, child) = (
+        family.project.clone(),
+        family.parent.clone(),
+        family.child.clone(),
+    );
+    let web = attached_child(&mut family.fixture, &project, &parent, "web", "Web page");
+    let api = propose(&mut family, vec![(&child, wish(None, None, None))]);
+    let on_web = propose_another(&mut family, vec![(&web, wish(None, None, None))]);
+    let cards = [
+        (
+            &parent,
+            &on_web,
+            rows_on(&family, &parent, &on_web, "work", Some("sonnet")),
+        ),
+        (
+            &parent,
+            &api,
+            rows_on(&family, &parent, &api, "work", Some("sonnet")),
+        ),
+    ];
+    let first_by_id = if api.to_string() < on_web.to_string() {
+        "api"
+    } else {
+        "web"
+    };
+
+    let folder = folder_of_the_probe_the_cards_start(&mut family, &cards, Some(&parent));
+
+    assert_eq!(folder, family.dir.path().join(first_by_id));
+}
+
+#[test]
+fn the_rows_of_a_card_want_their_model_lists_in_the_order_the_card_reports_them() {
+    for reversed in [false, true] {
+        let mut family = with_options();
+        let (project, parent, child) = (
+            family.project.clone(),
+            family.parent.clone(),
+            family.child.clone(),
+        );
+        let web = attached_child(&mut family.fixture, &project, &parent, "web", "Web page");
+        let id = propose(
+            &mut family,
+            vec![
+                (&child, wish(None, None, None)),
+                (&web, wish(None, None, None)),
+            ],
+        );
+        let mut rows = rows_on(&family, &parent, &id, "work", Some("sonnet"));
+        if reversed {
+            rows.reverse();
+        }
+
+        let folder =
+            folder_of_the_probe_the_cards_start(&mut family, &[(&parent, &id, rows)], None);
+
+        let expected = if reversed { "web" } else { "api" };
+        assert_eq!(folder, family.dir.path().join(expected));
+    }
+}
+
+#[test]
+fn a_settings_card_row_on_a_backend_that_is_not_configured_wants_nothing() {
+    let mut family = with_options();
+    let (project, parent, child) = (
+        family.project.clone(),
+        family.parent.clone(),
+        family.child.clone(),
+    );
+    let web = attached_child(&mut family.fixture, &project, &parent, "web", "Web page");
+    let id = propose(
+        &mut family,
+        vec![
+            (&child, wish(None, None, None)),
+            (&web, wish(None, None, None)),
+        ],
+    );
+    let mut rows = rows_on(&family, &parent, &id, "gone", None);
+    rows[1].settings = settings("work", None, None);
+
+    family
+        .fixture
+        .app
+        .sync_settings_rows(&parent, &id, &rows)
+        .unwrap();
+
+    let probes = probe_creates(&family);
+    assert_eq!(probes.len(), 1);
+    assert_eq!(probes[0].1, "work");
+    assert!(probes[0].2.ends_with("web"), "{:?}", probes[0].2);
+}
+
+#[test]
+fn syncing_new_rows_replaces_the_rows_a_card_reported_before() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(Some("work"), None, None))]);
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+    family
+        .fixture
+        .app
+        .sync_settings_rows(&parent, &id, &rows)
+        .unwrap();
+    let probes = probe_creates(&family);
+    assert_eq!(probes.len(), 1);
+    assert!(closed(&family).is_empty());
+
+    family
+        .fixture
+        .app
+        .sync_settings_rows(&parent, &id, &[])
+        .unwrap();
+
+    assert_eq!(closed(&family), [probes[0].0.clone()]);
+}
+
+#[test]
+fn a_card_whose_orchestrator_is_gone_wants_nothing_though_its_proposal_is_undecided() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(Some("work"), None, None))]);
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+    family
+        .fixture
+        .app
+        .sync_settings_rows(&parent, &id, &rows)
+        .unwrap();
+    let probes = probe_creates(&family);
+    assert_eq!(probes.len(), 1);
+    let kept = family
+        .fixture
+        .app
+        .sessions
+        .all()
+        .iter()
+        .filter(|kept| kept.id != parent)
+        .cloned()
+        .collect();
+    family.fixture.app.sessions.replace(kept);
+    assert!(closed(&family).is_empty());
+
+    family.fixture.app.sync_probes();
+
+    assert_eq!(closed(&family), [probes[0].0.clone()]);
+}
+
+#[test]
+fn a_child_whose_agent_closed_gets_no_model_command_for_the_new_model() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    family
+        .fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: child.clone(),
+            error: SessionFailure::AgentExited,
+        })
+        .unwrap();
+    let calls = family.fixture.backend.calls().len();
+
+    let outcome = apply(&mut family, settings("claude", Some("opus"), Some("low")));
+
+    assert_eq!(outcome, ConfigOutcome::Recorded);
+    assert_eq!(family.fixture.backend.calls().len(), calls);
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.model, Some(value("opus")));
+    assert_eq!(session.effort, Some(value("low")));
+}
+
+#[test]
+fn a_card_whose_proposal_is_no_longer_undecided_wants_nothing() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(Some("work"), None, None))]);
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+    family
+        .fixture
+        .app
+        .sync_settings_rows(&parent, &id, &rows)
+        .unwrap();
+    let probes = probe_creates(&family);
+    assert_eq!(probes.len(), 1);
+    // The card stays in the app's map while its proposal is no longer undecided.
+    family.fixture.app.undecided.forget(&parent);
+    assert!(closed(&family).is_empty());
+
+    family.fixture.app.sync_probes();
+
+    assert_eq!(closed(&family), [probes[0].0.clone()]);
+}
+
+#[test]
+fn the_rows_of_a_card_want_the_folder_of_their_orchestrators_project() {
+    let mut family = with_options();
+    let other_dir = project_dir(&["api", "web"]);
+    let other = family.fixture.open(other_dir.path());
+    let orchestrator = attached_session(&mut family.fixture, &other, Scope::Project);
+    let child = attached_child(
+        &mut family.fixture,
+        &other,
+        &orchestrator,
+        "web",
+        "Web page",
+    );
+    call_tool(
+        &mut family.fixture,
+        &orchestrator,
+        OrchestratorTool::ConfigureChildren(vec![ProposedSettings {
+            child,
+            suggested: wish(Some("work"), None, None),
+        }]),
+    )
+    .unwrap();
+    let id = settings_proposals(&family.fixture.app, &orchestrator).remove(0);
+    let rows = family
+        .fixture
+        .app
+        .settings_start(&orchestrator, &id)
+        .unwrap();
+
+    family
+        .fixture
+        .app
+        .sync_settings_rows(&orchestrator, &id, &rows)
+        .unwrap();
+
+    assert_eq!(probe_folders(&family), [other_dir.path().join("web")]);
+}
+
+#[test]
+fn a_settings_card_row_on_a_model_whose_efforts_are_unknown_wants_a_probe() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(None, Some("opus"), None))]);
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+    assert_eq!(rows[0].current.model, Some(value("sonnet")));
+    assert_eq!(rows[0].settings.model, Some(value("opus")));
+
+    family
+        .fixture
+        .app
+        .sync_settings_rows(&parent, &id, &rows)
+        .unwrap();
+
+    let probes = probe_creates(&family);
+    assert_eq!(probes.len(), 1);
+    assert_eq!(probes[0].1, "claude");
+}
+
+#[test]
+fn the_cards_of_sessions_nobody_shows_are_ordered_by_orchestrator_before_proposal() {
+    // Ids are random: try until the order of the orchestrators and that of their proposals
+    // disagree, so that only the orchestrator decides which card comes first.
+    for _ in 0..64 {
+        let mut family = with_options();
+        let (parent, child) = (family.parent.clone(), family.child.clone());
+        let first = propose(&mut family, vec![(&child, wish(None, None, None))]);
+        let (other, _, second) = second_orchestrator(&mut family);
+        let by_orchestrator = parent.to_string() < other.to_string();
+        if by_orchestrator == (first.to_string() < second.to_string()) {
+            continue;
+        }
+        let cards = [
+            (
+                &parent,
+                &first,
+                rows_on(&family, &parent, &first, "work", Some("sonnet")),
+            ),
+            (
+                &other,
+                &second,
+                rows_on(&family, &other, &second, "work", Some("sonnet")),
+            ),
+        ];
+
+        let folder = folder_of_the_probe_the_cards_start(&mut family, &cards, None);
+
+        let wanted = if by_orchestrator { "api" } else { "web" };
+        assert_eq!(folder, family.dir.path().join(wanted));
+        return;
+    }
+    panic!("the ids never disagreed in 64 tries");
+}
+
+#[test]
+fn rows_refused_while_the_transcript_is_not_loaded_leave_no_card_behind() {
+    // Ids are random: try until the refused card's proposal sorts before the other one, so
+    // that a card left behind would be asked for first.
+    for _ in 0..64 {
+        let mut family = with_options();
+        let (project, parent, child) = (
+            family.project.clone(),
+            family.parent.clone(),
+            family.child.clone(),
+        );
+        let web = attached_child(&mut family.fixture, &project, &parent, "web", "Web page");
+        let id = propose(&mut family, vec![(&child, wish(Some("work"), None, None))]);
+        let other = propose_another(&mut family, vec![(&web, wish(Some("work"), None, None))]);
+        if id.to_string() > other.to_string() {
+            continue;
+        }
+        let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+        let root = family.dir.path().to_path_buf();
+        let (mut restarted, _dir) = restarted(family);
+
+        // The restarted app has not loaded the orchestrator's transcript yet.
+        let refused = restarted.app.sync_settings_rows(&parent, &id, &rows);
+        assert!(
+            matches!(refused, Err(AppError::UnknownProposal(_))),
+            "{refused:?}"
+        );
+        select(&mut restarted.app, &restarted.store, parent.clone());
+        let others = restarted.app.settings_start(&parent, &other).unwrap();
+        assert_eq!(others.len(), 1);
+
+        // The rows of the other card make the probes look at every card: only theirs are
+        // wanted.
+        restarted
+            .app
+            .sync_settings_rows(&parent, &other, &others)
+            .unwrap();
+        let folders: Vec<_> = restarted
+            .backend
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                Call::NewSession { session, cwd, .. }
+                    if restarted.app.session(&session).is_err() =>
+                {
+                    Some(cwd)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(folders, [root.join("web")]);
+        return;
+    }
+    panic!("the ids never sorted as wanted in 64 tries");
+}
+
+#[test]
+fn a_stopped_turn_that_superseded_the_review_leaves_the_child_done() {
+    let mut family = reviews_turned_off_mid_turn();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+
+    family.fixture.app.stop_children(&parent).unwrap();
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::Cancelled),
+    );
+
+    assert_eq!(status(&family.fixture.app, &child), Status::Done);
+}
+
+#[test]
+fn pending_settings_that_supersede_a_review_release_the_child_at_load() {
+    let store = MemoryStore::new();
+    let mut family = family_on(store.clone());
+    let child = family.child.clone();
+    open_review_of(&mut family, &child);
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |waiting| {
+            waiting.status = Status::WaitingForYou;
+            waiting.pending_settings = Some(ChildSettings {
+                review: ReviewMode::None,
+                ..settings("claude", None, None)
+            });
+        })
+        .unwrap();
+
+    let backend = RecordingBackend::new();
+    let app = app_on(&store, &backend);
+
+    let session = app.session(&child).unwrap();
+    assert_eq!(session.review, ReviewMode::None);
+    assert_eq!(session.pending_settings, None);
+    assert_eq!(session.status, Status::Done);
+}
+
+#[test]
+fn a_follow_up_the_backend_cannot_queue_leaves_the_child_released_from_its_review() {
+    let mut family = waiting_at_review();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    call_send_to_child(&mut family.fixture, &parent, &child, "Also add tests").unwrap();
+    assert_eq!(deferred(&family.fixture.app, &child), 1);
+    family.fixture.backend.fail_call_after(0);
+
+    let failed = family
+        .fixture
+        .app
+        .apply_settings(&child, settings("claude", None, None));
+
+    assert!(matches!(failed, Err(AppError::Backend(_))), "{failed:?}");
+    assert_eq!(status(&family.fixture.app, &child), Status::Done);
+    assert_eq!(
+        family.fixture.app.session(&child).unwrap().review,
+        ReviewMode::None
+    );
+}
+
+#[test]
+fn a_row_of_a_child_in_a_repository_the_project_no_longer_lists_still_has_it() {
+    let mut family = family();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(None, None, None))]);
+    let before = family.fixture.app.settings_start(&parent, &id);
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |moved| {
+            moved.scope = Scope::Repository(crate::ids::RepositoryId::try_from("gone").unwrap());
+        })
+        .unwrap();
+
+    let rows = family.fixture.app.settings_start(&parent, &id);
+
+    assert!(before.is_ok());
+    assert_eq!(
+        rows.unwrap()[0].repository,
+        crate::ids::RepositoryId::try_from("gone").unwrap()
+    );
 }
