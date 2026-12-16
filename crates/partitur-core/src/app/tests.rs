@@ -10666,3 +10666,433 @@ fn a_backend_switch_zeroes_the_background_count_of_a_session_with_nothing_waitin
 
     assert_eq!(tree_node(&fixture.app, &session).background, 0);
 }
+
+// The rules `App` still decides inline, pinned through its public methods before they move.
+mod inline_rules {
+    use super::*;
+    use crate::app::reviews::{REVIEWS_OFF_NOTE, review_instructions};
+    use crate::app::test_support::{attached_session, last_prompt, repository};
+    use crate::orchestrator::{child_block, preamble};
+    use crate::review::ReviewMode;
+
+    #[test]
+    fn approving_wakes_the_orchestrator_with_one_line_per_started_child() {
+        let Family {
+            mut fixture,
+            parent,
+            ..
+        } = family();
+        let id = crate::app::test_support::propose_now(
+            &mut fixture,
+            &parent,
+            crate::app::test_support::two_children(),
+        );
+        let choice = crate::app::test_support::choice;
+
+        let approval = fixture
+            .app
+            .approve_proposal(
+                parent.clone(),
+                id,
+                vec![
+                    choice("api", "Add the endpoint", "API endpoint", false),
+                    choice("web", "Add the page", "Web page", true),
+                ],
+            )
+            .unwrap();
+
+        let Approval::Started(children) = approval else {
+            panic!("the approval waits for git");
+        };
+        let line = |child: &SessionId, title: &str, name: &str| {
+            format!(
+                "- {title} \u{b7} {name} \u{b7} session {child} \u{b7} checked-out \u{b7} in {}",
+                fixture.app.session(child).unwrap().cwd.display()
+            )
+        };
+        assert_eq!(
+            last_prompt(&fixture.backend, &parent),
+            format!(
+                "children started:\n{}\n{}\nEach child's final message will reach you as a prompt marked \"child result\", and a child that waits at a gate or with a question as a prompt marked \"child waits\". Use send_to_child(session_id, prompt) for follow-ups.",
+                line(&children[0], "API endpoint", "api"),
+                line(&children[1], "Web page", "web"),
+            )
+        );
+        answer_files(&mut fixture);
+    }
+
+    /// Sends `text` as the next prompt of `session` and lets its turn end.
+    fn submit_and_end(fixture: &mut Fixture, session: &SessionId, text: &str) {
+        fixture.app.submit_prompt(text).unwrap();
+        answer_files(fixture);
+        send(
+            fixture,
+            session,
+            AgentUpdate::TurnEnded(StopReason::EndTurn),
+        );
+    }
+
+    #[test]
+    fn a_new_session_carries_every_default_of_its_record() {
+        let dir = project_dir(&["api"]);
+        let mut fixture = fixture();
+        fixture.clock.set(777);
+        let project = fixture.open(dir.path());
+
+        let id = fixture
+            .app
+            .new_session(project.clone(), Scope::Project)
+            .unwrap();
+
+        let expected = Session {
+            id: id.clone(),
+            project: project.clone(),
+            scope: Scope::Project,
+            cwd: dir.path().to_path_buf(),
+            title: "untitled".into(),
+            backend_session: None,
+            backend: fixture.app.settings.default_backend().clone(),
+            model: None,
+            effort: None,
+            status: Status::Idle,
+            role: crate::session::Role::Plain,
+            auto_allow: false,
+            instructions_injected: false,
+            created_at: 777,
+            archived: None,
+            workspace: crate::session::Workspace::CheckedOut,
+            child_defaults: None,
+            first_prompt: String::new(),
+            skill: None,
+            title_source: crate::session::TitleSource::Derived,
+            last_activity: 0,
+            children: Fold::Folded,
+            workflow: None,
+            question: None,
+            wait_reported: None,
+            seen_branch: None,
+            review: ReviewMode::None,
+            review_state: None,
+            resolved_cwd: None,
+            history: Some(crate::HistoryMarks::default()),
+            reported: Vec::new(),
+            pending_settings: None,
+            review_note: false,
+            unread: false,
+        };
+        assert_eq!(fixture.app.session(&id).unwrap(), &expected);
+        assert_eq!(saved(&fixture.store, &project, &id), expected);
+    }
+
+    #[test]
+    fn a_new_whole_project_session_is_an_orchestrator_only_with_two_repositories() {
+        let one = project_dir(&["api"]);
+        let two = project_dir(&["api", "web"]);
+        let mut fixture = fixture();
+        let single = fixture.open(one.path());
+        let double = fixture.open(two.path());
+
+        let alone = fixture.app.new_session(single, Scope::Project).unwrap();
+        let orchestrator = fixture
+            .app
+            .new_session(double.clone(), Scope::Project)
+            .unwrap();
+        let in_repository = fixture
+            .app
+            .new_session(double, Scope::Repository(repository("api")))
+            .unwrap();
+
+        let role = |id: &SessionId| fixture.app.session(id).unwrap().role.clone();
+        assert_eq!(role(&alone), crate::session::Role::Plain);
+        assert_eq!(role(&orchestrator), crate::session::Role::Orchestrator);
+        assert_eq!(role(&in_repository), crate::session::Role::Plain);
+    }
+
+    #[test]
+    fn a_session_that_cannot_take_a_prompt_names_the_first_reason() {
+        let dir = project_dir(&[]);
+        let mut fixture = fixture();
+        let project = fixture.open(dir.path());
+        let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+        fixture.app.submit_prompt("go").unwrap();
+        answer_files(&mut fixture);
+        fixture.app.archive(session.clone()).unwrap();
+
+        // Archived and still in the turn it was archived in.
+        let refused = fixture.app.submit_prepared(&session, "more", Vec::new());
+
+        assert!(matches!(refused, Err(AppError::Archived(id)) if id == session));
+
+        // Archived, on a backend that is no longer configured, and not attached.
+        let dir = project_dir(&[]);
+        let project = discovered(dir.path());
+        let mut old = stored_session(&project, "old", 1);
+        old.backend = backend_id("gone");
+        old.archived = Some(Archived { at: 10 });
+        let mut fixture = fixture_on(
+            store_with(&project, std::slice::from_ref(&old)),
+            backends_a_and_b(),
+            backend_id("a"),
+        );
+        select(&mut fixture.app, &fixture.store, old.id.clone());
+
+        let refused = fixture.app.submit_prompt("hi");
+
+        assert!(matches!(refused, Err(AppError::Archived(id)) if id == old.id));
+        assert!(fixture.backend.calls().is_empty());
+    }
+
+    #[test]
+    fn switching_names_an_unknown_backend_before_a_turn_or_a_change_of_nothing() {
+        let dir = project_dir(&[]);
+        let project = discovered(dir.path());
+        let mut gone = stored_session(&project, "gone", 1);
+        gone.backend = backend_id("gone");
+        let mut fixture = fixture_on(
+            store_with(&project, std::slice::from_ref(&gone)),
+            backends_a_and_b(),
+            backend_id("a"),
+        );
+        let running = fixture.open(dir.path());
+        let session = created_session(&mut fixture, &running, Scope::Project, Vec::new());
+        fixture.app.submit_prompt("go").unwrap();
+        answer_files(&mut fixture);
+
+        // In a turn, to a backend that is not configured.
+        let in_a_turn = fixture.app.switch_backend(session, backend_id("nowhere"));
+        // To the backend it already runs on, which is not configured either.
+        let to_itself = fixture
+            .app
+            .switch_backend(gone.id.clone(), backend_id("gone"));
+
+        assert!(matches!(
+            in_a_turn,
+            Err(AppError::UnknownBackend(id)) if id == backend_id("nowhere")
+        ));
+        assert!(matches!(
+            to_itself,
+            Err(AppError::UnknownBackend(id)) if id == backend_id("gone")
+        ));
+    }
+
+    /// The first prompt of `session`, its backend session attached, as the backend got it.
+    fn first_text(fixture: &mut Fixture, session: &SessionId, text: &str) -> String {
+        fixture
+            .app
+            .change_session(session.clone(), |fresh| fresh.instructions_injected = false)
+            .unwrap();
+        fixture
+            .app
+            .deliver(session, Generated::FromOrchestrator(text.into()))
+            .unwrap();
+        answer_files(fixture);
+        crate::app::test_support::last_prompt(&fixture.backend, session)
+    }
+
+    #[test]
+    fn a_childs_first_prompt_is_its_note_its_block_its_review_instructions_and_the_text() {
+        for mode in [ReviewMode::None, ReviewMode::EachUnit, ReviewMode::AtEnd] {
+            let Family {
+                mut fixture,
+                parent,
+                child,
+                project,
+                ..
+            } = family();
+            fixture
+                .app
+                .change_session(child.clone(), |reviewed| reviewed.review = mode)
+                .unwrap();
+            let opened = fixture.app.project(&project).unwrap().clone();
+            let chain = disk_chain(
+                &opened,
+                opened.repositories.iter().find(|r| r.id.as_str() == "api"),
+            );
+            let orchestrator = fixture.app.session(&parent).unwrap().title.clone();
+            let instructions = review_instructions(mode)
+                .map(|instructions| format!("{instructions}\n\n"))
+                .unwrap_or_default();
+            let expected = format!(
+                "Your session is titled \"API endpoint\". If your work drifts from that title, propose a new one with propose_title.\n\n{}\n\n{instructions}Add the endpoint",
+                child_block(&parent, Some(&orchestrator))
+            );
+
+            let sent = first_text(&mut fixture, &child, "Add the endpoint");
+
+            assert_eq!(sent, inject(&chain, &expected), "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_plain_and_an_orchestrator_first_prompt_are_composed_from_their_parts() {
+        for mode in [ReviewMode::None, ReviewMode::EachUnit, ReviewMode::AtEnd] {
+            let Family {
+                mut fixture,
+                parent,
+                project,
+                ..
+            } = family();
+            let plain =
+                attached_session(&mut fixture, &project, Scope::Repository(repository("web")));
+            for session in [&parent, &plain] {
+                fixture
+                    .app
+                    .change_session(session.clone(), |reviewed| reviewed.review = mode)
+                    .unwrap();
+            }
+            let opened = fixture.app.project(&project).unwrap().clone();
+            let instructions = review_instructions(mode)
+                .map(|instructions| format!("{instructions}\n\n"))
+                .unwrap_or_default();
+            let web = opened.repositories.iter().find(|r| r.id.as_str() == "web");
+
+            let sent_plain = first_text(&mut fixture, &plain, "Fix it");
+            let sent_orchestrator = first_text(&mut fixture, &parent, "Plan it");
+
+            assert_eq!(
+                sent_plain,
+                inject(&disk_chain(&opened, web), &format!("{instructions}Fix it")),
+                "{mode:?}"
+            );
+            let context = crate::app::test_support::disk_context(
+                &opened,
+                fixture.app.session(&parent).unwrap(),
+            );
+            assert_eq!(
+                sent_orchestrator,
+                inject(
+                    &context.chain,
+                    &format!("{}\n\nPlan it", preamble(&opened, &context))
+                ),
+                "{mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_session_that_got_its_instructions_gets_the_note_of_a_new_review_mode_alone() {
+        for mode in [ReviewMode::None, ReviewMode::EachUnit, ReviewMode::AtEnd] {
+            let dir = project_dir(&[]);
+            let mut fixture = fixture();
+            let project = fixture.open(dir.path());
+            let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+            submit_and_end(&mut fixture, &session, "one");
+            fixture
+                .app
+                .change_session(session.clone(), |reviewed| {
+                    reviewed.review = mode;
+                    reviewed.review_note = true;
+                })
+                .unwrap();
+            let note = review_instructions(mode).unwrap_or(REVIEWS_OFF_NOTE);
+            if mode == ReviewMode::None {
+                assert_eq!(
+                    note,
+                    "<partitur-review>Reviews are off for this session now: do not call request_review.</partitur-review>"
+                );
+            }
+
+            fixture.app.submit_prompt("two").unwrap();
+            answer_files(&mut fixture);
+            send(
+                &mut fixture,
+                &session,
+                AgentUpdate::TurnEnded(StopReason::EndTurn),
+            );
+            fixture.app.submit_prompt("three").unwrap();
+            answer_files(&mut fixture);
+
+            let sent = prompts(&fixture.backend, &session);
+            assert_eq!(sent[1], format!("{note}\n\ntwo"), "{mode:?}");
+            assert_eq!(sent[2], "three", "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_with_only_attachments_sends_nothing_but_them_once_instructions_are_given() {
+        let dir = project_dir(&[]);
+        let mut fixture = fixture();
+        let project = fixture.open(dir.path());
+        let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+        submit_and_end(&mut fixture, &session, "one");
+
+        fixture
+            .app
+            .submit_prepared(&session, "", vec![prepared_shot()])
+            .unwrap();
+        answer_files(&mut fixture);
+
+        assert_eq!(
+            last_call(&fixture.backend),
+            Call::Prompt {
+                session,
+                content: vec![PromptContent::image("image/png", b"hi")],
+            }
+        );
+    }
+
+    #[test]
+    fn the_git_card_ignores_the_attachment_folder_and_counts_both_spellings_of_the_folder() {
+        let (mut fixture, _dir, id) = repository_session_with(|_| Workspace::CheckedOut);
+        let cwd = fixture.app.session(&id).unwrap().cwd.clone();
+        fixture
+            .app
+            .sessions
+            .update(&id, |session| {
+                session.resolved_cwd = Some(PathBuf::from("/real/api"));
+            })
+            .unwrap();
+        let kept = &fixture.app.settings;
+        let global = GlobalSettings {
+            home: Some(PathBuf::from("/home/u")),
+            ..kept.global().clone()
+        };
+        let mut settings = settings::Settings::new(
+            global,
+            kept.backends().to_vec(),
+            kept.default_backend().clone(),
+        );
+        for project in fixture.app.sessions.projects() {
+            if let Some(read) = kept.project(&project.id) {
+                settings.set_project(project.id.clone(), read.clone());
+            }
+        }
+        fixture.app.settings = settings;
+        let attachments = fixture.app.attachment_dir(&id).unwrap();
+        for (n, path) in [
+            cwd.join("a.rs"),
+            PathBuf::from("/real/api/b.rs"),
+            attachments.join("shot.png"),
+            PathBuf::from("/home/u/.cache/c"),
+            PathBuf::from("/home/u/visible/d"),
+            PathBuf::from("/srv/elsewhere/e"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            send(
+                &mut fixture,
+                &id,
+                AgentUpdate::ToolCall {
+                    id: ToolCallId::new(format!("call-{n}")),
+                    title: "read".into(),
+                    kind: ToolKind::Read,
+                    status: crate::backend::ToolStatus::Completed,
+                    content: Vec::new(),
+                    locations: vec![path],
+                    raw_input: None,
+                    call_result: None,
+                    widget: None,
+                },
+            );
+        }
+
+        assert_eq!(
+            git_card(&fixture).outside,
+            [
+                PathBuf::from("/home/u/visible/d"),
+                PathBuf::from("/srv/elsewhere/e")
+            ]
+        );
+    }
+}

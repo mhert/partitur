@@ -2539,6 +2539,47 @@ fn gate_without_decision_is_refused() {
 }
 
 #[test]
+fn an_orchestrators_answer_leaves_the_proposals_of_the_child_it_answers_undecided() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    ended_with_question(&mut fixture, &child);
+    // A child proposes nothing today; a proposal it holds stays the user's to decide.
+    fixture
+        .app
+        .record_proposal(&child, vec![proposed("web", "Add the page", "Web page")])
+        .unwrap();
+    let held = fixture.app.undecided.proposals_of(&child);
+    assert_eq!(held.len(), 1);
+
+    call_decide(&mut fixture, &parent, &child, "PR", None).unwrap();
+
+    assert_eq!(status(&fixture.app, &child), Status::Running);
+    assert_eq!(fixture.app.undecided.proposals_of(&child), held);
+    assert_eq!(
+        crate::app::test_support::decision(&fixture.app, &child, &held[0]),
+        None
+    );
+
+    // The user's own answer in the child does supersede it.
+    send(
+        &mut fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    fixture
+        .app
+        .submit_prepared(&child, "More", Vec::new())
+        .unwrap();
+    answer_files(&mut fixture);
+
+    assert!(fixture.app.undecided.proposals_of(&child).is_empty());
+}
+
+#[test]
 fn question_is_answered_by_a_plain_prompt() {
     let Family {
         mut fixture,

@@ -672,6 +672,30 @@ fn a_written_file_replaces_the_projects_settings() {
 }
 
 #[test]
+fn a_written_file_rewrites_the_tool_notes_of_the_projects_sessions() {
+    let mut pages = opened_on(ProjectValues::default());
+    let project = pages.project.clone();
+    let session = pages.app().new_session(project, Scope::Project).unwrap();
+    let notes = crate::ToolNotes::default();
+    pages.app().set_tool_notes(notes.clone());
+    let before = notes.note(&session);
+    pages.set(&Scope::Project, SettingField::LinkOpener, "firefox");
+    let values = at_project(LayerValues {
+        models: Some(names(&["claude/opus"])),
+        ..LayerValues::default()
+    });
+
+    pages.answer_written(snapshot(&pages.project.clone(), 8, values));
+
+    let after = notes.note(&session);
+    assert_ne!(after, before);
+    assert_eq!(
+        after.as_deref(),
+        Some("Backends you may suggest: claude. Models you may suggest on claude: opus.")
+    );
+}
+
+#[test]
 fn an_invalid_written_file_replaces_them_with_its_reason() {
     let mut pages = opened_on(ProjectValues::default());
     pages.set(&Scope::Project, SettingField::LinkOpener, "firefox");
