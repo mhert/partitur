@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use tempfile::TempDir;
 
@@ -34,7 +35,6 @@ use crate::tool_call::{PartiturTool, SessionTool, ToolCall, ToolRole};
 use crate::transcript::Entry;
 use crate::workflow::{RECORDED, bmad_v6_12};
 
-use crate::app::test_support::select;
 use crate::app::test_support::{
     CHECKPOINT, Family, Fixture, answer_files, api_proposal, ask_merge_or_pr, at_task_four,
     attached_child, attached_session, call_decide, call_propose, call_propose_title, call_report,
@@ -44,6 +44,7 @@ use crate::app::test_support::{
     queued_waits, reach_checkpoint, read_request, repository, result_text, send, status,
     superpowers, turn_at_build_plan, two_children, unattached_child,
 };
+use crate::app::test_support::{select, settle_store};
 
 #[test]
 fn a_proposal_is_recorded_and_answered_at_once() {
@@ -3326,5 +3327,1460 @@ fn configure_children_checks_a_model_against_the_childs_pending_backend() {
             "model \"gpt-9\" is not allowed for copilot-private in this project; allowed: gpt-5"
                 .to_owned()
         )
+    );
+}
+
+// Pins for the move of the tool calls: who may call, what a call waits for, and the checks
+// of each tool in the order they are made.
+
+/// Lets `session` call `tool` and returns its reply, answered or not.
+fn call_raw(
+    fixture: &mut Fixture,
+    session: &SessionId,
+    tool: impl Into<PartiturTool>,
+) -> Arc<RecordingReply> {
+    let reply = RecordingReply::new();
+    fixture
+        .app
+        .call_tool(ToolCall {
+            session: session.clone(),
+            tool: tool.into(),
+            reply: reply.clone(),
+        })
+        .unwrap();
+    reply
+}
+
+fn get_result_of(child: &SessionId) -> OrchestratorTool {
+    OrchestratorTool::GetChildResult {
+        child: child.clone(),
+    }
+}
+
+/// A plain session of `project` with a child of its own.
+fn plain_with_child(fixture: &mut Fixture, project: &ProjectId) -> (SessionId, SessionId) {
+    let plain = standalone(fixture, project);
+    let child = attached_child(fixture, project, &plain, "api", "Mine");
+    (plain, child)
+}
+
+const NOT_ORCHESTRATOR: &str = "this session is not an orchestrator";
+
+#[test]
+fn a_refused_call_waits_for_no_transcript() {
+    let Family {
+        mut fixture,
+        project,
+        ..
+    } = family();
+    let (plain, child) = plain_with_child(&mut fixture, &project);
+    fixture
+        .app
+        .change_session(child.clone(), |asking| {
+            asking.question = Some(crate::ids::QuestionId::new());
+        })
+        .unwrap();
+    fixture.app.unload(&child);
+    let loads = fixture.store.update_loads();
+
+    let result = call_raw(&mut fixture, &plain, get_result_of(&child));
+    let list = call_raw(&mut fixture, &plain, OrchestratorTool::ListChildren);
+
+    assert_eq!(result.answers(), [Err(NOT_ORCHESTRATOR.to_owned())]);
+    assert_eq!(list.answers(), [Err(NOT_ORCHESTRATOR.to_owned())]);
+    assert_eq!(fixture.store.update_loads(), loads);
+    assert!(!fixture.app.loading(&child));
+    assert!(fixture.app.transcript(&child).is_none());
+}
+
+#[test]
+fn a_call_is_refused_again_when_its_wait_for_a_transcript_ends() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    fixture.app.unload(&child);
+    let waiting = call_raw(&mut fixture, &parent, get_result_of(&child));
+    assert!(waiting.answers().is_empty());
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: parent.clone(),
+            error: SessionFailure::RequestFailed("agent crashed".into()),
+        })
+        .unwrap();
+
+    settle_store(&mut fixture);
+
+    assert_eq!(waiting.answers(), [Err("unknown session".to_owned())]);
+}
+
+#[test]
+fn a_call_waiting_for_a_transcript_is_answered_when_its_caller_is_deleted() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    fixture.app.unload(&child);
+    let waiting = call_raw(&mut fixture, &parent, get_result_of(&child));
+    assert!(waiting.answers().is_empty());
+    fixture.app.delete(parent, &[]).unwrap();
+
+    settle_store(&mut fixture);
+
+    assert_eq!(
+        waiting.answers(),
+        [Err("the session was deleted".to_owned())]
+    );
+}
+
+#[test]
+fn a_call_nobody_waits_for_does_not_load_a_transcript() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    fixture.app.unload(&child);
+    let loads = fixture.store.update_loads();
+    let reply = RecordingReply::new();
+    reply.give_up();
+
+    fixture
+        .app
+        .call_tool(ToolCall {
+            session: parent,
+            tool: get_result_of(&child).into(),
+            reply: reply.clone(),
+        })
+        .unwrap();
+
+    assert!(reply.answers().is_empty());
+    assert_eq!(fixture.store.update_loads(), loads);
+    assert!(!fixture.app.loading(&child));
+}
+
+#[test]
+fn a_call_nobody_waits_for_any_more_changes_nothing_when_its_transcript_arrives() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    fixture.app.unload(&parent);
+    let reply = RecordingReply::new();
+    fixture
+        .app
+        .call_tool(ToolCall {
+            session: child.clone(),
+            tool: SessionTool::ProposeTitle {
+                title: "Auth endpoint".into(),
+            }
+            .into(),
+            reply: reply.clone(),
+        })
+        .unwrap();
+    assert!(reply.answers().is_empty());
+    reply.give_up();
+    let before = fixture.backend.calls().len();
+
+    settle_store(&mut fixture);
+
+    assert!(reply.answers().is_empty());
+    assert_eq!(fixture.backend.calls().len(), before);
+    assert!(prompts(&fixture.backend, &parent).is_empty());
+    assert_eq!(deferred(&fixture.app, &parent), 0);
+    assert!(fixture.app.loaded(&parent).entries().is_empty());
+}
+
+#[test]
+fn a_stranger_the_caller_cannot_read_is_refused_without_a_load() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let stranger = attached_session(&mut fixture, &project, Scope::Repository(repository("web")));
+    let grandchild = attached_child(&mut fixture, &project, &child, "web", "Nested");
+    fixture.app.unload(&stranger);
+    fixture.app.unload(&grandchild);
+    let loads = fixture.store.update_loads();
+
+    let to_stranger = call_raw(&mut fixture, &parent, get_result_of(&stranger));
+    let to_grandchild = call_raw(&mut fixture, &parent, get_result_of(&grandchild));
+
+    assert_eq!(
+        to_stranger.answers(),
+        [Err(format!("{stranger} is not a child of this session"))]
+    );
+    assert_eq!(
+        to_grandchild.answers(),
+        [Err(format!("{grandchild} is not a child of this session"))]
+    );
+    assert_eq!(fixture.store.update_loads(), loads);
+}
+
+#[test]
+fn list_children_waits_only_for_the_first_unloaded_child_with_a_question() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child: asking,
+        ..
+    } = family();
+    let quiet = attached_child(&mut fixture, &project, &parent, "web", "Quiet");
+    let also_asking = attached_child(&mut fixture, &project, &parent, "web", "Also asking");
+    let other = standalone(&mut fixture, &project);
+    let others_child = attached_child(&mut fixture, &project, &other, "api", "Not mine");
+    fixture
+        .app
+        .change_session(others_child.clone(), |asking| {
+            asking.question = Some(crate::ids::QuestionId::new());
+        })
+        .unwrap();
+    ended_with_question(&mut fixture, &asking);
+    ended_with_question(&mut fixture, &also_asking);
+    // Neither a quiet child nor another session's child with a question is waited for.
+    fixture.app.unload(&quiet);
+    fixture.app.unload(&others_child);
+    let loads = fixture.store.update_loads();
+
+    let at_once = call_raw(&mut fixture, &parent, OrchestratorTool::ListChildren);
+
+    assert_eq!(at_once.answers().len(), 1, "{:?}", at_once.answers());
+    assert_eq!(fixture.store.update_loads(), loads);
+    assert!(!fixture.app.loading(&quiet));
+    assert!(!fixture.app.loading(&others_child));
+
+    // The first with a question that is not loaded is, though an earlier one is.
+    fixture.app.unload(&also_asking);
+    let waiting = call_raw(&mut fixture, &parent, OrchestratorTool::ListChildren);
+
+    assert!(waiting.answers().is_empty());
+    assert_eq!(fixture.store.update_loads(), loads + 1);
+    settle_store(&mut fixture);
+    assert_eq!(
+        waiting.answers(),
+        [Ok(format!(
+            "children:\n- API endpoint · api · session {asking} · waiting for you · asks: Merge or PR?\n- Quiet · web · session {quiet} · idle\n- Also asking · web · session {also_asking} · waiting for you · asks: Merge or PR?"
+        ))]
+    );
+}
+
+#[test]
+fn get_child_result_of_a_child_with_a_question_names_its_options() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    ended_with_question(&mut fixture, &child);
+    fixture.app.unload(&child);
+    let loads = fixture.store.update_loads();
+
+    let waiting = call_raw(&mut fixture, &parent, get_result_of(&child));
+
+    assert!(waiting.answers().is_empty());
+    assert_eq!(fixture.store.update_loads(), loads + 1);
+    settle_store(&mut fixture);
+    assert_eq!(
+        waiting.answers(),
+        [Ok(format!(
+            "child {child} · waiting for you\nasks: Merge or PR?\noptions: Merge · PR\n\nTests pass."
+        ))]
+    );
+}
+
+#[test]
+fn a_child_proposing_a_title_waits_for_its_parents_transcript_only_when_the_parent_exists() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let missing = SessionId::new();
+    let orphan = attached_child(&mut fixture, &project, &missing, "api", "Orphan");
+    fixture.app.unload(&parent);
+    let loads = fixture.store.update_loads();
+
+    let result = fixture.app.call_tool(ToolCall {
+        session: orphan,
+        tool: SessionTool::ProposeTitle {
+            title: "Better".into(),
+        }
+        .into(),
+        reply: RecordingReply::new(),
+    });
+    let reply = RecordingReply::new();
+    let waiting = fixture.app.call_tool(ToolCall {
+        session: child,
+        tool: SessionTool::ProposeTitle {
+            title: "Better".into(),
+        }
+        .into(),
+        reply: reply.clone(),
+    });
+
+    assert!(matches!(result, Err(AppError::UnknownSession(id)) if id == missing));
+    assert!(waiting.is_ok());
+    assert!(reply.answers().is_empty());
+    assert_eq!(fixture.store.update_loads(), loads + 1);
+    settle_store(&mut fixture);
+    assert_eq!(reply.answers(), [Ok("sent to the orchestrator".to_owned())]);
+}
+
+#[test]
+fn a_failed_call_of_a_child_without_a_parent_is_answered_before_it_fails() {
+    let Family {
+        mut fixture,
+        project,
+        ..
+    } = family();
+    let missing = SessionId::new();
+    let orphan = attached_child(&mut fixture, &project, &missing, "api", "Orphan");
+    let reply = RecordingReply::new();
+
+    let result = fixture.app.call_tool(ToolCall {
+        session: orphan,
+        tool: SessionTool::ProposeTitle {
+            title: "Better".into(),
+        }
+        .into(),
+        reply: reply.clone(),
+    });
+
+    let error = result.unwrap_err();
+    assert!(matches!(&error, AppError::UnknownSession(id) if *id == missing));
+    assert_eq!(reply.answers(), [Err(error.to_string())]);
+}
+
+#[test]
+fn a_child_cannot_rename_another_session_and_is_told_why() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let nested = attached_child(&mut fixture, &project, &child, "web", "Nested");
+
+    let other = call_rename(&mut fixture, &child, Some(&parent), "Mine now");
+    let own = call_rename(&mut fixture, &child, Some(&nested), "Mine now");
+
+    let refusal = "a child cannot rename itself; propose a title with propose_title";
+    assert_eq!(other, Err(refusal.to_owned()));
+    assert_eq!(own, Err(refusal.to_owned()));
+    assert_eq!(title_of(&fixture.app, &nested).0, "Nested");
+}
+
+#[test]
+fn only_an_orchestrator_reports_a_run_or_names_another_session() {
+    let Family {
+        mut fixture,
+        project,
+        ..
+    } = family();
+    let plain = standalone(&mut fixture, &project);
+    let start_run = || bmad_v6_12::Event::StartRun {
+        topic: "Invoices".into(),
+        path: bmad_v6_12::RunPath::Epic,
+    };
+
+    let run = call_report(&mut fixture, &plain, start_run());
+    let itself = call_rename(&mut fixture, &plain, Some(&plain), "Mine");
+    let unnamed = call_rename(&mut fixture, &plain, None, "Mine");
+
+    assert_eq!(run, Err(NOT_ORCHESTRATOR.to_owned()));
+    assert_eq!(itself, Err(NOT_ORCHESTRATOR.to_owned()));
+    assert!(unnamed.is_ok(), "{unnamed:?}");
+    assert!(fixture.app.loaded(&plain).entries().is_empty());
+}
+
+#[test]
+fn a_deleted_session_is_told_so_whatever_its_role_may_call() {
+    let Family {
+        mut fixture,
+        project,
+        ..
+    } = family();
+    let plain = standalone(&mut fixture, &project);
+    fixture.app.delete(plain.clone(), &[]).unwrap();
+
+    let refused_to_its_role = call_tool(&mut fixture, &plain, OrchestratorTool::ListChildren);
+    let allowed_to_its_role = call_rename(&mut fixture, &plain, None, "Mine");
+
+    assert_eq!(
+        refused_to_its_role,
+        Err("the session was deleted".to_owned())
+    );
+    assert_eq!(
+        allowed_to_its_role,
+        Err("the session was deleted".to_owned())
+    );
+}
+
+#[test]
+fn a_blank_drawing_is_refused_before_an_oversized_one() {
+    let Family {
+        mut fixture,
+        parent,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, parent.clone());
+
+    let blank_and_huge = show(
+        &mut fixture,
+        &parent,
+        drawing(DrawingKind::Svg, &" ".repeat(MAX_DRAWING_BYTES + 1)),
+    );
+
+    assert_eq!(blank_and_huge, Err("the drawing is empty".to_owned()));
+    assert_eq!(fixture.app.take_drawing(), None);
+}
+
+#[test]
+fn a_refused_or_kept_drawing_leaves_the_queued_one() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    show(&mut fixture, &parent, drawing(DrawingKind::Svg, "<svg/>")).unwrap();
+
+    let blank = show(&mut fixture, &parent, drawing(DrawingKind::Html, " "));
+    let huge = show(
+        &mut fixture,
+        &parent,
+        drawing(DrawingKind::Html, &"a".repeat(MAX_DRAWING_BYTES + 1)),
+    );
+    let kept = show(&mut fixture, &child, drawing(DrawingKind::Html, "<p/>"));
+
+    assert!(blank.is_err() && huge.is_err() && kept.is_ok());
+    assert_eq!(
+        fixture.app.take_drawing(),
+        Some(drawing(DrawingKind::Svg, "<svg/>"))
+    );
+}
+
+/// An open two-repository project whose settings allow only the backend `claude`.
+fn restricted_family() -> Family {
+    let store = MemoryStore::new();
+    store.set_default_settings(proposal_settings(Some(&["claude"]), None));
+    family_on(store)
+}
+
+fn suggesting_backend(name: &str) -> crate::Suggested {
+    crate::Suggested {
+        backend: Some(name.into()),
+        ..crate::Suggested::default()
+    }
+}
+
+#[test]
+fn propose_children_checks_the_children_before_the_projects_rules() {
+    let Family {
+        mut fixture,
+        parent,
+        ..
+    } = restricted_family();
+    let mut disallowed = proposed("api", "Add the endpoint", "API endpoint");
+    disallowed.suggested = suggesting_backend("copilot");
+    let mut another = proposed("web", "Add the page", "Web page");
+    another.suggested = suggesting_backend("gemini");
+    let mut elsewhere = proposed("db", "Add the table", "Table");
+    elsewhere.suggested = suggesting_backend("gemini");
+
+    let blank = call_propose(
+        &mut fixture,
+        &parent,
+        vec![disallowed.clone(), proposed("web", " ", "Web page")],
+    );
+    let unknown = call_propose(&mut fixture, &parent, vec![disallowed.clone(), elsewhere]);
+    let first = call_propose(&mut fixture, &parent, vec![disallowed, another]);
+
+    assert_eq!(blank, Err("child 2 has an empty prompt".to_owned()));
+    assert_eq!(
+        unknown,
+        Err("unknown repository \"db\"; the repositories are: api, web".to_owned())
+    );
+    assert_eq!(
+        first,
+        Err("backend \"copilot\" is not allowed in this project; allowed: claude".to_owned())
+    );
+    assert!(fixture.app.loaded(&parent).entries().is_empty());
+    assert!(fixture.app.no_proposals());
+}
+
+#[test]
+fn configure_children_checks_every_session_before_any_suggestion() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = restricted_family();
+    let web = attached_child(&mut fixture, &project, &parent, "web", "Web page");
+    let stranger = attached_session(&mut fixture, &project, Scope::Repository(repository("web")));
+    let disallowed = || suggesting_backend("copilot");
+
+    let not_a_child = call_configure(
+        &mut fixture,
+        &parent,
+        vec![(&child, disallowed()), (&stranger, effort("high"))],
+    );
+    let twice = call_configure(
+        &mut fixture,
+        &parent,
+        vec![
+            (&child, disallowed()),
+            (&web, effort("high")),
+            (&child, effort("low")),
+        ],
+    );
+    let first = call_configure(
+        &mut fixture,
+        &parent,
+        vec![(&web, suggesting_backend("gemini")), (&child, disallowed())],
+    );
+
+    assert_eq!(
+        not_a_child,
+        Err(format!("{stranger} is not a child of this session"))
+    );
+    assert_eq!(twice, Err(format!("{child} is named twice")));
+    assert_eq!(
+        first,
+        Err("backend \"gemini\" is not allowed in this project; allowed: claude".to_owned())
+    );
+    assert!(fixture.app.loaded(&parent).entries().is_empty());
+    assert!(fixture.app.no_proposals());
+}
+
+#[test]
+fn configure_children_refuses_the_first_session_in_the_list_that_fails_a_check() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let archived = attached_child(&mut fixture, &project, &parent, "web", "Web page");
+    let stranger = attached_session(&mut fixture, &project, Scope::Repository(repository("web")));
+    for session in [&archived, &stranger] {
+        fixture
+            .app
+            .change_session(session.clone(), |gone| {
+                gone.archived = Some(crate::Archived { at: 1 });
+            })
+            .unwrap();
+    }
+
+    let archived_first = call_configure(
+        &mut fixture,
+        &parent,
+        vec![
+            (&child, effort("high")),
+            (&archived, effort("high")),
+            (&stranger, effort("high")),
+        ],
+    );
+    let stranger_first = call_configure(
+        &mut fixture,
+        &parent,
+        vec![(&stranger, effort("high")), (&archived, effort("high"))],
+    );
+    let archived_twice = call_configure(
+        &mut fixture,
+        &parent,
+        vec![(&archived, effort("high")), (&archived, effort("low"))],
+    );
+
+    assert_eq!(archived_first, Err(format!("child {archived} is archived")));
+    assert_eq!(
+        stranger_first,
+        Err(format!("{stranger} is not a child of this session"))
+    );
+    assert_eq!(archived_twice, Err(format!("child {archived} is archived")));
+    assert!(fixture.app.no_proposals());
+}
+
+#[test]
+fn configure_children_names_the_first_suggestion_the_rules_refuse() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = restricted_family();
+    let web = attached_child(&mut fixture, &project, &parent, "web", "Web page");
+
+    let answer = call_configure(
+        &mut fixture,
+        &parent,
+        vec![
+            (&web, suggesting_backend("gemini")),
+            (&child, suggesting_backend("copilot")),
+        ],
+    );
+
+    assert_eq!(
+        answer,
+        Err("backend \"gemini\" is not allowed in this project; allowed: claude".to_owned())
+    );
+}
+
+#[test]
+fn configure_children_checks_a_model_against_the_backend_it_suggests() {
+    let store = MemoryStore::new();
+    store.set_default_settings(proposal_settings(None, Some(&["copilot-private/gpt-5"])));
+    let (backends, default) = (
+        crate::app::test_support::work_and_private(),
+        crate::app::test_support::backend_id("claude-work"),
+    );
+    let mut fixture = crate::app::test_support::fixture_on(store, backends, default);
+    let dir = project_dir(&["api", "web"]);
+    let project = fixture.open(dir.path());
+    let parent = attached_session(&mut fixture, &project, Scope::Project);
+    let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
+    let on = |backend: Option<&str>, model: &str| crate::Suggested {
+        backend: backend.map(Into::into),
+        model: Some(model.into()),
+        ..crate::Suggested::default()
+    };
+
+    let own = call_configure(&mut fixture, &parent, vec![(&child, on(None, "gpt-9"))]);
+    let named = call_configure(
+        &mut fixture,
+        &parent,
+        vec![(&child, on(Some("copilot-private"), "gpt-9"))],
+    );
+    let allowed = call_configure(
+        &mut fixture,
+        &parent,
+        vec![(&child, on(Some("copilot-private"), "gpt-5"))],
+    );
+
+    assert_eq!(own, Ok(PROPOSAL_RECORDED.to_owned()));
+    assert_eq!(
+        named,
+        Err(
+            "model \"gpt-9\" is not allowed for copilot-private in this project; allowed: gpt-5"
+                .to_owned()
+        )
+    );
+    assert_eq!(allowed, Ok(PROPOSAL_RECORDED.to_owned()));
+}
+
+#[test]
+fn configure_children_records_nothing_when_a_later_session_is_refused() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let stranger = attached_session(&mut fixture, &project, Scope::Repository(repository("web")));
+    select(&mut fixture.app, &fixture.store, parent.clone());
+
+    let refused = call_configure(
+        &mut fixture,
+        &parent,
+        vec![(&child, effort("high")), (&stranger, effort("high"))],
+    );
+
+    assert_eq!(
+        refused,
+        Err(format!("{stranger} is not a child of this session"))
+    );
+    assert!(fixture.app.loaded(&parent).entries().is_empty());
+    assert!(fixture.app.no_proposals());
+}
+
+#[test]
+fn configure_children_records_an_empty_list_as_a_proposal() {
+    let Family {
+        mut fixture,
+        parent,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, parent.clone());
+
+    let answer = call_configure(&mut fixture, &parent, Vec::new());
+
+    assert_eq!(answer, Ok(PROPOSAL_RECORDED.to_owned()));
+    assert!(matches!(
+        fixture.app.loaded(&parent).entries(),
+        [Entry::Settings { children, decision: None, .. }] if children.is_empty()
+    ));
+}
+
+/// Lets `child` end its turn with a gate at its checkpoint and "Merge or PR?" both open.
+fn ended_with_gate_and_question(fixture: &mut Fixture, child: &SessionId) {
+    orchestrate(fixture, child);
+    at_task_four(fixture, child);
+    reach_checkpoint(fixture, child);
+    ask_merge_or_pr(fixture, child);
+    end_with(fixture, child, "Task 4 is done.");
+}
+
+/// Makes the wait its orchestrator was last told about another than the one `child` has now.
+fn make_wait_stale(fixture: &mut Fixture, child: &SessionId) {
+    fixture
+        .app
+        .change_session(child.clone(), |waiting| {
+            waiting.wait_reported = Some(crate::session::WaitMark::Gate { since: u64::MAX });
+        })
+        .unwrap();
+}
+
+fn archive(fixture: &mut Fixture, child: &SessionId) {
+    fixture
+        .app
+        .change_session(child.clone(), |archived| {
+            archived.archived = Some(crate::Archived { at: 1 });
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_blank_approval_is_still_refused_for_a_session_that_is_not_a_child() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        ..
+    } = family();
+    let stranger = attached_session(&mut fixture, &project, Scope::Repository(repository("web")));
+    let unknown = SessionId::new();
+
+    let to_unknown = call_decide(
+        &mut fixture,
+        &parent,
+        &unknown,
+        "",
+        Some(crate::GateDecision::Approve),
+    );
+    let to_stranger = call_decide(
+        &mut fixture,
+        &parent,
+        &stranger,
+        " ",
+        Some(crate::GateDecision::Approve),
+    );
+
+    assert_eq!(to_unknown, Err(format!("unknown child {unknown}")));
+    assert_eq!(
+        to_stranger,
+        Err(format!("{stranger} is not a child of this session"))
+    );
+    assert!(prompts(&fixture.backend, &stranger).is_empty());
+    assert!(fixture.app.loaded(&parent).entries().is_empty());
+}
+
+#[test]
+fn a_stale_wait_names_the_question_before_the_gate_and_before_the_decision() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    ended_with_gate_and_question(&mut fixture, &child);
+    make_wait_stale(&mut fixture, &child);
+
+    for decision in [
+        None,
+        Some(crate::GateDecision::Approve),
+        Some(crate::GateDecision::Changes),
+    ] {
+        let answer = call_decide(&mut fixture, &parent, &child, "PR", decision);
+
+        assert_refused(
+            &fixture,
+            &parent,
+            &child,
+            &answer,
+            &format!(
+                "child {child} now asks another question; it reaches you as a child waits prompt"
+            ),
+        );
+    }
+    assert!(fixture.app.question_open(&child));
+    assert!(fixture.app.gate_open(&child).is_some());
+}
+
+#[test]
+fn a_stale_wait_is_refused_before_a_gate_without_decision_is() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    ended_at_checkpoint(&mut fixture, &child);
+    make_wait_stale(&mut fixture, &child);
+
+    let answer = call_decide(&mut fixture, &parent, &child, "Go on", None);
+
+    assert_refused(
+        &fixture,
+        &parent,
+        &child,
+        &answer,
+        &format!(
+            "child {child} now waits at its checkpoint; that wait reaches you as a child waits prompt"
+        ),
+    );
+}
+
+#[test]
+fn a_stale_wait_of_a_child_with_neither_gate_nor_question_changes_nothing_for_the_call() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    finish(&mut fixture, &child, "added");
+    make_wait_stale(&mut fixture, &child);
+
+    let decided = call_decide(
+        &mut fixture,
+        &parent,
+        &child,
+        "Go on",
+        Some(crate::GateDecision::Approve),
+    );
+    let changes = call_decide(
+        &mut fixture,
+        &parent,
+        &child,
+        "Go on",
+        Some(crate::GateDecision::Changes),
+    );
+    assert_refused(
+        &fixture,
+        &parent,
+        &child,
+        &decided,
+        &format!("child {child} has no open gate"),
+    );
+    assert_refused(
+        &fixture,
+        &parent,
+        &child,
+        &changes,
+        &format!("child {child} has no open gate"),
+    );
+
+    let plain = call_send_to_child(&mut fixture, &parent, &child, "Also add tests");
+
+    assert_eq!(plain, Ok(format!("prompt sent to child {child}")));
+    assert_eq!(last_prompt(&fixture.backend, &child), "Also add tests");
+}
+
+#[test]
+fn a_decision_for_a_question_is_refused_when_the_child_has_no_gate() {
+    for decision in [crate::GateDecision::Approve, crate::GateDecision::Changes] {
+        let Family {
+            mut fixture,
+            parent,
+            child,
+            ..
+        } = family();
+        ended_with_question(&mut fixture, &child);
+
+        let answer = call_decide(&mut fixture, &parent, &child, "PR", Some(decision));
+
+        assert_refused(
+            &fixture,
+            &parent,
+            &child,
+            &answer,
+            &format!("child {child} asks a question; answer it with a prompt and no decision"),
+        );
+        assert!(fixture.app.question_open(&child));
+    }
+}
+
+#[test]
+fn a_child_in_its_turn_is_refused_before_anything_else_about_its_wait() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    ask_merge_or_pr(&mut fixture, &child);
+    make_wait_stale(&mut fixture, &child);
+    let refusal = format!("child {child} is still in its turn");
+
+    for decision in [
+        None,
+        Some(crate::GateDecision::Approve),
+        Some(crate::GateDecision::Changes),
+    ] {
+        let answer = call_decide(&mut fixture, &parent, &child, "PR", decision);
+
+        assert_refused(&fixture, &parent, &child, &answer, &refusal);
+    }
+    assert!(fixture.app.question_open(&child));
+}
+
+#[test]
+fn an_archived_child_is_refused_only_after_the_checks_of_its_wait() {
+    let approve = Some(crate::GateDecision::Approve);
+    let archived_text =
+        |child: &SessionId| format!("session {child} is archived; restore it first");
+
+    // A gate without a decision is named before the archive is.
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    ended_at_checkpoint(&mut fixture, &child);
+    archive(&mut fixture, &child);
+    let answer = call_decide(&mut fixture, &parent, &child, "Go on", None);
+    assert_refused(
+        &fixture,
+        &parent,
+        &child,
+        &answer,
+        &format!(r#"child {child} waits at its checkpoint; send decision "approve" or "changes""#),
+    );
+
+    // A decision without a gate is.
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    finish(&mut fixture, &child, "added");
+    archive(&mut fixture, &child);
+    let answer = call_decide(&mut fixture, &parent, &child, "Go on", approve);
+    assert_refused(
+        &fixture,
+        &parent,
+        &child,
+        &answer,
+        &format!("child {child} has no open gate"),
+    );
+
+    // A decision for a question is.
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    ended_with_question(&mut fixture, &child);
+    archive(&mut fixture, &child);
+    let answer = call_decide(&mut fixture, &parent, &child, "PR", approve);
+    assert_refused(
+        &fixture,
+        &parent,
+        &child,
+        &answer,
+        &format!("child {child} asks a question; answer it with a prompt and no decision"),
+    );
+
+    // An answer to the question is refused for the archive, and the question stays open.
+    let answer = call_decide(&mut fixture, &parent, &child, "PR", None);
+    assert_refused(&fixture, &parent, &child, &answer, &archived_text(&child));
+    assert!(fixture.app.question_open(&child));
+}
+
+#[test]
+fn a_prompt_to_an_archived_child_with_nothing_to_decide_is_queued() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    archive(&mut fixture, &child);
+
+    let answer = call_send_to_child(&mut fixture, &parent, &child, "Also add tests");
+
+    assert_eq!(
+        answer,
+        Ok(format!(
+            "prompt queued for child {child}; it goes out when the child is free"
+        ))
+    );
+    assert!(prompts(&fixture.backend, &child).is_empty());
+    assert_eq!(deferred(&fixture.app, &child), 1);
+    assert!(matches!(
+        fixture.app.loaded(&parent).entries(),
+        [Entry::ChildPrompted { .. }]
+    ));
+}
+
+#[test]
+fn a_child_whose_backend_is_gone_takes_no_decision() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    ended_at_checkpoint(&mut fixture, &child);
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: child.clone(),
+            error: SessionFailure::RequestFailed("agent crashed".into()),
+        })
+        .unwrap();
+    fixture
+        .app
+        .change_session(child.clone(), |orphaned| {
+            orphaned.backend = crate::app::test_support::backend_id("gone");
+        })
+        .unwrap();
+
+    let answer = call_decide(
+        &mut fixture,
+        &parent,
+        &child,
+        "",
+        Some(crate::GateDecision::Approve),
+    );
+
+    assert_refused(
+        &fixture,
+        &parent,
+        &child,
+        &answer,
+        "backend gone is no longer configured; pick another backend for this session",
+    );
+    assert!(fixture.app.gate_open(&child).is_some());
+}
+
+/// The commands the store queue got from `send_to_child` with `prompt` and `decision`, for a
+/// child that `reach` leaves waiting.
+fn commands_of_send_to_child(
+    reach: fn(&mut Fixture, &SessionId),
+    prompt: &str,
+    decision: Option<crate::GateDecision>,
+) -> Vec<String> {
+    let (
+        Family {
+            mut fixture,
+            parent,
+            child,
+            ..
+        },
+        log,
+    ) = crate::app::test_support::logging_family();
+    reach(&mut fixture, &child);
+    log.take();
+    call_decide(&mut fixture, &parent, &child, prompt, decision).unwrap();
+    log.take()
+}
+
+#[test]
+fn send_to_child_appends_what_it_records_in_the_order_it_acts() {
+    let plain = commands_of_send_to_child(|_, _| {}, "Also add tests", None);
+    let approved = commands_of_send_to_child(
+        ended_at_checkpoint,
+        "Run it",
+        Some(crate::GateDecision::Approve),
+    );
+    let changed = commands_of_send_to_child(
+        ended_at_checkpoint,
+        "fix x",
+        Some(crate::GateDecision::Changes),
+    );
+    let answered = commands_of_send_to_child(ended_with_question, "PR", None);
+    let both = commands_of_send_to_child(ended_with_gate_and_question, "PR", None);
+
+    assert_eq!(
+        plain,
+        [
+            "append OrchestratorPrompt",
+            "save sessions",
+            "save sessions",
+            "save sessions",
+            "append ChildPrompted",
+            "save sessions"
+        ]
+    );
+    assert_eq!(
+        approved,
+        [
+            "append Workflow",
+            "save sessions",
+            "append OrchestratorPrompt",
+            "save sessions",
+            "append ChildPrompted"
+        ]
+    );
+    assert_eq!(approved, changed);
+    assert_eq!(
+        answered,
+        [
+            "append OrchestratorPrompt",
+            "save sessions",
+            "append QuestionClosed",
+            "save sessions",
+            "append ChildPrompted"
+        ]
+    );
+    assert_eq!(
+        both,
+        [
+            "append Workflow",
+            "save sessions",
+            "append OrchestratorPrompt",
+            "save sessions",
+            "append QuestionClosed",
+            "save sessions",
+            "append ChildPrompted"
+        ]
+    );
+}
+
+#[test]
+fn a_decision_the_backend_cannot_take_closes_nothing_and_records_no_prompt() {
+    let (
+        Family {
+            mut fixture,
+            parent,
+            child,
+            ..
+        },
+        log,
+    ) = crate::app::test_support::logging_family();
+    ended_with_gate_and_question(&mut fixture, &child);
+    log.take();
+    fixture.backend.fail_next_call();
+    let reply = RecordingReply::new();
+
+    let result = fixture.app.call_tool(ToolCall {
+        session: parent.clone(),
+        tool: OrchestratorTool::SendToChild {
+            child: child.clone(),
+            prompt: "PR".into(),
+            decision: None,
+        }
+        .into(),
+        reply: reply.clone(),
+    });
+
+    let error = result.unwrap_err();
+    assert!(matches!(error, AppError::Backend(_)), "{error:?}");
+    assert_eq!(reply.answers(), [Err(error.to_string())]);
+    assert!(fixture.app.question_open(&child));
+    assert!(fixture.app.gate_open(&child).is_some());
+    assert!(
+        !fixture
+            .app
+            .loaded(&parent)
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, Entry::ChildPrompted { .. }))
+    );
+    assert!(log.take().is_empty());
+}
+
+#[test]
+fn cancel_child_names_the_status_of_a_child_that_is_not_running() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    let before = fixture.backend.calls().len();
+
+    for (status, word) in [
+        (Status::Done, "done"),
+        (Status::Failed, "failed"),
+        (Status::Interrupted, "interrupted"),
+        (Status::WaitingForYou, "waiting for you"),
+    ] {
+        fixture
+            .app
+            .change_session(child.clone(), |changed| changed.status = status)
+            .unwrap();
+
+        assert_eq!(
+            call_cancel_child(&mut fixture, &parent, &child),
+            Ok(format!("child {child} is not running ({word})"))
+        );
+    }
+    assert!(calls_since(&fixture.backend, before).is_empty());
+}
+
+#[test]
+fn get_child_result_of_a_child_with_a_prompt_that_has_not_gone_out_says_it_works() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        ..
+    } = family();
+    let (child, _) = unattached_child(&mut fixture, &project, &parent);
+    orchestrate(&mut fixture, &child);
+    answer_files(&mut fixture);
+    fixture
+        .app
+        .sessions
+        .update(&child, |idle| idle.status = Status::Idle)
+        .unwrap();
+
+    let answer = call_get_child_result(&mut fixture, &parent, &child);
+
+    assert_eq!(
+        answer,
+        Ok(format!(
+            "child {child} is still working (idle); its result follows as a child result"
+        ))
+    );
+}
+
+#[test]
+fn get_child_result_names_the_status_of_a_child_without_a_result() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+
+    for (status, word) in [
+        (Status::Interrupted, "interrupted"),
+        (Status::Done, "done"),
+        (Status::WaitingForYou, "waiting for you"),
+    ] {
+        fixture
+            .app
+            .change_session(child.clone(), |changed| changed.status = status)
+            .unwrap();
+
+        assert_eq!(
+            call_get_child_result(&mut fixture, &parent, &child),
+            Ok(format!("child {child} has no result yet ({word})"))
+        );
+    }
+}
+
+#[test]
+fn get_child_result_of_a_failed_child_with_a_final_message_returns_it() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    send(
+        &mut fixture,
+        &child,
+        AgentUpdate::AgentText("Half way".into()),
+    );
+    send(&mut fixture, &child, AgentUpdate::Failed("boom".into()));
+
+    let answer = call_get_child_result(&mut fixture, &parent, &child);
+
+    assert_eq!(answer, Ok(format!("child {child} · failed\n\nHalf way")));
+}
+
+#[test]
+fn list_children_leaves_out_a_child_that_works_in_no_repository() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let later = attached_child(&mut fixture, &project, &parent, "web", "Alpha");
+    fixture
+        .app
+        .change_session(child.clone(), |projectwide| {
+            projectwide.scope = Scope::Project;
+        })
+        .unwrap();
+
+    let answer = call_list_children(&mut fixture, &parent);
+
+    assert_eq!(
+        answer,
+        Ok(format!("children:\n- Alpha · web · session {later} · idle"))
+    );
+    fixture
+        .app
+        .change_session(later, |projectwide| projectwide.scope = Scope::Project)
+        .unwrap();
+    assert_eq!(
+        call_list_children(&mut fixture, &parent),
+        Ok("no children yet".to_owned())
+    );
+}
+
+#[test]
+fn list_children_lists_in_the_order_of_the_session_list() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let zed = attached_child(&mut fixture, &project, &parent, "web", "Zed");
+    let alpha = attached_child(&mut fixture, &project, &parent, "web", "Alpha");
+
+    let answer = call_list_children(&mut fixture, &parent);
+
+    assert_eq!(
+        answer,
+        Ok(format!(
+            "children:\n- API endpoint · api · session {child} · idle\n- Zed · web · session {zed} · idle\n- Alpha · web · session {alpha} · idle"
+        ))
+    );
+}
+
+#[test]
+fn list_children_puts_the_state_before_the_mark_of_the_title_and_that_of_the_review() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    ended_at_checkpoint(&mut fixture, &child);
+    fixture
+        .app
+        .change_session(child.clone(), |reviewed| {
+            reviewed.title_source = TitleSource::Given;
+            let mut state = crate::review::ReviewState::started("base".to_owned());
+            state.open = Some(crate::review::OpenReview {
+                id: crate::ids::ReviewId::new(),
+                from: "base".into(),
+                to: "h1".into(),
+                summary: "Adds the endpoint".into(),
+                requested_at: 1,
+                rewritten: false,
+            });
+            reviewed.review_state = Some(state);
+        })
+        .unwrap();
+
+    let answer = call_list_children(&mut fixture, &parent);
+
+    assert_eq!(
+        answer,
+        Ok(format!(
+            "children:\n- API endpoint · api · session {child} · waiting for you · {CHECKPOINT} · waits at its checkpoint · set by you · waits for user review"
+        ))
+    );
+}
+
+#[test]
+fn a_cancel_the_backend_refuses_is_answered_before_it_fails() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    fixture.backend.fail_next_call();
+    let reply = RecordingReply::new();
+
+    let result = fixture.app.call_tool(ToolCall {
+        session: parent,
+        tool: OrchestratorTool::CancelChild {
+            child: child.clone(),
+        }
+        .into(),
+        reply: reply.clone(),
+    });
+
+    let error = result.unwrap_err();
+    assert!(matches!(error, AppError::Backend(_)), "{error:?}");
+    assert_eq!(reply.answers(), [Err(error.to_string())]);
+}
+
+#[test]
+fn the_prompt_is_sent_and_recorded_as_it_was_given() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    let padded = "  Also add tests \n";
+
+    let answer = call_send_to_child(&mut fixture, &parent, &child, padded);
+
+    assert_eq!(answer, Ok(format!("prompt sent to child {child}")));
+    assert_eq!(prompts(&fixture.backend, &child), [padded]);
+    assert_eq!(
+        fixture.app.loaded(&parent).entries(),
+        [Entry::ChildPrompted {
+            child: child.clone(),
+            prompt: padded.into(),
+            decision: None,
+        }]
+    );
+}
+
+#[test]
+fn an_approval_appends_the_prompt_as_it_was_given() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    ended_at_checkpoint(&mut fixture, &child);
+    let padded = "  Run the web tests first. \n";
+
+    call_decide(
+        &mut fixture,
+        &parent,
+        &child,
+        padded,
+        Some(crate::GateDecision::Approve),
+    )
+    .unwrap();
+
+    assert_eq!(
+        last_prompt(&fixture.backend, &child),
+        format!("Continue.\n\n{padded}")
+    );
+    assert_eq!(
+        fixture.app.loaded(&parent).entries().last(),
+        Some(&Entry::ChildPrompted {
+            child: child.clone(),
+            prompt: padded.into(),
+            decision: Some(crate::GateDecision::Approve),
+        })
     );
 }

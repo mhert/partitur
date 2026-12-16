@@ -15,8 +15,8 @@ use crate::Role;
 use crate::app::Approval;
 use crate::app::test_support::select;
 use crate::app::test_support::{
-    Fixture, answer_files, backend_id, choice, fixture, fixture_on, fixture_with, from_card,
-    project_dir, prompts, proposal_settings, send, work_and_private,
+    Fixture, answer_files, ask_merge_or_pr, backend_id, choice, fixture, fixture_on, fixture_with,
+    from_card, project_dir, prompts, proposal_settings, send, work_and_private,
 };
 use crate::archive::Archived;
 use crate::backend::{AgentUpdate, ApprovedChild, BackendEvent, ProposedChild, StopReason};
@@ -1266,5 +1266,353 @@ fn a_proposed_session_can_reuse_a_worktree() {
             branch: "feat/x".into(),
             path: tree
         }
+    );
+}
+
+// Pins for the move of the peer tools: the order of their checks, each fallback and each text.
+
+#[test]
+fn list_sessions_lists_archived_sessions_newest_first_and_ties_in_the_apps_order() {
+    let dir = project_dir(&["api"]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let first_tie = attached(&mut fixture, &project, api(), 5);
+    let second_tie = attached(&mut fixture, &project, api(), 5);
+    let old_archived = attached(&mut fixture, &project, api(), 1);
+    let new_archived = attached(&mut fixture, &project, api(), 3);
+    for session in [&old_archived, &new_archived] {
+        fixture
+            .app
+            .change_session(session.clone(), |changed| {
+                changed.archived = Some(Archived { at: 9 });
+            })
+            .unwrap();
+    }
+
+    let answer = call(&mut fixture, &first_tie, PeerTool::ListSessions).unwrap();
+
+    let ids: Vec<String> = answer
+        .lines()
+        .skip(1)
+        .map(|line| line.split(" · ").nth(2).unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        ids,
+        [first_tie, second_tie, new_archived, old_archived]
+            .map(|id| format!("session {id}"))
+            .to_vec()
+    );
+}
+
+#[test]
+fn list_sessions_names_a_question_before_the_gate_it_waits_at() {
+    let dir = project_dir(&["api"]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let asker = attached(&mut fixture, &project, api(), 1);
+    let waiting = attached(&mut fixture, &project, api(), 2);
+    let reply = RecordingReply::new();
+    fixture
+        .app
+        .call_tool(ToolCall {
+            session: waiting.clone(),
+            tool: ModuleEvent::from(superpowers_v7::Event::RequestDesignApproval {
+                path: "design.md".into(),
+            })
+            .into(),
+            reply: reply.clone(),
+        })
+        .unwrap();
+    let gate_only = call(&mut fixture, &asker, PeerTool::ListSessions).unwrap();
+    ask_merge_or_pr(&mut fixture, &waiting);
+
+    let both = call(&mut fixture, &asker, PeerTool::ListSessions).unwrap();
+
+    let line_of = |answer: &str| {
+        answer
+            .lines()
+            .find(|line| line.contains(&waiting.to_string()))
+            .unwrap()
+            .to_owned()
+    };
+    assert!(
+        line_of(&gate_only).contains(" · waits at its "),
+        "{gate_only}"
+    );
+    assert!(line_of(&both).contains(" · asks a question"), "{both}");
+    assert!(!line_of(&both).contains("waits at its"), "{both}");
+}
+
+/// A session of `api` that holds three pages, `a`s, `b`s and `c`s, over `store`.
+fn three_pages() -> Reading {
+    let mut reading = reading();
+    let target = reading.target.clone();
+    for letter in ["a", "b", "c"] {
+        reading
+            .fixture
+            .app
+            .apply_update(&target, &TranscriptRecord::UserText(letter.repeat(15_000)))
+            .unwrap();
+    }
+    reading
+}
+
+#[test]
+fn a_read_without_a_page_answers_the_last_one_from_memory_and_from_a_load() {
+    let mut reading = three_pages();
+    let target = reading.target.clone();
+
+    let loaded_last = read(&mut reading, &target, None);
+    let loaded_first = read(&mut reading, &target, Some(1));
+    unload(&mut reading);
+    let unloaded_last = read(&mut reading, &target, None);
+    let unloaded_second = read(&mut reading, &target, Some(2));
+    settle_store(&mut reading);
+
+    let head = |page: usize| format!("session {target} · s2 · page {page} of 3\n\n");
+    let answer = |reply: &Arc<RecordingReply>| reply.answers().pop().unwrap().unwrap();
+    for last in [&loaded_last, &unloaded_last] {
+        let text = answer(last);
+        assert!(text.starts_with(&head(3)), "{}", &text[..120]);
+        assert!(text.contains(&"c".repeat(15_000)));
+        assert!(text.ends_with("earlier: read_session(session_id, page: 2)"));
+    }
+    let first = answer(&loaded_first);
+    assert!(first.starts_with(&head(1)));
+    assert!(first.contains("user: fix it"));
+    assert!(!first.contains("earlier:"));
+    let second = answer(&unloaded_second);
+    assert!(second.starts_with(&head(2)));
+    assert!(second.contains(&"b".repeat(15_000)));
+    assert!(second.ends_with("earlier: read_session(session_id, page: 1)"));
+}
+
+#[test]
+fn an_unloaded_read_queues_one_load_and_answers_nothing_until_it_arrives() {
+    let mut reading = reading();
+    let target = reading.target.clone();
+    unload(&mut reading);
+    let loads = reading.store.update_loads();
+
+    let reply = read(&mut reading, &target, None);
+
+    assert!(reply.answers().is_empty());
+    assert_eq!(reading.store.update_loads(), loads + 1);
+    assert!(!reading.fixture.app.loading(&target));
+    settle_store(&mut reading);
+    assert_eq!(reply.answers(), [Ok(whole_target(&reading))]);
+    assert_eq!(reading.store.update_loads(), loads + 1);
+}
+
+#[test]
+fn a_read_names_the_title_the_session_had_when_the_call_came() {
+    let mut reading = reading();
+    let target = reading.target.clone();
+    unload(&mut reading);
+    let reply = read(&mut reading, &target, None);
+
+    reading
+        .fixture
+        .app
+        .change_session(target.clone(), |renamed| renamed.title = "renamed".into())
+        .unwrap();
+    settle_store(&mut reading);
+
+    assert_eq!(reply.answers(), [Ok(whole_target(&reading))]);
+}
+
+#[test]
+fn a_read_of_a_deleted_session_is_refused_at_once() {
+    let mut reading = reading();
+    let target = reading.target.clone();
+    reading.fixture.app.delete(target.clone(), &[]).unwrap();
+    let loads = reading.store.update_loads();
+
+    let reply = read(&mut reading, &target, None);
+
+    assert_eq!(
+        reply.answers(),
+        [Err(format!("{target} is not a session of this project"))]
+    );
+    assert_eq!(reading.store.update_loads(), loads);
+}
+
+#[test]
+fn a_failed_read_of_a_session_deleted_meanwhile_is_refused_not_failed() {
+    let mut reading = reading();
+    let target = reading.target.clone();
+    unload(&mut reading);
+    reading.store.set_corrupt_updates_of(target.clone());
+    let reply = read(&mut reading, &target, None);
+
+    reading.fixture.app.delete(target.clone(), &[]).unwrap();
+    settle_store(&mut reading);
+
+    assert_eq!(
+        reply.answers(),
+        [Err(format!("{target} is not a session of this project"))]
+    );
+}
+
+#[test]
+fn propose_session_prefers_the_repository_it_is_given_to_the_callers() {
+    let dir = project_dir(&["api", "web"]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let web = Scope::Repository(RepositoryId::try_from("web").unwrap());
+    let caller = attached(&mut fixture, &project, web, 1);
+
+    let answer = call(
+        &mut fixture,
+        &caller,
+        propose_session(Some("api"), "t", "Do it"),
+    );
+
+    assert_eq!(answer, Ok(PROPOSAL_RECORDED.to_owned()));
+    let (_, children) = proposal(&fixture.app, &caller);
+    assert_eq!(
+        children[0].repository,
+        RepositoryId::try_from("api").unwrap()
+    );
+}
+
+#[test]
+fn propose_session_refuses_a_blank_prompt_before_it_looks_at_anything_else() {
+    let dir = project_dir(&["api", "web"]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let caller = attached(&mut fixture, &project, api(), 1);
+    let bare = project_dir(&[]);
+    let bare_project = fixture.open(bare.path());
+    let without_repository = attached(&mut fixture, &bare_project, Scope::Project, 2);
+
+    let unknown_repository = call(
+        &mut fixture,
+        &caller,
+        propose_session(Some("db"), "t", " \n"),
+    );
+    let no_repository = call(
+        &mut fixture,
+        &without_repository,
+        propose_session(None, "t", ""),
+    );
+
+    assert_eq!(
+        unknown_repository,
+        Err("propose_session needs a prompt".to_owned())
+    );
+    assert_eq!(
+        no_repository,
+        Err("propose_session needs a prompt".to_owned())
+    );
+    assert!(fixture.app.no_proposals());
+}
+
+#[test]
+fn propose_session_refuses_a_blank_prompt_even_when_the_callers_project_is_gone() {
+    let dir = project_dir(&["api"]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let caller = attached(&mut fixture, &project, api(), 1);
+    fixture.app.sessions.replace_projects(Vec::new());
+    let reply = RecordingReply::new();
+
+    let blank = fixture.app.call_tool(ToolCall {
+        session: caller.clone(),
+        tool: propose_session(None, "t", " ").into(),
+        reply: reply.clone(),
+    });
+    let reply_to_filled = RecordingReply::new();
+    let filled = fixture.app.call_tool(ToolCall {
+        session: caller.clone(),
+        tool: propose_session(None, "t", "Do it").into(),
+        reply: reply_to_filled.clone(),
+    });
+
+    assert!(blank.is_ok());
+    assert_eq!(
+        reply.answers(),
+        [Err("propose_session needs a prompt".to_owned())]
+    );
+    let error = filled.unwrap_err();
+    assert!(matches!(&error, AppError::UnknownProject(_)), "{error:?}");
+    assert_eq!(reply_to_filled.answers(), [Err(error.to_string())]);
+}
+
+#[test]
+fn propose_session_checks_the_repository_before_the_projects_rules() {
+    let (_dir, mut fixture, caller) = restricted(Some(&["claude-work"]), None);
+
+    let answer = call(
+        &mut fixture,
+        &caller,
+        PeerTool::ProposeSession {
+            repository: Some(RepositoryId::try_from("db").unwrap()),
+            title: "T".into(),
+            prompt: "Do it".into(),
+            base: None,
+            suggested: settings_of(Some("copilot-private"), None),
+        },
+    );
+
+    assert_eq!(
+        answer,
+        Err("unknown repository \"db\"; the repositories are: api".to_owned())
+    );
+    assert_eq!(proposals(&fixture.app, &caller), 0);
+}
+
+#[test]
+fn propose_session_of_a_repository_it_is_given_is_checked_without_a_fallback() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let caller = attached(&mut fixture, &project, Scope::Project, 1);
+
+    let answer = call(
+        &mut fixture,
+        &caller,
+        propose_session(Some("api"), "t", "Do it"),
+    );
+
+    assert_eq!(
+        answer,
+        Err("unknown repository \"api\"; the repositories are: ".to_owned())
+    );
+    assert!(fixture.app.no_proposals());
+}
+
+#[test]
+fn a_project_wide_session_that_is_no_orchestrator_proposes_in_the_first_repository_below_the_root()
+{
+    let dir = project_dir(&["api", "web"]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let caller = attached(&mut fixture, &project, Scope::Project, 1);
+    fixture
+        .app
+        .change_session(caller.clone(), |plain| plain.role = Role::Plain)
+        .unwrap();
+    let path = partitur_process::canonical(dir.path()).unwrap();
+    fixture.app.sessions.update_project(&project, |opened| {
+        opened.repositories.insert(
+            0,
+            crate::project::Repository {
+                id: RepositoryId::try_from("root").unwrap(),
+                path,
+                name: "root".into(),
+                instruction_files: Vec::new(),
+                is_root: true,
+            },
+        );
+    });
+
+    let answer = call(&mut fixture, &caller, propose_session(None, "t", "Do it"));
+
+    assert_eq!(answer, Ok(PROPOSAL_RECORDED.to_owned()));
+    let (_, children) = proposal(&fixture.app, &caller);
+    assert_eq!(
+        children[0].repository,
+        RepositoryId::try_from("api").unwrap()
     );
 }

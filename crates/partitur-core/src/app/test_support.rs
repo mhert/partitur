@@ -1280,6 +1280,54 @@ impl crate::StoreQueue for LoggingQueue {
     }
 }
 
+/// A [`family`] whose app's store queue logs the commands it is sent, with the log; the log
+/// holds what the family's setup sent, so a test takes it before it acts.
+pub(crate) fn logging_family() -> (Family, QueueLog) {
+    let store = MemoryStore::new();
+    let (backends, default) = single_claude();
+    let backend = RecordingBackend::new();
+    let git = MemoryGit::new();
+    let files = MemoryFiles::on_disk().with_settings_from(store.clone());
+    let clock = FixedClock::default();
+    let log = QueueLog::default();
+    let app = App::load(
+        Box::new(backend.clone()),
+        Box::new(store.clone()),
+        Box::new(LoggingQueue {
+            store: store.clone(),
+            log: log.clone(),
+        }),
+        Box::new(git.clone()),
+        Box::new(files.clone()),
+        backends,
+        default,
+        GlobalSettings::default(),
+        Box::new(clock.clone()),
+    )
+    .unwrap();
+    let mut fixture = Fixture {
+        app,
+        backend,
+        _drained: Drained(store.clone()),
+        store,
+        git,
+        files,
+        clock,
+    };
+    let dir = project_dir(&["api", "web"]);
+    let project = fixture.open(dir.path());
+    let parent = attached_session(&mut fixture, &project, Scope::Project);
+    let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
+    let family = Family {
+        dir,
+        fixture,
+        project,
+        parent,
+        child,
+    };
+    (family, log)
+}
+
 /// An app like [`app_on`] whose store queue logs the commands it is sent; the log starts
 /// empty once the app is loaded.
 pub(crate) fn logging_app_on(
