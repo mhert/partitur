@@ -223,6 +223,7 @@ mod reviews;
 mod route;
 mod sessions;
 mod settings;
+mod settings_cards;
 pub(crate) mod settings_dialog;
 mod settings_view;
 mod splits;
@@ -506,7 +507,7 @@ pub struct App {
     probes: probes::Probes,
     /// The rows each undecided settings proposal's card shows, by proposal, as its card last
     /// reported them, whose model lists the probes fetch.
-    settings_cards: HashMap<ProposalId, configure::SettingsCard>,
+    settings_cards: settings_cards::SettingsCards,
     /// Whether the UI shows the Env tab, and the Git card of each session read since.
     env_cards: env_cards::EnvCards,
     /// Where every request id comes from.
@@ -675,7 +676,7 @@ impl App {
             draft: Draft::default(),
             workspaces: workspaces::Workspaces::default(),
             probes: probes::Probes::new(),
-            settings_cards: HashMap::new(),
+            settings_cards: settings_cards::SettingsCards::default(),
             env_cards: env_cards::EnvCards::default(),
             ids: ids::Ids::new(),
             drawing: None,
@@ -4037,7 +4038,7 @@ impl App {
         if let Some(hold) = self.splits.forget(&proposal) {
             self.release(hold);
         }
-        self.settings_cards.remove(&proposal);
+        self.settings_cards.decided(&proposal);
         self.folders
             .hide(&folders::Owner::Proposal(proposal.clone()));
         self.sync_probes();

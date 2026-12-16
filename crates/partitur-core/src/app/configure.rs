@@ -10,17 +10,22 @@
 //! The card reports the rows it shows ([`App::sync_settings_rows`]) after every change of them,
 //! and the probes fetch the model lists of the backend and model each row sets, as they do for
 //! a split card's rows, until the proposal is decided or its orchestrator goes.
+//!
+//! The handlers of the card are in `route/configure.rs` and the rows it reported are kept by
+//! [`SettingsCards`](super::settings_cards::SettingsCards). This file holds the public types,
+//! the pure functions the handlers use (what a child runs, [`effective`] and [`running`], the
+//! repository it works in, [`repository_of`], a row of the card, [`start_row`], and the check
+//! of an approved row, [`row_refusal`]) and the applying of settings.
 
-use super::probes::ModelDemand;
 use super::{App, AppError};
-use crate::backend::{ConfigCategory, Decision};
-use crate::child_settings::{ChildSettings, ConfigOutcome, ConfiguredChild};
-use crate::ids::{ConfigValueId, ProjectId, ProposalId, RepositoryId, SessionId};
-use crate::orchestrator::settings_prompt;
+use crate::backend::ConfigCategory;
+use crate::child_settings::{ChildSettings, ConfigOutcome, ProposedSettings};
+use crate::ids::{BackendId, ConfigValueId, RepositoryId, SessionId};
+use crate::project::Project;
 use crate::proposal_settings::{Picked, Suggested};
 use crate::record::TranscriptRecord;
 use crate::review::ReviewDecision;
-use crate::session::{Scope, Status};
+use crate::session::{Scope, Session, Status};
 use crate::workflow::Decider;
 
 /// Why a settings proposal without a child left to configure cannot be approved.
@@ -53,242 +58,118 @@ pub struct SettingsChoice {
     pub review_picked: bool,
 }
 
-/// The rows an undecided settings proposal's card last reported.
-#[derive(Debug)]
-pub(super) struct SettingsCard {
-    /// The orchestrator that proposed the settings.
-    session: SessionId,
-    /// The rows, as the card shows them.
-    rows: Vec<SettingsChoice>,
+/// The settings `session` runs once its pending change applies: the pending settings when it
+/// has some, else its own ([`running`]).
+pub(super) fn effective(session: &Session) -> ChildSettings {
+    session
+        .pending_settings
+        .clone()
+        .unwrap_or_else(|| running(session))
+}
+
+/// The settings `session` runs as its record holds them: its backend, model, effort and review
+/// mode, whatever settings are pending.
+pub(super) fn running(session: &Session) -> ChildSettings {
+    ChildSettings {
+        backend: session.backend.clone(),
+        model: session.model.clone(),
+        effort: session.effort.clone(),
+        review: session.review,
+    }
+}
+
+/// The repository `session` works in: the one its scope names, else, for a session of the
+/// whole project, the root folder of the project `project` looks up when that is a repository
+/// itself. `project` is called only for a session of the whole project.
+///
+/// # Errors
+///
+/// Returns the error of `project`, and [`AppError::InvalidChildren`] when the root folder is no
+/// repository.
+pub(super) fn repository_of<'a>(
+    session: &Session,
+    project: impl FnOnce() -> Result<&'a Project, AppError>,
+) -> Result<RepositoryId, AppError> {
+    if let Scope::Repository(repository) = &session.scope {
+        return Ok(repository.clone());
+    }
+    let child = &session.id;
+    project()?
+        .repository_of(&session.scope)
+        .map(|repository| repository.id.clone())
+        .ok_or_else(|| AppError::InvalidChildren(format!("{child} works in no repository")))
+}
+
+/// The row of a settings card for the child `session`, which works in `repository`, runs
+/// `current` once its pending change applies and is in a turn when `in_turn`: it would set
+/// `backend` and the model and effort of `model_effort`, and the review `suggested` names,
+/// else the one of `current`. Nothing is picked on it yet.
+pub(super) fn start_row(
+    session: &Session,
+    repository: RepositoryId,
+    current: ChildSettings,
+    backend: BackendId,
+    model_effort: (Option<ConfigValueId>, Option<ConfigValueId>),
+    suggested: &Suggested,
+    in_turn: bool,
+) -> SettingsChoice {
+    let (model, effort) = model_effort;
+    SettingsChoice {
+        child: session.id.clone(),
+        repository,
+        title: session.title.clone(),
+        pending: session.pending_settings.is_some(),
+        settings: ChildSettings {
+            backend,
+            model,
+            effort,
+            review: suggested.review.unwrap_or(current.review),
+        },
+        current,
+        in_turn,
+        suggested: suggested.clone(),
+        picked: Picked::default(),
+        review_picked: false,
+    }
+}
+
+/// Why the approved row giving `child` the settings `settings` is refused, `None` when it is
+/// not. Checked in this order: `child` is in none of the `proposed` rows, or `earlier`, the
+/// approved rows before this one, names it already ([`AppError::InvalidChildren`]); then the
+/// child as `session` looks it up, which fails for one that does not exist; then a child that
+/// is archived ([`AppError::Archived`]); last, a row that moves the child off the backend its
+/// record holds to one that is not `configured` ([`AppError::UnknownBackend`]). `session` is
+/// called only after the first two checks pass, `configured` only for a row that moves the
+/// child.
+pub(super) fn row_refusal<'a>(
+    proposed: &[ProposedSettings],
+    earlier: &[(SessionId, ChildSettings)],
+    (child, settings): (&SessionId, &ChildSettings),
+    session: impl FnOnce() -> Result<&'a Session, AppError>,
+    configured: impl FnOnce(&BackendId) -> bool,
+) -> Option<AppError> {
+    if !proposed.iter().any(|wanted| wanted.child == *child) {
+        return Some(AppError::InvalidChildren(format!(
+            "{child} is not in the proposal"
+        )));
+    }
+    if earlier.iter().any(|(named, _)| named == child) {
+        return Some(AppError::InvalidChildren(format!("{child} is named twice")));
+    }
+    let session = match session() {
+        Ok(session) => session,
+        Err(error) => return Some(error),
+    };
+    if session.archived.is_some() {
+        return Some(AppError::Archived(child.clone()));
+    }
+    if session.backend != settings.backend && !configured(&settings.backend) {
+        return Some(AppError::UnknownBackend(settings.backend.clone()));
+    }
+    None
 }
 
 impl App {
-    /// Takes `rows` as what the card of the undecided settings proposal `proposal` of the
-    /// orchestrator `orchestrator` shows now, and lets the background agents fetch the model
-    /// lists of the backend and model each row sets, as for a split card's rows, until the
-    /// proposal is decided or `orchestrator` goes; a row on a backend that is not configured
-    /// wants nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when the orchestrator does not exist and
-    /// [`AppError::UnknownProposal`] when its loaded transcript has no undecided settings
-    /// proposal `proposal`; nothing changes then.
-    pub fn sync_settings_rows(
-        &mut self,
-        orchestrator: &SessionId,
-        proposal: &ProposalId,
-        rows: &[SettingsChoice],
-    ) -> Result<(), AppError> {
-        self.session(orchestrator)?;
-        self.transcript(orchestrator)
-            .and_then(|transcript| transcript.pending_settings_proposal(proposal))
-            .ok_or_else(|| AppError::UnknownProposal(proposal.clone()))?;
-        let card = SettingsCard {
-            session: orchestrator.clone(),
-            rows: rows.to_vec(),
-        };
-        self.settings_cards.insert(proposal.clone(), card);
-        self.sync_probes();
-        Ok(())
-    }
-
-    /// What the rows of the settings cards want: one [`ModelDemand`] per row, the current
-    /// session's cards first, then the others by orchestrator and proposal, without the rows
-    /// of a card whose orchestrator is gone or whose proposal is no longer undecided, or on a
-    /// backend that is not configured.
-    pub(super) fn settings_card_demand(&self) -> Vec<ModelDemand> {
-        let shown = self.sessions.current();
-        let mut cards: Vec<(&ProposalId, &SettingsCard, &ProjectId)> = self
-            .settings_cards
-            .iter()
-            .filter(|(proposal, card)| self.undecided.has_settings(&card.session, proposal))
-            .filter_map(|(proposal, card)| {
-                let project = &self.session(&card.session).ok()?.project;
-                Some((proposal, card, project))
-            })
-            .collect();
-        cards.sort_by_cached_key(|(proposal, card, _)| {
-            (
-                Some(&card.session) != shown,
-                card.session.to_string(),
-                proposal.to_string(),
-            )
-        });
-        cards
-            .into_iter()
-            .flat_map(|(_, card, project)| {
-                card.rows
-                    .iter()
-                    .filter(|row| self.is_configured(&row.settings.backend))
-                    .map(|row| ModelDemand {
-                        backend: row.settings.backend.clone(),
-                        project: project.clone(),
-                        repository: row.repository.clone(),
-                        model: row.settings.model.clone(),
-                    })
-            })
-            .collect()
-    }
-
-    /// The rows of the card of the undecided settings proposal `proposal` of the orchestrator
-    /// `orchestrator`, one per child in the proposal's order. A row's backend is the
-    /// suggested one when it names a configured backend the project allows, else the one the
-    /// child runs once its pending change applies; its model and effort start as a split
-    /// card's row whose proposer is the child running those settings, so they stay the
-    /// child's on its backend and start afresh on another; its review is the suggested one,
-    /// else the child's. A proposed child that no longer exists or was archived since gets
-    /// no row; a card left without rows can still be rejected.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when the orchestrator does not exist,
-    /// [`AppError::UnknownProposal`] when the orchestrator's loaded transcript has no
-    /// undecided settings proposal `proposal`, and the errors of
-    /// [`repository_of`](Self::repository_of) for a child of the whole project.
-    pub fn settings_start(
-        &self,
-        orchestrator: &SessionId,
-        proposal: &ProposalId,
-    ) -> Result<Vec<SettingsChoice>, AppError> {
-        self.session(orchestrator)?;
-        let proposed = self
-            .transcript(orchestrator)
-            .and_then(|transcript| transcript.pending_settings_proposal(proposal))
-            .ok_or_else(|| AppError::UnknownProposal(proposal.clone()))?;
-        let query = self.proposal_query();
-        proposed
-            .iter()
-            // A child that no longer exists or was archived since gets no row.
-            .filter(|wanted| {
-                self.session(&wanted.child)
-                    .is_ok_and(|session| session.archived.is_none())
-            })
-            .map(|wanted| {
-                let child = &wanted.child;
-                let suggested = &wanted.suggested;
-                let session = self.session(child)?;
-                let current = self.effective_settings(child)?;
-                let backend = query.settings_backend(child, &current, suggested)?;
-                let (model, effort) = query.settings_row(child, &current, &backend, suggested)?;
-                Ok(SettingsChoice {
-                    child: child.clone(),
-                    repository: self.repository_of(child)?,
-                    title: session.title.clone(),
-                    pending: session.pending_settings.is_some(),
-                    settings: ChildSettings {
-                        backend,
-                        model,
-                        effort,
-                        review: suggested.review.unwrap_or(current.review),
-                    },
-                    current,
-                    in_turn: self.in_turn(child)?,
-                    suggested: suggested.clone(),
-                    picked: Picked::default(),
-                    review_picked: false,
-                })
-            })
-            .collect()
-    }
-
-    /// Approves the undecided settings proposal `proposal` of the orchestrator
-    /// `orchestrator` with the settings each of `rows` gives its child: each is applied in
-    /// order as [`apply_settings`](Self::apply_settings) describes, except a row equal to the
-    /// settings its child runs once its pending change applies, which changes nothing and is
-    /// [`Unchanged`](ConfigOutcome::Unchanged); the decision goes into the orchestrator's
-    /// transcript, and the orchestrator is woken with the outcome per child. Every row is
-    /// checked before any is applied. Returns the children as configured.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when the orchestrator or a row's child does not
-    /// exist, [`AppError::Archived`] when the orchestrator or a row's child is archived,
-    /// [`AppError::UnknownProposal`] when the orchestrator's loaded transcript has no
-    /// undecided settings proposal `proposal`, [`AppError::InvalidChildren`] when `rows` is
-    /// empty ([`NO_CHILD_LEFT`]) or a row names a child the proposal does not or one an
-    /// earlier row names, and
-    /// [`AppError::UnknownBackend`] when a row moves its child to a backend that is not
-    /// configured; nothing changes in these cases. Applying
-    /// returns [`AppError::Store`] when a child's history could not be read and
-    /// [`AppError::Backend`] when the backend cannot queue a command: the rows applied before
-    /// stay applied, and the proposal stays undecided.
-    pub fn approve_settings(
-        &mut self,
-        orchestrator: SessionId,
-        proposal: ProposalId,
-        rows: Vec<(SessionId, ChildSettings)>,
-    ) -> Result<Vec<ConfiguredChild>, AppError> {
-        if self.is_archived(&orchestrator)? {
-            return Err(AppError::Archived(orchestrator));
-        }
-        let proposed = self
-            .transcript(&orchestrator)
-            .and_then(|transcript| transcript.pending_settings_proposal(&proposal))
-            .ok_or_else(|| AppError::UnknownProposal(proposal.clone()))?;
-        if rows.is_empty() {
-            return Err(AppError::InvalidChildren(NO_CHILD_LEFT.to_owned()));
-        }
-        for (index, (child, settings)) in rows.iter().enumerate() {
-            if !proposed.iter().any(|wanted| wanted.child == *child) {
-                return Err(AppError::InvalidChildren(format!(
-                    "{child} is not in the proposal"
-                )));
-            }
-            if rows.iter().take(index).any(|(earlier, _)| earlier == child) {
-                return Err(AppError::InvalidChildren(format!("{child} is named twice")));
-            }
-            let session = self.session(child)?;
-            if session.archived.is_some() {
-                return Err(AppError::Archived(child.clone()));
-            }
-            if session.backend != settings.backend && !self.is_configured(&settings.backend) {
-                return Err(AppError::UnknownBackend(settings.backend.clone()));
-            }
-        }
-        let mut configured = Vec::with_capacity(rows.len());
-        for (child, settings) in rows {
-            let outcome = if self.effective_settings(&child)? == settings {
-                ConfigOutcome::Unchanged
-            } else {
-                self.apply_settings(&child, settings.clone())?
-            };
-            configured.push(ConfiguredChild {
-                title: self.session(&child)?.title.clone(),
-                child,
-                settings,
-                outcome,
-            });
-        }
-        let wake = settings_prompt(&configured);
-        self.decide(
-            orchestrator,
-            proposal,
-            Decision::Configured(configured.clone()),
-            wake,
-        )?;
-        Ok(configured)
-    }
-
-    /// The repository `child` works in; for a session of the whole project, the root folder
-    /// when that is a repository itself.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when `child` does not exist,
-    /// [`AppError::UnknownProject`] when a project session's project is not open and
-    /// [`AppError::InvalidChildren`] when its root folder is no repository.
-    fn repository_of(&self, child: &SessionId) -> Result<RepositoryId, AppError> {
-        let session = self.session(child)?;
-        if let Scope::Repository(repository) = &session.scope {
-            return Ok(repository.clone());
-        }
-        self.project(&session.project)?
-            .repository_of(&session.scope)
-            .map(|repository| repository.id.clone())
-            .ok_or_else(|| AppError::InvalidChildren(format!("{child} works in no repository")))
-    }
-
     /// Applies `settings` to `child`: a child [in a turn](Self::in_turn) keeps them as its
     /// pending settings, replacing any pending before, and the outcome is
     /// [`AfterTurn`](ConfigOutcome::AfterTurn); any other child gets them at once, as
@@ -436,14 +317,10 @@ impl App {
     /// `agent default` for a model or effort left to the agent and the mode as the tools
     /// spell it.
     fn applied_line(&self, child: &SessionId) -> Result<String, AppError> {
-        let session = self.session(child)?;
-        let running = ChildSettings {
-            backend: session.backend.clone(),
-            model: session.model.clone(),
-            effort: session.effort.clone(),
-            review: session.review,
-        };
-        Ok(format!("settings applied: {}", running.line()))
+        Ok(format!(
+            "settings applied: {}",
+            running(self.session(child)?).line()
+        ))
     }
 
     /// [`apply_now`](Self::apply_now) without releasing the child from a review the new
@@ -507,25 +384,6 @@ impl App {
             ConfigOutcome::Recorded
         };
         Ok((outcome, superseded))
-    }
-
-    /// The settings `child` runs once its pending change applies: the pending settings when
-    /// it has some, else its own.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when `child` does not exist.
-    pub(super) fn effective_settings(&self, child: &SessionId) -> Result<ChildSettings, AppError> {
-        let session = self.session(child)?;
-        Ok(session
-            .pending_settings
-            .clone()
-            .unwrap_or_else(|| ChildSettings {
-                backend: session.backend.clone(),
-                model: session.model.clone(),
-                effort: session.effort.clone(),
-                review: session.review,
-            }))
     }
 
     /// Sets the review mode of `child` to `review` when it differs, as
@@ -641,3 +499,6 @@ impl App {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod rules_tests;
