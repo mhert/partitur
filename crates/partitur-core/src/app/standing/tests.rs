@@ -1126,3 +1126,411 @@ fn a_session_whose_project_is_unknown_is_not_among_the_interrupted_ones() {
 
     assert!(world.standing().interrupted().is_empty());
 }
+
+/// Opens the design gate of `session` at `since`.
+fn gate_at(world: &mut World, session: &SessionId, since: u64) {
+    world.change(session, |gated| {
+        gated.workflow = apply(
+            None,
+            &WorkflowEvent::from(crate::SuperpowersV7Event::RequestDesignApproval {
+                path: "design.md".into(),
+            }),
+            since,
+        );
+    });
+}
+
+/// Opens a review of `session` requested at `requested_at`.
+fn review_at(world: &mut World, session: &SessionId, requested_at: u64) {
+    world.hold(session, Hold::Review);
+    world.change(session, |reviewed| {
+        reviewed
+            .review_state
+            .as_mut()
+            .unwrap()
+            .open
+            .as_mut()
+            .unwrap()
+            .requested_at = requested_at;
+    });
+}
+
+/// A session of a project the repository does not know, waiting for you at a gate.
+fn orphan_at_a_gate(world: &mut World) -> SessionId {
+    let mut orphan = stored_session(
+        &Project {
+            id: ProjectId::new(),
+            root: PathBuf::from("/work/gone"),
+            name: "gone".into(),
+            repositories: Vec::new(),
+            instruction_files: Vec::new(),
+            closed: false,
+            fold: Fold::Open,
+        },
+        "orphan",
+        1,
+    );
+    orphan.status = Status::WaitingForYou;
+    let id = orphan.id.clone();
+    world.sessions.add(orphan);
+    gate_at(world, &id, 5);
+    id
+}
+
+#[test]
+fn no_session_waiting_at_a_gate_or_a_review_means_no_next_gate() {
+    let mut world = World::default();
+    assert_eq!(world.standing().next_gate(), None);
+
+    world.add(Status::WaitingForYou);
+    let asking = world.add(Status::WaitingForYou);
+    world.hold(&asking, Hold::Question);
+
+    assert_eq!(world.standing().next_gate(), None);
+}
+
+#[test]
+fn each_filter_alone_keeps_a_session_from_being_the_next_gate() {
+    type Change = fn(&mut World, &SessionId);
+    let changes: [(&str, Change); 3] = [
+        ("archived", |world, session| {
+            world.change(session, |marked| {
+                marked.archived = Some(Archived { at: 5 });
+            });
+        }),
+        ("waits for its orchestrator", |world, session| {
+            let parent = world.add(Status::Idle);
+            world.change(&parent, |orchestrator| {
+                orchestrator.role = Role::Orchestrator;
+            });
+            world.change(session, |child| {
+                child.role = Role::Child {
+                    parent: parent.clone(),
+                };
+            });
+            world.mark_reported(session);
+            assert!(world.standing().waits_for_orchestrator(session));
+        }),
+        ("project closed", |world, session| {
+            let project = world.sessions.get(session).unwrap().project.clone();
+            world
+                .sessions
+                .update_project(&project, |shut| shut.closed = true);
+        }),
+    ];
+    for (name, change) in changes {
+        let mut world = World::default();
+        let session = world.add(Status::WaitingForYou);
+        gate_at(&mut world, &session, 5);
+        assert_eq!(world.standing().next_gate(), Some(session.clone()));
+
+        change(&mut world, &session);
+
+        assert_eq!(world.standing().next_gate(), None, "{name}");
+    }
+}
+
+#[test]
+fn a_session_whose_project_is_unknown_is_never_the_next_gate() {
+    let mut world = World::default();
+    orphan_at_a_gate(&mut world);
+
+    assert_eq!(world.standing().next_gate(), None);
+
+    let known = world.add(Status::WaitingForYou);
+    gate_at(&mut world, &known, 50);
+
+    assert_eq!(world.standing().next_gate(), Some(known));
+}
+
+#[test]
+fn of_a_gate_and_a_review_the_earlier_is_the_next_gate() {
+    for (gate_since, review_at_time, gated_first) in [(20, 30, true), (50, 30, false)] {
+        let mut world = World::default();
+        let gated = world.add(Status::WaitingForYou);
+        gate_at(&mut world, &gated, gate_since);
+        let reviewed = world.add(Status::WaitingForYou);
+        review_at(&mut world, &reviewed, review_at_time);
+
+        let expected = if gated_first { gated } else { reviewed };
+        assert_eq!(world.standing().next_gate(), Some(expected));
+    }
+}
+
+#[test]
+fn a_session_with_both_a_gate_and_a_review_counts_the_earlier_of_the_two() {
+    for (gate_since, review_at_time) in [(50, 10), (10, 50)] {
+        let mut world = World::default();
+        let both = world.add(Status::WaitingForYou);
+        gate_at(&mut world, &both, gate_since);
+        review_at(&mut world, &both, review_at_time);
+        let other = world.add(Status::WaitingForYou);
+        gate_at(&mut world, &other, 30);
+
+        assert_eq!(
+            world.standing().next_gate(),
+            Some(both),
+            "gate at {gate_since}, review at {review_at_time}"
+        );
+    }
+}
+
+#[test]
+fn of_two_gates_opened_at_once_the_older_session_is_the_next_gate() {
+    let mut world = World::default();
+    let newer = world.add(Status::WaitingForYou);
+    world.change(&newer, |created| created.created_at = 9);
+    gate_at(&mut world, &newer, 30);
+    let older = world.add(Status::WaitingForYou);
+    world.change(&older, |created| created.created_at = 2);
+    gate_at(&mut world, &older, 30);
+
+    assert_eq!(world.standing().next_gate(), Some(older));
+}
+
+#[test]
+fn the_workflow_of_a_session_is_its_view_and_none_without_one_or_unknown() {
+    let mut world = World::default();
+    let session = world.add(Status::Idle);
+    assert_eq!(world.standing().workflow_of(&session), None);
+
+    gate_at(&mut world, &session, 7);
+
+    let view = world.sessions.get(&session).unwrap().workflow.clone();
+    assert!(view.is_some());
+    assert_eq!(world.standing().workflow_of(&session), view.as_ref());
+    assert_eq!(world.standing().workflow_of(&SessionId::new()), None);
+}
+
+#[test]
+fn a_gate_of_a_free_session_can_be_approved() {
+    let mut world = World::default();
+    let session = world.add(Status::WaitingForYou);
+    gate_at(&mut world, &session, 7);
+
+    let kind = world.standing().gate_open(&session).map(|(_, kind)| kind);
+    assert!(kind.is_some());
+    assert_eq!(world.standing().approvable_gate(&session), kind);
+}
+
+#[test]
+fn an_archived_session_or_one_in_a_turn_has_no_approvable_gate() {
+    type Change = fn(&mut World, &SessionId);
+    let changes: [(&str, Change); 3] = [
+        ("archived", |world, session| {
+            world.change(session, |marked| {
+                marked.archived = Some(Archived { at: 5 });
+            });
+        }),
+        ("running", |world, session| {
+            world.change(session, |running| running.status = Status::Running);
+        }),
+        ("permission request waiting", |world, session| {
+            world.hold(session, Hold::Permission);
+        }),
+    ];
+    for (name, change) in changes {
+        let mut world = World::default();
+        let session = world.add(Status::WaitingForYou);
+        gate_at(&mut world, &session, 7);
+        assert!(world.standing().approvable_gate(&session).is_some());
+
+        change(&mut world, &session);
+
+        assert_eq!(world.standing().approvable_gate(&session), None, "{name}");
+    }
+}
+
+#[test]
+fn a_session_without_a_gate_or_unknown_has_no_approvable_gate() {
+    let mut world = World::default();
+    let session = world.add(Status::WaitingForYou);
+    assert_eq!(world.standing().approvable_gate(&session), None);
+
+    gate_at(&mut world, &session, 7);
+    world.change(&session, |closed| {
+        closed.workflow.as_mut().unwrap().gate = None;
+    });
+
+    assert_eq!(world.standing().approvable_gate(&session), None);
+    assert_eq!(world.standing().approvable_gate(&SessionId::new()), None);
+}
+
+/// An orchestrator whose workflow follows `event`'s module, when given, and a child of it;
+/// returns the orchestrator and the child.
+fn orchestrated(world: &mut World, event: Option<WorkflowEvent>) -> (SessionId, SessionId) {
+    let parent = world.add(Status::Idle);
+    world.change(&parent, |orchestrator| {
+        orchestrator.role = Role::Orchestrator;
+        orchestrator.workflow = event.and_then(|event| apply(None, &event, 3));
+    });
+    let child = world.add(Status::Running);
+    world.change(&child, |spawned| {
+        spawned.role = Role::Child {
+            parent: parent.clone(),
+        };
+    });
+    (parent, child)
+}
+
+#[test]
+fn a_parent_that_follows_superpowers_is_the_orchestrator_of_a_finished_task() {
+    let mut world = World::default();
+    let (parent, child) = orchestrated(
+        &mut world,
+        Some(WorkflowEvent::from(
+            crate::SuperpowersV7Event::StartBrainstorming,
+        )),
+    );
+
+    assert_eq!(
+        world.standing().superpowers_orchestrator(&child).unwrap(),
+        Some(&parent)
+    );
+}
+
+#[test]
+fn a_parent_without_a_workflow_or_on_another_module_hears_of_no_finished_task() {
+    let bmad = WorkflowEvent::from(crate::app::test_support::build_plan_gate());
+    for event in [None, Some(bmad)] {
+        let mut world = World::default();
+        let (_, child) = orchestrated(&mut world, event.clone());
+
+        assert_eq!(
+            world.standing().superpowers_orchestrator(&child).unwrap(),
+            None,
+            "{event:?}"
+        );
+    }
+}
+
+#[test]
+fn a_child_without_a_parent_or_with_an_unknown_one_has_no_orchestrator_to_tell() {
+    let mut world = World::default();
+    let plain = world.add(Status::Running);
+    assert_eq!(
+        world.standing().superpowers_orchestrator(&plain).unwrap(),
+        None
+    );
+
+    world.change(&plain, |orphan| {
+        orphan.role = Role::Child {
+            parent: SessionId::new(),
+        };
+    });
+
+    assert_eq!(
+        world.standing().superpowers_orchestrator(&plain).unwrap(),
+        None
+    );
+}
+
+#[test]
+fn superpowers_orchestrator_answers_unknown_session_for_an_unknown_child() {
+    let world = World::default();
+    let unknown = SessionId::new();
+
+    assert!(matches!(
+        world.standing().superpowers_orchestrator(&unknown),
+        Err(AppError::UnknownSession(id)) if id == unknown
+    ));
+}
+
+/// A transcript with nothing pending.
+fn quiet() -> Transcript {
+    Transcript::from_updates(&[TranscriptRecord::UserText("go on".into())])
+}
+
+#[test]
+fn a_session_waiting_for_you_with_nothing_else_open_waited_only_for_the_stale_gate() {
+    let mut world = World::default();
+    let session = world.add(Status::WaitingForYou);
+
+    assert!(
+        world
+            .standing()
+            .waits_only_for_stale_gate(&session, false, &quiet())
+            .unwrap()
+    );
+}
+
+#[test]
+fn each_condition_alone_keeps_a_session_from_waiting_only_for_the_stale_gate() {
+    type Change = fn(&mut World, &SessionId);
+    let children_proposed = Transcript::from_updates(&[TranscriptRecord::ChildrenProposed {
+        id: ProposalId::new(),
+        children: Vec::new(),
+    }]);
+    let settings_proposed = Transcript::from_updates(&[TranscriptRecord::SettingsProposed {
+        id: ProposalId::new(),
+        children: Vec::new(),
+    }]);
+    let quiet = quiet();
+    let cases: [(&str, bool, &Transcript, Change); 6] = [
+        ("rebuilt view has a gate", true, &quiet, |_, _| {}),
+        ("not waiting for you", false, &quiet, |world, session| {
+            world.change(session, |idle| idle.status = Status::Idle);
+        }),
+        ("pending proposal", false, &children_proposed, |_, _| {}),
+        (
+            "pending settings proposal",
+            false,
+            &settings_proposed,
+            |_, _| {},
+        ),
+        ("question open", false, &quiet, |world, session| {
+            world.hold(session, Hold::Question);
+        }),
+        ("in a turn", false, &quiet, |world, session| {
+            world.hold(session, Hold::Permission);
+            assert!(world.standing().in_turn(session).unwrap());
+        }),
+    ];
+    for (name, rebuilt_has_gate, transcript, change) in cases {
+        let mut world = World::default();
+        let session = world.add(Status::WaitingForYou);
+        change(&mut world, &session);
+
+        assert!(
+            !world
+                .standing()
+                .waits_only_for_stale_gate(&session, rebuilt_has_gate, transcript)
+                .unwrap(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_open_review_or_a_proposal_only_the_undecided_component_holds_is_not_asked() {
+    for hold in [Hold::Review, Hold::Proposal] {
+        let mut world = World::default();
+        let session = world.add(Status::WaitingForYou);
+        world.hold(&session, hold);
+
+        assert!(
+            world
+                .standing()
+                .waits_only_for_stale_gate(&session, false, &quiet())
+                .unwrap(),
+            "{hold:?}"
+        );
+    }
+}
+
+#[test]
+fn waits_only_for_stale_gate_answers_unknown_session_only_when_the_rebuilt_view_has_no_gate() {
+    let world = World::default();
+    let unknown = SessionId::new();
+
+    assert!(matches!(
+        world.standing().waits_only_for_stale_gate(&unknown, false, &quiet()),
+        Err(AppError::UnknownSession(id)) if id == unknown
+    ));
+    assert!(
+        !world
+            .standing()
+            .waits_only_for_stale_gate(&unknown, true, &quiet())
+            .unwrap()
+    );
+}

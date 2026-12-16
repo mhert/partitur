@@ -1,9 +1,11 @@
 //! Where a session stands: whether it is in a turn, what it waits for, what a finished turn
 //! of it leaves, whether its orchestrator decides for it, whether it takes a generated prompt
-//! now, what the end of its turn reports and whether it can be resumed, and which sessions were
-//! interrupted. Each is a pure query over shared references to the sessions, their permission
-//! requests, their undecided proposals and the state of their turns; the router builds a
-//! [`Standing`] where it asks one of them.
+//! now, what the end of its turn reports and whether it can be resumed, which sessions were
+//! interrupted, which gate the user is taken to next and which one can be approved, which
+//! orchestrator hears of a finished task, and whether a session waited only for a stale gate.
+//! Each is a pure query over shared references to the sessions, their permission requests,
+//! their undecided proposals and the state of their turns, and for the stale gate the loaded
+//! transcript it is handed; the router builds a [`Standing`] where it asks one of them.
 
 use std::collections::HashSet;
 
@@ -20,7 +22,7 @@ use crate::project::Project;
 use crate::review::OpenReview;
 use crate::session::{Scope, Session, Status, WaitMark};
 use crate::transcript::Transcript;
-use crate::workflow::{self, GateKind, ModuleId};
+use crate::workflow::{self, GateKind, ModuleId, WorkflowStatus};
 
 /// The components the rules about where a session stands read.
 pub(super) struct Standing<'a> {
@@ -121,6 +123,108 @@ impl<'a> Standing<'a> {
     pub(super) fn gate_open(&self, session: &SessionId) -> Option<(ModuleId, GateKind)> {
         let status = self.sessions.get(session)?.workflow.as_ref()?;
         Some((status.module(), status.gate.as_ref()?.kind.clone()))
+    }
+
+    /// The workflow view of `session`, `None` when it reports none or the session does not
+    /// exist.
+    pub(super) fn workflow_of(&self, session: &SessionId) -> Option<&'a WorkflowStatus> {
+        self.sessions.get(session)?.workflow.as_ref()
+    }
+
+    /// The kind of the gate `session` waits at, when it can be approved now: the session is
+    /// not archived and not [in a turn](Self::in_turn). `None` otherwise, and for a session
+    /// that does not exist.
+    pub(super) fn approvable_gate(&self, session: &SessionId) -> Option<GateKind> {
+        let found = self.sessions.get(session)?;
+        let kind = &found.workflow.as_ref()?.gate.as_ref()?.kind;
+        let free = found.archived.is_none() && !self.in_turn(session).ok()?;
+        free.then(|| kind.clone())
+    }
+
+    /// The session that has waited longest at a gate or with a review open: of the sessions
+    /// that are not archived, do not [wait for their orchestrator](Self::waits_for_orchestrator)
+    /// and whose project exists and is open, the one whose gate opened, or whose review was
+    /// requested, first, the earlier of the two counting for a session that has both; the
+    /// older session on a tie. `None` when no such session waits.
+    pub(super) fn next_gate(&self) -> Option<SessionId> {
+        self.sessions
+            .all()
+            .iter()
+            .filter(|session| session.archived.is_none())
+            .filter(|session| !self.waits_for_orchestrator(&session.id))
+            .filter(|session| {
+                self.project(&session.project)
+                    .is_ok_and(|project| !project.closed)
+            })
+            .filter_map(|session| {
+                let gate = session
+                    .workflow
+                    .as_ref()
+                    .and_then(|view| view.gate.as_ref());
+                let review = session
+                    .review_state
+                    .as_ref()
+                    .and_then(|state| state.open.as_ref());
+                let since = gate
+                    .map(|gate| gate.since)
+                    .into_iter()
+                    .chain(review.map(|review| review.requested_at))
+                    .min()?;
+                Some((since, session.created_at, &session.id))
+            })
+            .min_by_key(|&(since, created_at, _)| (since, created_at))
+            .map(|(_, _, id)| id.clone())
+    }
+
+    /// The orchestrator that hears of a superpowers task `child` finished: its parent, when the
+    /// parent exists and its workflow follows [`SuperpowersV7`](ModuleId::SuperpowersV7).
+    /// `None` for a child without a parent, with a parent that does not exist, has no workflow
+    /// or follows another one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `child` does not exist.
+    pub(super) fn superpowers_orchestrator(
+        &self,
+        child: &SessionId,
+    ) -> Result<Option<&'a SessionId>, AppError> {
+        let Some(orchestrator) = self.session(child)?.role.parent() else {
+            return Ok(None);
+        };
+        let follows = self
+            .sessions
+            .get(orchestrator)
+            .and_then(|session| session.workflow.as_ref())
+            .is_some_and(|status| status.module() == ModuleId::SuperpowersV7);
+        Ok(follows.then_some(orchestrator))
+    }
+
+    /// Whether `session` waited for you only because its stale workflow view had a gate open:
+    /// the view rebuilt from its history has no gate (`rebuilt_has_gate` is `false`), the
+    /// session is [`WaitingForYou`](Status::WaitingForYou), `transcript`, its loaded transcript,
+    /// holds no pending proposal and no pending settings proposal, no question of it is open
+    /// and it is not [in a turn](Self::in_turn), checked in this order. An open review is not
+    /// asked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no session has this id and the rebuilt view
+    /// has no gate.
+    pub(super) fn waits_only_for_stale_gate(
+        &self,
+        session: &SessionId,
+        rebuilt_has_gate: bool,
+        transcript: &Transcript,
+    ) -> Result<bool, AppError> {
+        if rebuilt_has_gate {
+            return Ok(false);
+        }
+        let waiting = self.session(session)?;
+        Ok(waiting.status == Status::WaitingForYou
+            && transcript.pending_proposals().next().is_none()
+            && transcript.pending_settings_proposals().next().is_none()
+            && waiting.question.is_none()
+            && !self.in_turn(session)?)
     }
 
     /// Whether the session has a question the user has not closed yet; `false` when the

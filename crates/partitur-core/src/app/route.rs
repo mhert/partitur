@@ -20,6 +20,7 @@ mod split;
 mod titles;
 mod transcripts;
 mod updates;
+mod workflow;
 mod workspaces;
 
 pub(super) use prompt_drafts::saved as saved_drafts;
