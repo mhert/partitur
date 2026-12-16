@@ -240,7 +240,8 @@ pub(super) enum BackendMove {
 /// How a child whose record holds the backend `recorded` gets the backend `wanted`, `starting`
 /// telling whether its agent is attached or starting: [`Stay`](BackendMove::Stay) when the two
 /// are equal, else [`SwitchAgent`](BackendMove::SwitchAgent) when `starting`, else
-/// [`SwitchRecord`](BackendMove::SwitchRecord).
+/// [`SwitchRecord`](BackendMove::SwitchRecord). `Stay` is the answer of
+/// [`switch_changes_nothing`] too: both ask whether the two backends are equal.
 pub(super) fn backend_move(
     recorded: &BackendId,
     wanted: &BackendId,
@@ -303,6 +304,7 @@ pub(super) fn picked_by_hand(session: &mut Session, pick: HandPick, value: Confi
 }
 
 /// Whether switching `session` to `backend` changes nothing: it runs on `backend` already.
+/// [`backend_move`] answers [`Stay`](BackendMove::Stay) for the same comparison.
 pub(super) fn switch_changes_nothing(session: &Session, backend: &BackendId) -> bool {
     session.backend == *backend
 }

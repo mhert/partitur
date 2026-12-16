@@ -32,7 +32,7 @@ pub(super) enum PromptStart {
     Queue {
         /// Whether the session's backend session is asked for first, as its agent is not
         /// attached.
-        open: bool,
+        ask_for_session: bool,
     },
 }
 
@@ -49,7 +49,9 @@ pub(super) fn prompt_start(
     if attached && !held_back(loading(), awaits_context) {
         PromptStart::Send
     } else {
-        PromptStart::Queue { open: !attached }
+        PromptStart::Queue {
+            ask_for_session: !attached,
+        }
     }
 }
 

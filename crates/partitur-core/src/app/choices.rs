@@ -105,12 +105,13 @@ pub(super) fn reapplying(
     Reapplying { model, effort }
 }
 
-/// What the effort a session records becomes once its agent settled the model and its
-/// `options` list `current` as the effort in effect, `pending` telling whether a model change
-/// left the effort waiting. After such a wait, and when the model offers an effort, the effort
-/// the session records, which `recorded` reads, is reapplied against `options` ([`reapply`]);
-/// when nothing is recorded, `current` is. Otherwise `current` is recorded. `recorded` is
-/// called only after a wait with a `current` effort.
+/// What the effort a session records becomes once its agent settled the model. `current` is
+/// the current value of the effort option of `options`, the value both callers read with
+/// [`current_value`]; `pending` tells whether a model change left the effort waiting. After
+/// such a wait, and when `current` is some, the effort the session records, which `recorded`
+/// reads, is reapplied against `options` ([`reapply`]); where no effort is recorded, `current`
+/// is recorded. Otherwise `current` is recorded. `recorded` is called only after a wait with
+/// a `current` effort.
 ///
 /// # Errors
 ///

@@ -189,13 +189,35 @@ pub(super) struct TurnEnd {
     pub(super) drain: bool,
 }
 
+/// What becomes of the permission requests that wait when a turn ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RequestsAtEnd {
+    /// They are cancelled with the agent; a cancel the backend refuses lapses them.
+    CancelWithAgent,
+    /// They lapse: the agent can no longer receive the answers.
+    Lapse,
+    /// They stay and outlast the turn.
+    Keep,
+}
+
+/// What becomes of the waiting permission requests when a turn ends as `outcome`: a turn
+/// [`Cancelled`](StopReason::Cancelled) cancels them with the agent, a failed one lapses them,
+/// and any other end keeps them.
+pub(super) fn requests_at_end(outcome: &ChildOutcome) -> RequestsAtEnd {
+    match outcome {
+        ChildOutcome::Ended(StopReason::Cancelled) => RequestsAtEnd::CancelWithAgent,
+        ChildOutcome::Ended(_) => RequestsAtEnd::Keep,
+        ChildOutcome::Failed(_) => RequestsAtEnd::Lapse,
+    }
+}
+
 /// What a turn that ends with `status` and `outcome` leaves while a permission request of the
 /// session is `waiting` or not. Requests that wait outlast the turn: the session shows
 /// [`WaitingForYou`](Status::WaitingForYou) and returns to `status` once they are answered.
 /// Only a turn [`Cancelled`](StopReason::Cancelled) counts as stopped. The next deferred
 /// prompt goes out when no request waits and the turn was not stopped.
 pub(super) fn turn_end(status: Status, outcome: &ChildOutcome, waiting: bool) -> TurnEnd {
-    let stopped = *outcome == ChildOutcome::Ended(StopReason::Cancelled);
+    let stopped = requests_at_end(outcome) == RequestsAtEnd::CancelWithAgent;
     TurnEnd {
         shown: if waiting {
             Status::WaitingForYou

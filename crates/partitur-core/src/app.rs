@@ -69,7 +69,8 @@
 //!    `family` holds pure functions over a session and the session list: whether an action
 //!    may be done to a family, which of its members are at work, told the background tasks by
 //!    a closure, and which sessions closing a project stops. `turns` tells the status of a
-//!    turn the agent starts and what the end of a turn leaves (`turn_end`); `permissions`
+//!    turn the agent starts, what becomes of the waiting requests at the end of a turn
+//!    (`requests_at_end`) and what the end leaves (`turn_end`); `permissions`
 //!    tells whose paths wait for the files port (`path_check`) and what the last answered
 //!    request and a closed connection leave (`after_last_answer`, `after_close`), two rules.
 //!    `prompting` tells whether the instructions are still due, whether the queued prompts are
@@ -261,9 +262,7 @@ mod workflow;
 mod workspace;
 mod workspaces;
 
-use choices::{
-    EffortStep, Reapply, current_value, reapplying, refusal_settles_effort, settled_effort,
-};
+use choices::{EffortStep, Reapply, current_value, reapplying, refusal_settles_effort};
 use configure::{HandPick, picked_by_hand, switch_changes_nothing, switched_to};
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
@@ -285,7 +284,7 @@ pub use route::resume::RESUME_PROMPT;
 use splits::Approving;
 pub use splits::{Approval, ChildChoice};
 use standing::Standing;
-use turns::{started_status, turn_end};
+use turns::{RequestsAtEnd, requests_at_end, started_status, turn_end};
 use updates::UpdateCheck;
 use workspace::{Planned, workspace_of};
 pub use workspaces::Cleanup;
@@ -1702,8 +1701,8 @@ impl App {
         );
         let skipped = match start {
             PromptStart::Send => self.send_prompt(id, prompt)?,
-            PromptStart::Queue { open } => {
-                if open {
+            PromptStart::Queue { ask_for_session } => {
+                if ask_for_session {
                     self.request_backend_session(id.clone())?;
                 }
                 self.agents.queue(id, prompt);
@@ -2981,14 +2980,14 @@ impl App {
     /// and marks whether the effort waits.
     fn reapply_choices(&mut self, session: &SessionId, switching: bool) -> Result<(), AppError> {
         let recorded = self.session(session)?;
-        let reapplying = reapplying(
+        let choices = reapplying(
             self.config_of(session),
             recorded.model.clone(),
             recorded.effort.clone(),
             switching,
         );
-        let model = self.reapplied(session, ConfigCategory::Model, reapplying.model)?;
-        let effort = match reapplying.effort {
+        let model = self.reapplied(session, ConfigCategory::Model, choices.model)?;
+        let effort = match choices.effort {
             EffortStep::Waits(effort) => {
                 self.agents.effort_waits(session);
                 effort
@@ -3007,9 +3006,9 @@ impl App {
         Ok(())
     }
 
-    /// Performs `reapply` for the session's option of `category`, as
-    /// [`choices::reapply`] decided: the value is sent to the backend when it says so. Returns
-    /// the value the session records from now on.
+    /// Performs `reapply` for the session's option of `category`, as [`choices::reapply`] or
+    /// [`choices::settled_effort`] decided it: the value is sent to the backend when it says
+    /// so. Returns the value the session records from now on.
     fn reapplied(
         &mut self,
         session: &SessionId,
@@ -3350,16 +3349,16 @@ impl App {
         outcome: ChildOutcome,
     ) -> Result<(), AppError> {
         let status = self.standing().reread(session, status)?;
-        match outcome {
-            ChildOutcome::Ended(StopReason::Cancelled) => {
+        match requests_at_end(&outcome) {
+            RequestsAtEnd::CancelWithAgent => {
                 for (permission, _) in self.permissions.of(session) {
                     // A cancel the backend refuses lapses below with the requests it leaves.
                     let _ = self.settle_permission(session.clone(), permission, None);
                 }
                 self.lapse_permissions(session)?;
             }
-            ChildOutcome::Ended(_) => {}
-            ChildOutcome::Failed(_) => self.lapse_permissions(session)?,
+            RequestsAtEnd::Keep => {}
+            RequestsAtEnd::Lapse => self.lapse_permissions(session)?,
         }
         let end = turn_end(status, &outcome, self.permissions.any_of(session));
         if let Some(returned) = end.outlast {
@@ -3413,17 +3412,17 @@ impl App {
     }
 
     /// The effort the session records now that the agent settled its model, whose options
-    /// list `current` as the effort in effect: after a model change that
-    /// [`reapply_choices`](Self::reapply_choices) left pending, the recorded effort is
-    /// re-applied against the options and kept where they list it; otherwise, and when the
-    /// model offers no effort, `current`. The pending mark is cleared.
+    /// list `current` as the effort in effect, as [`choices::settled_effort`] decides: after a
+    /// model change that [`reapply_choices`](Self::reapply_choices) left pending, the recorded
+    /// effort is re-applied against the options and kept where they list it; otherwise, and
+    /// when the model offers no effort, `current`. The pending mark is cleared.
     fn settled_effort(
         &mut self,
         session: &SessionId,
         current: Option<ConfigValueId>,
     ) -> Result<Option<ConfigValueId>, AppError> {
         let pending = self.agents.effort_settled(session);
-        let effort = settled_effort(pending, current, self.config_of(session), || {
+        let effort = choices::settled_effort(pending, current, self.config_of(session), || {
             Ok(self.session(session)?.effort.clone())
         })?;
         self.reapplied(session, ConfigCategory::Effort, effort)
@@ -3904,7 +3903,7 @@ impl App {
         let ids = (session, proposal);
         self.undecided.decided(&ids.0, &ids.1);
         let (session, _) = ids;
-        if self.standing().waited_only_for_proposals(&session)? {
+        if self.standing().idle_after_decision(&session)? {
             self.set_status(session.clone(), Status::Idle)?;
         }
         if !self.deliver(&session, Generated::Wake(wake))? && !self.in_turn(&session)? {

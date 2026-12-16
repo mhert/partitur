@@ -1,15 +1,15 @@
-//! Where a session stands: whether it is in a turn, what it waits for, what a finished turn
-//! of it leaves and how a remembered status reads now, whether an agent's update is ignored,
-//! whether its orchestrator decides for it, whether it takes a generated prompt
-//! now, what the end of its turn reports and whether it can be resumed, which sessions were
-//! interrupted, which gate the user is taken to next and which one can be approved, which
-//! orchestrator hears of a finished task, where a child stands, which question is open, which
-//! sessions wait only at a review, whether a session is archived, whether it waited only for
-//! the proposals just decided, and whether a session
-//! waited only for a stale gate. Each is a pure query over shared references to the sessions,
-//! their permission requests, their undecided proposals and the state of their turns, and the
-//! stale-gate rule and `child_state` are also handed a loaded transcript; the router builds a
-//! [`Standing`] where it asks one of them.
+//! Where a session stands: whether it is in a turn, what it waits for, what a finished turn of
+//! it leaves and how a remembered status reads now, whether an agent's update is ignored,
+//! whether its orchestrator decides for it, whether it takes a generated prompt now, what the
+//! end of its turn reports and whether it can be resumed, which sessions were interrupted,
+//! which gate the user is taken to next and which one can be approved, which orchestrator
+//! hears of a finished task, where a child stands, which question is open, which sessions wait
+//! only at a review, whether a session is archived, whether it is idle after a proposal was
+//! decided (it waits for you, and no gate, undecided proposal or permission request waits),
+//! and whether a session waited only for a stale gate. Each is a pure query over shared
+//! references to the sessions, their permission requests, their undecided proposals and the
+//! state of their turns, and the stale-gate rule and `child_state` are also handed a loaded
+//! transcript; the router builds a [`Standing`] where it asks one of them.
 
 use std::collections::HashSet;
 
@@ -320,15 +320,16 @@ impl<'a> Standing<'a> {
         Ok(*update == AgentUpdate::TurnStarted && self.turn_open(session)?)
     }
 
-    /// Whether `session`, whose decided proposals were just taken off the undecided ones,
-    /// waited for you only for them: it
-    /// [waits only for a question or a review](Self::waits_only_for_question_or_review), if
-    /// for anything, so no gate, other undecided proposal or permission request of it waits.
+    /// Whether `session`, whose decided proposal was just taken off the undecided ones, is idle
+    /// now: it is [`WaitingForYou`](Status::WaitingForYou), and no gate, undecided proposal or
+    /// permission request of it waits. An open question or review does not keep it waiting; this
+    /// is kept behaviour. It is the answer of
+    /// [`waits_only_for_question_or_review`](Self::waits_only_for_question_or_review).
     ///
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when no session has this id.
-    pub(super) fn waited_only_for_proposals(&self, session: &SessionId) -> Result<bool, AppError> {
+    pub(super) fn idle_after_decision(&self, session: &SessionId) -> Result<bool, AppError> {
         self.waits_only_for_question_or_review(session)
     }
 

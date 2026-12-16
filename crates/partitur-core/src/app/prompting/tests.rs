@@ -61,7 +61,12 @@ fn a_prompt_to_an_agent_not_attached_is_queued_and_opens_the_backend_session_una
         },
     );
 
-    assert_eq!(start, PromptStart::Queue { open: true });
+    assert_eq!(
+        start,
+        PromptStart::Queue {
+            ask_for_session: true
+        }
+    );
     assert!(!asked.get());
 }
 
@@ -69,7 +74,9 @@ fn a_prompt_to_an_agent_not_attached_is_queued_and_opens_the_backend_session_una
 fn a_prompt_to_an_attached_agent_whose_transcript_loads_is_queued_without_opening() {
     assert_eq!(
         prompt_start(true, || true, || false),
-        PromptStart::Queue { open: false }
+        PromptStart::Queue {
+            ask_for_session: false
+        }
     );
 }
 
@@ -77,6 +84,8 @@ fn a_prompt_to_an_attached_agent_whose_transcript_loads_is_queued_without_openin
 fn a_prompt_to_an_attached_agent_awaiting_the_context_is_queued_without_opening() {
     assert_eq!(
         prompt_start(true, || false, || true),
-        PromptStart::Queue { open: false }
+        PromptStart::Queue {
+            ask_for_session: false
+        }
     );
 }

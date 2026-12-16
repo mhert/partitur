@@ -1810,16 +1810,13 @@ fn ignores_asks_about_an_unknown_session_only_for_a_turn_started_signal() {
 }
 
 #[test]
-fn only_a_session_waiting_for_you_waited_only_for_proposals() {
+fn only_a_session_waiting_for_you_is_idle_after_decision() {
     for status in STATUSES {
         let mut world = World::default();
         let session = world.add(status);
 
         assert_eq!(
-            world
-                .standing()
-                .waited_only_for_proposals(&session)
-                .unwrap(),
+            world.standing().idle_after_decision(&session).unwrap(),
             status == Status::WaitingForYou,
             "{status:?}"
         );
@@ -1834,10 +1831,7 @@ fn a_gate_another_proposal_or_a_permission_request_is_more_than_the_decided_prop
         world.hold(&session, hold);
 
         assert_eq!(
-            world
-                .standing()
-                .waited_only_for_proposals(&session)
-                .unwrap(),
+            world.standing().idle_after_decision(&session).unwrap(),
             matches!(hold, Hold::Question | Hold::Review),
             "{hold:?}"
         );
@@ -1845,12 +1839,12 @@ fn a_gate_another_proposal_or_a_permission_request_is_more_than_the_decided_prop
 }
 
 #[test]
-fn waited_only_for_proposals_answers_unknown_session_for_an_unknown_one() {
+fn idle_after_decision_answers_unknown_session_for_an_unknown_one() {
     let world = World::default();
     let unknown = SessionId::new();
 
     assert!(matches!(
-        world.standing().waited_only_for_proposals(&unknown),
+        world.standing().idle_after_decision(&unknown),
         Err(AppError::UnknownSession(id)) if id == unknown
     ));
 }

@@ -237,6 +237,37 @@ fn other_ends() -> Vec<ChildOutcome> {
 }
 
 #[test]
+fn a_cancelled_turn_cancels_its_requests_with_the_agent() {
+    assert_eq!(
+        requests_at_end(&ChildOutcome::Ended(StopReason::Cancelled)),
+        RequestsAtEnd::CancelWithAgent
+    );
+}
+
+#[test]
+fn a_failed_turn_lapses_its_requests() {
+    assert_eq!(
+        requests_at_end(&ChildOutcome::Failed("boom".into())),
+        RequestsAtEnd::Lapse
+    );
+}
+
+#[test]
+fn a_turn_that_ended_for_any_other_reason_keeps_its_requests() {
+    for stop in [
+        StopReason::EndTurn,
+        StopReason::MaxTokens,
+        StopReason::MaxTurnRequests,
+        StopReason::Refusal,
+    ] {
+        assert_eq!(
+            requests_at_end(&ChildOutcome::Ended(stop)),
+            RequestsAtEnd::Keep
+        );
+    }
+}
+
+#[test]
 fn a_turn_the_agent_starts_runs_unless_a_request_waits() {
     assert_eq!(started_status(false), Status::Running);
     assert_eq!(started_status(true), Status::WaitingForYou);
