@@ -380,6 +380,29 @@ fn a_question_dismissed_while_a_permission_outlasts_the_turn_leaves_the_session_
 }
 
 #[test]
+fn a_question_dismissed_while_a_permission_outlasts_the_turn_takes_no_deferred_prompt() {
+    let mut fixture = fixture();
+    let session = plain(&mut fixture);
+    select(&mut fixture.app, &fixture.store, session.clone());
+    fixture.app.submit_prompt("start").unwrap();
+    ask(&mut fixture, &session, &["a", "b"]);
+    send(&mut fixture, &session, edit_request());
+    fixture
+        .app
+        .deliver(&session, Generated::FromOrchestrator("Add it".into()))
+        .unwrap();
+    end_turn(&mut fixture, &session);
+    assert!(fixture.app.permissions.outlasted(&session));
+    assert_eq!(deferred(&fixture.app, &session), 1);
+    let calls = fixture.backend.calls();
+
+    fixture.app.cancel_question(session.clone()).unwrap();
+
+    assert_eq!(deferred(&fixture.app, &session), 1);
+    assert_eq!(fixture.backend.calls(), calls);
+}
+
+#[test]
 fn answering_sends_the_label_as_the_users_prompt() {
     let mut fixture = fixture();
     let session = plain(&mut fixture);

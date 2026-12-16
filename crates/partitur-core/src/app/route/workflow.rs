@@ -12,7 +12,7 @@
 //! [`Standing`](crate::app::Standing); the view is rebuilt by
 //! [`rebuilt`](crate::app::workflow::rebuilt).
 
-use crate::app::workflow::Closing;
+use crate::app::workflow::{Closing, rebuilt};
 use crate::app::{App, AppError};
 use crate::backend::TurnOrigin;
 use crate::ids::SessionId;
@@ -32,10 +32,10 @@ impl App {
     /// approved by the user, and the session is prompted with the gate's fixed
     /// [approval text](workflow::GateTexts::approval_text) as the user's message, which also
     /// answers a question the session still has open and closes an open review as superseded.
-    /// Any
-    /// session can be approved, selected or not; one whose backend session is not attached
-    /// queues the prompt and is created or loaded, as [`submit_prompt`](Self::submit_prompt)
-    /// describes. The gate closes only once the backend has taken the command.
+    /// Any session can be approved, selected or not; one whose backend session is not
+    /// attached queues the prompt and is created or loaded, as
+    /// [`submit_prompt`](Self::submit_prompt) describes. The gate closes only once the backend
+    /// has taken the command.
     ///
     /// # Errors
     ///
@@ -70,10 +70,10 @@ impl App {
     }
 
     /// The session that has waited longest at a gate or with a review open: of the sessions
-    /// in open projects that are not archived and do not
-    /// [wait for their orchestrator](Self::waits_for_orchestrator), the one whose gate opened,
-    /// or whose review was requested, first, the older session on a tie. `None` when no such
-    /// session waits.
+    /// that are not archived, do not [wait for their orchestrator](Self::waits_for_orchestrator)
+    /// and whose project exists and is open, the one whose gate opened, or whose review was
+    /// requested, first, the earlier of the two counting for a session that has both; the
+    /// older session on a tie. `None` when no such session waits.
     pub fn next_gate(&self) -> Option<SessionId> {
         self.standing().next_gate()
     }
@@ -214,7 +214,7 @@ impl App {
         if transcript.workflow_events() == applied {
             return Ok(());
         }
-        let rebuilt = crate::app::workflow::rebuilt(updates);
+        let rebuilt = rebuilt(updates);
         let rebuilt_has_gate = rebuilt.as_ref().is_some_and(|view| view.gate.is_some());
         let waited_only_for_the_gate =
             self.standing()

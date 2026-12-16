@@ -66,9 +66,8 @@ impl App {
     /// to the agent and nothing reported to a parent. A session that is then
     /// [`WaitingForYou`](Status::WaitingForYou) with no gate, undecided proposal or permission
     /// request of it waiting is [`Done`](Status::Done) afterwards, also with a review of it
-    /// open. A session not in a turn then takes
-    /// the oldest generated prompt its question held back, also after a stopped turn: the
-    /// user acted on it.
+    /// open. A session not in a turn then takes the oldest generated prompt its question held
+    /// back, also after a stopped turn: the user acted on it.
     ///
     /// # Errors
     ///

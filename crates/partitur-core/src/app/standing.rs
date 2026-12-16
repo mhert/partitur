@@ -2,10 +2,11 @@
 //! of it leaves, whether its orchestrator decides for it, whether it takes a generated prompt
 //! now, what the end of its turn reports and whether it can be resumed, which sessions were
 //! interrupted, which gate the user is taken to next and which one can be approved, which
-//! orchestrator hears of a finished task, and whether a session waited only for a stale gate.
-//! Each is a pure query over shared references to the sessions, their permission requests,
-//! their undecided proposals and the state of their turns, and for the stale gate the loaded
-//! transcript it is handed; the router builds a [`Standing`] where it asks one of them.
+//! orchestrator hears of a finished task, where a child stands, which question is open, and
+//! whether a session waited only for a stale gate. Each is a pure query over shared references
+//! to the sessions, their permission requests, their undecided proposals and the state of
+//! their turns, and the stale-gate rule and `child_state` are also handed a loaded transcript;
+//! the router builds a [`Standing`] where it asks one of them.
 
 use std::collections::HashSet;
 
@@ -199,12 +200,14 @@ impl<'a> Standing<'a> {
         Ok(follows.then_some(orchestrator))
     }
 
-    /// Whether `session` waited for you only because its stale workflow view had a gate open:
-    /// the view rebuilt from its history has no gate (`rebuilt_has_gate` is `false`), the
-    /// session is [`WaitingForYou`](Status::WaitingForYou), `transcript`, its loaded transcript,
-    /// holds no pending proposal and no pending settings proposal, no question of it is open
-    /// and it is not [in a turn](Self::in_turn), checked in this order. An open review is not
-    /// asked.
+    /// Whether `session` waited for you only because its stale workflow view had a gate open.
+    /// A session waits for you after a restart because its stale view had a gate open; when the
+    /// history closed that gate and nothing else waits for an answer, it has nothing to wait
+    /// for. This holds when the view rebuilt from its history has no gate (`rebuilt_has_gate`
+    /// is `false`), the session is [`WaitingForYou`](Status::WaitingForYou), `transcript`, its
+    /// loaded transcript, holds no pending proposal and no pending settings proposal, no
+    /// question of it is open and it is not [in a turn](Self::in_turn), checked in this order.
+    /// An open review is not asked.
     ///
     /// # Errors
     ///

@@ -364,9 +364,8 @@ fn a_gate_a_proposal_or_a_permission_request_alone_is_more_than_a_question_or_a_
 
 #[test]
 fn waits_only_for_question_or_review_answers_unknown_session_for_an_unknown_one() {
-    let mut world = World::default();
+    let world = World::default();
     let unknown = SessionId::new();
-    world.hold(&unknown, Hold::Permission);
 
     assert!(matches!(
         world.standing().waits_only_for_question_or_review(&unknown),
@@ -1311,6 +1310,23 @@ fn a_gate_of_a_free_session_can_be_approved() {
     let kind = world.standing().gate_open(&session).map(|(_, kind)| kind);
     assert!(kind.is_some());
     assert_eq!(world.standing().approvable_gate(&session), kind);
+}
+
+#[test]
+fn a_request_that_outlasted_the_turn_keeps_the_session_in_a_turn_for_gate_and_stale_gate() {
+    let mut world = World::default();
+    let session = world.add(Status::WaitingForYou);
+    world.hold(&session, Hold::Gate);
+    world.hold(&session, Hold::Permission);
+    world.permissions.outlast(&session, Status::Done);
+
+    assert_eq!(world.standing().approvable_gate(&session), None);
+    assert!(
+        !world
+            .standing()
+            .waits_only_for_stale_gate(&session, false, &quiet())
+            .unwrap()
+    );
 }
 
 #[test]
