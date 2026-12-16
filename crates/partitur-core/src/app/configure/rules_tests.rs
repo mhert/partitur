@@ -370,3 +370,49 @@ fn archived_comes_before_the_backend() {
 
     assert!(matches!(error, AppError::Archived(_)));
 }
+
+#[test]
+fn a_child_that_is_not_archived_gets_a_row() {
+    assert!(has_row(&session(1)));
+}
+
+#[test]
+fn an_archived_child_gets_no_row() {
+    let mut child = session(1);
+    child.archived = Some(Archived { at: 5 });
+
+    assert!(!has_row(&child));
+}
+
+#[test]
+fn a_row_equal_to_the_effective_settings_changes_nothing() {
+    assert!(changes_nothing(&on("a"), &on("a")));
+}
+
+#[test]
+fn a_row_that_differs_from_the_effective_settings_changes_something() {
+    let review = ChildSettings {
+        review: ReviewMode::EachUnit,
+        ..on("a")
+    };
+
+    assert!(!changes_nothing(&on("a"), &on("b")));
+    assert!(!changes_nothing(&on("a"), &review));
+}
+
+#[test]
+fn a_move_is_checked_against_the_recorded_backend_not_the_pending_one() {
+    let mut child = session(1);
+    child.pending_settings = Some(on("b"));
+
+    let error = row_refusal(
+        &proposed(&[1]),
+        &[],
+        (&id(1), &on("b")),
+        || Ok(&child),
+        |backend| *backend == backend_id("a"),
+    )
+    .unwrap();
+
+    assert!(matches!(error, AppError::UnknownBackend(backend) if backend == backend_id("b")));
+}

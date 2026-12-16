@@ -61,9 +61,9 @@ fn wants(row: &SettingsChoice, project: &ProjectId) -> ModelDemand {
 }
 
 /// The demand of `cards` with every card undecided, every orchestrator in project 1, every
-/// backend configured and `shown` selected.
-fn demand_of(cards: &SettingsCards, shown: Option<&SessionId>) -> Vec<ModelDemand> {
-    cards.demand(shown, &|_, _| true, &|_| Some(project(1)), &|_| true)
+/// backend configured and `selected` selected.
+fn demand_of(cards: &SettingsCards, selected: Option<&SessionId>) -> Vec<ModelDemand> {
+    cards.demand(selected, &|_, _| true, &|_| Some(project(1)), &|_| true)
 }
 
 #[test]

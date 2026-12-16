@@ -7,7 +7,8 @@
 //! [`SettingsCards`]: crate::app::settings_cards::SettingsCards
 
 use crate::app::configure::{
-    NO_CHILD_LEFT, SettingsChoice, effective, repository_of, row_refusal, start_row,
+    NO_CHILD_LEFT, SettingsChoice, changes_nothing, effective, has_row, repository_of, row_refusal,
+    start_row,
 };
 use crate::app::probes::ModelDemand;
 use crate::app::{App, AppError};
@@ -93,10 +94,7 @@ impl App {
         proposed
             .iter()
             // A child that no longer exists or was archived since gets no row.
-            .filter(|wanted| {
-                self.session(&wanted.child)
-                    .is_ok_and(|session| session.archived.is_none())
-            })
+            .filter(|wanted| self.session(&wanted.child).is_ok_and(has_row))
             .map(|wanted| {
                 let child = &wanted.child;
                 let suggested = &wanted.suggested;
@@ -170,7 +168,7 @@ impl App {
         }
         let mut configured = Vec::with_capacity(rows.len());
         for (child, settings) in rows {
-            let outcome = if self.effective_settings(&child)? == settings {
+            let outcome = if changes_nothing(&self.effective_settings(&child)?, &settings) {
                 ConfigOutcome::Unchanged
             } else {
                 self.apply_settings(&child, settings.clone())?

@@ -133,14 +133,26 @@ pub(super) fn start_row(
     }
 }
 
+/// Whether the proposed child `session`, which exists, gets a row on the settings card: not
+/// when it is archived.
+pub(super) fn has_row(session: &Session) -> bool {
+    session.archived.is_none()
+}
+
+/// Whether an approved row that gives its child `wanted` changes nothing: the child runs
+/// `effective`, its settings once its pending change applies, and `wanted` equals them.
+pub(super) fn changes_nothing(effective: &ChildSettings, wanted: &ChildSettings) -> bool {
+    effective == wanted
+}
+
 /// Why the approved row giving `child` the settings `settings` is refused, `None` when it is
 /// not. Checked in this order: `child` is in none of the `proposed` rows, or `earlier`, the
 /// approved rows before this one, names it already ([`AppError::InvalidChildren`]); then the
 /// child as `session` looks it up, which fails for one that does not exist; then a child that
 /// is archived ([`AppError::Archived`]); last, a row that moves the child off the backend its
 /// record holds to one that is not `configured` ([`AppError::UnknownBackend`]). `session` is
-/// called only after the first two checks pass, `configured` only for a row that moves the
-/// child.
+/// called only after the first two checks pass, and its error becomes the refusal; `configured`
+/// is called only for a row that moves the child.
 pub(super) fn row_refusal<'a>(
     proposed: &[ProposedSettings],
     earlier: &[(SessionId, ChildSettings)],

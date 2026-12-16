@@ -51,27 +51,27 @@ impl SettingsCards {
 
     /// What the rows of the cards want: one [`ModelDemand`] per row, with the row's backend,
     /// repository and model and the project of the card's orchestrator. A card counts when
-    /// `undecided` answers that its proposal is still an undecided settings proposal of its
+    /// `open` answers that its proposal is still an undecided settings proposal of its
     /// orchestrator and then `project_of` gives the orchestrator's project, `None` for one that
-    /// does not exist. The cards of `shown`, the selected session, come first, then by
+    /// does not exist. The cards of the `selected` session come first, then by
     /// orchestrator and proposal as text; a row on a backend that is not `configured` wants
     /// nothing.
     pub(super) fn demand(
         &self,
-        shown: Option<&SessionId>,
-        undecided: &dyn Fn(&SessionId, &ProposalId) -> bool,
+        selected: Option<&SessionId>,
+        open: &dyn Fn(&SessionId, &ProposalId) -> bool,
         project_of: &dyn Fn(&SessionId) -> Option<ProjectId>,
         configured: &dyn Fn(&BackendId) -> bool,
     ) -> Vec<ModelDemand> {
         let mut cards: Vec<(&ProposalId, &SettingsCard, ProjectId)> = self
             .cards
             .iter()
-            .filter(|(proposal, card)| undecided(&card.session, proposal))
+            .filter(|(proposal, card)| open(&card.session, proposal))
             .filter_map(|(proposal, card)| Some((proposal, card, project_of(&card.session)?)))
             .collect();
         cards.sort_by_cached_key(|(proposal, card, _)| {
             (
-                Some(&card.session) != shown,
+                Some(&card.session) != selected,
                 card.session.to_string(),
                 proposal.to_string(),
             )
