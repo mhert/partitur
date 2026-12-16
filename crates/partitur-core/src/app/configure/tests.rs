@@ -160,7 +160,11 @@ fn a_row_starts_on_the_child_and_the_given_settings() {
     let mut child = session(1);
     child.pending_settings = Some(on("b"));
     let current = on("b");
-    let suggested = Suggested::default();
+    let suggested = Suggested {
+        backend: Some("c".into()),
+        model: Some("tiny".into()),
+        ..Suggested::default()
+    };
     let api = RepositoryId::try_from("api").unwrap();
     let model_effort = (Some(ConfigValueId::new("small")), None);
 

@@ -210,6 +210,20 @@ fn the_selected_sessions_cards_come_first_then_by_orchestrator_and_proposal() {
 }
 
 #[test]
+fn the_cards_of_one_orchestrator_come_by_proposal_as_text() {
+    let mut cards = SettingsCards::default();
+    let row_of = |n: u8| row(&format!("repo{n}"), "a", None);
+    for n in [3, 1, 4, 2] {
+        cards.shown(proposal(n), session(1), vec![row_of(n)]);
+    }
+
+    let demand = demand_of(&cards, Some(&session(1)));
+
+    let wanted: Vec<ModelDemand> = (1..=4).map(|n| wants(&row_of(n), &project(1))).collect();
+    assert_eq!(demand, wanted);
+}
+
+#[test]
 fn every_row_of_a_card_wants_its_backend_repository_and_model_in_the_cards_project() {
     let mut cards = SettingsCards::default();
     let api = row("api", "a", Some("big"));
