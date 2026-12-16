@@ -22,14 +22,21 @@
 //! tool calls, plans and notices, and what Partitur records itself, do not. The selected session
 //! never becomes unread, whichever tab is up. Children and orchestrators follow the same rule,
 //! and the flag is kept on the stored [`Session`], so it survives a restart.
+//!
+//! Two functions change one session's record, inside [`Sessions::update`], and answer whether
+//! it changed, so the caller saves only then: [`resolve_into`], the folder git resolved the
+//! session's folder to, and [`remember_into`], the first branch it saw.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use crate::archive::Archived;
+use crate::files::ProjectListing;
+use crate::history_marks::HistoryMarks;
 use crate::ids::{ProjectId, SessionId};
-use crate::project::Project;
+use crate::project::{Project, rescan};
 use crate::record::TranscriptRecord;
-use crate::session::Session;
+use crate::session::{Session, Workspace};
 
 #[cfg(test)]
 mod tests;
@@ -58,6 +65,20 @@ impl Sessions {
     pub(super) fn project(&self, id: &ProjectId) -> Option<&Project> {
         let position = *self.project_index.get(id)?;
         self.projects.get(position)
+    }
+
+    /// The project `id` when it is open, `None` when there is none or it is closed.
+    pub(super) fn open_project(&self, id: &ProjectId) -> Option<&Project> {
+        self.project(id).filter(|open| !open.closed)
+    }
+
+    /// Rescans the project `id` with `listing` and opens it again; returns whether it is known.
+    pub(super) fn reopen(&mut self, id: &ProjectId, listing: &ProjectListing) -> bool {
+        self.update_project(id, |found| {
+            rescan(found, listing);
+            found.closed = false;
+        })
+        .is_some()
     }
 
     /// Every project, open and closed, in the order they were added.
@@ -133,6 +154,23 @@ impl Sessions {
         self.list
             .iter()
             .filter(move |session| &session.project == project)
+    }
+
+    /// The sessions of `project` but those in `left_out`, in the order they were added.
+    pub(super) fn of_without(&self, project: &ProjectId, left_out: &[SessionId]) -> Vec<Session> {
+        self.of(project)
+            .filter(|kept| !left_out.contains(&kept.id))
+            .cloned()
+            .collect()
+    }
+
+    /// The ids of the sessions that are not archived, of every project, in the order they were
+    /// added.
+    pub(super) fn live(&self) -> impl Iterator<Item = &SessionId> {
+        self.list
+            .iter()
+            .filter(|session| session.archived.is_none())
+            .map(|session| &session.id)
     }
 
     /// The sessions whose parent is `parent`, in the order they were added; their own children
@@ -243,6 +281,51 @@ impl Sessions {
         self.current = session;
     }
 
+    /// Deselects the current session when it is a session of `project`. A current session that
+    /// is unknown changes nothing, and its id is the error.
+    pub(super) fn deselect_in(&mut self, project: &ProjectId) -> Result<(), SessionId> {
+        let Some(current) = &self.current else {
+            return Ok(());
+        };
+        let Some(selected) = self.get(current) else {
+            return Err(current.clone());
+        };
+        if &selected.project == project {
+            self.current = None;
+        }
+        Ok(())
+    }
+
+    /// Sets the [history marks](HistoryMarks) of the session `id` to `marks`; returns whether
+    /// they differed, `false` for an unknown `id`.
+    pub(super) fn heal_marks(&mut self, id: &SessionId, marks: HistoryMarks) -> bool {
+        let marks = Some(marks);
+        self.update(id, |session| {
+            let stale = session.history != marks;
+            if stale {
+                session.history = marks;
+            }
+            stale
+        })
+        .is_some_and(|(_, stale)| stale)
+    }
+
+    /// Applies `record`, a record of the history of `session`, to the session's
+    /// [history marks](HistoryMarks) when it has any, then to its unread flag as
+    /// [`agent_recorded`](Self::agent_recorded) does; returns whether either changed.
+    pub(super) fn recorded(&mut self, session: &SessionId, record: &TranscriptRecord) -> bool {
+        let marked = self
+            .update(session, |marked| {
+                marked
+                    .history
+                    .as_mut()
+                    .is_some_and(|marks| marks.apply(record))
+            })
+            .is_some_and(|(_, marked)| marked);
+        let unread = self.agent_recorded(session, record);
+        marked | unread
+    }
+
     /// Marks `session` unread when `record` is an agent message and the session is not the
     /// selected one; returns whether its flag changed.
     pub(super) fn agent_recorded(
@@ -280,6 +363,25 @@ impl Sessions {
     fn reindex(&mut self) {
         self.index = first_positions(&self.list, |session| &session.id);
     }
+}
+
+/// Records `top` as the folder `session` resolves to, unless it is the session's own folder,
+/// which leaves none recorded; returns whether that changed what was recorded.
+pub(super) fn resolve_into(session: &mut Session, top: PathBuf) -> bool {
+    let resolved = (top != session.cwd).then_some(top);
+    let changed = session.resolved_cwd != resolved;
+    session.resolved_cwd = resolved;
+    changed
+}
+
+/// Records `name` as the first branch `session` saw, when it works in the repository as it was
+/// checked out and has none yet; returns whether it was recorded.
+pub(super) fn remember_into(session: &mut Session, name: String) -> bool {
+    let unseen = session.workspace == Workspace::CheckedOut && session.seen_branch.is_none();
+    if unseen {
+        session.seen_branch = Some(name);
+    }
+    unseen
 }
 
 /// The position of each entry of `list` by its id, the first of an id held twice.

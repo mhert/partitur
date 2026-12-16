@@ -596,3 +596,229 @@ fn a_session_without_children_and_an_unknown_one_have_none() {
     assert_eq!(sessions.children(&lone.id).count(), 0);
     assert_eq!(sessions.children(&SessionId::new()).count(), 0);
 }
+
+#[test]
+fn only_a_known_project_that_is_not_closed_is_open() {
+    let (open, mut closed) = (named("open"), named("closed"));
+    closed.closed = true;
+    let mut sessions = Sessions::default();
+    sessions.add_project(open.clone());
+    sessions.add_project(closed.clone());
+
+    assert_eq!(sessions.open_project(&open.id), Some(&open));
+    assert_eq!(sessions.open_project(&closed.id), None);
+    assert_eq!(sessions.open_project(&ProjectId::new()), None);
+}
+
+#[test]
+fn reopening_a_project_rescans_it_and_clears_closed() {
+    let dir = project_dir(&["api"]);
+    let mut project = discovered(dir.path());
+    project.closed = true;
+    let mut sessions = Sessions::default();
+    sessions.add_project(project.clone());
+    let listing = ProjectListing {
+        root: project.root.clone(),
+        entries: Vec::new(),
+        children: Vec::new(),
+    };
+    assert!(!project.repositories.is_empty());
+
+    assert!(sessions.reopen(&project.id, &listing));
+
+    let reopened = sessions.project(&project.id).unwrap();
+    assert!(!reopened.closed);
+    assert!(reopened.repositories.is_empty());
+    assert!(!sessions.reopen(&ProjectId::new(), &listing));
+}
+
+#[test]
+fn the_sessions_of_a_project_without_some_keep_their_order_and_leave_out_other_projects() {
+    let (project, other) = (a_project(), a_project());
+    let (first, second, third) = (
+        plain(&project, "first"),
+        plain(&project, "second"),
+        plain(&project, "third"),
+    );
+    let elsewhere = plain(&other, "elsewhere");
+    let sessions = holding(&[
+        first.clone(),
+        elsewhere.clone(),
+        second.clone(),
+        third.clone(),
+    ]);
+
+    let kept = sessions.of_without(&project.id, std::slice::from_ref(&second.id));
+
+    assert_eq!(kept, [first.clone(), third.clone()]);
+    assert_eq!(
+        sessions.of_without(&project.id, &[]),
+        [first, second, third]
+    );
+}
+
+#[test]
+fn the_live_sessions_are_those_not_archived_in_their_order() {
+    let project = a_project();
+    let (first, mut archived, last) = (
+        plain(&project, "first"),
+        plain(&project, "archived"),
+        plain(&project, "last"),
+    );
+    archived.archived = Some(Archived { at: 5 });
+    let sessions = holding(&[first.clone(), archived, last.clone()]);
+
+    assert_eq!(
+        sessions.live().cloned().collect::<Vec<_>>(),
+        [first.id, last.id]
+    );
+}
+
+#[test]
+fn deselecting_in_a_project_deselects_only_a_current_session_of_it() {
+    let (project, other) = (a_project(), a_project());
+    let (inside, outside) = (plain(&project, "inside"), plain(&other, "outside"));
+    let mut sessions = holding(&[inside.clone(), outside.clone()]);
+
+    assert_eq!(sessions.deselect_in(&project.id), Ok(()));
+    assert_eq!(sessions.current(), None);
+
+    sessions.select(Some(outside.id.clone()));
+    assert_eq!(sessions.deselect_in(&project.id), Ok(()));
+    assert_eq!(sessions.current(), Some(&outside.id));
+
+    sessions.select(Some(inside.id.clone()));
+    assert_eq!(sessions.deselect_in(&project.id), Ok(()));
+    assert_eq!(sessions.current(), None);
+}
+
+#[test]
+fn deselecting_with_an_unknown_current_session_fails_with_its_id_and_changes_nothing() {
+    let project = a_project();
+    let mut sessions = holding(&[plain(&project, "known")]);
+    let unknown = SessionId::new();
+    sessions.select(Some(unknown.clone()));
+
+    assert_eq!(sessions.deselect_in(&project.id), Err(unknown.clone()));
+    assert_eq!(sessions.current(), Some(&unknown));
+}
+
+#[test]
+fn healing_marks_replaces_only_marks_that_differ() {
+    let project = a_project();
+    let (mut stale, mut fresh, unmarked) = (
+        plain(&project, "stale"),
+        plain(&project, "fresh"),
+        plain(&project, "unmarked"),
+    );
+    stale.history = Some(HistoryMarks::default());
+    let healed = HistoryMarks::of(&[answer()]);
+    fresh.history = Some(healed.clone());
+    let mut sessions = holding(&[stale.clone(), fresh.clone(), unmarked.clone()]);
+
+    assert!(sessions.heal_marks(&stale.id, healed.clone()));
+    assert_eq!(
+        sessions.get(&stale.id).unwrap().history,
+        Some(healed.clone())
+    );
+    assert!(!sessions.heal_marks(&fresh.id, healed.clone()));
+    assert_eq!(
+        sessions.get(&fresh.id).unwrap().history,
+        Some(healed.clone())
+    );
+    assert!(sessions.heal_marks(&unmarked.id, healed.clone()));
+    assert_eq!(
+        sessions.get(&unmarked.id).unwrap().history,
+        Some(healed.clone())
+    );
+    assert!(!sessions.heal_marks(&SessionId::new(), healed));
+}
+
+#[test]
+fn a_record_that_changes_the_marks_changes_the_session() {
+    let (mut sessions, shown, _) = shown_and_other();
+    sessions.update(&shown, |session| {
+        session.history = Some(HistoryMarks::default());
+    });
+
+    assert!(sessions.recorded(&shown, &answer()));
+    assert_eq!(
+        sessions.get(&shown).unwrap().history,
+        Some(HistoryMarks::of(&[answer()]))
+    );
+    assert!(!sessions.recorded(&shown, &TranscriptRecord::Title("t".into())));
+    assert!(!unread(&sessions, &shown));
+}
+
+#[test]
+fn a_record_that_marks_a_session_unread_changes_it_without_marks() {
+    let (mut sessions, _, other) = shown_and_other();
+
+    assert!(sessions.recorded(&other, &answer()));
+    assert!(unread(&sessions, &other));
+    assert_eq!(sessions.get(&other).unwrap().history, None);
+    assert!(!sessions.recorded(&other, &answer()));
+}
+
+#[test]
+fn a_record_that_changes_the_marks_still_marks_the_session_unread() {
+    let (mut sessions, _, other) = shown_and_other();
+    sessions.update(&other, |session| {
+        session.history = Some(HistoryMarks::default());
+    });
+
+    assert!(sessions.recorded(&other, &answer()));
+    assert!(unread(&sessions, &other));
+    assert_eq!(
+        sessions.get(&other).unwrap().history,
+        Some(HistoryMarks::of(&[answer()]))
+    );
+}
+
+#[test]
+fn a_record_for_an_unknown_session_changes_nothing() {
+    let (mut sessions, _, _) = shown_and_other();
+
+    assert!(!sessions.recorded(&SessionId::new(), &answer()));
+}
+
+#[test]
+fn a_folder_resolved_to_the_sessions_own_is_not_recorded() {
+    let project = a_project();
+    let mut session = plain(&project, "own");
+    let own = session.cwd.clone();
+    let elsewhere = own.join("elsewhere");
+
+    assert!(!resolve_into(&mut session, own.clone()));
+    assert_eq!(session.resolved_cwd, None);
+    assert!(resolve_into(&mut session, elsewhere.clone()));
+    assert_eq!(session.resolved_cwd, Some(elsewhere.clone()));
+    assert!(!resolve_into(&mut session, elsewhere));
+    assert!(resolve_into(&mut session, own));
+    assert_eq!(session.resolved_cwd, None);
+}
+
+#[test]
+fn a_checked_out_session_remembers_only_the_first_branch_it_saw() {
+    let project = a_project();
+    let mut session = plain(&project, "checked out");
+
+    assert!(remember_into(&mut session, "main".into()));
+    assert_eq!(session.seen_branch.as_deref(), Some("main"));
+    assert!(!remember_into(&mut session, "feature".into()));
+    assert_eq!(session.seen_branch.as_deref(), Some("main"));
+}
+
+#[test]
+fn a_session_that_works_elsewhere_remembers_no_branch() {
+    let project = a_project();
+    let mut session = plain(&project, "worktree");
+    session.workspace = Workspace::NewBranch {
+        branch: "feature".into(),
+        base: "main".into(),
+        fetched: false,
+    };
+
+    assert!(!remember_into(&mut session, "main".into()));
+    assert_eq!(session.seen_branch, None);
+}

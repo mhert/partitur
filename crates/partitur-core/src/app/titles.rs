@@ -10,7 +10,8 @@
 //! on one line, with every run of whitespace one space, and cuts it like a title derived from a
 //! prompt; a title that is blank then changes nothing and is an error result. Which session may
 //! call which tool is checked before the call reaches the tools' handlers, which are defined
-//! in `route/titles.rs`; this file holds the pure rules and texts they use.
+//! in `route/titles.rs`; this file holds the pure rules and texts they use, and
+//! [`takes_agent_title`], whether the agent's own title still names a session.
 
 use crate::backend::TitleProposal;
 use crate::ids::RepositoryId;
@@ -46,6 +47,12 @@ pub(super) fn child_title_note(title: &str) -> String {
 /// prompt.
 pub(super) fn clean_title(title: &str) -> String {
     title_from_prompt(&one_line(title))
+}
+
+/// Whether the agent's title names `session`: only while its title is
+/// [derived](TitleSource::Derived), so an agent title never replaces a given or chosen one.
+pub(super) fn takes_agent_title(session: &Session) -> bool {
+    session.title_source == TitleSource::Derived
 }
 
 /// The proposal of the cleaned title `proposed` that `child`, a child working in `repository`,

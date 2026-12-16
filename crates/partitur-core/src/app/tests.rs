@@ -2389,6 +2389,14 @@ fn has_history_reads_no_records() {
     assert_eq!(fixture.store.update_loads(), loads);
 }
 
+/// Whether the stored `session` was left in a turn, by the rule of `at_load` over the read of
+/// its records that [`App::load`] makes from `store`.
+fn left_in_turn_on(store: &dyn Store, session: &Session) -> Result<bool, StoreError> {
+    at_load::left_in_turn(session, || {
+        store.load_records(session.project.clone(), session.id.clone())
+    })
+}
+
 #[test]
 fn left_in_turn_follows_open_permission_requests() {
     let dir = project_dir(&[]);
@@ -2422,8 +2430,8 @@ fn left_in_turn_follows_open_permission_requests() {
         status: Status::WaitingForYou,
         ..answered
     };
-    assert!(!left_in_turn(&fixture.store, &waiting).unwrap());
-    assert!(left_in_turn(&fixture.store, &stored).unwrap());
+    assert!(!left_in_turn_on(&fixture.store, &waiting).unwrap());
+    assert!(left_in_turn_on(&fixture.store, &stored).unwrap());
     assert_eq!(fixture.store.update_loads(), loads);
 }
 
@@ -2439,11 +2447,11 @@ fn a_waiting_session_without_marks_is_read_at_start() {
         .append_record(waiting.project.clone(), waiting.id.clone(), &asked)
         .unwrap();
 
-    assert!(left_in_turn(&store, &waiting).unwrap());
+    assert!(left_in_turn_on(&store, &waiting).unwrap());
     assert_eq!(store.update_loads(), 1);
     store.set_corrupt_updates(true);
     assert!(matches!(
-        left_in_turn(&store, &waiting),
+        left_in_turn_on(&store, &waiting),
         Err(StoreError::Corrupt { .. })
     ));
 }

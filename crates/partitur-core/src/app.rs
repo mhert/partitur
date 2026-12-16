@@ -61,7 +61,9 @@
 //!    session stands), `NoticeQuery` (where a session stands for its notice), `ToolQuery` and
 //!    `ProposalQuery`. It returns a value, changes nothing and returns no effects; when its
 //!    answer leads to a change, the router hands that answer to the component that owns the
-//!    state.
+//!    state. A rule over a stored session that no component holds yet is such a pure function
+//!    too: `at_load` tells what a session becomes when the app loads it, and the router reads
+//!    its records from the store only when `at_load` asks, and records the notice it answers.
 //!
 //! The projects, the sessions of every project, the sessions deleted in this process and the
 //! current session are one component, `Sessions`, a repository. It keeps the projects and the
@@ -176,7 +178,7 @@ use crate::orchestrator::{
     PathCheck, PathDecision, children_started_prompt, is_orchestrator, preamble,
 };
 use crate::peers::{session_started_prompt, sibling_note};
-use crate::project::{Project, rescan};
+use crate::project::Project;
 use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
 use crate::proposal_settings::Suggested;
 use crate::question::QuestionOutcome;
@@ -198,6 +200,7 @@ use crate::view_model::{
 use crate::workflow::{Decider, GateCloser};
 
 mod agents;
+mod at_load;
 mod configure;
 mod contexts;
 mod draft;
@@ -243,6 +246,8 @@ mod workflow;
 mod workspace;
 mod workspaces;
 
+#[cfg(test)]
+use at_load::INTERRUPTED;
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
 use draft::{Draft, Launch, WarmSession};
@@ -282,9 +287,6 @@ static NOT_LOADED: LazyLock<Transcript> = LazyLock::new(Transcript::default);
 
 /// The notice shown when a stored session could not be resumed and a fresh one replaced it.
 const RESUMED_NOTICE: &str = "resumed without the agent's memory of earlier turns";
-
-/// The notice a session gets when Partitur closed during its turn, so the turn never ended.
-const INTERRUPTED: &str = "Partitur closed before this turn ended";
 
 /// Why an [`App`] operation failed.
 #[derive(Debug, Error)]
@@ -618,26 +620,14 @@ impl App {
             let mut loaded = store.load_sessions(project.id.clone())?;
             let mut changed = false;
             for session in &mut loaded {
-                if session.backend.is_unset() {
-                    session.backend = default.clone();
-                    changed = true;
-                }
-                session.status = if session.status == Status::Interrupted {
-                    Status::Interrupted
-                } else if left_in_turn(store.as_ref(), session)? {
-                    let notice = TranscriptRecord::Notice(INTERRUPTED.into());
-                    store.append_record(session.project.clone(), session.id.clone(), &notice)?;
-                    if let Some(marks) = &mut session.history {
-                        marks.apply(&notice);
-                    }
-                    changed = true;
+                let start = at_load::start(session, &default, || {
+                    store.load_records(session.project.clone(), session.id.clone())
+                })?;
+                if let Some(notice) = start.notice() {
+                    store.append_record(session.project.clone(), session.id.clone(), notice)?;
                     interrupted.insert(session.id.clone());
-                    Status::Interrupted
-                } else if waits_at_load(session) {
-                    Status::WaitingForYou
-                } else {
-                    Status::Idle
-                };
+                }
+                changed |= start.apply(session);
             }
             if changed {
                 store.save_sessions(project.id.clone(), &loaded)?;
@@ -765,11 +755,7 @@ impl App {
     /// Returns [`AppError::UnknownProject`] when no open project has this id and
     /// [`AppError::Backend`] when a turn cannot be stopped (the project stays open then).
     pub fn close_project(&mut self, project: ProjectId) -> Result<(), AppError> {
-        if self
-            .sessions
-            .project(&project)
-            .is_none_or(|open| open.closed)
-        {
+        if self.sessions.open_project(&project).is_none() {
             return Err(AppError::UnknownProject(project));
         }
         let turns: Vec<SessionId> = self
@@ -788,11 +774,9 @@ impl App {
                 }
             }
         }
-        if let Some(current) = self.sessions.current()
-            && self.session(current)?.project == project
-        {
-            self.sessions.select(None);
-        }
+        self.sessions
+            .deselect_in(&project)
+            .map_err(AppError::UnknownSession)?;
         self.save_projects();
         self.drop_project_page(&project);
         self.sync_probes();
@@ -970,15 +954,9 @@ impl App {
         }
         let project = deleted.project.clone();
         let family = self.family(&session);
-        let remaining: Vec<Session> = self
-            .sessions
-            .of(&project)
-            .filter(|kept| !family.contains(&kept.id))
-            .cloned()
-            .collect();
         self.queue.send(StoreCommand::SaveSessions {
             project: project.clone(),
-            sessions: remaining,
+            sessions: self.sessions.of_without(&project, &family),
         });
         let confirmed = self.workspaces.confirm(&session, cleanup);
         self.forget(&family);
@@ -1427,15 +1405,7 @@ impl App {
     /// history outgrew, after a crash between a record and the save of the list, a record
     /// the store failed to write or a version that kept no marks, are healed so.
     fn heal_marks(&mut self, project: &ProjectId, id: &SessionId, updates: &[TranscriptRecord]) {
-        let marks = Some(HistoryMarks::of(updates));
-        let healed = self.sessions.update(id, |session| {
-            let stale = session.history != marks;
-            if stale {
-                session.history = marks;
-            }
-            stale
-        });
-        if healed.is_some_and(|(_, stale)| stale) {
+        if self.sessions.heal_marks(id, HistoryMarks::of(updates)) {
             self.save_sessions(project);
         }
     }
@@ -1455,12 +1425,7 @@ impl App {
     /// The sessions that are not archived, of every project, in the order the app holds
     /// them. Cheaper than [`tree`](Self::tree) for telling whether sessions came or went.
     pub fn live_sessions(&self) -> Vec<SessionId> {
-        self.sessions
-            .all()
-            .iter()
-            .filter(|session| session.archived.is_none())
-            .map(|session| session.id.clone())
-            .collect()
+        self.sessions.live().cloned().collect()
     }
 
     /// Builds the navigation tree: open projects in the order they were opened, each with
@@ -2307,9 +2272,8 @@ impl App {
     fn keep_folder(&mut self, session: &SessionId, top: PathBuf) {
         let resolved = self
             .sessions
-            .update(session, |found| resolve_into(found, top))
-            .and_then(|(_, changed)| changed);
-        if let Some(project) = resolved {
+            .update(session, |found| sessions::resolve_into(found, top));
+        if let Some((project, true)) = resolved {
             self.save_sessions(&project);
         }
     }
@@ -2319,13 +2283,9 @@ impl App {
     /// readings of the Env tab's Git card are compared with. A session that is gone saves
     /// nothing.
     fn remember_branch(&mut self, session: &SessionId, name: String) {
-        let remembered = self.sessions.update(session, |found| {
-            let unseen = found.workspace == Workspace::CheckedOut && found.seen_branch.is_none();
-            if unseen {
-                found.seen_branch = Some(name);
-            }
-            unseen
-        });
+        let remembered = self
+            .sessions
+            .update(session, |found| sessions::remember_into(found, name));
         if let Some((project, true)) = remembered {
             self.save_sessions(&project);
         }
@@ -2868,7 +2828,7 @@ impl App {
     ///
     /// Returns [`AppError::UnknownSession`] when the session does not exist.
     fn apply_agent_title(&mut self, session: &SessionId, title: String) -> Result<(), AppError> {
-        if self.session(session)?.title_source != TitleSource::Derived {
+        if !titles::takes_agent_title(self.session(session)?) {
             return Ok(());
         }
         self.change_session(session.clone(), |named| named.title = title)
@@ -3623,22 +3583,13 @@ impl App {
     /// changes, the session list is saved once after the record, so the stored marks say what
     /// the history holds.
     fn append(&mut self, project: &ProjectId, session: SessionId, record: TranscriptRecord) {
-        let marked = self
-            .sessions
-            .update(&session, |marked| {
-                marked
-                    .history
-                    .as_mut()
-                    .is_some_and(|marks| marks.apply(&record))
-            })
-            .is_some_and(|(_, marked)| marked);
-        let unread = self.sessions.agent_recorded(&session, &record);
+        let changed = self.sessions.recorded(&session, &record);
         self.queue.send(StoreCommand::Append {
             project: project.clone(),
             session,
             record,
         });
-        if marked | unread {
+        if changed {
             self.save_sessions(project);
         }
     }
@@ -3646,11 +3597,7 @@ impl App {
     /// Rescans the known `project` with `listing`, opens it again and queues the save of the
     /// project list.
     fn reopen_project(&mut self, project: &ProjectId, listing: &ProjectListing) {
-        let found = self.sessions.update_project(project, |found| {
-            rescan(found, listing);
-            found.closed = false;
-        });
-        if found.is_some() {
+        if self.sessions.reopen(project, listing) {
             self.save_projects();
         }
     }
@@ -3690,47 +3637,6 @@ impl App {
             sessions,
         });
     }
-}
-
-/// Whether `session`, not left in a turn, waits for you at load: at an open gate, with a
-/// question open or with an open review.
-fn waits_at_load(session: &Session) -> bool {
-    session
-        .workflow
-        .as_ref()
-        .is_some_and(|view| view.gate.is_some())
-        || session.question.is_some()
-        || session
-            .review_state
-            .as_ref()
-            .is_some_and(|state| state.open.is_some())
-}
-
-/// Whether the stored `session` was in a turn when Partitur closed, by the rule
-/// [`App::in_turn`] applies to a live one: a running session is, and a waiting one only while
-/// a permission request of its turn is unanswered, which its
-/// [history marks](HistoryMarks::has_open_permission) tell. A session that waits only for a
-/// decision on a proposal had its turn end already. Only a waiting session whose marks the
-/// store could not fill in has its history read, as a start-up may.
-///
-/// # Errors
-///
-/// Returns [`StoreError`] when a waiting session without marks has updates that cannot be
-/// loaded.
-fn left_in_turn(store: &dyn Store, session: &Session) -> Result<bool, StoreError> {
-    Ok(match session.status {
-        Status::Running => true,
-        Status::WaitingForYou => match &session.history {
-            Some(marks) => marks.has_open_permission(),
-            None => Transcript::from_updates(
-                &store.load_records(session.project.clone(), session.id.clone())?,
-            )
-            .unanswered_permissions()
-            .next()
-            .is_some(),
-        },
-        Status::Idle | Status::Interrupted | Status::Done | Status::Failed => false,
-    })
 }
 
 /// The current value of the first option of `category` in `options`, `None` when no option
@@ -4188,13 +4094,4 @@ fn read_settings(store: &dyn Store, project: &ProjectId) -> Result<ProjectSettin
     store
         .load_settings(project.clone())
         .map_err(|error| error.to_string())
-}
-
-/// Records `top` as the folder `session` resolves to, unless it is the session's own; the
-/// project to save when that changed what was recorded.
-fn resolve_into(session: &mut Session, top: PathBuf) -> Option<ProjectId> {
-    let resolved = (top != session.cwd).then_some(top);
-    let changed = session.resolved_cwd != resolved;
-    session.resolved_cwd = resolved;
-    changed.then(|| session.project.clone())
 }

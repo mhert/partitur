@@ -54,3 +54,10 @@ fn the_answer_to_a_rename_names_the_old_and_the_new_title() {
         "renamed \"Auth\" to \"Login\""
     );
 }
+
+#[test]
+fn only_a_derived_title_takes_the_agents_title() {
+    assert!(takes_agent_title(&child(TitleSource::Derived)));
+    assert!(!takes_agent_title(&child(TitleSource::Given)));
+    assert!(!takes_agent_title(&child(TitleSource::Chosen)));
+}
