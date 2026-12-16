@@ -271,11 +271,20 @@ pub(crate) fn app_and_files_on(
 }
 
 /// What loading an app over `store` answers, for a test of a load that may fail.
-pub(crate) fn try_load_on(store: &MemoryStore) -> Result<App, AppError> {
+pub(crate) fn try_load_on(store: &MemoryStore) -> Result<Guarded, AppError> {
+    try_load_over(Box::new(store.clone()), store)
+}
+
+/// Loads an app that reads its saved lists from `lists` and the rest from `store`; a loaded
+/// app is guarded like every other.
+fn try_load_over(
+    lists: Box<dyn crate::store::Store>,
+    store: &MemoryStore,
+) -> Result<Guarded, AppError> {
     let (backends, default) = single_claude();
     App::load(
         Box::new(RecordingBackend::new()),
-        Box::new(store.clone()),
+        lists,
         Box::new(store.clone()),
         Box::new(MemoryGit::new()),
         Box::new(MemoryFiles::on_disk().with_settings_from(store.clone())),
@@ -284,6 +293,7 @@ pub(crate) fn try_load_on(store: &MemoryStore) -> Result<App, AppError> {
         GlobalSettings::default(),
         Box::new(FixedClock::default()),
     )
+    .map(|app| guarded(app, store))
 }
 
 /// A store over `MemoryStore` whose saved lists keep no history marks, as a store that could
@@ -382,19 +392,8 @@ impl crate::store::Store for Unmarked {
 }
 
 /// What loading an app over the saved lists of `store` without their history marks answers.
-pub(crate) fn try_load_unmarked_on(store: &MemoryStore) -> Result<App, AppError> {
-    let (backends, default) = single_claude();
-    App::load(
-        Box::new(RecordingBackend::new()),
-        Box::new(Unmarked(store.clone())),
-        Box::new(store.clone()),
-        Box::new(MemoryGit::new()),
-        Box::new(MemoryFiles::on_disk().with_settings_from(store.clone())),
-        backends,
-        default,
-        GlobalSettings::default(),
-        Box::new(FixedClock::default()),
-    )
+pub(crate) fn try_load_unmarked_on(store: &MemoryStore) -> Result<Guarded, AppError> {
+    try_load_over(Box::new(Unmarked(store.clone())), store)
 }
 
 pub(crate) fn backend_id(name: &str) -> BackendId {

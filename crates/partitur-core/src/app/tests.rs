@@ -2389,8 +2389,11 @@ fn has_history_reads_no_records() {
     assert_eq!(fixture.store.update_loads(), loads);
 }
 
-/// Whether the stored `session` was left in a turn, by the rule of `at_load` over the read of
-/// its records that [`App::load`] makes from `store`.
+/// Whether the stored `session` was left in a turn, by the rule of `at_load` over a read of its
+/// records that mirrors the one [`App::load`] makes from `store`. It is not that read: the
+/// wiring is pinned by the two `App::load` tests
+/// `a_load_fails_when_a_waiting_session_without_marks_has_unreadable_records` and
+/// `a_waiting_session_without_marks_is_left_in_a_turn_by_its_stored_records`.
 fn left_in_turn_on(store: &dyn Store, session: &Session) -> Result<bool, StoreError> {
     at_load::left_in_turn(session, || {
         store.load_records(session.project.clone(), session.id.clone())

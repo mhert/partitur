@@ -1144,6 +1144,19 @@ fn a_child_is_refused_as_a_child_before_its_archive_mark_is_looked_at() {
         fixture.app.archive_summary(&child),
         Err(AppError::ArchiveChild(id)) if id == child
     ));
+}
+
+#[test]
+fn an_archived_child_cannot_be_deleted_alone() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+
+    fixture.app.archive(parent).unwrap();
+
     assert!(matches!(
         fixture.app.delete(child.clone(), &[]),
         Err(AppError::DeleteChild(id)) if id == child
