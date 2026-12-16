@@ -1982,3 +1982,89 @@ fn a_session_without_a_parent_records_its_finished_task_once() {
         [superpowers(finish_task(2))]
     );
 }
+
+#[test]
+fn a_report_is_recorded_before_the_orchestrator_is_told() {
+    let mut fixture = fixture(&["api", "web"]);
+    let (orchestrator, child) = family(&mut fixture);
+    call(&mut fixture, &orchestrator, report(plan_gate()));
+    fixture.store.take_events();
+    fixture.store.fail_next_append();
+
+    call(&mut fixture, &child, report(finish_task(2)));
+
+    let failed: Vec<_> = fixture
+        .store
+        .take_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            crate::StoreEvent::Failed { session, .. } => Some(session),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failed, [Some(child)]);
+    assert_eq!(
+        workflow_history(&fixture, &orchestrator).last(),
+        Some(&superpowers(finish_task(2)))
+    );
+}
+
+/// A clock that shows one more second on every reading.
+struct Ticking(std::sync::atomic::AtomicU64);
+
+impl crate::clock::Clock for Ticking {
+    fn now(&self) -> u64 {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn recording_reads_the_clock_once_for_the_record_and_the_view() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = repository_session(&mut fixture);
+    let (backends, default) = crate::testing::single_claude();
+    let mut restarted = App::load(
+        Box::new(fixture.backend.clone()),
+        Box::new(fixture.store.clone()),
+        Box::new(fixture.store.clone()),
+        Box::new(crate::testing::MemoryGit::new()),
+        Box::new(crate::testing::MemoryFiles::on_disk().with_settings_from(fixture.store.clone())),
+        backends,
+        default,
+        crate::settings::GlobalSettings::default(),
+        Box::new(Ticking(std::sync::atomic::AtomicU64::new(1000))),
+    )
+    .unwrap();
+
+    restarted
+        .record_workflow(&session, superpowers(design_gate()))
+        .unwrap();
+
+    let Some(TranscriptRecord::Workflow { at, .. }) = records(&fixture, &session).pop() else {
+        panic!("no workflow record");
+    };
+    let since = restarted
+        .session(&session)
+        .unwrap()
+        .workflow
+        .as_ref()
+        .unwrap()
+        .gate
+        .as_ref()
+        .unwrap()
+        .since;
+    assert_eq!(since, at);
+}
+
+#[test]
+fn refreshing_an_unknown_session_is_refused() {
+    let mut fixture = fixture(&["api", "web"]);
+    let stranger = SessionId::new();
+
+    let refused =
+        fixture
+            .app
+            .refresh_workflow(&stranger, &crate::transcript::Transcript::default(), &[]);
+
+    assert!(matches!(refused, Err(AppError::UnknownSession(id)) if id == stranger));
+}

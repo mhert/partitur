@@ -929,7 +929,7 @@ fn an_answer_closes_the_gate_the_review_and_the_question_as_the_user() {
     let position = |wanted: &dyn Fn(&TranscriptRecord) -> bool| {
         records.iter().position(wanted).expect("record missing")
     };
-    position(&|record| {
+    let gate = position(&|record| {
         matches!(
             record,
             TranscriptRecord::Workflow {
@@ -942,7 +942,7 @@ fn an_answer_closes_the_gate_the_review_and_the_question_as_the_user() {
             }
         )
     });
-    position(&|record| {
+    let review = position(&|record| {
         matches!(
             record,
             TranscriptRecord::ReviewClosed {
@@ -963,7 +963,7 @@ fn an_answer_closes_the_gate_the_review_and_the_question_as_the_user() {
             } if text == "Inline"
         )
     });
-    assert!(sent < closed);
+    assert!(gate < sent && review < sent && sent < closed);
     assert!(!gate_open(&fixture, &session));
     assert!(!review_open(&fixture, &session));
     assert!(!fixture.app.question_open(&session));
@@ -1212,4 +1212,43 @@ fn a_new_question_supersedes_the_old_one_before_it_is_recorded() {
         .collect();
 
     assert_eq!(trail, ["asked", "superseded by the user", "asked"]);
+}
+
+#[test]
+fn a_question_that_fails_the_check_is_refused_before_the_session_is_looked_up() {
+    let mut fixture = fixture();
+    let stranger = SessionId::new();
+
+    let refused = fixture.app.ask(&stranger, question(&["Only"]));
+    let unknown = fixture.app.ask(&stranger, question(&["a", "b"]));
+
+    assert_eq!(
+        refused.unwrap(),
+        Err("ask_user takes 2 to 6 options, got 1".to_owned())
+    );
+    assert!(matches!(unknown, Err(AppError::UnknownSession(id)) if id == stranger));
+}
+
+#[test]
+fn a_failed_append_of_the_old_questions_closing_leaves_the_new_one_recorded_and_set() {
+    let mut fixture = fixture();
+    let session = plain(&mut fixture);
+    select(&mut fixture.app, &fixture.store, session.clone());
+    ask(&mut fixture, &session, &["a", "b"]);
+    fixture.store.take_events();
+    fixture.store.fail_next_append();
+
+    ask(&mut fixture, &session, &["c", "d"]);
+
+    assert_eq!(fixture.store.take_events().len(), 1);
+    let kinds: Vec<&str> = records(&fixture, &session)
+        .iter()
+        .filter_map(|record| match record {
+            TranscriptRecord::QuestionAsked { .. } => Some("asked"),
+            TranscriptRecord::QuestionClosed { .. } => Some("closed"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kinds, ["asked", "asked"]);
+    assert!(fixture.app.question_open(&session));
 }
