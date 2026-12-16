@@ -3141,8 +3141,10 @@ fn turning_review_off_without_an_open_review_closes_none_and_releases_nothing() 
     assert_eq!(prompts(&family.fixture.backend, &child).len(), sent);
 }
 
+// Two guards keep git unasked here, the one in `apply_review` and the one in
+// `ReviewFlow::start`; the test fails only when both are broken.
 #[test]
-fn turning_review_off_with_no_review_state_reads_no_commit() {
+fn turning_review_off_before_any_review_started_asks_git_for_nothing() {
     let mut family = family();
     let child = family.child.clone();
     family
@@ -3526,14 +3528,6 @@ fn a_row_whose_child_is_in_a_turn_by_a_waiting_permission_request_says_so() {
     orchestrate(&mut family.fixture, &child);
     send(&mut family.fixture, &child, read_request());
     end_with(&mut family.fixture, &child, "Endpoint added.");
-    assert!(
-        !family
-            .fixture
-            .app
-            .settings_start(&parent, &id)
-            .unwrap()
-            .is_empty()
-    );
 
     let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
 
@@ -4228,4 +4222,115 @@ fn a_row_of_a_child_in_a_repository_the_project_no_longer_lists_still_has_it() {
         rows.unwrap()[0].repository,
         crate::ids::RepositoryId::try_from("gone").unwrap()
     );
+}
+
+#[test]
+fn an_effort_for_an_agent_that_offers_no_such_option_is_recorded_and_no_error() {
+    let mut family = family();
+    let child = family.child.clone();
+    let calls = family.fixture.backend.calls().len();
+
+    let outcome = apply(&mut family, settings("claude", None, Some("low")));
+
+    assert_eq!(outcome, ConfigOutcome::Applied);
+    assert!(set_configs(&family).is_empty());
+    assert_eq!(family.fixture.backend.calls().len(), calls);
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.effort, Some(value("low")));
+}
+
+#[test]
+fn a_new_model_with_the_agent_default_effort_still_makes_the_effort_wait() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    assert!(!family.fixture.app.effort_pending(&child));
+
+    apply(&mut family, settings("claude", Some("opus"), None));
+
+    assert_eq!(
+        set_configs(&family),
+        [(ConfigId::new("model"), value("opus"))]
+    );
+    assert!(family.fixture.app.effort_pending(&child));
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.effort, None);
+}
+
+#[test]
+fn a_row_back_to_the_recorded_backend_needs_no_configured_backend_though_the_pending_one_differs() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |moved| {
+            moved.backend = backend_id("gone");
+            moved.pending_settings = Some(settings("work", None, None));
+        })
+        .unwrap();
+    let id = propose(&mut family, vec![(&child, wish(None, Some("opus"), None))]);
+
+    let configured = approve(
+        &mut family,
+        &id,
+        vec![(child.clone(), settings("gone", Some("opus"), None))],
+    )
+    .unwrap();
+
+    assert_eq!(configured[0].outcome, ConfigOutcome::Applied);
+    let session = family.fixture.app.session(&child).unwrap();
+    assert_eq!(session.backend, backend_id("gone"));
+    assert_eq!(session.model, Some(value("opus")));
+    assert_eq!(session.pending_settings, None);
+}
+
+#[test]
+fn pending_settings_that_fail_for_another_reason_at_load_are_dropped_too() {
+    let store = MemoryStore::new();
+    let mut family = family_on(store.clone());
+    let (project, child) = (family.project.clone(), family.child.clone());
+    // A session saved without history marks, whose history cannot be read when it loads.
+    family
+        .fixture
+        .app
+        .change_session(child.clone(), |waiting| {
+            waiting.history = None;
+            waiting.pending_settings = Some(settings("work", None, None));
+        })
+        .unwrap();
+    store.set_corrupt_updates_of(child.clone());
+
+    // Both backends are configured when the app loads again, so the move is no error of its
+    // own; telling whether the child has a history is.
+    let (restarted, _dir) = restarted(family);
+
+    let session = restarted.app.session(&child).unwrap();
+    assert_eq!(session.backend, backend_id("claude"));
+    assert_eq!(session.history, None);
+    assert_eq!(session.pending_settings, None);
+    assert_eq!(saved(&store, &project, &child).pending_settings, None);
+}
+
+#[test]
+fn an_archived_orchestrators_card_still_starts_syncs_and_wants_its_model_lists() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(None, Some("opus"), None))]);
+    family
+        .fixture
+        .app
+        .change_session(parent.clone(), |archived| {
+            archived.archived = Some(Archived { at: 9 });
+        })
+        .unwrap();
+
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+    assert_eq!(rows.len(), 1);
+    family
+        .fixture
+        .app
+        .sync_settings_rows(&parent, &id, &rows)
+        .unwrap();
+
+    assert_eq!(probe_creates(&family).len(), 1);
 }
