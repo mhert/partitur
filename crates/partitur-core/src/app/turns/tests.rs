@@ -357,10 +357,39 @@ fn a_wait_reported_later_names_a_turn_the_orchestrator_started_that_ended_normal
 }
 
 #[test]
+fn a_generated_turn_counts_as_started_by_the_orchestrator() {
+    assert_eq!(GENERATED_ORIGIN, TurnOrigin::Orchestrator);
+}
+
+#[test]
+fn a_turn_its_agent_ended_leaves_the_session_done_and_reports_the_reason() {
+    for reason in [StopReason::EndTurn, StopReason::Cancelled] {
+        assert_eq!(
+            ended_as(&TranscriptRecord::TurnEnded(reason)),
+            Some((Status::Done, ChildOutcome::Ended(reason)))
+        );
+    }
+}
+
+#[test]
+fn a_turn_that_failed_leaves_the_session_failed_and_reports_the_error() {
+    assert_eq!(
+        ended_as(&TranscriptRecord::Failed("crashed".into())),
+        Some((Status::Failed, ChildOutcome::Failed("crashed".into())))
+    );
+}
+
+#[test]
+fn a_record_that_ends_no_turn_leaves_nothing() {
+    assert_eq!(ended_as(&TranscriptRecord::TurnStarted), None);
+    assert_eq!(ended_as(&TranscriptRecord::AgentText("hi".into())), None);
+}
+
+#[test]
 fn a_stop_before_the_prompts_went_out_leaves_the_session_idle_cancelled_and_drains_nothing() {
     assert_eq!(
         UNSENT_STOP,
-        UnsentStop {
+        EndWithoutAgent {
             status: Status::Idle,
             outcome: ChildOutcome::Ended(StopReason::Cancelled),
             drain: false,
@@ -394,7 +423,7 @@ fn a_deferred_wake_of_a_session_whose_turn_cannot_be_told_fails() {
 fn a_turn_cut_short_by_a_closed_connection_fails_and_sends_the_next_deferred_prompt() {
     assert_eq!(
         failed_turn(TurnFailure::ConnectionClosed, "closed".into()),
-        FailedTurn {
+        EndWithoutAgent {
             status: Status::Failed,
             outcome: ChildOutcome::Failed("closed".into()),
             drain: true,
@@ -406,7 +435,7 @@ fn a_turn_cut_short_by_a_closed_connection_fails_and_sends_the_next_deferred_pro
 fn a_turn_whose_backend_session_could_not_be_created_fails_and_keeps_the_deferred_prompts() {
     assert_eq!(
         failed_turn(TurnFailure::NotCreated, "no agent".into()),
-        FailedTurn {
+        EndWithoutAgent {
             status: Status::Failed,
             outcome: ChildOutcome::Failed("no agent".into()),
             drain: false,

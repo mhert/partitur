@@ -184,15 +184,14 @@ impl App {
 
     /// Rebuilds the session's view from `updates` and saves it when it
     /// [is stale](crate::app::workflow::is_stale): it has applied a different number of
-    /// workflow events than `transcript` holds. The session becomes
-    /// [`Idle`](crate::Status::Idle) as well, as [`Refresh`] says, when it
+    /// workflow events than `transcript` holds. The session becomes [`Idle`](crate::Status::Idle)
+    /// as well, as [`Refresh`] says, when it
     /// [waited only for the stale gate](crate::app::Standing::waits_only_for_stale_gate): the
     /// rebuilt view has no gate open, the session is
-    /// [`WaitingForYou`](crate::Status::WaitingForYou),
-    /// `transcript` holds no pending proposal and no pending settings proposal, no question of
-    /// it is open and it is not in a turn, so no permission request of it waits. An open review
-    /// is not asked. The status is written with the view in one save, its last activity left
-    /// as it was.
+    /// [`WaitingForYou`](crate::Status::WaitingForYou), `transcript` holds no pending proposal
+    /// and no pending settings proposal, no question of it is open and it is not in a turn, so
+    /// no permission request of it waits. An open review is not asked. The status is written
+    /// with the view in one save, its last activity left as it was.
     ///
     /// # Errors
     ///

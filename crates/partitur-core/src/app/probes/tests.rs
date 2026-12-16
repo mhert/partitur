@@ -335,6 +335,44 @@ fn an_event_for_no_probe_is_an_unknown_session() {
 }
 
 #[test]
+fn a_created_or_loaded_session_and_an_options_update_report_their_options() {
+    let session = SessionId::new();
+    let offered = options(&["m0", "m1"], "m0");
+    let loaded = BackendEvent::SessionLoaded {
+        request: RequestId(2),
+        session: session.clone(),
+        config: offered.clone(),
+    };
+    let update = BackendEvent::Update {
+        session: session.clone(),
+        update: AgentUpdate::ConfigOptions(offered.clone()),
+    };
+
+    assert_eq!(
+        reported_options(&created(&session, offered.clone())),
+        Some(&offered[..])
+    );
+    assert_eq!(reported_options(&loaded), Some(&offered[..]));
+    assert_eq!(reported_options(&update), Some(&offered[..]));
+}
+
+#[test]
+fn another_event_reports_no_options() {
+    let session = SessionId::new();
+    let text = BackendEvent::Update {
+        session: session.clone(),
+        update: AgentUpdate::AgentText("hi".into()),
+    };
+    let closed = BackendEvent::SessionClosed {
+        session,
+        error: SessionFailure::AgentExited,
+    };
+
+    assert_eq!(reported_options(&text), None);
+    assert_eq!(reported_options(&closed), None);
+}
+
+#[test]
 fn the_options_a_probe_reports_go_to_its_backend_without_further_lookups() {
     let (probe, other) = (backend("probe"), backend("other"));
     let asked = std::cell::Cell::new(false);

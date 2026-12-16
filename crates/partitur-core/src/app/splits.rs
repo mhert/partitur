@@ -257,6 +257,10 @@ pub(super) enum AfterRun {
     Start(Approving),
 }
 
+/// Why the card of a split takes no decision while its approval is in flight
+/// ([`Splits::is_approving`]).
+pub(super) const BEING_APPROVED: &str = "the split is being approved";
+
 /// The approval cards of the undecided proposals, and the readings their checks asked for.
 #[derive(Debug, Default)]
 pub(super) struct Splits {

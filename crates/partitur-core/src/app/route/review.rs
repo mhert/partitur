@@ -10,8 +10,8 @@
 //! decides it: approving sends the fixed approval as the user's prompt and closes the review
 //! as approved, a prompt that starts with the change prefix closes it as changes, and any
 //! other user prompt as superseded. Each closes only once the backend has taken the prompt.
-//! The rules behind them live in [`reviews`] and [`ReviewFlow`]; the methods of this file
-//! (`approve_review`, `close_review` and the like) route.
+//! The rules behind them live in [`reviews`] and [`ReviewFlow`]; `approve_review` and
+//! `close_review`, which route them, are methods in `app.rs`.
 //!
 //! [`ReviewFlow`]: crate::app::review_flow::ReviewFlow
 //! [`ReviewTab`]: crate::app::review_tab::ReviewTab

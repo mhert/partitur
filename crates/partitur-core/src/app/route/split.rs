@@ -22,6 +22,7 @@ use crate::app::folders::Owner;
 use crate::app::git_queue::GitQueue;
 use crate::app::peers;
 use crate::app::probes::ModelDemand;
+use crate::app::splits::BEING_APPROVED;
 use crate::app::splits::{
     AfterRun, Approval, ApprovalAsk, Approve, CheckAnswered, ChildChoice, Ran, Replanned,
     titled_children,
@@ -33,9 +34,6 @@ use crate::files::FilesRequestId;
 use crate::ids::{ProposalId, SessionId};
 use crate::orchestrator::rejection_prompt;
 use crate::view_model::{ApprovalView, ChildCheck};
-
-/// Why the card of a split takes no decision while its approval is in flight.
-const BEING_APPROVED: &str = "the split is being approved";
 
 impl App {
     /// Approves the undecided proposal `proposal` of the orchestrator `session` with
@@ -407,11 +405,10 @@ impl App {
 
     /// Goes on with the approval of `proposal`, whose fresh reading is in: an approval whose
     /// orchestrator is not [live](crate::app::sessions::Sessions::is_live) (archived or gone)
-    /// ends without a reason, and one whose project or
-    /// settings cannot be read ends with the reason. Otherwise it is planned again from the
-    /// fresh reading, and its git work queued when nothing stops it, as
-    /// [`approve_proposal`](Self::approve_proposal) describes. A run git cannot queue ends the
-    /// approval with the reason.
+    /// ends without a reason, and one whose project or settings cannot be read ends with the
+    /// reason. Otherwise it is planned again from the fresh reading, and its git work queued
+    /// when nothing stops it, as [`approve_proposal`](Self::approve_proposal) describes. A run
+    /// git cannot queue ends the approval with the reason.
     fn approval_read(&mut self, proposal: &ProposalId) {
         let session = self.splits.proposer(proposal).cloned();
         let Some(session) = session.filter(|session| self.sessions.is_live(session)) else {

@@ -57,6 +57,7 @@ impl App {
             return Ok(Some(answers));
         };
         let decision = resolved.check.decide(answers);
+        // Only an orchestrator's request waits for its paths (`path_check`).
         self.permission_decided(
             &resolved.session,
             resolved.permission,

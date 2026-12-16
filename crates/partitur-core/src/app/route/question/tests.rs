@@ -26,6 +26,7 @@ use crate::ids::{
 use crate::question::{QUESTION_RECORDED, QuestionOption};
 use crate::review::ReviewDecision;
 use crate::session::Scope;
+use crate::session::Status;
 use crate::store::Store as _;
 use crate::testing::{Call, MemoryStore, RecordingBackend, RecordingReply};
 use crate::tool_call::{PartiturTool, ToolCall};

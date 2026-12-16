@@ -10,11 +10,8 @@
 //! them, and goes on past one that cannot resume. Which sessions can resume, and which were
 //! interrupted, are queries of [`Standing`](crate::app::Standing).
 
-use crate::app::{App, AppError};
+use crate::app::{App, AppError, RESUME_PROMPT};
 use crate::ids::SessionId;
-
-/// The prompt that resumes an interrupted session.
-pub const RESUME_PROMPT: &str = "Continue where you left off.";
 
 impl App {
     /// Whether `session` can be [resumed](Self::resume): it is

@@ -37,12 +37,16 @@ impl App {
     /// lines, as [`delete_summary`](Self::delete_summary) describes.
     pub(in crate::app) fn read_cleanup(&mut self, session: &SessionId) {
         let family = self.family(session);
+        // A family shares its top session's project, as `delete` saves it.
+        let outsiders = self.session(session).map_or_else(
+            |_| Vec::new(),
+            |top| self.sessions.of_without(&top.project, &family),
+        );
         let mut lines = Vec::new();
         for member in &family {
             if let Ok(member) = self.session(member)
                 && let Ok(project) = self.project(&member.project)
             {
-                let outsiders = self.sessions.of_without(&member.project, &family);
                 lines.extend(line(project, member, &outsiders));
             }
         }

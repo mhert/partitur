@@ -2,12 +2,14 @@
 #![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
 //! Checks the rules of `app.rs` ("How the app is built") that a scan of the sources can check:
-//! a module under `app/` that is not a router or a test names no port, no concrete port type,
-//! no clock, no way to make a session id or read the time, and not `App`. It also fails a
-//! component that names `files_owner`, `git_owner` or `forget_git`; only `ids.rs` is exempt from
-//! those three, and from `SessionId::new`, `ProjectId::new`, `ProposalId::new` and `ReviewId::new`.
-//! No source file of the crate outside the router (`app.rs` and the files under `app/route/`)
-//! and the tests holds an `impl` of `App`. Nothing else is exempt.
+//! a module under `app/` that is not a router or a test names no port, `ToolNotes` among them,
+//! no concrete port type, no clock and not `App`, makes no random id, reads no time and calls
+//! no `.send(`. It also fails a component that names `files_owner`, `git_owner` or `forget_git`;
+//! only `ids.rs` is exempt from those three, and from `SessionId::new`, `ProjectId::new`,
+//! `ProposalId::new`, `QuestionId::new` and `ReviewId::new`. The modules outside `app/` that
+//! hold rules moved out of the router ([`MOVED_RULE_MODULES`]) get the same scan up to their
+//! test module. No source file of the crate outside the router (`app.rs` and the files under
+//! `app/route/`) and the tests holds an `impl` of `App`. Nothing else is exempt.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -72,16 +74,17 @@ const MOVED_RULE_MODULES: &[&str] = &[
     "orchestrator.rs",
 ];
 
-/// The allocator `Ids`, which makes the random ids the components ask it for, as a path relative
-/// to `app/`. It is the one module that may name the constructors in [`ID_ALLOCATOR_MAY`].
+/// The allocator `Ids`, which makes every random id of the app, as a path relative to `app/`. It
+/// is the one module that may name the constructors in [`ID_ALLOCATOR_MAY`].
 const ID_ALLOCATOR: &str = "ids.rs";
 
 /// The forbidden names and paths the allocator may use: the constructors of session, project,
-/// proposal and review ids and the methods that take an owner out of its own tables.
+/// proposal, question and review ids and the methods that take an owner out of its own tables.
 const ID_ALLOCATOR_MAY: &[&str] = &[
     "SessionId::new",
     "ProjectId::new",
     "ProposalId::new",
+    "QuestionId::new",
     "ReviewId::new",
     "files_owner",
     "git_owner",
@@ -256,18 +259,15 @@ fn a_component_that_makes_a_random_id_is_caught() {
     }
 }
 
-/// The allocator may make session, project, proposal and review ids, but no other random id, and
-/// still not read the clock or name a port.
+/// The allocator may make session, project, proposal, question and review ids, which no other
+/// module may, and still not read the clock or name a port.
 #[test]
-fn the_allocator_may_only_make_session_project_proposal_and_review_ids() {
+fn the_allocator_alone_makes_the_random_ids_and_still_reads_no_clock() {
     assert!(broken_in(ID_ALLOCATOR, "let id = SessionId::new();").is_empty());
     assert!(broken_in(ID_ALLOCATOR, "ProjectId::new()").is_empty());
     assert!(broken_in(ID_ALLOCATOR, "ReviewId::new()").is_empty());
     assert!(broken_in(ID_ALLOCATOR, "ProposalId::new()").is_empty());
-    assert_eq!(
-        broken_in(ID_ALLOCATOR, "QuestionId::new()"),
-        vec!["QuestionId::new"]
-    );
+    assert!(broken_in(ID_ALLOCATOR, "QuestionId::new()").is_empty());
     assert_eq!(
         broken_in("other.rs", "let id = ProposalId::new();"),
         vec!["ProposalId::new"]

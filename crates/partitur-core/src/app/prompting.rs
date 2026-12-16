@@ -15,8 +15,9 @@
 //! marks on the session, [`prompt_sent`], what a backend session is opened with, [`setup_of`],
 //! why a session takes no user prompt, [`prompt_refusal`], the records of a user turn,
 //! [`user_records`], the first prompt of a session, [`first_prompt`] and
-//! [`record_first_prompt`], and the notices of a closed connection, [`closed_notice`], and of a
-//! skipped instruction file, [`skipped_notice`].
+//! [`record_first_prompt`], the notices of a closed connection, [`closed_notice`], and of a
+//! skipped instruction file, [`skipped_notice`], and the prompt that resumes an interrupted
+//! session, [`RESUME_PROMPT`].
 
 use super::{AppError, QueuedPrompt};
 use crate::backend::{PromptContent, SentAttachment, SessionSetup};
@@ -31,6 +32,9 @@ use crate::tool_call::session_instructions;
 
 use super::reviews::{review_instructions, review_note};
 use super::titles::child_title_note;
+
+/// The prompt that resumes an interrupted session.
+pub const RESUME_PROMPT: &str = "Continue where you left off.";
 
 /// Whether the instructions are still due for `session`: they have not been sent to its agent,
 /// so its context is read before its prompt goes out.

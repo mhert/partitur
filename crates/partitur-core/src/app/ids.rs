@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use crate::config_file::ConfigRequestId;
 use crate::files::FilesRequestId;
-use crate::ids::{GitRequestId, ProjectId, ProposalId, RequestId, ReviewId, SessionId};
+use crate::ids::{GitRequestId, ProjectId, ProposalId, QuestionId, RequestId, ReviewId, SessionId};
 use crate::store::LoadId;
 
 /// Who asked a request to the files port, and so takes its answer.
@@ -135,6 +135,15 @@ impl Ids {
     )]
     pub(super) fn proposal(&mut self) -> ProposalId {
         ProposalId::new()
+    }
+
+    /// The id of a new question. Question ids are random, so this draws from no sequence.
+    #[expect(
+        clippy::unused_self,
+        reason = "question ids come from `Ids` like every other id, so a test can stand in"
+    )]
+    pub(super) fn question(&mut self) -> QuestionId {
+        QuestionId::new()
     }
 
     /// The next id of a load of a session's records.

@@ -79,6 +79,13 @@ fn a_proposal_id_is_drawn_from_the_allocator() {
 }
 
 #[test]
+fn a_question_id_is_drawn_from_the_allocator() {
+    let mut ids = Ids::new();
+
+    assert_ne!(ids.question(), ids.question());
+}
+
+#[test]
 fn project_ids_differ() {
     let mut ids = Ids::new();
 

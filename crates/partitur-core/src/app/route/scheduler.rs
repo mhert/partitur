@@ -35,7 +35,7 @@ use std::collections::HashSet;
 
 use crate::app::generated::{Generated, ended, final_message_in, is_wait_of, refreshed};
 use crate::app::transcripts::AfterLoad;
-use crate::app::turns::{WAIT_ORIGIN, WAIT_OUTCOME};
+use crate::app::turns::{GENERATED_ORIGIN, WAIT_ORIGIN, WAIT_OUTCOME};
 use crate::app::{App, AppError};
 use crate::backend::{ChildOutcome, ChildState, TurnOrigin};
 use crate::ids::SessionId;
@@ -193,6 +193,24 @@ impl App {
         self.start_generated(session, &generated)
     }
 
+    /// Sends the oldest prompt deferred for `session`, as [`deliver_next`](Self::deliver_next)
+    /// does, unless the session is [in a turn](crate::app::Standing::in_turn): one in a turn
+    /// sends its deferred prompts when that turn ends.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no such session exists, and the errors of
+    /// [`deliver_next`](Self::deliver_next).
+    pub(in crate::app) fn deliver_next_outside_turn(
+        &mut self,
+        session: &SessionId,
+    ) -> Result<(), AppError> {
+        if self.in_turn(session)? {
+            return Ok(());
+        }
+        self.deliver_next(session)
+    }
+
     /// Settles the end of the session's turn, however it ended: git is read again for the
     /// Env tab when it shows the session, its [pending settings apply](Self::apply_pending),
     /// the session reports `outcome` to its parent with the turn's origin (the user's when
@@ -336,7 +354,7 @@ impl App {
             &[generated.record()],
             generated.text(),
             Vec::new(),
-            TurnOrigin::Orchestrator,
+            GENERATED_ORIGIN,
             None,
         );
         if let Err(error) = started {

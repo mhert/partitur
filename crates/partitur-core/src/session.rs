@@ -472,6 +472,13 @@ impl Role {
     }
 }
 
+/// The title of a session until the agent titles it.
+pub(crate) const NEW_SESSION_TITLE: &str = "untitled";
+
+/// The notice shown when a stored session could not be resumed and a fresh one replaced it
+/// ([`Session::start_afresh`]).
+pub(crate) const RESUMED_NOTICE: &str = "resumed without the agent's memory of earlier turns";
+
 /// One agent session, as persisted in the project's session list.
 ///
 /// It is stored in a shape v0.4.0 still reads: next to the `role` it writes the

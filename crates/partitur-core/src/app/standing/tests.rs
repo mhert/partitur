@@ -1839,6 +1839,108 @@ fn a_gate_another_proposal_or_a_permission_request_is_more_than_the_decided_prop
 }
 
 #[test]
+fn a_session_waiting_for_you_only_for_a_question_or_a_review_is_idle_after_a_decision() {
+    for status in STATUSES {
+        let mut world = World::default();
+        let session = world.add(status);
+
+        assert_eq!(
+            world.standing().status_after_decision(&session).unwrap(),
+            (status == Status::WaitingForYou).then_some(Status::Idle),
+            "{status:?}"
+        );
+    }
+    for hold in HOLDS {
+        let mut world = World::default();
+        let session = world.add(Status::WaitingForYou);
+        world.hold(&session, hold);
+
+        assert_eq!(
+            world.standing().status_after_decision(&session).unwrap(),
+            matches!(hold, Hold::Question | Hold::Review).then_some(Status::Idle),
+            "{hold:?}"
+        );
+    }
+}
+
+#[test]
+fn a_session_waiting_for_you_only_for_a_question_or_a_review_is_done_once_it_is_dismissed() {
+    for status in STATUSES {
+        let mut world = World::default();
+        let session = world.add(status);
+
+        assert_eq!(
+            world
+                .standing()
+                .status_after_dismissed_question(&session)
+                .unwrap(),
+            (status == Status::WaitingForYou).then_some(Status::Done),
+            "{status:?}"
+        );
+    }
+    for hold in HOLDS {
+        let mut world = World::default();
+        let session = world.add(Status::WaitingForYou);
+        world.hold(&session, hold);
+
+        assert_eq!(
+            world
+                .standing()
+                .status_after_dismissed_question(&session)
+                .unwrap(),
+            matches!(hold, Hold::Question | Hold::Review).then_some(Status::Done),
+            "{hold:?}"
+        );
+    }
+}
+
+#[test]
+fn a_session_waiting_for_you_only_for_its_review_is_done_once_it_is_superseded() {
+    for status in STATUSES {
+        let mut world = World::default();
+        let session = world.add(status);
+
+        assert_eq!(
+            world
+                .standing()
+                .status_after_superseded_review(&session)
+                .unwrap(),
+            (status == Status::WaitingForYou).then_some(Status::Done),
+            "{status:?}"
+        );
+    }
+    for hold in HOLDS {
+        let mut world = World::default();
+        let session = world.add(Status::WaitingForYou);
+        world.hold(&session, hold);
+
+        assert_eq!(
+            world
+                .standing()
+                .status_after_superseded_review(&session)
+                .unwrap(),
+            matches!(hold, Hold::Review).then_some(Status::Done),
+            "{hold:?}"
+        );
+    }
+}
+
+#[test]
+fn the_status_queries_answer_unknown_session_for_an_unknown_one() {
+    let world = World::default();
+    let unknown = SessionId::new();
+    let standing = world.standing();
+
+    for answer in [
+        standing.status_after_decision(&unknown),
+        standing.status_after_dismissed_question(&unknown),
+        standing.status_after_superseded_review(&unknown),
+    ] {
+        assert!(matches!(answer, Err(AppError::UnknownSession(id)) if id == unknown));
+    }
+}
+
+#[test]
 fn idle_after_decision_answers_unknown_session_for_an_unknown_one() {
     let world = World::default();
     let unknown = SessionId::new();

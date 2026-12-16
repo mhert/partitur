@@ -58,7 +58,8 @@
 //! return [`ProbeEffect`]s, which the router in `app/route/probes.rs` performs in order. A
 //! create or a model switch the backend refuses is handed back through [`Probes::refused`].
 //! The probes also keep the cache of the models and efforts every agent reported; the backend
-//! whose cache takes the options a session reports is [`reporting_backend`].
+//! whose cache takes the options a session reports is [`reporting_backend`], and the options an
+//! event reports are [`reported_options`].
 //!
 //! [`App::check_split`]: super::App::check_split
 //! [`App::recheck_split`]: super::App::recheck_split
@@ -88,6 +89,21 @@ pub(super) fn reporting_backend<'a>(
     session: impl FnOnce() -> Option<&'a BackendId>,
 ) -> Option<&'a BackendId> {
     probe().or_else(draft).or_else(session)
+}
+
+/// The options `event` reports for its session: those a created or loaded session is offered
+/// and those an agent's [`ConfigOptions`](AgentUpdate::ConfigOptions) update reports; `None`
+/// for any other event.
+pub(super) fn reported_options(event: &BackendEvent) -> Option<&[ConfigOption]> {
+    match event {
+        BackendEvent::SessionCreated { config, .. }
+        | BackendEvent::SessionLoaded { config, .. } => Some(config),
+        BackendEvent::Update {
+            update: AgentUpdate::ConfigOptions(options),
+            ..
+        } => Some(options),
+        _ => None,
+    }
 }
 
 /// What wants a backend's model lists: an undecided row of a checked proposal card.

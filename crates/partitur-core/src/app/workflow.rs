@@ -45,6 +45,16 @@ impl Closing {
         Self::by_user(by, ReviewDecision::Superseded)
     }
 
+    /// The close of an orchestrator's prompt to its child: the gate answered `by` the
+    /// orchestrator, and the open review left open, as only the user closes a review.
+    pub(super) fn by_orchestrator(by: GateCloser) -> Self {
+        Self {
+            by,
+            decider: Decider::Orchestrator,
+            review: None,
+        }
+    }
+
     /// Whether the close supersedes the session's undecided proposals: it does when the user
     /// closes, not when an orchestrator does.
     pub(super) fn supersedes(self) -> bool {

@@ -64,6 +64,20 @@ fn a_close_by_the_user_supersedes_the_proposals() {
 }
 
 #[test]
+fn an_orchestrators_close_answers_the_gate_and_leaves_the_review_open() {
+    for by in [GateCloser::Prompt, GateCloser::Approve] {
+        assert_eq!(
+            Closing::by_orchestrator(by),
+            Closing {
+                by,
+                decider: Decider::Orchestrator,
+                review: None,
+            }
+        );
+    }
+}
+
+#[test]
 fn a_close_by_an_orchestrator_supersedes_nothing() {
     let orchestrator = Closing {
         by: GateCloser::Prompt,

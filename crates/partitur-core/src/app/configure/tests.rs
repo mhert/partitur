@@ -432,8 +432,11 @@ fn a_session_without_pending_settings_holds_none() {
 }
 
 #[test]
-fn a_row_equal_to_the_effective_settings_changes_nothing() {
-    assert!(changes_nothing(&on("a"), &on("a")));
+fn a_row_equal_to_the_effective_settings_is_unchanged() {
+    assert_eq!(
+        unchanged_outcome(&on("a"), &on("a")),
+        Some(ConfigOutcome::Unchanged)
+    );
 }
 
 #[test]
@@ -443,8 +446,8 @@ fn a_row_that_differs_from_the_effective_settings_changes_something() {
         ..on("a")
     };
 
-    assert!(!changes_nothing(&on("a"), &on("b")));
-    assert!(!changes_nothing(&on("a"), &review));
+    assert_eq!(unchanged_outcome(&on("a"), &on("b")), None);
+    assert_eq!(unchanged_outcome(&on("a"), &review), None);
 }
 
 #[test]

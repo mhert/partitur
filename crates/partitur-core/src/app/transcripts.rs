@@ -341,6 +341,36 @@ impl LoadedTranscripts for Transcripts {
     }
 }
 
+/// The records a session's transcript is built from when its load arrives ([`joined`]), with
+/// how many of them the load itself read.
+#[derive(Debug, PartialEq)]
+pub(super) struct Joined {
+    /// The records the load read, then the ones the session got while it was on its way.
+    pub(super) records: Vec<TranscriptRecord>,
+    /// How many of `records` the load read.
+    pub(super) loaded: usize,
+}
+
+/// The records of a transcript whose load read `loaded`, with `later`, the records the session
+/// got while the load was on its way, applied after them, so each record shows once.
+pub(super) fn joined(mut loaded: Vec<TranscriptRecord>, later: Vec<TranscriptRecord>) -> Joined {
+    let count = loaded.len();
+    loaded.extend(later);
+    Joined {
+        records: loaded,
+        loaded: count,
+    }
+}
+
+/// The tool calls among `waiting`, in order: of what waited for a transcript that will not
+/// come, only they are answered; the rest is dropped.
+pub(super) fn tool_calls(waiting: VecDeque<AfterLoad>) -> impl Iterator<Item = ToolCall> {
+    waiting.into_iter().filter_map(|then| match then {
+        AfterLoad::Tool(call) => Some(call),
+        AfterLoad::Deliver(_) | AfterLoad::Report { .. } => None,
+    })
+}
+
 /// The transcript of the first `loaded + seen` of `records`: what a load of `loaded` records
 /// shows with the first `seen` records that came after it; `None` when there are fewer.
 pub(super) fn as_seen(

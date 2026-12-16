@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 use crate::ids::PermissionId;
 use crate::record::TranscriptRecord;
 
+/// Why a session has no history marks: the store could not read its history at start.
+pub(crate) const UNREAD_HISTORY: &str =
+    "the history of this session could not be read when Partitur started";
+
 /// The marks of one session's history; see the [module](self).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryMarks {

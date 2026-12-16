@@ -71,11 +71,11 @@
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 
+use super::AppError;
 use super::git_ask::GitAsk;
 use super::ids::{GitOwner, Ids};
 use super::prompting::closed_notice;
 use super::workspace::{Branching, Context, Planned, Target, create_steps, workspace_of};
-use super::{AppError, NEW_SESSION_TITLE};
 use crate::backend::{AgentUpdate, BackendEvent, ConfigCategory, ConfigOption};
 use crate::files::FilesRequestId;
 use crate::git::{GitAnswer, GitError, GitQuery, GitStep, Head};
@@ -88,8 +88,8 @@ use crate::project::{Project, Repository};
 use crate::record::TranscriptRecord;
 use crate::review::ReviewMode;
 use crate::session::{
-    BranchChoice, BranchMode, Role, Scope, Session, SessionChoices, SessionStart, TitleSource,
-    Workspace,
+    BranchChoice, BranchMode, NEW_SESSION_TITLE, Role, Scope, Session, SessionChoices,
+    SessionStart, TitleSource, Workspace,
 };
 use crate::settings::ProjectSettings;
 use crate::tool_call::ToolRole;

@@ -277,11 +277,7 @@ impl App {
                     text,
                     Vec::new(),
                     TurnOrigin::Orchestrator,
-                    Some(Closing {
-                        by,
-                        decider: Decider::Orchestrator,
-                        review: None,
-                    }),
+                    Some(Closing::by_orchestrator(by)),
                 )?;
                 if answers_question {
                     self.close_question(

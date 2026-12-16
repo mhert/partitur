@@ -14,13 +14,14 @@
 //!
 //! The origin of a turn that ended with none recorded is the user's
 //! ([`Turns::take_ended_origin`]); a wait reported after its turn ended names
-//! [`WAIT_OUTCOME`] and [`WAIT_ORIGIN`]. A turn stopped before its prompts went out leaves
-//! [`UNSENT_STOP`], a turn that fails without its agent ending it [`failed_turn`], and whether
-//! a deferred prompt follows a delivered wake is [`sends_deferred_after_wake`].
+//! [`WAIT_OUTCOME`] and [`WAIT_ORIGIN`], and a generated turn counts as started by
+//! [`GENERATED_ORIGIN`]. A turn stopped before its prompts went out leaves [`UNSENT_STOP`], a
+//! turn that fails without its agent ending it [`failed_turn`], both an [`EndWithoutAgent`], and
+//! whether a deferred prompt follows a delivered wake is [`sends_deferred_after_wake`].
 //!
 //! Where a turn leaves a session is a rule without state: [`started_status`] tells the status
-//! of a turn the agent starts, and [`turn_end`] what the end of a turn leaves, as one
-//! [`TurnEnd`].
+//! of a turn the agent starts, [`ended_as`] what the record its agent ends it with leaves, and
+//! [`turn_end`] what the end of a turn leaves, as one [`TurnEnd`].
 
 use std::collections::{HashMap, VecDeque};
 
@@ -28,6 +29,7 @@ use super::AppError;
 use super::generated::Generated;
 use crate::backend::{ChildOutcome, StopReason, TurnOrigin};
 use crate::ids::SessionId;
+use crate::record::TranscriptRecord;
 use crate::session::Status;
 
 /// How a child's wait reported after its turn ended says the turn ended: normally. The stop
@@ -38,11 +40,15 @@ pub(super) const WAIT_OUTCOME: ChildOutcome = ChildOutcome::Ended(StopReason::En
 /// The origin of the child's last turn is not stored.
 pub(super) const WAIT_ORIGIN: TurnOrigin = TurnOrigin::Orchestrator;
 
-/// What stopping a turn whose prompts had not gone out yet leaves, [`UNSENT_STOP`]: the status
-/// the session takes, how its turn is reported to its parent and whether the next deferred
-/// prompt goes out.
+/// Who a generated turn counts as started by: the orchestrator. A prompt from an orchestrator
+/// is, and the others go to orchestrators, which have no parent to report the origin to.
+pub(super) const GENERATED_ORIGIN: TurnOrigin = TurnOrigin::Orchestrator;
+
+/// What a turn that ends without its agent ending it leaves, stopped before its prompts went
+/// out ([`UNSENT_STOP`]) or failed ([`failed_turn`]): the status the session takes, how its turn
+/// is reported to its parent and whether the next deferred prompt goes out.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct UnsentStop {
+pub(super) struct EndWithoutAgent {
     /// The status the session takes.
     pub(super) status: Status,
     /// How its turn is reported to its parent.
@@ -53,7 +59,7 @@ pub(super) struct UnsentStop {
 
 /// A stop before the prompts went out leaves the session [`Idle`](Status::Idle), reports the
 /// turn as [`Cancelled`](StopReason::Cancelled) and sends no deferred prompt.
-pub(super) const UNSENT_STOP: UnsentStop = UnsentStop {
+pub(super) const UNSENT_STOP: EndWithoutAgent = EndWithoutAgent {
     status: Status::Idle,
     outcome: ChildOutcome::Ended(StopReason::Cancelled),
     drain: false,
@@ -68,30 +74,32 @@ pub(super) enum TurnFailure {
     NotCreated,
 }
 
-/// What a turn that fails without its agent ending it leaves ([`failed_turn`]): the status the
-/// session takes, how its turn is reported to its parent and whether the next deferred prompt
-/// goes out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct FailedTurn {
-    /// The status the session takes.
-    pub(super) status: Status,
-    /// How its turn is reported to its parent.
-    pub(super) outcome: ChildOutcome,
-    /// Whether the next prompt deferred for the session goes out.
-    pub(super) drain: bool,
-}
-
 /// What a turn that fails for `failure` leaves, `notice` being what its parent is told: the
 /// session is [`Failed`](Status::Failed) and the turn is reported as failed with `notice`. After
 /// a [closed connection](TurnFailure::ConnectionClosed) the next deferred prompt goes out, which
 /// loads the backend session again; when the backend session
 /// [could not be created](TurnFailure::NotCreated) the deferred prompts stay queued, since they
 /// would only fail again.
-pub(super) fn failed_turn(failure: TurnFailure, notice: String) -> FailedTurn {
-    FailedTurn {
+pub(super) fn failed_turn(failure: TurnFailure, notice: String) -> EndWithoutAgent {
+    EndWithoutAgent {
         status: Status::Failed,
         outcome: ChildOutcome::Failed(notice),
         drain: failure == TurnFailure::ConnectionClosed,
+    }
+}
+
+/// What a turn its agent ends with `record` leaves: a
+/// [`TurnEnded`](TranscriptRecord::TurnEnded) record makes the session [`Done`](Status::Done)
+/// and reports the turn as ended for its reason, a [`Failed`](TranscriptRecord::Failed) record
+/// makes it [`Failed`](Status::Failed) and reports the failure with its error. `None` for any
+/// other record.
+pub(super) fn ended_as(record: &TranscriptRecord) -> Option<(Status, ChildOutcome)> {
+    match record {
+        TranscriptRecord::TurnEnded(reason) => Some((Status::Done, ChildOutcome::Ended(*reason))),
+        TranscriptRecord::Failed(error) => {
+            Some((Status::Failed, ChildOutcome::Failed(error.clone())))
+        }
+        _ => None,
     }
 }
 

@@ -31,12 +31,10 @@
 //!    fields.
 //! 3. A component sees no port, no clock and no randomness. It is never handed a `Backend`,
 //!    `Git`, `Files`, `StoreQueue`, `Store`, `ConfigFile`, `ProjectSettingsFile`, `Updates`,
-//!    `Notifier` or `Clock`. The current time arrives as a value: only the router reads the
-//!    clock (a public method may read it more than once), and a component, a query or a pure
-//!    function is handed a reading and never reads it. A new id, random or counted, comes from
-//!    `Ids`, but a question's: `ask` in `route/question.rs` draws `QuestionId::new()` itself, as
-//!    `Ids` may make only session, project, proposal and review ids (`tests/architecture.rs`,
-//!    `ID_ALLOCATOR_MAY`).
+//!    `Notifier`, `ToolNotes` or `Clock`. The current time arrives as a value: only the router
+//!    reads the clock (a public method may read it more than once), and a component, a query or
+//!    a pure function is handed a reading and never reads it. A new id, random or counted, comes
+//!    from `Ids`.
 //! 4. A component returns effects. What should happen outside the component (a git request, a
 //!    store write, a backend command, a notification) is returned as a value of the
 //!    component's own effect type. Only the router calls a port. An effect says everything the
@@ -72,10 +70,11 @@
 //!    `family` holds pure functions over a session and the session list: whether an action
 //!    may be done to a family, which of its members are at work, told the background tasks by
 //!    a closure, and which sessions closing a project stops. `turns` tells the status of a
-//!    turn the agent starts, what becomes of the waiting requests at the end of a turn
-//!    (`requests_at_end`) and what the end leaves (`turn_end`); `permissions`
-//!    tells whose paths wait for the files port (`path_check`) and what the last answered
-//!    request and a closed connection leave (`after_last_answer`, `after_close`), two rules.
+//!    turn the agent starts, what the record its agent ends it with leaves (`ended_as`), what
+//!    becomes of the waiting requests at the end of a turn (`requests_at_end`) and what the end
+//!    leaves (`turn_end`); `permissions` tells whose paths wait for the files port
+//!    (`path_check`) and what the last answered request and a closed connection leave
+//!    (`after_last_answer`, `after_close`), two rules.
 //!    `prompting` tells whether the instructions are still due, whether the queued prompts are
 //!    held back and what becomes of a prompt at the start of a turn, and builds what goes to an
 //!    agent and the transcript: the content of a prompt (`compose_prompt`), the setup a backend
@@ -93,8 +92,8 @@
 //!    how many rows the approval may have, and `Ran::follow_up` what follows its git work.
 //!    `Generated::child_result` is what a child's report tells its parent, and `workflow`
 //!    tells whether a session's workflow view is stale and what it and the status become
-//!    (`is_stale`, `Refresh`). A new session's role is
-//!    `orchestrator::role_of`, its folder `Workspace::folder` and its record `Session::new`.
+//!    (`is_stale`, `Refresh`). A new session's role is `orchestrator::role_of`, its folder
+//!    `Workspace::folder` and its record `Session::new`.
 //!    `ProposalQuery` also tells why a suggestion of a proposal is refused, for one suggestion
 //!    (`refused_suggestion`) and as the first refusal among the children of a call
 //!    (`refused_children`), and `proposal_options::tool_notes` the note of each session's
@@ -114,24 +113,35 @@
 //!    `ReviewTab::shown_for` the load shown for a session. `ToolQuery::waits_for` is the transcript
 //!    a call waits for, `tools::blank_prompt_refusal` why a blank `send_to_child` is refused,
 //!    `tools::child_works` whether a child works and `ProposalQuery::refused_settings` why the
-//!    settings of `configure_children` are refused. `Sessions::is_current` tells the selected
-//!    session and `Sessions::pending_settings` the settings waiting to apply;
+//!    settings of `configure_children` are refused. `Sessions::is_current` tells whether a
+//!    session is the selected one and `Sessions::pending_settings` the settings waiting to apply;
 //!    `Settings::global_link_opener` is the link opener. `configure::switches` tells whether a
 //!    backend switch is refused or changes anything, `configure::check_approval` checks approved
 //!    settings rows, `configure::moved_without_agent` and `configure::new_review` are what a move
 //!    without an agent and a new review mode record, `ModelEffort::effort_after` what becomes of a
-//!    new effort and `configure::IN_TURN_OUTCOME` what applying settings in a turn is called.
+//!    new effort, `configure::IN_TURN_OUTCOME` what applying settings in a turn is called and
+//!    `configure::unchanged_outcome` what an approved row that changes nothing is called.
 //!    `undecided::settings_proposal` and `undecided::is_pending_in` look up an undecided proposal.
 //!    `undecided::is_proposed_in` looks up an undecided proposal of children alone.
 //!    `turns::UNSENT_STOP` is what a stop before the prompts went out leaves, `turns::failed_turn`
-//!    what a turn failed by a closed connection or an uncreated backend session leaves, and
-//!    `turns::sends_deferred_after_wake` whether a deferred prompt follows a wake.
+//!    what a turn failed by a closed connection or an uncreated backend session leaves,
+//!    `turns::sends_deferred_after_wake` whether a deferred prompt follows a wake and
+//!    `turns::GENERATED_ORIGIN` who a generated turn counts as started by.
+//!    `Standing::status_after_decision`, `Standing::status_after_dismissed_question` and
+//!    `Standing::status_after_superseded_review` tell the status a session takes once a
+//!    decision, a dismissed question or a superseded review leaves it, if it changes.
+//!    `transcripts::joined` is what a load builds the transcript from, `transcripts::tool_calls`
+//!    what is answered of what waited for a transcript that will not come, and
+//!    `probes::reported_options` the options an event reports.
 //!    `titles::child_renamed` tells which child a `rename_session` call renames.
 //!    `permissions::lapsed` is the record of a lapsed request, `peers::proposed_session` the child
 //!    `propose_session` proposes and `Seed::of` what seeds the new-session sheet. On `Session`,
 //!    `start_afresh`, `set_title` and `set_model_effort` are what a fresh agent, a title and a
-//!    model with its effort record, and `ReviewState::close_in` closes a review in a session's
-//!    state.
+//!    model with its effort record, `ReviewState::close_in` closes a review in a session's
+//!    state and `Closing::by_orchestrator` is how an orchestrator's prompt closes a gate.
+//!    The router keeps no text of its own: `NEW_SESSION_TITLE` and `RESUMED_NOTICE` live in
+//!    `session`, `UNREAD_HISTORY` in `history_marks`, `BEING_APPROVED` in `splits` and
+//!    `RESUME_PROMPT` in `prompting`.
 //!
 //! Every field of `App` is a port, a component or `Ids`. `tool_notes` is a port: a map shared
 //! with the tool server's thread, which reads it, and that the app only writes into, whole,
@@ -183,20 +193,19 @@
 //!
 //! Every request id comes from one allocator, `Ids`, which `App` owns and hands to components by
 //! `&mut`. It keeps one sequence per kind of id and also hands out new session ids
-//! (`Ids::session`), project ids (`Ids::project`), proposal ids (`Ids::proposal`) and review ids
-//! (`Ids::review`), which are random; that keeps randomness out of the components and lets a direct
-//! test see which ids a component took. `Ids` records the owner of each files request id it draws
-//! and gives it back once, when the answer arrives, so the router hands the answer to that owner
-//! alone (rule 7). A git request id has an owner too: `Hold` for a hold of the queue, and a
-//! component's own owner for every request that component asked, which takes the answer itself:
-//! `Reports` of `WorkspaceReports`, `StartCommit` and `ReviewRequest` of `ReviewFlow`,
-//! `ReviewLoad` of `ReviewTab`, `DraftInspect`, `DraftCheck` and `DraftCreate` of `Draft`,
-//! `SplitInspect`, `ApprovalCheck` and `Approve` of `Splits`, `Undo`, `CleanupCheck`,
-//! `RemoveCheck` and `Remove` of `Workspaces`, which also owns the files requests of `Cleanup`,
-//! and `EnvCheck` of `EnvCards`. The entry leaves in one of two ways:
-//! `apply_git_event` takes it when the answer arrives, or the router forgets it for a request the
-//! port refused and for a hold when it is released. An answer for an id without an entry is
-//! dropped.
+//! (`Ids::session`), project ids (`Ids::project`), proposal ids (`Ids::proposal`), question ids
+//! (`Ids::question`) and review ids (`Ids::review`), which are random; that keeps randomness out of
+//! the components and lets a direct test see which ids a component took. `Ids` records the owner of
+//! each files request id it draws and gives it back once, when the answer arrives, so the router
+//! hands the answer to that owner alone (rule 7). A git request id has an owner too: `Hold` for a
+//! hold of the queue, and a component's own owner for every request that component asked, which
+//! takes the answer itself: `Reports` of `WorkspaceReports`, `StartCommit` and `ReviewRequest` of
+//! `ReviewFlow`, `ReviewLoad` of `ReviewTab`, `DraftInspect`, `DraftCheck` and `DraftCreate` of
+//! `Draft`, `SplitInspect`, `ApprovalCheck` and `Approve` of `Splits`, `Undo`, `CleanupCheck`,
+//! `RemoveCheck` and `Remove` of `Workspaces`, which also owns the files requests of `Cleanup`, and
+//! `EnvCheck` of `EnvCards`. The entry leaves in one of two ways: `apply_git_event` takes it when
+//! the answer arrives, or the router forgets it for a request the port refused and for a hold when
+//! it is released. An answer for an id without an entry is dropped.
 //!
 //! # What the test checks
 //!
@@ -212,8 +221,8 @@
 //!   calls it), and `new` or `default` of `ProjectId`, `ProposalId`, `QuestionId`, `ReviewId`
 //!   and `SessionId`, the ids made from a UUID (their `Default` draws one too). A comment line
 //!   (one that starts with `//`) is not read. `ids.rs` alone may name `SessionId::new`,
-//!   `ProjectId::new`, `ProposalId::new`, `ReviewId::new` and those three methods, and nothing
-//!   else of the list.
+//!   `ProjectId::new`, `ProposalId::new`, `QuestionId::new`, `ReviewId::new` and those three
+//!   methods, and nothing else of the list.
 //! - It reads `session.rs`, `view_model.rs`, `git_card.rs`, `review.rs` and `orchestrator.rs`,
 //!   outside `app/`, which hold rules moved out of the router, the same way, but only the code
 //!   before the first `#[cfg(test)]` line, which starts their test module. `project.rs` is not
@@ -256,7 +265,7 @@ use crate::file_opener::FileOpener;
 use crate::files::{Files, FilesError, ProjectListing};
 use crate::git::{Git, GitError};
 use crate::git_card::Boundary;
-use crate::history_marks::HistoryMarks;
+use crate::history_marks::{HistoryMarks, UNREAD_HISTORY};
 use crate::ids::{
     BackendId, BackendInfo, ConfigId, ConfigValueId, PermissionId, PermissionOptionId, ProjectId,
     ProposalId, RepositoryId, RequestId, SessionId,
@@ -271,7 +280,8 @@ use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
 use crate::review::{OpenReview, ReviewDecision, ReviewState};
 use crate::session::{
-    ReportedWorkspace, Scope, Session, SessionChoices, SessionStart, Status, TitleSource, Workspace,
+    NEW_SESSION_TITLE, RESUMED_NOTICE, ReportedWorkspace, Scope, Session, SessionChoices,
+    SessionStart, Status, TitleSource, Workspace,
 };
 use crate::settings::{GlobalSettings, ProjectSettings};
 use crate::store::{Store, StoreCommand, StoreError, StoreEvent, StoreQueue};
@@ -351,7 +361,8 @@ use permissions::{
     AfterClose, PermissionCall, Permissions, Verdict, after_close, after_last_answer,
     allowing_option, own_tool, path_check, verdict,
 };
-use probes::reporting_backend;
+use probes::{reported_options, reporting_backend};
+pub use prompting::RESUME_PROMPT;
 use prompting::{
     Composed, InstructionParts, PromptStart, closed_notice, compose_prompt, first_prompt,
     held_back, needs_instructions, prompt_refusal, prompt_sent, prompt_start, record_first_prompt,
@@ -359,26 +370,16 @@ use prompting::{
 };
 use requests::{Opening, Request, Requests, opening};
 pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
-pub use route::resume::RESUME_PROMPT;
 use splits::Approving;
 pub use splits::{Approval, ChildChoice};
 use standing::Standing;
 use turns::{
-    FailedTurn, RequestsAtEnd, TurnFailure, UNSENT_STOP, UnsentStop, failed_turn, requests_at_end,
-    sends_deferred_after_wake, started_status, turn_end,
+    EndWithoutAgent, RequestsAtEnd, TurnFailure, UNSENT_STOP, ended_as, failed_turn,
+    requests_at_end, sends_deferred_after_wake, started_status, turn_end,
 };
 use updates::UpdateCheck;
 use workspace::{Planned, planned_workspace, unmade};
 pub use workspaces::Cleanup;
-
-/// The title of a session until the agent titles it.
-const NEW_SESSION_TITLE: &str = "untitled";
-
-/// The notice shown when a stored session could not be resumed and a fresh one replaced it.
-const RESUMED_NOTICE: &str = "resumed without the agent's memory of earlier turns";
-
-/// Why a session has no history marks: the store could not read its history at start.
-const UNREAD_HISTORY: &str = "the history of this session could not be read when Partitur started";
 
 /// Why an [`App`] operation failed.
 #[derive(Debug, Error)]
@@ -938,9 +939,7 @@ impl App {
     /// a turn; one still in a turn sends its deferred prompts when that turn ends.
     fn deliver_waiting(&mut self, family: &[SessionId]) -> Result<(), AppError> {
         for member in family {
-            if !self.in_turn(member)? {
-                self.deliver_next(member)?;
-            }
+            self.deliver_next_outside_turn(member)?;
         }
         Ok(())
     }
@@ -1082,10 +1081,8 @@ impl App {
     fn forget_session(&mut self, session: &SessionId) {
         self.turns.forget(session);
         self.agents.forget(session);
-        for then in self.transcripts.forget(session) {
-            if let transcripts::AfterLoad::Tool(call) = then {
-                call.reply.send(Err(tools::DELETED_SESSION.to_owned()));
-            }
+        for call in transcripts::tool_calls(self.transcripts.forget(session)) {
+            call.reply.send(Err(tools::DELETED_SESSION.to_owned()));
         }
         self.contexts.forget(session);
         self.undecided.forget(session);
@@ -1741,7 +1738,7 @@ impl App {
     fn stop_turn(&mut self, id: SessionId) -> Result<(), AppError> {
         self.turns.stopped(&id);
         if !self.agents.take_queued(&id).is_empty() {
-            let UnsentStop {
+            let EndWithoutAgent {
                 status,
                 outcome,
                 drain,
@@ -2917,7 +2914,7 @@ impl App {
                 self.deliver_next(id)
             }
             AfterClose::TurnFails => {
-                let FailedTurn {
+                let EndWithoutAgent {
                     status,
                     outcome,
                     drain,
@@ -2937,7 +2934,7 @@ impl App {
         let turn_open = self.turn_open(id)?;
         self.agents.failed(id);
         self.lapse_permissions(id)?;
-        let FailedTurn {
+        let EndWithoutAgent {
             status,
             outcome,
             drain,
@@ -3020,6 +3017,9 @@ impl App {
 
     /// Updates the session's status and config after `update` was applied.
     fn react(&mut self, session: &SessionId, update: TranscriptRecord) -> Result<(), AppError> {
+        if let Some((status, outcome)) = ended_as(&update) {
+            return self.end_turn(session, status, outcome);
+        }
         match update {
             TranscriptRecord::PermissionRequested {
                 id,
@@ -3045,12 +3045,6 @@ impl App {
                 self.permissions.turn_started(session);
                 let status = started_status(self.permissions.any_of(session));
                 self.set_status(session.clone(), status)
-            }
-            TranscriptRecord::TurnEnded(reason) => {
-                self.end_turn(session, Status::Done, ChildOutcome::Ended(reason))
-            }
-            TranscriptRecord::Failed(error) => {
-                self.end_turn(session, Status::Failed, ChildOutcome::Failed(error))
             }
             TranscriptRecord::ConfigOptions(options) => self.replace_config(session, options),
             TranscriptRecord::ConfigRejected { option, value, .. } => {
@@ -3448,14 +3442,8 @@ impl App {
     /// on, the warm session of the new-session sheet and the probes included. Replayed history
     /// does not come through here, so an old report never refreshes the cache.
     fn remember_reported_options(&mut self, event: &BackendEvent) {
-        let options = match event {
-            BackendEvent::SessionCreated { config, .. }
-            | BackendEvent::SessionLoaded { config, .. } => config,
-            BackendEvent::Update {
-                update: AgentUpdate::ConfigOptions(options),
-                ..
-            } => options,
-            _ => return,
+        let Some(options) = reported_options(event) else {
+            return;
         };
         let session = event_session(event);
         let Some(backend) = reporting_backend(
@@ -3637,8 +3625,8 @@ impl App {
         let ids = (session, proposal);
         self.undecided.decided(&ids.0, &ids.1);
         let (session, _) = ids;
-        if self.standing().idle_after_decision(&session)? {
-            self.set_status(session.clone(), Status::Idle)?;
+        if let Some(status) = self.standing().status_after_decision(&session)? {
+            self.set_status(session.clone(), status)?;
         }
         let sent = self.deliver(&session, Generated::Wake(wake))?;
         if sends_deferred_after_wake(sent, || self.in_turn(&session))? {

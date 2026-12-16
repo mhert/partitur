@@ -333,6 +333,20 @@ impl<'a> Standing<'a> {
         self.waits_only_for_question_or_review(session)
     }
 
+    /// The status `session` takes once its decided proposal was taken off the undecided ones:
+    /// [`Idle`](Status::Idle) when it [is idle after the decision](Self::idle_after_decision),
+    /// `None` when it keeps the status it has.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no session has this id.
+    pub(super) fn status_after_decision(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<Status>, AppError> {
+        Ok(self.idle_after_decision(session)?.then_some(Status::Idle))
+    }
+
     /// Whether the review of its commits is all `session` waits for you for: it waits for
     /// you with a review open, and no gate, question, undecided proposal or permission
     /// request of it waits as well. `false` for a session that does not exist. It differs from
@@ -377,6 +391,36 @@ impl<'a> Standing<'a> {
             && !waits.gate
             && !waits.proposal
             && !waits.permission)
+    }
+
+    /// The status `session` takes once the user dismissed its question: [`Done`](Status::Done)
+    /// when it [waits only for a question or a review](Self::waits_only_for_question_or_review),
+    /// `None` when it keeps the status it has.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no session has this id.
+    pub(super) fn status_after_dismissed_question(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<Status>, AppError> {
+        Ok(self
+            .waits_only_for_question_or_review(session)?
+            .then_some(Status::Done))
+    }
+
+    /// The status `session` takes once applying settings superseded its open review:
+    /// [`Done`](Status::Done) when it [waits only for its review](Self::waits_only_for_review),
+    /// `None` when it keeps the status it has.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no session has this id.
+    pub(super) fn status_after_superseded_review(
+        &self,
+        session: &SessionId,
+    ) -> Result<Option<Status>, AppError> {
+        Ok(self.waits_only_for_review(session)?.then_some(Status::Done))
     }
 
     /// Whether `session` waits for you only for its review, if for anything: it

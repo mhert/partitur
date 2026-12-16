@@ -18,9 +18,9 @@
 //! file holds the public types and the pure functions the handlers use: what a child runs,
 //! [`effective`] and [`running`], the repository it works in, [`repository_of`], a row of the
 //! card, [`start_row`], whether a proposed child gets one, [`has_row`], the check of an approved
-//! row, [`row_refusal`], the check of an approval, [`check_approval`], whether a row changes
-//! nothing, [`changes_nothing`], the refusal of a
-//! move to a backend that is not configured, [`move_refusal`], whether a child has an agent,
+//! row, [`row_refusal`], the check of an approval, [`check_approval`], the outcome of a row that
+//! changes nothing, [`unchanged_outcome`], the refusal of a move to a backend that is not
+//! configured, [`move_refusal`], whether a child has an agent,
 //! [`has_agent`], how a new backend reaches a child, [`backend_move`], what a new review mode
 //! does, [`review_change`], and what it records, [`new_review`], what a new model and effort
 //! differ in, [`model_effort`], and what becomes of the effort, [`ModelEffort::effort_after`],
@@ -188,10 +188,14 @@ pub(super) fn has_row(session: &Session) -> bool {
     session.archived.is_none()
 }
 
-/// Whether an approved row that gives its child `wanted` changes nothing: the child runs
-/// `effective`, its settings once its pending change applies, and `wanted` equals them.
-pub(super) fn changes_nothing(effective: &ChildSettings, wanted: &ChildSettings) -> bool {
-    effective == wanted
+/// The outcome of an approved row that gives its child `wanted` when it changes nothing,
+/// [`Unchanged`](ConfigOutcome::Unchanged): the child runs `effective`, its settings once its
+/// pending change applies, and `wanted` equals them. `None` when the row changes something.
+pub(super) fn unchanged_outcome(
+    effective: &ChildSettings,
+    wanted: &ChildSettings,
+) -> Option<ConfigOutcome> {
+    (effective == wanted).then_some(ConfigOutcome::Unchanged)
 }
 
 /// Why the approved row giving `child` the settings `settings` is refused, `None` when it is
@@ -426,8 +430,7 @@ pub(super) fn switched_to(session: &mut Session, backend: BackendId) {
     }
     session.backend = backend;
     session.start_afresh();
-    session.model = None;
-    session.effort = None;
+    session.set_model_effort(None, None);
 }
 
 /// Records on `session`, a child without an agent, that applying settings moved it to

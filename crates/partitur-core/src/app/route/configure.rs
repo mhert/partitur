@@ -9,9 +9,9 @@
 
 use crate::app::configure::{
     BackendMove, EffortAfter, IN_TURN_OUTCOME, ReviewChange, SettingsChoice, applied_line,
-    backend_move, changes_nothing, check_approval, effective, has_agent, has_row, holds_pending,
-    keeps_status, model_effort, move_refusal, moved_without_agent, new_review, not_applied,
-    outcome, repository_of, review_change, start_row, switch_notice_for,
+    backend_move, check_approval, effective, has_agent, has_row, holds_pending, keeps_status,
+    model_effort, move_refusal, moved_without_agent, new_review, not_applied, outcome,
+    repository_of, review_change, start_row, switch_notice_for, unchanged_outcome,
 };
 use crate::app::probes::ModelDemand;
 use crate::app::undecided::settings_proposal;
@@ -22,7 +22,6 @@ use crate::ids::{ConfigValueId, ProposalId, SessionId};
 use crate::orchestrator::settings_prompt;
 use crate::record::TranscriptRecord;
 use crate::review::{ReviewDecision, ReviewMode};
-use crate::session::Status;
 use crate::workflow::Decider;
 
 impl App {
@@ -157,10 +156,9 @@ impl App {
         )?;
         let mut configured = Vec::with_capacity(rows.len());
         for (child, settings) in rows {
-            let outcome = if changes_nothing(&self.effective_settings(&child)?, &settings) {
-                ConfigOutcome::Unchanged
-            } else {
-                self.apply_settings(&child, settings.clone())?
+            let outcome = match unchanged_outcome(&self.effective_settings(&child)?, &settings) {
+                Some(unchanged) => unchanged,
+                None => self.apply_settings(&child, settings.clone())?,
             };
             configured.push(ConfiguredChild {
                 title: self.session(&child)?.title.clone(),
@@ -218,19 +216,18 @@ impl App {
     /// the session's own changes nothing.
     ///
     /// The review mode comes first: turning reviews off closes an open review as
-    /// [superseded](ReviewDecision::Superseded) by the user, setting a reviewing mode in a
-    /// session with no review state reads its start commit, and either way the child's next prompt
-    /// starts with a note of the new mode. Then the backend: a child whose agent is attached
-    /// or starting [switches](Self::switch_backend) to the new one, keeping its status when
-    /// it still waits for you (a proposal of it is undecided, or a gate, a question or a review
-    /// of it is open; a permission request alone does not count), or is
-    /// [`Done`](Status::Done) or [`Failed`](Status::Failed), and the model and effort
-    /// are recorded for the [re-application](Self::reapply_choices) on attach; a child
-    /// without one gets the backend, model and effort written onto its record, with the
-    /// switch notice when its transcript has entries. On the same backend an attached agent
-    /// is asked to switch model and effort (the agent default sends nothing; a new effort
-    /// waits for the options of a new model), and without one they are recorded. Last, a
-    /// child whose open review was superseded is
+    /// [superseded](ReviewDecision::Superseded) by the user, setting a reviewing mode in a session
+    /// with no review state reads its start commit, and either way the child's next prompt starts
+    /// with a note of the new mode. Then the backend: a child whose agent is attached or starting
+    /// [switches](Self::switch_backend) to the new one, keeping its status when it still waits for
+    /// you (a proposal of it is undecided, or a gate, a question or a review of it is open; a
+    /// permission request alone does not count), or is [`Done`](crate::session::Status::Done) or
+    /// [`Failed`](crate::session::Status::Failed), and the model and effort are recorded for the
+    /// [re-application](Self::reapply_choices) on attach; a child without one gets the backend,
+    /// model and effort written onto its record, with the switch notice when its transcript has
+    /// entries. On the same backend an attached agent is asked to switch model and effort (the
+    /// agent default sends nothing; a new effort waits for the options of a new model), and without
+    /// one they are recorded. Last, a child whose open review was superseded is
     /// [released from it](Self::release_from_review).
     ///
     /// Returns [`Applied`](ConfigOutcome::Applied) when the child's agent is attached or
@@ -393,25 +390,23 @@ impl App {
 
     /// Lets `child` go on after its open review was superseded, as
     /// [`cancel_question`](Self::cancel_question) does after a dismissed question: a child
-    /// that waited for you only for the review is [`Done`](Status::Done), and a child not in a
-    /// turn takes the oldest generated prompt the review held back. Nothing is reported to
-    /// its orchestrator, which hears from the child again after its next turn.
+    /// that waited for you only for the review is [`Done`](crate::session::Status::Done), and a
+    /// child not in a turn takes the oldest generated prompt the review held back. Nothing is
+    /// reported to its orchestrator, which hears from the child again after its next turn.
     fn release_from_review(&mut self, child: &SessionId) -> Result<(), AppError> {
         self.end_review_wait(child)?;
-        if self.in_turn(child)? {
-            return Ok(());
-        }
-        self.deliver_next(child)
+        self.deliver_next_outside_turn(child)
     }
 
-    /// Makes `child`, which waited for you only for its superseded review
-    /// ([`Standing::waits_only_for_review`]), [`Done`](Status::Done), as
+    /// Makes `child`, which waited for you only for its superseded review, take the status
+    /// [`Standing::status_after_superseded_review`] answers, as
     /// [`release_from_review`](Self::release_from_review) describes; sends nothing.
     ///
-    /// [`Standing::waits_only_for_review`]: crate::app::standing::Standing::waits_only_for_review
+    /// [`Standing::status_after_superseded_review`]:
+    ///     crate::app::standing::Standing::status_after_superseded_review
     fn end_review_wait(&mut self, child: &SessionId) -> Result<(), AppError> {
-        if self.standing().waits_only_for_review(child)? {
-            self.set_status(child.clone(), Status::Done)?;
+        if let Some(status) = self.standing().status_after_superseded_review(child)? {
+            self.set_status(child.clone(), status)?;
         }
         Ok(())
     }

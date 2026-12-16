@@ -337,6 +337,46 @@ fn as_seen_reads_the_loaded_records_and_the_ones_seen_after() {
     assert_eq!(as_seen(&records, 2, 2), None);
 }
 
+#[test]
+fn the_records_got_while_loading_follow_the_loaded_ones() {
+    let joined = joined(vec![prompt("one"), prompt("two")], vec![prompt("three")]);
+
+    assert_eq!(
+        joined,
+        Joined {
+            records: vec![prompt("one"), prompt("two"), prompt("three")],
+            loaded: 2,
+        }
+    );
+}
+
+#[test]
+fn a_load_with_nothing_got_meanwhile_is_its_records_alone() {
+    assert_eq!(
+        joined(Vec::new(), Vec::new()),
+        Joined {
+            records: Vec::new(),
+            loaded: 0,
+        }
+    );
+}
+
+#[test]
+fn only_the_tool_calls_among_what_waited_are_taken_in_order() {
+    let (first, second) = (session(), session());
+    let reply = RecordingReply::new();
+    let waiting = VecDeque::from([
+        deliver("wake"),
+        tool(&first, &reply),
+        report(0),
+        tool(&second, &reply),
+    ]);
+
+    let calls: Vec<SessionId> = tool_calls(waiting).map(|call| call.session).collect();
+
+    assert_eq!(calls, [first, second]);
+}
+
 /// A read of a session titled `title`, answered through `reply`.
 fn peer_read(title: &str, reply: &Arc<RecordingReply>) -> PeerRead {
     PeerRead::for_test(

@@ -26,7 +26,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use crate::app::transcripts::{AfterLoad, Arrived, LoadAsk, as_seen};
+use crate::app::transcripts::{AfterLoad, Arrived, Joined, LoadAsk, as_seen, joined, tool_calls};
 use crate::app::{App, AppError, owned};
 use crate::ids::SessionId;
 use crate::record::TranscriptRecord;
@@ -110,15 +110,15 @@ impl App {
         records: Result<Vec<TranscriptRecord>, Arc<StoreError>>,
     ) -> Result<(), AppError> {
         let Arrived { later, waiting } = arrived;
-        let loaded = records.as_ref().map_or(0, Vec::len);
         let built = records
             .map_err(|error| AppError::Store(owned(error)))
-            .and_then(|mut records| {
-                records.extend(later);
-                self.load_transcript(session, &records).map(|()| records)
+            .and_then(|records| {
+                let joined = joined(records, later);
+                self.load_transcript(session, &joined.records)
+                    .map(|()| joined)
             });
-        let records = match built {
-            Ok(records) => records,
+        let Joined { records, loaded } = match built {
+            Ok(joined) => joined,
             Err(error) => return self.load_failed(session, waiting, error),
         };
         let mut first = self.send_after_load(session).err();
@@ -157,10 +157,8 @@ impl App {
         error: AppError,
     ) -> Result<(), AppError> {
         self.transcripts.failed_load(session);
-        for then in waiting {
-            if let AfterLoad::Tool(call) = then {
-                call.reply.send(Err(error.to_string()));
-            }
+        for call in tool_calls(waiting) {
+            call.reply.send(Err(error.to_string()));
         }
         self.send_after_load(session).and(Err(error))
     }

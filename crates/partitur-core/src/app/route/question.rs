@@ -19,7 +19,6 @@ use crate::backend::TurnOrigin;
 use crate::ids::{QuestionId, SessionId};
 use crate::question::{QUESTION_RECORDED, Question, QuestionOutcome, check};
 use crate::record::TranscriptRecord;
-use crate::session::Status;
 use crate::tool_call::ToolAnswer;
 use crate::workflow::{Decider, GateCloser};
 
@@ -60,10 +59,10 @@ impl App {
 
     /// Dismisses the open question of `session`: it closes as cancelled, and nothing is sent
     /// to the agent and nothing reported to a parent. A session that is then
-    /// [`WaitingForYou`](Status::WaitingForYou) with no gate, undecided proposal or permission
-    /// request of it waiting is [`Done`](Status::Done) afterwards, also with a review of it
-    /// open. A session not in a turn then takes the oldest generated prompt its question held
-    /// back, also after a stopped turn: the user acted on it.
+    /// [`WaitingForYou`](crate::session::Status::WaitingForYou) with no gate, undecided proposal
+    /// or permission request of it waiting is [`Done`](crate::session::Status::Done) afterwards,
+    /// also with a review of it open. A session not in a turn then takes the oldest generated
+    /// prompt its question held back, also after a stopped turn: the user acted on it.
     ///
     /// # Errors
     ///
@@ -76,16 +75,10 @@ impl App {
             return Err(AppError::NoQuestion(session));
         }
         self.close_question(&session, QuestionOutcome::Cancelled, Decider::User)?;
-        if self
-            .standing()
-            .waits_only_for_question_or_review(&session)?
-        {
-            self.set_status(session.clone(), Status::Done)?;
+        if let Some(status) = self.standing().status_after_dismissed_question(&session)? {
+            self.set_status(session.clone(), status)?;
         }
-        if self.in_turn(&session)? {
-            return Ok(());
-        }
-        self.deliver_next(&session)
+        self.deliver_next_outside_turn(&session)
     }
 
     /// The open question of the selected session, `None` when no session is selected or it
@@ -117,7 +110,7 @@ impl App {
             return Ok(Err(reason));
         }
         self.close_question(session, QuestionOutcome::Superseded, Decider::User)?;
-        let id = QuestionId::new();
+        let id = self.ids.question();
         self.apply_update(
             session,
             &TranscriptRecord::QuestionAsked {
