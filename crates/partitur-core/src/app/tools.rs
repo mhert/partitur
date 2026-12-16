@@ -424,7 +424,8 @@ fn named_twice(child: &SessionId) -> String {
 }
 
 /// The backend a suggestion of `configure_children` for `child` is checked against: the one
-/// its pending settings name, else the one it runs on.
+/// its pending settings name, else the one it runs on: the rule of
+/// [`effective`](super::configure::effective), "pending, else own", for the backend alone.
 pub(super) fn suggestion_backend(child: &Session) -> &BackendId {
     child
         .pending_settings

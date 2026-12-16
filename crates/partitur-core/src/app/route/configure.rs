@@ -8,8 +8,9 @@
 
 use crate::app::configure::{
     BackendMove, NO_CHILD_LEFT, ReviewChange, SettingsChoice, applied_line, backend_move,
-    changes_nothing, effective, has_row, keeps_status, model_effort, move_refusal, not_applied,
-    repository_of, review_change, row_refusal, start_row, switch_notice,
+    changes_nothing, effective, has_agent, has_row, holds_pending, keeps_status, model_effort,
+    move_refusal, not_applied, outcome, repository_of, review_change, row_refusal, start_row,
+    switch_notice,
 };
 use crate::app::probes::ModelDemand;
 use crate::app::{App, AppError};
@@ -234,11 +235,12 @@ impl App {
     /// the session's own changes nothing.
     ///
     /// The review mode comes first: turning reviews off closes an open review as
-    /// [superseded](ReviewDecision::Superseded) by the user, turning them on in a session
-    /// with no review state reads its start commit, and either way the child's next prompt
+    /// [superseded](ReviewDecision::Superseded) by the user, setting a reviewing mode in a
+    /// session with no review state reads its start commit, and either way the child's next prompt
     /// starts with a note of the new mode. Then the backend: a child whose agent is attached
     /// or starting [switches](Self::switch_backend) to the new one, keeping its status when
-    /// it waits for you at a gate, with a question or for a decision, or is
+    /// it still waits for you (a proposal of it is undecided, or a gate, a question or a review
+    /// of it is open; a permission request alone does not count), or is
     /// [`Done`](Status::Done) or [`Failed`](Status::Failed), and the model and effort
     /// are recorded for the [re-application](Self::reapply_choices) on attach; a child
     /// without one gets the backend, model and effort written onto its record, with the
@@ -355,7 +357,7 @@ impl App {
             effort,
             review,
         } = settings;
-        let starting = self.agents.is_attached(child) || self.requests.any_for(child);
+        let starting = has_agent(self.agents.is_attached(child), self.requests.any_for(child));
         let refusal = move_refusal(&self.session(child)?.backend, &backend, |wanted| {
             self.is_configured(wanted)
         });
@@ -390,15 +392,10 @@ impl App {
                 })?;
             }
         }
-        if self.session(child)?.pending_settings.is_some() {
+        if holds_pending(self.session(child)?) {
             self.change_session(child.clone(), |applied| applied.pending_settings = None)?;
         }
-        let outcome = if starting {
-            ConfigOutcome::Applied
-        } else {
-            ConfigOutcome::Recorded
-        };
-        Ok((outcome, superseded))
+        Ok((outcome(starting), superseded))
     }
 
     /// Sets the review mode of `child` to `review` when it differs, as

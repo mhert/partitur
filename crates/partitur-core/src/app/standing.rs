@@ -283,7 +283,9 @@ impl<'a> Standing<'a> {
 
     /// Whether the review of its commits is all `session` waits for you for: it waits for
     /// you with a review open, and no gate, question, undecided proposal or permission
-    /// request of it waits as well. `false` for a session that does not exist.
+    /// request of it waits as well. `false` for a session that does not exist. It differs from
+    /// [`waits_only_for_review`](Self::waits_only_for_review) in that it requires a review to
+    /// be open and answers `false`, not an error, for an unknown session.
     pub(super) fn awaits_review(&self, session: &SessionId) -> bool {
         let waits = self.waits(session);
         self.sessions
@@ -316,7 +318,9 @@ impl<'a> Standing<'a> {
 
     /// Whether `session` waits for you only for its review, if for anything: it
     /// [waits only for a question or a review](Self::waits_only_for_question_or_review) and no
-    /// question of it is open. An open review is not asked.
+    /// question of it is open. An open review is not asked. It differs from
+    /// [`awaits_review`](Self::awaits_review) in that it does not require a review to be open,
+    /// and answers [`AppError::UnknownSession`] for an unknown session.
     ///
     /// # Errors
     ///

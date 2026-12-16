@@ -131,14 +131,14 @@
 //! and nothing else of the list. That is the naming half of rules 3 and 8, and the half of rule 3
 //! on randomness and the clock. Its `UNCONVERTED` list would name the modules that do not follow
 //! the rules yet, which would be exempt; it is empty, and its cap, lowered with every entry
-//! removed, is 0 and never raised. The test does not scan `app.rs` itself or anything
-//! under `app/route/`. Its `ROUTER_DEBT` list names the router files that still hold a rule that
-//! depends on domain state, which breaks rule 1: `app.rs` and `app/route/notices.rs`, due in phase
-//! 5. A scan cannot tell a rule from routing, so review keeps that list; the test checks only that
-//! it has a cap it never exceeds and that every file on it exists. The other rules are kept by
-//! review and by the shape of the signatures. The table of rule 7 that tells which component an id
-//! belongs to is built for the files requests and for the git requests; every request at the git
-//! port belongs to a component, and a hold belongs to the queue.
+//! removed, is 0 and never raised. The test does not scan `app.rs` itself or anything under
+//! `app/route/`. Its `ROUTER_DEBT` list names the router files that still hold a rule that
+//! depends on domain state, which breaks rule 1: `app.rs` and `app/route/notices.rs`, due in
+//! phase 6. A scan cannot tell a rule from routing, so review keeps that list; the test checks
+//! only that it has a cap it never exceeds and that every file on it exists. The other rules are
+//! kept by review and by the shape of the signatures. The table of rule 7 that tells which
+//! component an id belongs to is built for the files requests and for the git requests; every
+//! request at the git port belongs to a component, and a hold belongs to the queue.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

@@ -389,6 +389,49 @@ fn an_archived_child_gets_no_row() {
 }
 
 #[test]
+fn a_session_with_an_attached_agent_has_one() {
+    assert!(has_agent(true, false));
+}
+
+#[test]
+fn a_session_with_a_starting_agent_has_one() {
+    assert!(has_agent(false, true));
+}
+
+#[test]
+fn a_session_with_both_has_an_agent() {
+    assert!(has_agent(true, true));
+}
+
+#[test]
+fn a_session_with_neither_has_no_agent() {
+    assert!(!has_agent(false, false));
+}
+
+#[test]
+fn settings_applied_to_a_child_with_an_agent_are_applied() {
+    assert_eq!(outcome(true), ConfigOutcome::Applied);
+}
+
+#[test]
+fn settings_applied_to_a_child_without_an_agent_are_recorded() {
+    assert_eq!(outcome(false), ConfigOutcome::Recorded);
+}
+
+#[test]
+fn a_session_with_pending_settings_holds_them() {
+    let mut child = session(1);
+    child.pending_settings = Some(on("b"));
+
+    assert!(holds_pending(&child));
+}
+
+#[test]
+fn a_session_without_pending_settings_holds_none() {
+    assert!(!holds_pending(&session(1)));
+}
+
+#[test]
 fn a_row_equal_to_the_effective_settings_changes_nothing() {
     assert!(changes_nothing(&on("a"), &on("a")));
 }

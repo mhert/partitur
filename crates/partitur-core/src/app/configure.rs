@@ -17,15 +17,17 @@
 //! the card reported are kept by [`SettingsCards`](super::settings_cards::SettingsCards). This
 //! file holds the public types and the pure functions the handlers use: what a child runs,
 //! [`effective`] and [`running`], the repository it works in, [`repository_of`], a row of the
-//! card, [`start_row`], the check of an approved row, [`row_refusal`], the refusal of a move to
-//! a backend that is not configured, [`move_refusal`], how a new backend reaches a child,
-//! [`backend_move`], what a new review mode
+//! card, [`start_row`], whether a proposed child gets one, [`has_row`], the check of an approved
+//! row, [`row_refusal`], whether a row changes nothing, [`changes_nothing`], the refusal of a
+//! move to a backend that is not configured, [`move_refusal`], whether a child has an agent,
+//! [`has_agent`], how a new backend reaches a child, [`backend_move`], what a new review mode
 //! does, [`review_change`], what a new model and effort differ in, [`model_effort`], whether a
-//! switched child keeps its status, [`keeps_status`], and the texts [`not_applied`],
-//! [`applied_line`] and [`switch_notice`].
+//! switched child keeps its status, [`keeps_status`], whether it holds pending settings,
+//! [`holds_pending`], what applying settings is called, [`outcome`], and the texts
+//! [`not_applied`], [`applied_line`] and [`switch_notice`].
 
 use super::AppError;
-use crate::child_settings::{ChildSettings, ProposedSettings};
+use crate::child_settings::{ChildSettings, ConfigOutcome, ProposedSettings};
 use crate::ids::{BackendId, ConfigValueId, RepositoryId, SessionId};
 use crate::project::Project;
 use crate::proposal_settings::{Picked, Suggested};
@@ -194,6 +196,28 @@ pub(super) fn move_refusal(
     (recorded != wanted && !configured(wanted)).then(|| AppError::UnknownBackend(wanted.clone()))
 }
 
+/// Whether a session has an agent: `attached` tells whether its agent is attached, `starting`
+/// whether a request to start one is outstanding. It has one when either is true.
+pub(super) fn has_agent(attached: bool, starting: bool) -> bool {
+    attached || starting
+}
+
+/// What applying settings to a child is called, `has_agent` telling whether it has an agent
+/// ([`has_agent`]): [`Applied`](ConfigOutcome::Applied) when it has, else
+/// [`Recorded`](ConfigOutcome::Recorded), as only its record changed.
+pub(super) fn outcome(has_agent: bool) -> ConfigOutcome {
+    if has_agent {
+        ConfigOutcome::Applied
+    } else {
+        ConfigOutcome::Recorded
+    }
+}
+
+/// Whether `session` holds pending settings, which applying settings to it drops.
+pub(super) fn holds_pending(session: &Session) -> bool {
+    session.pending_settings.is_some()
+}
+
 /// How settings on the backend `wanted` reach a child whose record holds `recorded`
 /// ([`backend_move`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,7 +277,9 @@ pub(super) fn switch_notice(backend: &BackendId) -> String {
 
 /// Whether a child whose agent switched to another backend keeps the status `before` it had.
 /// [`WaitingForYou`](Status::WaitingForYou) is kept when `still_waits` says the child still
-/// waits, as the new agent changes nothing about the gate, question or decision it waits for.
+/// waits for you, as the new agent changes nothing about what it waits for; the router passes
+/// whether a proposal of it is undecided or a gate, a question or a review of it is open, and a
+/// permission request alone does not count.
 /// [`Done`](Status::Done) and [`Failed`](Status::Failed) are always kept, as the new agent
 /// changes nothing about how the last turn ended. Any other status is never kept.
 /// `still_waits` is called only for `WaitingForYou`.
@@ -289,7 +315,8 @@ pub(super) enum ReviewChange {
 /// What setting the review mode of `session` to `review` does, `open` telling whether a review
 /// of it is open: [`Nothing`](ReviewChange::Nothing) when `review` is its mode already; else a
 /// change that supersedes the open review when `review` turns reviews off and one is `open`,
-/// and reads the start commit when `review` turns reviews on and `session` has no review state.
+/// and reads the start commit when `review` is a reviewing mode and `session` has no review
+/// state, whatever mode it had before, a change between two reviewing modes included.
 pub(super) fn review_change(session: &Session, review: ReviewMode, open: bool) -> ReviewChange {
     if session.review == review {
         return ReviewChange::Nothing;
