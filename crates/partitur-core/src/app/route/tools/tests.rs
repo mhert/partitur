@@ -3026,6 +3026,28 @@ fn a_drawing_over_two_megabytes_is_refused() {
 }
 
 #[test]
+fn a_bad_drawing_from_an_unselected_session_is_refused_not_kept() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, parent.clone());
+
+    let blank = show(&mut fixture, &child, drawing(DrawingKind::Svg, "  "));
+    let oversized = show(
+        &mut fixture,
+        &child,
+        drawing(DrawingKind::Html, &"a".repeat(MAX_DRAWING_BYTES + 1)),
+    );
+
+    assert_eq!(blank, Err("the drawing is empty".to_owned()));
+    assert_eq!(oversized, Err("the drawing is larger than 2 MB".to_owned()));
+    assert_eq!(fixture.app.take_drawing(), None);
+}
+
+#[test]
 fn a_drawing_from_an_unknown_session_is_refused() {
     let Family {
         mut fixture,
@@ -4585,6 +4607,49 @@ fn get_child_result_of_a_child_with_a_prompt_that_has_not_gone_out_says_it_works
         answer,
         Ok(format!(
             "child {child} is still working (idle); its result follows as a child result"
+        ))
+    );
+}
+
+#[test]
+fn get_child_result_of_a_working_child_says_so_though_it_already_answered() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    send(
+        &mut fixture,
+        &child,
+        AgentUpdate::AgentText("Half way".into()),
+    );
+    let (queued, _) = unattached_child(&mut fixture, &project, &parent);
+    orchestrate(&mut fixture, &queued);
+    answer_files(&mut fixture);
+    fixture
+        .app
+        .apply_update(&queued, &TranscriptRecord::AgentText("Earlier".into()))
+        .unwrap();
+    fixture
+        .app
+        .sessions
+        .update(&queued, |idle| idle.status = Status::Idle)
+        .unwrap();
+    assert_eq!(fixture.app.final_message_of(&queued), "Earlier");
+
+    assert_eq!(
+        call_get_child_result(&mut fixture, &parent, &child),
+        Ok(format!(
+            "child {child} is still working (running); its result follows as a child result"
+        ))
+    );
+    assert_eq!(
+        call_get_child_result(&mut fixture, &parent, &queued),
+        Ok(format!(
+            "child {queued} is still working (idle); its result follows as a child result"
         ))
     );
 }
