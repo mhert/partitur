@@ -64,6 +64,8 @@
 //!    state. A rule over a stored session that no component holds yet is such a pure function
 //!    too: `at_load` tells what a session becomes when the app loads it, and the router reads
 //!    its records from the store only when `at_load` asks, and records the notice it answers.
+//!    `AtLoad::apply` applies the answer to the stored record before the session enters
+//!    `Sessions`; a function of one record changes that record and nothing else.
 //!    `family` holds pure functions over a session and the session list: whether an action
 //!    may be done to a family, which of its members are at work, told the background tasks by
 //!    a closure, and which sessions closing a project stops.
@@ -252,8 +254,6 @@ mod workflow;
 mod workspace;
 mod workspaces;
 
-#[cfg(test)]
-use at_load::INTERRUPTED;
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
 use draft::{Draft, Launch, WarmSession};
@@ -886,10 +886,7 @@ impl App {
         let family = self.family(&session);
         self.mark_archived(&family, None);
         self.save_sessions(&project);
-        if self
-            .env_cards
-            .rechecks_on_restore(self.sessions.shows_any(&family))
-        {
+        if self.env_cards.rechecks_on_restore(&self.sessions, &family) {
             self.check_env_git();
         }
         self.deliver_waiting(&family)?;
@@ -1127,8 +1124,7 @@ impl App {
     /// Returns [`AppError::UnknownProject`] when its project does not exist.
     fn summary(&self, summarized: &Session) -> Result<SessionSummary, AppError> {
         let session = &summarized.id;
-        let family = self.family(session);
-        let work = summary_work(&self.sessions, summarized, &family, |member| {
+        let work = summary_work(&self.sessions, summarized, |member| {
             self.background_of(member)
         });
         Ok(SessionSummary {
@@ -1136,7 +1132,7 @@ impl App {
             title: summarized.title.clone(),
             project: self.project(&summarized.project)?.name.clone(),
             orchestrator: summarized.role.is_orchestrator(),
-            children: family.len() - 1,
+            children: work.children,
             status: work.status,
             background: self.background_of(session),
             stops: work.stops,

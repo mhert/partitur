@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use super::git_ask::GitAsk;
 use super::ids::{GitOwner, Ids};
+use super::sessions::Sessions;
 use crate::git::{GitAnswer, GitError, GitQuery, Head, RepoInfo};
 use crate::git_card::LiveGit;
 use crate::ids::{GitRequestId, SessionId};
@@ -80,10 +81,10 @@ impl EnvCards {
         self.open
     }
 
-    /// Whether restoring a family reads git again for the shown session's card: only when the
-    /// shown session is of the family, as `shown_in_family` tells, and the Env tab is showing.
-    pub(super) fn rechecks_on_restore(&self, shown_in_family: bool) -> bool {
-        shown_in_family && self.open
+    /// Whether restoring `family` reads git again for the shown session's card: only when the
+    /// session `sessions` shows is of the family and the Env tab is showing.
+    pub(super) fn rechecks_on_restore(&self, sessions: &Sessions, family: &[SessionId]) -> bool {
+        self.open && sessions.shows_any(family)
     }
 
     /// Returns a reading of `session`, which works in `folder` of `repository`, under a new

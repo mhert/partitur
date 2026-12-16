@@ -6,6 +6,9 @@
 //! review starts waiting; every other session starts idle. A session without a backend takes
 //! the default one.
 //!
+//! The answer is applied to the stored record by [`AtLoad::apply`], before the session enters
+//! `Sessions`: a function of one record changes that record and nothing else.
+//!
 //! Only a waiting session without marks has its stored records read, through the lazy `records`
 //! that `App::load` hands in; the read, the record of the notice and their errors stay there.
 
@@ -22,7 +25,7 @@ pub(super) const INTERRUPTED: &str = "Partitur closed before this turn ended";
 
 /// What a stored session starts with: its status, the default backend when it had none and the
 /// notice of the turn it was just found interrupted in.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(super) struct AtLoad {
     /// The status it starts with.
     status: Status,
@@ -90,7 +93,7 @@ pub(super) fn start<E>(
 
 /// Whether `session`, not left in a turn, waits for you at load: at an open gate, with a
 /// question open or with an open review.
-pub(super) fn waits_at_load(session: &Session) -> bool {
+fn waits_at_load(session: &Session) -> bool {
     session
         .workflow
         .as_ref()

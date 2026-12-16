@@ -228,9 +228,8 @@ fn only_a_done_top_shows_running_for_a_member_below_at_work() {
         let top = at(plain(&project), status);
         let child = at(child_of(&project, &top.id), Status::Running);
         let sessions = holding(&[top.clone(), child]);
-        let family = sessions.family(&top.id);
 
-        let work = summary_work(&sessions, &top, &family, none);
+        let work = summary_work(&sessions, &top, none);
 
         let shown = if status == Status::Done {
             Status::Running
@@ -249,9 +248,8 @@ fn a_member_further_below_at_work_shows_a_done_top_running_too() {
     let child = child_of(&project, &top.id);
     let grandchild = at(child_of(&project, &child.id), Status::WaitingForYou);
     let sessions = holding(&[top.clone(), child, grandchild]);
-    let family = sessions.family(&top.id);
 
-    let work = summary_work(&sessions, &top, &family, none);
+    let work = summary_work(&sessions, &top, none);
 
     assert_eq!(work.status, Status::Running);
     assert!(work.stops);
@@ -263,9 +261,8 @@ fn a_member_below_whose_background_tasks_run_shows_a_done_top_running() {
     let top = at(plain(&project), Status::Done);
     let child = at(child_of(&project, &top.id), Status::Done);
     let sessions = holding(&[top.clone(), child.clone()]);
-    let family = sessions.family(&top.id);
 
-    let work = summary_work(&sessions, &top, &family, background(&[(&child.id, 1)]));
+    let work = summary_work(&sessions, &top, background(&[(&child.id, 1)]));
 
     assert_eq!(work.status, Status::Running);
     assert!(work.stops);
@@ -277,9 +274,8 @@ fn a_done_top_with_background_tasks_of_its_own_shows_done_and_stops() {
     let top = at(plain(&project), Status::Done);
     let child = at(child_of(&project, &top.id), Status::Idle);
     let sessions = holding(&[top.clone(), child]);
-    let family = sessions.family(&top.id);
 
-    let work = summary_work(&sessions, &top, &family, background(&[(&top.id, 1)]));
+    let work = summary_work(&sessions, &top, background(&[(&top.id, 1)]));
 
     assert_eq!(work.status, Status::Done);
     assert!(work.stops);
@@ -291,9 +287,8 @@ fn a_top_at_work_by_its_status_alone_stops() {
     let top = at(plain(&project), Status::WaitingForYou);
     let child = at(child_of(&project, &top.id), Status::Idle);
     let sessions = holding(&[top.clone(), child]);
-    let family = sessions.family(&top.id);
 
-    let work = summary_work(&sessions, &top, &family, none);
+    let work = summary_work(&sessions, &top, none);
 
     assert_eq!(work.status, Status::WaitingForYou);
     assert!(work.stops);
@@ -305,10 +300,28 @@ fn a_family_with_no_member_at_work_shows_its_top_as_it_is_and_stops_nothing() {
     let top = at(plain(&project), Status::Done);
     let child = at(child_of(&project, &top.id), Status::Failed);
     let sessions = holding(&[top.clone(), child.clone()]);
-    let family = sessions.family(&top.id);
 
-    let work = summary_work(&sessions, &top, &family, background(&[(&child.id, 3)]));
+    let work = summary_work(&sessions, &top, background(&[(&child.id, 3)]));
 
     assert_eq!(work.status, Status::Done);
     assert!(!work.stops);
+}
+
+#[test]
+fn the_children_count_what_is_below_the_top_at_any_depth() {
+    let project = a_project();
+    let top = plain(&project);
+    let alone = holding(std::slice::from_ref(&top));
+    assert_eq!(summary_work(&alone, &top, none).children, 0);
+
+    let child = child_of(&project, &top.id);
+    let grandchild = child_of(&project, &child.id);
+    let sessions = holding(&[top.clone(), child, grandchild]);
+    assert_eq!(summary_work(&sessions, &top, none).children, 2);
+
+    let sibling = child_of(&project, &top.id);
+    let child = child_of(&project, &top.id);
+    let stranger = plain(&project);
+    let sessions = holding(&[top.clone(), stranger, child, sibling]);
+    assert_eq!(summary_work(&sessions, &top, none).children, 2);
 }

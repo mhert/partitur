@@ -7,7 +7,7 @@
 //!
 //! A session is at work by [`at_work`]: running, waiting for you, or done or idle while its
 //! agent runs background tasks. [`members_at_work`] are the members archiving stops, and
-//! [`summary_work`] is what the archive and delete confirmations show of the family at work.
+//! [`summary_work`] is what the archive and delete confirmations show of the family.
 //! The background tasks are handed in by the caller as a closure. Closing a project asks
 //! something else: [`closing_stops`] are the sessions running or waiting for you, by status
 //! alone, so a `Done` session whose background tasks run is not stopped there.
@@ -87,38 +87,42 @@ pub(super) fn members_at_work(
         .collect()
 }
 
-/// What a confirmation shows of a family at work.
+/// What a confirmation shows of a family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct SummaryWork {
+pub(super) struct FamilySummary {
     /// The status shown for the top session.
     pub(super) status: Status,
     /// Whether any member, the top included, is at work, so archiving or deleting stops it.
     pub(super) stops: bool,
+    /// How many sessions are below the top, at any depth.
+    pub(super) children: usize,
 }
 
-/// What a confirmation shows of `family`, whose top is `top`, at work, `background` telling
-/// how many background tasks a session's agent runs. A member is at work when it exists and is
-/// [at work](at_work). The top shows [`Running`](Status::Running) when it is
-/// [`Done`](Status::Done) and a member below it is at work, else its own status; the family
-/// stops something when any member, the top included, is at work.
+/// What a confirmation shows of the family of `top`, `background` telling how many background
+/// tasks a session's agent runs. A member is at work when it exists and is [at work](at_work).
+/// The top shows [`Running`](Status::Running) when it is [`Done`](Status::Done) and a member
+/// below it is at work, else its own status; the family stops something when any member, the
+/// top included, is at work; `children` counts the members below the top, none for a family of
+/// the top alone.
 pub(super) fn summary_work(
     sessions: &Sessions,
     top: &Session,
-    family: &[SessionId],
     background: impl Fn(&SessionId) -> usize,
-) -> SummaryWork {
+) -> FamilySummary {
+    let family = sessions.family(&top.id);
     let active = |member: &SessionId| {
         sessions
             .get(member)
             .is_some_and(|found| at_work(found.status, background(member)))
     };
     let below_is_active = family.iter().skip(1).any(active);
-    SummaryWork {
+    FamilySummary {
         status: if top.status == Status::Done && below_is_active {
             Status::Running
         } else {
             top.status
         },
         stops: family.iter().any(active),
+        children: family.len().saturating_sub(1),
     }
 }

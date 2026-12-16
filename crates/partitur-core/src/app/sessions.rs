@@ -6,13 +6,16 @@
 //! project or a session is looked up by its id through an index, never by a scan. When the store
 //! held one id twice, both entries are kept, so the list is saved as it was loaded. A lookup or
 //! a change by that id through the index ([`Sessions::get`], [`Sessions::update`],
-//! [`Sessions::archive`], [`Sessions::project`], [`Sessions::update_project`]) reaches the first
-//! entry only and leaves the later copies as loaded. [`Sessions::all`], [`Sessions::of`],
-//! [`Sessions::family`] and [`Sessions::projects`] still list every copy, and
-//! [`Sessions::forget`] removes every copy of an id. No project or session leaves here to be
-//! changed: a change goes through [`Sessions::update_project`] or [`Sessions::update`], the
-//! latter naming the project of the changed session so the caller can save its list. The
-//! repository does not save.
+//! [`Sessions::archive`], [`Sessions::project`], [`Sessions::update_project`],
+//! [`Sessions::open_project`], [`Sessions::reopen`], [`Sessions::deselect_in`],
+//! [`Sessions::heal_marks`], [`Sessions::recorded`] and [`Sessions::parent_of`]) reaches the
+//! first entry only and leaves the later copies as loaded. [`Sessions::all`], [`Sessions::of`],
+//! [`Sessions::of_without`], [`Sessions::live`], [`Sessions::children`], [`Sessions::family`]
+//! and [`Sessions::projects`] still list every copy, and [`Sessions::forget`] removes every
+//! copy of an id. [`Sessions::shows_any`] looks up no entry, only the selected id. No project
+//! or session leaves here to be changed: a change goes through [`Sessions::update_project`] or
+//! [`Sessions::update`], the latter naming the project of the changed session so the caller can
+//! save its list. The repository does not save.
 //!
 //! The sessions deleted in this process, and the warm sessions discarded, stay known as
 //! deleted, so whatever arrives for them late is refused.
@@ -333,11 +336,7 @@ impl Sessions {
 
     /// Marks `session` unread when `record` is an agent message and the session is not the
     /// selected one; returns whether its flag changed.
-    pub(super) fn agent_recorded(
-        &mut self,
-        session: &SessionId,
-        record: &TranscriptRecord,
-    ) -> bool {
+    fn agent_recorded(&mut self, session: &SessionId, record: &TranscriptRecord) -> bool {
         if !matches!(record, TranscriptRecord::AgentText(_)) || self.current() == Some(session) {
             return false;
         }

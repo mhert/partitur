@@ -12,6 +12,7 @@ use std::path::Path;
 use tempfile::TempDir;
 
 use super::*;
+use crate::app::at_load::INTERRUPTED;
 use crate::app::test_support::select;
 use crate::app::test_support::{
     Family, Fixture, app_on, backend_id, backends_a_and_b, call_propose, closed, family, fixture,

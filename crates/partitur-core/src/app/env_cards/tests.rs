@@ -238,13 +238,20 @@ fn the_tab_is_open_as_last_set() {
 
 #[test]
 fn a_restore_rechecks_the_card_only_of_a_shown_session_while_the_tab_is_open() {
+    let shown = SessionId::new();
+    let family = [SessionId::new(), shown.clone()];
+    let mut showing = Sessions::default();
+    showing.select(Some(shown));
+    let mut elsewhere = Sessions::default();
+    elsewhere.select(Some(SessionId::new()));
     let mut cards = EnvCards::default();
-    assert!(!cards.rechecks_on_restore(true));
-    assert!(!cards.rechecks_on_restore(false));
+    assert!(!cards.rechecks_on_restore(&showing, &family));
+    assert!(!cards.rechecks_on_restore(&elsewhere, &family));
 
     cards.set_open(true);
-    assert!(cards.rechecks_on_restore(true));
-    assert!(!cards.rechecks_on_restore(false));
+    assert!(cards.rechecks_on_restore(&showing, &family));
+    assert!(!cards.rechecks_on_restore(&elsewhere, &family));
+    assert!(!cards.rechecks_on_restore(&Sessions::default(), &family));
 }
 
 #[test]
