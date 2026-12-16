@@ -4298,7 +4298,7 @@ fn pending_settings_that_fail_for_another_reason_at_load_are_dropped_too() {
             waiting.pending_settings = Some(settings("work", None, None));
         })
         .unwrap();
-    store.set_corrupt_updates_of(child.clone());
+    store.set_corrupt_updates(true);
 
     // Both backends are configured when the app loads again, so the move is no error of its
     // own; telling whether the child has a history is.
@@ -4309,6 +4309,18 @@ fn pending_settings_that_fail_for_another_reason_at_load_are_dropped_too() {
     assert_eq!(session.history, None);
     assert_eq!(session.pending_settings, None);
     assert_eq!(saved(&store, &project, &child).pending_settings, None);
+    // The notice was appended to the history all the same; read it once the store reads again.
+    store.set_corrupt_updates(false);
+    let records = store.load_records(project, child).unwrap();
+    let why = AppError::Store(crate::store::StoreError::Unavailable(
+        "the history of this session could not be read when Partitur started".into(),
+    ));
+    assert_eq!(
+        records.last(),
+        Some(&TranscriptRecord::Notice(format!(
+            "settings not applied: {why}"
+        )))
+    );
 }
 
 #[test]
