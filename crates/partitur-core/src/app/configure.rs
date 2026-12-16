@@ -348,7 +348,8 @@ pub(super) fn applied_line(session: &Session) -> String {
     format!("settings applied: {}", running(session).line())
 }
 
-/// The notice in the transcript of a child without an agent that moves to `backend`:
+/// The notice in the transcript of a session that switches to `backend` and of a child without
+/// an agent that moves to it:
 /// `switched to <backend>; the new agent has no memory of earlier turns`.
 pub(super) fn switch_notice(backend: &BackendId) -> String {
     format!("switched to {backend}; the new agent has no memory of earlier turns")

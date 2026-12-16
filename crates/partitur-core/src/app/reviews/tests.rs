@@ -291,6 +291,36 @@ fn the_note_of_a_mode_is_its_instructions_or_the_off_note() {
     );
 }
 
+#[test]
+fn a_prompt_that_starts_with_the_prefix_asks_for_changes() {
+    assert_eq!(REVIEW_CHANGES_PREFIX, "Changes after review: ");
+    assert_eq!(
+        decision_of_prompt("Changes after review: rename the handler"),
+        ReviewDecision::Changes
+    );
+    assert_eq!(
+        decision_of_prompt("Changes after review: "),
+        ReviewDecision::Changes
+    );
+}
+
+#[test]
+fn any_other_prompt_supersedes_the_review() {
+    for text in [
+        "Also: Changes after review: rename the handler",
+        "changes after review: rename the handler",
+        "Changes after review:rename the handler",
+        " Changes after review: rename the handler",
+        "",
+    ] {
+        assert_eq!(
+            decision_of_prompt(text),
+            ReviewDecision::Superseded,
+            "{text:?}"
+        );
+    }
+}
+
 /// The tab's load of `review` of `session` in `scope`, showing `content`.
 fn load_of<'a>(
     session: &'a SessionId,

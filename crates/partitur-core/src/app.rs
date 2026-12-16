@@ -74,8 +74,15 @@
 //!    tells whose paths wait for the files port (`path_check`) and what the last answered
 //!    request and a closed connection leave (`after_last_answer`, `after_close`), two rules.
 //!    `prompting` tells whether the instructions are still due, whether the queued prompts are
-//!    held back and what becomes of a prompt at the start of a turn; `choices` tells what
-//!    reapplying a session's recorded model and effort sends and records, which effort a
+//!    held back and what becomes of a prompt at the start of a turn, and builds what goes to an
+//!    agent and the transcript: the content of a prompt (`compose_prompt`), the setup a backend
+//!    session is opened with (`setup_of`), why a session takes no user prompt
+//!    (`prompt_refusal`), the records and the first prompt of a turn, and the notices of a
+//!    closed connection and of a skipped instruction file. How a user's prompt closes an open
+//!    review is `reviews::decision_of_prompt`, the answer to a confirmed report is
+//!    `reported::answer`, and the notice of a switched backend is `configure::switch_notice`,
+//!    for a session that switches as for a child without an agent that moves. `choices` tells
+//!    what reapplying a session's recorded model and effort sends and records, which effort a
 //!    settled model change leaves and whether a refused change settles it.
 //!
 //! The projects, the sessions of every project, the sessions deleted in this process and the
@@ -172,7 +179,7 @@ use crate::archive::Archived;
 use crate::backend::{
     AgentUpdate, ApprovedChild, Backend, BackendError, BackendEvent, ChildOutcome, ConfigCategory,
     ConfigChoice, ConfigOption, Decision, PermissionOption, PromptContent, ProposedChild,
-    SentAttachment, SessionSetup, StopReason, TurnOrigin,
+    SentAttachment, StopReason, TurnOrigin,
 };
 use crate::child_settings::ProposedSettings;
 use crate::clock::Clock;
@@ -187,10 +194,10 @@ use crate::ids::{
     BackendId, BackendInfo, ConfigId, ConfigValueId, PermissionId, PermissionOptionId, ProjectId,
     ProposalId, RepositoryId, RequestId, SessionId,
 };
-use crate::instructions::{SkippedInstruction, inject};
+use crate::instructions::SkippedInstruction;
 use crate::link_opener::LinkOpener;
 use crate::notifier::{NoNotifier, Notifier};
-use crate::orchestrator::{PathDecision, children_started_prompt, is_orchestrator, preamble};
+use crate::orchestrator::{PathDecision, children_started_prompt, is_orchestrator};
 use crate::peers::{session_started_prompt, sibling_note};
 use crate::project::Project;
 use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
@@ -277,7 +284,11 @@ use permissions::{
     allowing_option, own_tool, path_check, verdict,
 };
 use probes::reporting_backend;
-use prompting::{PromptStart, held_back, needs_instructions, prompt_start};
+use prompting::{
+    Composed, InstructionParts, PromptStart, closed_notice, compose_prompt, first_prompt,
+    held_back, needs_instructions, prompt_refusal, prompt_sent, prompt_start, record_first_prompt,
+    setup_of, skipped_notice, user_records,
+};
 use requests::{Opening, Request, Requests, opening};
 pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
 pub use route::resume::RESUME_PROMPT;
@@ -1306,7 +1317,7 @@ impl App {
             session.id.clone(),
             &session.backend,
             &session.cwd,
-            self.setup_of(&session),
+            setup_of(&session, self.sessions.parent_title(&session)),
         )?;
         let id = session.id.clone();
         let project = session.project.clone();
@@ -1565,9 +1576,7 @@ impl App {
 
     /// Starts a turn the user began with `text` and `attachments`, records what was sent as
     /// attachments when `sent` is not empty and closes the session's open question with the
-    /// text. An open review closes too: as [`Changes`](ReviewDecision::Changes) when the text
-    /// starts with [`REVIEW_CHANGES_PREFIX`](reviews::REVIEW_CHANGES_PREFIX), otherwise as
-    /// [`Superseded`](ReviewDecision::Superseded).
+    /// text. An open review closes too, as [`reviews::decision_of_prompt`] says for the text.
     fn start_user_turn(
         &mut self,
         id: &SessionId,
@@ -1575,17 +1584,13 @@ impl App {
         attachments: Vec<PromptContent>,
         sent: &[SentAttachment],
     ) -> Result<(), AppError> {
-        let decision = if text.starts_with(reviews::REVIEW_CHANGES_PREFIX) {
-            ReviewDecision::Changes
-        } else {
-            ReviewDecision::Superseded
-        };
+        let decision = reviews::decision_of_prompt(text);
         self.start_user_turn_closing(id, text, attachments, sent, decision)
     }
 
     /// [`start_user_turn`](Self::start_user_turn) with the session's open review closed as
     /// `decision` by the user, once the backend has taken the command; the review's close is
-    /// recorded before the text.
+    /// recorded before the [records of the user turn](user_records).
     fn start_user_turn_closing(
         &mut self,
         id: &SessionId,
@@ -1594,13 +1599,9 @@ impl App {
         sent: &[SentAttachment],
         decision: ReviewDecision,
     ) -> Result<(), AppError> {
-        let mut records = vec![TranscriptRecord::UserText(text.to_owned())];
-        if !sent.is_empty() {
-            records.push(TranscriptRecord::UserAttachments(sent.to_vec()));
-        }
         self.start_turn(
             id,
-            &records,
+            &user_records(text, sent),
             text.to_owned(),
             attachments,
             TurnOrigin::User,
@@ -1629,27 +1630,21 @@ impl App {
         Ok(self.store.attachment_dir(project, session.clone())?)
     }
 
-    /// Whether the session takes a user prompt now.
+    /// Whether the session takes a user prompt now, as [`prompt_refusal`] tells.
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::UnknownSession`] when no such session exists,
-    /// [`AppError::Archived`] when it is archived, [`AppError::UnknownBackend`] when its
-    /// backend is no longer configured and [`AppError::TurnInProgress`] when it is in a turn.
-    /// An attached session keeps the backend it runs on even when that is no longer
-    /// configured, since its agent still runs with the configuration it started with.
+    /// Returns [`AppError::UnknownSession`] when no such session exists and the refusal
+    /// [`prompt_refusal`] answers otherwise.
     fn check_promptable(&self, id: &SessionId) -> Result<(), AppError> {
         let session = self.session(id)?;
-        if session.archived.is_some() {
-            return Err(AppError::Archived(id.clone()));
-        }
-        if !self.agents.is_attached(id) && !self.is_configured(&session.backend) {
-            return Err(AppError::UnknownBackend(session.backend.clone()));
-        }
-        if self.in_turn(id)? {
-            return Err(AppError::TurnInProgress);
-        }
-        Ok(())
+        let refusal = prompt_refusal(
+            session,
+            self.agents.is_attached(id),
+            |backend| self.is_configured(backend),
+            || self.in_turn(id),
+        );
+        refusal.map_or(Ok(()), Err)
     }
 
     /// Starts a turn of the session with `text` and `attachments`, started by `origin`, and
@@ -1669,11 +1664,11 @@ impl App {
     /// a notice, and the session becomes [`Running`](Status::Running).
     ///
     /// The session's first turn, whatever starts it, records `text` whole as its first prompt,
-    /// together with the skill it starts with. A turn is the first while the session has no
-    /// first prompt and its transcript holds nothing but notices. A session whose transcript
-    /// already has a conversation (one saved before first prompts were kept, or whose first
-    /// prompt was attachments only) keeps an empty first prompt rather than take a prompt from
-    /// the middle of it.
+    /// together with the skill it starts with ([`record_first_prompt`]). A turn is the first
+    /// while the session has no first prompt and its transcript holds nothing but notices
+    /// ([`first_prompt`]). A session whose transcript already has a conversation (one saved
+    /// before first prompts were kept, or whose first prompt was attachments only) keeps an
+    /// empty first prompt rather than take a prompt from the middle of it.
     ///
     /// # Errors
     ///
@@ -1688,8 +1683,7 @@ impl App {
         origin: TurnOrigin,
         closing: Option<Closing>,
     ) -> Result<(), AppError> {
-        let first = self.session(id)?.first_prompt.is_empty() && !self.has_history(id)?;
-        let first_prompt = first.then(|| text.clone());
+        let first = first_prompt(self.session(id)?, &text, || self.has_history(id))?;
         let prompt = QueuedPrompt { text, attachments };
         if needs_instructions(self.session(id)?) {
             self.read_context(id)?;
@@ -1709,17 +1703,12 @@ impl App {
                 Vec::new()
             }
         };
-        if let Some(Closing {
-            by,
-            decider,
-            review,
-        }) = closing
-        {
-            self.close_gate(id, by, decider)?;
-            if let Some(decision) = review {
-                self.close_review(id, decision, decider)?;
+        if let Some(closing) = closing {
+            self.close_gate(id, closing.by, closing.decider)?;
+            if let Some(decision) = closing.review {
+                self.close_review(id, decision, closing.decider)?;
             }
-            if decider == Decider::User {
+            if closing.supersedes() {
                 self.supersede_proposals(id)?;
             }
         }
@@ -1732,13 +1721,10 @@ impl App {
         }
         self.report_skipped(id, skipped)?;
         self.set_status(id.clone(), Status::Running)?;
-        let Some(text) = first_prompt else {
+        let Some(text) = first else {
             return Ok(());
         };
-        self.change_session(id.clone(), |session| {
-            session.skill = split_skill(&text).0;
-            session.first_prompt = text;
-        })
+        self.change_session(id.clone(), |session| record_first_prompt(session, text))
     }
 
     /// Stops the current session's turn.
@@ -2137,8 +2123,7 @@ impl App {
         self.requests.forget(&session);
         self.lapse_permissions(&session)?;
         if notify {
-            let notice =
-                format!("switched to {backend}; the new agent has no memory of earlier turns");
+            let notice = configure::switch_notice(&backend);
             self.apply_update(&session, &TranscriptRecord::Notice(notice))?;
         }
         self.change_session(session.clone(), |switched| switched_to(switched, backend))?;
@@ -2438,12 +2423,7 @@ impl App {
             return;
         };
         self.save_sessions(&project);
-        let answer = if added {
-            reported::RECORDED
-        } else {
-            reported::ALREADY_RECORDED
-        };
-        to.send(Ok(answer.to_owned()));
+        to.send(Ok(reported::answer(added).to_owned()));
     }
 
     /// Saves the session `launch` hands out, selects it and starts it, returning its id and
@@ -2877,7 +2857,7 @@ impl App {
         }
         let request = self.next_request();
         let session = self.session(&id)?;
-        let setup = self.setup_of(session);
+        let setup = setup_of(session, self.sessions.parent_title(session));
         let opening = opening(session);
         match opening {
             Opening::Load(backend_session) => self.backend.load_session(
@@ -2901,24 +2881,6 @@ impl App {
         let kind = opening.request();
         self.requests.sent(request, id, kind);
         Ok(())
-    }
-
-    /// What `session` is opened with: a child's tool instructions are followed by the block
-    /// naming its orchestrator, by title while the orchestrator is known; every other session
-    /// gets its role's tool instructions alone.
-    fn setup_of(&self, session: &Session) -> SessionSetup {
-        let role = session.tool_role();
-        match session.role.parent() {
-            Some(parent) => {
-                let orchestrator = self.session(parent).ok().map(|p| p.title.as_str());
-                let block = crate::orchestrator::child_block(parent, orchestrator);
-                SessionSetup {
-                    role,
-                    instructions: crate::tool_call::session_instructions(role, Some(&block)),
-                }
-            }
-            None => SessionSetup::for_role(role),
-        }
     }
 
     /// Takes the answered `request` off the pending ones and returns what it asked for, or
@@ -3050,7 +3012,7 @@ impl App {
         let restored = self.restored_status(id)?;
         self.agents.closed(id);
         self.lapse_permissions(id)?;
-        let notice = format!("connection to the agent closed: {error}");
+        let notice = closed_notice(error);
         self.apply_update(id, &TranscriptRecord::Notice(notice.clone()))?;
         match after_close(turn_open, restored, self.turns.was_stopped(id)) {
             AfterClose::Unchanged => Ok(()),
@@ -3119,81 +3081,38 @@ impl App {
         self.standing().turn_open(id)
     }
 
-    /// Sends `prompt` to the session's attached backend session, with the instruction chain
-    /// (and an orchestrator's preamble, or a child's title note and the block that names its
-    /// orchestrator, after it) before the text when
-    /// the session has not received it yet, both from the session's latest context. A session
-    /// that received them and whose review mode changed since gets the
-    /// [note of its new mode](reviews::review_note) before the text instead; either way the
-    /// note counts as given. Returns the instruction files that had to be skipped; the caller
-    /// saves the session.
+    /// Sends `prompt` to the session's attached backend session as [`compose_prompt`] composes
+    /// it, from the session's project, its latest context and its parent's title when the
+    /// instructions are due, and marks the [prompt as sent](prompt_sent). Returns the
+    /// instruction files that had to be skipped; the caller saves the session.
     fn send_prompt(
         &mut self,
         id: &SessionId,
         prompt: QueuedPrompt,
     ) -> Result<Vec<SkippedInstruction>, AppError> {
         let session = self.session(id)?;
-        let (text, skipped) = if session.instructions_injected {
-            let text = if session.review_note {
-                format!(
-                    "{}\n\n{}",
-                    reviews::review_note(session.review),
-                    prompt.text
-                )
-            } else {
-                prompt.text
-            };
-            (text, Vec::new())
-        } else {
-            let project = self.project(&session.project)?;
-            let context = self.context_of(id).cloned().unwrap_or_default();
-            let body = match reviews::review_instructions(session.review) {
-                Some(instructions) if !session.role.is_orchestrator() => {
-                    format!("{instructions}\n\n{}", prompt.text)
-                }
-                _ => prompt.text,
-            };
-            let text = if session.role.is_orchestrator() {
-                format!("{}\n\n{body}", preamble(project, &context))
-            } else if let Some(parent) = session.role.parent() {
-                let orchestrator = self.session(parent).ok().map(|p| p.title.as_str());
-                format!(
-                    "{}\n\n{}\n\n{}",
-                    titles::child_title_note(&session.title),
-                    crate::orchestrator::child_block(parent, orchestrator),
-                    body
-                )
-            } else {
-                body
-            };
-            (inject(&context.chain, &text), context.chain.skipped)
-        };
-        let mut content = Vec::new();
-        if !text.is_empty() {
-            content.push(PromptContent::Text(text));
-        }
-        content.extend(prompt.attachments);
+        let Composed { content, skipped } = compose_prompt(session, prompt, || {
+            Ok(InstructionParts {
+                project: self.project(&session.project)?,
+                context: self.context_of(id),
+                parent_title: self.sessions.parent_title(session),
+            })
+        })?;
         self.backend.prompt(id.clone(), content)?;
         self.sessions
-            .update(id, |sent| {
-                sent.instructions_injected = true;
-                sent.review_note = false;
-            })
+            .update(id, prompt_sent)
             .ok_or_else(|| AppError::UnknownSession(id.clone()))?;
         Ok(skipped)
     }
 
+    /// Records a [notice](skipped_notice) for each instruction file in `skipped`, in order.
     fn report_skipped(
         &mut self,
         session: &SessionId,
         skipped: Vec<SkippedInstruction>,
     ) -> Result<(), AppError> {
         for file in skipped {
-            let notice = format!(
-                "instruction file skipped: {}: {}",
-                file.path.display(),
-                file.reason
-            );
+            let notice = skipped_notice(&file);
             self.apply_update(session, &TranscriptRecord::Notice(notice))?;
         }
         Ok(())

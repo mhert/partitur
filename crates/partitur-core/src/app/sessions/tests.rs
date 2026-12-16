@@ -578,6 +578,21 @@ fn an_unknown_session_a_plain_one_and_an_orchestrator_have_no_parent() {
 }
 
 #[test]
+fn a_child_names_the_title_of_its_parent_while_the_parent_is_held() {
+    let project = a_project();
+    let mut root = plain(&project, "root");
+    root.role = Role::Orchestrator;
+    let child = child_of(&project, &root.id, "child");
+    let orphan = child_of(&project, &SessionId::new(), "orphan");
+    let sessions = holding(&[root.clone(), child.clone()]);
+
+    assert_eq!(sessions.parent_title(&child), Some("root"));
+    assert_eq!(sessions.parent_title(&orphan), None);
+    assert_eq!(sessions.parent_title(&root), None);
+    assert_eq!(sessions.parent_title(&plain(&project, "lone")), None);
+}
+
+#[test]
 fn the_children_of_a_session_are_those_it_spawned_in_list_order_without_grandchildren() {
     let project = a_project();
     let root = plain(&project, "root");

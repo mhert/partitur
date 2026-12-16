@@ -1,14 +1,35 @@
-//! When a prompt may go out to a session's agent, as the start of a turn and the sending of the
-//! queued prompts ask it: whether the instructions are still due, [`needs_instructions`],
-//! whether the queued prompts are held back on Partitur's side, [`held_back`], and what becomes
-//! of a prompt at the start of a turn, [`prompt_start`].
+//! What goes out to a session's agent and what a user's prompt records, as the router asks it.
+//!
+//! When a prompt may go out, as the start of a turn and the sending of the queued prompts ask
+//! it: whether the instructions are still due, [`needs_instructions`], whether the queued
+//! prompts are held back on Partitur's side, [`held_back`], and what becomes of a prompt at the
+//! start of a turn, [`prompt_start`].
 //!
 //! The sites keep their own conditions and share only [`held_back`]: the start of a turn also
 //! asks whether the agent is attached, and sending the queued prompts asks nothing else.
 //! Sending after a load asks [`Agents::takes_prompts`](super::agents::Agents::takes_prompts)
 //! first. A model change on its way holds back no prompt at the start of a turn.
+//!
+//! What is sent and recorded: the content of a prompt, [`compose_prompt`], what a sent prompt
+//! marks on the session, [`prompt_sent`], what a backend session is opened with, [`setup_of`],
+//! why a session takes no user prompt, [`prompt_refusal`], the records of a user turn,
+//! [`user_records`], the first prompt of a session, [`first_prompt`] and
+//! [`record_first_prompt`], and the notices of a closed connection, [`closed_notice`], and of a
+//! skipped instruction file, [`skipped_notice`].
 
-use crate::session::Session;
+use super::{AppError, QueuedPrompt};
+use crate::backend::{PromptContent, SentAttachment, SessionSetup};
+use crate::context::SessionContext;
+use crate::ids::BackendId;
+use crate::instructions::{SkippedInstruction, inject};
+use crate::orchestrator::{child_block, preamble};
+use crate::project::Project;
+use crate::record::TranscriptRecord;
+use crate::session::{Session, split_skill};
+use crate::tool_call::session_instructions;
+
+use super::reviews::{review_instructions, review_note};
+use super::titles::child_title_note;
 
 /// Whether the instructions are still due for `session`: they have not been sent to its agent,
 /// so its context is read before its prompt goes out.
@@ -53,6 +74,182 @@ pub(super) fn prompt_start(
             ask_for_session: !attached,
         }
     }
+}
+
+/// What the first prompt of a session is composed with besides its own text
+/// ([`compose_prompt`]).
+pub(super) struct InstructionParts<'a> {
+    /// The session's project, which an orchestrator's preamble describes.
+    pub(super) project: &'a Project,
+    /// The session's latest context; `None` when none was read, which counts as an empty one.
+    pub(super) context: Option<&'a SessionContext>,
+    /// The title of the session's parent, `None` when it has none or it is not known.
+    pub(super) parent_title: Option<&'a str>,
+}
+
+/// What a prompt sends and which instruction files it had to skip ([`compose_prompt`]).
+#[derive(Debug)]
+pub(super) struct Composed {
+    /// The content sent to the agent: the composed text unless it is empty, then the
+    /// attachments in order.
+    pub(super) content: Vec<PromptContent>,
+    /// The instruction files of the context that could not be used; none when the
+    /// instructions were not due.
+    pub(super) skipped: Vec<SkippedInstruction>,
+}
+
+/// What `prompt` sends to the agent of `session`.
+///
+/// When the instructions went out already ([`needs_instructions`]), the text is the prompt's
+/// own, after the [note of the session's review mode](review_note) and a blank line when the
+/// mode changed since (`review_note`), and `parts` is not called. Otherwise `parts` is called
+/// once, and its error is returned; the body is the prompt's text, after the
+/// [review instructions](review_instructions) of the session's mode and a blank line unless
+/// the session is an orchestrator. An orchestrator's text is its [`preamble`], a blank line and
+/// the body; a child's is its [title note](child_title_note), a blank line, the
+/// [block](child_block) that names its parent by `parent_title`, a blank line and the body;
+/// any other session's is the body. The context's instruction files are [put before](inject)
+/// that text, and the files it skipped are returned.
+///
+/// The text is sent unless it is empty, followed by the prompt's attachments in order.
+pub(super) fn compose_prompt<'a>(
+    session: &Session,
+    prompt: QueuedPrompt,
+    parts: impl FnOnce() -> Result<InstructionParts<'a>, AppError>,
+) -> Result<Composed, AppError> {
+    let (text, skipped) = if needs_instructions(session) {
+        let parts = parts()?;
+        let context = parts.context.cloned().unwrap_or_default();
+        let body = match review_instructions(session.review) {
+            Some(instructions) if !session.role.is_orchestrator() => {
+                format!("{instructions}\n\n{}", prompt.text)
+            }
+            _ => prompt.text,
+        };
+        let text = if session.role.is_orchestrator() {
+            format!("{}\n\n{body}", preamble(parts.project, &context))
+        } else if let Some(parent) = session.role.parent() {
+            format!(
+                "{}\n\n{}\n\n{}",
+                child_title_note(&session.title),
+                child_block(parent, parts.parent_title),
+                body
+            )
+        } else {
+            body
+        };
+        (inject(&context.chain, &text), context.chain.skipped)
+    } else {
+        let text = if session.review_note {
+            format!("{}\n\n{}", review_note(session.review), prompt.text)
+        } else {
+            prompt.text
+        };
+        (text, Vec::new())
+    };
+    let mut content = Vec::new();
+    if !text.is_empty() {
+        content.push(PromptContent::Text(text));
+    }
+    content.extend(prompt.attachments);
+    Ok(Composed { content, skipped })
+}
+
+/// Records on `session` that a prompt went out to its agent: the instructions and the note of
+/// its review mode count as given.
+pub(super) fn prompt_sent(session: &mut Session) {
+    session.instructions_injected = true;
+    session.review_note = false;
+}
+
+/// What `session`'s backend session is opened with: a child's tool instructions are followed
+/// by the block naming its parent, by `parent_title` when that is known; every other session
+/// gets its role's tool instructions alone, and `parent_title` is not used.
+pub(super) fn setup_of(session: &Session, parent_title: Option<&str>) -> SessionSetup {
+    let role = session.tool_role();
+    match session.role.parent() {
+        Some(parent) => {
+            let block = child_block(parent, parent_title);
+            SessionSetup {
+                role,
+                instructions: session_instructions(role, Some(&block)),
+            }
+        }
+        None => SessionSetup::for_role(role),
+    }
+}
+
+/// Why `session` takes no user prompt now, `None` when it takes one. The checks run in this
+/// order and the first that fails answers: an archived session is refused
+/// ([`AppError::Archived`]); a session whose agent is not `attached` and whose backend is not
+/// `configured` is refused ([`AppError::UnknownBackend`]), since an attached agent keeps the
+/// configuration it started with; a session `in_turn` is refused
+/// ([`AppError::TurnInProgress`]), and the error `in_turn` returns is answered as it is.
+/// `configured` is called only for a live session whose agent is not attached, `in_turn` only
+/// when the checks before it pass.
+pub(super) fn prompt_refusal(
+    session: &Session,
+    attached: bool,
+    configured: impl FnOnce(&BackendId) -> bool,
+    in_turn: impl FnOnce() -> Result<bool, AppError>,
+) -> Option<AppError> {
+    if session.archived.is_some() {
+        return Some(AppError::Archived(session.id.clone()));
+    }
+    if !attached && !configured(&session.backend) {
+        return Some(AppError::UnknownBackend(session.backend.clone()));
+    }
+    match in_turn() {
+        Ok(true) => Some(AppError::TurnInProgress),
+        Ok(false) => None,
+        Err(error) => Some(error),
+    }
+}
+
+/// What the transcript records of a turn the user began with `text`: the text, then what was
+/// `sent` as attachments when that is not empty.
+pub(super) fn user_records(text: &str, sent: &[SentAttachment]) -> Vec<TranscriptRecord> {
+    let mut records = vec![TranscriptRecord::UserText(text.to_owned())];
+    if !sent.is_empty() {
+        records.push(TranscriptRecord::UserAttachments(sent.to_vec()));
+    }
+    records
+}
+
+/// The first prompt a turn started with `text` gives `session`: `text` when the turn is its
+/// first, `None` otherwise. A turn is the first while the session has no first prompt and
+/// `has_history` says its transcript holds nothing but notices; `has_history` is called only
+/// for a session without a first prompt, and its error is returned.
+pub(super) fn first_prompt(
+    session: &Session,
+    text: &str,
+    has_history: impl FnOnce() -> Result<bool, AppError>,
+) -> Result<Option<String>, AppError> {
+    let first = session.first_prompt.is_empty() && !has_history()?;
+    Ok(first.then(|| text.to_owned()))
+}
+
+/// Keeps `text` whole as `session`'s first prompt, with the [skill](split_skill) it starts
+/// with; the title is left alone.
+pub(super) fn record_first_prompt(session: &mut Session, text: String) {
+    session.skill = split_skill(&text).0;
+    session.first_prompt = text;
+}
+
+/// The notice of a connection to the agent that closed with `error`, which is also the failure
+/// a child in a turn reports: `connection to the agent closed: <error>`.
+pub(super) fn closed_notice(error: &str) -> String {
+    format!("connection to the agent closed: {error}")
+}
+
+/// The notice of an instruction file that had to be skipped:
+/// `instruction file skipped: <path>: <reason>`.
+pub(super) fn skipped_notice(file: &SkippedInstruction) -> String {
+    format!(
+        "instruction file skipped: {}: {}",
+        file.path.display(),
+        file.reason
+    )
 }
 
 #[cfg(test)]

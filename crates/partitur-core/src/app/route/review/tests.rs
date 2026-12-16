@@ -1654,6 +1654,23 @@ mod deciding {
     }
 
     #[test]
+    fn a_prompt_with_the_prefix_after_its_start_closes_as_superseded() {
+        let mut family = family();
+        let session = waiting(&mut family);
+
+        family
+            .fixture
+            .app
+            .submit_prompt("Also: Changes after review: rename the handler")
+            .unwrap();
+
+        assert_eq!(
+            decisions(&family, &session),
+            [(ReviewDecision::Superseded, Decider::User)]
+        );
+    }
+
+    #[test]
     fn open_review_parks_generated_prompts() {
         let mut family = family();
         let child = family.child.clone();

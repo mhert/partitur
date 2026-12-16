@@ -46,3 +46,28 @@ fn the_workflow_records_among_other_updates_are_folded_in_order_with_their_times
     assert_eq!(view.updated_at, 20);
     assert_eq!(view.gate.map(|gate| gate.since), Some(20));
 }
+
+#[test]
+fn a_close_by_the_user_supersedes_the_proposals() {
+    for by in [GateCloser::Prompt, GateCloser::Approve] {
+        for review in [None, Some(ReviewDecision::Changes)] {
+            let user = Closing {
+                by,
+                decider: Decider::User,
+                review,
+            };
+            assert!(user.supersedes(), "{user:?}");
+        }
+    }
+}
+
+#[test]
+fn a_close_by_an_orchestrator_supersedes_nothing() {
+    let orchestrator = Closing {
+        by: GateCloser::Prompt,
+        decider: Decider::Orchestrator,
+        review: Some(ReviewDecision::Superseded),
+    };
+
+    assert!(!orchestrator.supersedes());
+}

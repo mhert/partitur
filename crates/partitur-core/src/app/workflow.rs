@@ -20,6 +20,14 @@ pub(crate) struct Closing {
     pub review: Option<ReviewDecision>,
 }
 
+impl Closing {
+    /// Whether the close supersedes the session's undecided proposals: it does when the user
+    /// closes, not when an orchestrator does.
+    pub(super) fn supersedes(self) -> bool {
+        self.decider == Decider::User
+    }
+}
+
 /// The workflow view rebuilt from the workflow records among `updates`, each folded in, in
 /// order, with the time it was recorded; `None` when `updates` hold no workflow record.
 pub(super) fn rebuilt(updates: &[TranscriptRecord]) -> Option<WorkflowStatus> {

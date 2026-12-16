@@ -449,3 +449,9 @@ fn several_reports_wait_each_for_its_own_request() {
     assert_eq!(second_reply.answers(), [Ok("probe".to_owned())]);
     assert_eq!(first_reply.answers(), [Ok("probe".to_owned())]);
 }
+
+#[test]
+fn a_report_added_is_answered_as_recorded_and_a_repeat_as_recorded_already() {
+    assert_eq!(answer(true), "recorded");
+    assert_eq!(answer(false), "already recorded");
+}

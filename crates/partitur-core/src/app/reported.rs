@@ -23,7 +23,7 @@
 //! the id of each request from [`Ids`] and returns the request as a [`GitAsk`], which the router
 //! queues; a request the port refused is handed back through [`WorkspaceReports::refused`].
 //! Taking git's answers in returns a refusal to send, or the confirmed report, which the router
-//! records on the session with the time and answers.
+//! records on the session with the time and answers as [`answer`] says.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -40,10 +40,10 @@ use crate::session::{Scope, Session};
 use crate::tool_call::{ToolAnswer, ToolReply};
 
 /// The answer to a report that was recorded.
-pub(super) const RECORDED: &str = "recorded";
+const RECORDED: &str = "recorded";
 
 /// The answer to a report that repeats one already recorded.
-pub(super) const ALREADY_RECORDED: &str = "already recorded";
+const ALREADY_RECORDED: &str = "already recorded";
 
 /// The answer to a report with a blank branch.
 const NO_BRANCH_GIVEN: &str = "report_workspace needs a branch";
@@ -266,6 +266,12 @@ fn confirmed(
 /// checkout, which git lists first.
 fn listed(index: usize, path: &Path) -> Option<PathBuf> {
     (index > 0).then(|| path.to_path_buf())
+}
+
+/// The answer to a confirmed report: [`RECORDED`] when it was `added` to the session,
+/// [`ALREADY_RECORDED`] when the session kept it already.
+pub(super) fn answer(added: bool) -> &'static str {
+    if added { RECORDED } else { ALREADY_RECORDED }
 }
 
 #[cfg(test)]

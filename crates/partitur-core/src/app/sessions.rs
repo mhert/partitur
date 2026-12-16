@@ -8,14 +8,15 @@
 //! a change by that id through the index ([`Sessions::get`], [`Sessions::update`],
 //! [`Sessions::archive`], [`Sessions::project`], [`Sessions::update_project`],
 //! [`Sessions::open_project`], [`Sessions::reopen`], [`Sessions::deselect_in`],
-//! [`Sessions::heal_marks`], [`Sessions::recorded`] and [`Sessions::parent_of`]) reaches the
-//! first entry only and leaves the later copies as loaded. [`Sessions::all`], [`Sessions::of`],
-//! [`Sessions::of_without`], [`Sessions::live`], [`Sessions::children`], [`Sessions::family`]
-//! and [`Sessions::projects`] still list every copy, and [`Sessions::forget`] removes every
-//! copy of an id. [`Sessions::shows_any`] looks up no entry, only the selected id. No project
-//! or session leaves here to be changed: a change goes through [`Sessions::update_project`] or
-//! [`Sessions::update`], the latter naming the project of the changed session so the caller can
-//! save its list. The repository does not save.
+//! [`Sessions::heal_marks`], [`Sessions::recorded`], [`Sessions::parent_of`] and
+//! [`Sessions::parent_title`]) reaches the first entry only and leaves the later copies as
+//! loaded. [`Sessions::all`], [`Sessions::of`], [`Sessions::of_without`], [`Sessions::live`],
+//! [`Sessions::children`], [`Sessions::family`] and [`Sessions::projects`] still list every
+//! copy, and [`Sessions::forget`] removes every copy of an id. [`Sessions::shows_any`] looks up
+//! no entry, only the selected id. No project or session leaves here to be changed: a change
+//! goes through [`Sessions::update_project`] or [`Sessions::update`], the latter naming the
+//! project of the changed session so the caller can save its list. The repository does not
+//! save.
 //!
 //! The sessions deleted in this process, and the warm sessions discarded, stay known as
 //! deleted, so whatever arrives for them late is refused.
@@ -188,6 +189,13 @@ impl Sessions {
     /// parent, a plain session or an orchestrator.
     pub(super) fn parent_of(&self, session: &SessionId) -> Option<&SessionId> {
         self.get(session)?.role.parent()
+    }
+
+    /// The title of `session`'s parent; `None` for a session without a parent and for one whose
+    /// parent is not held.
+    pub(super) fn parent_title(&self, session: &Session) -> Option<&str> {
+        let parent = session.role.parent()?;
+        self.get(parent).map(|parent| parent.title.as_str())
     }
 
     /// `id` and every session below it, `id` first, then each child with its own family,

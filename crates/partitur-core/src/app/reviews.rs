@@ -25,6 +25,17 @@ use crate::workflow::Decider;
 /// starts with it closes the open review as [`ReviewDecision::Changes`].
 pub const REVIEW_CHANGES_PREFIX: &str = "Changes after review: ";
 
+/// How the user's prompt `text` closes the session's open review: as
+/// [`Changes`](ReviewDecision::Changes) when it starts with [`REVIEW_CHANGES_PREFIX`], exactly
+/// as written, otherwise as [`Superseded`](ReviewDecision::Superseded).
+pub(super) fn decision_of_prompt(text: &str) -> ReviewDecision {
+    if text.starts_with(REVIEW_CHANGES_PREFIX) {
+        ReviewDecision::Changes
+    } else {
+        ReviewDecision::Superseded
+    }
+}
+
 /// The prompt that approving a review sends the agent as the user's message.
 pub const REVIEW_APPROVED: &str = "Review approved. Continue.";
 
