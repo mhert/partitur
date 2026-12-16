@@ -338,3 +338,46 @@ fn the_pending_order_is_the_order_the_transcript_holds_its_pending_proposals_in(
     assert!(pending_order(Some(&Transcript::default())).is_empty());
     assert!(pending_order(None).is_empty());
 }
+
+/// A loaded transcript holding the proposal `split` of one child and the settings proposal
+/// `configure` for `child`, both undecided.
+fn holding_both(split: &ProposalId, configure: &ProposalId, child: &SessionId) -> Transcript {
+    Transcript::from_updates(&[
+        TranscriptRecord::ChildrenProposed {
+            id: split.clone(),
+            children: vec![self::child("api", "fix it")],
+        },
+        TranscriptRecord::SettingsProposed {
+            id: configure.clone(),
+            children: vec![settings(child)],
+        },
+    ])
+}
+
+#[test]
+fn a_proposal_of_either_kind_is_undecided_in_the_transcript_that_holds_it() {
+    let (split, configure, child) = (ProposalId::new(), ProposalId::new(), SessionId::new());
+    let transcript = holding_both(&split, &configure, &child);
+
+    assert!(is_pending_in(Some(&transcript), &split));
+    assert!(is_pending_in(Some(&transcript), &configure));
+    assert!(!is_pending_in(Some(&transcript), &ProposalId::new()));
+    assert!(!is_pending_in(None, &split));
+}
+
+#[test]
+fn a_settings_proposal_is_found_with_its_rows_and_another_is_unknown() {
+    let (split, configure, child) = (ProposalId::new(), ProposalId::new(), SessionId::new());
+    let transcript = holding_both(&split, &configure, &child);
+
+    assert_eq!(
+        settings_proposal(Some(&transcript), &configure).unwrap(),
+        [settings(&child)]
+    );
+    for (transcript, proposal) in [(Some(&transcript), &split), (None, &configure)] {
+        assert!(matches!(
+            settings_proposal(transcript, proposal),
+            Err(AppError::UnknownProposal(id)) if id == *proposal
+        ));
+    }
+}

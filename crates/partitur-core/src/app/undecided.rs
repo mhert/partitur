@@ -5,11 +5,13 @@
 //! A proposal leaves when it is [decided](Undecided::decided) or, a proposal of children only,
 //! [superseded](Undecided::superseded); a settings proposal is never superseded. A session this
 //! component holds nothing for has no undecided proposal. The order a loaded transcript holds
-//! its pending proposals in is [`pending_order`]. Kept in memory only: a restart finds
-//! them again in the transcripts.
+//! its pending proposals in is [`pending_order`], whether it holds one undecided is
+//! [`is_pending_in`], and the settings of an undecided settings proposal
+//! [`settings_proposal`]. Kept in memory only: a restart finds them again in the transcripts.
 
 use std::collections::HashMap;
 
+use super::AppError;
 use crate::backend::ProposedChild;
 use crate::child_settings::ProposedSettings;
 use crate::ids::{ProposalId, SessionId};
@@ -146,6 +148,30 @@ pub(super) fn pending_order(transcript: Option<&Transcript>) -> Vec<&ProposalId>
     transcript.map_or_else(Vec::new, |transcript| {
         transcript.pending_proposals().map(|(id, _)| id).collect()
     })
+}
+
+/// Whether `transcript`, a session's loaded history, holds `proposal` undecided, of children or
+/// of settings; `false` without a transcript.
+pub(super) fn is_pending_in(transcript: Option<&Transcript>, proposal: &ProposalId) -> bool {
+    transcript.is_some_and(|transcript| {
+        transcript.pending_proposal(proposal).is_some()
+            || transcript.pending_settings_proposal(proposal).is_some()
+    })
+}
+
+/// The settings `transcript`, a session's loaded history, holds undecided under `proposal`.
+///
+/// # Errors
+///
+/// Returns [`AppError::UnknownProposal`] when there is no transcript or it holds no undecided
+/// settings proposal `proposal`.
+pub(super) fn settings_proposal<'a>(
+    transcript: Option<&'a Transcript>,
+    proposal: &ProposalId,
+) -> Result<&'a [ProposedSettings], AppError> {
+    transcript
+        .and_then(|transcript| transcript.pending_settings_proposal(proposal))
+        .ok_or_else(|| AppError::UnknownProposal(proposal.clone()))
 }
 
 /// Takes `proposal` of `session` off `table`, and the session with it once it has no proposal

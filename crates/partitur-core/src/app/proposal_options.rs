@@ -25,8 +25,9 @@
 //! A proposal may not suggest what the rules of its project refuse, as
 //! [`ProposalRules::refusal`] tells, a model matched through the models its backend reported
 //! within the last day ([`ProposalQuery::refused_suggestion`]); of a call's children the first
-//! refused one tells why ([`ProposalQuery::refused_children`]). Each session's proposal tools
-//! carry the note of what its project allows them to suggest ([`tool_notes`]).
+//! refused one tells why ([`ProposalQuery::refused_children`]), and of the settings proposed for
+//! an orchestrator's children too ([`ProposalQuery::refused_settings`]). Each session's proposal
+//! tools carry the note of what its project allows them to suggest ([`tool_notes`]).
 //!
 //! Each is a pure query of [`ProposalQuery`] over shared references to the sessions, the
 //! settings and the probes; the time the cached lists are checked against arrives as a value.
@@ -37,9 +38,10 @@ use std::collections::HashMap;
 use crate::app::probes::Probes;
 use crate::app::sessions::Sessions;
 use crate::app::settings::Settings;
+use crate::app::tools::suggestion_backend;
 use crate::app::{AppError, ChildChoice};
 use crate::backend::{ConfigChoice, ProposedChild};
-use crate::child_settings::ChildSettings;
+use crate::child_settings::{ChildSettings, ProposedSettings};
 use crate::ids::{BackendId, ConfigValueId, ProjectId, SessionId};
 use crate::proposal_settings::{
     Inherited, ProposalOptions, ProposalRules, StartSettings, Suggested, configured_backend,
@@ -417,6 +419,28 @@ impl<'a> ProposalQuery<'a> {
         Ok(children
             .iter()
             .find_map(|child| self.refused_suggestion(project, &default, &child.suggested)))
+    }
+
+    /// Why the settings `children` proposed in `project` are refused: the first refusal of a
+    /// child's suggestions by the rules of the project, the model checked against the backend
+    /// suggested, else the child's own ([`suggestion_backend`]); `None` when every child's may
+    /// be proposed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when a child reached does not exist.
+    pub(super) fn refused_settings(
+        &self,
+        project: &ProjectId,
+        children: &[ProposedSettings],
+    ) -> Result<Option<String>, AppError> {
+        for settings in children {
+            let backend = suggestion_backend(self.session(&settings.child)?);
+            if let Some(refusal) = self.refused_suggestion(project, backend, &settings.suggested) {
+                return Ok(Some(refusal));
+            }
+        }
+        Ok(None)
     }
 
     /// The backend a row of `session` that suggests `suggested` starts on.

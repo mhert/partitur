@@ -7,7 +7,8 @@
 //! on. It shows the sheet with the repositories that are busy. For the removal after a delete
 //! it hands in who works in or on what now and which repositories are busy, queues each fresh
 //! reading holding its repository and each removal with the repositories it changes, hands
-//! what the port refused back, and makes the errors that report what was kept or failed.
+//! what the port refused back, and makes the errors of a removal asked, while `removal_report`
+//! tells what a removal that ran or was refused reports.
 //!
 //! [`Workspaces`]: crate::app::workspaces::Workspaces
 
@@ -15,13 +16,13 @@ use crate::GitEvent;
 use crate::app::git_queue::GitQueue;
 use crate::app::workspace::{Planned, Undo};
 use crate::app::workspaces::sheet::line;
-use crate::app::workspaces::{Confirmed, RemovalRead, Removals};
+use crate::app::workspaces::{Confirmed, RemovalRead, Removals, removal_report};
 use crate::app::{App, AppError};
 use crate::files::{FilesAnswer, FilesError, FilesRequestId};
 use crate::git::Head;
 use crate::ids::{ProjectId, SessionId};
 use crate::project::Repository;
-use crate::session::{Session, Workspace};
+use crate::session::Workspace;
 use crate::view_model::CleanupView;
 
 impl App {
@@ -41,12 +42,7 @@ impl App {
             if let Ok(member) = self.session(member)
                 && let Ok(project) = self.project(&member.project)
             {
-                let outsiders: Vec<&Session> = self
-                    .sessions
-                    .all()
-                    .iter()
-                    .filter(|other| other.project == member.project && !family.contains(&other.id))
-                    .collect();
+                let outsiders = self.sessions.of_without(&member.project, &family);
                 lines.extend(line(project, member, &outsiders));
             }
         }
@@ -138,9 +134,10 @@ impl App {
         };
         let RemovalRead {
             repository,
-            mut kept,
+            kept,
             run,
         } = read;
+        let mut refused = None;
         if let Some(run) = run {
             let repositories = GitQueue::changed_by(&run.steps);
             match self.git.run(run.request, run.steps.clone()) {
@@ -148,21 +145,11 @@ impl App {
                 Err(error) => {
                     self.workspaces.run_refused(&run);
                     self.ids.forget_git(run.request);
-                    if kept.is_empty() {
-                        return Err(AppError::Cleanup { repository, error });
-                    }
-                    kept.push(format!("nothing else was removed: {error}"));
+                    refused = Some(error);
                 }
             }
         }
-        if kept.is_empty() {
-            Ok(())
-        } else {
-            Err(AppError::CleanupKept {
-                repository,
-                reason: kept.join("; "),
-            })
-        }
+        removal_report(repository, kept, refused)
     }
 
     /// Takes the outcome of a removal; one nothing waits for, or one that ran, changes

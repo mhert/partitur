@@ -1114,3 +1114,81 @@ fn proposed(suggested: Suggested) -> ProposedChild {
         suggested,
     }
 }
+
+// refused_settings
+
+/// A settings proposal for `child` that suggests `suggested`.
+fn settings_for(
+    child: &SessionId,
+    suggested: Suggested,
+) -> crate::child_settings::ProposedSettings {
+    crate::child_settings::ProposedSettings {
+        child: child.clone(),
+        suggested,
+    }
+}
+
+#[test]
+fn the_first_refused_settings_name_the_refusal() {
+    let mut world = World::new();
+    world.rules(None, Some(&["claude/sonnet"]));
+    let (first, second, third) = (
+        world.add("claude", None, None),
+        world.add("claude", None, None),
+        world.add("claude", None, None),
+    );
+    let children = [
+        settings_for(&first, wish(None, Some("sonnet"), None)),
+        settings_for(&second, wish(None, Some("opus"), None)),
+        settings_for(&third, wish(None, Some("haiku"), None)),
+    ];
+
+    let refusal = world.query().refused_settings(&world.project.id, &children);
+
+    assert_eq!(
+        refusal.unwrap(),
+        Some("model \"opus\" is not allowed for claude in this project; allowed: sonnet".into())
+    );
+}
+
+#[test]
+fn settings_are_checked_against_the_backend_the_child_runs_once_its_pending_change_applies() {
+    let mut world = World::new();
+    world.rules(None, Some(&["codex/fast"]));
+    let child = world.add("claude", None, None);
+    world.sessions.update(&child, |pending| {
+        pending.pending_settings = Some(crate::child_settings::ChildSettings {
+            backend: backend_id("codex"),
+            model: None,
+            effort: None,
+            review: ReviewMode::None,
+        });
+    });
+
+    let fits = world.query().refused_settings(
+        &world.project.id,
+        &[settings_for(&child, wish(None, Some("fast"), None))],
+    );
+
+    assert_eq!(fits.unwrap(), None);
+}
+
+#[test]
+fn an_unknown_child_fails_unless_an_earlier_one_was_refused() {
+    let mut world = World::new();
+    world.rules(None, Some(&["claude/sonnet"]));
+    let known = world.add("claude", None, None);
+    let gone = SessionId::new();
+    let refused = settings_for(&known, wish(None, Some("opus"), None));
+    let unknown_child = settings_for(&gone, wish(None, None, None));
+
+    let first_refused = world
+        .query()
+        .refused_settings(&world.project.id, &[refused.clone(), unknown_child.clone()]);
+    let first_unknown = world
+        .query()
+        .refused_settings(&world.project.id, &[unknown_child, refused]);
+
+    assert!(first_refused.unwrap().is_some());
+    unknown(first_unknown, &gone);
+}

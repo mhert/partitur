@@ -1,15 +1,13 @@
-//! Routes the Env tab's Git card of [`EnvCards`]: records whether the tab is open, finds the
-//! session to read, queues the reading the component hands out at the git port, hands a reading
-//! the port refused back with the reason, and passes git's answer on. What the answer found that
-//! the session keeps is saved through `keep_folder` and `remember_branch` of `app.rs`, in that
-//! order.
+//! Routes the Env tab's Git card of [`EnvCards`]: records whether the tab is open, asks
+//! `env_cards::target` for the session to read, queues the reading the component hands out at
+//! the git port, hands a reading the port refused back with the reason, and passes git's answer
+//! on. What the answer found that the session keeps is saved through `keep_folder` and
+//! `remember_branch` of `app.rs`, in that order.
 //!
 //! [`EnvCards`]: crate::app::env_cards::EnvCards
 
-use std::path::PathBuf;
-
 use crate::GitEvent;
-use crate::app::App;
+use crate::app::{App, env_cards};
 use crate::git_card::LiveGit;
 use crate::ids::SessionId;
 
@@ -33,7 +31,7 @@ impl App {
     /// runs in a repository; does nothing otherwise. The card shows it checking until the
     /// answer arrives, or failed with the reason when the git port cannot queue it.
     pub fn check_env_git(&mut self) {
-        let Some((session, repository, folder)) = self.env_target() else {
+        let Some((session, repository, folder)) = env_cards::target(&self.sessions) else {
             return;
         };
         let ask = self
@@ -48,22 +46,10 @@ impl App {
         }
     }
 
-    /// The current session, its repository's path and its folder, when it is live and runs in
-    /// a repository the project still has.
-    fn env_target(&self) -> Option<(SessionId, PathBuf, PathBuf)> {
-        let session = self.session(self.sessions.current()?).ok()?;
-        if session.archived.is_some() {
-            return None;
-        }
-        let project = self.project(&session.project).ok()?;
-        let found = project.repository_of(&session.scope)?;
-        Some((session.id.clone(), found.path.clone(), session.cwd.clone()))
-    }
-
     /// Reads the current session again when the Env tab is open on it, as after a turn of
     /// `session` ended, however it ended.
     pub(in crate::app) fn recheck_env_git(&mut self, session: &SessionId) {
-        if self.env_cards.is_open() && self.sessions.current() == Some(session) {
+        if self.env_cards.rechecks_after_turn(&self.sessions, session) {
             self.check_env_git();
         }
     }

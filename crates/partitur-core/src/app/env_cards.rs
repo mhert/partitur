@@ -30,6 +30,18 @@ use crate::ids::{GitRequestId, SessionId};
 #[cfg(test)]
 mod tests;
 
+/// What the card reads: the session `sessions` shows, its repository's path and its folder, when
+/// the session is live and runs in a repository its project still has.
+pub(super) fn target(sessions: &Sessions) -> Option<(SessionId, PathBuf, PathBuf)> {
+    let session = sessions.get(sessions.current()?)?;
+    if session.archived.is_some() {
+        return None;
+    }
+    let project = sessions.project(&session.project)?;
+    let found = project.repository_of(&session.scope)?;
+    Some((session.id.clone(), found.path.clone(), session.cwd.clone()))
+}
+
 /// What a session's latest reading found that the session keeps: the folder as git resolved
 /// it when the worktree was found, and the branch when the reading found one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +97,12 @@ impl EnvCards {
     /// session `sessions` shows is of the family and the Env tab is showing.
     pub(super) fn rechecks_on_restore(&self, sessions: &Sessions, family: &[SessionId]) -> bool {
         self.open && sessions.shows_any(family)
+    }
+
+    /// Whether the end of a turn of `session` reads git again for its card: only when
+    /// `sessions` shows `session` and the Env tab is showing.
+    pub(super) fn rechecks_after_turn(&self, sessions: &Sessions, session: &SessionId) -> bool {
+        self.is_open() && sessions.is_current(session)
     }
 
     /// Returns a reading of `session`, which works in `folder` of `repository`, under a new

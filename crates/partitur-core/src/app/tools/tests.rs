@@ -983,3 +983,72 @@ fn a_suggestion_is_checked_against_the_pending_backend_else_the_childs_own() {
     });
     assert_eq!(suggestion_backend(&child), &backend_id("codex"));
 }
+
+#[test]
+fn a_call_that_is_not_refused_waits_for_the_transcript_it_reads() {
+    let mut world = World::default();
+    let parent = world.orchestrator();
+    let child = world.child_of(&parent);
+
+    assert_eq!(
+        world.query().waits_for(&parent, &get_result_of(&child)),
+        Some(child.clone())
+    );
+    world.load(&child);
+    assert_eq!(
+        world.query().waits_for(&parent, &get_result_of(&child)),
+        None
+    );
+}
+
+#[test]
+fn a_refused_call_waits_for_no_transcript() {
+    let mut world = World::default();
+    let plain = world.add(Role::Plain, true);
+    let child = world.child_of(&plain);
+
+    assert!(
+        world
+            .query()
+            .unloaded_for(&plain, &get_result_of(&child))
+            .is_some()
+    );
+    assert_eq!(
+        world.query().waits_for(&plain, &get_result_of(&child)),
+        None
+    );
+}
+
+#[test]
+fn a_child_in_a_turn_works_and_its_queue_is_not_asked_about() {
+    assert!(child_works(|| Ok(true), || panic!("asked")).unwrap());
+}
+
+#[test]
+fn a_child_with_a_prompt_that_has_not_gone_out_works() {
+    assert!(child_works(|| Ok(false), || true).unwrap());
+    assert!(!child_works(|| Ok(false), || false).unwrap());
+}
+
+#[test]
+fn a_child_whose_turn_cannot_be_told_fails() {
+    let gone = SessionId::new();
+
+    let works = child_works(|| Err(AppError::UnknownSession(gone.clone())), || true);
+
+    assert!(matches!(works, Err(AppError::UnknownSession(id)) if id == gone));
+}
+
+#[test]
+fn a_blank_prompt_to_a_child_is_refused_unless_it_comes_with_an_approval() {
+    assert_eq!(
+        blank_prompt_refusal(" \n", None),
+        Some(SEND_TO_CHILD_NEEDS_PROMPT)
+    );
+    assert_eq!(
+        blank_prompt_refusal("", Some(GateDecision::Changes)),
+        Some(SEND_TO_CHILD_NEEDS_PROMPT)
+    );
+    assert_eq!(blank_prompt_refusal(" ", Some(GateDecision::Approve)), None);
+    assert_eq!(blank_prompt_refusal("Go on", None), None);
+}

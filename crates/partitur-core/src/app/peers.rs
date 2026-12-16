@@ -17,25 +17,28 @@
 //! The handlers of the tools are in `route/peers.rs`; this file holds [`PeerRead`], the error
 //! results and the pure functions they use: which session may be read ([`readable`]), what a
 //! read answers ([`page_answer`], [`read_answer`]), the repository a proposed session works in
-//! ([`proposed_repository`]), the lines of `list_sessions` ([`sessions_list`]), how many rows
-//! an approval of a proposer's proposal may have ([`check_rows`]) and how the sessions an
-//! approval starts begin, as children or as siblings ([`approved_as`]): their parent, first
-//! prompt and skill, and the prompt that wakes the proposer.
+//! ([`proposed_repository`]), the child a call proposes ([`proposed_session`]), the lines of
+//! `list_sessions` ([`sessions_list`]), how many rows an approval of a proposer's proposal may
+//! have ([`check_rows`]) and how the sessions an approval starts begin, as children or as
+//! siblings ([`approved_as`]): their parent, first prompt and skill, and the prompt that wakes
+//! the proposer.
 
 use std::sync::Arc;
 
 use super::AppError;
 use super::generated::Generated;
 use super::sessions::Sessions;
-use crate::backend::ApprovedChild;
+use super::titles::clean_title;
+use crate::backend::{ApprovedChild, ProposedChild};
 use crate::ids::{ProjectId, RepositoryId, SessionId};
 use crate::orchestrator::{children_started_prompt, orchestrated_repositories};
 use crate::peers::{
     not_in_project, pages, read_page, session_line, session_started_prompt, sibling_note,
 };
 use crate::project::Project;
+use crate::proposal_settings::Suggested;
 use crate::record::TranscriptRecord;
-use crate::session::{Scope, Session, split_skill};
+use crate::session::{Scope, Session, TitleSource, split_skill};
 use crate::store::StoreError;
 use crate::tool_call::{ToolAnswer, ToolReply};
 use crate::transcript::Transcript;
@@ -138,6 +141,27 @@ pub(super) fn proposed_repository(
             .first()
             .map(|repository| repository.id.clone())
             .ok_or(NO_REPOSITORY),
+    }
+}
+
+/// The child a `propose_session` call proposes: it works in `repository`, starts with `prompt`
+/// from `base`, suggests `suggested` and is titled `title` cleaned ([`clean_title`]), as
+/// [given](TitleSource::Given). `checked_children` sets the title source again from the title,
+/// a blank one becoming derived.
+pub(super) fn proposed_session(
+    repository: RepositoryId,
+    title: &str,
+    prompt: String,
+    base: Option<String>,
+    suggested: Suggested,
+) -> ProposedChild {
+    ProposedChild {
+        repository,
+        prompt,
+        title: clean_title(title),
+        title_source: TitleSource::Given,
+        base,
+        suggested,
     }
 }
 

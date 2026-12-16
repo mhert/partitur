@@ -30,6 +30,23 @@ fn the_instructions_are_due_until_they_were_sent() {
 }
 
 #[test]
+fn a_prompt_with_the_instructions_due_awaits_the_context_the_contexts_await() {
+    assert!(awaits_context(Some(&session(false)), || true));
+    assert!(!awaits_context(Some(&session(false)), || false));
+}
+
+#[test]
+fn a_prompt_whose_instructions_went_out_awaits_no_context_and_asks_for_none() {
+    assert!(!awaits_context(Some(&session(true)), || panic!("asked")));
+}
+
+#[test]
+fn a_session_not_found_counts_as_one_whose_instructions_are_due() {
+    assert!(awaits_context(None, || true));
+    assert!(!awaits_context(None, || false));
+}
+
+#[test]
 fn a_loading_transcript_holds_the_prompts_back_without_asking_for_the_context() {
     let asked = Cell::new(false);
 

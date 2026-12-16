@@ -54,11 +54,9 @@ impl App {
         // the new warm-up is reported, in the draft.
         drop(self.discard_draft());
         let newest = newest(self.sessions.all(), &project);
-        let seed = Seed {
-            default_backend: self.settings.default_backend(),
-            newest,
-            newest_configured: newest.is_some_and(|newest| self.is_configured(&newest.backend)),
-        };
+        let seed = Seed::of(self.settings.default_backend(), newest, |backend| {
+            self.is_configured(backend)
+        });
         let warm = self.draft.open(project, scope, place, &seed, &mut self.ids);
         self.warm_up(&warm);
         Ok(())

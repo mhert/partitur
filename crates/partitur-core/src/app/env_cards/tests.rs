@@ -288,3 +288,73 @@ fn an_answer_of_another_kind_fails_the_reading() {
         (unexpected, None)
     );
 }
+
+/// The sessions of a project whose root is the repository `/work/shop`, holding `session` as
+/// it is given, with `session` selected.
+fn showing(mut session: crate::session::Session) -> Sessions {
+    let mut project = crate::app::test_support::project_at("/work/shop", "shop");
+    project.repositories.push(crate::project::Repository {
+        id: crate::app::test_support::repository("shop"),
+        path: PathBuf::from("/work/shop"),
+        name: "shop".into(),
+        instruction_files: Vec::new(),
+        is_root: true,
+    });
+    session.project = project.id.clone();
+    session.cwd = PathBuf::from("/work/shop");
+    let mut sessions = Sessions::default();
+    sessions.add_project(project);
+    sessions.select(Some(session.id.clone()));
+    sessions.add(session);
+    sessions
+}
+
+/// A session of no project yet, as [`showing`] places it.
+fn a_session() -> crate::session::Session {
+    let project = crate::app::test_support::project_at("/elsewhere", "elsewhere");
+    crate::app::test_support::stored_session(&project, "shown", 1)
+}
+
+#[test]
+fn the_card_reads_the_shown_live_session_in_its_repository() {
+    let session = a_session();
+    let id = session.id.clone();
+
+    assert_eq!(
+        target(&showing(session)),
+        Some((id, PathBuf::from("/work/shop"), PathBuf::from("/work/shop")))
+    );
+}
+
+#[test]
+fn the_card_reads_no_archived_session() {
+    let mut session = a_session();
+    session.archived = Some(crate::archive::Archived { at: 5 });
+
+    assert_eq!(target(&showing(session)), None);
+}
+
+#[test]
+fn the_card_reads_nothing_without_a_shown_session_or_a_repository() {
+    let mut sessions = showing(a_session());
+    sessions.select(None);
+    assert_eq!(target(&sessions), None);
+
+    let mut outside = a_session();
+    outside.scope = crate::session::Scope::Repository(crate::app::test_support::repository("gone"));
+    assert_eq!(target(&showing(outside)), None);
+}
+
+#[test]
+fn a_turn_end_rechecks_the_card_only_of_the_shown_session_while_the_tab_is_open() {
+    let shown = SessionId::new();
+    let mut sessions = Sessions::default();
+    sessions.select(Some(shown.clone()));
+    let mut cards = EnvCards::default();
+    assert!(!cards.rechecks_after_turn(&sessions, &shown));
+
+    cards.set_open(true);
+    assert!(cards.rechecks_after_turn(&sessions, &shown));
+    assert!(!cards.rechecks_after_turn(&sessions, &SessionId::new()));
+    assert!(!cards.rechecks_after_turn(&Sessions::default(), &shown));
+}

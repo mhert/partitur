@@ -929,3 +929,40 @@ fn the_open_project_of_a_session_is_its_project_while_that_exists_and_is_open() 
     assert_eq!(sessions.open_project_of(&in_gone.id), None);
     assert_eq!(sessions.open_project_of(&SessionId::new()), None);
 }
+
+#[test]
+fn only_the_selected_session_is_current() {
+    let project = a_project();
+    let (shown, other) = (plain(&project, "shown"), plain(&project, "other"));
+    let mut sessions = holding(&[shown.clone(), other.clone()]);
+    assert!(!sessions.is_current(&shown.id));
+
+    sessions.select(Some(shown.id.clone()));
+
+    assert!(sessions.is_current(&shown.id));
+    assert!(!sessions.is_current(&other.id));
+}
+
+#[test]
+fn the_pending_settings_are_listed_in_the_order_of_the_session_list() {
+    let project = a_project();
+    let settings = |backend: &str| crate::child_settings::ChildSettings {
+        backend: crate::app::test_support::backend_id(backend),
+        model: None,
+        effort: None,
+        review: crate::review::ReviewMode::None,
+    };
+    let (mut first, idle, mut last) = (
+        plain(&project, "first"),
+        plain(&project, "idle"),
+        plain(&project, "last"),
+    );
+    first.pending_settings = Some(settings("a"));
+    last.pending_settings = Some(settings("b"));
+    let sessions = holding(&[first.clone(), idle, last.clone()]);
+
+    assert_eq!(
+        sessions.pending_settings(),
+        [(first.id, settings("a")), (last.id, settings("b"))]
+    );
+}

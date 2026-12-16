@@ -441,3 +441,42 @@ fn a_review_opened_after_the_load_needs_a_load() {
     assert!(!needs_load(&reviewed, Some(&log), shown));
     assert_eq!(view(&reviewed, Some(&log), shown).unwrap().review, first);
 }
+
+#[test]
+fn a_start_commit_git_refuses_is_noted_with_the_reason() {
+    let error = crate::app::AppError::Git(crate::git::GitError::Unavailable("down".into()));
+
+    assert_eq!(
+        start_commit_notice(&error),
+        "could not read the start commit: git is unavailable: down"
+    );
+}
+
+#[test]
+fn a_review_of_a_session_is_found_with_the_session() {
+    let mut reviewed = session();
+    let open = review("tip");
+    reviewed.review_state = Some(state(Some(open.clone()), 1));
+    let mut sessions = crate::app::sessions::Sessions::default();
+    sessions.add(reviewed.clone());
+
+    let (found_session, found) = find_in(&sessions, None, &reviewed.id, None).unwrap();
+
+    assert_eq!(found_session, &reviewed);
+    assert_eq!(found.review, open);
+    assert!(find_in(&sessions, None, &reviewed.id, Some(&ReviewId::new())).is_none());
+    assert!(find_in(&sessions, None, &SessionId::new(), None).is_none());
+}
+
+#[test]
+fn an_open_review_is_approvable_only_while_the_session_takes_a_prompt() {
+    let open = review("tip");
+
+    assert_eq!(approvable(Some(&open), || true), Some(open.id.clone()));
+    assert_eq!(approvable(Some(&open), || false), None);
+}
+
+#[test]
+fn no_open_review_is_approvable_and_the_prompt_is_not_asked_about() {
+    assert_eq!(approvable(None, || panic!("asked")), None);
+}

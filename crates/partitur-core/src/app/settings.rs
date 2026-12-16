@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 use crate::config_file::AppliedConfig;
 use crate::ids::{BackendId, BackendInfo, ProjectId, RepositoryId};
+use crate::link_opener::LinkOpener;
 use crate::notify_event::NotifyEvents;
 use crate::proposal_settings::ProposalRules;
 use crate::settings::{GlobalSettings, ProjectSettings};
@@ -58,6 +59,11 @@ impl Settings {
     /// The global settings.
     pub(super) fn global(&self) -> &GlobalSettings {
         &self.global
+    }
+
+    /// The link opener of the global layer, else the system's handler.
+    pub(super) fn global_link_opener(&self) -> LinkOpener {
+        self.global.layer.link_opener().cloned().unwrap_or_default()
     }
 
     /// The configured backends, in the order they were given.

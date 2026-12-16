@@ -103,6 +103,30 @@
 //!    the Git card's `Boundary::of` lazily, only when there is a card); `Transcripts::shown` is
 //!    the transcript a view shows and `family::summary` builds the `SessionSummary` the
 //!    archive and delete confirmations show.
+//!    The rules taken out of the route files last live with what they read. The Git card's session
+//!    is `env_cards::target`, and `EnvCards::rechecks_after_turn` tells whether a turn's end reads
+//!    it again; `prompting::awaits_context` tells whether a prompt waits for the context;
+//!    `workspaces::removal_report` is what a removal that ran or was refused reports.
+//!    `reviews::start_commit_notice` is the notice of an unread start commit, `reviews::find_in` a
+//!    session with its review, `reviews::approvable` the review approvable now and
+//!    `ReviewTab::shown_for` the load shown for a session. `ToolQuery::waits_for` is the transcript
+//!    a call waits for, `tools::blank_prompt_refusal` why a blank `send_to_child` is refused,
+//!    `tools::child_works` whether a child works and `ProposalQuery::refused_settings` why the
+//!    settings of `configure_children` are refused. `Sessions::is_current` tells the selected
+//!    session and `Sessions::pending_settings` the settings waiting to apply;
+//!    `Settings::global_link_opener` is the link opener. `configure::switches` tells whether a
+//!    backend switch is refused or changes anything, `configure::check_approval` checks approved
+//!    settings rows, `configure::moved_without_agent` and `configure::new_review` are what a move
+//!    without an agent and a new review mode record, `ModelEffort::effort_after` what becomes of a
+//!    new effort and `configure::IN_TURN_OUTCOME` what applying settings in a turn is called.
+//!    `undecided::settings_proposal` and `undecided::is_pending_in` look up an undecided proposal.
+//!    `turns::UNSENT_STOP` is what a stop before the prompts went out leaves, and
+//!    `turns::sends_deferred_after_wake` whether a deferred prompt follows a wake.
+//!    `permissions::lapsed` is the record of a lapsed request, `peers::proposed_session` the child
+//!    `propose_session` proposes and `Seed::of` what seeds the new-session sheet. On `Session`,
+//!    `start_afresh`, `set_title` and `set_model_effort` are what a fresh agent, a title and a
+//!    model with its effort record, and `ReviewState::close_in` closes a review in a session's
+//!    state.
 //!
 //! Every field of `App` is a port, a component or `Ids`. `tool_notes` is a port: a map shared
 //! with the tool server's thread, which reads it, and that the app only writes into, whole,
@@ -217,7 +241,7 @@ use crate::archive::Archived;
 use crate::backend::{
     AgentUpdate, ApprovedChild, Backend, BackendError, BackendEvent, ChildOutcome, ConfigCategory,
     ConfigChoice, ConfigOption, Decision, PermissionOption, PromptContent, ProposedChild,
-    SentAttachment, StopReason, TurnOrigin,
+    SentAttachment, TurnOrigin,
 };
 use crate::child_settings::ProposedSettings;
 use crate::clock::Clock;
@@ -308,7 +332,7 @@ mod workspace;
 mod workspaces;
 
 use choices::{EffortStep, Reapply, current_value, reapplying, refusal_settles_effort};
-use configure::{HandPick, child_choices, picked_by_hand, switch_changes_nothing, switched_to};
+use configure::{HandPick, child_choices, picked_by_hand, switched_to, switches};
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
 use draft::{Draft, Launch, LaunchStart, WarmSession};
@@ -334,7 +358,10 @@ pub use route::resume::RESUME_PROMPT;
 use splits::Approving;
 pub use splits::{Approval, ChildChoice};
 use standing::Standing;
-use turns::{RequestsAtEnd, requests_at_end, started_status, turn_end};
+use turns::{
+    RequestsAtEnd, UNSENT_STOP, UnsentStop, requests_at_end, sends_deferred_after_wake,
+    started_status, turn_end,
+};
 use updates::UpdateCheck;
 use workspace::{Planned, planned_workspace, unmade};
 pub use workspaces::Cleanup;
@@ -1080,11 +1107,6 @@ impl App {
         self.agents.has_queued(session)
     }
 
-    /// Whether a model change of `session` waits for the agent's answer.
-    fn effort_pending(&self, session: &SessionId) -> bool {
-        self.agents.effort_pending(session)
-    }
-
     /// What the archive confirmation shows for `session`: its title and project, whether it
     /// is an orchestrator, how many sessions below it archive with it, where it stands and
     /// whether archiving stops a turn.
@@ -1315,10 +1337,7 @@ impl App {
         let mut transcript = Transcript::from_updates(updates);
         self.refresh_workflow(id, &transcript, updates)?;
         for permission in self.permissions.stale_in(id, &transcript) {
-            let lapsed = TranscriptRecord::PermissionAnswered {
-                id: permission,
-                option: None,
-            };
+            let lapsed = permissions::lapsed(permission);
             self.append(&project, id.clone(), lapsed.clone());
             transcript.apply(&lapsed);
         }
@@ -1717,8 +1736,13 @@ impl App {
     fn stop_turn(&mut self, id: SessionId) -> Result<(), AppError> {
         self.turns.stopped(&id);
         if !self.agents.take_queued(&id).is_empty() {
-            self.set_status(id.clone(), Status::Idle)?;
-            return self.settle_turn(&id, ChildOutcome::Ended(StopReason::Cancelled), false);
+            let UnsentStop {
+                status,
+                outcome,
+                drain,
+            } = UNSENT_STOP;
+            self.set_status(id.clone(), status)?;
+            return self.settle_turn(&id, outcome, drain);
         }
         for (permission, _) in self.permissions.of(&id) {
             self.settle_permission(id.clone(), permission, None)?;
@@ -2020,13 +2044,13 @@ impl App {
         session: SessionId,
         backend: BackendId,
     ) -> Result<(), AppError> {
-        if !self.is_configured(&backend) {
-            return Err(AppError::UnknownBackend(backend));
-        }
-        if self.in_turn(&session)? {
-            return Err(AppError::TurnInProgress);
-        }
-        if switch_changes_nothing(self.session(&session)?, &backend) {
+        let changes = switches(
+            &backend,
+            |wanted| self.is_configured(wanted),
+            || self.in_turn(&session),
+            || self.session(&session),
+        )?;
+        if !changes {
             return Ok(());
         }
         let notice = configure::switch_notice_for(&backend, self.has_entries(&session)?);
@@ -2275,9 +2299,7 @@ impl App {
         };
         self.apply_update(session, &record)?;
         self.change_session(session.clone(), |reviewed| {
-            if let Some(state) = reviewed.review_state.as_mut() {
-                state.close(decision);
-            }
+            ReviewState::close_in(&mut reviewed.review_state, decision);
         })
     }
 
@@ -2602,8 +2624,7 @@ impl App {
             return Ok(());
         }
         self.change_session(session, |renamed| {
-            title.clone_into(&mut renamed.title);
-            renamed.title_source = TitleSource::Given;
+            renamed.set_title(title.to_owned(), TitleSource::Given);
         })
     }
 
@@ -2776,7 +2797,7 @@ impl App {
         self.agents.attached(session);
         self.ensure_context_read(session)?;
         self.reapply_choices(session, false)?;
-        if !self.effort_pending(session) {
+        if self.agents.takes_prompts(session) {
             self.send_queued(session)?;
         }
         self.change_session(session.clone(), |_| {})
@@ -2829,8 +2850,7 @@ impl App {
         };
         self.sessions
             .update(session, |reapplied| {
-                reapplied.model = model;
-                reapplied.effort = effort;
+                reapplied.set_model_effort(model, effort);
             })
             .ok_or_else(|| AppError::UnknownSession(session.clone()))?;
         Ok(())
@@ -2856,10 +2876,7 @@ impl App {
 
     /// Replaces a stored backend session that no longer loads with a fresh one.
     fn fall_back_to_new_session(&mut self, id: &SessionId) -> Result<(), AppError> {
-        self.change_session(id.clone(), |session| {
-            session.backend_session = None;
-            session.instructions_injected = false;
-        })?;
+        self.change_session(id.clone(), Session::start_afresh)?;
         self.request_backend_session(id.clone())?;
         self.apply_update(id, &TranscriptRecord::Notice(RESUMED_NOTICE.into()))
     }
@@ -3160,10 +3177,7 @@ impl App {
         self.permissions.turn_started(session);
         for (permission, _) in self.permissions.of(session) {
             self.permissions.answered(session, permission);
-            let lapsed = TranscriptRecord::PermissionAnswered {
-                id: permission,
-                option: None,
-            };
+            let lapsed = permissions::lapsed(permission);
             self.apply_update(session, &lapsed)?;
         }
         Ok(())
@@ -3184,8 +3198,7 @@ impl App {
         self.store_config(session, options);
         let effort = self.settled_effort(session, effort)?;
         self.change_session(session.clone(), |changed| {
-            changed.model = model;
-            changed.effort = effort;
+            changed.set_model_effort(model, effort);
         })?;
         self.send_queued(session)
     }
@@ -3231,10 +3244,9 @@ impl App {
             effort = self.settled_effort(session, effort)?;
         }
         self.change_session(session.clone(), |changed| {
-            changed.model = model;
-            changed.effort = effort;
+            changed.set_model_effort(model, effort);
         })?;
-        if self.effort_pending(session) {
+        if !self.agents.takes_prompts(session) {
             return Ok(());
         }
         self.send_queued(session)
@@ -3457,11 +3469,7 @@ impl App {
         if self.is_archived(session)? {
             return Err(AppError::Archived(session.clone()));
         }
-        let undecided = self.transcript(session).is_some_and(|transcript| {
-            transcript.pending_proposal(proposal).is_some()
-                || transcript.pending_settings_proposal(proposal).is_some()
-        });
-        if undecided {
+        if undecided::is_pending_in(self.transcript(session), proposal) {
             Ok(())
         } else {
             Err(AppError::UnknownProposal(proposal.clone()))
@@ -3621,7 +3629,8 @@ impl App {
         if self.standing().idle_after_decision(&session)? {
             self.set_status(session.clone(), Status::Idle)?;
         }
-        if !self.deliver(&session, Generated::Wake(wake))? && !self.in_turn(&session)? {
+        let sent = self.deliver(&session, Generated::Wake(wake))?;
+        if sends_deferred_after_wake(sent, || self.in_turn(&session))? {
             self.deliver_next(&session)?;
         }
         Ok(())

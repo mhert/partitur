@@ -1204,3 +1204,44 @@ fn an_answer_of_the_wrong_kind_forgets_what_waited_for_it() {
     assert_eq!(workspaces.removed(run.request), None);
     assert_eq!(workspaces.undone(undo.request, 0), None);
 }
+
+#[test]
+fn a_removal_that_kept_nothing_and_ran_reports_nothing() {
+    assert!(removal_report("api".into(), Vec::new(), None).is_ok());
+}
+
+#[test]
+fn what_a_removal_kept_is_reported_with_its_reasons_joined() {
+    let reported = removal_report("api".into(), vec!["a".into(), "b".into()], None);
+
+    assert!(matches!(
+        reported,
+        Err(AppError::CleanupKept { repository, reason })
+            if repository == "api" && reason == "a; b"
+    ));
+}
+
+#[test]
+fn a_refused_run_with_nothing_kept_is_the_ports_error() {
+    let refused = GitError::Unavailable("down".into());
+
+    let reported = removal_report("api".into(), Vec::new(), Some(refused.clone()));
+
+    assert!(matches!(
+        reported,
+        Err(AppError::Cleanup { repository, error }) if repository == "api" && error == refused
+    ));
+}
+
+#[test]
+fn a_refused_run_after_something_kept_ends_the_reasons() {
+    let refused = GitError::Unavailable("down".into());
+
+    let reported = removal_report("api".into(), vec!["a".into()], Some(refused));
+
+    assert!(matches!(
+        reported,
+        Err(AppError::CleanupKept { reason, .. })
+            if reason == "a; nothing else was removed: git is unavailable: down"
+    ));
+}

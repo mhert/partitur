@@ -7,19 +7,16 @@
 use std::sync::Arc;
 
 use crate::app::peers::{
-    PROPOSE_SESSION_NEEDS_PROMPT, PeerRead, page_answer, proposed_repository, read_answer,
-    readable, sessions_list,
+    PROPOSE_SESSION_NEEDS_PROMPT, PeerRead, page_answer, proposed_repository, proposed_session,
+    read_answer, readable, sessions_list,
 };
 use crate::app::splits::checked_children;
-use crate::app::titles::clean_title;
 use crate::app::{App, AppError};
-use crate::backend::ProposedChild;
 use crate::ids::{RepositoryId, SessionId};
 use crate::orchestrator::PROPOSAL_RECORDED;
 use crate::peers::not_in_project;
 use crate::proposal_settings::Suggested;
 use crate::record::TranscriptRecord;
-use crate::session::TitleSource;
 use crate::store::StoreError;
 use crate::tool_call::{PeerTool, ToolAnswer, ToolReply};
 use crate::workflow;
@@ -132,14 +129,7 @@ impl App {
             Ok(repository) => repository,
             Err(refusal) => return Ok(Err(refusal.to_owned())),
         };
-        let child = ProposedChild {
-            repository,
-            prompt,
-            title: clean_title(title),
-            title_source: TitleSource::Given,
-            base,
-            suggested,
-        };
+        let child = proposed_session(repository, title, prompt, base, suggested);
         let children = match checked_children(project, vec![child]) {
             Ok(children) => children,
             Err(refusal) => return Ok(Err(refusal)),

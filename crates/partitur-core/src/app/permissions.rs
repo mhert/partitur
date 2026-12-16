@@ -18,7 +18,8 @@
 //! turn. None is kept while the requests belong to a running turn. Kept in memory only: after
 //! a restart no request waits. What that status leads to is a rule without state too:
 //! [`after_last_answer`] once the last request is answered, [`after_close`] once the
-//! connection to the agent closed. The two differ when no status is kept.
+//! connection to the agent closed. The two differ when no status is kept. A request that lapses
+//! is recorded as [`lapsed`].
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ use crate::backend::{PermissionKind, PermissionOption, ToolKind};
 use crate::files::FilesRequestId;
 use crate::ids::{PermissionId, PermissionOptionId, SessionId};
 use crate::orchestrator::{PathCheck, PathDecision, denial_notice, restrained};
+use crate::record::TranscriptRecord;
 use crate::session::{Session, Status};
 use crate::transcript::Transcript;
 use crate::view_model::{ChildPermission, scope_label};
@@ -359,6 +361,14 @@ pub(super) struct AfterAnswer {
     pub(super) apply_pending: bool,
     /// Whether its next deferred prompt goes out.
     pub(super) deliver: bool,
+}
+
+/// The record of a request `permission` that lapsed: answered with no option.
+pub(super) fn lapsed(permission: PermissionId) -> TranscriptRecord {
+    TranscriptRecord::PermissionAnswered {
+        id: permission,
+        option: None,
+    }
 }
 
 /// What the last answered request of a session leaves, given the status it returns to,

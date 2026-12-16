@@ -133,6 +133,14 @@ impl ReviewState {
             .open(review);
     }
 
+    /// Closes the open review in `state`, a session's review state, as `decision`; a session
+    /// without a review state stays without one.
+    pub(crate) fn close_in(state: &mut Option<Self>, decision: ReviewDecision) {
+        if let Some(state) = state.as_mut() {
+            state.close(decision);
+        }
+    }
+
     /// Opens `review`, which counts as one more round.
     pub fn open(&mut self, review: OpenReview) {
         self.rounds += 1;
@@ -210,6 +218,19 @@ mod tests {
         let before = state.clone();
         assert_eq!(state.close(ReviewDecision::Approved), None);
         assert_eq!(state, before);
+    }
+
+    #[test]
+    fn a_review_closes_in_a_state_there_is_and_no_state_is_made() {
+        let mut none = None;
+        ReviewState::close_in(&mut none, ReviewDecision::Approved);
+        assert_eq!(none, None);
+
+        let mut open = ReviewState::started("a".into());
+        open.open(review());
+        let mut state = Some(open);
+        ReviewState::close_in(&mut state, ReviewDecision::Approved);
+        assert_eq!(state, Some(closed(ReviewDecision::Approved)));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use super::*;
 use crate::backend::TitleProposal;
@@ -354,4 +354,38 @@ fn the_origin_of_an_ended_turn_is_who_started_it_and_the_user_when_nobody_was_re
 fn a_wait_reported_later_names_a_turn_the_orchestrator_started_that_ended_normally() {
     assert_eq!(WAIT_OUTCOME, ChildOutcome::Ended(StopReason::EndTurn));
     assert_eq!(WAIT_ORIGIN, TurnOrigin::Orchestrator);
+}
+
+#[test]
+fn a_stop_before_the_prompts_went_out_leaves_the_session_idle_cancelled_and_drains_nothing() {
+    assert_eq!(
+        UNSENT_STOP,
+        UnsentStop {
+            status: Status::Idle,
+            outcome: ChildOutcome::Ended(StopReason::Cancelled),
+            drain: false,
+        }
+    );
+}
+
+#[test]
+fn a_wake_that_went_out_sends_no_deferred_prompt_and_asks_for_no_turn() {
+    assert!(!sends_deferred_after_wake(true, || panic!("asked")).unwrap());
+}
+
+#[test]
+fn a_deferred_wake_sends_the_oldest_deferred_prompt_unless_the_session_is_in_a_turn() {
+    assert!(sends_deferred_after_wake(false, || Ok(false)).unwrap());
+    assert!(!sends_deferred_after_wake(false, || Ok(true)).unwrap());
+}
+
+#[test]
+fn a_deferred_wake_of_a_session_whose_turn_cannot_be_told_fails() {
+    let gone = SessionId::new();
+
+    let sends = sends_deferred_after_wake(false, || {
+        Err(crate::app::AppError::UnknownSession(gone.clone()))
+    });
+
+    assert!(matches!(sends, Err(crate::app::AppError::UnknownSession(id)) if id == gone));
 }

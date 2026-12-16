@@ -931,6 +931,11 @@ pub(crate) fn call_send_to_child(
 }
 
 impl App {
+    /// Whether a model change of `session` waits for the agent's answer.
+    pub(crate) fn effort_pending(&self, session: &SessionId) -> bool {
+        self.agents.effort_pending(session)
+    }
+
     /// Whether anything `App` keeps per session still mentions `session`: the session list, its
     /// entry in `Agents` and its entry in `Turns` (each true from the first change recorded for it,
     /// even when every value is back to empty), its transcript, its context and the read of it on

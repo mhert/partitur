@@ -18,20 +18,26 @@
 //! file holds the public types and the pure functions the handlers use: what a child runs,
 //! [`effective`] and [`running`], the repository it works in, [`repository_of`], a row of the
 //! card, [`start_row`], whether a proposed child gets one, [`has_row`], the check of an approved
-//! row, [`row_refusal`], whether a row changes nothing, [`changes_nothing`], the refusal of a
+//! row, [`row_refusal`], the check of an approval, [`check_approval`], whether a row changes
+//! nothing, [`changes_nothing`], the refusal of a
 //! move to a backend that is not configured, [`move_refusal`], whether a child has an agent,
 //! [`has_agent`], how a new backend reaches a child, [`backend_move`], what a new review mode
-//! does, [`review_change`], what a new model and effort differ in, [`model_effort`], whether a
+//! does, [`review_change`], and what it records, [`new_review`], what a new model and effort
+//! differ in, [`model_effort`], and what becomes of the effort, [`ModelEffort::effort_after`],
+//! what applying settings to a child in a turn is called, [`IN_TURN_OUTCOME`], whether a
 //! switched child keeps its status, [`keeps_status`], whether it holds pending settings,
 //! [`holds_pending`], what applying settings is called, [`outcome`], and the texts
 //! [`not_applied`], [`applied_line`] and [`switch_notice_for`]. What a child the user approved
 //! on a split card starts with is [`child_choices`].
 //!
 //! It also holds what a model or effort the user picks by hand records, [`picked_by_hand`],
-//! whether switching a session's backend changes nothing, [`switch_changes_nothing`], and what
-//! a switch of a session's backend with its agent records, [`switched_to`]. That last one is
-//! not shared with the move of a child without an agent, which writes the wanted model and
-//! effort and leaves the pending settings to be dropped afterwards.
+//! whether switching a session's backend is refused or changes anything, [`switches`] and
+//! [`switch_changes_nothing`], what a switch of a session's backend with its agent records,
+//! [`switched_to`], and what the move of a child without an agent records,
+//! [`moved_without_agent`]. The two share only the start afresh of [`Session::start_afresh`]:
+//! the switch forgets the model and effort and moves the pending settings along, the move
+//! writes the wanted model and effort and leaves the pending settings to be dropped
+//! afterwards.
 
 use super::{AppError, ChildChoice};
 use crate::backend::ConfigCategory;
@@ -221,6 +227,51 @@ pub(super) fn row_refusal<'a>(
     move_refusal(&session.backend, &settings.backend, configured)
 }
 
+/// Checks approving `rows` of the settings proposal of `orchestrator` before any is applied, in
+/// this order: `archived` tells whether the orchestrator is archived
+/// ([`AppError::Archived`]); `proposed` looks up the proposal's settings, whose error is the
+/// refusal; `rows` may not be empty ([`AppError::InvalidChildren`] with [`NO_CHILD_LEFT`]); last,
+/// each row in order as [`row_refusal`] checks it against the rows before it, the first refusal
+/// deciding. `session` looks up a row's child and `configured` tells whether a backend is
+/// configured. Each step is reached only when the ones before it pass.
+///
+/// # Errors
+///
+/// Returns the first refusal, as above.
+pub(super) fn check_approval<'a>(
+    orchestrator: &SessionId,
+    archived: impl FnOnce() -> Result<bool, AppError>,
+    proposed: impl FnOnce() -> Result<&'a [ProposedSettings], AppError>,
+    rows: &[(SessionId, ChildSettings)],
+    session: impl Fn(&SessionId) -> Result<&'a Session, AppError>,
+    configured: impl Fn(&BackendId) -> bool,
+) -> Result<(), AppError> {
+    if archived()? {
+        return Err(AppError::Archived(orchestrator.clone()));
+    }
+    let proposed = proposed()?;
+    if rows.is_empty() {
+        return Err(AppError::InvalidChildren(NO_CHILD_LEFT.to_owned()));
+    }
+    for (index, (child, settings)) in rows.iter().enumerate() {
+        let earlier = rows.get(..index).unwrap_or_default();
+        if let Some(refusal) = row_refusal(
+            proposed,
+            earlier,
+            (child, settings),
+            || session(child),
+            &configured,
+        ) {
+            return Err(refusal);
+        }
+    }
+    Ok(())
+}
+
+/// What applying settings to a child in a turn is called: they wait as its pending settings,
+/// [`AfterTurn`](ConfigOutcome::AfterTurn).
+pub(super) const IN_TURN_OUTCOME: ConfigOutcome = ConfigOutcome::AfterTurn;
+
 /// Why moving a child off the backend `recorded` its record holds to `wanted` is refused,
 /// `None` when it is not: a move to a backend that is not `configured`
 /// ([`AppError::UnknownBackend`]). Staying on `recorded` is never refused, and `configured` is
@@ -333,17 +384,40 @@ pub(super) fn picked_by_hand(session: &mut Session, pick: HandPick, value: Confi
     *pick.of(&mut session.model, &mut session.effort) = Some(value);
 }
 
+/// Whether switching a session to `backend` changes anything, checked in this order: a
+/// `backend` that is not `configured` is refused ([`AppError::UnknownBackend`]), then a session
+/// `in_turn` ([`AppError::TurnInProgress`]); last, a `session` that runs on `backend` already
+/// changes nothing ([`switch_changes_nothing`]). Each is asked only when the ones before pass.
+///
+/// # Errors
+///
+/// Returns the refusals above, and what `in_turn` or `session` fails with.
+pub(super) fn switches<'a>(
+    backend: &BackendId,
+    configured: impl FnOnce(&BackendId) -> bool,
+    in_turn: impl FnOnce() -> Result<bool, AppError>,
+    session: impl FnOnce() -> Result<&'a Session, AppError>,
+) -> Result<bool, AppError> {
+    if !configured(backend) {
+        return Err(AppError::UnknownBackend(backend.clone()));
+    }
+    if in_turn()? {
+        return Err(AppError::TurnInProgress);
+    }
+    Ok(!switch_changes_nothing(session()?, backend))
+}
+
 /// Whether switching `session` to `backend` changes nothing: it runs on `backend` already.
 /// [`backend_move`] answers [`Stay`](BackendMove::Stay) for the same comparison.
 pub(super) fn switch_changes_nothing(session: &Session, backend: &BackendId) -> bool {
     session.backend == *backend
 }
 
-/// Records on `session` that it was switched to `backend` with its agent: the backend session
-/// id is dropped, the instructions count as not sent and the model and effort are forgotten,
-/// as their ids mean nothing to `backend`. Settings an approved proposal keeps pending for it
-/// take `backend` too, with the agent's default model and effort. A child without an agent
-/// that is moved by applying settings is recorded otherwise, by its handler.
+/// Records on `session` that it was switched to `backend` with its agent: it starts afresh
+/// ([`Session::start_afresh`]) and the model and effort are forgotten, as their ids mean
+/// nothing to `backend`. Settings an approved proposal keeps pending for it take `backend` too,
+/// with the agent's default model and effort. A child without an agent that is moved by
+/// applying settings is recorded by [`moved_without_agent`].
 pub(super) fn switched_to(session: &mut Session, backend: BackendId) {
     if let Some(pending) = session.pending_settings.as_mut() {
         pending.backend = backend.clone();
@@ -351,10 +425,31 @@ pub(super) fn switched_to(session: &mut Session, backend: BackendId) {
         pending.effort = None;
     }
     session.backend = backend;
-    session.backend_session = None;
-    session.instructions_injected = false;
+    session.start_afresh();
     session.model = None;
     session.effort = None;
+}
+
+/// Records on `session`, a child without an agent, that applying settings moved it to
+/// `backend` with `model` and `effort`: its next agent starts afresh
+/// ([`Session::start_afresh`]). Its pending settings are left as they are; the handler drops
+/// them afterwards.
+pub(super) fn moved_without_agent(
+    session: &mut Session,
+    backend: BackendId,
+    model: Option<ConfigValueId>,
+    effort: Option<ConfigValueId>,
+) {
+    session.backend = backend;
+    session.start_afresh();
+    session.set_model_effort(model, effort);
+}
+
+/// Records on `session` the new review mode `review`, which its next prompt starts with a note
+/// of.
+pub(super) fn new_review(session: &mut Session, review: ReviewMode) {
+    session.review = review;
+    session.review_note = true;
 }
 
 /// The notice that drops settings which could not be applied for `error`:
@@ -463,6 +558,30 @@ impl ModelEffort {
     pub(super) fn nothing_new(&self) -> bool {
         !self.new_model && !self.new_effort
     }
+
+    /// What becomes of the effort once the model was sent or not, as `model_sent` says: a new
+    /// effort [waits](EffortAfter::Waits) for the options of a new model that was sent, as the
+    /// options list the old model's efforts until then; otherwise the effort to send is
+    /// [sent](EffortAfter::Send), and else [nothing](EffortAfter::Nothing) is.
+    pub(super) fn effort_after(&self, model_sent: bool) -> EffortAfter {
+        if model_sent && self.new_effort {
+            return EffortAfter::Waits;
+        }
+        self.send_effort
+            .clone()
+            .map_or(EffortAfter::Nothing, EffortAfter::Send)
+    }
+}
+
+/// What becomes of a new effort once the model was sent or not ([`ModelEffort::effort_after`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum EffortAfter {
+    /// It waits for the options of the new model.
+    Waits,
+    /// It is sent now.
+    Send(ConfigValueId),
+    /// Nothing is sent.
+    Nothing,
 }
 
 /// What differs between the model and effort `session` records and the wanted `model` and

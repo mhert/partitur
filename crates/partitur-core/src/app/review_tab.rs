@@ -123,6 +123,12 @@ impl ReviewTab {
         })
     }
 
+    /// The tab's load when it is for `session`; `None` before git accepted any and while the
+    /// load is another session's.
+    pub(super) fn shown_for(&self, session: &SessionId) -> Option<Shown<'_>> {
+        self.shown().filter(|shown| shown.session == session)
+    }
+
     /// Takes git's `answers` to `request`; an answer of any request but the shown load's
     /// changes nothing, and so does its answer that arrives a second time. The load shows the
     /// commits and the diff, or why they failed.

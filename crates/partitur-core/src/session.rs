@@ -613,6 +613,29 @@ impl Session {
         !known
     }
 
+    /// Forgets the backend session and marks the instructions as not sent, so the next prompt
+    /// opens a new agent session that gets them again.
+    pub(crate) fn start_afresh(&mut self) {
+        self.backend_session = None;
+        self.instructions_injected = false;
+    }
+
+    /// Sets the title to `title`, which comes from `source`.
+    pub(crate) fn set_title(&mut self, title: String, source: TitleSource) {
+        self.title = title;
+        self.title_source = source;
+    }
+
+    /// Records `model` and `effort` as the ones the session asks for.
+    pub(crate) fn set_model_effort(
+        &mut self,
+        model: Option<ConfigValueId>,
+        effort: Option<ConfigValueId>,
+    ) {
+        self.model = model;
+        self.effort = effort;
+    }
+
     /// A new session made of `start`: it has no backend id yet, starts
     /// [`Idle`](Status::Idle) with its instructions not sent and the marks of an empty history,
     /// and every other field is at the value of a session nothing has happened to.
@@ -993,6 +1016,68 @@ mod tests {
     use crate::ids::{BackendId, ProjectId, SessionId};
     use crate::workflow::superpowers_v7::{Event, PLAN};
     use crate::workflow::{self, GateKind, WorkflowEvent};
+
+    /// A session as the store holds it, attached to a backend session, with its instructions
+    /// sent, on model `big` at effort `high`.
+    fn attached() -> Session {
+        let project = crate::app::test_support::project_at("/work/shop", "shop");
+        let mut session = crate::app::test_support::stored_session(&project, "shop", 1);
+        session.instructions_injected = true;
+        session.model = Some(ConfigValueId::new("big"));
+        session.effort = Some(ConfigValueId::new("high"));
+        session
+    }
+
+    #[test]
+    fn a_session_that_starts_afresh_forgets_its_backend_session_and_its_instructions() {
+        let mut session = attached();
+        let before = session.clone();
+
+        session.start_afresh();
+
+        assert_eq!(
+            session,
+            Session {
+                backend_session: None,
+                instructions_injected: false,
+                ..before
+            }
+        );
+    }
+
+    #[test]
+    fn a_title_is_set_with_where_it_comes_from() {
+        let mut session = attached();
+        let before = session.clone();
+
+        session.set_title("Better".into(), TitleSource::Chosen);
+
+        assert_eq!(
+            session,
+            Session {
+                title: "Better".into(),
+                title_source: TitleSource::Chosen,
+                ..before
+            }
+        );
+    }
+
+    #[test]
+    fn a_model_and_an_effort_are_recorded_together() {
+        let mut session = attached();
+        let before = session.clone();
+
+        session.set_model_effort(Some(ConfigValueId::new("small")), None);
+
+        assert_eq!(
+            session,
+            Session {
+                model: Some(ConfigValueId::new("small")),
+                effort: None,
+                ..before
+            }
+        );
+    }
 
     #[test]
     fn a_session_saved_before_orchestration_loads_as_no_orchestrator() {

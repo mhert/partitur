@@ -381,3 +381,32 @@ fn any_other_proposer_approves_exactly_one_row_and_is_refused_otherwise_with_the
         }
     }
 }
+
+#[test]
+fn a_proposed_session_carries_its_cleaned_title_as_given() {
+    let repository = RepositoryId::try_from("api").unwrap();
+    let suggested = crate::proposal_settings::Suggested {
+        model: Some("fast".into()),
+        ..crate::proposal_settings::Suggested::default()
+    };
+
+    let proposed = proposed_session(
+        repository.clone(),
+        "  Fix\n the   bug ",
+        "Fix it".into(),
+        Some("main".into()),
+        suggested.clone(),
+    );
+
+    assert_eq!(
+        proposed,
+        crate::backend::ProposedChild {
+            repository,
+            prompt: "Fix it".into(),
+            title: "Fix the bug".into(),
+            title_source: crate::session::TitleSource::Given,
+            base: Some("main".into()),
+            suggested,
+        }
+    );
+}

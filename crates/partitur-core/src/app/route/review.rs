@@ -21,16 +21,12 @@ use std::sync::Arc;
 
 use crate::app::git_ask::GitAsk;
 use crate::app::review_flow::{Requested, ReviewEffect};
-use crate::app::reviews::Found;
-use crate::app::sessions::Sessions;
 use crate::app::{App, AppError, reviews};
 use crate::git::GitEvent;
 use crate::ids::{ReviewId, SessionId};
 use crate::record::TranscriptRecord;
 use crate::review::{OpenReview, ReviewScope};
-use crate::session::Session;
 use crate::tool_call::{ToolAnswer, ToolReply};
-use crate::transcript::Transcript;
 use crate::view_model::ReviewView;
 
 impl App {
@@ -58,8 +54,7 @@ impl App {
             return Ok(());
         };
         if let Err(error) = self.perform_review(ReviewEffect::Ask(ask)) {
-            let note =
-                TranscriptRecord::Notice(format!("could not read the start commit: {error}"));
+            let note = TranscriptRecord::Notice(reviews::start_commit_notice(&error));
             self.apply_update(session, &note)?;
             return Err(error);
         }
@@ -181,7 +176,7 @@ impl App {
             .current()
             .cloned()
             .ok_or(AppError::NoCurrentSession)?;
-        let (session, found) = review_of(
+        let (session, found) = reviews::find_in(
             &self.sessions,
             self.transcripts.get(&id),
             &id,
@@ -208,11 +203,10 @@ impl App {
             .ok_or(AppError::NoCurrentSession)?;
         let (review, scope) = self
             .review_tab
-            .shown()
-            .filter(|shown| *shown.session == id)
+            .shown_for(&id)
             .map(|shown| (shown.review.clone(), shown.scope.clone()))
             .ok_or_else(|| AppError::NoReview(id.clone()))?;
-        let (session, found) = review_of(
+        let (session, found) = reviews::find_in(
             &self.sessions,
             self.transcripts.get(&id),
             &id,
@@ -282,7 +276,7 @@ impl App {
         // The session and the review of the load shown, for a root-commit retry; an answer
         // of any other load is dropped by the tab whatever is found here.
         let again = self.review_tab.shown().and_then(|shown| {
-            review_of(
+            reviews::find_in(
                 &self.sessions,
                 self.transcripts.get(shown.session),
                 shown.session,
@@ -325,8 +319,7 @@ impl App {
     /// no session is selected. Cheap enough to ask on every frame.
     pub fn approvable_review(&self) -> Option<ReviewId> {
         let id = self.sessions.current()?;
-        let open = self.review_open(id)?;
-        self.check_promptable(id).is_ok().then(|| open.id.clone())
+        reviews::approvable(self.review_open(id), || self.check_promptable(id).is_ok())
     }
 
     /// Whether the selected session has a Review tab: it is reviewed, or it has reviews
@@ -351,18 +344,6 @@ impl App {
     pub(in crate::app) fn review_open(&self, session: &SessionId) -> Option<&OpenReview> {
         self.standing().review_open(session)
     }
-}
-
-/// The session `id` among `sessions` with its review `wanted` (its open one, else its latest,
-/// when `None`), as its loaded `history` and its state know it; `None` when either is gone.
-fn review_of<'a>(
-    sessions: &'a Sessions,
-    history: Option<&Transcript>,
-    id: &SessionId,
-    wanted: Option<&ReviewId>,
-) -> Option<(&'a Session, Found)> {
-    let session = sessions.get(id)?;
-    reviews::find(session, history, wanted).map(|found| (session, found))
 }
 
 #[cfg(test)]

@@ -1014,3 +1014,242 @@ fn an_approved_child_on_a_removed_backend_runs_on_the_default_without_its_model_
         }
     );
 }
+
+// moved_without_agent
+
+#[test]
+fn a_child_without_agent_moves_with_the_wanted_model_and_effort_and_keeps_its_pending_settings() {
+    let mut child = session(1);
+    child.instructions_injected = true;
+    child.pending_settings = Some(pending_on("a"));
+    let before = child.clone();
+
+    moved_without_agent(
+        &mut child,
+        backend_id("b"),
+        Some(value("fast")),
+        Some(value("low")),
+    );
+
+    assert_eq!(
+        child,
+        Session {
+            backend: backend_id("b"),
+            backend_session: None,
+            instructions_injected: false,
+            model: Some(value("fast")),
+            effort: Some(value("low")),
+            ..before
+        }
+    );
+}
+
+// switches
+
+/// Whether switching child 1 to `backend` changes anything, only backend `b` configured,
+/// the child in a turn when `in_turn`.
+fn switching(backend: &str, in_turn: bool) -> Result<bool, AppError> {
+    let child = session(1);
+    switches(
+        &backend_id(backend),
+        |wanted| *wanted == backend_id("b"),
+        || Ok(in_turn),
+        || Ok(&child),
+    )
+}
+
+#[test]
+fn a_switch_to_another_configured_backend_outside_a_turn_changes_something() {
+    assert!(switching("b", false).unwrap());
+}
+
+#[test]
+fn an_unknown_backend_is_refused_before_the_turn_and_the_session_are_asked() {
+    let switch = switches(
+        &backend_id("c"),
+        |_| false,
+        || panic!("asked for the turn"),
+        || panic!("looked up"),
+    );
+
+    assert!(matches!(switch, Err(AppError::UnknownBackend(backend)) if backend == backend_id("c")));
+}
+
+#[test]
+fn a_switch_in_a_turn_is_refused_before_the_session_is_looked_up() {
+    let switch = switches(
+        &backend_id("b"),
+        |_| true,
+        || Ok(true),
+        || panic!("looked up"),
+    );
+
+    assert!(matches!(switch, Err(AppError::TurnInProgress)));
+}
+
+#[test]
+fn a_switch_to_the_backend_the_session_runs_on_changes_nothing() {
+    let child = session(1);
+
+    let switch = switches(&backend_id("a"), |_| true, || Ok(false), || Ok(&child));
+
+    assert!(!switch.unwrap());
+}
+
+#[test]
+fn a_switch_whose_turn_or_session_cannot_be_told_fails_with_that_error() {
+    let turn = switches(
+        &backend_id("b"),
+        |_| true,
+        || Err(AppError::UnknownSession(id(1))),
+        || panic!("looked up"),
+    );
+    let lookup = switches(
+        &backend_id("b"),
+        |_| true,
+        || Ok(false),
+        || Err(AppError::UnknownSession(id(1))),
+    );
+
+    assert!(matches!(turn, Err(AppError::UnknownSession(_))));
+    assert!(matches!(lookup, Err(AppError::UnknownSession(_))));
+}
+
+// IN_TURN_OUTCOME
+
+#[test]
+fn settings_kept_for_a_child_in_a_turn_apply_after_the_turn() {
+    assert_eq!(IN_TURN_OUTCOME, ConfigOutcome::AfterTurn);
+}
+
+// check_approval
+
+/// The check of approving `rows` of the proposal of children 1 and 2, the orchestrator
+/// archived when `archived`, the proposal found when `found`, only backend `a` configured.
+fn approval(
+    archived: bool,
+    found: bool,
+    rows: &[(SessionId, ChildSettings)],
+) -> Result<(), AppError> {
+    let wanted = proposed(&[1, 2]);
+    let children = [session(1), session(2)];
+    check_approval(
+        &id(9),
+        || Ok(archived),
+        || {
+            found
+                .then_some(wanted.as_slice())
+                .ok_or_else(|| AppError::UnknownProposal(crate::ids::ProposalId::new()))
+        },
+        rows,
+        |child| {
+            children
+                .iter()
+                .find(|session| session.id == *child)
+                .ok_or_else(|| AppError::UnknownSession(child.clone()))
+        },
+        |backend| *backend == backend_id("a"),
+    )
+}
+
+#[test]
+fn rows_of_the_proposal_on_configured_backends_are_approved() {
+    assert!(approval(false, true, &[(id(1), on("a")), (id(2), on("a"))]).is_ok());
+}
+
+#[test]
+fn an_archived_orchestrator_is_refused_before_the_proposal_is_looked_up() {
+    let check = check_approval(
+        &id(9),
+        || Ok(true),
+        || panic!("looked up"),
+        &[],
+        |_| panic!("looked up"),
+        |_| true,
+    );
+
+    assert!(matches!(check, Err(AppError::Archived(found)) if found == id(9)));
+}
+
+#[test]
+fn an_unknown_proposal_is_refused_before_the_rows_are_looked_at() {
+    assert!(matches!(
+        approval(false, false, &[]),
+        Err(AppError::UnknownProposal(_))
+    ));
+}
+
+#[test]
+fn no_row_left_is_refused() {
+    assert!(matches!(
+        approval(false, true, &[]),
+        Err(AppError::InvalidChildren(reason)) if reason == NO_CHILD_LEFT
+    ));
+}
+
+#[test]
+fn the_first_refused_row_is_the_refusal_and_an_earlier_row_counts_for_the_next() {
+    assert!(matches!(
+        approval(false, true, &[(id(1), on("a")), (id(1), on("a"))]),
+        Err(AppError::InvalidChildren(reason)) if reason == format!("{} is named twice", id(1))
+    ));
+    assert!(matches!(
+        approval(false, true, &[(id(1), on("c")), (id(3), on("a"))]),
+        Err(AppError::UnknownBackend(backend)) if backend == backend_id("c")
+    ));
+}
+
+// new_review
+
+#[test]
+fn a_new_review_mode_comes_with_its_note() {
+    let mut child = session(1);
+    let before = child.clone();
+
+    new_review(&mut child, ReviewMode::EachUnit);
+
+    assert_eq!(
+        child,
+        Session {
+            review: ReviewMode::EachUnit,
+            review_note: true,
+            ..before
+        }
+    );
+}
+
+// effort_after
+
+#[test]
+fn a_new_effort_waits_for_a_new_model_that_was_sent() {
+    let change = model_effort(
+        &session(1),
+        Some(&value("small")),
+        Some(&value("low")),
+        true,
+    );
+
+    assert_eq!(change.effort_after(true), EffortAfter::Waits);
+    assert_eq!(change.effort_after(false), EffortAfter::Send(value("low")));
+}
+
+#[test]
+fn an_effort_that_is_not_new_is_sent_after_no_model_and_does_not_wait() {
+    let change = model_effort(
+        &session(1),
+        Some(&value("small")),
+        Some(&value("high")),
+        true,
+    );
+
+    assert_eq!(change.effort_after(true), EffortAfter::Nothing);
+    assert_eq!(change.effort_after(false), EffortAfter::Nothing);
+}
+
+#[test]
+fn a_new_effort_for_an_agent_not_attached_is_not_sent() {
+    let change = model_effort(&session(1), Some(&value("big")), Some(&value("low")), false);
+
+    assert_eq!(change.effort_after(false), EffortAfter::Nothing);
+    assert_eq!(change.effort_after(true), EffortAfter::Waits);
+}

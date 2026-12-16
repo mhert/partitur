@@ -10,11 +10,15 @@
 //!
 //! Every function reads a [`Session`], the [`Transcript`] of its history when that is loaded,
 //! and values handed in, and answers with a value. The lookup of the session and of its
-//! history is the caller's.
+//! history is the caller's, but for [`find_in`], which finds the session among the sessions
+//! too. [`approvable`] tells which open review can be approved now, and
+//! [`start_commit_notice`] what a session notes when its start commit could not be read.
 
+use super::AppError;
 use super::review_tab::Shown;
+use super::sessions::Sessions;
 use crate::git::{Diff, FileDiff};
-use crate::ids::ReviewId;
+use crate::ids::{ReviewId, SessionId};
 use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewScope, ReviewState};
 use crate::session::Session;
 use crate::transcript::{ReviewEvent, Transcript};
@@ -92,6 +96,33 @@ pub(super) struct Found {
 /// The review `session` waits for, `None` when none is open.
 pub(super) fn open_of(session: &Session) -> Option<&OpenReview> {
     session.review_state.as_ref()?.open.as_ref()
+}
+
+/// The session `id` among `sessions` with its review `wanted` (its open one, else its latest,
+/// when `None`), as its loaded `history` and its state know it; `None` when either is gone.
+pub(super) fn find_in<'a>(
+    sessions: &'a Sessions,
+    history: Option<&Transcript>,
+    id: &SessionId,
+    wanted: Option<&ReviewId>,
+) -> Option<(&'a Session, Found)> {
+    let session = sessions.get(id)?;
+    find(session, history, wanted).map(|found| (session, found))
+}
+
+/// The id of the `open` review, when it can be approved now: `promptable` says the session
+/// takes a user prompt. `promptable` is asked only when a review is open.
+pub(super) fn approvable(
+    open: Option<&OpenReview>,
+    promptable: impl FnOnce() -> bool,
+) -> Option<ReviewId> {
+    let open = open?;
+    promptable().then(|| open.id.clone())
+}
+
+/// The notice a session gets when its start commit could not be read for `error`.
+pub(super) fn start_commit_notice(error: &AppError) -> String {
+    format!("could not read the start commit: {error}")
 }
 
 /// The review `wanted` of `session`, or its open one, else its latest; `history` is the

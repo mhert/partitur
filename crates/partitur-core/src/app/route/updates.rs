@@ -66,14 +66,7 @@ impl App {
     #[must_use]
     pub fn update_link(&self) -> Option<(LinkOpener, String)> {
         let notice = self.updates.notice()?;
-        let opener = self
-            .settings
-            .global()
-            .layer
-            .link_opener()
-            .cloned()
-            .unwrap_or_default();
-        Some((opener, notice.url))
+        Some((self.settings.global_link_opener(), notice.url))
     }
 
     /// Performs each effect of the update check, in order: a check goes to the updates port,

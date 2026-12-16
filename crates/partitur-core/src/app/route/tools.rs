@@ -1,18 +1,18 @@
 //! The handlers of the tool calls: the dispatch of every call a session makes, `show_svg` and
 //! `show_html`, and the orchestrator's tools. Who may call what and which transcript a call
-//! waits for are the rules of [`ToolQuery`]; what `send_to_child` does and the answer texts are
-//! pure functions in `tools.rs`, next to the constants.
+//! waits for are the rules of [`ToolQuery`]; what `send_to_child` does, whether a child works
+//! and the answer texts are pure functions in `tools.rs`, next to the constants. Why a
+//! suggestion of `configure_children` is refused is `ProposalQuery::refused_settings`.
 
 use crate::app::generated::Generated;
 use crate::app::splits::checked_children;
 use crate::app::tools::{
-    ChildSend, SEND_TO_CHILD_NEEDS_PROMPT, ToolQuery, cancel_requested, checked_drawing,
-    child_line, child_result, child_send, children_list, not_running, sent_answer, still_working,
-    suggestion_backend,
+    ChildSend, ToolQuery, blank_prompt_refusal, cancel_requested, checked_drawing, child_line,
+    child_result, child_send, children_list, not_running, sent_answer, still_working,
 };
 use crate::app::transcripts::AfterLoad;
 use crate::app::workflow::Closing;
-use crate::app::{App, AppError};
+use crate::app::{App, AppError, tools};
 use crate::backend::{GateDecision, OrchestratorTool, ProposedChild, TurnOrigin};
 use crate::child_settings::ProposedSettings;
 use crate::drawing::Drawing;
@@ -55,12 +55,7 @@ impl App {
         if !call.reply.is_waiting() {
             return Ok(());
         }
-        if self
-            .tool_query()
-            .refusal(&call.session, &call.tool)
-            .is_none()
-            && let Some(unloaded) = self.tool_query().unloaded_for(&call.session, &call.tool)
-        {
+        if let Some(unloaded) = self.tool_query().waits_for(&call.session, &call.tool) {
             return self.with_transcript(&unloaded, AfterLoad::Tool(call));
         }
         let ToolCall {
@@ -142,7 +137,7 @@ impl App {
     /// is the selected one: queued for the UI then, and kept in the transcript only otherwise.
     fn show(&mut self, session: &SessionId, drawing: Drawing) -> Result<String, String> {
         checked_drawing(&drawing).map_err(str::to_owned)?;
-        let selected = self.current_session().as_ref() == Some(session);
+        let selected = self.sessions.is_current(session);
         Ok(self.drawings.show(drawing, selected).to_owned())
     }
 
@@ -182,7 +177,8 @@ impl App {
     /// The call is refused, and nothing recorded, when a session is not a child of `session`,
     /// a child is archived or named twice, or a suggestion is not allowed by the project's
     /// rules; a model is checked against the backend suggested, or else the child's own: the
-    /// one its pending settings name, or the one it runs on ([`suggestion_backend`]).
+    /// one its pending settings name, or the one it runs on
+    /// ([`suggestion_backend`](crate::app::tools::suggestion_backend)).
     ///
     /// # Errors
     ///
@@ -199,13 +195,11 @@ impl App {
         }
         // Every child exists once the call is not refused, so the clock is read after every
         // lookup that can fail, and once for all of them.
-        let query = self.proposal_query();
-        for settings in &children {
-            let backend = suggestion_backend(self.session(&settings.child)?);
-            if let Some(refusal) = query.refused_suggestion(&project, backend, &settings.suggested)
-            {
-                return Ok(Err(refusal));
-            }
+        if let Some(refusal) = self
+            .proposal_query()
+            .refused_settings(&project, &children)?
+        {
+            return Ok(Err(refusal));
         }
         self.record_settings_proposal(session, children)?;
         Ok(Ok(PROPOSAL_RECORDED.to_owned()))
@@ -247,8 +241,8 @@ impl App {
         prompt: String,
         decision: Option<GateDecision>,
     ) -> Result<Result<String, String>, AppError> {
-        if prompt.trim().is_empty() && decision != Some(GateDecision::Approve) {
-            return Ok(Err(SEND_TO_CHILD_NEEDS_PROMPT.to_owned()));
+        if let Some(refusal) = blank_prompt_refusal(&prompt, decision) {
+            return Ok(Err(refusal.to_owned()));
         }
         if let Err(refusal) = self.tool_query().check_child(session, child) {
             return Ok(Err(refusal));
@@ -314,7 +308,7 @@ impl App {
     ///
     /// Returns [`AppError::UnknownSession`] when the child does not exist.
     fn child_works(&self, child: &SessionId) -> Result<bool, AppError> {
-        Ok(self.in_turn(child)? || self.has_queued(child))
+        tools::child_works(|| self.in_turn(child), || self.has_queued(child))
     }
 
     /// `cancel_child`: stops the current turn of `child` when it is in a turn or has a prompt

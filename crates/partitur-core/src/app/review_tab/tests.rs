@@ -500,3 +500,18 @@ fn a_file_is_unfolded_only_for_the_session_shown() {
     tab.expand(Some(&session.id), 9);
     assert_eq!(folded(&tab), [true, false]);
 }
+
+#[test]
+fn the_load_shown_is_found_for_its_own_session_only() {
+    let round = review("base", "h1");
+    let session = session(Some(&round), "base");
+    let (mut tab, mut ids) = (ReviewTab::default(), Ids::new());
+    assert!(tab.shown_for(&session.id).is_none());
+
+    shown(&mut tab, &mut ids, &session, &round, ReviewScope::Round);
+
+    let found = tab.shown_for(&session.id).unwrap();
+    assert_eq!(found.review, &round.id);
+    assert_eq!(found.scope, &ReviewScope::Round);
+    assert!(tab.shown_for(&SessionId::new()).is_none());
+}

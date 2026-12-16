@@ -15,7 +15,7 @@
 //! no model change waits for the agent. Until a session's context first arrives, its Env tab
 //! lists no instruction files.
 
-use crate::app::{App, AppError, FilesAnswers};
+use crate::app::{App, AppError, FilesAnswers, prompting};
 use crate::context::{SessionContext, context_reads};
 use crate::files::FilesRequestId;
 use crate::ids::SessionId;
@@ -80,10 +80,9 @@ impl App {
     /// Whether a prompt to `session` has to wait for its context: it carries the
     /// instructions, and the context has not arrived or a read is on its way.
     pub(in crate::app) fn awaits_context(&self, session: &SessionId) -> bool {
-        let injected = self
-            .session(session)
-            .is_ok_and(|found| found.instructions_injected);
-        !injected && self.contexts.awaited(session)
+        prompting::awaits_context(self.session(session).ok(), || {
+            self.contexts.awaited(session)
+        })
     }
 
     /// The latest context of `session` that arrived, `None` before the first.

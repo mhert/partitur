@@ -946,3 +946,14 @@ fn a_child_whose_project_is_unknown_lists_no_request() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_lapsed_request_is_recorded_as_answered_with_no_option() {
+    assert_eq!(
+        lapsed(PermissionId(4)),
+        TranscriptRecord::PermissionAnswered {
+            id: PermissionId(4),
+            option: None,
+        }
+    );
+}

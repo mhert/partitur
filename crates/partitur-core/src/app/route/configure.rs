@@ -2,17 +2,19 @@
 //! they want from the probes, where a row starts and approving the rows; and applying settings
 //! to a child, at once, after its turn and at load. The rows are kept by [`SettingsCards`];
 //! the rules the handlers follow and the texts they write are pure functions in
-//! `configure.rs`.
+//! `configure.rs`, and the settings of an undecided proposal are found by
+//! `undecided::settings_proposal`.
 //!
 //! [`SettingsCards`]: crate::app::settings_cards::SettingsCards
 
 use crate::app::configure::{
-    BackendMove, NO_CHILD_LEFT, ReviewChange, SettingsChoice, applied_line, backend_move,
-    changes_nothing, effective, has_agent, has_row, holds_pending, keeps_status, model_effort,
-    move_refusal, not_applied, outcome, repository_of, review_change, row_refusal, start_row,
-    switch_notice_for,
+    BackendMove, EffortAfter, IN_TURN_OUTCOME, ReviewChange, SettingsChoice, applied_line,
+    backend_move, changes_nothing, check_approval, effective, has_agent, has_row, holds_pending,
+    keeps_status, model_effort, move_refusal, moved_without_agent, new_review, not_applied,
+    outcome, repository_of, review_change, start_row, switch_notice_for,
 };
 use crate::app::probes::ModelDemand;
+use crate::app::undecided::settings_proposal;
 use crate::app::{App, AppError};
 use crate::backend::{ConfigCategory, Decision};
 use crate::child_settings::{ChildSettings, ConfigOutcome, ConfiguredChild};
@@ -42,9 +44,7 @@ impl App {
         rows: &[SettingsChoice],
     ) -> Result<(), AppError> {
         self.session(orchestrator)?;
-        self.transcript(orchestrator)
-            .and_then(|transcript| transcript.pending_settings_proposal(proposal))
-            .ok_or_else(|| AppError::UnknownProposal(proposal.clone()))?;
+        settings_proposal(self.transcript(orchestrator), proposal)?;
         self.settings_cards
             .shown(proposal.clone(), orchestrator.clone(), rows.to_vec());
         self.sync_probes();
@@ -92,10 +92,7 @@ impl App {
         proposal: &ProposalId,
     ) -> Result<Vec<SettingsChoice>, AppError> {
         self.session(orchestrator)?;
-        let proposed = self
-            .transcript(orchestrator)
-            .and_then(|transcript| transcript.pending_settings_proposal(proposal))
-            .ok_or_else(|| AppError::UnknownProposal(proposal.clone()))?;
+        let proposed = settings_proposal(self.transcript(orchestrator), proposal)?;
         let query = self.proposal_query();
         proposed
             .iter()
@@ -137,10 +134,10 @@ impl App {
     /// exist, [`AppError::Archived`] when the orchestrator or a row's child is archived,
     /// [`AppError::UnknownProposal`] when the orchestrator's loaded transcript has no
     /// undecided settings proposal `proposal`, [`AppError::InvalidChildren`] when `rows` is
-    /// empty ([`NO_CHILD_LEFT`]) or a row names a child the proposal does not or one an
-    /// earlier row names, and
-    /// [`AppError::UnknownBackend`] when a row moves its child to a backend that is not
-    /// configured; nothing changes in these cases. Applying
+    /// empty ([`NO_CHILD_LEFT`](crate::app::NO_CHILD_LEFT)) or a row names a child the
+    /// proposal does not or one an earlier row names, and [`AppError::UnknownBackend`] when a
+    /// row moves its child to a backend that is not configured, as [`check_approval`] checks
+    /// them; nothing changes in these cases. Applying
     /// returns [`AppError::Store`] when a child's history could not be read and
     /// [`AppError::Backend`] when the backend cannot queue a command: the rows applied before
     /// stay applied, and the proposal stays undecided.
@@ -150,28 +147,14 @@ impl App {
         proposal: ProposalId,
         rows: Vec<(SessionId, ChildSettings)>,
     ) -> Result<Vec<ConfiguredChild>, AppError> {
-        if self.is_archived(&orchestrator)? {
-            return Err(AppError::Archived(orchestrator));
-        }
-        let proposed = self
-            .transcript(&orchestrator)
-            .and_then(|transcript| transcript.pending_settings_proposal(&proposal))
-            .ok_or_else(|| AppError::UnknownProposal(proposal.clone()))?;
-        if rows.is_empty() {
-            return Err(AppError::InvalidChildren(NO_CHILD_LEFT.to_owned()));
-        }
-        for (index, (child, settings)) in rows.iter().enumerate() {
-            let earlier = rows.get(..index).unwrap_or_default();
-            if let Some(refusal) = row_refusal(
-                proposed,
-                earlier,
-                (child, settings),
-                || self.session(child),
-                |backend| self.is_configured(backend),
-            ) {
-                return Err(refusal);
-            }
-        }
+        check_approval(
+            &orchestrator,
+            || self.is_archived(&orchestrator),
+            || settings_proposal(self.transcript(&orchestrator), &proposal),
+            &rows,
+            |child| self.session(child),
+            |backend| self.is_configured(backend),
+        )?;
         let mut configured = Vec::with_capacity(rows.len());
         for (child, settings) in rows {
             let outcome = if changes_nothing(&self.effective_settings(&child)?, &settings) {
@@ -226,7 +209,7 @@ impl App {
             self.change_session(child.clone(), |pending| {
                 pending.pending_settings = Some(settings);
             })?;
-            return Ok(ConfigOutcome::AfterTurn);
+            return Ok(IN_TURN_OUTCOME);
         }
         self.apply_now(child, settings)
     }
@@ -315,18 +298,7 @@ impl App {
     /// configured for instance, are dropped, and a notice in the session's transcript says
     /// why ([`not_applied`]). Returns the app so changed.
     pub(in crate::app) fn apply_pending_at_load(mut self) -> Self {
-        let pending: Vec<(SessionId, ChildSettings)> = self
-            .sessions
-            .all()
-            .iter()
-            .filter_map(|session| {
-                session
-                    .pending_settings
-                    .clone()
-                    .map(|settings| (session.id.clone(), settings))
-            })
-            .collect();
-        for (child, settings) in pending {
+        for (child, settings) in self.sessions.pending_settings() {
             if let Err(error) = self.apply_now(&child, settings) {
                 self.drop_pending(&child, &error);
             }
@@ -374,8 +346,7 @@ impl App {
                     self.set_status(child.clone(), before)?;
                 }
                 self.change_session(child.clone(), |switched| {
-                    switched.model = model;
-                    switched.effort = effort;
+                    switched.set_model_effort(model, effort);
                 })?;
             }
             BackendMove::SwitchRecord => {
@@ -383,11 +354,7 @@ impl App {
                     self.apply_update(child, &TranscriptRecord::Notice(notice))?;
                 }
                 self.change_session(child.clone(), |recorded| {
-                    recorded.backend = backend;
-                    recorded.backend_session = None;
-                    recorded.instructions_injected = false;
-                    recorded.model = model;
-                    recorded.effort = effort;
+                    moved_without_agent(recorded, backend, model, effort);
                 })?;
             }
         }
@@ -412,10 +379,7 @@ impl App {
         if supersedes {
             self.close_review(child, ReviewDecision::Superseded, Decider::User)?;
         }
-        self.change_session(child.clone(), |changed| {
-            changed.review = review;
-            changed.review_note = true;
-        })?;
+        self.change_session(child.clone(), |changed| new_review(changed, review))?;
         if reads_start_commit {
             match self.queue_start_commit(child) {
                 // The refusal is noted in the child's transcript; the review state starts
@@ -474,16 +438,15 @@ impl App {
         if let Some(value) = &change.send_model {
             model_sent = self.try_set_config(child, ConfigCategory::Model, value)?;
         }
-        if model_sent && change.new_effort {
-            // The options list the old model's efforts until the agent reports the new
-            // model's: the recorded effort is applied against those.
-            self.agents.effort_waits(child);
-        } else if let Some(value) = &change.send_effort {
-            self.try_set_config(child, ConfigCategory::Effort, value)?;
+        match change.effort_after(model_sent) {
+            EffortAfter::Waits => self.agents.effort_waits(child),
+            EffortAfter::Send(value) => {
+                self.try_set_config(child, ConfigCategory::Effort, &value)?;
+            }
+            EffortAfter::Nothing => {}
         }
         self.change_session(child.clone(), |changed| {
-            changed.model = model;
-            changed.effort = effort;
+            changed.set_model_effort(model, effort);
         })
     }
 

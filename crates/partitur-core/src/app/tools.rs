@@ -16,9 +16,10 @@
 //! sessions are the caller's children, which of them `list_children` lists, which transcript a
 //! call waits for and why a `configure_children` call is refused), and the decisions and answer
 //! texts as pure functions of the values the router read: whether a drawing is shown
-//! ([`checked_drawing`]), what `send_to_child` does ([`child_send`], [`sent_answer`]), what
-//! `cancel_child` and `get_child_result` answer ([`cancel_requested`], [`not_running`],
-//! [`still_working`], [`child_result`]), the lines of `list_children` ([`child_line`],
+//! ([`checked_drawing`]), what `send_to_child` does ([`blank_prompt_refusal`], [`child_send`],
+//! [`sent_answer`]), whether a child works ([`child_works`]), what `cancel_child` and
+//! `get_child_result` answer ([`cancel_requested`], [`not_running`], [`still_working`],
+//! [`child_result`]), the lines of `list_children` ([`child_line`],
 //! [`children_list`]) and the backend a suggestion of `configure_children` is checked against
 //! ([`suggestion_backend`]).
 
@@ -186,6 +187,16 @@ impl<'a> ToolQuery<'a> {
             .find(|session| self.transcripts.get(session).is_none())
     }
 
+    /// The transcript a call of `tool` from `caller` waits for before it is handled: none for a
+    /// call that is refused ([`refusal`](Self::refusal)), else the first one the answer reads
+    /// that is not loaded ([`unloaded_for`](Self::unloaded_for)).
+    pub(super) fn waits_for(&self, caller: &SessionId, tool: &PartiturTool) -> Option<SessionId> {
+        if self.refusal(caller, tool).is_some() {
+            return None;
+        }
+        self.unloaded_for(caller, tool)
+    }
+
     /// The children `list_children` called by `orchestrator` lists, each with the repository it
     /// works in: its direct children that work in a repository, in the order the sessions were
     /// added.
@@ -216,6 +227,30 @@ pub(super) fn checked_drawing(drawing: &Drawing) -> Result<(), &'static str> {
         return Err(TOO_LARGE);
     }
     Ok(())
+}
+
+/// Why a `send_to_child` call with `prompt` and `decision` is refused before the child is
+/// looked at: [`SEND_TO_CHILD_NEEDS_PROMPT`] for a blank prompt that comes without an approval.
+pub(super) fn blank_prompt_refusal(
+    prompt: &str,
+    decision: Option<GateDecision>,
+) -> Option<&'static str> {
+    (prompt.trim().is_empty() && decision != Some(GateDecision::Approve))
+        .then_some(SEND_TO_CHILD_NEEDS_PROMPT)
+}
+
+/// Whether a child works, for `cancel_child` and `get_child_result`: `in_turn` says it is in a
+/// turn, else `has_queued` says it has a prompt that has not gone out. `has_queued` is asked
+/// only when the child is not in a turn.
+///
+/// # Errors
+///
+/// Returns what `in_turn` fails with.
+pub(super) fn child_works(
+    in_turn: impl FnOnce() -> Result<bool, AppError>,
+    has_queued: impl FnOnce() -> bool,
+) -> Result<bool, AppError> {
+    Ok(in_turn()? || has_queued())
 }
 
 /// What a `send_to_child` call does with the child, as [`child_send`] decides it.

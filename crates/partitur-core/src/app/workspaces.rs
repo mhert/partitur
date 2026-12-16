@@ -60,6 +60,7 @@ use self::sheet::{
     Line, Offer, Removal, Removing, Sheet, hold_back, line_queries, plan, removal_queries,
     removing, unreadable,
 };
+use super::AppError;
 use super::files_ask::FilesAsk;
 use super::git_ask::GitAsk;
 use super::ids::{FilesOwner, GitOwner, Ids};
@@ -154,6 +155,40 @@ pub(super) struct RemovalRead {
     pub(super) kept: Vec<String>,
     /// The removal of the rest.
     pub(super) run: Option<RemovalRun>,
+}
+
+/// What a removal of `repository` reports once its run went to git, or did not: nothing when
+/// nothing was `kept` and the run was not `refused`; the refusal alone when nothing was kept;
+/// else why each thing was kept, joined, ended by the refusal when there is one.
+///
+/// # Errors
+///
+/// Returns [`AppError::Cleanup`] with the refusal when nothing was kept, else
+/// [`AppError::CleanupKept`] when something was kept or the run was refused.
+pub(super) fn removal_report(
+    repository: String,
+    mut kept: Vec<String>,
+    refused: Option<GitError>,
+) -> Result<(), AppError> {
+    if let Some(error) = refused {
+        if kept.is_empty() {
+            return Err(AppError::Cleanup { repository, error });
+        }
+        kept.push(nothing_else_removed(&error));
+    }
+    if kept.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::CleanupKept {
+            repository,
+            reason: kept.join("; "),
+        })
+    }
+}
+
+/// Why nothing but what was kept stays: git refused the run with `error`.
+fn nothing_else_removed(error: &GitError) -> String {
+    format!("nothing else was removed: {error}")
 }
 
 /// A removal at git: the project it cleans and the name of its repository.

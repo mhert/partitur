@@ -135,7 +135,7 @@ impl Sheet {
 pub(in crate::app) fn line(
     project: &Project,
     session: &Session,
-    outsiders: &[&Session],
+    outsiders: &[Session],
 ) -> Option<Line> {
     let workspace = &session.workspace;
     let branch = workspace

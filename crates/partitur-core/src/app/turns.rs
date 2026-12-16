@@ -14,7 +14,9 @@
 //!
 //! The origin of a turn that ended with none recorded is the user's
 //! ([`Turns::take_ended_origin`]); a wait reported after its turn ended names
-//! [`WAIT_OUTCOME`] and [`WAIT_ORIGIN`].
+//! [`WAIT_OUTCOME`] and [`WAIT_ORIGIN`]. A turn stopped before its prompts went out leaves
+//! [`UNSENT_STOP`], and whether a deferred prompt follows a delivered wake is
+//! [`sends_deferred_after_wake`].
 //!
 //! Where a turn leaves a session is a rule without state: [`started_status`] tells the status
 //! of a turn the agent starts, and [`turn_end`] what the end of a turn leaves, as one
@@ -22,6 +24,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use super::AppError;
 use super::generated::Generated;
 use crate::backend::{ChildOutcome, StopReason, TurnOrigin};
 use crate::ids::SessionId;
@@ -34,6 +37,41 @@ pub(super) const WAIT_OUTCOME: ChildOutcome = ChildOutcome::Ended(StopReason::En
 /// Who a child's wait reported after its turn ended says started the turn: the orchestrator.
 /// The origin of the child's last turn is not stored.
 pub(super) const WAIT_ORIGIN: TurnOrigin = TurnOrigin::Orchestrator;
+
+/// What stopping a turn whose prompts had not gone out yet leaves, [`UNSENT_STOP`]: the status
+/// the session takes, how its turn is reported to its parent and whether the next deferred
+/// prompt goes out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct UnsentStop {
+    /// The status the session takes.
+    pub(super) status: Status,
+    /// How its turn is reported to its parent.
+    pub(super) outcome: ChildOutcome,
+    /// Whether the next prompt deferred for the session goes out.
+    pub(super) drain: bool,
+}
+
+/// A stop before the prompts went out leaves the session [`Idle`](Status::Idle), reports the
+/// turn as [`Cancelled`](StopReason::Cancelled) and sends no deferred prompt.
+pub(super) const UNSENT_STOP: UnsentStop = UnsentStop {
+    status: Status::Idle,
+    outcome: ChildOutcome::Ended(StopReason::Cancelled),
+    drain: false,
+};
+
+/// Whether the oldest prompt deferred for a session goes out after a wake of it was delivered:
+/// only when the wake did not go out now, as `went_out` says, and `in_turn` says the session is
+/// not in a turn. `in_turn` is asked only when the wake did not go out.
+///
+/// # Errors
+///
+/// Returns what `in_turn` fails with.
+pub(super) fn sends_deferred_after_wake(
+    went_out: bool,
+    in_turn: impl FnOnce() -> Result<bool, AppError>,
+) -> Result<bool, AppError> {
+    Ok(!went_out && !in_turn()?)
+}
 
 /// The state of one session's turn.
 #[derive(Debug, Default)]

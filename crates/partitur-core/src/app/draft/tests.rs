@@ -2203,3 +2203,22 @@ fn any_other_session_adopts_the_warm_session_and_draws_no_id() {
         assert_eq!(warm, launch.warm);
     }
 }
+
+#[test]
+fn a_seed_tells_whether_the_newest_sessions_backend_is_configured() {
+    let default = backend_id("a");
+    let newest = stored_on(&project(), "b", 1);
+
+    let configured = Seed::of(&default, Some(&newest), |backend| {
+        *backend == backend_id("b")
+    });
+    let removed = Seed::of(&default, Some(&newest), |_| false);
+    let none = Seed::of(&default, None, |_| panic!("asked"));
+
+    assert!(configured.newest_configured);
+    assert_eq!(configured.newest, Some(&newest));
+    assert_eq!(configured.default_backend, &default);
+    assert!(!removed.newest_configured);
+    assert!(!none.newest_configured);
+    assert_eq!(none.newest, None);
+}

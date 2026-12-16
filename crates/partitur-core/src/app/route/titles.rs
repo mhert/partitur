@@ -40,8 +40,7 @@ impl App {
         };
         let old = self.session(renamed)?.title.clone();
         self.change_session(renamed.clone(), |session| {
-            session.title.clone_from(&title);
-            session.title_source = TitleSource::Chosen;
+            session.set_title(title.clone(), TitleSource::Chosen);
         })?;
         Ok(Ok(renamed_answer(&old, &title)))
     }

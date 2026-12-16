@@ -11,9 +11,10 @@
 //! [`Sessions::heal_marks`], [`Sessions::recorded`], [`Sessions::parent_of`] and
 //! [`Sessions::parent_title`]) reaches the first entry only and leaves the later copies as
 //! loaded. [`Sessions::all`], [`Sessions::of`], [`Sessions::of_without`], [`Sessions::live`],
-//! [`Sessions::children`], [`Sessions::family`] and [`Sessions::projects`] still list every
-//! copy, and [`Sessions::forget`] removes every copy of an id. [`Sessions::shows_any`] looks up
-//! no entry, only the selected id. No project or session leaves here to be changed: a change
+//! [`Sessions::children`], [`Sessions::family`], [`Sessions::pending_settings`] and
+//! [`Sessions::projects`] still list every copy, and [`Sessions::forget`] removes every copy of
+//! an id. [`Sessions::shows_any`] and [`Sessions::is_current`] look up no entry, only the
+//! selected id. No project or session leaves here to be changed: a change
 //! goes through [`Sessions::update_project`] or [`Sessions::update`], the latter naming the
 //! project of the changed session so the caller can save its list. The repository does not
 //! save.
@@ -35,6 +36,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::archive::Archived;
+use crate::child_settings::ChildSettings;
 use crate::files::ProjectListing;
 use crate::history_marks::HistoryMarks;
 use crate::ids::{ProjectId, SessionId};
@@ -312,9 +314,28 @@ impl Sessions {
         self.deleted.contains(id)
     }
 
+    /// Each session that waits with settings to apply, with those settings, in the order of the
+    /// session list.
+    pub(super) fn pending_settings(&self) -> Vec<(SessionId, ChildSettings)> {
+        self.list
+            .iter()
+            .filter_map(|session| {
+                session
+                    .pending_settings
+                    .clone()
+                    .map(|settings| (session.id.clone(), settings))
+            })
+            .collect()
+    }
+
     /// The selected session, if any.
     pub(super) fn current(&self) -> Option<&SessionId> {
         self.current.as_ref()
+    }
+
+    /// Whether `id` is the selected session.
+    pub(super) fn is_current(&self, id: &SessionId) -> bool {
+        self.current() == Some(id)
     }
 
     /// Whether the selected session is one of `family`.

@@ -1,7 +1,8 @@
 //! What goes out to a session's agent and what a user's prompt records, as the router asks it.
 //!
 //! When a prompt may go out, as the start of a turn and the sending of the queued prompts ask
-//! it: whether the instructions are still due, [`needs_instructions`], whether the queued
+//! it: whether the instructions are still due, [`needs_instructions`], whether a prompt waits
+//! for the session's context, [`awaits_context`], whether the queued
 //! prompts are held back on Partitur's side, [`held_back`], and what becomes of a prompt at the
 //! start of a turn, [`prompt_start`].
 //!
@@ -35,6 +36,13 @@ use super::titles::child_title_note;
 /// so its context is read before its prompt goes out.
 pub(super) fn needs_instructions(session: &Session) -> bool {
     !session.instructions_injected
+}
+
+/// Whether a prompt to `session` has to wait for its context: it carries the instructions, and
+/// `awaited` says the context has not arrived or a read is on its way. A session not found
+/// counts as one whose instructions are due. `awaited` is asked only when they are due.
+pub(super) fn awaits_context(session: Option<&Session>, awaited: impl FnOnce() -> bool) -> bool {
+    session.is_none_or(needs_instructions) && awaited()
 }
 
 /// Whether a session's prompts are held back on Partitur's side: its transcript is `loading`,

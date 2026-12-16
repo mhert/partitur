@@ -68,6 +68,7 @@
 //! wish set meanwhile is kept. An answer for a sheet that was closed
 //! is ignored.
 
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 
 use super::git_ask::GitAsk;
@@ -78,7 +79,6 @@ use super::{AppError, NEW_SESSION_TITLE};
 use crate::backend::{AgentUpdate, BackendEvent, ConfigCategory, ConfigOption};
 use crate::files::FilesRequestId;
 use crate::git::{GitAnswer, GitError, GitQuery, GitStep, Head};
-use crate::history_marks::HistoryMarks;
 use crate::ids::{
     BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, ProjectId,
     RequestId, SessionId,
@@ -87,7 +87,10 @@ use crate::orchestrator::{is_orchestrator, orchestrated_repositories};
 use crate::project::{Project, Repository};
 use crate::record::TranscriptRecord;
 use crate::review::ReviewMode;
-use crate::session::{BranchChoice, BranchMode, Role, Scope, Session, Status, Workspace};
+use crate::session::{
+    BranchChoice, BranchMode, Role, Scope, Session, SessionChoices, SessionStart, TitleSource,
+    Workspace,
+};
 use crate::settings::ProjectSettings;
 use crate::tool_call::ToolRole;
 use crate::view_model::{DraftChoice, DraftView, ScopeChoice, Warmup, option_view};
@@ -474,6 +477,23 @@ pub(super) struct Seed<'a> {
     pub(super) newest: Option<&'a Session>,
     /// Whether the backend of `newest` is configured.
     pub(super) newest_configured: bool,
+}
+
+impl<'a> Seed<'a> {
+    /// The seed of a sheet on `default_backend` whose project's newest session is `newest`,
+    /// `configured` telling whether its backend is still configured; asked only when there is
+    /// a newest session.
+    pub(super) fn of(
+        default_backend: &'a BackendId,
+        newest: Option<&'a Session>,
+        configured: impl FnOnce(&BackendId) -> bool,
+    ) -> Self {
+        Self {
+            default_backend,
+            newest,
+            newest_configured: newest.is_some_and(|newest| configured(&newest.backend)),
+        }
+    }
 }
 
 /// Start this warm session: the backend request that creates it, on `backend`, in `cwd`, with
@@ -1438,50 +1458,34 @@ impl Sheet {
                 },
             ),
         };
-        Ok(Session {
+        let Ok(cwd) = workspace.folder(|| Ok::<_, Infallible>(settings.cwd.clone()));
+        let mut session = Session::new(SessionStart {
             id: self.id.clone(),
             project: settings.project.clone(),
             scope: settings.scope.clone(),
-            cwd: workspace
-                .worktree()
-                .map_or_else(|| settings.cwd.clone(), Path::to_path_buf),
+            cwd,
             title: NEW_SESSION_TITLE.into(),
-            backend_session,
-            backend: settings.backend.clone(),
-            model,
-            effort,
-            status: Status::Idle,
             role: if settings.orchestrator {
                 Role::Orchestrator
             } else {
                 Role::Plain
             },
-            auto_allow: settings.auto_allow,
-            instructions_injected: false,
-            created_at,
-            archived: None,
+            choices: SessionChoices {
+                backend: settings.backend.clone(),
+                model,
+                effort,
+                auto_allow: settings.auto_allow,
+                review: settings.review(),
+                title_source: TitleSource::Derived,
+            },
             workspace,
-            child_defaults: settings
-                .orchestrator
-                .then(|| settings.branch.child_defaults()),
-            first_prompt: String::new(),
-            skill: None,
-            title_source: crate::TitleSource::Derived,
-            last_activity: 0,
-            children: crate::Fold::Folded,
-            workflow: None,
-            question: None,
-            wait_reported: None,
-            seen_branch: None,
-            pending_settings: None,
-            review_note: false,
-            unread: false,
-            review: settings.review(),
-            review_state: None,
-            resolved_cwd: None,
-            reported: Vec::new(),
-            history: Some(HistoryMarks::default()),
-        })
+            created_at,
+        });
+        session.backend_session = backend_session;
+        session.child_defaults = settings
+            .orchestrator
+            .then(|| settings.branch.child_defaults());
+        Ok(session)
     }
 
     /// The picker of `category`, showing `wanted` where the agent lists it.

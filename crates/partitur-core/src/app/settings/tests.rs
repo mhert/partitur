@@ -230,3 +230,18 @@ fn broken_or_unread_project_settings_switch_on_every_event() {
         );
     }
 }
+
+#[test]
+fn the_global_link_opener_is_the_layers_else_the_systems_handler() {
+    assert_eq!(
+        settings().global_link_opener(),
+        layer("open").link_opener().cloned().unwrap()
+    );
+
+    let unset = Settings::new(
+        GlobalSettings::default(),
+        vec![backend("claude")],
+        BackendId::try_from("claude").unwrap(),
+    );
+    assert_eq!(unset.global_link_opener(), LinkOpener::default());
+}
