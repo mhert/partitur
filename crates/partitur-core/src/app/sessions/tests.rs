@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::app::test_support::{project_dir, stored_session};
-use crate::backend::StopReason;
+use crate::backend::{StopReason, ToolKind, ToolStatus};
+use crate::ids::ToolCallId;
 use crate::project::Project;
 use crate::session::Role;
 use crate::testing::discovered;
@@ -494,6 +495,17 @@ fn no_record_but_an_answer_marks_a_session_unread() {
         TranscriptRecord::UserText("go".into()),
         TranscriptRecord::UserAttachments(Vec::new()),
         TranscriptRecord::AgentThought("hmm".into()),
+        TranscriptRecord::ToolCall {
+            id: ToolCallId::new("call"),
+            title: "Read".into(),
+            kind: ToolKind::Read,
+            status: ToolStatus::Pending,
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: None,
+            call_result: None,
+            widget: None,
+        },
         TranscriptRecord::Title("a title".into()),
         TranscriptRecord::RunningBackground(1),
         TranscriptRecord::ConfigOptions(Vec::new()),

@@ -46,3 +46,11 @@ fn a_proposal_says_the_user_typed_the_title_only_for_a_given_one() {
         );
     }
 }
+
+#[test]
+fn the_answer_to_a_rename_names_the_old_and_the_new_title() {
+    assert_eq!(
+        renamed_answer("Auth", "Login"),
+        "renamed \"Auth\" to \"Login\""
+    );
+}

@@ -7,7 +7,7 @@ use crate::app::ids::Ids;
 use crate::app::probes::{ModelDemand, Wanted};
 use crate::app::test_support::{backend_id, proposal_settings, stored_session};
 use crate::backend::{ConfigCategory, ConfigOption};
-use crate::ids::{BackendInfo, ConfigId, RepositoryId};
+use crate::ids::{BackendInfo, ConfigId, ProjectId, RepositoryId};
 use crate::project::Project;
 use crate::proposal_settings::{CACHE_TTL, Picked};
 use crate::review::ReviewMode;
@@ -608,7 +608,8 @@ fn a_settings_row_on_another_backend_drops_the_current_effort() {
 }
 
 #[test]
-fn a_settings_row_on_the_agents_default_model_keeps_the_effort_only_while_the_child_runs_it() {
+fn a_settings_row_keeps_the_childs_effort_on_the_agents_default_model_and_on_a_restricted_first_model()
+ {
     let mut world = World::new();
     world.rules(None, Some(&["codex/gpt"]));
     let child = world.proposer();
@@ -632,17 +633,6 @@ fn a_settings_row_on_the_agents_default_model_keeps_the_effort_only_while_the_ch
             .settings_row(&child, &on_opus, &claude, &none)
             .unwrap(),
         (Some(value("sonnet")), Some(value("low")))
-    );
-    let mut unrestricted = World::new();
-    let child = unrestricted.proposer();
-    unrestricted.report("claude", "opus", &["opus"], &[], NOW);
-    let on_opus = running("codex", Some("opus"), Some("low"));
-    assert_eq!(
-        unrestricted
-            .query()
-            .settings_row(&child, &on_opus, &claude, &none)
-            .unwrap(),
-        (None, None)
     );
 }
 
@@ -999,23 +989,4 @@ fn rules_of_an_unknown_session_fail() {
     let world = World::new();
     let gone = SessionId::new();
     unknown(world.query().rules_of(&gone), &gone);
-}
-
-#[test]
-fn proposal_rules_say_why_they_cannot_be_read() {
-    let mut world = World::new();
-    let project = world.project.id.clone();
-    let other = ProjectId::new();
-    assert_eq!(
-        world.query().proposal_rules(&other),
-        Err(format!("{other} has no settings read"))
-    );
-    world.project_settings(Err("broken".into()));
-    assert_eq!(world.query().proposal_rules(&project), Err("broken".into()));
-    world.rules(Some(&["gemini"]), None);
-    assert!(world.query().proposal_rules(&project).is_err());
-    world.rules(Some(&["codex"]), None);
-    let rules = world.query().proposal_rules(&project).unwrap();
-    assert!(rules.allows_backend(&backend_id("codex")));
-    assert!(!rules.allows_backend(&backend_id("claude")));
 }

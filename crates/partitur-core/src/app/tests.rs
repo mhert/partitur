@@ -521,23 +521,16 @@ fn resume_all_resumes_in_the_apps_order_and_returns_the_first_error() {
             second_kept.clone(),
         ],
     )]);
-    let order: Vec<SessionId> = fixture
-        .app
-        .sessions
-        .all()
-        .iter()
-        .map(|session| session.id.clone())
-        .filter(|id| *id == first_kept.id || *id == second_kept.id)
-        .collect();
-    assert_eq!(order.len(), 2);
-
     let result = fixture.app.resume_all();
 
     assert!(matches!(
         result,
         Err(AppError::UnknownBackend(backend)) if backend == backend_id("gone-first")
     ));
-    assert_eq!(loaded_sessions(&fixture.backend), order);
+    assert_eq!(
+        loaded_sessions(&fixture.backend),
+        vec![first_kept.id, second_kept.id]
+    );
     answer_files(&mut fixture);
 }
 

@@ -1004,13 +1004,14 @@ fn an_unknown_session_is_not_resumable() {
 #[test]
 fn the_interrupted_sessions_come_in_the_order_they_were_added() {
     let mut world = World::default();
-    let second = world.add(Status::Interrupted);
-    let idle = world.add(Status::Idle);
-    let first = world.add(Status::Interrupted);
-    let third = world.add(Status::Interrupted);
+    let mut added = Vec::new();
+    for _ in 0..4 {
+        added.push(world.add(Status::Interrupted));
+        world.add(Status::Idle);
+        added.push(world.add(Status::Interrupted));
+    }
 
-    assert_eq!(world.standing().interrupted(), vec![second, first, third]);
-    assert!(!world.standing().interrupted().contains(&idle));
+    assert_eq!(world.standing().interrupted(), added);
 }
 
 #[test]

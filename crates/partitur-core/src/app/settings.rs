@@ -14,6 +14,7 @@ use std::collections::HashMap;
 
 use crate::config_file::AppliedConfig;
 use crate::ids::{BackendId, BackendInfo, ProjectId};
+use crate::proposal_settings::ProposalRules;
 use crate::settings::{GlobalSettings, ProjectSettings};
 
 /// The global settings, the configured backends and every project's settings.
@@ -71,6 +72,30 @@ impl Settings {
     /// never read.
     pub(super) fn project(&self, project: &ProjectId) -> Option<&Result<ProjectSettings, String>> {
         self.projects.get(project)
+    }
+
+    /// The settings of `project` as they can be used.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason the file could not be read or was invalid, and
+    /// "{project} has no settings read" when the project's settings were never read.
+    pub(super) fn usable_project(&self, project: &ProjectId) -> Result<&ProjectSettings, String> {
+        self.project(project)
+            .ok_or_else(|| format!("{project} has no settings read"))?
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// The backends and models `project` allows a proposal to suggest.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason when the project's settings were never read, cannot be read or name
+    /// a backend that is not configured.
+    pub(super) fn proposal_rules(&self, project: &ProjectId) -> Result<ProposalRules, String> {
+        ProposalRules::new(&self.usable_project(project)?.project, &self.backends)
+            .map_err(|error| error.to_string())
     }
 
     /// Keeps `settings` as `project`'s, replacing what was kept before.

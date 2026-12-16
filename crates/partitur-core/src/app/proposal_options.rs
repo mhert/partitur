@@ -9,8 +9,9 @@
 //! proposer's backend and the project allows that model; else the backend's first allowed
 //! model when the project restricts its models; else the agent's own default. Its effort is
 //! the suggested one when the model's reported efforts offer it, else the proposer's when the
-//! row runs the proposer's backend and model and the model is not reported to offer no
-//! efforts, else the agent's default. Its review is the suggested one, else the proposer's.
+//! row runs the proposer's backend and model (not the agent's default) and the model is not
+//! reported to offer no efforts, else the agent's default. Its review is the suggested one,
+//! else the proposer's.
 //!
 //! The models a backend offers are the ones the project allows when it restricts them, named
 //! as the agent reported them where it did, and otherwise the ones the agent reported within
@@ -30,7 +31,7 @@ use crate::app::settings::Settings;
 use crate::app::{AppError, ChildChoice};
 use crate::backend::{ConfigChoice, ProposedChild};
 use crate::child_settings::ChildSettings;
-use crate::ids::{BackendId, ConfigValueId, ProjectId, SessionId};
+use crate::ids::{BackendId, ConfigValueId, SessionId};
 use crate::proposal_settings::{
     Inherited, ProposalOptions, ProposalRules, StartSettings, Suggested, configured_backend,
     find_choice,
@@ -54,7 +55,7 @@ pub(crate) fn chosen(
 
 /// The components the rules about a proposal's rows read, and the time the cached model and
 /// effort lists are checked against.
-pub(crate) struct ProposalQuery<'a> {
+pub(super) struct ProposalQuery<'a> {
     sessions: &'a Sessions,
     settings: &'a Settings,
     probes: &'a Probes,
@@ -87,23 +88,6 @@ impl<'a> ProposalQuery<'a> {
         self.sessions
             .get(id)
             .ok_or_else(|| AppError::UnknownSession(id.clone()))
-    }
-
-    /// The backends and models `project` allows a proposal to suggest.
-    ///
-    /// # Errors
-    ///
-    /// Returns the reason when the project's settings were never read, cannot be read or name
-    /// a backend that is not configured.
-    pub(super) fn proposal_rules(&self, project: &ProjectId) -> Result<ProposalRules, String> {
-        let settings = self
-            .settings
-            .project(project)
-            .ok_or_else(|| format!("{project} has no settings read"))?
-            .as_ref()
-            .map_err(Clone::clone)?;
-        ProposalRules::new(&settings.project, self.settings.backends())
-            .map_err(|error| error.to_string())
     }
 
     /// The backend the children of the orchestrator `session` run on, and the one a session
@@ -358,7 +342,7 @@ impl<'a> ProposalQuery<'a> {
     /// Returns [`AppError::UnknownSession`] when `session` does not exist.
     pub(super) fn rules_of(&self, session: &SessionId) -> Result<ProposalRules, AppError> {
         let project = &self.session(session)?.project;
-        Ok(self.proposal_rules(project).unwrap_or_default())
+        Ok(self.settings.proposal_rules(project).unwrap_or_default())
     }
 
     /// The backend a row of `session` that suggests `suggested` starts on.

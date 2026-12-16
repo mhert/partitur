@@ -1,4 +1,4 @@
-//! The tools that change session titles from inside a session.
+//! The rules and texts of the tools that change session titles from inside a session.
 //!
 //! A standalone session or an orchestrator renames itself with `rename_session`, and an
 //! orchestrator also renames its own children with it. The new title is cleaned, replaces any
@@ -9,8 +9,8 @@
 //! waits. A child learns its title from a note before its first prompt. Cleaning puts a title
 //! on one line, with every run of whitespace one space, and cuts it like a title derived from a
 //! prompt; a title that is blank then changes nothing and is an error result. Which session may
-//! call which tool is checked before the call reaches the tools' handlers, which are routed in
-//! `route/titles.rs`.
+//! call which tool is checked before the call reaches the tools' handlers, which are defined
+//! in `route/titles.rs`; this file holds the pure rules and texts they use.
 
 use crate::backend::TitleProposal;
 use crate::ids::RepositoryId;
@@ -23,11 +23,17 @@ pub(super) const NO_RENAME_TITLE: &str = "rename_session needs a title";
 /// The error result of `propose_title` with a blank title.
 pub(super) const NO_PROPOSED_TITLE: &str = "propose_title needs a title";
 
-/// The error result of `propose_title` from a child that works in no repository.
+/// The error result of `propose_title` from a session without a parent or without a
+/// repository.
 pub(super) const NO_REPOSITORY: &str = "this session works in no repository";
 
 /// The answer to a child's `propose_title` call.
 pub(super) const PROPOSAL_SENT: &str = "sent to the orchestrator";
+
+/// The answer to `rename_session` that changed the title `old` to `title`.
+pub(super) fn renamed_answer(old: &str, title: &str) -> String {
+    format!("renamed \"{old}\" to \"{title}\"")
+}
 
 /// The note a child's first prompt starts with: its title, and when to propose another.
 pub(super) fn child_title_note(title: &str) -> String {

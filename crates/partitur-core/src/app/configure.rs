@@ -156,6 +156,7 @@ impl App {
             .transcript(orchestrator)
             .and_then(|transcript| transcript.pending_settings_proposal(proposal))
             .ok_or_else(|| AppError::UnknownProposal(proposal.clone()))?;
+        let query = self.proposal_query();
         proposed
             .iter()
             // A child that no longer exists or was archived since gets no row.
@@ -168,7 +169,6 @@ impl App {
                 let suggested = &wanted.suggested;
                 let session = self.session(child)?;
                 let current = self.effective_settings(child)?;
-                let query = self.proposal_query();
                 let backend = query.settings_backend(child, &current, suggested)?;
                 let (model, effort) = query.settings_row(child, &current, &backend, suggested)?;
                 Ok(SettingsChoice {

@@ -4,6 +4,7 @@
 use crate::app::generated::Generated;
 use crate::app::titles::{
     NO_PROPOSED_TITLE, NO_RENAME_TITLE, NO_REPOSITORY, PROPOSAL_SENT, clean_title, proposal,
+    renamed_answer,
 };
 use crate::app::{App, AppError};
 use crate::ids::SessionId;
@@ -42,15 +43,15 @@ impl App {
             session.title.clone_from(&title);
             session.title_source = TitleSource::Chosen;
         })?;
-        Ok(Ok(format!("renamed \"{old}\" to \"{title}\"")))
+        Ok(Ok(renamed_answer(&old, &title)))
     }
 
     /// `propose_title`: brings the cleaned `title` the child `child` proposes for itself to
     /// its orchestrator, with the child's current title and whether the user typed it, and
     /// answers that it was sent. While the orchestrator is busy the proposal waits, replacing
     /// one the child made before, and takes the child's title as it is when it goes out. A
-    /// child that works in no repository proposes nothing and gets an error result; the
-    /// caller's role is checked before.
+    /// session without a parent and a child that works in no repository propose nothing and
+    /// get the same error result, [`NO_REPOSITORY`]; the caller's role is checked before.
     ///
     /// # Errors
     ///

@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::app::test_support::proposal_settings;
 use crate::settings::{Level, SettingsLayer};
 
 fn backend(name: &str) -> BackendInfo {
@@ -96,4 +97,33 @@ fn a_project_without_settings_is_none_and_a_bad_file_keeps_its_error() {
         settings.project(&bad),
         Some(&Ok(ProjectSettings::default()))
     );
+}
+
+#[test]
+fn proposal_rules_say_why_they_cannot_be_read() {
+    let mut settings = Settings::new(
+        GlobalSettings::default(),
+        vec![backend("claude"), backend("codex")],
+        BackendId::try_from("claude").unwrap(),
+    );
+    let project = ProjectId::new();
+    let other = ProjectId::new();
+    assert_eq!(
+        settings.proposal_rules(&other),
+        Err(format!("{other} has no settings read"))
+    );
+    settings.set_project(project.clone(), Err("broken".into()));
+    assert_eq!(settings.proposal_rules(&project), Err("broken".into()));
+    settings.set_project(
+        project.clone(),
+        Ok(proposal_settings(Some(&["gemini"]), None)),
+    );
+    assert!(settings.proposal_rules(&project).is_err());
+    settings.set_project(
+        project.clone(),
+        Ok(proposal_settings(Some(&["codex"]), None)),
+    );
+    let rules = settings.proposal_rules(&project).unwrap();
+    assert!(rules.allows_backend(&BackendId::try_from("codex").unwrap()));
+    assert!(!rules.allows_backend(&BackendId::try_from("claude").unwrap()));
 }

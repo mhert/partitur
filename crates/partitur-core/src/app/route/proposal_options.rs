@@ -33,10 +33,10 @@ impl App {
     /// the row runs on the proposer's backend and the project allows that model; else the
     /// backend's first allowed model when the project restricts its models; else the agent's
     /// own default. Its effort is the suggested one when the model's reported efforts offer
-    /// it, else the proposer's when the row runs the proposer's backend and model and the model
-    /// is not reported to offer no efforts, else the agent's default. Its review is the
-    /// suggested one, else the proposer's. A project whose rules cannot be read restricts
-    /// nothing here.
+    /// it, else the proposer's when the row runs the proposer's backend and model (not the
+    /// agent's default) and the model is not reported to offer no efforts, else the agent's
+    /// default. Its review is the suggested one, else the proposer's. A project whose rules
+    /// cannot be read restricts nothing here.
     ///
     /// # Errors
     ///
@@ -90,9 +90,9 @@ impl App {
         self.proposal_query().inherited(session, child)
     }
 
-    /// [`ProposalQuery::proposal_rules`].
+    /// [`Settings::proposal_rules`](crate::app::settings::Settings).
     pub(crate) fn proposal_rules(&self, project: &ProjectId) -> Result<ProposalRules, String> {
-        self.proposal_query().proposal_rules(project)
+        self.settings.proposal_rules(project)
     }
 
     /// [`ProposalQuery::settings_row`].

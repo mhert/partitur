@@ -2038,10 +2038,8 @@ impl App {
         project: &ProjectId,
     ) -> Result<&ProjectSettings, StoreError> {
         self.settings
-            .project(project)
-            .ok_or_else(|| StoreError::Unavailable(format!("{project} has no settings read")))?
-            .as_ref()
-            .map_err(|reason| StoreError::Unavailable(reason.clone()))
+            .usable_project(project)
+            .map_err(StoreError::Unavailable)
     }
 
     /// Switches the session to the model `value`. Settings an approved proposal keeps
