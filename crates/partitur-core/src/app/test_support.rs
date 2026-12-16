@@ -1317,6 +1317,7 @@ pub(crate) fn logging_family() -> (Family, QueueLog) {
     let dir = project_dir(&["api", "web"]);
     let project = fixture.open(dir.path());
     let parent = attached_session(&mut fixture, &project, Scope::Project);
+    assert!(fixture.app.session(&parent).unwrap().role.is_orchestrator());
     let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
     let family = Family {
         dir,

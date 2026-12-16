@@ -3577,6 +3577,32 @@ fn list_children_waits_only_for_the_first_unloaded_child_with_a_question() {
 }
 
 #[test]
+fn list_children_waits_for_the_first_of_several_unloaded_children_with_a_question() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child: first,
+        ..
+    } = family();
+    let second = attached_child(&mut fixture, &project, &parent, "web", "Web page");
+    ended_with_question(&mut fixture, &first);
+    ended_with_question(&mut fixture, &second);
+    fixture.app.unload(&first);
+    fixture.app.unload(&second);
+    let loads = fixture.store.update_loads();
+
+    let waiting = call_raw(&mut fixture, &parent, OrchestratorTool::ListChildren);
+
+    assert!(waiting.answers().is_empty());
+    assert_eq!(fixture.store.update_loads(), loads + 1);
+    assert!(fixture.app.loading(&first));
+    assert!(!fixture.app.loading(&second));
+    settle_store(&mut fixture);
+    assert_eq!(waiting.answers().len(), 1);
+}
+
+#[test]
 fn get_child_result_of_a_child_with_a_question_names_its_options() {
     let Family {
         mut fixture,
