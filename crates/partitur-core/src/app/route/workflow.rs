@@ -9,21 +9,19 @@
 //! the orchestrator follows superpowers too, so the plan it wrote marks the task done.
 //! Which gate comes next, which one can be approved, which orchestrator hears of a finished
 //! task and whether a session waited only for a stale gate are queries of
-//! [`Standing`](crate::app::Standing); the view is rebuilt by
-//! [`rebuilt`](crate::app::workflow::rebuilt).
+//! [`Standing`](crate::app::Standing); whether a view is stale, what it and the status become
+//! and which report reaches the orchestrator are pure functions of
+//! [`app::workflow`](crate::app::workflow).
 
 use crate::app::prompting::user_records;
-use crate::app::workflow::{Closing, rebuilt};
+use crate::app::workflow::{Closing, Refresh, is_stale, orchestrator_record};
 use crate::app::{App, AppError};
 use crate::backend::TurnOrigin;
 use crate::ids::SessionId;
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
-use crate::review::ReviewDecision;
-use crate::session::Status;
 use crate::tool_call::ToolAnswer;
 use crate::transcript::Transcript;
-use crate::workflow::superpowers_v7::Event as SuperpowersV7Event;
 use crate::workflow::{
     self, Decider, GateCloser, GateKind, ModuleEvent, ModuleId, WorkflowEvent, WorkflowStatus,
 };
@@ -57,11 +55,7 @@ impl App {
             text.to_owned(),
             Vec::new(),
             TurnOrigin::User,
-            Some(Closing {
-                by: GateCloser::Approve,
-                decider: Decider::User,
-                review: Some(ReviewDecision::Superseded),
-            }),
+            Some(Closing::answer(GateCloser::Approve)),
         )?;
         self.close_question(
             &session,
@@ -148,20 +142,19 @@ impl App {
     /// Records a superpowers task that `child` finished in the history of its
     /// [orchestrator that follows superpowers](crate::app::Standing::superpowers_orchestrator)
     /// too, so the plan the orchestrator wrote marks the task done. No other report of a child
-    /// reaches it.
+    /// reaches it ([`orchestrator_record`]).
     ///
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when `child` does not exist.
     fn tell_orchestrator(&mut self, child: &SessionId, event: ModuleEvent) -> Result<(), AppError> {
-        let ModuleEvent::SuperpowersV7(finished @ SuperpowersV7Event::FinishTask { .. }) = event
-        else {
+        let Some(finished) = orchestrator_record(event) else {
             return Ok(());
         };
         let Some(orchestrator) = self.standing().superpowers_orchestrator(child)?.cloned() else {
             return Ok(());
         };
-        self.record_workflow(&orchestrator, finished.into())
+        self.record_workflow(&orchestrator, finished)
     }
 
     /// Appends `event` to the session's history, stamped with the current time, then folds it
@@ -189,14 +182,17 @@ impl App {
         })
     }
 
-    /// Rebuilds the session's view from `updates` and saves it when it has applied a different
-    /// number of workflow events than `transcript` holds. The session becomes
-    /// [`Idle`](Status::Idle) as well when it
+    /// Rebuilds the session's view from `updates` and saves it when it
+    /// [is stale](crate::app::workflow::is_stale): it has applied a different number of
+    /// workflow events than `transcript` holds. The session becomes
+    /// [`Idle`](crate::Status::Idle) as well, as [`Refresh`] says, when it
     /// [waited only for the stale gate](crate::app::Standing::waits_only_for_stale_gate): the
-    /// rebuilt view has no gate open, the session is [`WaitingForYou`](Status::WaitingForYou),
+    /// rebuilt view has no gate open, the session is
+    /// [`WaitingForYou`](crate::Status::WaitingForYou),
     /// `transcript` holds no pending proposal and no pending settings proposal, no question of
     /// it is open and it is not in a turn, so no permission request of it waits. An open review
-    /// is not asked.
+    /// is not asked. The status is written with the view in one save, its last activity left
+    /// as it was.
     ///
     /// # Errors
     ///
@@ -207,25 +203,14 @@ impl App {
         transcript: &Transcript,
         updates: &[TranscriptRecord],
     ) -> Result<(), AppError> {
-        let applied = self
-            .session(session)?
-            .workflow
-            .as_ref()
-            .map_or(0, |view| view.applied);
-        if transcript.workflow_events() == applied {
+        if !is_stale(self.session(session)?.workflow.as_ref(), transcript) {
             return Ok(());
         }
-        let rebuilt = rebuilt(updates);
-        let rebuilt_has_gate = rebuilt.as_ref().is_some_and(|view| view.gate.is_some());
-        let waited_only_for_the_gate =
+        let refresh = Refresh::of(updates, |rebuilt_has_gate| {
             self.standing()
-                .waits_only_for_stale_gate(session, rebuilt_has_gate, transcript)?;
-        self.change_session(session.clone(), |stale| {
-            stale.workflow = rebuilt;
-            if waited_only_for_the_gate {
-                stale.status = Status::Idle;
-            }
-        })
+                .waits_only_for_stale_gate(session, rebuilt_has_gate, transcript)
+        })?;
+        self.change_session(session.clone(), |stale| refresh.apply(stale))
     }
 }
 

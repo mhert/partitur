@@ -12,6 +12,10 @@
 //! no origin, not stopped, no deferred prompt, no line. Kept in memory only: a restart drops
 //! all of it.
 //!
+//! The origin of a turn that ended with none recorded is the user's
+//! ([`Turns::take_ended_origin`]); a wait reported after its turn ended names
+//! [`WAIT_OUTCOME`] and [`WAIT_ORIGIN`].
+//!
 //! Where a turn leaves a session is a rule without state: [`started_status`] tells the status
 //! of a turn the agent starts, and [`turn_end`] what the end of a turn leaves, as one
 //! [`TurnEnd`].
@@ -22,6 +26,14 @@ use super::generated::Generated;
 use crate::backend::{ChildOutcome, StopReason, TurnOrigin};
 use crate::ids::SessionId;
 use crate::session::Status;
+
+/// How a child's wait reported after its turn ended says the turn ended: normally. The stop
+/// reason of the child's last turn is not stored.
+pub(super) const WAIT_OUTCOME: ChildOutcome = ChildOutcome::Ended(StopReason::EndTurn);
+
+/// Who a child's wait reported after its turn ended says started the turn: the orchestrator.
+/// The origin of the child's last turn is not stored.
+pub(super) const WAIT_ORIGIN: TurnOrigin = TurnOrigin::Orchestrator;
 
 /// The state of one session's turn.
 #[derive(Debug, Default)]
@@ -57,10 +69,16 @@ impl Turns {
     }
 
     /// Takes who started `session`'s turn; `None` when nobody was recorded.
-    pub(super) fn take_origin(&mut self, session: &SessionId) -> Option<TurnOrigin> {
+    fn take_origin(&mut self, session: &SessionId) -> Option<TurnOrigin> {
         self.by_session
             .get_mut(session)
             .and_then(|turn| turn.origin.take())
+    }
+
+    /// Takes who started `session`'s turn that ended, as its parent is told; a turn nobody was
+    /// recorded for counts as the [user's](TurnOrigin::User).
+    pub(super) fn take_ended_origin(&mut self, session: &SessionId) -> TurnOrigin {
+        self.take_origin(session).unwrap_or(TurnOrigin::User)
     }
 
     /// Records that `session`'s latest turn was stopped or ended as cancelled.

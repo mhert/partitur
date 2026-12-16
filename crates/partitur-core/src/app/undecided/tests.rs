@@ -314,3 +314,27 @@ fn without_a_loaded_transcript_the_proposals_come_in_no_particular_order() {
             .is_empty()
     );
 }
+
+#[test]
+fn the_pending_order_is_the_order_the_transcript_holds_its_pending_proposals_in() {
+    let (first, decided, second, third) = (
+        ProposalId::new(),
+        ProposalId::new(),
+        ProposalId::new(),
+        ProposalId::new(),
+    );
+    let mut transcript = proposed_in(&[
+        first.clone(),
+        decided.clone(),
+        second.clone(),
+        third.clone(),
+    ]);
+    transcript.apply(&TranscriptRecord::ProposalDecided {
+        id: decided,
+        decision: crate::backend::Decision::Superseded,
+    });
+
+    assert_eq!(pending_order(Some(&transcript)), [&first, &second, &third]);
+    assert!(pending_order(Some(&Transcript::default())).is_empty());
+    assert!(pending_order(None).is_empty());
+}

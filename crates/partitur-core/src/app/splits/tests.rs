@@ -13,9 +13,11 @@ use crate::app::test_support::backend_id;
 use crate::app::workspace::Make;
 use crate::git::{GitAnswer, GitError, GitQuery, GitStep, Head};
 use crate::proposal_settings::{Picked, Suggested};
+use crate::record::TranscriptRecord;
 use crate::review::ReviewMode;
 use crate::settings::{GlobalSettings, ProjectSettings};
 use crate::testing::repo_info;
+use crate::transcript::Transcript;
 use crate::view_model::{ApprovalView, ChildCheck};
 
 fn repository(name: &str) -> Repository {
@@ -1368,4 +1370,176 @@ fn a_parked_reading_lands_on_the_card_only_once_its_hold_is_released() {
         card.view().and_then(|view| view.error),
         Some("cannot read the git state of api: git is unavailable: down".to_owned())
     );
+}
+
+#[test]
+fn the_proposals_not_being_approved_keep_their_order_and_leave_out_the_one_in_flight() {
+    let mut card = Card::new();
+    let children = [child("api", BranchMode::NewBranch)];
+    let ask = card.press(&children);
+    card.splits.check_accepted(&ask.ask, Vec::new());
+    let (before, after) = (ProposalId::new(), ProposalId::new());
+
+    assert_eq!(
+        card.splits
+            .not_approving(vec![before.clone(), card.proposal.clone(), after.clone()]),
+        [before.clone(), after.clone()]
+    );
+
+    card.splits.end(&card.proposal, None);
+    assert_eq!(
+        card.splits
+            .not_approving(vec![after.clone(), card.proposal.clone(), before.clone()]),
+        [after, card.proposal.clone(), before]
+    );
+}
+
+/// The sessions holding `orchestrator`, archived when `archived` is set.
+fn holding_orchestrator(card: &Card, archived: bool) -> Sessions {
+    let mut orchestrator = crate::app::test_support::stored_session(&card.project, "plan", 1);
+    orchestrator.id = card.session.clone();
+    orchestrator.role = crate::session::Role::Orchestrator;
+    if archived {
+        orchestrator.archived = Some(crate::archive::Archived { at: 5 });
+    }
+    let mut sessions = Sessions::default();
+    sessions.add(orchestrator);
+    sessions
+}
+
+/// The approval of `children` on `card` after its git work ran, `failed` or not.
+fn ran(card: &mut Card, children: &[ChildChoice], failed: bool) -> Ran {
+    let run = card.running(children);
+    let result = if failed { Err(refused()) } else { Ok(()) };
+    card.splits
+        .ran(run.request, run.steps.len(), result)
+        .unwrap()
+}
+
+#[test]
+fn a_run_that_succeeded_for_a_live_orchestrator_starts_the_children() {
+    let mut card = Card::new();
+    let ran = ran(&mut card, &[child("api", BranchMode::NewBranch)], false);
+    let live = holding_orchestrator(&card, false);
+
+    assert_eq!(ran.clone().follow_up(&live), AfterRun::Start(ran.approving));
+}
+
+#[test]
+fn a_failed_run_or_one_whose_orchestrator_is_archived_or_gone_undoes_what_it_made() {
+    for (failed, sessions) in [
+        (true, Some(false)),
+        (false, Some(true)),
+        (false, None),
+        (true, Some(true)),
+        (true, None),
+    ] {
+        let mut card = Card::new();
+        let ran = ran(&mut card, &[child("api", BranchMode::NewBranch)], failed);
+        let sessions = sessions.map_or_else(Sessions::default, |archived| {
+            holding_orchestrator(&card, archived)
+        });
+        assert!(!ran.made.is_empty() || failed);
+
+        assert_eq!(
+            ran.clone().follow_up(&sessions),
+            AfterRun::Undo(ran.made),
+            "failed {failed}"
+        );
+    }
+}
+
+#[test]
+fn the_card_demand_asks_the_sessions_the_shown_transcript_and_the_backends() {
+    let mut card = Card::new();
+    let mut closed = project();
+    closed.closed = true;
+    let mut shown = crate::app::test_support::stored_session(&card.project, "shown", 1);
+    shown.id = SessionId::new();
+    let mut other = crate::app::test_support::stored_session(&card.project, "other", 2);
+    other.id = card.session.clone();
+    let in_closed = crate::app::test_support::stored_session(&closed, "closed", 3);
+    let (first, second, third) = (ProposalId::new(), ProposalId::new(), ProposalId::new());
+    let mut on_b = child("docs", BranchMode::CheckedOut);
+    on_b.backend = backend_id("b");
+    for (session, proposal, rows) in [
+        (
+            &other.id,
+            &card.proposal,
+            vec![child("docs", BranchMode::CheckedOut)],
+        ),
+        (
+            &shown.id,
+            &first,
+            vec![child("api", BranchMode::CheckedOut)],
+        ),
+        (
+            &shown.id,
+            &second,
+            vec![child("web", BranchMode::CheckedOut), on_b],
+        ),
+        (
+            &in_closed.id,
+            &third,
+            vec![child("api", BranchMode::CheckedOut)],
+        ),
+    ] {
+        card.splits.unread(
+            session,
+            proposal,
+            &card.project,
+            &rows,
+            true,
+            &never,
+            &mut card.ids,
+        );
+        card.splits.keep_rows(proposal, &rows);
+    }
+    let mut sessions = Sessions::default();
+    sessions.add_project(card.project.clone());
+    sessions.add_project(closed);
+    for session in [&shown, &other, &in_closed] {
+        sessions.add(session.clone());
+    }
+    sessions.select(Some(shown.id.clone()));
+    let proposed = |id: &ProposalId| TranscriptRecord::ChildrenProposed {
+        id: id.clone(),
+        children: Vec::new(),
+    };
+    let mut transcripts = Transcripts::default();
+    transcripts.loaded(
+        &shown.id,
+        Transcript::from_updates(&[proposed(&second), proposed(&first)]),
+    );
+    let mut first_then_second = Transcripts::default();
+    first_then_second.loaded(
+        &shown.id,
+        Transcript::from_updates(&[proposed(&first), proposed(&second)]),
+    );
+    let settings = Settings::new(
+        GlobalSettings::default(),
+        vec![crate::ids::BackendInfo {
+            id: backend_id("a"),
+            name: "a".into(),
+            command: "agent-a".into(),
+        }],
+        backend_id("a"),
+    );
+
+    let demand = card.splits.card_demand(&sessions, &transcripts, &settings);
+
+    assert_eq!(repositories(&demand), ["web", "api", "docs"]);
+    assert!(
+        demand
+            .iter()
+            .all(|wanted| wanted.project == card.project.id)
+    );
+    let demand = card
+        .splits
+        .card_demand(&sessions, &first_then_second, &settings);
+    assert_eq!(repositories(&demand), ["api", "web", "docs"]);
+
+    sessions.select(None);
+    let demand = card.splits.card_demand(&sessions, &transcripts, &settings);
+    assert_eq!(repositories(&demand).len(), 3);
 }

@@ -153,6 +153,28 @@ impl Sessions {
         &self.list
     }
 
+    /// Whether the session `id` is live: it exists and is not archived.
+    pub(super) fn is_live(&self, id: &SessionId) -> bool {
+        self.get(id)
+            .is_some_and(|session| session.archived.is_none())
+    }
+
+    /// The ids of the orchestrators, archived or not, of every project, in the order they were
+    /// added.
+    pub(super) fn orchestrators(&self) -> impl Iterator<Item = &SessionId> {
+        self.list
+            .iter()
+            .filter(|session| session.role.is_orchestrator())
+            .map(|session| &session.id)
+    }
+
+    /// The project of the session `id` when that project exists and is open; `None` for an
+    /// unknown session and for one whose project is gone or closed.
+    pub(super) fn open_project_of(&self, id: &SessionId) -> Option<&ProjectId> {
+        let project = &self.get(id)?.project;
+        self.open_project(project).map(|_| project)
+    }
+
     /// The sessions of `project`, in the order they were added.
     pub(super) fn of(&self, project: &ProjectId) -> impl Iterator<Item = &Session> {
         self.list

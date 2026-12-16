@@ -4,7 +4,8 @@
 //!
 //! A proposal leaves when it is [decided](Undecided::decided) or, a proposal of children only,
 //! [superseded](Undecided::superseded); a settings proposal is never superseded. A session this
-//! component holds nothing for has no undecided proposal. Kept in memory only: a restart finds
+//! component holds nothing for has no undecided proposal. The order a loaded transcript holds
+//! its pending proposals in is [`pending_order`]. Kept in memory only: a restart finds
 //! them again in the transcripts.
 
 use std::collections::HashMap;
@@ -95,11 +96,8 @@ impl Undecided {
         transcript: Option<&Transcript>,
     ) -> Vec<ProposalId> {
         let mut undecided = self.proposals_of(session);
-        if let Some(transcript) = transcript {
-            let order: Vec<&ProposalId> =
-                transcript.pending_proposals().map(|(id, _)| id).collect();
-            undecided.sort_by_key(|id| order.iter().position(|pending| *pending == id));
-        }
+        let order = pending_order(transcript);
+        undecided.sort_by_key(|id| order.iter().position(|pending| *pending == id));
         undecided
     }
 
@@ -140,6 +138,14 @@ impl Undecided {
     pub(super) fn holds(&self, session: &SessionId) -> bool {
         self.any_of(session)
     }
+}
+
+/// The proposals of children `transcript`, a session's loaded history, holds pending, in the
+/// order it holds them; none without a transcript.
+pub(super) fn pending_order(transcript: Option<&Transcript>) -> Vec<&ProposalId> {
+    transcript.map_or_else(Vec::new, |transcript| {
+        transcript.pending_proposals().map(|(id, _)| id).collect()
+    })
 }
 
 /// Takes `proposal` of `session` off `table`, and the session with it once it has no proposal

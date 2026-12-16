@@ -46,6 +46,10 @@ use super::AppError;
 use super::git_ask::GitAsk;
 use super::ids::{GitOwner, Ids};
 use super::probes::ModelDemand;
+use super::sessions::Sessions;
+use super::settings::Settings;
+use super::transcripts::Transcripts;
+use super::undecided::pending_order;
 use super::workspace::{
     CheckedChild, Context, Planned, RepoState, SplitChild, check_children, create_steps,
     is_loading, repo_state,
@@ -230,6 +234,27 @@ pub(super) struct Ran {
     pub(super) made: Vec<Planned>,
     /// Whether a step failed.
     pub(super) failed: bool,
+}
+
+impl Ran {
+    /// What follows the run, as one value: when a step failed, or the orchestrator is no
+    /// longer [live](Sessions::is_live) in `sessions` (archived or gone), what the run made is
+    /// undone; else the children start.
+    pub(super) fn follow_up(self, sessions: &Sessions) -> AfterRun {
+        if self.failed || !sessions.is_live(&self.approving.session) {
+            return AfterRun::Undo(self.made);
+        }
+        AfterRun::Start(self.approving)
+    }
+}
+
+/// What follows an approval's git work once it ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum AfterRun {
+    /// Undo what the run made, in child order as given.
+    Undo(Vec<Planned>),
+    /// Start the children of the approval.
+    Start(Approving),
 }
 
 /// The approval cards of the undecided proposals, and the readings their checks asked for.
@@ -555,6 +580,14 @@ impl Splits {
             .is_some_and(|card| card.approving.is_some())
     }
 
+    /// Those of `proposals` whose approval is not in flight, in their order.
+    pub(super) fn not_approving(&self, proposals: Vec<ProposalId>) -> Vec<ProposalId> {
+        proposals
+            .into_iter()
+            .filter(|proposal| !self.is_approving(proposal))
+            .collect()
+    }
+
     /// Where the approval of one of `session`'s proposals stands, when one is in flight or
     /// failed last; an approval in flight comes first.
     pub(super) fn approval_view(&self, session: &SessionId) -> Option<ApprovalView> {
@@ -595,12 +628,32 @@ impl Splits {
         self.approvals.len()
     }
 
+    /// What the rows of the checked cards want, as [`demand`](Self::demand) orders and skips
+    /// them: the session shown is the current one of `sessions`, the order of its proposals is
+    /// the [pending order](pending_order) of its transcript in `transcripts`, `project_of` is
+    /// [`Sessions::open_project_of`] and a backend is configured when `settings` has it.
+    pub(super) fn card_demand(
+        &self,
+        sessions: &Sessions,
+        transcripts: &Transcripts,
+        settings: &Settings,
+    ) -> Vec<ModelDemand> {
+        let shown = sessions.current();
+        let order = pending_order(shown.and_then(|session| transcripts.get(session)));
+        self.demand(
+            shown,
+            &order,
+            &|session| sessions.open_project_of(session).cloned(),
+            &|backend| settings.has_backend(backend),
+        )
+    }
+
     /// What the rows of the checked cards want: one [`ModelDemand`] per row, in the order the
     /// [`probes`](super::probes) module describes: the cards of `shown`, the session shown, in
     /// `order`, its undecided proposals, first, then the others by session and proposal.
     /// `project_of` gives the project of a proposer that exists in an open project; the cards
     /// of the others want nothing, nor do the rows on a backend that is not `configured`.
-    pub(super) fn demand(
+    fn demand(
         &self,
         shown: Option<&SessionId>,
         order: &[&ProposalId],

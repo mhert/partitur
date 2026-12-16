@@ -87,7 +87,11 @@
 //!    settled model change leaves and whether a refused change settles it.
 //!    `peers::approved_as` tells how the sessions of an approved proposal start, as children
 //!    or as siblings: their parent, first prompt and skill, and the prompt that wakes the
-//!    proposer; `configure::child_choices` tells what each runs on. A new session's role is
+//!    proposer; `configure::child_choices` tells what each runs on. `peers::check_rows` tells
+//!    how many rows the approval may have, and `Ran::follow_up` what follows its git work.
+//!    `Generated::child_result` is what a child's report tells its parent, and `workflow`
+//!    tells whether a session's workflow view is stale and what it and the status become
+//!    (`is_stale`, `Refresh`). A new session's role is
 //!    `orchestrator::role_of`, its folder `Workspace::folder` and its record `Session::new`.
 //!    `ProposalQuery` also tells why a suggestion of a proposal is refused, for one suggestion
 //!    (`refused_suggestion`) and as the first refusal among the children of a call
@@ -1538,11 +1542,7 @@ impl App {
             text.to_owned(),
             attachments,
             TurnOrigin::User,
-            Some(Closing {
-                by: GateCloser::Prompt,
-                decider: Decider::User,
-                review: Some(decision),
-            }),
+            Some(Closing::by_user(GateCloser::Prompt, decision)),
         )?;
         self.close_question(
             id,
@@ -3640,10 +3640,7 @@ impl App {
         let undecided = self
             .undecided
             .proposals_in_order(session, self.transcript(session));
-        for proposal in undecided {
-            if self.check_not_approving(&proposal).is_err() {
-                continue;
-            }
+        for proposal in self.splits.not_approving(undecided) {
             let superseded = TranscriptRecord::ProposalDecided {
                 id: proposal.clone(),
                 decision: Decision::Superseded,

@@ -881,3 +881,51 @@ fn the_child_worktrees_are_those_of_the_children_that_work_in_one_in_list_order(
     );
     assert!(sessions.child_worktrees(&SessionId::new()).is_empty());
 }
+
+#[test]
+fn a_session_is_live_when_it_exists_and_is_not_archived() {
+    let project = a_project();
+    let (live, mut archived) = (plain(&project, "live"), plain(&project, "archived"));
+    archived.archived = Some(crate::archive::Archived { at: 5 });
+    let sessions = holding(&[live.clone(), archived.clone()]);
+
+    assert!(sessions.is_live(&live.id));
+    assert!(!sessions.is_live(&archived.id));
+    assert!(!sessions.is_live(&SessionId::new()));
+}
+
+#[test]
+fn the_orchestrators_are_every_orchestrator_in_list_order_archived_or_not() {
+    let (mine, other) = (a_project(), a_project());
+    let mut first = plain(&mine, "first");
+    first.role = Role::Orchestrator;
+    let mut second = plain(&other, "second");
+    second.role = Role::Orchestrator;
+    second.archived = Some(crate::archive::Archived { at: 5 });
+    let child = child_of(&mine, &first.id, "child");
+    let sessions = holding(&[plain(&mine, "plain"), first.clone(), child, second.clone()]);
+
+    let orchestrators: Vec<&SessionId> = sessions.orchestrators().collect();
+
+    assert_eq!(orchestrators, [&first.id, &second.id]);
+}
+
+#[test]
+fn the_open_project_of_a_session_is_its_project_while_that_exists_and_is_open() {
+    let (open, mut closed) = (a_project(), a_project());
+    closed.closed = true;
+    let gone = a_project();
+    let (in_open, in_closed, in_gone) = (
+        plain(&open, "open"),
+        plain(&closed, "closed"),
+        plain(&gone, "gone"),
+    );
+    let mut sessions = holding(&[in_open.clone(), in_closed.clone(), in_gone.clone()]);
+    sessions.add_project(open.clone());
+    sessions.add_project(closed);
+
+    assert_eq!(sessions.open_project_of(&in_open.id), Some(&open.id));
+    assert_eq!(sessions.open_project_of(&in_closed.id), None);
+    assert_eq!(sessions.open_project_of(&in_gone.id), None);
+    assert_eq!(sessions.open_project_of(&SessionId::new()), None);
+}

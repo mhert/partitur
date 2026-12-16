@@ -345,3 +345,39 @@ fn one_approved_sibling_wakes_its_proposer_with_session_started() {
     assert_eq!(Approved::Children.wake(&one), children_started_prompt(&one));
     assert_eq!(Approved::Children.wake(&two), children_started_prompt(&two));
 }
+
+#[test]
+fn an_orchestrator_may_approve_any_number_of_rows() {
+    let shop = project(&["api", "web"], false);
+    let mut orchestrator = stored_session(&shop, "Plan", 1);
+    orchestrator.role = Role::Orchestrator;
+
+    for rows in [0, 1, 2, 5] {
+        assert!(check_rows(&orchestrator, rows).is_ok(), "{rows} rows");
+    }
+}
+
+#[test]
+fn any_other_proposer_approves_exactly_one_row_and_is_refused_otherwise_with_the_reason() {
+    let shop = project(&["api", "web"], false);
+    let plain = stored_session(&shop, "Auth", 1);
+    let mut child = stored_session(&shop, "Child", 2);
+    child.role = Role::Child {
+        parent: SessionId::new(),
+    };
+
+    let one_row = "a proposed session has one row";
+
+    for proposer in [&plain, &child] {
+        assert!(check_rows(proposer, 1).is_ok());
+        for rows in [0, 2, 3] {
+            assert!(
+                matches!(
+                    check_rows(proposer, rows),
+                    Err(AppError::InvalidChildren(reason)) if reason == one_row
+                ),
+                "{rows} rows"
+            );
+        }
+    }
+}

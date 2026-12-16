@@ -33,10 +33,11 @@
 
 use std::collections::HashSet;
 
-use crate::app::generated::{Generated, NO_FINAL_MESSAGE, final_message, is_wait_of, refreshed};
+use crate::app::generated::{Generated, ended, final_message_in, is_wait_of, refreshed};
 use crate::app::transcripts::AfterLoad;
+use crate::app::turns::{WAIT_ORIGIN, WAIT_OUTCOME};
 use crate::app::{App, AppError};
-use crate::backend::{ChildOutcome, ChildState, StopReason, TurnOrigin};
+use crate::backend::{ChildOutcome, ChildState, TurnOrigin};
 use crate::ids::SessionId;
 use crate::session::WaitMark;
 use crate::transcript::Transcript;
@@ -84,13 +85,7 @@ impl App {
     /// Returns the first error a child's report ran into, as
     /// [`report_to_parent`](Self::report_to_parent) describes them.
     pub fn report_waiting_at_start(&mut self) -> Result<(), AppError> {
-        let orchestrators: Vec<SessionId> = self
-            .sessions
-            .all()
-            .iter()
-            .filter(|session| session.role.is_orchestrator())
-            .map(|session| session.id.clone())
-            .collect();
+        let orchestrators: Vec<SessionId> = self.sessions.orchestrators().cloned().collect();
         let mut first = None;
         for orchestrator in orchestrators {
             for child in self.standing().unreported_waits(&orchestrator) {
@@ -110,8 +105,8 @@ impl App {
     /// reports nothing.
     ///
     /// The origin and the stop reason of the child's last turn are not stored, so the report
-    /// names the turn as started by the orchestrator and ended normally
-    /// ([`TurnOrigin::Orchestrator`], [`StopReason::EndTurn`]).
+    /// names the turn as started by the orchestrator and ended normally ([`WAIT_ORIGIN`],
+    /// [`WAIT_OUTCOME`]).
     ///
     /// This takes up what a child held for the user while it had no live orchestrator.
     ///
@@ -129,28 +124,20 @@ impl App {
         Ok(())
     }
 
-    /// Reports the wait of `child` to its parent, as a turn the orchestrator started that
-    /// ended normally.
+    /// Reports the wait of `child` to its parent, as a turn [`WAIT_ORIGIN`] started that
+    /// ended with [`WAIT_OUTCOME`].
     ///
     /// # Errors
     ///
     /// As [`report_to_parent`](Self::report_to_parent).
     fn report_wait(&mut self, child: &SessionId) -> Result<(), AppError> {
-        self.report_to_parent(
-            child,
-            ChildOutcome::Ended(StopReason::EndTurn),
-            TurnOrigin::Orchestrator,
-        )
+        self.report_to_parent(child, WAIT_OUTCOME, WAIT_ORIGIN)
     }
 
     /// Drops the `child waits` prompts of `child` still queued for its parent: the wait they
     /// report was decided in the child.
     pub(in crate::app) fn drop_waits(&mut self, child: &SessionId) {
-        let Some(parent) = self
-            .session(child)
-            .ok()
-            .and_then(|session| session.role.parent().cloned())
-        else {
+        let Some(parent) = self.sessions.parent_of(child).cloned() else {
             return;
         };
         self.turns
@@ -226,7 +213,7 @@ impl App {
     ) -> Result<(), AppError> {
         self.recheck_env_git(session);
         let applied = self.apply_pending(session);
-        let origin = self.turns.take_origin(session).unwrap_or(TurnOrigin::User);
+        let origin = self.turns.take_ended_origin(session);
         self.report_to_parent(session, outcome, origin)?;
         if drain {
             self.deliver_next(session)?;
@@ -307,35 +294,29 @@ impl App {
         let Some((parent, repository)) = self.standing().reports_to(child) else {
             return Ok(());
         };
-        let ended = matches!(outcome, ChildOutcome::Ended(_));
-        if self.standing().reports_nothing(child, ended) {
+        if self.standing().reports_nothing(child, ended(&outcome)) {
             return Ok(());
         }
         let (parent, repository, title) =
             (parent.clone(), repository.clone(), session.title.clone());
         let at_end = at_end.or_else(|| self.transcript(child));
-        let mut state = self.standing().child_state(child, at_end)?;
-        if !ended {
-            state.waits = None;
-        }
-        let result = Generated::ChildResult {
-            child: child.clone(),
+        let state = self.standing().child_state(child, at_end)?;
+        let result = Generated::child_result(
+            child.clone(),
             repository,
             title,
             origin,
             outcome,
-            text: at_end.map_or_else(|| NO_FINAL_MESSAGE.to_owned(), final_message),
             state,
-            settings: None,
-        };
+            at_end,
+        );
         self.with_transcript(&parent, AfterLoad::Deliver(result))
     }
 
-    /// The final message of `child`'s latest turn, as [`final_message`] reads it from its
+    /// The final message of `child`'s latest turn, as [`final_message_in`] reads it from its
     /// transcript, which the caller has loaded.
     pub(in crate::app) fn final_message_of(&self, child: &SessionId) -> String {
-        self.transcript(child)
-            .map_or_else(|| NO_FINAL_MESSAGE.to_owned(), final_message)
+        final_message_in(self.transcript(child))
     }
 
     /// Starts a turn of `session` with `generated`, as [`deliver`](Self::deliver) describes.
@@ -349,14 +330,7 @@ impl App {
         generated: &Generated,
     ) -> Result<(), AppError> {
         let mut generated = generated.clone();
-        if let Generated::ChildResult {
-            child, settings, ..
-        } = &mut generated
-            && settings.is_none()
-        {
-            *settings = self.turns.take_applied(child);
-        }
-        let generated = &generated;
+        generated.take_applied(|child| self.turns.take_applied(child));
         let started = self.start_turn(
             session,
             &[generated.record()],
@@ -367,19 +341,12 @@ impl App {
         );
         if let Err(error) = started {
             // The result did not go out: the child keeps the line for the next one.
-            if let Generated::ChildResult {
-                child,
-                settings: Some(line),
-                ..
-            } = generated
-            {
-                self.turns.keep_applied(child, line.clone());
+            if let Some((child, line)) = generated.applied_line() {
+                self.turns.keep_applied(child, line.to_owned());
             }
             return Err(error);
         }
-        if let Generated::ChildResult { child, state, .. } = generated
-            && state.waits.is_some()
-        {
+        if let Some(child) = generated.reported_wait() {
             let mark = self.wait_mark(child);
             self.change_session(child.clone(), |waiting| waiting.wait_reported = mark)?;
         }

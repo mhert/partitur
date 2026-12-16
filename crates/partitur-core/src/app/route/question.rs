@@ -19,7 +19,6 @@ use crate::backend::TurnOrigin;
 use crate::ids::{QuestionId, SessionId};
 use crate::question::{QUESTION_RECORDED, Question, QuestionOutcome, check};
 use crate::record::TranscriptRecord;
-use crate::review::ReviewDecision;
 use crate::session::Status;
 use crate::tool_call::ToolAnswer;
 use crate::workflow::{Decider, GateCloser};
@@ -50,11 +49,7 @@ impl App {
             answer.to_owned(),
             Vec::new(),
             TurnOrigin::User,
-            Some(Closing {
-                by: GateCloser::Prompt,
-                decider: Decider::User,
-                review: Some(ReviewDecision::Superseded),
-            }),
+            Some(Closing::answer(GateCloser::Prompt)),
         )?;
         self.close_question(
             &session,

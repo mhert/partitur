@@ -17,12 +17,14 @@
 //! The handlers of the tools are in `route/peers.rs`; this file holds [`PeerRead`], the error
 //! results and the pure functions they use: which session may be read ([`readable`]), what a
 //! read answers ([`page_answer`], [`read_answer`]), the repository a proposed session works in
-//! ([`proposed_repository`]), the lines of `list_sessions` ([`sessions_list`]) and how the
-//! sessions an approval starts begin, as children or as siblings ([`approved_as`]): their
-//! parent, first prompt and skill, and the prompt that wakes the proposer.
+//! ([`proposed_repository`]), the lines of `list_sessions` ([`sessions_list`]), how many rows
+//! an approval of a proposer's proposal may have ([`check_rows`]) and how the sessions an
+//! approval starts begin, as children or as siblings ([`approved_as`]): their parent, first
+//! prompt and skill, and the prompt that wakes the proposer.
 
 use std::sync::Arc;
 
+use super::AppError;
 use super::generated::Generated;
 use super::sessions::Sessions;
 use crate::backend::ApprovedChild;
@@ -137,6 +139,23 @@ pub(super) fn proposed_repository(
             .map(|repository| repository.id.clone())
             .ok_or(NO_REPOSITORY),
     }
+}
+
+/// Why the approval of a session's proposal is refused when its card has not exactly one row.
+const ONE_ROW: &str = "a proposed session has one row";
+
+/// Whether an approval of a proposal of `proposer` may have `rows` rows: an orchestrator's
+/// may have any number, any other proposer's proposed session exactly one.
+///
+/// # Errors
+///
+/// Returns [`AppError::InvalidChildren`] (`a proposed session has one row`) when a proposer
+/// that is no orchestrator has not exactly one row.
+pub(super) fn check_rows(proposer: &Session, rows: usize) -> Result<(), AppError> {
+    if !proposer.role.is_orchestrator() && rows != 1 {
+        return Err(AppError::InvalidChildren(ONE_ROW.into()));
+    }
+    Ok(())
 }
 
 /// What becomes of the skill of an approved session once its first prompt went out.

@@ -9,8 +9,8 @@
 //! For an approval it checks the proposal can be decided, queues the fresh reading and the git
 //! work [`Splits`] hands out at the git port, tells the queue which repositories they keep
 //! busy, asks whether the new worktree folders exist, holds and releases the repositories
-//! while a fresh reading waits for those answers, looks up whether the orchestrator is still
-//! live, and starts the children or queues the undo of what the run made.
+//! while a fresh reading waits for those answers, asks whether the orchestrator is still live
+//! and what follows a run, and starts the children or queues the undo of what the run made.
 //!
 //! [`Splits`]: crate::app::splits::Splits
 
@@ -20,15 +20,17 @@ use super::draft::branch_context;
 use crate::GitEvent;
 use crate::app::folders::Owner;
 use crate::app::git_queue::GitQueue;
+use crate::app::peers;
 use crate::app::probes::ModelDemand;
 use crate::app::splits::{
-    Approval, ApprovalAsk, Approve, CheckAnswered, ChildChoice, Ran, Replanned, titled_children,
+    AfterRun, Approval, ApprovalAsk, Approve, CheckAnswered, ChildChoice, Ran, Replanned,
+    titled_children,
 };
 use crate::app::workspace::CheckedChild;
 use crate::app::{App, AppError};
 use crate::backend::Decision;
 use crate::files::FilesRequestId;
-use crate::ids::{ProjectId, ProposalId, SessionId};
+use crate::ids::{ProposalId, SessionId};
 use crate::orchestrator::rejection_prompt;
 use crate::view_model::{ApprovalView, ChildCheck};
 
@@ -102,11 +104,7 @@ impl App {
         proposal: ProposalId,
         children: Vec<ChildChoice>,
     ) -> Result<Approval, AppError> {
-        if !self.session(&session)?.role.is_orchestrator() && children.len() != 1 {
-            return Err(AppError::InvalidChildren(
-                "a proposed session has one row".into(),
-            ));
-        }
+        peers::check_rows(self.session(&session)?, children.len())?;
         self.check_undecided(&session, &proposal)?;
         self.check_proposed(&session, &proposal)?;
         self.check_not_approving(&proposal)?;
@@ -325,23 +323,10 @@ impl App {
         }
     }
 
-    /// What the rows of the checked cards want: one [`ModelDemand`] per row, in the order
-    /// the [`probes`](crate::app::probes) module describes, without the rows of a card whose
-    /// proposer is gone or in a closed project, or on a backend that is not configured.
+    /// [`Splits::card_demand`](crate::app::splits::Splits::card_demand).
     pub(in crate::app) fn card_demand(&self) -> Vec<ModelDemand> {
-        let shown = self.sessions.current();
-        let order: Vec<&ProposalId> = shown
-            .and_then(|session| self.transcript(session))
-            .map(|transcript| transcript.pending_proposals().map(|(id, _)| id).collect())
-            .unwrap_or_default();
-        let project_of = |session: &SessionId| -> Option<ProjectId> {
-            let project = &self.session(session).ok()?.project;
-            let open = self.project(project).is_ok_and(|project| !project.closed);
-            open.then(|| project.clone())
-        };
-        self.splits.demand(shown, &order, &project_of, &|backend| {
-            self.is_configured(backend)
-        })
+        self.splits
+            .card_demand(&self.sessions, &self.transcripts, &self.settings)
     }
 
     /// Where the approval of one of the orchestrator `session`'s proposals stands, when one
@@ -421,15 +406,15 @@ impl App {
     }
 
     /// Goes on with the approval of `proposal`, whose fresh reading is in: an approval whose
-    /// orchestrator was archived or is gone ends without a reason, and one whose project or
+    /// orchestrator is not [live](crate::app::sessions::Sessions::is_live) (archived or gone)
+    /// ends without a reason, and one whose project or
     /// settings cannot be read ends with the reason. Otherwise it is planned again from the
     /// fresh reading, and its git work queued when nothing stops it, as
     /// [`approve_proposal`](Self::approve_proposal) describes. A run git cannot queue ends the
     /// approval with the reason.
     fn approval_read(&mut self, proposal: &ProposalId) {
         let session = self.splits.proposer(proposal).cloned();
-        let Some(session) = session.filter(|session| !self.is_archived(session).unwrap_or(true))
-        else {
+        let Some(session) = session.filter(|session| self.sessions.is_live(session)) else {
             self.end_approval(proposal, None);
             return;
         };
@@ -477,27 +462,18 @@ impl App {
     }
 
     /// Finishes the approval `ran` hands out once its git work has run, as
-    /// [`approve_proposal`](Self::approve_proposal) describes: when a step failed, or the
-    /// orchestrator was deleted or archived meanwhile, what the run made is undone, else the
-    /// children start.
+    /// [`approve_proposal`](Self::approve_proposal) describes: what the run made is undone or
+    /// the children start, as [`Ran::follow_up`](crate::app::splits::Ran::follow_up) says.
     ///
     /// # Errors
     ///
     /// Returns [`AppError::Undo`] when an undo cannot be queued, and the
     /// [`AppError::Backend`] or [`AppError::Store`] errors of starting the children.
     fn approval_ran(&mut self, ran: Ran) -> Result<(), AppError> {
-        let Ran {
-            approving,
-            made,
-            failed,
-        } = ran;
-        let live = self
-            .session(&approving.session)
-            .is_ok_and(|session| session.archived.is_none());
-        if failed || !live {
-            return self.undo_split(&made);
+        match ran.follow_up(&self.sessions) {
+            AfterRun::Undo(made) => self.undo_split(&made),
+            AfterRun::Start(approving) => self.start_children(approving).map(drop),
         }
-        self.start_children(approving).map(drop)
     }
 
     /// Ends the approval of `proposal` in flight, with the reason it failed, if any; the

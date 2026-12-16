@@ -337,3 +337,21 @@ fn a_cancelled_end_with_a_request_waiting_still_shows_waiting_and_outlasts() {
         }
     );
 }
+
+#[test]
+fn the_origin_of_an_ended_turn_is_who_started_it_and_the_user_when_nobody_was_recorded() {
+    let mut turns = Turns::default();
+    let session = SessionId::new();
+    turns.started(&session, TurnOrigin::Agent);
+
+    assert_eq!(turns.take_ended_origin(&session), TurnOrigin::Agent);
+    assert_eq!(turns.take_ended_origin(&session), TurnOrigin::User);
+    assert_eq!(turns.take_ended_origin(&SessionId::new()), TurnOrigin::User);
+    assert!(!turns.holds(&SessionId::new()));
+}
+
+#[test]
+fn a_wait_reported_later_names_a_turn_the_orchestrator_started_that_ended_normally() {
+    assert_eq!(WAIT_OUTCOME, ChildOutcome::Ended(StopReason::EndTurn));
+    assert_eq!(WAIT_ORIGIN, TurnOrigin::Orchestrator);
+}

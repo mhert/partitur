@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::path::PathBuf;
 
@@ -276,4 +276,161 @@ fn every_other_prompt_stays_as_it_is_when_refreshed() {
     for generated in unchanged {
         assert_eq!(refreshed(generated.clone(), &sessions), generated);
     }
+}
+
+#[test]
+fn a_turn_that_ended_for_any_reason_ended_and_a_failed_one_did_not() {
+    assert!(ended(&ChildOutcome::Ended(StopReason::EndTurn)));
+    assert!(ended(&ChildOutcome::Ended(StopReason::Cancelled)));
+    assert!(!ended(&ChildOutcome::Failed("crashed".into())));
+}
+
+#[test]
+fn the_final_message_of_no_transcript_is_none() {
+    let answered = Transcript::from_updates(&[
+        TranscriptRecord::UserText("go".into()),
+        TranscriptRecord::AgentText("done".into()),
+    ]);
+
+    assert_eq!(final_message_in(Some(&answered)), "done");
+    assert_eq!(final_message_in(None), NO_FINAL_MESSAGE);
+    assert_eq!(final_message_in(None), "(no final message)");
+}
+
+/// Where a child at its checkpoint stands.
+fn at_checkpoint() -> ChildState {
+    ChildState {
+        step: Some("execute".into()),
+        waits: Some(gate()),
+    }
+}
+
+#[test]
+fn an_ended_turn_reports_the_childs_wait_and_its_final_message() {
+    let child = SessionId::new();
+    let at_end = Transcript::from_updates(&[
+        TranscriptRecord::UserText("go".into()),
+        TranscriptRecord::AgentText("Tests pass.".into()),
+    ]);
+
+    let reported = Generated::child_result(
+        child.clone(),
+        api(),
+        "API endpoint".into(),
+        TurnOrigin::Orchestrator,
+        ChildOutcome::Ended(StopReason::EndTurn),
+        at_checkpoint(),
+        Some(&at_end),
+    );
+
+    assert_eq!(reported, result(&child, Some(gate()), None));
+}
+
+#[test]
+fn a_failed_turn_reports_its_step_but_no_wait() {
+    let child = SessionId::new();
+
+    let reported = Generated::child_result(
+        child.clone(),
+        api(),
+        "API endpoint".into(),
+        TurnOrigin::User,
+        ChildOutcome::Failed("crashed".into()),
+        at_checkpoint(),
+        None,
+    );
+
+    assert_eq!(
+        reported,
+        Generated::ChildResult {
+            child,
+            repository: api(),
+            title: "API endpoint".into(),
+            origin: TurnOrigin::User,
+            outcome: ChildOutcome::Failed("crashed".into()),
+            text: NO_FINAL_MESSAGE.into(),
+            state: ChildState {
+                step: Some("execute".into()),
+                waits: None,
+            },
+            settings: None,
+        }
+    );
+}
+
+#[test]
+fn a_child_result_without_a_line_takes_the_childs_line() {
+    let child = SessionId::new();
+    let mut taken = result(&child, None, None);
+    let mut asked = None;
+
+    taken.take_applied(|of| {
+        asked = Some(of.clone());
+        Some("now on opus".into())
+    });
+
+    assert_eq!(asked, Some(child.clone()));
+    assert_eq!(taken, result(&child, None, Some("now on opus")));
+
+    let mut none = result(&child, None, None);
+    none.take_applied(|_| None);
+    assert_eq!(none, result(&child, None, None));
+}
+
+#[test]
+fn a_result_with_a_line_and_every_other_prompt_take_nothing() {
+    let child = SessionId::new();
+    let mut prompts = [
+        result(&child, None, Some("kept")),
+        Generated::Wake("wake".into()),
+        Generated::FromOrchestrator("go".into()),
+        Generated::TitleProposal(proposal(&child, "untitled", "new")),
+    ];
+
+    for generated in &mut prompts {
+        let before = generated.clone();
+        generated.take_applied(|_| panic!("nothing is taken for {before:?}"));
+        assert_eq!(*generated, before);
+    }
+}
+
+#[test]
+fn the_line_a_result_carries_is_its_childs() {
+    let child = SessionId::new();
+
+    assert_eq!(
+        result(&child, None, Some("now on opus")).applied_line(),
+        Some((&child, "now on opus"))
+    );
+    assert_eq!(result(&child, None, None).applied_line(), None);
+    assert_eq!(Generated::Wake("wake".into()).applied_line(), None);
+    assert_eq!(
+        Generated::FromOrchestrator("go".into()).applied_line(),
+        None
+    );
+    assert_eq!(
+        Generated::TitleProposal(proposal(&child, "untitled", "new")).applied_line(),
+        None
+    );
+}
+
+#[test]
+fn a_result_with_a_wait_reports_the_wait_of_its_child() {
+    let child = SessionId::new();
+    let question = Some(ChildWait::Question(Question {
+        text: "Which?".into(),
+        options: Vec::new(),
+    }));
+
+    assert_eq!(
+        result(&child, Some(gate()), None).reported_wait(),
+        Some(&child)
+    );
+    assert_eq!(result(&child, question, None).reported_wait(), Some(&child));
+    assert_eq!(result(&child, None, None).reported_wait(), None);
+    assert_eq!(Generated::Wake("wake".into()).reported_wait(), None);
+    assert_eq!(
+        Generated::TitleProposal(proposal(&child, "untitled", "new")).reported_wait(),
+        None
+    );
 }

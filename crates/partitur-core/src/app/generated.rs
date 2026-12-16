@@ -1,7 +1,9 @@
 //! The prompts Partitur writes to a session on its own, [`Generated`]: what each records in the
 //! receiving session's transcript, the text the agent is prompted with, and which takes the
 //! place of another while both wait. Also how a child's final message is read from its
-//! transcript.
+//! transcript, what the result of a child's turn tells its parent
+//! ([`Generated::child_result`]), and what a child result takes and leaves when it goes out:
+//! the line of settings that applied to the child, and the wait it reports.
 
 use crate::app::sessions::Sessions;
 use crate::backend::{ChildOutcome, ChildState, TitleProposal, TurnOrigin};
@@ -46,6 +48,71 @@ pub(super) enum Generated {
 }
 
 impl Generated {
+    /// The result of the turn of `child`, titled `title` and working in `repository`, that
+    /// `origin` started and that ended with `outcome`, as its parent is told: `state` says
+    /// where the child stands, without its wait when the turn did not [end](ended) but failed;
+    /// the text is the [final message](final_message_in) of `at_end`, the child's transcript as
+    /// the caller read it. It carries no line of settings yet.
+    pub(super) fn child_result(
+        child: SessionId,
+        repository: RepositoryId,
+        title: String,
+        origin: TurnOrigin,
+        outcome: ChildOutcome,
+        mut state: ChildState,
+        at_end: Option<&Transcript>,
+    ) -> Self {
+        if !ended(&outcome) {
+            state.waits = None;
+        }
+        Self::ChildResult {
+            child,
+            repository,
+            title,
+            origin,
+            outcome,
+            text: final_message_in(at_end),
+            state,
+            settings: None,
+        }
+    }
+
+    /// Lets a child result that carries no line of settings yet take the one `take` gives for
+    /// its child; `take` is called only then, and every other prompt stays as it is.
+    pub(super) fn take_applied(&mut self, take: impl FnOnce(&SessionId) -> Option<String>) {
+        if let Self::ChildResult {
+            child,
+            settings: settings @ None,
+            ..
+        } = self
+        {
+            *settings = take(child);
+        }
+    }
+
+    /// The child and the line of settings a child result carries, which the child keeps
+    /// when the result does not go out; `None` for a result without a line and for every
+    /// other prompt.
+    pub(super) fn applied_line(&self) -> Option<(&SessionId, &str)> {
+        match self {
+            Self::ChildResult {
+                child,
+                settings: Some(line),
+                ..
+            } => Some((child, line)),
+            _ => None,
+        }
+    }
+
+    /// The child whose wait this prompt reports, a `child waits` prompt: a child result of a
+    /// child that waits at a gate or with a question open. `None` for every other prompt.
+    pub(super) fn reported_wait(&self) -> Option<&SessionId> {
+        match self {
+            Self::ChildResult { child, state, .. } if state.waits.is_some() => Some(child),
+            _ => None,
+        }
+    }
+
     /// The update that records the prompt in the receiving session's transcript.
     pub(super) fn record(&self) -> TranscriptRecord {
         match self {
@@ -141,10 +208,21 @@ pub(super) fn final_message(transcript: &Transcript) -> String {
         .unwrap_or_else(|| NO_FINAL_MESSAGE.to_owned())
 }
 
-/// Whether `generated` is a `child waits` prompt of `child`.
+/// The [final message](final_message) of `transcript`, or `(no final message)` without one.
+pub(super) fn final_message_in(transcript: Option<&Transcript>) -> String {
+    transcript.map_or_else(|| NO_FINAL_MESSAGE.to_owned(), final_message)
+}
+
+/// Whether a child's turn that came to `outcome` ended, for whatever reason, rather than
+/// failed.
+pub(super) fn ended(outcome: &ChildOutcome) -> bool {
+    matches!(outcome, ChildOutcome::Ended(_))
+}
+
+/// Whether `generated` is a `child waits` prompt of `child`: it
+/// [reports the wait](Generated::reported_wait) of `child`.
 pub(super) fn is_wait_of(generated: &Generated, child: &SessionId) -> bool {
-    matches!(generated, Generated::ChildResult { child: waiting, state, .. }
-        if waiting == child && state.waits.is_some())
+    generated.reported_wait() == Some(child)
 }
 
 /// Whether `entry` is the prompt a turn starts with.
