@@ -1537,3 +1537,448 @@ fn a_plain_sessions_finished_task_stays_its_own() {
         [superpowers(plan_gate())]
     );
 }
+
+fn records(fixture: &Fixture, session: &SessionId) -> Vec<TranscriptRecord> {
+    fixture
+        .store
+        .load_records(fixture.store.project_of(session).unwrap(), session.clone())
+        .unwrap()
+}
+
+fn open_review_of(app: &mut App, session: &SessionId, requested_at: u64) {
+    app.change_session(session.clone(), |reviewed| {
+        reviewed.review_state = Some(crate::review::ReviewState {
+            open: Some(crate::review::OpenReview {
+                id: crate::ids::ReviewId::new(),
+                from: "base".into(),
+                to: "c1".into(),
+                summary: "up to c1".into(),
+                requested_at,
+                rewritten: false,
+            }),
+            ..crate::review::ReviewState::started("base".into())
+        });
+    })
+    .unwrap();
+}
+
+fn review_is_open(fixture: &Fixture, session: &SessionId) -> bool {
+    fixture
+        .app
+        .session(session)
+        .unwrap()
+        .review_state
+        .as_ref()
+        .is_some_and(|state| state.open.is_some())
+}
+
+fn ask_a_question(fixture: &mut Fixture, session: &SessionId) {
+    call(
+        fixture,
+        session,
+        PartiturTool::AskUser(crate::question::Question {
+            text: "Which way?".into(),
+            options: ["a", "b"]
+                .map(|label| crate::question::QuestionOption {
+                    label: label.into(),
+                    description: None,
+                })
+                .to_vec(),
+        }),
+    );
+}
+
+/// A session whose ended turn left a design gate and a question open, and a review too.
+fn gated_asking_and_reviewed(fixture: &mut Fixture) -> SessionId {
+    let session = repository_session(fixture);
+    select(&mut fixture.app, &fixture.store, session.clone());
+    fixture.app.submit_prompt("Work on it").unwrap();
+    answer_files(fixture);
+    call(fixture, &session, report(design_gate()));
+    ask_a_question(fixture, &session);
+    answer_and_end(fixture, &session, "The design is ready");
+    open_review_of(&mut fixture.app, &session, 10);
+    session
+}
+
+#[test]
+fn approving_checks_the_session_before_the_gate() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = repository_session(&mut fixture);
+    select(&mut fixture.app, &fixture.store, session.clone());
+    fixture.app.submit_prompt("Work on it").unwrap();
+    answer_files(&mut fixture);
+
+    assert!(matches!(
+        fixture.app.approve_gate(session.clone()),
+        Err(AppError::TurnInProgress)
+    ));
+    answer_and_end(&mut fixture, &session, "Done");
+    fixture.app.archive(session.clone()).unwrap();
+    assert!(matches!(
+        fixture.app.approve_gate(session.clone()),
+        Err(AppError::Archived(refused)) if refused == session
+    ));
+}
+
+#[test]
+fn approving_closes_the_gate_the_review_and_the_question_as_the_user() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = gated_asking_and_reviewed(&mut fixture);
+
+    fixture.app.approve_gate(session.clone()).unwrap();
+
+    let text = "Design approved. Write the implementation plan.";
+    let records = records(&fixture, &session);
+    let position = |wanted: &dyn Fn(&TranscriptRecord) -> bool| {
+        records.iter().position(wanted).expect("record missing")
+    };
+    let gate = position(&|record| {
+        matches!(
+            record,
+            TranscriptRecord::Workflow { event, .. }
+                if *event == closed(DESIGN, GateCloser::Approve)
+        )
+    });
+    let review = position(&|record| {
+        matches!(
+            record,
+            TranscriptRecord::ReviewClosed {
+                decision: crate::review::ReviewDecision::Superseded,
+                decider: crate::Decider::User,
+                ..
+            }
+        )
+    });
+    let sent = position(&|record| *record == TranscriptRecord::UserText(text.into()));
+    let question = position(&|record| {
+        matches!(
+            record,
+            TranscriptRecord::QuestionClosed {
+                outcome: crate::question::QuestionOutcome::Answered(answered),
+                decider: crate::Decider::User,
+                ..
+            } if answered == text
+        )
+    });
+    assert!(gate < sent && review < sent && sent < question);
+    assert!(!review_is_open(&fixture, &session));
+}
+
+#[test]
+fn an_approval_the_backend_cannot_take_leaves_question_and_review_open() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = gated_asking_and_reviewed(&mut fixture);
+    let history = records(&fixture, &session);
+    fixture.backend.fail_next_call();
+
+    let failed = fixture.app.approve_gate(session.clone());
+
+    assert!(matches!(failed, Err(AppError::Backend(_))));
+    assert!(fixture.app.question_open(&session));
+    assert!(review_is_open(&fixture, &session));
+    assert!(saved_view(&fixture, &session).unwrap().gate.is_some());
+    assert_eq!(records(&fixture, &session), history);
+}
+
+/// An orchestrator in a turn, and a child of it that ran a turn the orchestrator started and
+/// ended it with its design gate open, so its wait is queued behind the orchestrator's turn.
+fn child_waits_at_its_gate(fixture: &mut Fixture) -> (SessionId, SessionId) {
+    let (orchestrator, child) = family(fixture);
+    select(&mut fixture.app, &fixture.store, orchestrator.clone());
+    fixture.app.submit_prompt("Start").unwrap();
+    answer_files(fixture);
+    fixture
+        .app
+        .deliver(
+            &child,
+            crate::app::generated::Generated::FromOrchestrator("Add it".into()),
+        )
+        .unwrap();
+    answer_files(fixture);
+    call(fixture, &child, report(design_gate()));
+    answer_and_end(fixture, &child, "The design is ready");
+    assert_eq!(
+        crate::app::test_support::queued_waits(&fixture.app, &orchestrator),
+        [&child]
+    );
+    (orchestrator, child)
+}
+
+#[test]
+fn closing_a_gate_drops_the_wait_the_child_queued() {
+    let mut fixture = fixture(&["api", "web"]);
+    let (orchestrator, child) = child_waits_at_its_gate(&mut fixture);
+
+    fixture
+        .app
+        .close_gate(&child, GateCloser::Approve, Decider::Orchestrator)
+        .unwrap();
+
+    assert!(crate::app::test_support::queued_waits(&fixture.app, &orchestrator).is_empty());
+}
+
+#[test]
+fn closing_no_gate_leaves_the_childs_wait_queued_and_records_nothing() {
+    let mut fixture = fixture(&["api", "web"]);
+    let (orchestrator, child) = child_waits_at_its_gate(&mut fixture);
+    fixture
+        .app
+        .close_gate(&child, GateCloser::Approve, Decider::Orchestrator)
+        .unwrap();
+    fixture
+        .app
+        .deliver(
+            &child,
+            crate::app::generated::Generated::FromOrchestrator("Again".into()),
+        )
+        .unwrap();
+    answer_files(&mut fixture);
+    ask_a_question(&mut fixture, &child);
+    answer_and_end(&mut fixture, &child, "A question");
+    assert_eq!(
+        crate::app::test_support::queued_waits(&fixture.app, &orchestrator),
+        [&child]
+    );
+    let history = records(&fixture, &child);
+
+    fixture
+        .app
+        .close_gate(&child, GateCloser::Approve, Decider::Orchestrator)
+        .unwrap();
+
+    assert_eq!(
+        crate::app::test_support::queued_waits(&fixture.app, &orchestrator),
+        [&child]
+    );
+    assert_eq!(records(&fixture, &child), history);
+}
+
+#[test]
+fn next_gate_counts_a_review_and_takes_the_earlier_of_gate_and_review() {
+    let mut fixture = fixture(&["api", "web"]);
+    let gated = repository_session(&mut fixture);
+    let reviewed = repository_session(&mut fixture);
+    let both_late_gate = repository_session(&mut fixture);
+    let both_late_review = repository_session(&mut fixture);
+    gate_since(&mut fixture, &gated, design_gate(), 10);
+    open_review_of(&mut fixture.app, &reviewed, 5);
+    assert_eq!(fixture.app.next_gate(), Some(reviewed.clone()));
+
+    gate_since(&mut fixture, &both_late_gate, design_gate(), 20);
+    open_review_of(&mut fixture.app, &both_late_gate, 4);
+    assert_eq!(fixture.app.next_gate(), Some(both_late_gate));
+
+    gate_since(&mut fixture, &both_late_review, design_gate(), 2);
+    open_review_of(&mut fixture.app, &both_late_review, 30);
+    assert_eq!(fixture.app.next_gate(), Some(both_late_review));
+}
+
+#[test]
+fn next_gate_skips_a_session_that_waits_for_its_orchestrator() {
+    let mut fixture = fixture(&["api", "web"]);
+    let (orchestrator, child) = family(&mut fixture);
+    turn_at_gate(&mut fixture, &child, design_gate(), "The design is ready");
+    answer_files(&mut fixture);
+    assert_eq!(prompts(&fixture.backend, &orchestrator).len(), 1);
+    assert_eq!(status_of(&fixture, &child), Status::WaitingForYou);
+    assert_eq!(fixture.app.next_gate(), None);
+
+    let later = repository_session(&mut fixture);
+    gate_since(&mut fixture, &later, design_gate(), 4_000_000_000);
+
+    assert_eq!(fixture.app.next_gate(), Some(later));
+}
+
+#[test]
+fn a_child_finishing_a_task_for_an_unknown_orchestrator_is_still_recorded() {
+    let mut fixture = fixture(&["api", "web"]);
+    let child = repository_session(&mut fixture);
+    fixture
+        .app
+        .change_session(child.clone(), |orphan| {
+            orphan.role = Role::Child {
+                parent: SessionId::new(),
+            };
+        })
+        .unwrap();
+
+    let reply = call(&mut fixture, &child, report(finish_task(2)));
+
+    assert_eq!(reply.answers(), [Ok(RECORDED.to_owned())]);
+    assert_eq!(
+        workflow_history(&fixture, &child),
+        [superpowers(finish_task(2))]
+    );
+}
+
+#[test]
+fn a_recorded_event_is_stamped_with_the_time_the_view_uses() {
+    use crate::clock::Clock as _;
+
+    let mut fixture = fixture(&["api", "web"]);
+    let session = repository_session(&mut fixture);
+
+    call(&mut fixture, &session, report(design_gate()));
+
+    let now = crate::testing::FixedClock::default().now();
+    let Some(TranscriptRecord::Workflow { at, .. }) = records(&fixture, &session).pop() else {
+        panic!("no workflow record");
+    };
+    assert_eq!(at, now);
+    assert_eq!(
+        saved_view(&fixture, &session).unwrap().gate.unwrap().since,
+        now
+    );
+}
+
+/// A restart of `fixture` after the view stored with `session` opened the design's gate and
+/// its history closed it, `status` being stored with the session.
+fn restarted_after_a_closed_gate(
+    fixture: &mut Fixture,
+    session: &SessionId,
+    more_history: &[TranscriptRecord],
+) -> Guarded {
+    let mut history = vec![closed_by_prompt()];
+    history.extend_from_slice(more_history);
+    restarted_behind(fixture, session, &history)
+}
+
+#[test]
+fn a_view_ahead_of_its_history_is_rebuilt_too() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = repository_session(&mut fixture);
+    fixture
+        .store
+        .append_record(
+            fixture.store.project_of(&session).unwrap(),
+            session.clone(),
+            &TranscriptRecord::Workflow {
+                at: 3,
+                event: superpowers(SuperpowersV7Event::StartBrainstorming),
+            },
+        )
+        .unwrap();
+    fixture
+        .app
+        .change_session(session.clone(), |ahead| {
+            ahead.workflow = crate::workflow::apply(
+                crate::workflow::apply(
+                    None,
+                    &superpowers(SuperpowersV7Event::StartBrainstorming),
+                    3,
+                ),
+                &superpowers(design_gate()),
+                5,
+            );
+            ahead.status = Status::WaitingForYou;
+        })
+        .unwrap();
+    assert_eq!(saved_view(&fixture, &session).unwrap().applied, 2);
+    let mut restarted = app_on(&fixture.store, &fixture.backend);
+
+    select(&mut restarted, &fixture.store, session.clone());
+
+    let view = saved_view(&fixture, &session).unwrap();
+    assert_eq!(view.applied, 1);
+    assert!(view.gate.is_none());
+    assert_eq!(restarted.session(&session).unwrap().status, Status::Idle);
+}
+
+#[test]
+fn a_view_without_any_history_is_rebuilt_to_none() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = repository_session(&mut fixture);
+    fixture
+        .app
+        .change_session(session.clone(), |ahead| {
+            ahead.workflow = crate::workflow::apply(None, &superpowers(design_gate()), 5);
+            ahead.status = Status::WaitingForYou;
+        })
+        .unwrap();
+    let mut restarted = app_on(&fixture.store, &fixture.backend);
+
+    select(&mut restarted, &fixture.store, session.clone());
+
+    assert_eq!(saved_view(&fixture, &session), None);
+    assert_eq!(restarted.session(&session).unwrap().status, Status::Idle);
+}
+
+#[test]
+fn a_rebuilt_session_with_an_undecided_settings_proposal_still_waits() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = repository_session(&mut fixture);
+    let proposal = TranscriptRecord::SettingsProposed {
+        id: crate::ids::ProposalId::new(),
+        children: vec![crate::child_settings::ProposedSettings {
+            child: SessionId::new(),
+            suggested: crate::Suggested::default(),
+        }],
+    };
+    let mut restarted = restarted_after_a_closed_gate(&mut fixture, &session, &[proposal]);
+
+    select(&mut restarted, &fixture.store, session.clone());
+
+    assert_eq!(
+        restarted.session(&session).unwrap().status,
+        Status::WaitingForYou
+    );
+    assert!(saved_view(&fixture, &session).unwrap().gate.is_none());
+}
+
+#[test]
+fn a_rebuilt_session_with_a_permission_request_waiting_still_waits() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = repository_session(&mut fixture);
+    let mut restarted = restarted_after_a_closed_gate(&mut fixture, &session, &[]);
+    restarted
+        .permissions
+        .held(&session, PermissionId(1), Vec::new());
+
+    select(&mut restarted, &fixture.store, session.clone());
+
+    assert_eq!(
+        restarted.session(&session).unwrap().status,
+        Status::WaitingForYou
+    );
+    assert!(saved_view(&fixture, &session).unwrap().gate.is_none());
+}
+
+#[test]
+fn a_rebuilt_session_with_a_review_open_is_idle_all_the_same() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = repository_session(&mut fixture);
+    let mut restarted = restarted_after_a_closed_gate(&mut fixture, &session, &[]);
+    open_review_of(&mut restarted, &session, 10);
+
+    select(&mut restarted, &fixture.store, session.clone());
+
+    assert_eq!(restarted.session(&session).unwrap().status, Status::Idle);
+}
+
+#[test]
+fn a_proposal_only_the_app_remembers_does_not_keep_a_rebuilt_session_waiting() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = repository_session(&mut fixture);
+    let mut restarted = restarted_after_a_closed_gate(&mut fixture, &session, &[]);
+    restarted
+        .undecided
+        .proposed(&session, crate::ids::ProposalId::new(), Vec::new());
+
+    select(&mut restarted, &fixture.store, session.clone());
+
+    assert_eq!(restarted.session(&session).unwrap().status, Status::Idle);
+}
+
+#[test]
+fn a_session_without_a_parent_records_its_finished_task_once() {
+    let mut fixture = fixture(&["api", "web"]);
+    let plain = repository_session(&mut fixture);
+
+    call(&mut fixture, &plain, report(finish_task(2)));
+
+    assert_eq!(
+        workflow_history(&fixture, &plain),
+        [superpowers(finish_task(2))]
+    );
+}

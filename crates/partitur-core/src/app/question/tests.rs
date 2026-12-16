@@ -15,7 +15,7 @@ use super::*;
 use crate::Role;
 use crate::app::generated::Generated;
 use crate::app::test_support::{Guarded, app_and_files_on, app_on};
-use crate::app::test_support::{deferred, select};
+use crate::app::test_support::{deferred, queued_waits, select};
 use crate::backend::{
     AgentUpdate, BackendEvent, PermissionKind, PermissionOption, PromptContent, StopReason,
     ToolKind,
@@ -770,4 +770,446 @@ fn a_rebuilt_workflow_view_keeps_a_session_with_a_question_waiting() {
         restarted.session(&session).unwrap().status,
         Status::WaitingForYou
     );
+}
+
+fn records(fixture: &Fixture, session: &SessionId) -> Vec<TranscriptRecord> {
+    fixture
+        .store
+        .load_records(fixture.store.project_of(session).unwrap(), session.clone())
+        .unwrap()
+}
+
+/// Opens a review of `session`, as its agent's request leaves it.
+fn open_review(fixture: &mut Fixture, session: &SessionId) {
+    fixture
+        .app
+        .change_session(session.clone(), |reviewed| {
+            reviewed.review_state = Some(crate::review::ReviewState {
+                open: Some(crate::review::OpenReview {
+                    id: crate::ids::ReviewId::new(),
+                    from: "base".into(),
+                    to: "c1".into(),
+                    summary: "up to c1".into(),
+                    requested_at: 10,
+                    rewritten: false,
+                }),
+                ..crate::review::ReviewState::started("base".into())
+            });
+        })
+        .unwrap();
+}
+
+fn review_open(fixture: &Fixture, session: &SessionId) -> bool {
+    fixture
+        .app
+        .session(session)
+        .unwrap()
+        .review_state
+        .as_ref()
+        .is_some_and(|state| state.open.is_some())
+}
+
+fn gate_open(fixture: &Fixture, session: &SessionId) -> bool {
+    fixture
+        .app
+        .session(session)
+        .unwrap()
+        .workflow
+        .as_ref()
+        .is_some_and(|view| view.gate.is_some())
+}
+
+fn open_design_gate(fixture: &mut Fixture, session: &SessionId) {
+    call(
+        fixture,
+        session,
+        PartiturTool::from(ModuleEvent::from(
+            SuperpowersV7Event::RequestDesignApproval {
+                path: "design.md".into(),
+            },
+        )),
+    );
+}
+
+/// A session whose ended turn left a design gate, a question and a review open.
+fn gated_asking_and_reviewed(fixture: &mut Fixture) -> SessionId {
+    let session = plain(fixture);
+    select(&mut fixture.app, &fixture.store, session.clone());
+    fixture.app.submit_prompt("start").unwrap();
+    open_design_gate(fixture, &session);
+    ask(fixture, &session, &["a", "b"]);
+    end_turn(fixture, &session);
+    open_review(fixture, &session);
+    session
+}
+
+/// An orchestrator that runs a turn, and a child of it.
+fn running_parent_and_child(fixture: &mut Fixture) -> (SessionId, SessionId) {
+    let parent = attached(fixture, Scope::Project);
+    let child = plain(fixture);
+    fixture
+        .app
+        .change_session(child.clone(), |spawned| {
+            spawned.role = Role::Child {
+                parent: parent.clone(),
+            };
+        })
+        .unwrap();
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    fixture.app.submit_prompt("start").unwrap();
+    (parent, child)
+}
+
+/// Lets `child` ask a question in a turn its orchestrator started and end it, so its wait is
+/// queued behind the orchestrator's running turn.
+fn child_waits_with_a_question(fixture: &mut Fixture, child: &SessionId) {
+    fixture
+        .app
+        .deliver(child, Generated::FromOrchestrator("Add it".into()))
+        .unwrap();
+    ask(fixture, child, &["a", "b"]);
+    end_turn(fixture, child);
+}
+
+#[test]
+fn answering_checks_the_session_before_the_question_and_the_text() {
+    let mut fixture = fixture();
+    let session = plain(&mut fixture);
+    select(&mut fixture.app, &fixture.store, session.clone());
+    fixture.app.submit_prompt("start").unwrap();
+
+    assert!(matches!(
+        fixture.app.answer_question(session.clone(), "a"),
+        Err(AppError::TurnInProgress)
+    ));
+    assert!(matches!(
+        fixture.app.answer_question(session.clone(), "  "),
+        Err(AppError::TurnInProgress)
+    ));
+    ask(&mut fixture, &session, &["a", "b"]);
+    assert!(matches!(
+        fixture.app.answer_question(session.clone(), "  "),
+        Err(AppError::TurnInProgress)
+    ));
+    fixture.app.cancel_question(session.clone()).unwrap();
+    end_turn(&mut fixture, &session);
+    fixture.app.archive(session.clone()).unwrap();
+    assert!(matches!(
+        fixture.app.answer_question(session.clone(), "a"),
+        Err(AppError::Archived(refused)) if refused == session
+    ));
+    assert!(matches!(
+        fixture.app.answer_question(SessionId::new(), "a"),
+        Err(AppError::UnknownSession(_))
+    ));
+}
+
+#[test]
+fn a_blank_answer_without_a_question_is_refused() {
+    let mut fixture = fixture();
+    let session = plain(&mut fixture);
+
+    assert!(matches!(
+        fixture.app.answer_question(session.clone(), "  "),
+        Err(AppError::NoQuestion(refused)) if refused == session
+    ));
+}
+
+#[test]
+fn an_answer_closes_the_gate_the_review_and_the_question_as_the_user() {
+    let mut fixture = fixture();
+    let session = gated_asking_and_reviewed(&mut fixture);
+
+    fixture
+        .app
+        .answer_question(session.clone(), "Inline")
+        .unwrap();
+
+    let records = records(&fixture, &session);
+    let position = |wanted: &dyn Fn(&TranscriptRecord) -> bool| {
+        records.iter().position(wanted).expect("record missing")
+    };
+    position(&|record| {
+        matches!(
+            record,
+            TranscriptRecord::Workflow {
+                event: crate::workflow::WorkflowEvent::GateClosed {
+                    by: GateCloser::Prompt,
+                    decider: Decider::User,
+                    ..
+                },
+                ..
+            }
+        )
+    });
+    position(&|record| {
+        matches!(
+            record,
+            TranscriptRecord::ReviewClosed {
+                decision: ReviewDecision::Superseded,
+                decider: Decider::User,
+                ..
+            }
+        )
+    });
+    let sent = position(&|record| *record == TranscriptRecord::UserText("Inline".into()));
+    let closed = position(&|record| {
+        matches!(
+            record,
+            TranscriptRecord::QuestionClosed {
+                outcome: QuestionOutcome::Answered(text),
+                decider: Decider::User,
+                ..
+            } if text == "Inline"
+        )
+    });
+    assert!(sent < closed);
+    assert!(!gate_open(&fixture, &session));
+    assert!(!review_open(&fixture, &session));
+    assert!(!fixture.app.question_open(&session));
+}
+
+#[test]
+fn an_answer_is_sent_and_recorded_as_typed() {
+    let mut fixture = fixture();
+    let session = plain(&mut fixture);
+    asked_and_ended(&mut fixture, &session);
+
+    fixture
+        .app
+        .answer_question(session.clone(), "  Inline ")
+        .unwrap();
+
+    assert_eq!(
+        fixture.backend.calls().last(),
+        Some(&Call::Prompt {
+            session: session.clone(),
+            content: vec![PromptContent::Text("  Inline ".into())],
+        })
+    );
+    assert_eq!(
+        questions(&fixture, &session),
+        [Some(QuestionOutcome::Answered("  Inline ".into()))]
+    );
+    assert!(records(&fixture, &session).contains(&TranscriptRecord::UserText("  Inline ".into())));
+}
+
+#[test]
+fn an_answer_the_backend_cannot_take_leaves_question_gate_and_review_open() {
+    let mut fixture = fixture();
+    let session = gated_asking_and_reviewed(&mut fixture);
+    let history = records(&fixture, &session);
+    fixture.backend.fail_next_call();
+
+    let failed = fixture.app.answer_question(session.clone(), "Inline");
+
+    assert!(matches!(failed, Err(AppError::Backend(_))));
+    assert!(fixture.app.question_open(&session));
+    assert!(gate_open(&fixture, &session));
+    assert!(review_open(&fixture, &session));
+    assert_eq!(records(&fixture, &session), history);
+    assert_eq!(status(&fixture, &session), Status::WaitingForYou);
+}
+
+#[test]
+fn cancel_does_not_ask_whether_a_review_is_open() {
+    let mut fixture = fixture();
+    let session = plain(&mut fixture);
+    asked_and_ended(&mut fixture, &session);
+    open_review(&mut fixture, &session);
+
+    fixture.app.cancel_question(session.clone()).unwrap();
+
+    assert_eq!(status(&fixture, &session), Status::Done);
+    assert!(review_open(&fixture, &session));
+}
+
+#[test]
+fn cancel_leaves_a_session_that_is_not_waiting_as_it_is() {
+    let mut fixture = fixture();
+    let session = plain(&mut fixture);
+    select(&mut fixture.app, &fixture.store, session.clone());
+    fixture.app.submit_prompt("start").unwrap();
+    ask(&mut fixture, &session, &["a", "b"]);
+    let mut restarted = app_on(&fixture.store, &fixture.backend);
+    assert_eq!(
+        restarted.session(&session).unwrap().status,
+        Status::Interrupted
+    );
+
+    restarted.cancel_question(session.clone()).unwrap();
+
+    assert!(!restarted.question_open(&session));
+    assert_eq!(
+        restarted.session(&session).unwrap().status,
+        Status::Interrupted
+    );
+}
+
+#[test]
+fn cancel_in_a_turn_sends_no_held_back_prompt() {
+    let mut fixture = fixture();
+    let (parent, child) = running_parent_and_child(&mut fixture);
+    ask(&mut fixture, &parent, &["a", "b"]);
+    fixture
+        .app
+        .deliver(&child, Generated::FromOrchestrator("Add it".into()))
+        .unwrap();
+    end_turn(&mut fixture, &child);
+    assert_eq!(deferred(&fixture.app, &parent), 1);
+    let calls = fixture.backend.calls();
+
+    fixture.app.cancel_question(parent.clone()).unwrap();
+
+    assert_eq!(deferred(&fixture.app, &parent), 1);
+    assert_eq!(fixture.backend.calls(), calls);
+    assert_eq!(status(&fixture, &parent), Status::Running);
+}
+
+#[test]
+fn cancel_outside_a_turn_sends_the_prompt_the_question_held_back() {
+    let mut fixture = fixture();
+    let parent = attached(&mut fixture, Scope::Project);
+    let child = plain(&mut fixture);
+    fixture
+        .app
+        .change_session(child.clone(), |spawned| {
+            spawned.role = Role::Child {
+                parent: parent.clone(),
+            };
+        })
+        .unwrap();
+    asked_and_ended(&mut fixture, &parent);
+    fixture
+        .app
+        .deliver(&child, Generated::FromOrchestrator("Add it".into()))
+        .unwrap();
+    end_turn(&mut fixture, &child);
+    assert_eq!(deferred(&fixture.app, &parent), 1);
+    assert_eq!(child_results(&fixture, &parent), 0);
+
+    fixture.app.cancel_question(parent.clone()).unwrap();
+
+    assert_eq!(deferred(&fixture.app, &parent), 0);
+    assert_eq!(child_results(&fixture, &parent), 1);
+    assert_eq!(status(&fixture, &parent), Status::Running);
+}
+
+#[test]
+fn cancel_after_a_stopped_turn_sends_the_prompt_the_question_held_back() {
+    let mut fixture = fixture();
+    let (parent, child) = running_parent_and_child(&mut fixture);
+    ask(&mut fixture, &parent, &["a", "b"]);
+    fixture.app.cancel().unwrap();
+    send(
+        &mut fixture,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::Cancelled),
+    );
+    fixture
+        .app
+        .deliver(&child, Generated::FromOrchestrator("Add it".into()))
+        .unwrap();
+    end_turn(&mut fixture, &child);
+    assert_eq!(deferred(&fixture.app, &parent), 1);
+
+    fixture.app.cancel_question(parent.clone()).unwrap();
+
+    assert_eq!(deferred(&fixture.app, &parent), 0);
+    assert_eq!(child_results(&fixture, &parent), 1);
+}
+
+#[test]
+fn dismissing_a_childs_question_drops_the_wait_it_queued() {
+    let mut fixture = fixture();
+    let (parent, child) = running_parent_and_child(&mut fixture);
+    child_waits_with_a_question(&mut fixture, &child);
+    assert_eq!(queued_waits(&fixture.app, &parent), [&child]);
+
+    fixture.app.cancel_question(child.clone()).unwrap();
+
+    assert!(queued_waits(&fixture.app, &parent).is_empty());
+}
+
+#[test]
+fn answering_a_childs_question_drops_the_wait_it_queued() {
+    let mut fixture = fixture();
+    let (parent, child) = running_parent_and_child(&mut fixture);
+    child_waits_with_a_question(&mut fixture, &child);
+    assert_eq!(queued_waits(&fixture.app, &parent), [&child]);
+
+    fixture.app.answer_question(child.clone(), "a").unwrap();
+
+    assert!(queued_waits(&fixture.app, &parent).is_empty());
+}
+
+#[test]
+fn closing_no_question_leaves_the_childs_wait_queued() {
+    let mut fixture = fixture();
+    let (parent, child) = running_parent_and_child(&mut fixture);
+    fixture
+        .app
+        .deliver(&child, Generated::FromOrchestrator("Add it".into()))
+        .unwrap();
+    open_design_gate(&mut fixture, &child);
+    end_turn(&mut fixture, &child);
+    assert_eq!(queued_waits(&fixture.app, &parent), [&child]);
+    let history = records(&fixture, &child);
+
+    fixture
+        .app
+        .close_question(&child, QuestionOutcome::Cancelled, Decider::User)
+        .unwrap();
+
+    assert_eq!(queued_waits(&fixture.app, &parent), [&child]);
+    assert_eq!(records(&fixture, &child), history);
+    assert!(matches!(
+        fixture
+            .app
+            .close_question(&SessionId::new(), QuestionOutcome::Cancelled, Decider::User),
+        Err(AppError::UnknownSession(_))
+    ));
+}
+
+#[test]
+fn a_refused_question_leaves_the_open_one_open() {
+    let mut fixture = fixture();
+    let session = plain(&mut fixture);
+    select(&mut fixture.app, &fixture.store, session.clone());
+    ask(&mut fixture, &session, &["a", "b"]);
+    let first = fixture.app.current_question().cloned().unwrap();
+    let history = records(&fixture, &session);
+
+    let reply = ask(&mut fixture, &session, &["Only"]);
+
+    assert_eq!(
+        reply.answers(),
+        [Err("ask_user takes 2 to 6 options, got 1".to_owned())]
+    );
+    assert_eq!(fixture.app.current_question(), Some(&first));
+    assert_eq!(questions(&fixture, &session), [None]);
+    assert_eq!(records(&fixture, &session), history);
+}
+
+#[test]
+fn a_new_question_supersedes_the_old_one_before_it_is_recorded() {
+    let mut fixture = fixture();
+    let session = plain(&mut fixture);
+    ask(&mut fixture, &session, &["a", "b"]);
+    ask(&mut fixture, &session, &["c", "d"]);
+
+    let trail: Vec<&str> = records(&fixture, &session)
+        .iter()
+        .filter_map(|record| match record {
+            TranscriptRecord::QuestionAsked { .. } => Some("asked"),
+            TranscriptRecord::QuestionClosed {
+                outcome: QuestionOutcome::Superseded,
+                decider: Decider::User,
+                ..
+            } => Some("superseded by the user"),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(trail, ["asked", "superseded by the user", "asked"]);
 }
