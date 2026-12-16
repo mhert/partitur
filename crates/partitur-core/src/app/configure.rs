@@ -17,7 +17,9 @@
 //! the card reported are kept by [`SettingsCards`](super::settings_cards::SettingsCards). This
 //! file holds the public types and the pure functions the handlers use: what a child runs,
 //! [`effective`] and [`running`], the repository it works in, [`repository_of`], a row of the
-//! card, [`start_row`], the check of an approved row, [`row_refusal`], what a new review mode
+//! card, [`start_row`], the check of an approved row, [`row_refusal`], the refusal of a move to
+//! a backend that is not configured, [`move_refusal`], how a new backend reaches a child,
+//! [`backend_move`], what a new review mode
 //! does, [`review_change`], what a new model and effort differ in, [`model_effort`], whether a
 //! switched child keeps its status, [`keeps_status`], and the texts [`not_applied`],
 //! [`applied_line`] and [`switch_notice`].
@@ -177,10 +179,49 @@ pub(super) fn row_refusal<'a>(
     if session.archived.is_some() {
         return Some(AppError::Archived(child.clone()));
     }
-    if session.backend != settings.backend && !configured(&settings.backend) {
-        return Some(AppError::UnknownBackend(settings.backend.clone()));
+    move_refusal(&session.backend, &settings.backend, configured)
+}
+
+/// Why moving a child off the backend `recorded` its record holds to `wanted` is refused,
+/// `None` when it is not: a move to a backend that is not `configured`
+/// ([`AppError::UnknownBackend`]). Staying on `recorded` is never refused, and `configured` is
+/// called only for a move.
+pub(super) fn move_refusal(
+    recorded: &BackendId,
+    wanted: &BackendId,
+    configured: impl FnOnce(&BackendId) -> bool,
+) -> Option<AppError> {
+    (recorded != wanted && !configured(wanted)).then(|| AppError::UnknownBackend(wanted.clone()))
+}
+
+/// How settings on the backend `wanted` reach a child whose record holds `recorded`
+/// ([`backend_move`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BackendMove {
+    /// The child stays on its backend; its model and effort change there.
+    Stay,
+    /// The child's agent, attached or starting, switches to the new backend.
+    SwitchAgent,
+    /// The child has no agent: the new backend is written onto its record.
+    SwitchRecord,
+}
+
+/// How a child whose record holds the backend `recorded` gets the backend `wanted`, `starting`
+/// telling whether its agent is attached or starting: [`Stay`](BackendMove::Stay) when the two
+/// are equal, else [`SwitchAgent`](BackendMove::SwitchAgent) when `starting`, else
+/// [`SwitchRecord`](BackendMove::SwitchRecord).
+pub(super) fn backend_move(
+    recorded: &BackendId,
+    wanted: &BackendId,
+    starting: bool,
+) -> BackendMove {
+    if recorded == wanted {
+        BackendMove::Stay
+    } else if starting {
+        BackendMove::SwitchAgent
+    } else {
+        BackendMove::SwitchRecord
     }
-    None
 }
 
 /// The notice that drops settings which could not be applied for `error`:
@@ -210,11 +251,12 @@ pub(super) fn switch_notice(backend: &BackendId) -> String {
     format!("switched to {backend}; the new agent has no memory of earlier turns")
 }
 
-/// Whether a child whose agent switched to another backend keeps the status `before` it had:
-/// [`WaitingForYou`](Status::WaitingForYou) as `still_waits` answers, for the new agent
-/// changes nothing about the gate, question or decision the child waits for;
-/// [`Done`](Status::Done) and [`Failed`](Status::Failed) always, for nor about how its last
-/// turn ended; any other status never. `still_waits` is called only for `WaitingForYou`.
+/// Whether a child whose agent switched to another backend keeps the status `before` it had.
+/// [`WaitingForYou`](Status::WaitingForYou) is kept when `still_waits` says the child still
+/// waits, as the new agent changes nothing about the gate, question or decision it waits for.
+/// [`Done`](Status::Done) and [`Failed`](Status::Failed) are always kept, as the new agent
+/// changes nothing about how the last turn ended. Any other status is never kept.
+/// `still_waits` is called only for `WaitingForYou`.
 ///
 /// # Errors
 ///

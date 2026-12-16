@@ -7,9 +7,9 @@
 //! [`SettingsCards`]: crate::app::settings_cards::SettingsCards
 
 use crate::app::configure::{
-    NO_CHILD_LEFT, ReviewChange, SettingsChoice, applied_line, changes_nothing, effective, has_row,
-    keeps_status, model_effort, not_applied, repository_of, review_change, row_refusal, start_row,
-    switch_notice,
+    BackendMove, NO_CHILD_LEFT, ReviewChange, SettingsChoice, applied_line, backend_move,
+    changes_nothing, effective, has_row, keeps_status, model_effort, move_refusal, not_applied,
+    repository_of, review_change, row_refusal, start_row, switch_notice,
 };
 use crate::app::probes::ModelDemand;
 use crate::app::{App, AppError};
@@ -356,34 +356,39 @@ impl App {
             review,
         } = settings;
         let starting = self.agents.is_attached(child) || self.requests.any_for(child);
-        if self.session(child)?.backend != backend && !self.is_configured(&backend) {
-            return Err(AppError::UnknownBackend(backend));
+        let refusal = move_refusal(&self.session(child)?.backend, &backend, |wanted| {
+            self.is_configured(wanted)
+        });
+        if let Some(refusal) = refusal {
+            return Err(refusal);
         }
         let superseded = self.apply_review(child, review)?;
-        if self.session(child)?.backend == backend {
-            self.apply_model_effort(child, model, effort)?;
-        } else if starting {
-            let before = self.session(child)?.status;
-            self.switch_backend(child.clone(), backend)?;
-            if keeps_status(before, || self.waits_for_you(child))? {
-                self.set_status(child.clone(), before)?;
+        match backend_move(&self.session(child)?.backend, &backend, starting) {
+            BackendMove::Stay => self.apply_model_effort(child, model, effort)?,
+            BackendMove::SwitchAgent => {
+                let before = self.session(child)?.status;
+                self.switch_backend(child.clone(), backend)?;
+                if keeps_status(before, || self.waits_for_you(child))? {
+                    self.set_status(child.clone(), before)?;
+                }
+                self.change_session(child.clone(), |switched| {
+                    switched.model = model;
+                    switched.effort = effort;
+                })?;
             }
-            self.change_session(child.clone(), |switched| {
-                switched.model = model;
-                switched.effort = effort;
-            })?;
-        } else {
-            if self.has_entries(child)? {
-                let notice = TranscriptRecord::Notice(switch_notice(&backend));
-                self.apply_update(child, &notice)?;
+            BackendMove::SwitchRecord => {
+                if self.has_entries(child)? {
+                    let notice = TranscriptRecord::Notice(switch_notice(&backend));
+                    self.apply_update(child, &notice)?;
+                }
+                self.change_session(child.clone(), |recorded| {
+                    recorded.backend = backend;
+                    recorded.backend_session = None;
+                    recorded.instructions_injected = false;
+                    recorded.model = model;
+                    recorded.effort = effort;
+                })?;
             }
-            self.change_session(child.clone(), |recorded| {
-                recorded.backend = backend;
-                recorded.backend_session = None;
-                recorded.instructions_injected = false;
-                recorded.model = model;
-                recorded.effort = effort;
-            })?;
         }
         if self.session(child)?.pending_settings.is_some() {
             self.change_session(child.clone(), |applied| applied.pending_settings = None)?;

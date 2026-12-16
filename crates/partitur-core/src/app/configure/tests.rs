@@ -653,19 +653,54 @@ fn a_new_model_and_effort_are_both_sent_to_an_attached_agent() {
 }
 
 #[test]
-fn the_agent_default_is_new_but_sends_nothing() {
+fn the_agent_default_model_is_new_but_not_sent() {
     let child = session(1);
 
-    let change = model_effort(&child, None, None, true);
+    let change = model_effort(&child, None, Some(&value("high")), true);
 
     assert!(!change.nothing_new());
     assert_eq!(
         change,
         ModelEffort {
             new_model: true,
+            new_effort: false,
+            send_model: None,
+            send_effort: None,
+        }
+    );
+}
+
+#[test]
+fn the_agent_default_effort_is_new_but_not_sent() {
+    let child = session(1);
+
+    let change = model_effort(&child, Some(&value("big")), None, true);
+
+    assert!(!change.nothing_new());
+    assert_eq!(
+        change,
+        ModelEffort {
+            new_model: false,
             new_effort: true,
             send_model: None,
             send_effort: None,
+        }
+    );
+}
+
+#[test]
+fn the_agent_default_model_with_a_new_effort_sends_only_the_effort() {
+    let child = session(1);
+
+    let change = model_effort(&child, None, Some(&value("low")), true);
+
+    assert_eq!(
+        change,
+        ModelEffort {
+            new_model: true,
+            new_effort: true,
+            send_model: None,
+            send_effort: Some(value("low")),
         }
     );
 }
@@ -685,5 +720,58 @@ fn nothing_is_sent_without_an_attached_agent() {
             send_model: None,
             send_effort: None,
         }
+    );
+}
+
+#[test]
+fn staying_on_the_recorded_backend_is_not_refused_without_asking() {
+    let refusal = move_refusal(&backend_id("a"), &backend_id("a"), |_| panic!("not asked"));
+
+    assert!(refusal.is_none());
+}
+
+#[test]
+fn a_move_to_a_configured_backend_is_not_refused() {
+    assert!(move_refusal(&backend_id("a"), &backend_id("b"), |_| true).is_none());
+}
+
+#[test]
+fn a_move_to_a_backend_that_is_not_configured_is_refused_with_it() {
+    let asked = Cell::new(None);
+
+    let refusal = move_refusal(&backend_id("a"), &backend_id("b"), |backend| {
+        asked.set(Some(backend.clone()));
+        false
+    });
+
+    assert!(
+        matches!(refusal, Some(AppError::UnknownBackend(backend)) if backend == backend_id("b"))
+    );
+    assert_eq!(asked.take(), Some(backend_id("b")));
+}
+
+#[test]
+fn the_recorded_backend_stays_whether_or_not_an_agent_is_starting() {
+    for starting in [true, false] {
+        assert_eq!(
+            backend_move(&backend_id("a"), &backend_id("a"), starting),
+            BackendMove::Stay
+        );
+    }
+}
+
+#[test]
+fn another_backend_switches_the_agent_that_is_attached_or_starting() {
+    assert_eq!(
+        backend_move(&backend_id("a"), &backend_id("b"), true),
+        BackendMove::SwitchAgent
+    );
+}
+
+#[test]
+fn another_backend_without_an_agent_is_switched_on_the_record() {
+    assert_eq!(
+        backend_move(&backend_id("a"), &backend_id("b"), false),
+        BackendMove::SwitchRecord
     );
 }

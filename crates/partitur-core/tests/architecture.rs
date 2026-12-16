@@ -47,7 +47,7 @@ const FORBIDDEN_PATHS: &[&str] = &[
 ];
 
 /// The modules under `app/` that do not follow the rules yet, as paths relative to `app/`. Each
-/// step of the break-up removed the modules it converted; the list is empty and only shrinks.
+/// step of the break-up removed the modules it converted; the list is empty and stays so.
 const UNCONVERTED: &[&str] = &[];
 
 /// The allocator `Ids`, which makes the random ids the components ask it for, as a path relative
@@ -181,7 +181,9 @@ fn components_name_no_port_and_not_the_app() {
     );
 }
 
-/// The list only shrinks: a file on it that is clean, or gone, must come off it.
+/// The list only shrinks: a file on it that is clean, or gone, must come off it. With the list
+/// empty this checks nothing; it would bite again only if an entry returned, which
+/// [`UNCONVERTED_AT_MOST`] forbids.
 #[test]
 fn every_unconverted_module_still_breaks_a_rule() {
     let root = Path::new(APP_DIR);
