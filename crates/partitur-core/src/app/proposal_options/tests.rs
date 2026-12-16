@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::*;
@@ -989,4 +990,123 @@ fn rules_of_an_unknown_session_fail() {
     let world = World::new();
     let gone = SessionId::new();
     unknown(world.query().rules_of(&gone), &gone);
+}
+
+// tool_notes
+
+#[test]
+fn each_session_and_the_warm_one_get_the_note_of_their_projects_rules() {
+    let mut world = World::new();
+    world.rules(Some(&["claude"]), Some(&["claude/sonnet"]));
+    let first = world.proposer();
+    let second = world.add("codex", None, None);
+    let mut broken = world.project.clone();
+    broken.id = ProjectId::new();
+    world.sessions.add_project(broken.clone());
+    world
+        .settings
+        .set_project(broken.id.clone(), Err("broken".into()));
+    let unreadable = stored_session(&broken, "broken", 1);
+    let unreadable_id = unreadable.id.clone();
+    world.sessions.add(unreadable);
+    let warm = SessionId::new();
+
+    let notes = world.query().tool_notes(Some((&warm, &world.project.id)));
+
+    let note = "Backends you may suggest: claude. Models you may suggest on claude: sonnet.";
+    let expected: HashMap<SessionId, String> = [first, second, warm]
+        .into_iter()
+        .map(|session| (session, note.to_owned()))
+        .collect();
+    assert_eq!(notes, expected);
+    assert!(!notes.contains_key(&unreadable_id));
+}
+
+#[test]
+fn without_a_warm_session_only_the_sessions_get_notes() {
+    let mut world = World::new();
+    let proposer = world.proposer();
+
+    let notes = world.query().tool_notes(None);
+
+    assert_eq!(
+        notes,
+        HashMap::from([(
+            proposer,
+            "Backends you may suggest: claude, codex.".to_owned()
+        )])
+    );
+}
+
+// refused_children
+
+#[test]
+fn the_first_refused_child_names_the_refusal() {
+    let mut world = World::new();
+    world.rules(None, Some(&["claude/sonnet"]));
+    let proposer = world.proposer();
+    let children = [
+        proposed(wish(None, Some("sonnet"), None)),
+        proposed(wish(None, Some("opus"), None)),
+        proposed(wish(None, Some("haiku"), None)),
+    ];
+
+    let refusal = world.query().refused_children(&proposer, &children);
+
+    assert_eq!(
+        refusal.unwrap(),
+        Some("model \"opus\" is not allowed for claude in this project; allowed: sonnet".into())
+    );
+}
+
+#[test]
+fn a_childs_model_is_checked_against_the_backend_its_row_starts_on() {
+    let mut world = World::new();
+    world.rules(Some(&["codex"]), Some(&["codex/fast"]));
+    let proposer = world.proposer();
+
+    let fits = world
+        .query()
+        .refused_children(&proposer, &[proposed(wish(None, Some("fast"), None))]);
+    let refused = world
+        .query()
+        .refused_children(&proposer, &[proposed(wish(None, Some("opus"), None))]);
+
+    assert_eq!(fits.unwrap(), None);
+    assert_eq!(
+        refused.unwrap(),
+        Some("model \"opus\" is not allowed for codex in this project; allowed: fast".into())
+    );
+}
+
+#[test]
+fn children_of_a_project_whose_rules_cannot_be_read_are_not_refused() {
+    let mut world = World::new();
+    world.project_settings(Err("broken".into()));
+    let proposer = world.proposer();
+
+    let refusal = world
+        .query()
+        .refused_children(&proposer, &[proposed(wish(Some("gemini"), None, None))]);
+
+    assert_eq!(refusal.unwrap(), None);
+}
+
+#[test]
+fn refused_children_of_an_unknown_session_fail() {
+    let world = World::new();
+    let gone = SessionId::new();
+    unknown(world.query().refused_children(&gone, &[]), &gone);
+}
+
+/// A child proposed in `repo` that suggests `suggested`.
+fn proposed(suggested: Suggested) -> ProposedChild {
+    ProposedChild {
+        repository: RepositoryId::try_from("repo").unwrap(),
+        prompt: "Add it".into(),
+        title: "Add it".into(),
+        title_source: crate::session::TitleSource::Given,
+        base: None,
+        suggested,
+    }
 }

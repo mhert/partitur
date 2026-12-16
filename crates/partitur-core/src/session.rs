@@ -392,6 +392,22 @@ impl Workspace {
         }
     }
 
+    /// The folder a session in this workspace works in: its [worktree](Self::worktree), else
+    /// the folder `checked_out` reads, which is read only then.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `checked_out` when it is read and fails.
+    pub(crate) fn folder<E>(
+        &self,
+        checked_out: impl FnOnce() -> Result<PathBuf, E>,
+    ) -> Result<PathBuf, E> {
+        match self.worktree() {
+            Some(path) => Ok(path.to_path_buf()),
+            None => checked_out(),
+        }
+    }
+
     /// The branch the created branch started from, `None` when the session created no branch.
     pub fn base(&self) -> Option<&str> {
         match self {
@@ -595,6 +611,101 @@ impl Session {
         }
         !known
     }
+
+    /// A new session made of `start`: it has no backend id yet, starts
+    /// [`Idle`](Status::Idle) with its instructions not sent and the marks of an empty history,
+    /// and every other field is at the value of a session nothing has happened to.
+    pub(crate) fn new(start: SessionStart) -> Self {
+        let SessionStart {
+            id,
+            project,
+            scope,
+            cwd,
+            title,
+            role,
+            choices,
+            workspace,
+            created_at,
+        } = start;
+        Self {
+            id,
+            project,
+            scope,
+            cwd,
+            title,
+            backend_session: None,
+            backend: choices.backend,
+            model: choices.model,
+            effort: choices.effort,
+            status: Status::Idle,
+            role,
+            auto_allow: choices.auto_allow,
+            instructions_injected: false,
+            created_at,
+            archived: None,
+            workspace,
+            child_defaults: None,
+            first_prompt: String::new(),
+            skill: None,
+            title_source: choices.title_source,
+            last_activity: 0,
+            children: Fold::Folded,
+            workflow: None,
+            question: None,
+            wait_reported: None,
+            seen_branch: None,
+            pending_settings: None,
+            review_note: false,
+            unread: false,
+            review: choices.review,
+            review_state: None,
+            resolved_cwd: None,
+            reported: Vec::new(),
+            history: Some(HistoryMarks::default()),
+        }
+    }
+}
+
+/// What a new session starts with besides its place in the project: the backend it runs on,
+/// the model and effort it asks for once its agent answers, whether it grants permissions
+/// without asking, when its commits are reviewed and where its title comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionChoices {
+    /// The configured backend the session runs on.
+    pub(crate) backend: BackendId,
+    /// The model it asks for, `None` for the backend's default.
+    pub(crate) model: Option<ConfigValueId>,
+    /// The effort it asks for, `None` for the backend's default.
+    pub(crate) effort: Option<ConfigValueId>,
+    /// Whether it grants permission requests without asking.
+    pub(crate) auto_allow: bool,
+    /// When its commits are reviewed.
+    pub(crate) review: ReviewMode,
+    /// Where its title comes from.
+    pub(crate) title_source: TitleSource,
+}
+
+/// Everything a [new session](Session::new) is made of that is not the same for every new one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SessionStart {
+    /// The session's id.
+    pub(crate) id: SessionId,
+    /// The project it belongs to.
+    pub(crate) project: ProjectId,
+    /// What it works on.
+    pub(crate) scope: Scope,
+    /// The folder its agent runs in.
+    pub(crate) cwd: PathBuf,
+    /// Its title.
+    pub(crate) title: String,
+    /// Plain, an orchestrator or a child.
+    pub(crate) role: Role,
+    /// What it starts with besides its place.
+    pub(crate) choices: SessionChoices,
+    /// The git workspace it works in.
+    pub(crate) workspace: Workspace,
+    /// When it was created, in seconds since the Unix epoch.
+    pub(crate) created_at: u64,
 }
 
 /// How a [`Session`] is stored: today's fields in v0.4.0's shape, with `role` and then
@@ -1763,6 +1874,108 @@ mod tests {
             review: crate::ReviewMode::None,
             review_state: None,
         }
+    }
+
+    #[test]
+    fn a_new_session_holds_what_it_starts_with_and_every_default_of_its_record() {
+        let parent = SessionId::new();
+        let start = SessionStart {
+            id: SessionId::new(),
+            project: ProjectId::new(),
+            scope: Scope::Repository(RepositoryId::try_from("api").unwrap()),
+            cwd: PathBuf::from("/work/api"),
+            title: "API endpoint".into(),
+            role: Role::Child {
+                parent: parent.clone(),
+            },
+            choices: SessionChoices {
+                backend: BackendId::trusted("codex"),
+                model: Some(ConfigValueId::new("opus")),
+                effort: Some(ConfigValueId::new("high")),
+                auto_allow: true,
+                review: ReviewMode::AtEnd,
+                title_source: TitleSource::Given,
+            },
+            workspace: Workspace::ExistingBranch {
+                branch: "feat/x".into(),
+            },
+            created_at: 42,
+        };
+
+        let session = Session::new(start.clone());
+
+        assert_eq!(
+            session,
+            Session {
+                id: start.id,
+                project: start.project,
+                scope: start.scope,
+                cwd: PathBuf::from("/work/api"),
+                title: "API endpoint".into(),
+                backend_session: None,
+                backend: BackendId::trusted("codex"),
+                model: Some(ConfigValueId::new("opus")),
+                effort: Some(ConfigValueId::new("high")),
+                status: Status::Idle,
+                role: Role::Child { parent },
+                auto_allow: true,
+                instructions_injected: false,
+                created_at: 42,
+                archived: None,
+                workspace: Workspace::ExistingBranch {
+                    branch: "feat/x".into(),
+                },
+                child_defaults: None,
+                first_prompt: String::new(),
+                skill: None,
+                title_source: TitleSource::Given,
+                last_activity: 0,
+                children: Fold::Folded,
+                workflow: None,
+                question: None,
+                wait_reported: None,
+                seen_branch: None,
+                pending_settings: None,
+                review_note: false,
+                unread: false,
+                review: ReviewMode::AtEnd,
+                review_state: None,
+                resolved_cwd: None,
+                reported: Vec::new(),
+                history: Some(HistoryMarks::default()),
+            }
+        );
+    }
+
+    #[test]
+    fn a_session_in_a_worktree_works_there_and_reads_no_other_folder() {
+        let worktree = Workspace::ExistingWorktree {
+            branch: "feat/x".into(),
+            path: PathBuf::from("/work/api-x"),
+        };
+
+        let folder: Result<PathBuf, &str> =
+            worktree.folder(|| panic!("the checked-out folder is not read"));
+
+        assert_eq!(folder, Ok(PathBuf::from("/work/api-x")));
+    }
+
+    #[test]
+    fn any_other_session_works_in_the_checked_out_folder_or_fails_with_its_read() {
+        let branch = Workspace::NewBranch {
+            branch: "feat/x".into(),
+            base: "main".into(),
+            fetched: true,
+        };
+
+        assert_eq!(
+            branch.folder(|| Ok::<_, &str>(PathBuf::from("/work/api"))),
+            Ok(PathBuf::from("/work/api"))
+        );
+        assert_eq!(
+            Workspace::CheckedOut.folder(|| Err::<PathBuf, _>("unknown repository")),
+            Err("unknown repository")
+        );
     }
 
     #[test]

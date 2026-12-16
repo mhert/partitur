@@ -24,7 +24,8 @@
 //! does, [`review_change`], what a new model and effort differ in, [`model_effort`], whether a
 //! switched child keeps its status, [`keeps_status`], whether it holds pending settings,
 //! [`holds_pending`], what applying settings is called, [`outcome`], and the texts
-//! [`not_applied`], [`applied_line`] and [`switch_notice_for`].
+//! [`not_applied`], [`applied_line`] and [`switch_notice_for`]. What a child the user approved
+//! on a split card starts with is [`child_choices`].
 //!
 //! It also holds what a model or effort the user picks by hand records, [`picked_by_hand`],
 //! whether switching a session's backend changes nothing, [`switch_changes_nothing`], and what
@@ -32,14 +33,43 @@
 //! not shared with the move of a child without an agent, which writes the wanted model and
 //! effort and leaves the pending settings to be dropped afterwards.
 
-use super::AppError;
+use super::{AppError, ChildChoice};
 use crate::backend::ConfigCategory;
 use crate::child_settings::{ChildSettings, ConfigOutcome, ProposedSettings};
 use crate::ids::{BackendId, ConfigValueId, RepositoryId, SessionId};
 use crate::project::Project;
 use crate::proposal_settings::{Picked, Suggested};
 use crate::review::ReviewMode;
-use crate::session::{Scope, Session, Status};
+use crate::session::{Scope, Session, SessionChoices, Status, TitleSource};
+
+/// What the approved `child` starts with, titled as `title_source` says: the backend, model
+/// and effort it was approved with when that backend is `configured`, else the `default`
+/// backend with its agent's default model and effort, since that agent does not know the ids
+/// of the other's; its auto-allow and review as approved.
+pub(super) fn child_choices(
+    child: &ChildChoice,
+    title_source: TitleSource,
+    configured: bool,
+    default: &BackendId,
+) -> SessionChoices {
+    let (backend, model, effort) = if configured {
+        (
+            child.backend.clone(),
+            child.model.clone(),
+            child.effort.clone(),
+        )
+    } else {
+        (default.clone(), None, None)
+    };
+    SessionChoices {
+        backend,
+        model,
+        effort,
+        auto_allow: child.auto_allow,
+        review: child.review,
+        title_source,
+    }
+}
 
 /// Why a settings proposal without a child left to configure cannot be approved.
 pub const NO_CHILD_LEFT: &str = "no child left to configure";

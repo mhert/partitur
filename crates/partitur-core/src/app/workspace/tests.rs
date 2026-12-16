@@ -896,3 +896,12 @@ fn every_mode_has_its_sheet_label() {
     assert_eq!(label(BranchMode::ExistingBranch), "Existing branch");
     assert_eq!(label(BranchMode::ExistingWorktree), "Existing worktree");
 }
+
+#[test]
+fn a_child_without_git_work_works_checked_out_and_one_with_it_where_its_plan_made() {
+    let picked = choice(BranchMode::ExistingWorktree, Some("feat/x"));
+    let planned = planned_of(picked).unwrap().unwrap();
+
+    assert_eq!(planned_workspace(None), Workspace::CheckedOut);
+    assert_eq!(planned_workspace(Some(&planned)), workspace_of(&planned));
+}

@@ -84,6 +84,12 @@
 //!    for a session that switches as for a child without an agent that moves. `choices` tells
 //!    what reapplying a session's recorded model and effort sends and records, which effort a
 //!    settled model change leaves and whether a refused change settles it.
+//!    `peers::approved_as` tells how the sessions of an approved proposal start, as children
+//!    or as siblings: their parent, first prompt and skill, and the prompt that wakes the
+//!    proposer; `configure::child_choices` tells what each runs on. A new session's role is
+//!    `orchestrator::role_of`, its folder `Workspace::folder` and its record `Session::new`.
+//!    `ProposalQuery` also tells the note of each session's proposal tools and which child a
+//!    proposal may not suggest.
 //!
 //! The projects, the sessions of every project, the sessions deleted in this process and the
 //! current session are one component, `Sessions`, a repository. It keeps the projects and the
@@ -164,7 +170,7 @@
 //! component an id belongs to is built for the files requests and for the git requests; every
 //! request at the git port belongs to a component, and a hold belongs to the queue.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -197,8 +203,7 @@ use crate::ids::{
 use crate::instructions::SkippedInstruction;
 use crate::link_opener::LinkOpener;
 use crate::notifier::{NoNotifier, Notifier};
-use crate::orchestrator::{PathDecision, children_started_prompt, is_orchestrator};
-use crate::peers::{session_started_prompt, sibling_note};
+use crate::orchestrator::{PathDecision, role_of};
 use crate::project::Project;
 use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
 use crate::proposal_settings::Suggested;
@@ -206,7 +211,7 @@ use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
 use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
 use crate::session::{
-    ReportedWorkspace, Role, Scope, Session, Status, TitleSource, Workspace, split_skill,
+    ReportedWorkspace, Scope, Session, SessionChoices, SessionStart, Status, TitleSource, Workspace,
 };
 use crate::settings::{GlobalSettings, ProjectSettings};
 use crate::store::{Store, StoreCommand, StoreError, StoreEvent, StoreQueue};
@@ -215,7 +220,7 @@ use crate::tool_notes::ToolNotes;
 use crate::transcript::Transcript;
 use crate::updates::{NoUpdates, Updates};
 use crate::view_model::{
-    ChildPermission, EnvViewModel, Live, SessionSummary, SessionViewModel, TreeModel, scope_label,
+    ChildPermission, EnvViewModel, Live, SessionSummary, SessionViewModel, TreeModel,
 };
 use crate::workflow::{Decider, GateCloser};
 
@@ -270,15 +275,16 @@ mod workspace;
 mod workspaces;
 
 use choices::{EffortStep, Reapply, current_value, reapplying, refusal_settles_effort};
-use configure::{HandPick, picked_by_hand, switch_changes_nothing, switched_to};
+use configure::{HandPick, child_choices, picked_by_hand, switch_changes_nothing, switched_to};
 pub use configure::{NO_CHILD_LEFT, SettingsChoice};
 pub use draft::Created;
-use draft::{Draft, Launch, WarmSession};
+use draft::{Draft, Launch, LaunchStart, WarmSession};
 use generated::Generated;
 pub use lookups::FilesAnswers;
 use notice_standing::NoticeQuery;
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
+use peers::{Approved, StartSkill, approved_as};
 use permissions::{
     AfterClose, PermissionCall, Permissions, Verdict, after_close, after_last_answer,
     allowing_option, own_tool, path_check, verdict,
@@ -297,23 +303,11 @@ pub use splits::{Approval, ChildChoice};
 use standing::Standing;
 use turns::{RequestsAtEnd, requests_at_end, started_status, turn_end};
 use updates::UpdateCheck;
-use workspace::{Planned, workspace_of};
+use workspace::{Planned, planned_workspace};
 pub use workspaces::Cleanup;
 
 /// The title of a session until the agent titles it.
 const NEW_SESSION_TITLE: &str = "untitled";
-
-/// What a new session starts with besides its place in the project: the backend it runs on,
-/// the model and effort it asks for once its agent answers, whether it grants permissions
-/// without asking and where its title comes from.
-struct SessionChoices {
-    backend: BackendId,
-    model: Option<ConfigValueId>,
-    effort: Option<ConfigValueId>,
-    auto_allow: bool,
-    review: ReviewMode,
-    title_source: TitleSource,
-}
 
 /// What the views of a session show while its transcript loads.
 static NOT_LOADED: LazyLock<Transcript> = LazyLock::new(Transcript::default);
@@ -1266,51 +1260,19 @@ impl App {
         choices: SessionChoices,
         workspace: Workspace,
     ) -> Result<SessionId, AppError> {
-        let cwd = match workspace.worktree() {
-            Some(path) => path.to_path_buf(),
-            None => self.working_directory(&project, &scope)?,
-        };
-        let role = if is_orchestrator(self.project(&project)?, &scope) {
-            Role::Orchestrator
-        } else {
-            parent.map_or(Role::Plain, |parent| Role::Child { parent })
-        };
-        let session = Session {
-            id: SessionId::new(),
+        let cwd = workspace.folder(|| self.working_directory(&project, &scope))?;
+        let role = role_of(self.project(&project)?, &scope, parent);
+        let session = Session::new(SessionStart {
+            id: self.ids.session(),
             project,
             scope,
             cwd,
             title,
-            backend_session: None,
-            backend: choices.backend,
-            model: choices.model,
-            effort: choices.effort,
-            status: Status::Idle,
             role,
-            auto_allow: choices.auto_allow,
-            instructions_injected: false,
-            created_at: self.clock.now(),
-            archived: None,
+            choices,
             workspace,
-            child_defaults: None,
-            first_prompt: String::new(),
-            skill: None,
-            title_source: choices.title_source,
-            last_activity: 0,
-            children: crate::Fold::Folded,
-            workflow: None,
-            question: None,
-            wait_reported: None,
-            seen_branch: None,
-            pending_settings: None,
-            review_note: false,
-            unread: false,
-            review: choices.review,
-            review_state: None,
-            resolved_cwd: None,
-            reported: Vec::new(),
-            history: Some(HistoryMarks::default()),
-        };
+            created_at: self.clock.now(),
+        });
         let request = self.next_request();
         self.backend.new_session(
             request,
@@ -1886,23 +1848,7 @@ impl App {
     /// own session, takes it off the list; so does a cancelled or failed end of the child's
     /// turn.
     pub fn child_permissions(&self, orchestrator: &SessionId) -> Vec<ChildPermission> {
-        self.permissions
-            .asked_of_all()
-            .filter_map(|asked| {
-                let session = self.session(asked.session).ok()?;
-                if session.role.parent() != Some(orchestrator) {
-                    return None;
-                }
-                let project = self.project(&session.project).ok()?;
-                Some(ChildPermission {
-                    child: asked.session.clone(),
-                    repository: scope_label(project, &session.scope),
-                    permission: asked.permission,
-                    title: asked.title.to_owned(),
-                    options: asked.options.to_vec(),
-                })
-            })
-            .collect()
+        self.permissions.of_children(&self.sessions, orchestrator)
     }
 
     /// Grants the session's permission requests without asking while `enabled`.
@@ -2428,27 +2374,21 @@ impl App {
     /// Saves the session `launch` hands out, selects it and starts it, returning its id and
     /// the outcome of starting it: a session whose workspace is a worktree starts afresh there
     /// under a new id, as [`start_fresh`](Self::start_fresh) does, and any other session
-    /// adopts the warm session.
+    /// adopts the warm session, as [`Launch::start`] tells.
     ///
     /// Any session whose workspace is a worktree, made for it or not, runs in that worktree:
     /// the warm session, which started in the repository, is closed and a fresh session starts
     /// in the worktree. Every other session adopts the warm session.
     fn launch(&mut self, launch: Launch) -> (SessionId, Result<(), AppError>) {
-        let Launch { mut session, warm } = launch;
-        let fresh = session.workspace.worktree().is_some();
-        if fresh {
-            session.id = self.ids.session();
-            session.backend_session = None;
-        }
+        let (session, warm, start) = launch.start(|| self.ids.session());
         // The save itself is queued and cannot fail here.
         let id = self.save_session(session);
         self.sessions.select(Some(id.clone()));
         // Queued before the agent starts, so git reads the head before any turn can commit.
         let queued = self.queue_start_commit(&id);
-        let started = if fresh {
-            self.start_fresh(warm, id.clone())
-        } else {
-            self.adopt(warm)
+        let started = match start {
+            LaunchStart::Fresh => self.start_fresh(warm, id.clone()),
+            LaunchStart::Adopt => self.adopt(warm),
         };
         (id, started.and(queued))
     }
@@ -3520,63 +3460,31 @@ impl App {
     }
 
     /// Writes the note of every session's proposal tools anew, the new-session sheet's warm
-    /// session included: the backends and models its project allows a proposal to suggest. A
-    /// session of a project whose rules cannot be read gets none.
+    /// session included, as
+    /// [`ProposalQuery::tool_notes`](proposal_options::ProposalQuery::tool_notes) tells.
     fn refresh_tool_notes(&self) {
-        let mut by_project: HashMap<&ProjectId, Option<String>> = HashMap::new();
-        let mut notes = HashMap::new();
-        let sessions = self
-            .sessions
-            .all()
-            .iter()
-            .map(|session| (&session.id, &session.project))
-            .chain(self.draft_session());
-        for (session, project) in sessions {
-            let note = by_project.entry(project).or_insert_with(|| {
-                self.proposal_rules(project)
-                    .ok()
-                    .map(|rules| rules.note(self.settings.backends()))
-            });
-            if let Some(note) = note {
-                notes.insert(session.clone(), note.clone());
-            }
-        }
+        let notes = self.proposal_query().tool_notes(self.draft_session());
         self.tool_notes.replace(notes);
     }
 
-    /// Why a proposal in `project` may not suggest `suggested`, whose model is meant for
-    /// `default` unless it names an allowed backend; `None` when it may, or when the project's
-    /// rules cannot be read (the proposal's card then shows why).
+    /// [`refused_suggestion`](proposal_options::ProposalQuery::refused_suggestion) of the query.
     fn refused_suggestion(
         &self,
         project: &ProjectId,
         default: &BackendId,
         suggested: &Suggested,
     ) -> Option<String> {
-        let rules = self.proposal_rules(project).ok()?;
-        rules.refusal(self.settings.backends(), default, suggested, |backend| {
-            self.cached_models(backend)
-        })
+        self.proposal_query()
+            .refused_suggestion(project, default, suggested)
     }
 
-    /// Why `proposer` may not propose `children`: the first refusal of a child's suggestions
-    /// by the rules of its project, the model checked against the backend a card's row starts
-    /// on unless a child suggests another; `None` when every child may be proposed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when `proposer` does not exist.
+    /// [`refused_children`](proposal_options::ProposalQuery::refused_children) of the query.
     fn refused_children(
         &self,
         proposer: &SessionId,
         children: &[ProposedChild],
     ) -> Result<Option<String>, AppError> {
-        let project = &self.session(proposer)?.project;
-        let query = self.proposal_query();
-        let default = query.default_row_backend(proposer, &query.rules_of(proposer)?)?;
-        Ok(children
-            .iter()
-            .find_map(|child| self.refused_suggestion(project, &default, &child.suggested)))
+        self.proposal_query().refused_children(proposer, children)
     }
 
     /// The models `backend` reported while an agent of it ran, as long as that was less than a
@@ -3689,8 +3597,9 @@ impl App {
             plans,
         } = approving;
         let mut created = 0;
-        let approved = match self.start_each(&session, &children, &titles, &plans, &mut created) {
-            Ok(approved) => approved,
+        let started = self.start_each(&session, &children, &titles, &plans, &mut created);
+        let (approved_as, approved) = match started {
+            Ok(started) => started,
             Err(error) => {
                 let unmade: Vec<Planned> = plans.into_iter().skip(created).flatten().collect();
                 // The failure that is returned matters more than whether its undo queued.
@@ -3699,12 +3608,7 @@ impl App {
             }
         };
         let started = approved.iter().map(|child| child.session.clone()).collect();
-        let wake = match approved.as_slice() {
-            [sibling] if !self.session(&session)?.role.is_orchestrator() => {
-                session_started_prompt(sibling)
-            }
-            _ => children_started_prompt(&approved),
-        };
+        let wake = approved_as.wake(&approved);
         self.decide(session, proposal, Decision::Approved(approved), wake)?;
         Ok(started)
     }
@@ -3714,6 +3618,7 @@ impl App {
     /// created so far. Each child's proposed prompt starts its first turn, so it becomes the
     /// child's first prompt. When `session` is no orchestrator, each is a top-level session
     /// instead, whose first prompt is the proposed one after the note that names `session`.
+    /// Returns how they started, as [`approved_as`] tells, and the started children in order.
     ///
     /// # Errors
     ///
@@ -3725,38 +3630,24 @@ impl App {
         titles: &[TitleSource],
         plans: &[Option<Planned>],
         created: &mut usize,
-    ) -> Result<Vec<ApprovedChild>, AppError> {
+    ) -> Result<(Approved, Vec<ApprovedChild>), AppError> {
         let project = self.session(session)?.project.clone();
-        let proposer = self.session(session)?;
-        let sibling =
-            (!proposer.role.is_orchestrator()).then(|| sibling_note(&proposer.title, session));
+        let approved_as = approved_as(self.session(session)?);
         let mut approved = Vec::new();
         for ((child, title_source), planned) in children.iter().zip(titles).zip(plans) {
-            let workspace = planned.as_ref().map_or(Workspace::CheckedOut, workspace_of);
-            // A backend no longer configured gives way to the default, whose agent does not
-            // know the ids of the other's models and efforts.
-            let (backend, model, effort) = if self.is_configured(&child.backend) {
-                (
-                    child.backend.clone(),
-                    child.model.clone(),
-                    child.effort.clone(),
-                )
-            } else {
-                (self.settings.default_backend().clone(), None, None)
-            };
+            let workspace = planned_workspace(planned.as_ref());
+            let choices = child_choices(
+                child,
+                *title_source,
+                self.is_configured(&child.backend),
+                self.settings.default_backend(),
+            );
             let id = self.create_session(
                 project.clone(),
                 Scope::Repository(child.repository.clone()),
-                sibling.is_none().then(|| session.clone()),
+                approved_as.parent(session),
                 child.title.clone(),
-                SessionChoices {
-                    backend,
-                    model,
-                    effort,
-                    auto_allow: child.auto_allow,
-                    review: child.review,
-                    title_source: *title_source,
-                },
+                choices,
                 workspace.clone(),
             )?;
             *created += 1;
@@ -3765,14 +3656,8 @@ impl App {
             // split, whose other children still start.
             drop(self.queue_start_commit(&id));
             let cwd = self.session(&id)?.cwd.clone();
-            let first = match &sibling {
-                Some(note) => Generated::Wake(format!("{note}\n\n{}", child.prompt)),
-                None => Generated::FromOrchestrator(child.prompt.clone()),
-            };
-            self.start_generated(&id, &first)?;
-            if sibling.is_some() {
-                // The turn text starts with the note, so the skill is the prompt's own.
-                let skill = split_skill(&child.prompt).0;
+            self.start_generated(&id, &approved_as.first_prompt(&child.prompt))?;
+            if let StartSkill::Set(skill) = approved_as.skill(&child.prompt) {
                 self.change_session(id.clone(), |started| started.skill = skill)?;
             }
             approved.push(ApprovedChild {
@@ -3786,7 +3671,7 @@ impl App {
                 cwd,
             });
         }
-        Ok(approved)
+        Ok((approved_as, approved))
     }
 
     /// Records `decision` on the orchestrator `session`'s proposal `proposal` and wakes it
@@ -3830,21 +3715,19 @@ impl App {
         Ok(())
     }
 
-    /// Closes the undecided proposals of `session` as [superseded](Decision::Superseded),
-    /// oldest first, without waking it: a prompt of the user or a newer proposal replaced
-    /// them. A proposal whose approval is in flight is left to finish. The card of each is
-    /// forgotten, and the hold it kept is released.
+    /// Closes the undecided proposals of `session` as [superseded](Decision::Superseded), in the
+    /// order [`Undecided::proposals_in_order`](undecided::Undecided::proposals_in_order) gives,
+    /// without waking it: a prompt of the user or a newer proposal replaced them. A proposal
+    /// whose approval is in flight is left to finish. The card of each is forgotten, and the
+    /// hold it kept is released.
     ///
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when the session does not exist.
     fn supersede_proposals(&mut self, session: &SessionId) -> Result<(), AppError> {
-        let mut undecided = self.undecided.proposals_of(session);
-        if let Some(transcript) = self.transcript(session) {
-            let order: Vec<&ProposalId> =
-                transcript.pending_proposals().map(|(id, _)| id).collect();
-            undecided.sort_by_key(|id| order.iter().position(|pending| *pending == id));
-        }
+        let undecided = self
+            .undecided
+            .proposals_in_order(session, self.transcript(session));
         for proposal in undecided {
             if self.check_not_approving(&proposal).is_err() {
                 continue;

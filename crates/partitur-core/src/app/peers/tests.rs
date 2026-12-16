@@ -6,10 +6,14 @@ use std::path::PathBuf;
 use super::*;
 use crate::app::test_support::stored_session;
 use crate::archive::Archived;
+use crate::backend::ApprovedChild;
 use crate::ids::ProjectId;
+use crate::orchestrator::children_started_prompt;
 use crate::peers::READ_PAGE_CHARS;
+use crate::peers::{session_started_prompt, sibling_note};
 use crate::project::Repository;
 use crate::session::Fold;
+use crate::session::{BranchMode, Role};
 
 /// A project with the repositories `names`, the first of them the root when `root` is set.
 fn project(names: &[&str], root: bool) -> Project {
@@ -247,4 +251,97 @@ fn the_list_names_the_gate_a_session_waits_at_and_the_callers_own_line() {
     assert!(lines[2].starts_with("- Caller"), "{list}");
     assert!(lines[2].ends_with(" · this session"), "{list}");
     assert!(!lines[2].contains("waits at"), "{list}");
+}
+
+/// A child `title` started for an approval in `api`, checked out in `/work/shop/api`.
+fn started(title: &str) -> ApprovedChild {
+    ApprovedChild {
+        session: SessionId::new(),
+        repository: api(),
+        prompt: "Add the endpoint".into(),
+        title: title.into(),
+        auto_allow: false,
+        mode: BranchMode::CheckedOut,
+        branch: None,
+        cwd: PathBuf::from("/work/shop/api"),
+    }
+}
+
+#[test]
+fn an_orchestrators_approved_sessions_are_its_children_prompted_by_it() {
+    let shop = project(&["api", "web"], false);
+    let mut orchestrator = stored_session(&shop, "Plan", 1);
+    orchestrator.role = Role::Orchestrator;
+
+    let approved = approved_as(&orchestrator);
+
+    assert_eq!(approved, Approved::Children);
+    assert_eq!(
+        approved.parent(&orchestrator.id),
+        Some(orchestrator.id.clone())
+    );
+    assert_eq!(
+        approved.first_prompt("/brainstorming Add the endpoint"),
+        Generated::FromOrchestrator("/brainstorming Add the endpoint".into())
+    );
+    assert_eq!(
+        approved.skill("/brainstorming Add the endpoint"),
+        StartSkill::Kept
+    );
+}
+
+#[test]
+fn any_other_proposers_approved_session_is_a_sibling_with_the_note_that_names_it() {
+    let shop = project(&["api", "web"], false);
+    let plain = stored_session(&shop, "Auth", 1);
+    let mut child = stored_session(&shop, "Child", 2);
+    child.role = Role::Child {
+        parent: SessionId::new(),
+    };
+
+    let approved = approved_as(&plain);
+
+    let note = format!(
+        "Started by session \"Auth\" ({}). Read it with read_session when you need its context.",
+        plain.id
+    );
+    assert_eq!(approved, Approved::Siblings { note: note.clone() });
+    assert_eq!(approved.parent(&plain.id), None);
+    assert_eq!(
+        approved.first_prompt("/brainstorming Add the endpoint"),
+        Generated::Wake(format!("{note}\n\n/brainstorming Add the endpoint"))
+    );
+    assert_eq!(
+        approved_as(&child),
+        Approved::Siblings {
+            note: sibling_note("Child", &child.id)
+        }
+    );
+}
+
+#[test]
+fn an_approved_sibling_takes_the_skill_of_its_own_prompt_or_none() {
+    let approved = Approved::Siblings {
+        note: "Started by session".into(),
+    };
+
+    assert_eq!(
+        approved.skill("/brainstorming Add the endpoint"),
+        StartSkill::Set(Some("/brainstorming".into()))
+    );
+    assert_eq!(approved.skill("Add the endpoint"), StartSkill::Set(None));
+}
+
+#[test]
+fn one_approved_sibling_wakes_its_proposer_with_session_started() {
+    let sibling = Approved::Siblings {
+        note: "Started by session".into(),
+    };
+    let one = [started("Web page")];
+    let two = [started("Web page"), started("API endpoint")];
+
+    assert_eq!(sibling.wake(&one), session_started_prompt(&one[0]));
+    assert_eq!(sibling.wake(&two), children_started_prompt(&two));
+    assert_eq!(Approved::Children.wake(&one), children_started_prompt(&one));
+    assert_eq!(Approved::Children.wake(&two), children_started_prompt(&two));
 }

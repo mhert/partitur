@@ -25,13 +25,15 @@
 //! Each is a pure query of [`ProposalQuery`] over shared references to the sessions, the
 //! settings and the probes; the time the cached lists are checked against arrives as a value.
 
+use std::collections::HashMap;
+
 use crate::app::probes::Probes;
 use crate::app::sessions::Sessions;
 use crate::app::settings::Settings;
 use crate::app::{AppError, ChildChoice};
 use crate::backend::{ConfigChoice, ProposedChild};
 use crate::child_settings::ChildSettings;
-use crate::ids::{BackendId, ConfigValueId, SessionId};
+use crate::ids::{BackendId, ConfigValueId, ProjectId, SessionId};
 use crate::proposal_settings::{
     Inherited, ProposalOptions, ProposalRules, StartSettings, Suggested, configured_backend,
     find_choice,
@@ -343,6 +345,71 @@ impl<'a> ProposalQuery<'a> {
     pub(super) fn rules_of(&self, session: &SessionId) -> Result<ProposalRules, AppError> {
         let project = &self.session(session)?.project;
         Ok(self.settings.proposal_rules(project).unwrap_or_default())
+    }
+
+    /// The note of the proposal tools of every session and of the warm session `draft` of the
+    /// new-session sheet, by session: the backends and models its project allows a proposal
+    /// to suggest. A session of a project whose rules cannot be read gets none. The note of a
+    /// project is made once.
+    pub(super) fn tool_notes(
+        &self,
+        draft: Option<(&SessionId, &ProjectId)>,
+    ) -> HashMap<SessionId, String> {
+        let mut by_project: HashMap<&ProjectId, Option<String>> = HashMap::new();
+        let mut notes = HashMap::new();
+        let sessions = self
+            .sessions
+            .all()
+            .iter()
+            .map(|session| (&session.id, &session.project))
+            .chain(draft);
+        for (session, project) in sessions {
+            let note = by_project.entry(project).or_insert_with(|| {
+                self.settings
+                    .proposal_rules(project)
+                    .ok()
+                    .map(|rules| rules.note(self.settings.backends()))
+            });
+            if let Some(note) = note {
+                notes.insert(session.clone(), note.clone());
+            }
+        }
+        notes
+    }
+
+    /// Why a proposal in `project` may not suggest `suggested`, whose model is meant for
+    /// `default` unless it names an allowed backend; `None` when it may, or when the project's
+    /// rules cannot be read (the proposal's card then shows why). A model is matched against
+    /// the models the backend reported within the last day before the query's time.
+    pub(super) fn refused_suggestion(
+        &self,
+        project: &ProjectId,
+        default: &BackendId,
+        suggested: &Suggested,
+    ) -> Option<String> {
+        let rules = self.settings.proposal_rules(project).ok()?;
+        rules.refusal(self.settings.backends(), default, suggested, |backend| {
+            self.cached_models(backend)
+        })
+    }
+
+    /// Why `proposer` may not propose `children`: the first refusal of a child's suggestions
+    /// by the rules of its project, the model checked against the backend a card's row starts
+    /// on unless a child suggests another; `None` when every child may be proposed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `proposer` does not exist.
+    pub(super) fn refused_children(
+        &self,
+        proposer: &SessionId,
+        children: &[ProposedChild],
+    ) -> Result<Option<String>, AppError> {
+        let project = &self.session(proposer)?.project;
+        let default = self.default_row_backend(proposer, &self.rules_of(proposer)?)?;
+        Ok(children
+            .iter()
+            .find_map(|child| self.refused_suggestion(project, &default, &child.suggested)))
     }
 
     /// The backend a row of `session` that suggests `suggested` starts on.

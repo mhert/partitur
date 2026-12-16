@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use crate::backend::ProposedChild;
 use crate::child_settings::ProposedSettings;
 use crate::ids::{ProposalId, SessionId};
+use crate::transcript::Transcript;
 
 /// The undecided proposals of one kind, by session and proposal. A session is never kept with
 /// no proposal.
@@ -83,6 +84,23 @@ impl Undecided {
             .get(session)
             .map(|proposals| proposals.keys().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// The undecided proposals of children of `session`: those `transcript`, its loaded history,
+    /// does not hold pending first, then the others in the order it holds them; in no particular
+    /// order without a transcript. Its settings proposals are left out.
+    pub(super) fn proposals_in_order(
+        &self,
+        session: &SessionId,
+        transcript: Option<&Transcript>,
+    ) -> Vec<ProposalId> {
+        let mut undecided = self.proposals_of(session);
+        if let Some(transcript) = transcript {
+            let order: Vec<&ProposalId> =
+                transcript.pending_proposals().map(|(id, _)| id).collect();
+            undecided.sort_by_key(|id| order.iter().position(|pending| *pending == id));
+        }
+        undecided
     }
 
     /// The undecided settings proposals of `session`, in no particular order; its proposals of

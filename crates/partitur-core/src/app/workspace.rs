@@ -223,6 +223,12 @@ pub(super) fn create_steps(planned: &Planned) -> Vec<GitStep> {
     fetch.chain([make]).collect()
 }
 
+/// The workspace a child of an approval works in: the one its `planned` work made, once it
+/// succeeded, or the repository as it is checked out when it has no git work.
+pub(super) fn planned_workspace(planned: Option<&Planned>) -> Workspace {
+    planned.map_or(Workspace::CheckedOut, workspace_of)
+}
+
 /// What a session records once the steps of `planned` succeeded.
 pub(super) fn workspace_of(planned: &Planned) -> Workspace {
     let branch = planned.branch.clone();

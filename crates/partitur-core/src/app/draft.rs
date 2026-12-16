@@ -181,6 +181,34 @@ pub(super) struct Launch {
     pub(super) warm: WarmSession,
 }
 
+/// How a launched session starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LaunchStart {
+    /// Afresh in its worktree, closing the warm session, which started in the repository.
+    Fresh,
+    /// By adopting the warm session.
+    Adopt,
+}
+
+impl Launch {
+    /// The session to save, the warm session and how the session starts: a session whose
+    /// workspace is a worktree, made for it or not, starts [afresh](LaunchStart::Fresh) under
+    /// the id `fresh_id` draws and without a backend session; any other
+    /// [adopts](LaunchStart::Adopt) the warm session under its id, and draws none.
+    pub(super) fn start(
+        self,
+        fresh_id: impl FnOnce() -> SessionId,
+    ) -> (Session, WarmSession, LaunchStart) {
+        let Self { mut session, warm } = self;
+        if session.workspace.worktree().is_none() {
+            return (session, warm, LaunchStart::Adopt);
+        }
+        session.id = fresh_id();
+        session.backend_session = None;
+        (session, warm, LaunchStart::Fresh)
+    }
+}
+
 /// The warm session of a sheet that was created: what the created session takes over.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct WarmSession {

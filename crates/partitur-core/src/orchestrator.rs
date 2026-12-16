@@ -15,7 +15,7 @@ use crate::context::SessionContext;
 use crate::files::{FilesAnswer, FilesError, FilesQuery, ResolvedPath};
 use crate::ids::{RepositoryId, SessionId};
 use crate::project::{Project, Repository};
-use crate::session::{BranchMode, Scope};
+use crate::session::{BranchMode, Role, Scope};
 use crate::tools::{self, ToolName};
 use crate::workflow::{ModuleId, document_folders, orchestrator_note};
 
@@ -646,6 +646,16 @@ pub(crate) fn is_orchestrator(project: &Project, scope: &Scope) -> bool {
             >= 2
 }
 
+/// The role of a new session of `scope` in `project`: an orchestrator when
+/// [`is_orchestrator`] says so, else a child of `parent` when it has one, else plain.
+pub(crate) fn role_of(project: &Project, scope: &Scope, parent: Option<SessionId>) -> Role {
+    if is_orchestrator(project, scope) {
+        Role::Orchestrator
+    } else {
+        parent.map_or(Role::Plain, |parent| Role::Child { parent })
+    }
+}
+
 /// The repositories an orchestrator in `project` works on, in project order: those below
 /// the project root, or, when there are none, the root itself if it is a repository. Empty
 /// for a folder without any repository.
@@ -1168,6 +1178,27 @@ Repositories:
         assert!(is_orchestrator(&two, &Scope::Project));
         assert!(!is_orchestrator(&root, &Scope::Project));
         assert!(!is_orchestrator(&two, &Scope::Repository(api)));
+    }
+
+    #[test]
+    fn a_new_session_is_an_orchestrator_a_child_of_its_parent_or_plain() {
+        let one = project(vec![repository("api", false)]);
+        let two = project(vec![repository("api", false), repository("web", false)]);
+        let api = Scope::Repository(RepositoryId::try_from("api").unwrap());
+        let parent = SessionId::new();
+        let child = Role::Child {
+            parent: parent.clone(),
+        };
+
+        assert_eq!(role_of(&two, &Scope::Project, None), Role::Orchestrator);
+        assert_eq!(
+            role_of(&two, &Scope::Project, Some(parent.clone())),
+            Role::Orchestrator
+        );
+        assert_eq!(role_of(&two, &api, Some(parent.clone())), child);
+        assert_eq!(role_of(&one, &Scope::Project, Some(parent)), child);
+        assert_eq!(role_of(&two, &api, None), Role::Plain);
+        assert_eq!(role_of(&one, &Scope::Project, None), Role::Plain);
     }
 
     /// The folder BMAD writes to, given its configuration `config`.

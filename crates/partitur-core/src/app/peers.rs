@@ -17,17 +17,23 @@
 //! The handlers of the tools are in `route/peers.rs`; this file holds [`PeerRead`], the error
 //! results and the pure functions they use: which session may be read ([`readable`]), what a
 //! read answers ([`page_answer`], [`read_answer`]), the repository a proposed session works in
-//! ([`proposed_repository`]) and the lines of `list_sessions` ([`sessions_list`]).
+//! ([`proposed_repository`]), the lines of `list_sessions` ([`sessions_list`]) and how the
+//! sessions an approval starts begin, as children or as siblings ([`approved_as`]): their
+//! parent, first prompt and skill, and the prompt that wakes the proposer.
 
 use std::sync::Arc;
 
+use super::generated::Generated;
 use super::sessions::Sessions;
+use crate::backend::ApprovedChild;
 use crate::ids::{ProjectId, RepositoryId, SessionId};
-use crate::orchestrator::orchestrated_repositories;
-use crate::peers::{not_in_project, pages, read_page, session_line};
+use crate::orchestrator::{children_started_prompt, orchestrated_repositories};
+use crate::peers::{
+    not_in_project, pages, read_page, session_line, session_started_prompt, sibling_note,
+};
 use crate::project::Project;
 use crate::record::TranscriptRecord;
-use crate::session::{Scope, Session};
+use crate::session::{Scope, Session, split_skill};
 use crate::store::StoreError;
 use crate::tool_call::{ToolAnswer, ToolReply};
 use crate::transcript::Transcript;
@@ -130,6 +136,83 @@ pub(super) fn proposed_repository(
             .first()
             .map(|repository| repository.id.clone())
             .ok_or(NO_REPOSITORY),
+    }
+}
+
+/// What becomes of the skill of an approved session once its first prompt went out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum StartSkill {
+    /// It keeps the skill its first prompt gave it.
+    Kept,
+    /// It is set to this skill, or to none.
+    Set(Option<String>),
+}
+
+/// How the sessions the user approved on a proposal start, after who proposed them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Approved {
+    /// The children of the orchestrator that proposed them, each prompted by it.
+    Children,
+    /// Top-level sessions proposed by a session that is no orchestrator, each prompted with
+    /// `note`, the note that names the proposer, before its proposed prompt.
+    Siblings {
+        /// The note that names the proposer.
+        note: String,
+    },
+}
+
+/// How the sessions approved on a proposal of `proposer` start: as its
+/// [children](Approved::Children) when it is an orchestrator, else as
+/// [siblings](Approved::Siblings) after the [note](sibling_note) that names it.
+pub(super) fn approved_as(proposer: &Session) -> Approved {
+    if proposer.role.is_orchestrator() {
+        Approved::Children
+    } else {
+        Approved::Siblings {
+            note: sibling_note(&proposer.title, &proposer.id),
+        }
+    }
+}
+
+impl Approved {
+    /// The parent of an approved session proposed by `proposer`: the proposer for a child,
+    /// none for a sibling.
+    pub(super) fn parent(&self, proposer: &SessionId) -> Option<SessionId> {
+        match self {
+            Self::Children => Some(proposer.clone()),
+            Self::Siblings { .. } => None,
+        }
+    }
+
+    /// The first prompt of an approved session proposed with `prompt`: the prompt from its
+    /// orchestrator for a child; for a sibling, Partitur's prompt of the note, a blank line
+    /// and `prompt`.
+    pub(super) fn first_prompt(&self, prompt: &str) -> Generated {
+        match self {
+            Self::Children => Generated::FromOrchestrator(prompt.to_owned()),
+            Self::Siblings { note } => Generated::Wake(format!("{note}\n\n{prompt}")),
+        }
+    }
+
+    /// What becomes of the skill of an approved session proposed with `prompt` once its first
+    /// prompt went out: a sibling's first prompt starts with the note, so it is set to the
+    /// [skill](split_skill) `prompt` starts with, or to none; a child keeps the one its first
+    /// prompt gave it.
+    pub(super) fn skill(&self, prompt: &str) -> StartSkill {
+        match self {
+            Self::Children => StartSkill::Kept,
+            Self::Siblings { .. } => StartSkill::Set(split_skill(prompt).0),
+        }
+    }
+
+    /// The prompt that wakes the proposer once `approved` started: a sibling alone is
+    /// [announced as a session](session_started_prompt), anything else as
+    /// [children](children_started_prompt).
+    pub(super) fn wake(&self, approved: &[ApprovedChild]) -> String {
+        match (self, approved) {
+            (Self::Siblings { .. }, [sibling]) => session_started_prompt(sibling),
+            _ => children_started_prompt(approved),
+        }
     }
 }
 

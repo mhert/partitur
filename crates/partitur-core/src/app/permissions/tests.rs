@@ -6,9 +6,11 @@ use super::*;
 use crate::app::test_support::{project_at, stored_session};
 use crate::backend::{PermissionKind, ToolKind};
 use crate::files::FilesQuery;
+use crate::ids::RepositoryId;
 use crate::ids::ToolCallId;
 use crate::record::TranscriptRecord;
-use crate::session::Role;
+use crate::session::{Role, Scope};
+use crate::view_model::ChildPermission;
 
 /// An option `id` of `kind`.
 fn option(id: &str, kind: PermissionKind) -> PermissionOption {
@@ -855,5 +857,92 @@ fn a_connection_closed_after_a_stopped_turn_sends_no_deferred_prompt() {
             status: Status::Done,
             deliver: false,
         }
+    );
+}
+
+#[test]
+fn the_direct_childrens_requests_waiting_for_the_user_come_in_arrival_order_with_labels() {
+    let mut project = project_at("/work", "work");
+    project.repositories.push(crate::project::Repository {
+        id: RepositoryId::try_from("api").unwrap(),
+        path: PathBuf::from("/work/api"),
+        name: "API repo".into(),
+        instruction_files: Vec::new(),
+        is_root: false,
+    });
+    let orchestrator = stored_session(&project, "Plan", 1);
+    let other = stored_session(&project, "Other plan", 2);
+    let child_of = |parent: &Session, repository: &str, title: &str| {
+        let mut child = stored_session(&project, title, 3);
+        child.role = Role::Child {
+            parent: parent.id.clone(),
+        };
+        child.scope = Scope::Repository(RepositoryId::try_from(repository).unwrap());
+        child
+    };
+    let api = child_of(&orchestrator, "api", "API");
+    let gone = child_of(&orchestrator, "web", "Web");
+    let grandchild = child_of(&api, "api", "Below");
+    let elsewhere = child_of(&other, "api", "Elsewhere");
+    let mut sessions = Sessions::default();
+    sessions.add_project(project);
+    for session in [&orchestrator, &other, &api, &gone, &grandchild, &elsewhere] {
+        sessions.add(session.clone());
+    }
+    let mut permissions = Permissions::default();
+    permissions.asked(&gone.id, PermissionId(5), options(), "Edit web".into());
+    permissions.asked(&elsewhere.id, PermissionId(1), options(), "Edit".into());
+    permissions.asked(
+        &SessionId::new(),
+        PermissionId(6),
+        options(),
+        "Unknown".into(),
+    );
+    permissions.asked(&api.id, PermissionId(2), options(), "Edit api".into());
+    permissions.asked(&grandchild.id, PermissionId(3), options(), "Below".into());
+    permissions.asked(&orchestrator.id, PermissionId(7), options(), "Own".into());
+    permissions.held(&api.id, PermissionId(4), options());
+
+    let listed = permissions.of_children(&sessions, &orchestrator.id);
+
+    assert_eq!(
+        listed,
+        [
+            ChildPermission {
+                child: gone.id.clone(),
+                repository: "web".into(),
+                permission: PermissionId(5),
+                title: "Edit web".into(),
+                options: options(),
+            },
+            ChildPermission {
+                child: api.id.clone(),
+                repository: "API repo".into(),
+                permission: PermissionId(2),
+                title: "Edit api".into(),
+                options: options(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_child_whose_project_is_unknown_lists_no_request() {
+    let project = project_at("/work", "work");
+    let orchestrator = stored_session(&project, "Plan", 1);
+    let mut child = stored_session(&project, "API", 2);
+    child.role = Role::Child {
+        parent: orchestrator.id.clone(),
+    };
+    let mut sessions = Sessions::default();
+    sessions.add(orchestrator.clone());
+    sessions.add(child.clone());
+    let mut permissions = Permissions::default();
+    permissions.asked(&child.id, PermissionId(1), options(), "Edit".into());
+
+    assert!(
+        permissions
+            .of_children(&sessions, &orchestrator.id)
+            .is_empty()
     );
 }

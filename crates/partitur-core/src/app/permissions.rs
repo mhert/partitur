@@ -25,12 +25,14 @@ use std::path::{Path, PathBuf};
 
 use super::files_ask::FilesAsk;
 use super::ids::{FilesOwner, Ids};
+use super::sessions::Sessions;
 use crate::backend::{PermissionKind, PermissionOption, ToolKind};
 use crate::files::FilesRequestId;
 use crate::ids::{PermissionId, PermissionOptionId, SessionId};
 use crate::orchestrator::{PathCheck, PathDecision, denial_notice, restrained};
 use crate::session::{Session, Status};
 use crate::transcript::Transcript;
+use crate::view_model::{ChildPermission, scope_label};
 
 /// The tool call a permission request is about.
 #[derive(Debug)]
@@ -278,6 +280,33 @@ impl Permissions {
                     options,
                 })
             })
+    }
+
+    /// The requests of the direct children of `orchestrator` among `sessions` that wait for
+    /// the user, in the order they arrived, each with the [label](scope_label) of the child's
+    /// repository, the request's title and its options. A request of a session `sessions` does
+    /// not hold, or of one whose project it does not hold, is left out.
+    pub(super) fn of_children(
+        &self,
+        sessions: &Sessions,
+        orchestrator: &SessionId,
+    ) -> Vec<ChildPermission> {
+        self.asked_of_all()
+            .filter_map(|asked| {
+                let session = sessions.get(asked.session)?;
+                if session.role.parent() != Some(orchestrator) {
+                    return None;
+                }
+                let project = sessions.project(&session.project)?;
+                Some(ChildPermission {
+                    child: asked.session.clone(),
+                    repository: scope_label(project, &session.scope),
+                    permission: asked.permission,
+                    title: asked.title.to_owned(),
+                    options: asked.options.to_vec(),
+                })
+            })
+            .collect()
     }
 
     /// The title of the first request of `session` that waits for the user.

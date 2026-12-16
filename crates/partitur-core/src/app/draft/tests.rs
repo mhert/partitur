@@ -2126,3 +2126,80 @@ fn an_agent_without_a_model_option_has_no_model_change_on_its_way() {
 
     assert_eq!(agent.model_change(), None);
 }
+
+/// A launch of a session of [`project`] on `claude` working in `workspace`, under the id of
+/// its warm session and with its backend session.
+fn launch_in(workspace: Workspace) -> Launch {
+    let mut session = stored_on(&project(), "claude", NOW);
+    session.workspace = workspace;
+    Launch {
+        warm: WarmSession {
+            id: session.id.clone(),
+            request: RequestId(1),
+            agent: None,
+            held: Vec::new(),
+        },
+        session,
+    }
+}
+
+#[test]
+fn a_session_in_a_worktree_starts_fresh_under_a_new_id_without_a_backend_session() {
+    let worktrees = [
+        Workspace::Worktree {
+            branch: "x".into(),
+            base: "main".into(),
+            fetched: true,
+            path: PathBuf::from("/p/api-wt/x"),
+        },
+        Workspace::WorktreeOnExisting {
+            branch: "x".into(),
+            path: PathBuf::from("/p/api-wt/x"),
+        },
+        Workspace::ExistingWorktree {
+            branch: "x".into(),
+            path: PathBuf::from("/p/api-wt/x"),
+        },
+    ];
+    for workspace in worktrees {
+        let launch = launch_in(workspace);
+        let fresh = SessionId::new();
+
+        let (session, warm, start) = launch.clone().start(|| fresh.clone());
+
+        assert_eq!(start, LaunchStart::Fresh);
+        assert_eq!(
+            session,
+            Session {
+                id: fresh,
+                backend_session: None,
+                ..launch.session
+            }
+        );
+        assert_eq!(warm, launch.warm);
+    }
+}
+
+#[test]
+fn any_other_session_adopts_the_warm_session_and_draws_no_id() {
+    let others = [
+        Workspace::CheckedOut,
+        Workspace::NewBranch {
+            branch: "x".into(),
+            base: "main".into(),
+            fetched: false,
+        },
+        Workspace::ExistingBranch { branch: "x".into() },
+    ];
+    for workspace in others {
+        let launch = launch_in(workspace);
+
+        let (session, warm, start) = launch
+            .clone()
+            .start(|| panic!("no id is drawn for an adopted session"));
+
+        assert_eq!(start, LaunchStart::Adopt);
+        assert_eq!(session, launch.session);
+        assert_eq!(warm, launch.warm);
+    }
+}

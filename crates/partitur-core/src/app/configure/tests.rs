@@ -959,3 +959,58 @@ fn a_switch_with_the_agent_makes_no_pending_settings() {
 
     assert_eq!(child.pending_settings, None);
 }
+
+/// An approved child on the backend `b` with model `opus` and effort `high`, granting
+/// permissions without asking and reviewed at the end.
+fn approved_on_b() -> super::super::ChildChoice {
+    let mut child = crate::app::test_support::choice("api", "Add it", "API", true);
+    child.backend = backend_id("b");
+    child.model = Some(ConfigValueId::new("opus"));
+    child.effort = Some(ConfigValueId::new("high"));
+    child.review = ReviewMode::AtEnd;
+    child
+}
+
+#[test]
+fn an_approved_child_on_a_configured_backend_starts_with_what_it_was_approved_with() {
+    let choices = child_choices(
+        &approved_on_b(),
+        TitleSource::Chosen,
+        true,
+        &backend_id("a"),
+    );
+
+    assert_eq!(
+        choices,
+        SessionChoices {
+            backend: backend_id("b"),
+            model: Some(ConfigValueId::new("opus")),
+            effort: Some(ConfigValueId::new("high")),
+            auto_allow: true,
+            review: ReviewMode::AtEnd,
+            title_source: TitleSource::Chosen,
+        }
+    );
+}
+
+#[test]
+fn an_approved_child_on_a_removed_backend_runs_on_the_default_without_its_model_and_effort() {
+    let choices = child_choices(
+        &approved_on_b(),
+        TitleSource::Given,
+        false,
+        &backend_id("a"),
+    );
+
+    assert_eq!(
+        choices,
+        SessionChoices {
+            backend: backend_id("a"),
+            model: None,
+            effort: None,
+            auto_allow: true,
+            review: ReviewMode::AtEnd,
+            title_source: TitleSource::Given,
+        }
+    );
+}
