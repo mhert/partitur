@@ -6,6 +6,7 @@ mod env_cards;
 mod files;
 mod git;
 mod notices;
+mod peers;
 mod permissions;
 mod probes;
 mod prompt_drafts;

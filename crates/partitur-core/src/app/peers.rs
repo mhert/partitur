@@ -1,4 +1,4 @@
-//! The handlers of the tools that look at the other sessions of the caller's project.
+//! The rules and texts of the tools that look at the other sessions of the caller's project.
 //!
 //! `propose_session` lets a session that is neither an orchestrator nor a child propose one
 //! new session of its project. The proposal is recorded as a split of one child is, and the
@@ -13,23 +13,24 @@
 //! in the app, so the session still counts as not opened. A session deleted before its read
 //! is answered is refused as one of another project is, and a load that fails is answered
 //! with the failure's text.
+//!
+//! The handlers of the tools are in `route/peers.rs`; this file holds [`PeerRead`], the error
+//! results and the pure functions they use: which session may be read ([`readable`]), what a
+//! read answers ([`page_answer`], [`read_answer`]), the repository a proposed session works in
+//! ([`proposed_repository`]) and the lines of `list_sessions` ([`sessions_list`]).
 
 use std::sync::Arc;
 
-use super::splits::checked_children;
-use super::titles::clean_title;
-use super::{App, AppError};
-use crate::backend::ProposedChild;
-use crate::ids::{RepositoryId, SessionId};
-use crate::orchestrator::{PROPOSAL_RECORDED, orchestrated_repositories};
+use super::sessions::Sessions;
+use crate::ids::{ProjectId, RepositoryId, SessionId};
+use crate::orchestrator::orchestrated_repositories;
 use crate::peers::{not_in_project, pages, read_page, session_line};
-use crate::proposal_settings::Suggested;
+use crate::project::Project;
 use crate::record::TranscriptRecord;
-use crate::session::{Scope, TitleSource};
+use crate::session::{Scope, Session};
 use crate::store::StoreError;
-use crate::tool_call::{PeerTool, ToolAnswer, ToolReply};
+use crate::tool_call::{ToolAnswer, ToolReply};
 use crate::transcript::Transcript;
-use crate::workflow;
 
 /// A `read_session` call waiting for its load, kept by
 /// [`Transcripts`](super::transcripts::Transcripts).
@@ -42,15 +43,23 @@ pub(super) struct PeerRead {
     reply: Arc<dyn ToolReply>,
 }
 
+impl PeerRead {
+    /// A read of the session titled `title`, for `page`, answered through `reply`.
+    pub(super) fn new(title: String, page: Option<usize>, reply: Arc<dyn ToolReply>) -> Self {
+        Self { title, page, reply }
+    }
+
+    /// The title, the page and where the answer goes, taken apart.
+    pub(super) fn into_parts(self) -> (String, Option<usize>, Arc<dyn ToolReply>) {
+        (self.title, self.page, self.reply)
+    }
+}
+
 #[cfg(test)]
 impl PeerRead {
     /// A read of a session titled `title`, for the last page, answered through `reply`.
     pub(super) fn for_test(title: &str, reply: Arc<dyn ToolReply>) -> Self {
-        Self {
-            title: title.to_owned(),
-            page: None,
-            reply,
-        }
+        Self::new(title.to_owned(), None, reply)
     }
 
     /// The title the read was made with.
@@ -60,194 +69,94 @@ impl PeerRead {
 }
 
 /// The error result of `propose_session` with a blank prompt.
-const NO_PROMPT: &str = "propose_session needs a prompt";
+pub(super) const NO_PROMPT: &str = "propose_session needs a prompt";
 
 /// The error result of `propose_session` without a repository from a session of a project
 /// that has none.
-const NO_REPOSITORY: &str = "this project has no repository to start a session in";
+pub(super) const NO_REPOSITORY: &str = "this project has no repository to start a session in";
 
-impl App {
-    /// Answers a peer tool called by `caller`: `list_sessions` and `propose_session` at once,
-    /// `read_session` at once or, for a transcript not in memory, later through `reply`, when
-    /// this returns `None`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when `caller` does not exist.
-    pub(super) fn peer_tool(
-        &mut self,
-        caller: &SessionId,
-        tool: PeerTool,
-        reply: &Arc<dyn ToolReply>,
-    ) -> Result<Option<ToolAnswer>, AppError> {
-        match tool {
-            PeerTool::ListSessions => self.list_sessions(caller).map(|list| Some(Ok(list))),
-            PeerTool::ProposeSession {
-                repository,
-                title,
-                prompt,
-                base,
-                suggested,
-            } => self
-                .propose_session(caller, repository, &title, prompt, base, suggested)
-                .map(Some),
-            PeerTool::ReadSession { session, page } => {
-                self.read_session(caller, &session, page, reply)
-            }
-        }
-    }
+/// The session `target` when it is a session of `caller_project`, `None` otherwise.
+pub(super) fn readable<'s>(
+    sessions: &'s Sessions,
+    caller_project: &ProjectId,
+    target: &SessionId,
+) -> Option<&'s Session> {
+    sessions
+        .get(target)
+        .filter(|session| session.project == *caller_project)
+}
 
-    /// `read_session`: `page` of the transcript of `target`, the last one when `None`, if
-    /// `target` is a session of the caller's project. A transcript in memory is answered at
-    /// once; any other is loaded through the store's queue and answered through `reply` once
-    /// the load arrives, and `None` is returned.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when `caller` does not exist.
-    fn read_session(
-        &mut self,
-        caller: &SessionId,
-        target: &SessionId,
-        page: Option<usize>,
-        reply: &Arc<dyn ToolReply>,
-    ) -> Result<Option<ToolAnswer>, AppError> {
-        let project = self.session(caller)?.project.clone();
-        let Some(read) = self
-            .sessions
-            .get(target)
-            .filter(|session| session.project == project)
-        else {
-            return Ok(Some(Err(not_in_project(target))));
-        };
-        let title = read.title.clone();
-        if let Some(transcript) = self.transcript(target) {
-            return Ok(Some(read_page(
-                target,
-                &title,
-                &pages(transcript.entries()),
-                page,
-            )));
-        }
-        let read = PeerRead {
-            title,
-            page,
-            reply: Arc::clone(reply),
-        };
-        let ask = self
-            .transcripts
-            .read(target.clone(), project, read, &mut self.ids);
-        self.perform_load(ask);
-        Ok(None)
-    }
+/// The answer to a `read_session` call of `target`, titled `title`: `page` of `transcript`,
+/// the last one when `None`.
+pub(super) fn page_answer(
+    target: &SessionId,
+    title: &str,
+    transcript: &Transcript,
+    page: Option<usize>,
+) -> ToolAnswer {
+    read_page(target, title, &pages(transcript.entries()), page)
+}
 
-    /// Answers `read`, a `read_session` call of `target`, with the records its load gave, or
-    /// with why they could not be read; a session deleted meanwhile is refused as one of
-    /// another project is.
-    pub(super) fn answer_read(
-        &self,
-        target: &SessionId,
-        read: PeerRead,
-        records: Result<Vec<TranscriptRecord>, Arc<StoreError>>,
-    ) {
-        let PeerRead { title, page, reply } = read;
-        let answer = match records {
-            _ if self.sessions.is_deleted(target) => Err(not_in_project(target)),
-            Ok(records) => {
-                let transcript = Transcript::from_updates(&records);
-                read_page(target, &title, &pages(transcript.entries()), page)
-            }
-            Err(error) => Err(error.to_string()),
-        };
-        reply.send(answer);
+/// The answer to a `read_session` call of `target`, titled `title`, for `page`, from the
+/// `records` its load gave: refused as a session of another project when it was `deleted`
+/// meanwhile, whatever the load gave; the page of the transcript the records build; the
+/// load's failure as text.
+pub(super) fn read_answer(
+    target: &SessionId,
+    title: &str,
+    page: Option<usize>,
+    deleted: bool,
+    records: Result<Vec<TranscriptRecord>, Arc<StoreError>>,
+) -> ToolAnswer {
+    match records {
+        _ if deleted => Err(not_in_project(target)),
+        Ok(records) => page_answer(target, title, &Transcript::from_updates(&records), page),
+        Err(error) => Err(error.to_string()),
     }
+}
 
-    /// `propose_session`: records one proposed session in `repository`, the caller's own when
-    /// it is `None` (for a session of the whole project, the repository an orchestrator
-    /// would work on), with the cleaned `title`, `prompt`, suggested `base` and other
-    /// `suggested` settings, and answers at once as `propose_children` does. A blank title is
-    /// derived from the prompt.
-    ///
-    /// The call is refused, and nothing recorded, when the prompt is blank, the repository is
-    /// not one of the project's, the caller names none and the project has none, or it
-    /// suggests a backend or model the project does not allow.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] or [`AppError::UnknownProject`] when the caller or its
-    /// project does not exist.
-    fn propose_session(
-        &mut self,
-        caller: &SessionId,
-        repository: Option<RepositoryId>,
-        title: &str,
-        prompt: String,
-        base: Option<String>,
-        suggested: Suggested,
-    ) -> Result<ToolAnswer, AppError> {
-        if prompt.trim().is_empty() {
-            return Ok(Err(NO_PROMPT.to_owned()));
-        }
-        let session = self.session(caller)?;
-        let project = self.project(&session.project)?;
-        let repository = match (repository, &session.scope) {
-            (Some(repository), _) => repository,
-            (None, Scope::Repository(repository)) => repository.clone(),
-            (None, Scope::Project) => match orchestrated_repositories(project).first() {
-                Some(repository) => repository.id.clone(),
-                None => return Ok(Err(NO_REPOSITORY.to_owned())),
-            },
-        };
-        let child = ProposedChild {
-            repository,
-            prompt,
-            title: clean_title(title),
-            title_source: TitleSource::Given,
-            base,
-            suggested,
-        };
-        let children = match checked_children(project, vec![child]) {
-            Ok(children) => children,
-            Err(refusal) => return Ok(Err(refusal)),
-        };
-        if let Some(refusal) = self.refused_children(caller, &children)? {
-            return Ok(Err(refusal));
-        }
-        self.record_proposal(caller, children)?;
-        Ok(Ok(PROPOSAL_RECORDED.to_owned()))
+/// The repository a session proposed by `caller`, a session of `project`, works in: `given`
+/// when there is one, else the caller's own, else, for a session of the whole project, the
+/// first repository an orchestrator would work on; [`NO_REPOSITORY`] when there is none.
+pub(super) fn proposed_repository(
+    given: Option<RepositoryId>,
+    caller: &Session,
+    project: &Project,
+) -> Result<RepositoryId, &'static str> {
+    match (given, &caller.scope) {
+        (Some(repository), _) => Ok(repository),
+        (None, Scope::Repository(repository)) => Ok(repository.clone()),
+        (None, Scope::Project) => orchestrated_repositories(project)
+            .first()
+            .map(|repository| repository.id.clone())
+            .ok_or(NO_REPOSITORY),
     }
+}
 
-    /// `list_sessions`: the caller's project's sessions under `sessions:`, one line each: the
-    /// live ones newest first, then the archived ones newest first.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when `caller` does not exist.
-    pub(super) fn list_sessions(&self, caller: &SessionId) -> Result<String, AppError> {
-        let project = self.session(caller)?.project.clone();
-        let mut sessions: Vec<_> = self
-            .sessions
-            .all()
-            .iter()
-            .filter(|session| session.project == project)
-            .collect();
-        sessions.sort_by_key(|session| {
-            (
-                session.archived.is_some(),
-                std::cmp::Reverse(session.created_at),
-            )
-        });
-        let lines: Vec<String> = sessions
-            .into_iter()
-            .map(|session| {
-                let gate = self
-                    .gate_open(&session.id)
-                    .map(|(module, kind)| workflow::gate_texts(module, &kind).word);
-                session_line(session, caller, gate)
-            })
-            .collect();
-        Ok(format!("sessions:\n{}", lines.join("\n")))
-    }
+/// The answer to `list_sessions` called by `caller`: the sessions of its project under
+/// `sessions:`, one line each, the live ones newest first, then the archived ones newest
+/// first; `gate_word` gives the word of the gate a session waits at.
+pub(super) fn sessions_list(
+    sessions: &Sessions,
+    caller: &Session,
+    gate_word: impl Fn(&SessionId) -> Option<&'static str>,
+) -> String {
+    let mut listed: Vec<_> = sessions
+        .all()
+        .iter()
+        .filter(|session| session.project == caller.project)
+        .collect();
+    listed.sort_by_key(|session| {
+        (
+            session.archived.is_some(),
+            std::cmp::Reverse(session.created_at),
+        )
+    });
+    let lines: Vec<String> = listed
+        .into_iter()
+        .map(|session| session_line(session, &caller.id, gate_word(&session.id)))
+        .collect();
+    format!("sessions:\n{}", lines.join("\n"))
 }
 
 #[cfg(test)]

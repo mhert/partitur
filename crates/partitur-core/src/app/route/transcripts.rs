@@ -19,7 +19,7 @@
 //! [`Transcripts`](crate::app::transcripts::Transcripts) keeps the transcripts, the loads, what
 //! waits for them and the `read_session` calls waiting for a load of their own, and finds what
 //! a load's id belongs to; `apply_store_event` in `app.rs` then tells the answers apart: it
-//! hands a read's answer to `App::answer_read` in `peers.rs`, drops a stale one, and gives
+//! hands a read's answer to `App::answer_read` in `route/peers.rs`, drops a stale one, and gives
 //! a transcript's load to this module, which queues the loads, builds the transcript and runs
 //! what waited for it.
 
