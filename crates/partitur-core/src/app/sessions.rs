@@ -143,14 +143,18 @@ impl Sessions {
             .filter(move |child| child.role.parent() == Some(parent))
     }
 
+    /// The parent of the session `session`; `None` for an unknown session and for one that has no
+    /// parent, a plain session or an orchestrator.
+    pub(super) fn parent_of(&self, session: &SessionId) -> Option<&SessionId> {
+        self.get(session)?.role.parent()
+    }
+
     /// `id` and every session below it, `id` first, then each child with its own family,
     /// children in list order. An unknown `id` is its own family alone.
     pub(super) fn family(&self, id: &SessionId) -> Vec<SessionId> {
         let mut family = vec![id.clone()];
-        for child in &self.list {
-            if child.role.parent() == Some(id) {
-                family.extend(self.family(&child.id));
-            }
+        for child in self.children(id) {
+            family.extend(self.family(&child.id));
         }
         family
     }

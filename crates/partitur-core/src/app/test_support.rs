@@ -820,6 +820,12 @@ impl App {
     pub(crate) fn no_config(&self) -> bool {
         self.agents.no_options()
     }
+
+    /// Whether the session has a proposal the user has not decided yet; it mirrors
+    /// `Waits::proposal`.
+    pub(crate) fn awaits_decision(&self, session: &SessionId) -> bool {
+        self.undecided.any_of(session)
+    }
 }
 
 /// The id of the session's only undecided proposal.

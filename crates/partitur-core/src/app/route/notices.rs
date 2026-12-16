@@ -46,11 +46,8 @@ impl App {
     /// The session a click on the notice of `notified` opens: the orchestrator of a child
     /// whose notice is for a permission request, and `notified` itself otherwise.
     pub fn session_to_open(&self, notified: &SessionId) -> SessionId {
-        self.notices.to_open(notified, |child| {
-            self.session(child)
-                .ok()
-                .and_then(|session| session.role.parent().cloned())
-        })
+        self.notices
+            .to_open(notified, |child| self.sessions.parent_of(child).cloned())
     }
 
     /// Posts a notice of the UI's own under `rule`.

@@ -542,6 +542,30 @@ fn reading_an_unread_session_marks_it_read_once() {
 }
 
 #[test]
+fn the_parent_of_a_child_is_the_session_that_spawned_it() {
+    let project = a_project();
+    let mut root = plain(&project, "root");
+    root.role = Role::Orchestrator;
+    let child = child_of(&project, &root.id, "child");
+    let sessions = holding(&[root.clone(), child.clone()]);
+
+    assert_eq!(sessions.parent_of(&child.id), Some(&root.id));
+}
+
+#[test]
+fn an_unknown_session_a_plain_one_and_an_orchestrator_have_no_parent() {
+    let project = a_project();
+    let lone = plain(&project, "lone");
+    let mut orchestrator = plain(&project, "orchestrator");
+    orchestrator.role = Role::Orchestrator;
+    let sessions = holding(&[lone.clone(), orchestrator.clone()]);
+
+    assert_eq!(sessions.parent_of(&SessionId::new()), None);
+    assert_eq!(sessions.parent_of(&lone.id), None);
+    assert_eq!(sessions.parent_of(&orchestrator.id), None);
+}
+
+#[test]
 fn the_children_of_a_session_are_those_it_spawned_in_list_order_without_grandchildren() {
     let project = a_project();
     let root = plain(&project, "root");

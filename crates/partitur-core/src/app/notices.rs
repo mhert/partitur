@@ -191,7 +191,7 @@ impl SessionNotices {
     }
 
     /// The reason `session` was last seen to notify for.
-    pub(super) fn known_event(&self, session: &SessionId) -> Option<NotifyEvent> {
+    fn known_event(&self, session: &SessionId) -> Option<NotifyEvent> {
         self.known
             .get(session)
             .and_then(|seen| seen.as_ref())

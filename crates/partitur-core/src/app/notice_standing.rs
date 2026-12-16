@@ -21,8 +21,8 @@ use crate::project::Project;
 use crate::session::{Session, Status};
 use crate::view_model::scope_label;
 
-/// The components the rules about a session's notice read: which sessions may notify, the
-/// reason of each and its notice.
+/// The rules about a session's notice over the components they read: which sessions may
+/// notify, the reason of each and its notice.
 pub(super) struct NoticeQuery<'a> {
     sessions: &'a Sessions,
     settings: &'a Settings,

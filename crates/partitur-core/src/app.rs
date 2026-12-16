@@ -59,9 +59,9 @@
 //!    is a pure function in its own module under `app/`, or a method of a query struct there
 //!    that holds shared references to the components it reads, such as `Standing` (where a
 //!    session stands), `NoticeQuery` (where a session stands for its notice), `ToolQuery` and
-//!    `ProposalQuery`. It takes shared references to the components it reads and returns a
-//!    value. It changes nothing and returns no effects; when its answer leads to a
-//!    change, the router hands that answer to the component that owns the state.
+//!    `ProposalQuery`. It returns a value, changes nothing and returns no effects; when its
+//!    answer leads to a change, the router hands that answer to the component that owns the
+//!    state.
 //!
 //! The projects, the sessions of every project, the sessions deleted in this process and the
 //! current session are one component, `Sessions`, a repository. It keeps the projects and the
@@ -4154,13 +4154,6 @@ impl App {
         self.undecided
             .settings_proposed(session, id.clone(), children);
         Ok(id)
-    }
-
-    /// Whether the session has a proposal the user has not decided yet; it mirrors
-    /// `Waits::proposal`.
-    #[cfg(test)]
-    fn awaits_decision(&self, session: &SessionId) -> bool {
-        self.undecided.any_of(session)
     }
 }
 
