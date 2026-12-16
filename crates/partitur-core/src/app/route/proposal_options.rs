@@ -90,7 +90,7 @@ impl App {
         self.proposal_query().inherited(session, child)
     }
 
-    /// [`Settings::proposal_rules`](crate::app::settings::Settings).
+    /// [`Settings::proposal_rules`](crate::app::settings::Settings::proposal_rules).
     pub(crate) fn proposal_rules(&self, project: &ProjectId) -> Result<ProposalRules, String> {
         self.settings.proposal_rules(project)
     }
