@@ -11,14 +11,16 @@
 //! either is recorded as the orchestrator's.
 //!
 //! The handlers of the tool calls are in `route/tools.rs`. This file holds the answers that are
-//! constants, the rules of who may call what and which transcript a call waits for, as the
-//! query [`ToolQuery`] over shared references to the sessions, their agents and their
-//! transcripts, and the decisions and answer texts as pure functions of the values the router
-//! read: whether a drawing is shown ([`checked_drawing`]), what `send_to_child` does
-//! ([`child_send`], [`sent_answer`]), what `cancel_child` and `get_child_result` answer
-//! ([`cancel_requested`], [`not_running`], [`still_working`], [`child_result`]), the lines of
-//! `list_children` ([`child_line`], [`children_list`]) and the refusals of
-//! `configure_children` ([`archived_child`], [`named_twice`], [`suggestion_backend`]).
+//! constants, the rules that read the sessions, as the query [`ToolQuery`] over shared
+//! references to the sessions, their agents and their transcripts (who may call what, which
+//! sessions are the caller's children, which of them `list_children` lists, which transcript a
+//! call waits for and why a `configure_children` call is refused), and the decisions and answer
+//! texts as pure functions of the values the router read: whether a drawing is shown
+//! ([`checked_drawing`]), what `send_to_child` does ([`child_send`], [`sent_answer`]), what
+//! `cancel_child` and `get_child_result` answer ([`cancel_requested`], [`not_running`],
+//! [`still_working`], [`child_result`]), the lines of `list_children` ([`child_line`],
+//! [`children_list`]) and the backend a suggestion of `configure_children` is checked against
+//! ([`suggestion_backend`]).
 
 use super::AppError;
 use super::agents::Agents;
@@ -26,6 +28,7 @@ use super::generated::NO_FINAL_MESSAGE;
 use super::sessions::Sessions;
 use super::transcripts::Transcripts;
 use crate::backend::{ChildState, GateDecision, OrchestratorTool};
+use crate::child_settings::ProposedSettings;
 use crate::drawing::{Drawing, EMPTY, MAX_DRAWING_BYTES, TOO_LARGE};
 use crate::ids::{BackendId, RepositoryId, SessionId};
 use crate::orchestrator::{state_line, state_lines};
@@ -44,8 +47,9 @@ pub(super) const DELETED_SESSION: &str = "the session was deleted";
 /// The answer to a `send_to_child` call with a blank prompt.
 pub(super) const NO_PROMPT: &str = "send_to_child needs a prompt";
 
-/// The components the rules about who may call a tool, and which transcript a call waits for,
-/// read.
+/// The components the rules about the tool calls read: who may call what, which sessions are
+/// the caller's children and which of them are listed, which transcript a call waits for, and
+/// why a `configure_children` call is refused.
 pub(super) struct ToolQuery<'a> {
     sessions: &'a Sessions,
     agents: &'a Agents,
@@ -68,7 +72,7 @@ impl<'a> ToolQuery<'a> {
 
     /// The role of the session a call comes from, or why the call is refused whatever it asks
     /// for: the session was deleted, or does not exist or is not attached.
-    pub(super) fn caller_role(&self, session: &SessionId) -> Result<ToolRole, &'static str> {
+    fn caller_role(&self, session: &SessionId) -> Result<ToolRole, &'static str> {
         if self.sessions.is_deleted(session) {
             return Err(DELETED_SESSION);
         }
@@ -112,6 +116,38 @@ impl<'a> ToolQuery<'a> {
             return Err(format!("{child} is not a child of this session"));
         }
         Ok(())
+    }
+
+    /// Why a `configure_children` call of the orchestrator `session` is refused for its
+    /// children, or `None` when none is: per child, in the order named, that it is not a
+    /// child of `session` ([`check_child`](Self::check_child)), then that it is archived, then
+    /// that it is named twice. The first child with a refusal decides; a later child's refusal
+    /// is reached only when the earlier ones are clean. What each suggestion is checked against
+    /// is not decided here.
+    pub(super) fn configure_refusal(
+        &self,
+        session: &SessionId,
+        children: &[ProposedSettings],
+    ) -> Option<String> {
+        let mut named: Vec<&SessionId> = Vec::new();
+        for settings in children {
+            let child = &settings.child;
+            if let Err(refusal) = self.check_child(session, child) {
+                return Some(refusal);
+            }
+            if self
+                .sessions
+                .get(child)
+                .is_some_and(|target| target.archived.is_some())
+            {
+                return Some(archived_child(child));
+            }
+            if named.contains(&child) {
+                return Some(named_twice(child));
+            }
+            named.push(child);
+        }
+        None
     }
 
     /// The first session whose transcript the answer to `tool`, called by `caller`, reads and
@@ -378,12 +414,12 @@ pub(super) fn children_list(lines: &[String]) -> String {
 }
 
 /// The refusal of `configure_children` for a `child` that is archived.
-pub(super) fn archived_child(child: &SessionId) -> String {
+fn archived_child(child: &SessionId) -> String {
     format!("child {child} is archived")
 }
 
 /// The refusal of `configure_children` for a `child` named more than once.
-pub(super) fn named_twice(child: &SessionId) -> String {
+fn named_twice(child: &SessionId) -> String {
     format!("{child} is named twice")
 }
 

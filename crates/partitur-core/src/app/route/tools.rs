@@ -6,9 +6,8 @@
 use crate::app::generated::Generated;
 use crate::app::splits::checked_children;
 use crate::app::tools::{
-    ChildSend, NO_PROMPT, ToolQuery, archived_child, cancel_requested, checked_drawing, child_line,
-    child_result, child_send, children_list, named_twice, not_running, sent_answer, still_working,
-    suggestion_backend,
+    ChildSend, NO_PROMPT, ToolQuery, cancel_requested, checked_drawing, child_line, child_result,
+    child_send, children_list, not_running, sent_answer, still_working, suggestion_backend,
 };
 use crate::app::transcripts::AfterLoad;
 use crate::app::workflow::Closing;
@@ -24,8 +23,9 @@ use crate::tool_call::{PartiturTool, SessionTool, ToolCall};
 use crate::workflow::Decider;
 
 impl App {
-    /// The rules about who may call a tool and which transcript a call waits for, over the
-    /// components they read.
+    /// The rules about the tool calls over the components they read: who may call what, which
+    /// sessions are the caller's children and which of them are listed, which transcript a
+    /// call waits for, and why a `configure_children` call is refused.
     pub(in crate::app) fn tool_query(&self) -> ToolQuery<'_> {
         ToolQuery::new(&self.sessions, &self.agents, &self.transcripts)
     }
@@ -197,19 +197,8 @@ impl App {
         children: Vec<ProposedSettings>,
     ) -> Result<Result<String, String>, AppError> {
         let project = self.session(session)?.project.clone();
-        let mut named: Vec<&SessionId> = Vec::new();
-        for settings in &children {
-            let child = &settings.child;
-            if let Err(refusal) = self.tool_query().check_child(session, child) {
-                return Ok(Err(refusal));
-            }
-            if self.session(child)?.archived.is_some() {
-                return Ok(Err(archived_child(child)));
-            }
-            if named.contains(&child) {
-                return Ok(Err(named_twice(child)));
-            }
-            named.push(child);
+        if let Some(refusal) = self.tool_query().configure_refusal(session, &children) {
+            return Ok(Err(refusal));
         }
         for settings in &children {
             let backend = suggestion_backend(self.session(&settings.child)?);
@@ -272,7 +261,7 @@ impl App {
             question,
             gate,
             || self.in_turn(child),
-            || Ok(self.wait_mark(child) == self.session(child)?.wait_reported),
+            || self.standing().wait_reported(child),
         )?;
         let sent = match decided {
             ChildSend::Deliver => {
@@ -318,6 +307,15 @@ impl App {
         Ok(Ok(sent_answer(child, sent)))
     }
 
+    /// Whether `child` works: it is in a turn or has a prompt that has not gone out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the child does not exist.
+    fn child_works(&self, child: &SessionId) -> Result<bool, AppError> {
+        Ok(self.in_turn(child)? || self.has_queued(child))
+    }
+
     /// `cancel_child`: stops the current turn of `child` when it is in a turn or has a prompt
     /// that has not gone out; any other child is reported as not running.
     ///
@@ -332,7 +330,7 @@ impl App {
         if let Err(refusal) = self.tool_query().check_child(session, child) {
             return Ok(Err(refusal));
         }
-        if self.in_turn(child)? || self.has_queued(child) {
+        if self.child_works(child)? {
             self.stop_turn(child.clone())?;
             return Ok(Ok(cancel_requested(child)));
         }
@@ -356,7 +354,7 @@ impl App {
             return Ok(Err(refusal));
         }
         let status = self.session(child)?.status;
-        if self.in_turn(child)? || self.has_queued(child) {
+        if self.child_works(child)? {
             return Ok(Ok(still_working(child, status)));
         }
         let text = self.final_message_of(child);

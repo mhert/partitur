@@ -104,19 +104,17 @@ fn a_deleted_session_is_refused_whatever_its_load_gave() {
 #[test]
 fn a_read_answers_the_page_asked_for() {
     let target = stored_session(&project(&[], false), "Auth", 1);
+    let long = |c: char| c.to_string().repeat(READ_PAGE_CHARS / 2);
+    let texts = [long('a'), long('b')];
+
+    let answer = read_answer(&target.id, "Auth", Some(1), false, Ok(records(&texts))).unwrap();
 
     assert_eq!(
-        read_answer(
-            &target.id,
-            "Auth",
-            Some(1),
-            false,
-            Ok(records(&["hello".into(), "again".into()]))
-        ),
-        Ok(format!(
-            "session {} · Auth · page 1 of 1\n\nuser: hello\n\nuser: again",
-            target.id
-        ))
+        answer,
+        format!(
+            "session {} · Auth · page 1 of 2\n\nuser: {}",
+            target.id, texts[0]
+        )
     );
 }
 

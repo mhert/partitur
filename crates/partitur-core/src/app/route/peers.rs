@@ -156,7 +156,7 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when `caller` does not exist.
-    pub(in crate::app) fn list_sessions(&self, caller: &SessionId) -> Result<String, AppError> {
+    fn list_sessions(&self, caller: &SessionId) -> Result<String, AppError> {
         let session = self.session(caller)?;
         let standing = self.standing();
         Ok(sessions_list(&self.sessions, session, |id| {

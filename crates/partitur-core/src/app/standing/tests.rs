@@ -552,6 +552,47 @@ fn an_unknown_session_hears_of_no_wait() {
 }
 
 #[test]
+fn a_wait_is_reported_when_its_mark_is_the_one_told() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+
+    assert!(matches!(world.standing().wait_reported(&child), Ok(true)));
+}
+
+#[test]
+fn a_newer_wait_than_the_one_told_is_not_reported() {
+    let mut world = World::default();
+    let (_, child) = world.family();
+    world.change(&child, |older| {
+        older.wait_reported = Some(WaitMark::Gate { since: 1 });
+    });
+    assert!(matches!(world.standing().wait_reported(&child), Ok(false)));
+
+    world.change(&child, |unreported| unreported.wait_reported = None);
+
+    assert!(matches!(world.standing().wait_reported(&child), Ok(false)));
+}
+
+#[test]
+fn no_wait_and_nothing_told_is_reported() {
+    let mut world = World::default();
+    let session = world.add(Status::Idle);
+
+    assert!(matches!(world.standing().wait_reported(&session), Ok(true)));
+}
+
+#[test]
+fn wait_reported_answers_unknown_session_for_an_unknown_one() {
+    let world = World::default();
+    let unknown = SessionId::new();
+
+    assert!(matches!(
+        world.standing().wait_reported(&unknown),
+        Err(AppError::UnknownSession(id)) if id == unknown
+    ));
+}
+
+#[test]
 fn a_child_at_a_gate_or_with_a_question_open_waits_for_its_orchestrator() {
     let mut world = World::default();
     let (_, child) = world.family();

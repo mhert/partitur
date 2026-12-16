@@ -73,7 +73,7 @@ pub(super) const NO_PROMPT: &str = "propose_session needs a prompt";
 
 /// The error result of `propose_session` without a repository from a session of a project
 /// that has none.
-pub(super) const NO_REPOSITORY: &str = "this project has no repository to start a session in";
+const NO_REPOSITORY: &str = "this project has no repository to start a session in";
 
 /// The session `target` when it is a session of `caller_project`, `None` otherwise.
 pub(super) fn readable<'s>(

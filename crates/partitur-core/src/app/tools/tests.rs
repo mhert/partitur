@@ -7,7 +7,7 @@ use super::*;
 use crate::Role;
 use crate::app::test_support::{backend_id, merge_or_pr, stored_session};
 use crate::backend::ChildWait;
-use crate::child_settings::ChildSettings;
+use crate::child_settings::{ChildSettings, ProposedSettings};
 use crate::drawing::DrawingKind;
 use crate::ids::{ProjectId, QuestionId};
 use crate::project::Project;
@@ -163,7 +163,7 @@ fn an_attached_caller_has_its_role() {
 }
 
 #[test]
-fn the_callers_refusal_comes_before_the_tools_access() {
+fn an_unknown_callers_refusal_is_the_answer_for_a_tool() {
     let world = World::default();
 
     assert_eq!(
@@ -488,6 +488,23 @@ fn a_failed_read_of_the_turn_is_returned() {
         None,
         || Err(AppError::UnknownSession(child.clone())),
         unread,
+    );
+
+    assert!(matches!(send, Err(AppError::UnknownSession(_))));
+}
+
+#[test]
+fn a_failed_read_of_the_reported_wait_is_returned() {
+    let child = SessionId::new();
+
+    let send = child_send(
+        &child,
+        "Go on",
+        None,
+        true,
+        None,
+        || Ok(false),
+        || Err(AppError::UnknownSession(child.clone())),
     );
 
     assert!(matches!(send, Err(AppError::UnknownSession(_))));
@@ -822,6 +839,135 @@ fn configure_refusals_name_the_child() {
 
     assert_eq!(archived_child(&child), format!("child {child} is archived"));
     assert_eq!(named_twice(&child), format!("{child} is named twice"));
+}
+
+/// The settings proposed for `child`.
+fn settings_for(child: &SessionId) -> ProposedSettings {
+    ProposedSettings {
+        child: child.clone(),
+        suggested: crate::proposal_settings::Suggested::default(),
+    }
+}
+
+fn archive(world: &mut World, child: &SessionId) {
+    world
+        .sessions
+        .update(child, |archived| {
+            archived.archived = Some(crate::archive::Archived { at: 1 });
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_session_that_is_no_child_is_refused_alone() {
+    let mut world = World::default();
+    let parent = world.orchestrator();
+    let stranger = world.add(Role::Plain, true);
+    let unknown = SessionId::new();
+
+    assert_eq!(
+        world
+            .query()
+            .configure_refusal(&parent, &[settings_for(&stranger)]),
+        Some(format!("{stranger} is not a child of this session"))
+    );
+    assert_eq!(
+        world
+            .query()
+            .configure_refusal(&parent, &[settings_for(&unknown)]),
+        Some(format!("unknown child {unknown}"))
+    );
+}
+
+#[test]
+fn an_archived_child_is_refused_alone() {
+    let mut world = World::default();
+    let parent = world.orchestrator();
+    let child = world.child_of(&parent);
+    archive(&mut world, &child);
+
+    assert_eq!(
+        world
+            .query()
+            .configure_refusal(&parent, &[settings_for(&child)]),
+        Some(format!("child {child} is archived"))
+    );
+}
+
+#[test]
+fn a_child_named_twice_is_refused_alone() {
+    let mut world = World::default();
+    let parent = world.orchestrator();
+    let child = world.child_of(&parent);
+
+    assert_eq!(
+        world
+            .query()
+            .configure_refusal(&parent, &[settings_for(&child), settings_for(&child)]),
+        Some(format!("{child} is named twice"))
+    );
+}
+
+#[test]
+fn not_a_child_is_refused_before_archived() {
+    let mut world = World::default();
+    let parent = world.orchestrator();
+    let stranger = world.add(Role::Plain, true);
+    archive(&mut world, &stranger);
+
+    assert_eq!(
+        world
+            .query()
+            .configure_refusal(&parent, &[settings_for(&stranger)]),
+        Some(format!("{stranger} is not a child of this session"))
+    );
+}
+
+#[test]
+fn archived_is_refused_before_named_twice() {
+    let mut world = World::default();
+    let parent = world.orchestrator();
+    let child = world.child_of(&parent);
+    archive(&mut world, &child);
+
+    assert_eq!(
+        world
+            .query()
+            .configure_refusal(&parent, &[settings_for(&child), settings_for(&child)]),
+        Some(format!("child {child} is archived"))
+    );
+}
+
+#[test]
+fn a_later_childs_refusal_comes_after_an_earlier_clean_one() {
+    let mut world = World::default();
+    let parent = world.orchestrator();
+    let clean = world.child_of(&parent);
+    let archived = world.child_of(&parent);
+    archive(&mut world, &archived);
+
+    assert_eq!(
+        world
+            .query()
+            .configure_refusal(&parent, &[settings_for(&clean), settings_for(&archived)]),
+        Some(format!("child {archived} is archived"))
+    );
+}
+
+#[test]
+fn an_empty_list_or_clean_children_are_not_refused() {
+    let mut world = World::default();
+    let parent = world.orchestrator();
+    let first = world.child_of(&parent);
+    let second = world.child_of(&parent);
+
+    assert_eq!(world.query().configure_refusal(&parent, &[]), None);
+    assert_eq!(
+        world
+            .query()
+            .configure_refusal(&parent, &[settings_for(&first), settings_for(&second)]),
+        None
+    );
 }
 
 #[test]

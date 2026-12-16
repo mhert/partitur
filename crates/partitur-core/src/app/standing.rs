@@ -377,13 +377,25 @@ impl<'a> Standing<'a> {
     /// whose report failed, at start for instance, keeps its wait for the user instead.
     fn wait_heard(&self, child: &SessionId) -> bool {
         self.session(child).is_ok_and(|session| {
-            self.wait_mark(child) == session.wait_reported
+            matches!(self.wait_reported(child), Ok(true))
                 || session.role.parent().is_some_and(|parent| {
                     self.turns
                         .deferred(parent)
                         .any(|generated| is_wait_of(generated, child))
                 })
         })
+    }
+
+    /// Whether the wait `child` has now is the one its orchestrator was last told of: its
+    /// [mark](Self::wait_mark) equals the one the session reports as told, and both are `None`
+    /// when it waits for nothing and nothing was told.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no session has this id.
+    pub(super) fn wait_reported(&self, child: &SessionId) -> Result<bool, AppError> {
+        let mark = self.wait_mark(child);
+        Ok(mark == self.session(child)?.wait_reported)
     }
 
     /// The sessions that [wait for their orchestrator](Self::waits_for_orchestrator).
@@ -409,8 +421,8 @@ impl<'a> Standing<'a> {
             })
             .filter(|child| self.in_turn(&child.id).is_ok_and(|busy| !busy))
             .filter(|child| {
-                let mark = self.wait_mark(&child.id);
-                mark.is_some() && mark != child.wait_reported
+                self.wait_mark(&child.id).is_some()
+                    && matches!(self.wait_reported(&child.id), Ok(false))
             })
             .filter(|child| {
                 !self
