@@ -11089,8 +11089,9 @@ mod inline_rules {
     }
 }
 
-// The rules the route files and the router still decide inline, pinned through `App` before
-// they move (plan 6e).
+// Rules the router decides with the components it routes to, pinned through `App`: what a
+// failed load starts on, what stopping a queued prompt leaves, and the order of the checks of
+// an archived orchestrator's proposal.
 mod route_rules {
     use super::*;
     use crate::app::test_support::{deferred, finish};

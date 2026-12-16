@@ -4560,7 +4560,7 @@ fn pending_settings_apply_at_load_in_the_order_of_the_session_list() {
     let appended = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (backends, default) = crate::testing::single_claude();
 
-    let app = App::load(
+    let _app = App::load(
         Box::new(RecordingBackend::new()),
         Box::new(store.clone()),
         Box::new(AppendLog {
@@ -4581,5 +4581,4 @@ fn pending_settings_apply_at_load_in_the_order_of_the_session_list() {
         *appended.lock().unwrap(),
         [sessions[0].id.clone(), sessions[1].id.clone()]
     );
-    drop(app);
 }

@@ -74,7 +74,7 @@ fn a_close_by_an_orchestrator_supersedes_nothing() {
     assert!(!orchestrator.supersedes());
 }
 
-/// A transcript that holds the workflow records `events`, one at each second.
+/// A transcript that holds the workflow records `events`, recorded at 10, 20, ...
 fn transcript_of(events: &[WorkflowEvent]) -> Transcript {
     Transcript::from_updates(&workflow_records(events))
 }

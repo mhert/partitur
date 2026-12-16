@@ -2108,7 +2108,7 @@ fn a_workflow_record_is_appended_before_the_view_is_saved() {
 }
 
 #[test]
-fn a_session_rebuilt_to_idle_keeps_its_last_activity_is_saved_once_and_notifies_nothing() {
+fn a_session_rebuilt_to_idle_keeps_its_last_activity_and_is_saved_once() {
     let mut fixture = fixture(&["api", "web"]);
     let session = repository_session(&mut fixture);
     fixture

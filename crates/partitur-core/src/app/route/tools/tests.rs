@@ -2266,6 +2266,52 @@ fn assert_refused(
     );
 }
 
+/// An orchestrator's decision closes the child's gate but leaves its open review open: only
+/// the user's prompt closes a review.
+#[test]
+fn an_orchestrators_approval_leaves_the_childs_open_review_open() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    ended_at_checkpoint(&mut fixture, &child);
+    let review = crate::ids::ReviewId::new();
+    let open = crate::review::OpenReview {
+        id: review.clone(),
+        from: "base".into(),
+        to: "h1".into(),
+        summary: "Adds the endpoint".into(),
+        requested_at: 0,
+        rewritten: false,
+    };
+    fixture
+        .app
+        .change_session(child.clone(), |reviewed| {
+            let mut state = crate::review::ReviewState::started("base".into());
+            state.open(open);
+            reviewed.review_state = Some(state);
+        })
+        .unwrap();
+
+    let answer = call_decide(
+        &mut fixture,
+        &parent,
+        &child,
+        "",
+        Some(crate::GateDecision::Approve),
+    );
+
+    assert_eq!(answer, Ok(format!("prompt sent to child {child}")));
+    assert_eq!(fixture.app.gate_open(&child), None);
+    let state = fixture.app.session(&child).unwrap().review_state.clone();
+    assert_eq!(
+        state.and_then(|state| state.open).map(|open| open.id),
+        Some(review)
+    );
+}
+
 #[test]
 fn approve_passes_a_childs_checkpoint() {
     let Family {

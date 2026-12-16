@@ -286,7 +286,7 @@ fn a_turn_that_ended_for_any_reason_ended_and_a_failed_one_did_not() {
 }
 
 #[test]
-fn the_final_message_of_no_transcript_is_none() {
+fn the_final_message_is_the_last_agent_text_or_says_there_is_none() {
     let answered = Transcript::from_updates(&[
         TranscriptRecord::UserText("go".into()),
         TranscriptRecord::AgentText("done".into()),
