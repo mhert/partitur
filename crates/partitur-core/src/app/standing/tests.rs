@@ -374,6 +374,46 @@ fn waits_only_for_question_or_review_answers_unknown_session_for_an_unknown_one(
 }
 
 #[test]
+fn only_a_session_waiting_for_you_waits_only_for_its_review() {
+    for status in STATUSES {
+        let mut world = World::default();
+        let session = world.add(status);
+
+        assert_eq!(
+            world.standing().waits_only_for_review(&session).unwrap(),
+            status == Status::WaitingForYou,
+            "{status:?}"
+        );
+    }
+}
+
+#[test]
+fn a_gate_a_question_a_proposal_or_a_permission_request_alone_is_more_than_the_review() {
+    for hold in HOLDS {
+        let mut world = World::default();
+        let session = world.add(Status::WaitingForYou);
+        world.hold(&session, hold);
+
+        assert_eq!(
+            world.standing().waits_only_for_review(&session).unwrap(),
+            matches!(hold, Hold::Review),
+            "{hold:?}"
+        );
+    }
+}
+
+#[test]
+fn waits_only_for_review_answers_unknown_session_for_an_unknown_one() {
+    let world = World::default();
+    let unknown = SessionId::new();
+
+    assert!(matches!(
+        world.standing().waits_only_for_review(&unknown),
+        Err(AppError::UnknownSession(id)) if id == unknown
+    ));
+}
+
+#[test]
 fn a_finished_turn_waits_for_you_for_each_hold_but_a_permission_request() {
     for hold in HOLDS {
         let mut world = World::default();

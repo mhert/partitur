@@ -314,6 +314,17 @@ impl<'a> Standing<'a> {
             && !waits.permission)
     }
 
+    /// Whether `session` waits for you only for its review, if for anything: it
+    /// [waits only for a question or a review](Self::waits_only_for_question_or_review) and no
+    /// question of it is open. An open review is not asked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no session has this id.
+    pub(super) fn waits_only_for_review(&self, session: &SessionId) -> Result<bool, AppError> {
+        Ok(self.waits_only_for_question_or_review(session)? && !self.question_open(session))
+    }
+
     /// Where `child` stands in its workflow: the step of its tree cell, `None` without a
     /// workflow, and what it waits for: its open question, taken from `transcript`, the child's
     /// transcript as far as the caller wants it read, or else its open gate, named by the gate's

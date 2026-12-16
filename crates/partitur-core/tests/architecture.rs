@@ -47,8 +47,8 @@ const FORBIDDEN_PATHS: &[&str] = &[
 ];
 
 /// The modules under `app/` that do not follow the rules yet, as paths relative to `app/`. Each
-/// step of the break-up removes the modules it converts; the list only shrinks.
-const UNCONVERTED: &[&str] = &["configure.rs"];
+/// step of the break-up removed the modules it converted; the list is empty and only shrinks.
+const UNCONVERTED: &[&str] = &[];
 
 /// The allocator `Ids`, which makes the random ids the components ask it for, as a path relative
 /// to `app/`. It is the one module that may name the constructors in [`ID_ALLOCATOR_MAY`].
@@ -66,9 +66,9 @@ const ID_ALLOCATOR_MAY: &[&str] = &[
     "forget_git",
 ];
 
-/// The most entries [`UNCONVERTED`] may hold. It is lowered whenever an entry is removed and
-/// never raised.
-const UNCONVERTED_AT_MOST: usize = 1;
+/// The most entries [`UNCONVERTED`] may hold. It was lowered whenever an entry was removed, is 0
+/// now and is never raised.
+const UNCONVERTED_AT_MOST: usize = 0;
 
 /// The router files that still hold a rule that depends on domain state, as paths relative to
 /// `app/` and joined onto it, so `../app.rs` is `app.rs` itself. A source scan cannot tell a
@@ -197,6 +197,9 @@ fn every_unconverted_module_still_breaks_a_rule() {
 }
 
 /// The list never grows: adding a module to it would hide a rule it breaks.
+// With the cap at 0 the comparison can only fail when the list holds an entry, which is the
+// check; clippy flags a comparison with the least `usize`.
+#[allow(clippy::absurd_extreme_comparisons)]
 #[test]
 fn the_unconverted_list_does_not_grow() {
     assert!(

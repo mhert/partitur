@@ -1,21 +1,26 @@
 //! The handlers of the card of an orchestrator's proposed settings: the rows it reports, what
-//! they want from the probes, where a row starts and approving the rows. The rows are kept by
-//! [`SettingsCards`]; what a child runs, the repository it works in, a row of the card and the
-//! check of an approved row are pure functions in `configure.rs`. Applying settings to a child
-//! is in `configure.rs` too.
+//! they want from the probes, where a row starts and approving the rows; and applying settings
+//! to a child, at once, after its turn and at load. The rows are kept by [`SettingsCards`];
+//! the rules the handlers follow and the texts they write are pure functions in
+//! `configure.rs`.
 //!
 //! [`SettingsCards`]: crate::app::settings_cards::SettingsCards
 
 use crate::app::configure::{
-    NO_CHILD_LEFT, SettingsChoice, changes_nothing, effective, has_row, repository_of, row_refusal,
-    start_row,
+    NO_CHILD_LEFT, ReviewChange, SettingsChoice, applied_line, changes_nothing, effective, has_row,
+    keeps_status, model_effort, not_applied, repository_of, review_change, row_refusal, start_row,
+    switch_notice,
 };
 use crate::app::probes::ModelDemand;
 use crate::app::{App, AppError};
-use crate::backend::Decision;
+use crate::backend::{ConfigCategory, Decision};
 use crate::child_settings::{ChildSettings, ConfigOutcome, ConfiguredChild};
-use crate::ids::{ProposalId, SessionId};
+use crate::ids::{ConfigValueId, ProposalId, SessionId};
 use crate::orchestrator::settings_prompt;
+use crate::record::TranscriptRecord;
+use crate::review::{ReviewDecision, ReviewMode};
+use crate::session::Status;
+use crate::workflow::Decider;
 
 impl App {
     /// Takes `rows` as what the card of the undecided settings proposal `proposal` of the
@@ -201,4 +206,301 @@ impl App {
     ) -> Result<ChildSettings, AppError> {
         self.session(child).map(effective)
     }
+
+    /// Applies `settings` to `child`: a child [in a turn](Self::in_turn) keeps them as its
+    /// pending settings, replacing any pending before, and the outcome is
+    /// [`AfterTurn`](ConfigOutcome::AfterTurn); any other child gets them at once, as
+    /// [`apply_now`](Self::apply_now) describes.
+    ///
+    /// # Errors
+    ///
+    /// As [`apply_now`](Self::apply_now); [`AppError::UnknownSession`] when `child` does not
+    /// exist.
+    pub(in crate::app) fn apply_settings(
+        &mut self,
+        child: &SessionId,
+        settings: ChildSettings,
+    ) -> Result<ConfigOutcome, AppError> {
+        if self.in_turn(child)? {
+            self.change_session(child.clone(), |pending| {
+                pending.pending_settings = Some(settings);
+            })?;
+            return Ok(ConfigOutcome::AfterTurn);
+        }
+        self.apply_now(child, settings)
+    }
+
+    /// Applies `settings` to `child` now and drops its pending settings; a setting equal to
+    /// the session's own changes nothing.
+    ///
+    /// The review mode comes first: turning reviews off closes an open review as
+    /// [superseded](ReviewDecision::Superseded) by the user, turning them on in a session
+    /// with no review state reads its start commit, and either way the child's next prompt
+    /// starts with a note of the new mode. Then the backend: a child whose agent is attached
+    /// or starting [switches](Self::switch_backend) to the new one, keeping its status when
+    /// it waits for you at a gate, with a question or for a decision, or is
+    /// [`Done`](Status::Done) or [`Failed`](Status::Failed), and the model and effort
+    /// are recorded for the [re-application](Self::reapply_choices) on attach; a child
+    /// without one gets the backend, model and effort written onto its record, with the
+    /// switch notice when its transcript has entries. On the same backend an attached agent
+    /// is asked to switch model and effort (the agent default sends nothing; a new effort
+    /// waits for the options of a new model), and without one they are recorded. Last, a
+    /// child whose open review was superseded is
+    /// [released from it](Self::release_from_review).
+    ///
+    /// Returns [`Applied`](ConfigOutcome::Applied) when the child's agent is attached or
+    /// starting, and [`Recorded`](ConfigOutcome::Recorded) when only the record changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `child` does not exist,
+    /// [`AppError::UnknownBackend`] when the new backend is not configured, [`AppError::Store`]
+    /// when the child's history could not be read and [`AppError::Backend`] when the backend
+    /// cannot queue a command. A start commit git cannot read is noted in the child's
+    /// transcript and is no error here.
+    pub(in crate::app) fn apply_now(
+        &mut self,
+        child: &SessionId,
+        settings: ChildSettings,
+    ) -> Result<ConfigOutcome, AppError> {
+        let (outcome, superseded) = self.apply_unreleased(child, settings)?;
+        if superseded {
+            self.release_from_review(child)?;
+        }
+        Ok(outcome)
+    }
+
+    /// Applies the pending settings of `child` whose turn just ended, as
+    /// [`apply_now`](Self::apply_now) describes, but sends no prompt: a child whose open
+    /// review they superseded is no longer held for it, and the caller sends its next deferred
+    /// prompt once the turn's result went out. The line naming what the child runs now
+    /// ([`applied_line`]) waits for the next child result or `child waits` of the child that
+    /// goes out. A child without pending settings, or still in a turn because a permission
+    /// request outlasted its end, is left as it is: its settings apply once the last such
+    /// request is answered. Settings that cannot be applied are dropped with a notice, as at
+    /// [load](Self::apply_pending_at_load), so they do not fail every later turn end.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when `child` does not exist, and the errors of
+    /// releasing a child whose open review the settings superseded.
+    pub(in crate::app) fn apply_pending(&mut self, child: &SessionId) -> Result<(), AppError> {
+        let Some(settings) = self.session(child)?.pending_settings.clone() else {
+            return Ok(());
+        };
+        if self.in_turn(child)? {
+            return Ok(());
+        }
+        let superseded = match self.apply_unreleased(child, settings) {
+            Ok((_, superseded)) => superseded,
+            Err(error) => {
+                self.drop_pending(child, &error);
+                return Ok(());
+            }
+        };
+        if superseded {
+            self.end_review_wait(child)?;
+        }
+        let line = applied_line(self.session(child)?);
+        self.turns.settings_applied(child, line);
+        Ok(())
+    }
+
+    /// Applies the pending settings of every session onto its record, as
+    /// [`apply_now`](Self::apply_now) does for a child without an agent: at load no agent is
+    /// attached, and the turn they waited for ended when Partitur closed. Each changed
+    /// session list is saved. Settings that cannot be applied, for a backend no longer
+    /// configured for instance, are dropped, and a notice in the session's transcript says
+    /// why ([`not_applied`]). Returns the app so changed.
+    pub(in crate::app) fn apply_pending_at_load(mut self) -> Self {
+        let pending: Vec<(SessionId, ChildSettings)> = self
+            .sessions
+            .all()
+            .iter()
+            .filter_map(|session| {
+                session
+                    .pending_settings
+                    .clone()
+                    .map(|settings| (session.id.clone(), settings))
+            })
+            .collect();
+        for (child, settings) in pending {
+            if let Err(error) = self.apply_now(&child, settings) {
+                self.drop_pending(&child, &error);
+            }
+        }
+        self
+    }
+
+    /// Drops the pending settings of `child`, which could not be applied for `error`, with a
+    /// notice in its transcript that says why ([`not_applied`]).
+    fn drop_pending(&mut self, child: &SessionId, error: &AppError) {
+        let notice = TranscriptRecord::Notice(not_applied(error));
+        // A session that vanished cannot have failed to apply; the store reports a failed
+        // write on its own.
+        let _ = self.apply_update(child, &notice);
+        let _ = self.change_session(child.clone(), |dropped| dropped.pending_settings = None);
+    }
+
+    /// [`apply_now`](Self::apply_now) without releasing the child from a review the new
+    /// settings superseded; returns the outcome and whether an open review was superseded.
+    fn apply_unreleased(
+        &mut self,
+        child: &SessionId,
+        settings: ChildSettings,
+    ) -> Result<(ConfigOutcome, bool), AppError> {
+        let ChildSettings {
+            backend,
+            model,
+            effort,
+            review,
+        } = settings;
+        let starting = self.agents.is_attached(child) || self.requests.any_for(child);
+        if self.session(child)?.backend != backend && !self.is_configured(&backend) {
+            return Err(AppError::UnknownBackend(backend));
+        }
+        let superseded = self.apply_review(child, review)?;
+        if self.session(child)?.backend == backend {
+            self.apply_model_effort(child, model, effort)?;
+        } else if starting {
+            let before = self.session(child)?.status;
+            self.switch_backend(child.clone(), backend)?;
+            if keeps_status(before, || self.waits_for_you(child))? {
+                self.set_status(child.clone(), before)?;
+            }
+            self.change_session(child.clone(), |switched| {
+                switched.model = model;
+                switched.effort = effort;
+            })?;
+        } else {
+            if self.has_entries(child)? {
+                let notice = TranscriptRecord::Notice(switch_notice(&backend));
+                self.apply_update(child, &notice)?;
+            }
+            self.change_session(child.clone(), |recorded| {
+                recorded.backend = backend;
+                recorded.backend_session = None;
+                recorded.instructions_injected = false;
+                recorded.model = model;
+                recorded.effort = effort;
+            })?;
+        }
+        if self.session(child)?.pending_settings.is_some() {
+            self.change_session(child.clone(), |applied| applied.pending_settings = None)?;
+        }
+        let outcome = if starting {
+            ConfigOutcome::Applied
+        } else {
+            ConfigOutcome::Recorded
+        };
+        Ok((outcome, superseded))
+    }
+
+    /// Sets the review mode of `child` to `review` when it differs, as
+    /// [`apply_now`](Self::apply_now) describes and [`review_change`] decides; returns whether
+    /// an open review was superseded.
+    fn apply_review(&mut self, child: &SessionId, review: ReviewMode) -> Result<bool, AppError> {
+        let session = self.session(child)?;
+        let ReviewChange::Change {
+            supersedes,
+            reads_start_commit,
+        } = review_change(session, review, self.review_open(child).is_some())
+        else {
+            return Ok(false);
+        };
+        if supersedes {
+            self.close_review(child, ReviewDecision::Superseded, Decider::User)?;
+        }
+        self.change_session(child.clone(), |changed| {
+            changed.review = review;
+            changed.review_note = true;
+        })?;
+        if reads_start_commit {
+            match self.queue_start_commit(child) {
+                // The refusal is noted in the child's transcript; the review state starts
+                // with the first review then.
+                Ok(()) | Err(AppError::Git(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(supersedes)
+    }
+
+    /// Lets `child` go on after its open review was superseded, as
+    /// [`cancel_question`](Self::cancel_question) does after a dismissed question: a child
+    /// that waited for you only for the review is [`Done`](Status::Done), and a child not in a
+    /// turn takes the oldest generated prompt the review held back. Nothing is reported to
+    /// its orchestrator, which hears from the child again after its next turn.
+    fn release_from_review(&mut self, child: &SessionId) -> Result<(), AppError> {
+        self.end_review_wait(child)?;
+        if self.in_turn(child)? {
+            return Ok(());
+        }
+        self.deliver_next(child)
+    }
+
+    /// Makes `child`, which waited for you only for its superseded review
+    /// ([`Standing::waits_only_for_review`]), [`Done`](Status::Done), as
+    /// [`release_from_review`](Self::release_from_review) describes; sends nothing.
+    ///
+    /// [`Standing::waits_only_for_review`]: crate::app::standing::Standing::waits_only_for_review
+    fn end_review_wait(&mut self, child: &SessionId) -> Result<(), AppError> {
+        if self.standing().waits_only_for_review(child)? {
+            self.set_status(child.clone(), Status::Done)?;
+        }
+        Ok(())
+    }
+
+    /// Switches `child`'s model and effort on its own backend to `model` and `effort` where
+    /// they differ from the ones it records, as [`apply_now`](Self::apply_now) describes and
+    /// [`model_effort`] decides: a new effort waits when the new model was sent.
+    fn apply_model_effort(
+        &mut self,
+        child: &SessionId,
+        model: Option<ConfigValueId>,
+        effort: Option<ConfigValueId>,
+    ) -> Result<(), AppError> {
+        let change = model_effort(
+            self.session(child)?,
+            model.as_ref(),
+            effort.as_ref(),
+            self.agents.is_attached(child),
+        );
+        if change.nothing_new() {
+            return Ok(());
+        }
+        let mut model_sent = false;
+        if let Some(value) = &change.send_model {
+            model_sent = self.try_set_config(child, ConfigCategory::Model, value)?;
+        }
+        if model_sent && change.new_effort {
+            // The options list the old model's efforts until the agent reports the new
+            // model's: the recorded effort is applied against those.
+            self.agents.effort_waits(child);
+        } else if let Some(value) = &change.send_effort {
+            self.try_set_config(child, ConfigCategory::Effort, value)?;
+        }
+        self.change_session(child.clone(), |changed| {
+            changed.model = model;
+            changed.effort = effort;
+        })
+    }
+
+    /// Asks the backend to set `child`'s option of `category` to `value`; returns whether
+    /// it was asked, `false` when the agent offers no such option.
+    fn try_set_config(
+        &mut self,
+        child: &SessionId,
+        category: ConfigCategory,
+        value: &ConfigValueId,
+    ) -> Result<bool, AppError> {
+        match self.set_config(child, category, value) {
+            Ok(()) => Ok(true),
+            Err(AppError::NoSuchConfig(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
 }
+
+#[cfg(test)]
+mod tests;

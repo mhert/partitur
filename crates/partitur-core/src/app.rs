@@ -129,9 +129,9 @@
 //! `forget_git` too, the methods that take a request's owner out of `Ids`. `ids.rs` alone may name
 //! `SessionId::new`, `ProjectId::new`, `ProposalId::new`, `ReviewId::new` and those three methods,
 //! and nothing else of the list. That is the naming half of rules 3 and 8, and the half of rule 3
-//! on randomness and the clock. Its `UNCONVERTED` list names the modules that do not follow the
-//! rules yet; they are exempt, the list has a cap that is lowered with every entry removed and
-//! never raised, and it is empty at the end. The test does not scan `app.rs` itself or anything
+//! on randomness and the clock. Its `UNCONVERTED` list would name the modules that do not follow
+//! the rules yet, which would be exempt; it is empty, and its cap, lowered with every entry
+//! removed, is 0 and never raised. The test does not scan `app.rs` itself or anything
 //! under `app/route/`. Its `ROUTER_DEBT` list names the router files that still hold a rule that
 //! depends on domain state, which breaks rule 1: `app.rs` and `app/route/notices.rs`, due in phase
 //! 5. A scan cannot tell a rule from routing, so review keeps that list; the test checks only that

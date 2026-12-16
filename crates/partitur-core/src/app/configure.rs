@@ -2,31 +2,33 @@
 //! settings the user approved for a child: its backend, model, effort and review mode.
 //!
 //! Each row of the card starts on the orchestrator's suggestion, else on what the child runs
-//! once its pending change applies, as [`App::settings_start`] describes. Approving checks
-//! every row before it applies any. A child in a turn keeps its settings pending until the
-//! turn ends; otherwise they apply at once, to its agent when one is attached or starting, and
-//! onto the session record when none is, which the next agent start then honours.
+//! once its pending change applies, as [`App::settings_start`](super::App::settings_start)
+//! describes. Approving checks every row before it applies any. A child in a turn keeps its
+//! settings pending until the turn ends; otherwise they apply at once, to its agent when one is
+//! attached or starting, and onto the session record when none is, which the next agent start
+//! then honours.
 //!
-//! The card reports the rows it shows ([`App::sync_settings_rows`]) after every change of them,
+//! The card reports the rows it shows
+//! ([`App::sync_settings_rows`](super::App::sync_settings_rows)) after every change of them,
 //! and the probes fetch the model lists of the backend and model each row sets, as they do for
 //! a split card's rows, until the proposal is decided or its orchestrator goes.
 //!
-//! The handlers of the card are in `route/configure.rs` and the rows it reported are kept by
-//! [`SettingsCards`](super::settings_cards::SettingsCards). This file holds the public types,
-//! the pure functions the handlers use (what a child runs, [`effective`] and [`running`], the
-//! repository it works in, [`repository_of`], a row of the card, [`start_row`], and the check
-//! of an approved row, [`row_refusal`]) and the applying of settings.
+//! The handlers of the card and of applying settings are in `route/configure.rs`, and the rows
+//! the card reported are kept by [`SettingsCards`](super::settings_cards::SettingsCards). This
+//! file holds the public types and the pure functions the handlers use: what a child runs,
+//! [`effective`] and [`running`], the repository it works in, [`repository_of`], a row of the
+//! card, [`start_row`], the check of an approved row, [`row_refusal`], what a new review mode
+//! does, [`review_change`], what a new model and effort differ in, [`model_effort`], whether a
+//! switched child keeps its status, [`keeps_status`], and the texts [`not_applied`],
+//! [`applied_line`] and [`switch_notice`].
 
-use super::{App, AppError};
-use crate::backend::ConfigCategory;
-use crate::child_settings::{ChildSettings, ConfigOutcome, ProposedSettings};
+use super::AppError;
+use crate::child_settings::{ChildSettings, ProposedSettings};
 use crate::ids::{BackendId, ConfigValueId, RepositoryId, SessionId};
 use crate::project::Project;
 use crate::proposal_settings::{Picked, Suggested};
-use crate::record::TranscriptRecord;
-use crate::review::ReviewDecision;
+use crate::review::ReviewMode;
 use crate::session::{Scope, Session, Status};
-use crate::workflow::Decider;
 
 /// Why a settings proposal without a child left to configure cannot be approved.
 pub const NO_CHILD_LEFT: &str = "no child left to configure";
@@ -181,336 +183,121 @@ pub(super) fn row_refusal<'a>(
     None
 }
 
-impl App {
-    /// Applies `settings` to `child`: a child [in a turn](Self::in_turn) keeps them as its
-    /// pending settings, replacing any pending before, and the outcome is
-    /// [`AfterTurn`](ConfigOutcome::AfterTurn); any other child gets them at once, as
-    /// [`apply_now`](Self::apply_now) describes.
-    ///
-    /// # Errors
-    ///
-    /// As [`apply_now`](Self::apply_now); [`AppError::UnknownSession`] when `child` does not
-    /// exist.
-    pub(super) fn apply_settings(
-        &mut self,
-        child: &SessionId,
-        settings: ChildSettings,
-    ) -> Result<ConfigOutcome, AppError> {
-        if self.in_turn(child)? {
-            self.change_session(child.clone(), |pending| {
-                pending.pending_settings = Some(settings);
-            })?;
-            return Ok(ConfigOutcome::AfterTurn);
+/// The notice that drops settings which could not be applied for `error`:
+/// `settings not applied: <reason>`, the reason being `backend "<id>" is not configured` for
+/// [`AppError::UnknownBackend`] and the error's text for any other.
+pub(super) fn not_applied(error: &AppError) -> String {
+    let why = match error {
+        AppError::UnknownBackend(backend) => {
+            format!("backend \"{backend}\" is not configured")
         }
-        self.apply_now(child, settings)
-    }
+        other => other.to_string(),
+    };
+    format!("settings not applied: {why}")
+}
 
-    /// Applies `settings` to `child` now and drops its pending settings; a setting equal to
-    /// the session's own changes nothing.
-    ///
-    /// The review mode comes first: turning reviews off closes an open review as
-    /// [superseded](ReviewDecision::Superseded) by the user, turning them on in a session
-    /// with no review state reads its start commit, and either way the child's next prompt
-    /// starts with a note of the new mode. Then the backend: a child whose agent is attached
-    /// or starting [switches](Self::switch_backend) to the new one, keeping its status when
-    /// it waits for you at a gate, with a question or for a decision, or is
-    /// [`Done`](Status::Done) or [`Failed`](Status::Failed), and the model and effort
-    /// are recorded for the [re-application](Self::reapply_choices) on attach; a child
-    /// without one gets the backend, model and effort written onto its record, with the
-    /// switch notice when its transcript has entries. On the same backend an attached agent
-    /// is asked to switch model and effort (the agent default sends nothing; a new effort
-    /// waits for the options of a new model), and without one they are recorded. Last, a
-    /// child whose open review was superseded is
-    /// [released from it](Self::release_from_review).
-    ///
-    /// Returns [`Applied`](ConfigOutcome::Applied) when the child's agent is attached or
-    /// starting, and [`Recorded`](ConfigOutcome::Recorded) when only the record changed.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when `child` does not exist,
-    /// [`AppError::UnknownBackend`] when the new backend is not configured, [`AppError::Store`]
-    /// when the child's history could not be read and [`AppError::Backend`] when the backend
-    /// cannot queue a command. A start commit git cannot read is noted in the child's
-    /// transcript and is no error here.
-    pub(super) fn apply_now(
-        &mut self,
-        child: &SessionId,
-        settings: ChildSettings,
-    ) -> Result<ConfigOutcome, AppError> {
-        let (outcome, superseded) = self.apply_unreleased(child, settings)?;
-        if superseded {
-            self.release_from_review(child)?;
-        }
-        Ok(outcome)
-    }
+/// The line that tells the orchestrator what the child `session` runs after its pending
+/// settings applied, as its record holds them ([`running`]):
+/// `settings applied: <backend> · <model> · <effort> · review <mode>`, with
+/// `agent default` for a model or effort left to the agent and the mode as the tools spell it.
+pub(super) fn applied_line(session: &Session) -> String {
+    format!("settings applied: {}", running(session).line())
+}
 
-    /// Applies the pending settings of `child` whose turn just ended, as
-    /// [`apply_now`](Self::apply_now) describes, but sends no prompt: a child whose open
-    /// review they superseded is no longer held for it, and the caller sends its next deferred
-    /// prompt once the turn's result went out. The line naming what the child runs now waits
-    /// for the next child result or `child waits` of the child that goes out. A child without
-    /// pending settings, or still in a turn because a permission request outlasted its end, is
-    /// left as it is: its settings apply once the last such request is answered. Settings that
-    /// cannot be applied are dropped with a notice, as at
-    /// [load](Self::apply_pending_at_load), so they do not fail every later turn end.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`AppError::UnknownSession`] when `child` does not exist, and the errors of
-    /// releasing a child whose open review the settings superseded.
-    pub(super) fn apply_pending(&mut self, child: &SessionId) -> Result<(), AppError> {
-        let Some(settings) = self.session(child)?.pending_settings.clone() else {
-            return Ok(());
-        };
-        if self.in_turn(child)? {
-            return Ok(());
-        }
-        let superseded = match self.apply_unreleased(child, settings) {
-            Ok((_, superseded)) => superseded,
-            Err(error) => {
-                self.drop_pending(child, &error);
-                return Ok(());
-            }
-        };
-        if superseded {
-            self.end_review_wait(child)?;
-        }
-        let line = self.applied_line(child)?;
-        self.turns.settings_applied(child, line);
-        Ok(())
-    }
+/// The notice in the transcript of a child without an agent that moves to `backend`:
+/// `switched to <backend>; the new agent has no memory of earlier turns`.
+pub(super) fn switch_notice(backend: &BackendId) -> String {
+    format!("switched to {backend}; the new agent has no memory of earlier turns")
+}
 
-    /// Applies the pending settings of every session onto its record, as
-    /// [`apply_now`](Self::apply_now) does for a child without an agent: at load no agent is
-    /// attached, and the turn they waited for ended when Partitur closed. Each changed
-    /// session list is saved. Settings that cannot be applied, for a backend no longer
-    /// configured for instance, are dropped, and a notice in the session's transcript says
-    /// why: `settings not applied: <reason>`. Returns the app so changed.
-    pub(super) fn apply_pending_at_load(mut self) -> Self {
-        let pending: Vec<(SessionId, ChildSettings)> = self
-            .sessions
-            .all()
-            .iter()
-            .filter_map(|session| {
-                session
-                    .pending_settings
-                    .clone()
-                    .map(|settings| (session.id.clone(), settings))
-            })
-            .collect();
-        for (child, settings) in pending {
-            if let Err(error) = self.apply_now(&child, settings) {
-                self.drop_pending(&child, &error);
-            }
-        }
-        self
+/// Whether a child whose agent switched to another backend keeps the status `before` it had:
+/// [`WaitingForYou`](Status::WaitingForYou) as `still_waits` answers, for the new agent
+/// changes nothing about the gate, question or decision the child waits for;
+/// [`Done`](Status::Done) and [`Failed`](Status::Failed) always, for nor about how its last
+/// turn ended; any other status never. `still_waits` is called only for `WaitingForYou`.
+///
+/// # Errors
+///
+/// Returns the error of `still_waits`.
+pub(super) fn keeps_status(
+    before: Status,
+    still_waits: impl FnOnce() -> Result<bool, AppError>,
+) -> Result<bool, AppError> {
+    match before {
+        Status::WaitingForYou => still_waits(),
+        Status::Done | Status::Failed => Ok(true),
+        _ => Ok(false),
     }
+}
 
-    /// Drops the pending settings of `child`, which could not be applied for `error`, with a
-    /// notice in its transcript that says why: `settings not applied: <reason>`.
-    fn drop_pending(&mut self, child: &SessionId, error: &AppError) {
-        let why = match error {
-            AppError::UnknownBackend(backend) => {
-                format!("backend \"{backend}\" is not configured")
-            }
-            other => other.to_string(),
-        };
-        let notice = TranscriptRecord::Notice(format!("settings not applied: {why}"));
-        // A session that vanished cannot have failed to apply; the store reports a failed
-        // write on its own.
-        let _ = self.apply_update(child, &notice);
-        let _ = self.change_session(child.clone(), |dropped| dropped.pending_settings = None);
+/// What setting a session's review mode does to it ([`review_change`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReviewChange {
+    /// The mode is the session's already: nothing changes.
+    Nothing,
+    /// The mode changes, and the next prompt starts with a note of it.
+    Change {
+        /// Whether the open review is closed as superseded by the user.
+        supersedes: bool,
+        /// Whether the session's start commit is read.
+        reads_start_commit: bool,
+    },
+}
+
+/// What setting the review mode of `session` to `review` does, `open` telling whether a review
+/// of it is open: [`Nothing`](ReviewChange::Nothing) when `review` is its mode already; else a
+/// change that supersedes the open review when `review` turns reviews off and one is `open`,
+/// and reads the start commit when `review` turns reviews on and `session` has no review state.
+pub(super) fn review_change(session: &Session, review: ReviewMode, open: bool) -> ReviewChange {
+    if session.review == review {
+        return ReviewChange::Nothing;
     }
-
-    /// The line that tells the orchestrator what `child` runs after its pending settings
-    /// applied, as its session records them:
-    /// `settings applied: <backend> · <model> · <effort> · review <mode>`, with
-    /// `agent default` for a model or effort left to the agent and the mode as the tools
-    /// spell it.
-    fn applied_line(&self, child: &SessionId) -> Result<String, AppError> {
-        Ok(format!(
-            "settings applied: {}",
-            running(self.session(child)?).line()
-        ))
+    ReviewChange::Change {
+        supersedes: review.is_none() && open,
+        reads_start_commit: !review.is_none() && session.review_state.is_none(),
     }
+}
 
-    /// [`apply_now`](Self::apply_now) without releasing the child from a review the new
-    /// settings superseded; returns the outcome and whether an open review was superseded.
-    fn apply_unreleased(
-        &mut self,
-        child: &SessionId,
-        settings: ChildSettings,
-    ) -> Result<(ConfigOutcome, bool), AppError> {
-        let ChildSettings {
-            backend,
-            model,
-            effort,
-            review,
-        } = settings;
-        let starting = self.agents.is_attached(child) || self.requests.any_for(child);
-        if self.session(child)?.backend != backend && !self.is_configured(&backend) {
-            return Err(AppError::UnknownBackend(backend));
-        }
-        let superseded = self.apply_review(child, review)?;
-        if self.session(child)?.backend == backend {
-            self.apply_model_effort(child, model, effort)?;
-        } else if starting {
-            let before = self.session(child)?.status;
-            self.switch_backend(child.clone(), backend)?;
-            let kept = match before {
-                // The new agent changes nothing about the gate, question or decision the
-                // child waits for.
-                Status::WaitingForYou => self.waits_for_you(child)?,
-                // Nor about how its last turn ended.
-                Status::Done | Status::Failed => true,
-                _ => false,
-            };
-            if kept {
-                self.set_status(child.clone(), before)?;
-            }
-            self.change_session(child.clone(), |switched| {
-                switched.model = model;
-                switched.effort = effort;
-            })?;
-        } else {
-            if self.has_entries(child)? {
-                let notice =
-                    format!("switched to {backend}; the new agent has no memory of earlier turns");
-                self.apply_update(child, &TranscriptRecord::Notice(notice))?;
-            }
-            self.change_session(child.clone(), |recorded| {
-                recorded.backend = backend;
-                recorded.backend_session = None;
-                recorded.instructions_injected = false;
-                recorded.model = model;
-                recorded.effort = effort;
-            })?;
-        }
-        if self.session(child)?.pending_settings.is_some() {
-            self.change_session(child.clone(), |applied| applied.pending_settings = None)?;
-        }
-        let outcome = if starting {
-            ConfigOutcome::Applied
-        } else {
-            ConfigOutcome::Recorded
-        };
-        Ok((outcome, superseded))
+/// What differs between a child's recorded model and effort and the wanted ones, and what
+/// would be sent to its agent ([`model_effort`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ModelEffort {
+    /// Whether the wanted model differs from the recorded one.
+    pub new_model: bool,
+    /// Whether the wanted effort differs from the recorded one.
+    pub new_effort: bool,
+    /// The model to send: the wanted one when it is new and named and an agent is attached.
+    pub send_model: Option<ConfigValueId>,
+    /// The effort to send unless the model was sent: the wanted one when it is new and named
+    /// and an agent is attached.
+    pub send_effort: Option<ConfigValueId>,
+}
+
+impl ModelEffort {
+    /// Whether neither the model nor the effort is new, so nothing changes.
+    pub(super) fn nothing_new(&self) -> bool {
+        !self.new_model && !self.new_effort
     }
+}
 
-    /// Sets the review mode of `child` to `review` when it differs, as
-    /// [`apply_now`](Self::apply_now) describes; returns whether an open review was
-    /// superseded.
-    fn apply_review(
-        &mut self,
-        child: &SessionId,
-        review: crate::review::ReviewMode,
-    ) -> Result<bool, AppError> {
-        let session = self.session(child)?;
-        if session.review == review {
-            return Ok(false);
-        }
-        let unstarted = session.review_state.is_none();
-        let superseded = review.is_none() && self.review_open(child).is_some();
-        if superseded {
-            self.close_review(child, ReviewDecision::Superseded, Decider::User)?;
-        }
-        self.change_session(child.clone(), |changed| {
-            changed.review = review;
-            changed.review_note = true;
-        })?;
-        if !review.is_none() && unstarted {
-            match self.queue_start_commit(child) {
-                // The refusal is noted in the child's transcript; the review state starts
-                // with the first review then.
-                Ok(()) | Err(AppError::Git(_)) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(superseded)
-    }
-
-    /// Lets `child` go on after its open review was superseded, as
-    /// [`cancel_question`](Self::cancel_question) does after a dismissed question: a child
-    /// that waited for you only for the review is [`Done`](Status::Done), and a child not in a
-    /// turn takes the oldest generated prompt the review held back. Nothing is reported to
-    /// its orchestrator, which hears from the child again after its next turn.
-    fn release_from_review(&mut self, child: &SessionId) -> Result<(), AppError> {
-        self.end_review_wait(child)?;
-        if self.in_turn(child)? {
-            return Ok(());
-        }
-        self.deliver_next(child)
-    }
-
-    /// Makes `child`, which waited for you only for its superseded review,
-    /// [`Done`](Status::Done), as [`release_from_review`](Self::release_from_review)
-    /// describes; sends nothing.
-    fn end_review_wait(&mut self, child: &SessionId) -> Result<(), AppError> {
-        let waits = self.standing().waits(child);
-        let waited_only_for_the_review = self.session(child)?.status == Status::WaitingForYou
-            && !waits.gate
-            && !waits.question
-            && !waits.proposal
-            && !waits.permission;
-        if waited_only_for_the_review {
-            self.set_status(child.clone(), Status::Done)?;
-        }
-        Ok(())
-    }
-
-    /// Switches `child`'s model and effort on its own backend to `model` and `effort` where
-    /// they differ from the ones it records, as [`apply_now`](Self::apply_now) describes.
-    fn apply_model_effort(
-        &mut self,
-        child: &SessionId,
-        model: Option<ConfigValueId>,
-        effort: Option<ConfigValueId>,
-    ) -> Result<(), AppError> {
-        let session = self.session(child)?;
-        let new_model = session.model != model;
-        let new_effort = session.effort != effort;
-        if !new_model && !new_effort {
-            return Ok(());
-        }
-        let attached = self.agents.is_attached(child);
-        let mut model_sent = false;
-        if let Some(value) = model.as_ref().filter(|_| new_model && attached) {
-            model_sent = self.try_set_config(child, ConfigCategory::Model, value)?;
-        }
-        if new_effort && attached {
-            if model_sent {
-                // The options list the old model's efforts until the agent reports the new
-                // model's: the recorded effort is applied against those.
-                self.agents.effort_waits(child);
-            } else if let Some(value) = &effort {
-                self.try_set_config(child, ConfigCategory::Effort, value)?;
-            }
-        }
-        self.change_session(child.clone(), |changed| {
-            changed.model = model;
-            changed.effort = effort;
-        })
-    }
-
-    /// Asks the backend to set `child`'s option of `category` to `value`; returns whether
-    /// it was asked, `false` when the agent offers no such option.
-    fn try_set_config(
-        &mut self,
-        child: &SessionId,
-        category: ConfigCategory,
-        value: &ConfigValueId,
-    ) -> Result<bool, AppError> {
-        match self.set_config(child, category, value) {
-            Ok(()) => Ok(true),
-            Err(AppError::NoSuchConfig(_)) => Ok(false),
-            Err(error) => Err(error),
-        }
+/// What differs between the model and effort `session` records and the wanted `model` and
+/// `effort`, and what would be sent to its agent when one is `attached`; `None` is the agent
+/// default, which is never sent.
+pub(super) fn model_effort(
+    session: &Session,
+    model: Option<&ConfigValueId>,
+    effort: Option<&ConfigValueId>,
+    attached: bool,
+) -> ModelEffort {
+    let new_model = session.model.as_ref() != model;
+    let new_effort = session.effort.as_ref() != effort;
+    ModelEffort {
+        new_model,
+        new_effort,
+        send_model: model.filter(|_| new_model && attached).cloned(),
+        send_effort: effort.filter(|_| new_effort && attached).cloned(),
     }
 }
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod rules_tests;
