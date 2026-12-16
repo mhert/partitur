@@ -88,7 +88,6 @@ pub(super) struct InstructionParts<'a> {
 }
 
 /// What a prompt sends and which instruction files it had to skip ([`compose_prompt`]).
-#[derive(Debug)]
 pub(super) struct Composed {
     /// The content sent to the agent: the composed text unless it is empty, then the
     /// attachments in order.
@@ -105,11 +104,12 @@ pub(super) struct Composed {
 /// mode changed since (`review_note`), and `parts` is not called. Otherwise `parts` is called
 /// once, and its error is returned; the body is the prompt's text, after the
 /// [review instructions](review_instructions) of the session's mode and a blank line unless
-/// the session is an orchestrator. An orchestrator's text is its [`preamble`], a blank line and
-/// the body; a child's is its [title note](child_title_note), a blank line, the
-/// [block](child_block) that names its parent by `parent_title`, a blank line and the body;
-/// any other session's is the body. The context's instruction files are [put before](inject)
-/// that text, and the files it skipped are returned.
+/// the session is an orchestrator; a mode without review instructions adds nothing. An
+/// orchestrator's text is its [`preamble`], a blank line and the body; a child's is its
+/// [title note](child_title_note), a blank line, the [block](child_block) that names its
+/// parent by `parent_title`, a blank line and the body; any other session's is the body. The
+/// context's instruction files are [put before](inject) that text, and the files it skipped
+/// are returned.
 ///
 /// The text is sent unless it is empty, followed by the prompt's attachments in order.
 pub(super) fn compose_prompt<'a>(

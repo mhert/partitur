@@ -24,7 +24,7 @@
 //! does, [`review_change`], what a new model and effort differ in, [`model_effort`], whether a
 //! switched child keeps its status, [`keeps_status`], whether it holds pending settings,
 //! [`holds_pending`], what applying settings is called, [`outcome`], and the texts
-//! [`not_applied`], [`applied_line`] and [`switch_notice`].
+//! [`not_applied`], [`applied_line`] and [`switch_notice_for`].
 //!
 //! It also holds what a model or effort the user picks by hand records, [`picked_by_hand`],
 //! whether switching a session's backend changes nothing, [`switch_changes_nothing`], and what
@@ -348,10 +348,16 @@ pub(super) fn applied_line(session: &Session) -> String {
     format!("settings applied: {}", running(session).line())
 }
 
-/// The notice in the transcript of a session that switches to `backend` and of a child without
-/// an agent that moves to it:
+/// The notice in the transcript of a session that switches to `backend`, and of a child without
+/// an agent that moves to it, when its transcript `has_entries`: [`switch_notice`]. A transcript
+/// without entries gets none, as the new agent forgets nothing.
+pub(super) fn switch_notice_for(backend: &BackendId, has_entries: bool) -> Option<String> {
+    has_entries.then(|| switch_notice(backend))
+}
+
+/// The text of the notice [`switch_notice_for`] answers:
 /// `switched to <backend>; the new agent has no memory of earlier turns`.
-pub(super) fn switch_notice(backend: &BackendId) -> String {
+fn switch_notice(backend: &BackendId) -> String {
     format!("switched to {backend}; the new agent has no memory of earlier turns")
 }
 

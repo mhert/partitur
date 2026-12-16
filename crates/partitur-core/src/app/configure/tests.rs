@@ -509,6 +509,19 @@ fn the_applied_line_names_the_agent_default() {
 }
 
 #[test]
+fn a_switch_of_a_transcript_with_entries_is_noticed() {
+    assert_eq!(
+        switch_notice_for(&backend_id("work"), true),
+        Some("switched to work; the new agent has no memory of earlier turns".to_owned())
+    );
+}
+
+#[test]
+fn a_switch_of_a_transcript_without_entries_is_not_noticed() {
+    assert_eq!(switch_notice_for(&backend_id("work"), false), None);
+}
+
+#[test]
 fn the_switch_notice_names_the_new_backend() {
     assert_eq!(
         switch_notice(&backend_id("work")),

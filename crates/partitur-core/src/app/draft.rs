@@ -72,6 +72,7 @@ use std::path::{Path, PathBuf};
 
 use super::git_ask::GitAsk;
 use super::ids::{GitOwner, Ids};
+use super::prompting::closed_notice;
 use super::workspace::{Branching, Context, Planned, Target, create_steps, workspace_of};
 use super::{AppError, NEW_SESSION_TITLE};
 use crate::backend::{AgentUpdate, BackendEvent, ConfigCategory, ConfigOption};
@@ -1324,7 +1325,7 @@ impl Sheet {
                 self.phase = Phase::Failed(error.to_string());
             }
             BackendEvent::SessionClosed { error, .. } => {
-                self.phase = Phase::Failed(format!("connection to the agent closed: {error}"));
+                self.phase = Phase::Failed(closed_notice(&error.to_string()));
             }
             BackendEvent::Update {
                 update: AgentUpdate::ConfigOptions(options),

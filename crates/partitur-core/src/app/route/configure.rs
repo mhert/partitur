@@ -10,7 +10,7 @@ use crate::app::configure::{
     BackendMove, NO_CHILD_LEFT, ReviewChange, SettingsChoice, applied_line, backend_move,
     changes_nothing, effective, has_agent, has_row, holds_pending, keeps_status, model_effort,
     move_refusal, not_applied, outcome, repository_of, review_change, row_refusal, start_row,
-    switch_notice,
+    switch_notice_for,
 };
 use crate::app::probes::ModelDemand;
 use crate::app::{App, AppError};
@@ -379,9 +379,8 @@ impl App {
                 })?;
             }
             BackendMove::SwitchRecord => {
-                if self.has_entries(child)? {
-                    let notice = TranscriptRecord::Notice(switch_notice(&backend));
-                    self.apply_update(child, &notice)?;
+                if let Some(notice) = switch_notice_for(&backend, self.has_entries(child)?) {
+                    self.apply_update(child, &TranscriptRecord::Notice(notice))?;
                 }
                 self.change_session(child.clone(), |recorded| {
                     recorded.backend = backend;

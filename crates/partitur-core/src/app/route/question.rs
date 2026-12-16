@@ -12,6 +12,7 @@
 //! whether dismissing its question makes it done, are queries of
 //! [`Standing`](crate::app::Standing).
 
+use crate::app::prompting::user_records;
 use crate::app::workflow::Closing;
 use crate::app::{App, AppError};
 use crate::backend::TurnOrigin;
@@ -45,7 +46,7 @@ impl App {
         }
         self.start_turn(
             &session,
-            &[TranscriptRecord::UserText(answer.to_owned())],
+            &user_records(answer, &[]),
             answer.to_owned(),
             Vec::new(),
             TurnOrigin::User,

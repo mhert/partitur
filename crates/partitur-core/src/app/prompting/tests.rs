@@ -499,9 +499,8 @@ fn a_session_not_attached_on_a_removed_backend_is_refused_before_its_turn_is_ask
         || panic!("not asked"),
     );
 
-    assert!(
-        matches!(refusal, Some(AppError::UnknownBackend(backend)) if backend == backend_id("claude"))
-    );
+    let claude = backend_id("claude");
+    assert!(matches!(refusal, Some(AppError::UnknownBackend(backend)) if backend == claude));
     assert_eq!(asked.take(), Some(backend_id("claude")));
 }
 

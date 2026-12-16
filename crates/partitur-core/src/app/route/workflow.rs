@@ -12,6 +12,7 @@
 //! [`Standing`](crate::app::Standing); the view is rebuilt by
 //! [`rebuilt`](crate::app::workflow::rebuilt).
 
+use crate::app::prompting::user_records;
 use crate::app::workflow::{Closing, rebuilt};
 use crate::app::{App, AppError};
 use crate::backend::TurnOrigin;
@@ -52,7 +53,7 @@ impl App {
         let text = workflow::gate_texts(module, &kind).approval_text;
         self.start_turn(
             &session,
-            &[TranscriptRecord::UserText(text.to_owned())],
+            &user_records(text, &[]),
             text.to_owned(),
             Vec::new(),
             TurnOrigin::User,

@@ -80,7 +80,7 @@
 //!    (`prompt_refusal`), the records and the first prompt of a turn, and the notices of a
 //!    closed connection and of a skipped instruction file. How a user's prompt closes an open
 //!    review is `reviews::decision_of_prompt`, the answer to a confirmed report is
-//!    `reported::answer`, and the notice of a switched backend is `configure::switch_notice`,
+//!    `reported::answer`, and the notice of a switched backend is `configure::switch_notice_for`,
 //!    for a session that switches as for a child without an agent that moves. `choices` tells
 //!    what reapplying a session's recorded model and effort sends and records, which effort a
 //!    settled model change leaves and whether a refused change settles it.
@@ -2118,12 +2118,11 @@ impl App {
         if switch_changes_nothing(self.session(&session)?, &backend) {
             return Ok(());
         }
-        let notify = self.has_entries(&session)?;
+        let notice = configure::switch_notice_for(&backend, self.has_entries(&session)?);
         self.agents.backend_switched(&session);
         self.requests.forget(&session);
         self.lapse_permissions(&session)?;
-        if notify {
-            let notice = configure::switch_notice(&backend);
+        if let Some(notice) = notice {
             self.apply_update(&session, &TranscriptRecord::Notice(notice))?;
         }
         self.change_session(session.clone(), |switched| switched_to(switched, backend))?;
