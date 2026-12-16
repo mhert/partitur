@@ -11088,3 +11088,103 @@ mod inline_rules {
         );
     }
 }
+
+// The rules the route files and the router still decide inline, pinned through `App` before
+// they move (plan 6e).
+mod route_rules {
+    use super::*;
+    use crate::app::test_support::{deferred, finish};
+
+    #[test]
+    fn a_failed_load_starts_afresh_on_the_same_backend_with_the_same_model_and_effort() {
+        let dir = project_dir(&[]);
+        let project = discovered(dir.path());
+        let mut old = stored_session(&project, "old", 1);
+        old.backend = backend_id("b");
+        old.model = Some(ConfigValueId::new("opus"));
+        old.effort = Some(ConfigValueId::new("high"));
+        old.instructions_injected = true;
+        let mut fixture = fixture_on(
+            store_with(&project, std::slice::from_ref(&old)),
+            backends_a_and_b(),
+            backend_id("a"),
+        );
+        select(&mut fixture.app, &fixture.store, old.id.clone());
+        fixture.app.submit_prompt("again").unwrap();
+        answer_files(&mut fixture);
+
+        fixture
+            .app
+            .apply_event(BackendEvent::RequestFailed {
+                request: load_request(&fixture.backend),
+                session: old.id.clone(),
+                error: SessionFailure::RequestFailed("gone".into()),
+            })
+            .unwrap();
+
+        // Only the backend session and the instructions start afresh; unlike a switch of the
+        // backend, the model and effort stay, and so does the backend.
+        let fallen = saved(&fixture.store, &project.id, &old.id);
+        assert_eq!(fallen.backend_session, None);
+        assert!(!fallen.instructions_injected);
+        assert_eq!(fallen.backend, backend_id("b"));
+        assert_eq!(fallen.model, Some(ConfigValueId::new("opus")));
+        assert_eq!(fallen.effort, Some(ConfigValueId::new("high")));
+        let (request, _, _) = new_session_request(&fixture.backend);
+        fixture
+            .app
+            .apply_event(BackendEvent::SessionCreated {
+                request,
+                session: old.id.clone(),
+                backend_session: BackendSessionId::new("fresh"),
+                config: Vec::new(),
+            })
+            .unwrap();
+        answer_files(&mut fixture);
+    }
+
+    #[test]
+    fn stopping_a_queued_prompt_leaves_the_prompts_deferred_for_the_session_waiting() {
+        let Family {
+            mut fixture,
+            parent,
+            child,
+            ..
+        } = family();
+        fixture
+            .app
+            .apply_event(BackendEvent::SessionClosed {
+                session: parent.clone(),
+                error: SessionFailure::RequestFailed("agent crashed".into()),
+            })
+            .unwrap();
+        select(&mut fixture.app, &fixture.store, parent.clone());
+        fixture.app.submit_prompt("Plan it").unwrap();
+        answer_files(&mut fixture);
+        finish(&mut fixture, &child, "api done");
+        assert_eq!(deferred(&fixture.app, &parent), 1);
+        let calls = fixture.backend.calls().len();
+
+        fixture.app.cancel().unwrap();
+
+        assert_eq!(deferred(&fixture.app, &parent), 1);
+        assert_eq!(status(&fixture.app), Status::Idle);
+        assert_eq!(fixture.backend.calls().len(), calls);
+    }
+
+    #[test]
+    fn an_archived_orchestrator_is_refused_before_its_proposal_is_looked_up() {
+        let Family {
+            mut fixture,
+            parent,
+            ..
+        } = family();
+        fixture.app.archive(parent.clone()).unwrap();
+
+        let rejected = fixture
+            .app
+            .reject_proposal(parent.clone(), ProposalId::new(), None);
+
+        assert!(matches!(rejected, Err(AppError::Archived(id)) if id == parent));
+    }
+}

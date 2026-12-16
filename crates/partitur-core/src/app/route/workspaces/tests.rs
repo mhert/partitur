@@ -2544,3 +2544,27 @@ fn an_event_of_the_wrong_kind_for_a_removal_forgets_it_and_reports_nothing() {
     assert!(applied(&mut fixture, ran).is_empty());
     assert!(left_nothing(&fixture));
 }
+
+#[test]
+fn a_session_of_another_project_in_the_worktree_does_not_hold_it_back() {
+    let outside = canonical_tempdir();
+    let wt = outside.path().join("feat-x");
+    fs::create_dir_all(&wt).unwrap();
+    let mut id = None;
+    let mut fixture = fixture(|project| {
+        let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
+        id = Some(made.id.clone());
+        vec![made]
+    });
+    let id = id.unwrap();
+    add_branch(&fixture.git, &fixture.api, "feat/x", Some(&wt));
+    // The worktree opened as a project of its own, with a session working in it.
+    let other = fixture.open(&wt);
+    fixture.app.new_session(other, Scope::Project).unwrap();
+
+    fixture.app.delete_summary(&id).unwrap();
+    assert!(fixture.settle().is_empty());
+
+    let line = &fixture.app.cleanup(&id)[0];
+    assert!(line.worktree.as_ref().unwrap().used_by.is_empty());
+}

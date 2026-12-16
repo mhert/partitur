@@ -2106,3 +2106,69 @@ fn a_workflow_record_is_appended_before_the_view_is_saved() {
         ["append Workflow", "save sessions", "save sessions"]
     );
 }
+
+#[test]
+fn a_session_rebuilt_to_idle_keeps_its_last_activity_is_saved_once_and_notifies_nothing() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = repository_session(&mut fixture);
+    fixture
+        .app
+        .record_workflow(&session, superpowers(design_gate()))
+        .unwrap();
+    fixture
+        .store
+        .append_record(
+            fixture.store.project_of(&session).unwrap(),
+            session.clone(),
+            &closed_by_prompt(),
+        )
+        .unwrap();
+    // Every event notifies, so a notice the rebuild caused would show.
+    let mut layer = crate::settings::SettingsLayer::default();
+    let every: Vec<String> = crate::notify_event::NotifyEvent::ALL
+        .iter()
+        .map(|event| event.name().to_owned())
+        .collect();
+    layer
+        .set_list(crate::settings::Level::Project, "notify", &every)
+        .unwrap();
+    fixture
+        .store
+        .set_default_settings(crate::settings::ProjectSettings {
+            project: layer,
+            ..crate::settings::ProjectSettings::default()
+        });
+    let clock = crate::testing::FixedClock::new(1_800_000_000);
+    let (mut restarted, log) =
+        crate::app::test_support::logging_app_at(&fixture.store, &fixture.backend, clock);
+    let notifier = crate::testing::RecordingNotifier::new();
+    restarted.set_notifier(Box::new(notifier.clone()));
+    restarted.set_window_focused(false);
+    restarted.sync_notifications();
+    let waiting = restarted.session(&session).unwrap().clone();
+    assert_eq!(waiting.status, Status::WaitingForYou);
+
+    select(&mut restarted, &fixture.store, session.clone());
+    restarted.sync_notifications();
+
+    // The status is written past `set_status`: the last activity stays as it was although
+    // the clock reads later, the one save carries the status and the view, and nothing is
+    // notified.
+    assert_eq!(log.take(), ["load", "save sessions"]);
+    let saved = fixture
+        .store
+        .load_sessions(fixture.project.clone())
+        .unwrap()
+        .into_iter()
+        .find(|saved| saved.id == session)
+        .unwrap();
+    assert_eq!(saved.status, Status::Idle);
+    assert_eq!(saved.last_activity, waiting.last_activity);
+    assert_ne!(saved.last_activity, 1_800_000_000);
+    assert!(saved.workflow.unwrap().gate.is_none());
+    assert_eq!(
+        restarted.session(&session).unwrap().last_activity,
+        waiting.last_activity
+    );
+    assert!(notifier.calls().is_empty());
+}

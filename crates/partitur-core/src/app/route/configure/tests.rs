@@ -4520,3 +4520,66 @@ fn an_archived_orchestrators_card_still_starts_syncs_and_wants_its_model_lists()
 
     assert_eq!(probe_creates(&family).len(), 1);
 }
+
+/// A store queue that notes the session of every append, in order, and hands every command
+/// on to the store.
+struct AppendLog {
+    store: MemoryStore,
+    appended: Arc<std::sync::Mutex<Vec<SessionId>>>,
+}
+
+impl crate::StoreQueue for AppendLog {
+    fn send(&self, command: crate::StoreCommand) {
+        if let crate::StoreCommand::Append { session, .. } = &command {
+            self.appended.lock().unwrap().push(session.clone());
+        }
+        crate::StoreQueue::send(&self.store, command);
+    }
+}
+
+#[test]
+fn pending_settings_apply_at_load_in_the_order_of_the_session_list() {
+    let dir = project_dir(&[]);
+    let project = crate::testing::discovered(dir.path());
+    let gone = ChildSettings {
+        backend: backend_id("gone"),
+        model: None,
+        effort: None,
+        review: ReviewMode::None,
+    };
+    let sessions: Vec<_> = ["first", "second"]
+        .iter()
+        .zip(1..)
+        .map(|(title, created)| {
+            let mut session = crate::app::test_support::stored_session(&project, title, created);
+            session.pending_settings = Some(gone.clone());
+            session
+        })
+        .collect();
+    let store = crate::app::test_support::store_with(&project, &sessions);
+    let appended = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (backends, default) = crate::testing::single_claude();
+
+    let app = App::load(
+        Box::new(RecordingBackend::new()),
+        Box::new(store.clone()),
+        Box::new(AppendLog {
+            store: store.clone(),
+            appended: Arc::clone(&appended),
+        }),
+        Box::new(crate::testing::MemoryGit::new()),
+        Box::new(crate::testing::MemoryFiles::on_disk().with_settings_from(store.clone())),
+        backends,
+        default,
+        crate::settings::GlobalSettings::default(),
+        Box::new(crate::testing::FixedClock::default()),
+    )
+    .unwrap();
+
+    // Each dropped setting leaves its notice, the first session's first.
+    assert_eq!(
+        *appended.lock().unwrap(),
+        [sessions[0].id.clone(), sessions[1].id.clone()]
+    );
+    drop(app);
+}

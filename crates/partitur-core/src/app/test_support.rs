@@ -1532,6 +1532,15 @@ pub(crate) fn logging_app_on(
     store: &MemoryStore,
     backend: &RecordingBackend,
 ) -> (Guarded, QueueLog) {
+    logging_app_at(store, backend, crate::testing::FixedClock::default())
+}
+
+/// [`logging_app_on`] whose app reads the time from `clock`.
+pub(crate) fn logging_app_at(
+    store: &MemoryStore,
+    backend: &RecordingBackend,
+    clock: crate::testing::FixedClock,
+) -> (Guarded, QueueLog) {
     let (backends, default) = single_claude();
     let log = QueueLog::default();
     let app = App::load(
@@ -1546,7 +1555,7 @@ pub(crate) fn logging_app_on(
         backends,
         default,
         GlobalSettings::default(),
-        Box::new(crate::testing::FixedClock::default()),
+        Box::new(clock),
     )
     .unwrap();
     log.take();

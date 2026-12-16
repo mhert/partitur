@@ -1616,3 +1616,81 @@ fn a_project_wide_session_that_is_no_orchestrator_proposes_in_the_first_reposito
         RepositoryId::try_from("api").unwrap()
     );
 }
+
+#[test]
+fn two_rows_for_a_proposed_session_are_refused_before_the_proposal_is_checked() {
+    let rows = || {
+        vec![
+            choice("api", "Do the rest", "Follow-up", false),
+            choice("api", "Another", "Second", false),
+        ]
+    };
+    let one_row = |error: &AppError| {
+        let AppError::InvalidChildren(problem) = error else {
+            return false;
+        };
+        problem == "a proposed session has one row"
+    };
+
+    // Before the proposal is looked up.
+    let mut unknown = proposer();
+    let error = unknown
+        .fixture
+        .app
+        .approve_proposal(unknown.session.clone(), ProposalId::new(), rows())
+        .unwrap_err();
+    assert!(one_row(&error), "{error:?}");
+
+    // Before the proposer is found archived.
+    let mut archived = proposer();
+    archived
+        .fixture
+        .app
+        .archive(archived.session.clone())
+        .unwrap();
+    let error = archived
+        .fixture
+        .app
+        .approve_proposal(archived.session.clone(), archived.proposal.clone(), rows())
+        .unwrap_err();
+    assert!(one_row(&error), "{error:?}");
+
+    // Before the approval in flight refuses another.
+    let mut approving = proposer();
+    let api = approving
+        .fixture
+        .app
+        .session(&approving.session)
+        .unwrap()
+        .cwd
+        .clone();
+    approving.fixture.git.add_repository(
+        api.clone(),
+        crate::testing::repo_info(&api, "main", &["main"], &[]),
+    );
+    let mut row = choice("api", "Do the rest", "Follow-up", false);
+    row.branch.mode = BranchMode::Worktree;
+    row.branch.branch = "feat/y".into();
+    let (session, proposal) = (approving.session.clone(), approving.proposal.clone());
+    approving
+        .fixture
+        .app
+        .check_split(&session, &proposal, std::slice::from_ref(&row))
+        .unwrap();
+    assert!(crate::testing::settle(&mut approving.fixture.app, &approving.fixture.git).is_empty());
+    answer_files(&mut approving.fixture);
+    let pending = approving
+        .fixture
+        .app
+        .approve_proposal(session.clone(), proposal.clone(), vec![row])
+        .unwrap();
+    assert_eq!(pending, Approval::Pending);
+    let error = approving
+        .fixture
+        .app
+        .approve_proposal(session, proposal, rows())
+        .unwrap_err();
+    assert!(one_row(&error), "{error:?}");
+    assert!(crate::testing::settle(&mut approving.fixture.app, &approving.fixture.git).is_empty());
+    answer_files(&mut approving.fixture);
+}

@@ -3978,3 +3978,59 @@ fn a_result_of_the_child_without_a_wait_queued_does_not_make_its_wait_heard() {
     assert_eq!(status(&fixture.app, &child), Status::WaitingForYou);
     assert!(!fixture.app.waits_for_orchestrator(&child));
 }
+
+#[test]
+fn waits_at_start_reach_the_orchestrators_in_the_order_of_the_session_list() {
+    let Family {
+        dir: _dir,
+        mut fixture,
+        project,
+        parent,
+        child,
+    } = family();
+    let second = attached_session(&mut fixture, &project, Scope::Project);
+    let web = attached_child(&mut fixture, &project, &second, "web", "Web page");
+    for (orchestrator, waiting) in [(&parent, &child), (&second, &web)] {
+        busy(&mut fixture, orchestrator);
+        ended_at_checkpoint(&mut fixture, waiting);
+    }
+    let mut restarted = fixture_with(fixture.store.clone());
+    drop(fixture);
+
+    restarted.app.report_waiting_at_start().unwrap();
+    settle_store(&mut restarted);
+
+    let woken: Vec<SessionId> = restarted
+        .backend
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            Call::LoadSession { session, .. } => Some(session),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(woken, [parent, second]);
+}
+
+#[test]
+fn waits_at_start_are_asked_of_orchestrators_only() {
+    // Only stored records give a session that is no orchestrator a child.
+    let dir = crate::app::test_support::project_dir(&["api", "web"]);
+    let project = crate::testing::discovered(dir.path());
+    let plain = crate::app::test_support::stored_session(&project, "plain", 1);
+    let mut child = crate::app::test_support::stored_session(&project, "child", 2);
+    child.role = Role::Child {
+        parent: plain.id.clone(),
+    };
+    child.scope = Scope::Repository(repository("api"));
+    child.status = Status::WaitingForYou;
+    child.question = Some(crate::ids::QuestionId::new());
+    let store = crate::app::test_support::store_with(&project, &[plain, child.clone()]);
+    let backend = crate::testing::RecordingBackend::new();
+    let (mut app, log) = crate::app::test_support::logging_app_on(&store, &backend);
+
+    app.report_waiting_at_start().unwrap();
+
+    assert!(log.take().is_empty());
+    assert!(backend.calls().is_empty());
+}
