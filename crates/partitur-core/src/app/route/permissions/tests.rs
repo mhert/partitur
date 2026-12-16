@@ -443,6 +443,50 @@ fn auto_allow_turned_on_while_resolving_is_read_when_the_answer_comes() {
 }
 
 #[test]
+fn a_read_in_the_orchestrators_own_worktree_is_asked_and_one_in_its_childs_is_not() {
+    let (mut family, worktree) = mid_turn();
+    let parent = family.parent.clone();
+    let own = family.dir.path().join("parent-wt");
+    fs::create_dir_all(own.join("src")).unwrap();
+    fs::write(own.join("src/main.rs"), "x").unwrap();
+    let fixture = &mut family.fixture;
+    fixture
+        .app
+        .change_session(parent.clone(), |made| {
+            made.workspace = Workspace::Worktree {
+                branch: "feat/own".into(),
+                base: "main".into(),
+                fetched: false,
+                path: own.clone(),
+            };
+        })
+        .unwrap();
+
+    send(
+        fixture,
+        &parent,
+        request_at(ToolKind::Read, &[own.join("src/main.rs")]),
+    );
+    answer_files(fixture);
+
+    assert!(responses(fixture).is_empty());
+    assert!(fixture.app.standing().waits(&parent).permission);
+    fixture
+        .app
+        .answer_permission(parent.clone(), PermissionId(1), None)
+        .unwrap();
+
+    send(
+        fixture,
+        &parent,
+        request_at(ToolKind::Read, &[worktree.join("src/main.rs")]),
+    );
+    answer_files(fixture);
+
+    assert_eq!(responses(fixture).last(), Some(&allowed(&parent)));
+}
+
+#[test]
 fn a_read_in_a_worktree_without_an_allowing_option_is_asked() {
     let (mut family, worktree) = mid_turn();
     let parent = family.parent.clone();

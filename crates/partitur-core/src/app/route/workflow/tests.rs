@@ -270,6 +270,27 @@ fn reports_from_unknown_or_deleted_sessions_are_refused_and_record_nothing() {
 }
 
 #[test]
+fn a_workflow_without_an_open_gate_loads_idle() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = repository_session(&mut fixture);
+    fixture
+        .app
+        .record_workflow(&session, superpowers(design_gate()))
+        .unwrap();
+    fixture
+        .app
+        .record_workflow(&session, closed(DESIGN, GateCloser::Approve))
+        .unwrap();
+    assert!(saved_view(&fixture, &session).unwrap().gate.is_none());
+    assert_eq!(status_of(&fixture, &session), Status::Idle);
+
+    let restarted = app_on(&fixture.store, &fixture.backend);
+
+    assert!(restarted.session(&session).unwrap().workflow.is_some());
+    assert_eq!(restarted.session(&session).unwrap().status, Status::Idle);
+}
+
+#[test]
 fn a_view_behind_its_history_is_rebuilt_when_the_transcript_loads() {
     let mut fixture = fixture(&["api", "web"]);
     let session = repository_session(&mut fixture);

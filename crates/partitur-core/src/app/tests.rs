@@ -16,7 +16,8 @@ use crate::app::test_support::select;
 use crate::app::test_support::{
     Family, Fixture, app_on, backend_id, backends_a_and_b, call_propose, closed, family, fixture,
     fixture_on, fixture_with, new_session_request, next_git_id, only_request, project_dir, prompts,
-    rejected, saved, send, settle_store, store_with, stored_session, tree_node, two_children,
+    rejected, saved, send, settle_store, store_with, stored_session, tree_node, try_load_on,
+    try_load_unmarked_on, two_children,
 };
 use crate::app::test_support::{answer_files, disk_chain, disk_preamble};
 use crate::archive::Archived;
@@ -191,6 +192,110 @@ fn a_load_that_finds_nothing_left_in_a_turn_saves_nothing() {
     assert_eq!(
         store.load_sessions(project.id.clone()).unwrap()[0].status,
         Status::Done
+    );
+}
+
+#[test]
+fn a_load_fails_when_a_waiting_session_without_marks_has_unreadable_records() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let mut waiting = stored_session(&project, "waiting", 1);
+    waiting.status = Status::WaitingForYou;
+    let mut marked = stored_session(&project, "marked", 2);
+    marked.status = Status::WaitingForYou;
+    marked.history = Some(HistoryMarks::default());
+    let store = store_with(&project, &[marked.clone()]);
+    store.set_corrupt_updates(true);
+
+    // The marks answer, so no record is read and nothing is left in a turn.
+    let loaded = try_load_on(&store).unwrap();
+
+    assert_eq!(session_status(&loaded, &marked.id), Status::Idle);
+    assert_eq!(store.update_loads(), 0);
+    drop(loaded);
+
+    let store = store_with(&project, &[waiting.clone()]);
+    store.set_corrupt_updates(true);
+    let saves = store.session_saves(&project.id);
+
+    let failed = try_load_on(&store);
+
+    assert!(matches!(
+        failed,
+        Err(AppError::Store(StoreError::Corrupt { .. }))
+    ));
+    assert_eq!(store.update_loads(), 1);
+    assert_eq!(store.session_saves(&project.id), saves);
+    assert_eq!(
+        saved(&store, &project.id, &waiting.id).status,
+        Status::WaitingForYou
+    );
+}
+
+#[test]
+fn a_waiting_session_without_marks_is_left_in_a_turn_by_its_stored_records() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let mut asked = stored_session(&project, "asked", 1);
+    asked.status = Status::WaitingForYou;
+    let mut answered = stored_session(&project, "answered", 2);
+    answered.status = Status::WaitingForYou;
+    let mut silent = stored_session(&project, "silent", 3);
+    silent.status = Status::WaitingForYou;
+    let store = store_with(&project, &[asked.clone(), answered.clone(), silent.clone()]);
+    let request = permission(1, &[("allow", PermissionKind::AllowOnce)]);
+    for (session, records) in [
+        (&asked, vec![TranscriptRecord::from(request.clone())]),
+        (
+            &answered,
+            vec![
+                TranscriptRecord::from(request),
+                TranscriptRecord::PermissionAnswered {
+                    id: PermissionId(1),
+                    option: None,
+                },
+            ],
+        ),
+        (&silent, Vec::new()),
+    ] {
+        for record in &records {
+            store
+                .append_record(project.id.clone(), session.id.clone(), record)
+                .unwrap();
+        }
+    }
+    // The store keeps no marks, so the records say what they would.
+    let loaded = try_load_unmarked_on(&store).unwrap();
+
+    assert_eq!(session_status(&loaded, &asked.id), Status::Interrupted);
+    assert_eq!(session_status(&loaded, &answered.id), Status::Idle);
+    assert_eq!(session_status(&loaded, &silent.id), Status::Idle);
+    assert_eq!(store.update_loads(), 3);
+}
+
+#[test]
+fn a_load_that_cannot_note_the_interruption_saves_nothing() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let mut running = stored_session(&project, "running", 1);
+    running.status = Status::Running;
+    let store = store_with(&project, &[running.clone()]);
+    let saves = store.session_saves(&project.id);
+    store.fail_next_append();
+
+    let failed = try_load_on(&store);
+
+    assert!(matches!(failed, Err(AppError::Store(_))));
+    assert_eq!(store.session_saves(&project.id), saves);
+    assert_eq!(
+        saved(&store, &project.id, &running.id).status,
+        Status::Running
+    );
+    assert!(
+        store
+            .load_records(project.id.clone(), running.id.clone())
+            .unwrap()
+            .is_empty()
     );
 }
 
@@ -1902,6 +2007,53 @@ fn a_relative_root_is_stored_canonical() {
     assert_eq!(saved[0].root, canonical);
     assert_eq!(saved[0].repositories[0].path, canonical.join("api"));
     assert_eq!(fixture.open(&canonical.join(".")), project);
+}
+
+#[test]
+fn closing_a_project_stops_no_session_that_is_not_in_a_turn() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let stored: Vec<Session> = [Status::Idle, Status::Interrupted, Status::Running]
+        .into_iter()
+        .enumerate()
+        .map(|(index, status)| {
+            let mut session = stored_session(&project, &format!("{status:?}"), index as u64);
+            session.status = status;
+            session
+        })
+        .collect();
+    let mut fixture = fixture_with(store_with(&project, &stored));
+    // The one left running was interrupted by the start, so none of them is in a turn.
+    assert!(
+        stored
+            .iter()
+            .all(|session| session_status(&fixture.app, &session.id) != Status::Running)
+    );
+    let before = fixture.backend.calls().len();
+
+    fixture.app.close_project(project.id.clone()).unwrap();
+
+    assert_eq!(fixture.backend.calls().len(), before);
+    assert!(fixture.app.tree().projects.is_empty());
+}
+
+#[test]
+fn closing_a_project_stops_no_done_or_failed_session() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let (project, done) = done_session(&mut fixture, &dir);
+    let failed = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+    fixture.app.submit_prompt("go").unwrap();
+    answer_files(&mut fixture);
+    send(&mut fixture, &failed, AgentUpdate::Failed("broke".into()));
+    assert_eq!(session_status(&fixture.app, &done), Status::Done);
+    assert_eq!(session_status(&fixture.app, &failed), Status::Failed);
+    let before = fixture.backend.calls().len();
+
+    fixture.app.close_project(project).unwrap();
+
+    assert_eq!(fixture.backend.calls().len(), before);
+    assert!(fixture.app.tree().projects.is_empty());
 }
 
 #[test]
@@ -8243,6 +8395,53 @@ fn a_parent_with_a_child_running_background_tasks_shows_running() {
 }
 
 #[test]
+fn a_summary_shows_only_a_done_session_as_running_for_a_member_below_at_work() {
+    let (_dir, mut fixture, project, child) = ended_with_background(1);
+    let parent = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+    fixture
+        .app
+        .sessions
+        .update(&child, |found| {
+            found.role = Role::Child {
+                parent: parent.clone(),
+            };
+        })
+        .unwrap();
+
+    for (own, shown) in [
+        (Status::Idle, Status::Idle),
+        (Status::Running, Status::Running),
+        (Status::WaitingForYou, Status::WaitingForYou),
+        (Status::Failed, Status::Failed),
+        (Status::Interrupted, Status::Interrupted),
+        (Status::Done, Status::Running),
+    ] {
+        fixture
+            .app
+            .sessions
+            .update(&parent, |found| found.status = own)
+            .unwrap();
+
+        let summary = fixture.app.archive_summary(&parent).unwrap();
+
+        assert_eq!(summary.status, shown, "{own:?}");
+        assert!(summary.stops, "{own:?}");
+    }
+}
+
+#[test]
+fn a_done_session_with_background_tasks_of_its_own_shows_done_and_stops_them() {
+    let (_dir, fixture, _project, session) = ended_with_background(1);
+
+    let summary = fixture.app.archive_summary(&session).unwrap();
+
+    assert_eq!(summary.status, Status::Done);
+    assert_eq!(summary.children, 0);
+    assert_eq!(summary.background, 1);
+    assert!(summary.stops);
+}
+
+#[test]
 fn a_session_takes_prompts_while_its_background_tasks_run() {
     let (_dir, mut fixture, _project, session) = ended_with_background(1);
     fixture.app.submit_prompt("more").unwrap();
@@ -8874,6 +9073,28 @@ fn restoring_the_shown_session_checks_it_again() {
         git_card(&fixture).live,
         crate::LiveGit::Read { .. }
     ));
+}
+
+#[test]
+fn restoring_a_session_outside_the_shown_family_does_not_check_the_shown_one() {
+    let (mut fixture, dir, shown) = repository_session_with(feat_x_worktree);
+    let root = dir.path();
+    fixture.git.add_repository(
+        root.join("api"),
+        api_repo(root, on("main"), Some(on("feat/x"))),
+    );
+    let project = fixture.app.session(&shown).unwrap().project.clone();
+    let other = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+    fixture.app.archive(other.clone()).unwrap();
+    select(&mut fixture.app, &fixture.store, shown);
+    fixture.app.set_env_open(true);
+    answer_git(&mut fixture);
+    assert_eq!(fixture.git.waiting(), 0);
+
+    fixture.app.restore(other.clone()).unwrap();
+
+    assert_eq!(archived(&fixture.app, &other), None);
+    assert_eq!(fixture.git.waiting(), 0);
 }
 
 #[test]

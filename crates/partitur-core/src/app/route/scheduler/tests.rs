@@ -1117,6 +1117,69 @@ fn a_child_cannot_be_archived_or_restored_alone() {
 }
 
 #[test]
+fn a_child_is_refused_as_a_child_before_its_archive_mark_is_looked_at() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+
+    assert!(matches!(
+        fixture.app.restore(child.clone()),
+        Err(AppError::ArchiveChild(id)) if id == child
+    ));
+    assert!(matches!(
+        fixture.app.archive_summary(&child),
+        Err(AppError::ArchiveChild(id)) if id == child
+    ));
+
+    fixture.app.archive(parent).unwrap();
+
+    assert!(matches!(
+        fixture.app.archive(child.clone()),
+        Err(AppError::ArchiveChild(id)) if id == child
+    ));
+    assert!(matches!(
+        fixture.app.archive_summary(&child),
+        Err(AppError::ArchiveChild(id)) if id == child
+    ));
+    assert!(matches!(
+        fixture.app.delete(child.clone(), &[]),
+        Err(AppError::DeleteChild(id)) if id == child
+    ));
+    assert!(matches!(
+        fixture.app.delete_summary(&child),
+        Err(AppError::DeleteChild(id)) if id == child
+    ));
+}
+
+#[test]
+fn refusing_the_summary_of_a_child_reads_nothing_from_git() {
+    let Family {
+        mut fixture, child, ..
+    } = family();
+    let worktree = std::path::PathBuf::from("/wt/api-endpoint");
+    fixture
+        .app
+        .change_session(child.clone(), |made| {
+            made.workspace = crate::session::Workspace::Worktree {
+                branch: "feat/x".into(),
+                base: "main".into(),
+                fetched: false,
+                path: worktree.clone(),
+            };
+        })
+        .unwrap();
+
+    let refused = fixture.app.delete_summary(&child);
+
+    assert!(matches!(refused, Err(AppError::DeleteChild(id)) if id == child));
+    assert!(fixture.git.calls().is_empty());
+    assert_eq!(fixture.git.waiting(), 0);
+}
+
+#[test]
 fn a_child_result_waits_while_its_orchestrator_is_archived() {
     let Family {
         mut fixture,
@@ -1137,6 +1200,40 @@ fn a_child_result_waits_while_its_orchestrator_is_archived() {
     assert!(prompts(&fixture.backend, &parent).is_empty());
     assert_eq!(deferred(&fixture.app, &parent), 1);
     assert_eq!(status(&fixture.app, &parent), Status::Idle);
+}
+
+#[test]
+fn restoring_the_shown_session_checks_the_env_card_before_the_results_that_waited_go_out() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    fixture
+        .app
+        .change_session(parent.clone(), |shown| {
+            shown.scope = Scope::Repository(repository("api"));
+        })
+        .unwrap();
+    orchestrate(&mut fixture, &child);
+    send(&mut fixture, &child, AgentUpdate::AgentText("half".into()));
+    fixture.app.archive(parent.clone()).unwrap();
+    send(
+        &mut fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::Cancelled),
+    );
+    assert_eq!(deferred(&fixture.app, &parent), 1);
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    fixture.app.set_env_open(true);
+    assert_eq!(fixture.git.waiting(), 0);
+    fixture.backend.fail_next_call();
+
+    let refused = fixture.app.restore(parent);
+
+    assert!(matches!(refused, Err(AppError::Backend(_))));
+    assert_eq!(fixture.git.waiting(), 1);
 }
 
 #[test]

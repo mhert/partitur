@@ -1404,6 +1404,24 @@ mod deciding {
     }
 
     #[test]
+    fn a_review_state_without_an_open_review_loads_idle() {
+        let mut family = family();
+        let session = family.child.clone();
+        family
+            .fixture
+            .app
+            .change_session(session.clone(), |started| {
+                started.review_state = Some(ReviewState::started("abc".into()));
+            })
+            .unwrap();
+
+        let restarted = app_on(&family.fixture.store, &family.fixture.backend);
+
+        assert!(restarted.session(&session).unwrap().review_state.is_some());
+        assert_eq!(status(&restarted, &session), Status::Idle);
+    }
+
+    #[test]
     fn next_gate_takes_the_review_requested_first() {
         let mut family = family();
         family.fixture.clock.set(100);

@@ -270,6 +270,133 @@ pub(crate) fn app_and_files_on(
     (guarded(app, store), files)
 }
 
+/// What loading an app over `store` answers, for a test of a load that may fail.
+pub(crate) fn try_load_on(store: &MemoryStore) -> Result<App, AppError> {
+    let (backends, default) = single_claude();
+    App::load(
+        Box::new(RecordingBackend::new()),
+        Box::new(store.clone()),
+        Box::new(store.clone()),
+        Box::new(MemoryGit::new()),
+        Box::new(MemoryFiles::on_disk().with_settings_from(store.clone())),
+        backends,
+        default,
+        GlobalSettings::default(),
+        Box::new(FixedClock::default()),
+    )
+}
+
+/// A store over `MemoryStore` whose saved lists keep no history marks, as a store that could
+/// not fill them in leaves them.
+pub(crate) struct Unmarked(pub(crate) MemoryStore);
+
+impl crate::store::Store for Unmarked {
+    fn load_projects(&self) -> Result<Vec<Project>, crate::store::StoreError> {
+        self.0.load_projects()
+    }
+
+    fn save_projects(&self, projects: &[Project]) -> Result<(), crate::store::StoreError> {
+        self.0.save_projects(projects)
+    }
+
+    fn load_sessions(&self, project: ProjectId) -> Result<Vec<Session>, crate::store::StoreError> {
+        let mut sessions = self.0.load_sessions(project)?;
+        for session in &mut sessions {
+            session.history = None;
+        }
+        Ok(sessions)
+    }
+
+    fn save_sessions(
+        &self,
+        project: ProjectId,
+        sessions: &[Session],
+    ) -> Result<(), crate::store::StoreError> {
+        self.0.save_sessions(project, sessions)
+    }
+
+    fn append_record(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+        record: &crate::record::TranscriptRecord,
+    ) -> Result<(), crate::store::StoreError> {
+        self.0.append_record(project, session, record)
+    }
+
+    fn load_records(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+    ) -> Result<Vec<crate::record::TranscriptRecord>, crate::store::StoreError> {
+        self.0.load_records(project, session)
+    }
+
+    fn delete_records(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+    ) -> Result<(), crate::store::StoreError> {
+        self.0.delete_records(project, session)
+    }
+
+    fn attachment_dir(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+    ) -> Result<PathBuf, crate::store::StoreError> {
+        self.0.attachment_dir(project, session)
+    }
+
+    fn load_settings(
+        &self,
+        project: ProjectId,
+    ) -> Result<crate::settings::ProjectSettings, crate::store::StoreError> {
+        self.0.load_settings(project)
+    }
+
+    fn load_dismissed_update(&self) -> Result<Option<String>, crate::store::StoreError> {
+        self.0.load_dismissed_update()
+    }
+
+    fn save_dismissed_update(&self, version: &str) -> Result<(), crate::store::StoreError> {
+        self.0.save_dismissed_update(version)
+    }
+
+    fn load_prompt_draft(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+    ) -> Result<crate::prompt_draft::PromptDraft, crate::store::StoreError> {
+        self.0.load_prompt_draft(project, session)
+    }
+
+    fn save_prompt_draft(
+        &self,
+        project: ProjectId,
+        session: SessionId,
+        draft: &crate::prompt_draft::PromptDraft,
+    ) -> Result<(), crate::store::StoreError> {
+        self.0.save_prompt_draft(project, session, draft)
+    }
+}
+
+/// What loading an app over the saved lists of `store` without their history marks answers.
+pub(crate) fn try_load_unmarked_on(store: &MemoryStore) -> Result<App, AppError> {
+    let (backends, default) = single_claude();
+    App::load(
+        Box::new(RecordingBackend::new()),
+        Box::new(Unmarked(store.clone())),
+        Box::new(store.clone()),
+        Box::new(MemoryGit::new()),
+        Box::new(MemoryFiles::on_disk().with_settings_from(store.clone())),
+        backends,
+        default,
+        GlobalSettings::default(),
+        Box::new(FixedClock::default()),
+    )
+}
+
 pub(crate) fn backend_id(name: &str) -> BackendId {
     BackendId::try_from(name).unwrap()
 }
