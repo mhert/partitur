@@ -68,7 +68,10 @@
 //!    `Sessions`; a function of one record changes that record and nothing else.
 //!    `family` holds pure functions over a session and the session list: whether an action
 //!    may be done to a family, which of its members are at work, told the background tasks by
-//!    a closure, and which sessions closing a project stops.
+//!    a closure, and which sessions closing a project stops. `turns` tells the status of a
+//!    turn the agent starts and what the end of a turn leaves (`turn_end`); `permissions`
+//!    tells whose paths wait for the files port (`path_check`) and what the last answered
+//!    request and a closed connection leave (`after_last_answer`, `after_close`), two rules.
 //!
 //! The projects, the sessions of every project, the sessions deleted in this process and the
 //! current session are one component, `Sessions`, a repository. It keeps the projects and the
@@ -182,9 +185,7 @@ use crate::ids::{
 use crate::instructions::{SkippedInstruction, inject};
 use crate::link_opener::LinkOpener;
 use crate::notifier::{NoNotifier, Notifier};
-use crate::orchestrator::{
-    PathCheck, PathDecision, children_started_prompt, is_orchestrator, preamble,
-};
+use crate::orchestrator::{PathDecision, children_started_prompt, is_orchestrator, preamble};
 use crate::peers::{session_started_prompt, sibling_note};
 use crate::project::Project;
 use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
@@ -262,13 +263,17 @@ pub use lookups::FilesAnswers;
 use notice_standing::NoticeQuery;
 pub use notices::NotifierOutcome;
 use notices::SessionNotices;
-use permissions::{PermissionCall, Permissions, Verdict, allowing_option, own_tool, verdict};
+use permissions::{
+    AfterClose, PermissionCall, Permissions, Verdict, after_close, after_last_answer,
+    allowing_option, own_tool, path_check, verdict,
+};
 use requests::{Request, Requests};
 pub use reviews::{REVIEW_APPROVED, REVIEW_CHANGES_PREFIX};
 pub use route::resume::RESUME_PROMPT;
 use splits::Approving;
 pub use splits::{Approval, ChildChoice};
 use standing::Standing;
+use turns::{started_status, turn_end};
 use updates::UpdateCheck;
 use workspace::{Planned, workspace_of};
 pub use workspaces::Cleanup;
@@ -1350,12 +1355,7 @@ impl App {
         self.heal_marks(&project, id, updates);
         let mut transcript = Transcript::from_updates(updates);
         self.refresh_workflow(id, &transcript, updates)?;
-        let waiting = self.permissions.of(id);
-        let stale: Vec<PermissionId> = transcript
-            .unanswered_permissions()
-            .filter(|permission| !waiting.iter().any(|(waiting, _)| waiting == permission))
-            .collect();
-        for permission in stale {
+        for permission in self.permissions.stale_in(id, &transcript) {
             let lapsed = TranscriptRecord::PermissionAnswered {
                 id: permission,
                 option: None,
@@ -1848,30 +1848,26 @@ impl App {
             return Ok(None);
         }
         let restored = self.restored_status(&session)?;
-        self.set_status(session.clone(), restored.unwrap_or(Status::Running))?;
-        if restored.is_some() {
+        let after = after_last_answer(restored, self.turns.was_stopped(&session));
+        self.set_status(session.clone(), after.status)?;
+        if after.apply_pending {
             // The turn these requests outlasted is over now: its pending settings apply
             // before the next deferred prompt goes out.
             self.apply_pending(&session)?;
         }
-        Ok((restored.is_some() && !self.turns.was_stopped(&session)).then_some(session))
+        Ok(after.deliver.then_some(session))
     }
 
     /// Takes the status the session returns to once none of its permission requests waits,
-    /// `None` when they belong to a running turn. A remembered [`Done`](Status::Done) or
-    /// [`WaitingForYou`](Status::WaitingForYou) is read again as the end of a turn reads it,
-    /// so a proposal, gate or question opened or closed while the requests waited counts.
+    /// `None` when they belong to a running turn, before anything is asked of the session. A
+    /// remembered status is [read again](crate::app::Standing::reread) as the end of a turn
+    /// reads it, so a proposal, gate or question opened or closed while the requests waited
+    /// counts.
     fn restored_status(&mut self, session: &SessionId) -> Result<Option<Status>, AppError> {
         let Some(remembered) = self.permissions.returned(session) else {
             return Ok(None);
         };
-        Ok(Some(match remembered {
-            Status::Done | Status::WaitingForYou if self.waits_for_you(session)? => {
-                Status::WaitingForYou
-            }
-            Status::Done | Status::WaitingForYou => Status::Done,
-            other => other,
-        }))
+        self.standing().reread(session, remembered).map(Some)
     }
 
     /// [`Standing::waits_for_you`](crate::app::Standing::waits_for_you).
@@ -2654,7 +2650,7 @@ impl App {
                 if !self.is_attached(&session)? {
                     return Ok(());
                 }
-                if update == AgentUpdate::TurnStarted && self.turn_open(&session)? {
+                if self.standing().ignores(&session, &update)? {
                     return Ok(());
                 }
                 if let AgentUpdate::Title(title) = update {
@@ -3051,21 +3047,23 @@ impl App {
         self.lapse_permissions(id)?;
         let notice = format!("connection to the agent closed: {error}");
         self.apply_update(id, &TranscriptRecord::Notice(notice.clone()))?;
-        if !turn_open {
-            let Some(status) = restored else {
-                return Ok(());
-            };
-            self.set_status(id.clone(), status)?;
-            // The turn the requests outlasted is over: its pending settings apply onto the
-            // record before the next deferred prompt goes out.
-            self.apply_pending(id)?;
-            if self.turns.was_stopped(id) {
-                return Ok(());
+        match after_close(turn_open, restored, self.turns.was_stopped(id)) {
+            AfterClose::Unchanged => Ok(()),
+            AfterClose::Restored { status, deliver } => {
+                self.set_status(id.clone(), status)?;
+                // The turn the requests outlasted is over: its pending settings apply onto
+                // the record before the next deferred prompt goes out.
+                self.apply_pending(id)?;
+                if !deliver {
+                    return Ok(());
+                }
+                self.deliver_next(id)
             }
-            return self.deliver_next(id);
+            AfterClose::TurnFails => {
+                self.set_status(id.clone(), Status::Failed)?;
+                self.settle_turn(id, ChildOutcome::Failed(notice), true)
+            }
         }
-        self.set_status(id.clone(), Status::Failed)?;
-        self.settle_turn(id, ChildOutcome::Failed(notice), true)
     }
 
     /// Fails a session whose backend session could not be created: its waiting prompts are
@@ -3221,11 +3219,7 @@ impl App {
             TranscriptRecord::TurnStarted => {
                 self.turns.started(session, TurnOrigin::Agent);
                 self.permissions.turn_started(session);
-                let status = if self.permissions.any_of(session) {
-                    Status::WaitingForYou
-                } else {
-                    Status::Running
-                };
+                let status = started_status(self.permissions.any_of(session));
                 self.set_status(session.clone(), status)
             }
             TranscriptRecord::TurnEnded(reason) => {
@@ -3266,17 +3260,9 @@ impl App {
         }
         let found = self.session(session)?;
         let orchestrator = found.role.is_orchestrator();
-        if orchestrator {
-            let check = PathCheck::new(
-                call.kind,
-                &call.locations,
-                &found.cwd,
-                &self.child_worktrees(session),
-            );
-            if check.needs_facts() {
-                self.resolve_paths(session, permission, call, options, check);
-                return Ok(());
-            }
+        if let Some(check) = path_check(found, &call, &self.child_worktrees(session)) {
+            self.resolve_paths(session, permission, call, options, check);
+            return Ok(());
         }
         let decision = PathDecision::default();
         self.permission_decided(session, permission, &call, options, orchestrator, decision)
@@ -3346,17 +3332,18 @@ impl App {
     /// them, since the agent can no longer receive answers; a cancel the backend refuses
     /// lapses as well. After a cancelled turn, settling a request that comes later sends no
     /// deferred prompt either.
+    ///
+    /// `status` is [`Done`](Status::Done) or [`Failed`](Status::Failed). It is
+    /// [read again](crate::app::Standing::reread) first, which makes a `Done` wait for you as
+    /// above and leaves a `Failed` as it is; what the end leaves then is
+    /// [`turn_end`]'s.
     fn end_turn(
         &mut self,
         session: &SessionId,
         status: Status,
         outcome: ChildOutcome,
     ) -> Result<(), AppError> {
-        let status = if status == Status::Done && self.waits_for_you(session)? {
-            Status::WaitingForYou
-        } else {
-            status
-        };
+        let status = self.standing().reread(session, status)?;
         match outcome {
             ChildOutcome::Ended(StopReason::Cancelled) => {
                 for (permission, _) in self.permissions.of(session) {
@@ -3368,22 +3355,17 @@ impl App {
             ChildOutcome::Ended(_) => {}
             ChildOutcome::Failed(_) => self.lapse_permissions(session)?,
         }
-        let waiting = self.permissions.any_of(session);
-        let shown = if waiting {
-            self.permissions.outlast(session, status);
-            Status::WaitingForYou
-        } else {
-            status
-        };
-        self.set_status(session.clone(), shown)?;
-        let stopped = outcome == ChildOutcome::Ended(StopReason::Cancelled);
-        if stopped {
+        let end = turn_end(status, &outcome, self.permissions.any_of(session));
+        if let Some(returned) = end.outlast {
+            self.permissions.outlast(session, returned);
+        }
+        self.set_status(session.clone(), end.shown)?;
+        if end.stopped {
             self.turns.stopped(session);
         } else {
             self.turns.ended_otherwise(session);
         }
-        let drain = !waiting && !stopped;
-        self.settle_turn(session, outcome, drain)
+        self.settle_turn(session, outcome, end.drain)
     }
 
     /// Settles the session's waiting permission requests as cancelled, in the transcript and
@@ -3932,12 +3914,7 @@ impl App {
         let ids = (session, proposal);
         self.undecided.decided(&ids.0, &ids.1);
         let (session, _) = ids;
-        let waits = self.standing().waits(&session);
-        let waited_for_proposals = self.session(&session)?.status == Status::WaitingForYou
-            && !waits.permission
-            && !waits.proposal
-            && !waits.gate;
-        if waited_for_proposals {
+        if self.standing().waited_only_for_proposals(&session)? {
             self.set_status(session.clone(), Status::Idle)?;
         }
         if !self.deliver(&session, Generated::Wake(wake))? && !self.in_turn(&session)? {

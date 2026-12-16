@@ -1672,3 +1672,185 @@ fn waits_only_for_stale_gate_answers_unknown_session_only_when_the_rebuilt_view_
             .unwrap()
     );
 }
+
+#[test]
+fn a_done_or_waiting_status_is_reread_as_waiting_while_anything_but_a_request_waits() {
+    for status in [Status::Done, Status::WaitingForYou] {
+        for hold in HOLDS {
+            let mut world = World::default();
+            let session = world.add(Status::Idle);
+            world.hold(&session, hold);
+
+            let expected = if matches!(hold, Hold::Permission) {
+                Status::Done
+            } else {
+                Status::WaitingForYou
+            };
+            assert_eq!(
+                world.standing().reread(&session, status).unwrap(),
+                expected,
+                "{status:?} {hold:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_done_or_waiting_status_is_reread_as_done_when_nothing_waits() {
+    for status in [Status::Done, Status::WaitingForYou] {
+        let mut world = World::default();
+        let session = world.add(Status::Idle);
+
+        assert_eq!(
+            world.standing().reread(&session, status).unwrap(),
+            Status::Done,
+            "{status:?}"
+        );
+    }
+}
+
+#[test]
+fn any_other_status_is_reread_as_itself_whatever_waits() {
+    for status in [
+        Status::Idle,
+        Status::Running,
+        Status::Interrupted,
+        Status::Failed,
+    ] {
+        for hold in HOLDS {
+            let mut world = World::default();
+            let session = world.add(Status::Idle);
+            world.hold(&session, hold);
+
+            assert_eq!(
+                world.standing().reread(&session, status).unwrap(),
+                status,
+                "{status:?} {hold:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reread_asks_about_an_unknown_session_only_for_a_done_or_waiting_status() {
+    let world = World::default();
+    let unknown = SessionId::new();
+
+    for status in [Status::Done, Status::WaitingForYou] {
+        assert!(matches!(
+            world.standing().reread(&unknown, status),
+            Err(AppError::UnknownSession(id)) if id == unknown
+        ));
+    }
+    assert_eq!(
+        world.standing().reread(&unknown, Status::Failed).unwrap(),
+        Status::Failed
+    );
+}
+
+#[test]
+fn a_turn_started_signal_inside_an_open_turn_is_ignored() {
+    let mut world = World::default();
+    let session = world.add(Status::Running);
+
+    assert!(
+        world
+            .standing()
+            .ignores(&session, &AgentUpdate::TurnStarted)
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_turn_started_signal_outside_an_open_turn_is_taken() {
+    let mut world = World::default();
+    let done = world.add(Status::Done);
+    let outlasted = world.add(Status::WaitingForYou);
+    world.hold(&outlasted, Hold::Permission);
+    world.permissions.outlast(&outlasted, Status::Done);
+
+    for session in [done, outlasted] {
+        assert!(
+            !world
+                .standing()
+                .ignores(&session, &AgentUpdate::TurnStarted)
+                .unwrap()
+        );
+    }
+}
+
+#[test]
+fn any_other_update_inside_an_open_turn_is_taken() {
+    let mut world = World::default();
+    let session = world.add(Status::Running);
+
+    assert!(
+        !world
+            .standing()
+            .ignores(&session, &AgentUpdate::AgentText("hi".into()))
+            .unwrap()
+    );
+}
+
+#[test]
+fn ignores_asks_about_an_unknown_session_only_for_a_turn_started_signal() {
+    let world = World::default();
+    let unknown = SessionId::new();
+
+    assert!(matches!(
+        world.standing().ignores(&unknown, &AgentUpdate::TurnStarted),
+        Err(AppError::UnknownSession(id)) if id == unknown
+    ));
+    assert!(
+        !world
+            .standing()
+            .ignores(&unknown, &AgentUpdate::AgentText("hi".into()))
+            .unwrap()
+    );
+}
+
+#[test]
+fn only_a_session_waiting_for_you_waited_only_for_proposals() {
+    for status in STATUSES {
+        let mut world = World::default();
+        let session = world.add(status);
+
+        assert_eq!(
+            world
+                .standing()
+                .waited_only_for_proposals(&session)
+                .unwrap(),
+            status == Status::WaitingForYou,
+            "{status:?}"
+        );
+    }
+}
+
+#[test]
+fn a_gate_another_proposal_or_a_permission_request_is_more_than_the_decided_proposals() {
+    for hold in HOLDS {
+        let mut world = World::default();
+        let session = world.add(Status::WaitingForYou);
+        world.hold(&session, hold);
+
+        assert_eq!(
+            world
+                .standing()
+                .waited_only_for_proposals(&session)
+                .unwrap(),
+            matches!(hold, Hold::Question | Hold::Review),
+            "{hold:?}"
+        );
+    }
+}
+
+#[test]
+fn waited_only_for_proposals_answers_unknown_session_for_an_unknown_one() {
+    let world = World::default();
+    let unknown = SessionId::new();
+
+    assert!(matches!(
+        world.standing().waited_only_for_proposals(&unknown),
+        Err(AppError::UnknownSession(id)) if id == unknown
+    ));
+}

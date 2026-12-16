@@ -3,8 +3,13 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::app::test_support::stored_session;
 use crate::backend::{PermissionKind, ToolKind};
 use crate::files::FilesQuery;
+use crate::ids::{ProjectId, ToolCallId};
+use crate::project::Project;
+use crate::record::TranscriptRecord;
+use crate::session::{Fold, Role};
 
 /// An option `id` of `kind`.
 fn option(id: &str, kind: PermissionKind) -> PermissionOption {
@@ -613,5 +618,251 @@ fn allowing_prefers_once_and_rejecting_prefers_once() {
     assert_eq!(
         rejecting_option(&[option("never", PermissionKind::RejectAlways)]),
         Some(PermissionOptionId::new("never"))
+    );
+}
+
+/// A transcript in which the requests `ids` were asked, in this order, and `answered` were
+/// answered.
+fn asked_in(ids: &[u64], answered: &[u64]) -> Transcript {
+    let mut records: Vec<TranscriptRecord> = ids
+        .iter()
+        .map(|id| TranscriptRecord::PermissionRequested {
+            id: PermissionId(*id),
+            tool_call_id: ToolCallId::new(format!("t-{id}")),
+            title: "Edit a.rs".into(),
+            kind: ToolKind::Edit,
+            options: options(),
+            name: None,
+            locations: Vec::new(),
+            partitur_tool: false,
+        })
+        .collect();
+    records.extend(
+        answered
+            .iter()
+            .map(|id| TranscriptRecord::PermissionAnswered {
+                id: PermissionId(*id),
+                option: None,
+            }),
+    );
+    Transcript::from_updates(&records)
+}
+
+#[test]
+fn every_unanswered_request_nobody_waits_on_is_stale_in_the_order_it_was_asked() {
+    let permissions = Permissions::default();
+    let session = SessionId::new();
+
+    assert_eq!(
+        permissions.stale_in(&session, &asked_in(&[3, 1, 2], &[])),
+        vec![PermissionId(3), PermissionId(1), PermissionId(2)]
+    );
+}
+
+#[test]
+fn a_request_the_session_still_waits_on_is_not_stale() {
+    let mut permissions = Permissions::default();
+    let session = SessionId::new();
+    permissions.held(&session, PermissionId(2), options());
+
+    assert_eq!(
+        permissions.stale_in(&session, &asked_in(&[1, 2, 3], &[])),
+        vec![PermissionId(1), PermissionId(3)]
+    );
+}
+
+#[test]
+fn a_request_another_session_waits_on_under_the_same_id_is_stale() {
+    let mut permissions = Permissions::default();
+    let (session, other) = (SessionId::new(), SessionId::new());
+    permissions.held(&other, PermissionId(1), options());
+
+    assert_eq!(
+        permissions.stale_in(&session, &asked_in(&[1], &[])),
+        vec![PermissionId(1)]
+    );
+}
+
+#[test]
+fn an_answered_request_is_not_stale() {
+    let permissions = Permissions::default();
+    let session = SessionId::new();
+
+    assert_eq!(
+        permissions.stale_in(&session, &asked_in(&[1, 2], &[1])),
+        vec![PermissionId(2)]
+    );
+}
+
+/// A session working in `/work` with `role`.
+fn session_with(role: Role) -> Session {
+    let project = Project {
+        id: ProjectId::new(),
+        root: PathBuf::from("/work"),
+        name: "work".into(),
+        repositories: Vec::new(),
+        instruction_files: Vec::new(),
+        closed: false,
+        fold: Fold::Open,
+    };
+    let mut session = stored_session(&project, "asks", 1);
+    session.role = role;
+    session
+}
+
+#[test]
+fn an_orchestrators_read_naming_paths_is_checked_against_its_folder_and_childrens_worktrees() {
+    let orchestrator = session_with(Role::Orchestrator);
+    let worktree = PathBuf::from("/work/.worktrees/api");
+
+    assert_eq!(
+        path_check(&orchestrator, &call(), &[worktree.as_path()]),
+        Some(PathCheck::new(
+            ToolKind::Read,
+            &[PathBuf::from("/work/a.rs")],
+            std::path::Path::new("/work"),
+            &[worktree.as_path()],
+        ))
+    );
+}
+
+#[test]
+fn an_orchestrators_edit_naming_paths_is_checked_with_its_kind() {
+    let orchestrator = session_with(Role::Orchestrator);
+    let edit = call_of(ToolKind::Edit, "Edit a.rs", false);
+
+    assert_eq!(
+        path_check(&orchestrator, &edit, &[]),
+        Some(PathCheck::new(
+            ToolKind::Edit,
+            &edit.locations,
+            std::path::Path::new("/work"),
+            &[],
+        ))
+    );
+}
+
+#[test]
+fn a_request_of_a_session_that_is_no_orchestrator_is_not_checked() {
+    for role in [
+        Role::Plain,
+        Role::Child {
+            parent: SessionId::new(),
+        },
+    ] {
+        assert_eq!(
+            path_check(&session_with(role.clone()), &call(), &[]),
+            None,
+            "{role:?}"
+        );
+    }
+}
+
+#[test]
+fn an_orchestrators_request_that_needs_no_facts_is_not_checked() {
+    let orchestrator = session_with(Role::Orchestrator);
+    let mut pathless = call();
+    pathless.locations.clear();
+
+    assert_eq!(path_check(&orchestrator, &pathless, &[]), None);
+    assert_eq!(
+        path_check(
+            &orchestrator,
+            &call_of(ToolKind::Execute, "Run", false),
+            &[]
+        ),
+        None
+    );
+}
+
+#[test]
+fn the_last_answer_returns_the_session_to_its_remembered_status() {
+    for remembered in [
+        Status::Done,
+        Status::WaitingForYou,
+        Status::Failed,
+        Status::Idle,
+    ] {
+        assert_eq!(
+            after_last_answer(Some(remembered), false),
+            AfterAnswer {
+                status: remembered,
+                apply_pending: true,
+                deliver: true,
+            },
+            "{remembered:?}"
+        );
+    }
+}
+
+#[test]
+fn the_last_answer_after_a_stopped_turn_sends_no_deferred_prompt() {
+    assert_eq!(
+        after_last_answer(Some(Status::Done), true),
+        AfterAnswer {
+            status: Status::Done,
+            apply_pending: true,
+            deliver: false,
+        }
+    );
+}
+
+#[test]
+fn the_last_answer_of_a_running_turn_runs_again_and_applies_and_sends_nothing() {
+    for stopped in [false, true] {
+        assert_eq!(
+            after_last_answer(None, stopped),
+            AfterAnswer {
+                status: Status::Running,
+                apply_pending: false,
+                deliver: false,
+            },
+            "{stopped:?}"
+        );
+    }
+}
+
+#[test]
+fn a_connection_closed_in_an_open_turn_fails_the_turn_whatever_is_remembered() {
+    for remembered in [None, Some(Status::Done)] {
+        for stopped in [false, true] {
+            assert_eq!(
+                after_close(true, remembered, stopped),
+                AfterClose::TurnFails,
+                "{remembered:?} {stopped:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_connection_closed_outside_a_turn_with_nothing_remembered_changes_nothing() {
+    for stopped in [false, true] {
+        assert_eq!(after_close(false, None, stopped), AfterClose::Unchanged);
+    }
+}
+
+#[test]
+fn a_connection_closed_outside_a_turn_returns_the_session_to_its_remembered_status() {
+    for remembered in [Status::Done, Status::WaitingForYou, Status::Failed] {
+        assert_eq!(
+            after_close(false, Some(remembered), false),
+            AfterClose::Restored {
+                status: remembered,
+                deliver: true,
+            },
+            "{remembered:?}"
+        );
+    }
+}
+
+#[test]
+fn a_connection_closed_after_a_stopped_turn_sends_no_deferred_prompt() {
+    assert_eq!(
+        after_close(false, Some(Status::Done), true),
+        AfterClose::Restored {
+            status: Status::Done,
+            deliver: false,
+        }
     );
 }

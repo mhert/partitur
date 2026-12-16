@@ -11,12 +11,17 @@
 //! [forgotten](Turns::forget). A session without an entry reads as the empty value of each:
 //! no origin, not stopped, no deferred prompt, no line. Kept in memory only: a restart drops
 //! all of it.
+//!
+//! Where a turn leaves a session is a rule without state: [`started_status`] tells the status
+//! of a turn the agent starts, and [`turn_end`] what the end of a turn leaves, as one
+//! [`TurnEnd`].
 
 use std::collections::{HashMap, VecDeque};
 
 use super::generated::Generated;
-use crate::backend::TurnOrigin;
+use crate::backend::{ChildOutcome, StopReason, TurnOrigin};
 use crate::ids::SessionId;
+use crate::session::Status;
 
 /// The state of one session's turn.
 #[derive(Debug, Default)]
@@ -165,6 +170,51 @@ impl Turns {
     #[cfg(test)]
     pub(super) fn sessions(&self) -> impl Iterator<Item = &SessionId> {
         self.by_session.keys()
+    }
+}
+
+/// What the end of a turn leaves: the status shown, the status its waiting permission
+/// requests return the session to, whether it counts as stopped and whether the next deferred
+/// prompt goes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TurnEnd {
+    /// The status the session shows now.
+    pub(super) shown: Status,
+    /// The status the session returns to once its requests are answered, `None` when none
+    /// outlasts the turn.
+    pub(super) outlast: Option<Status>,
+    /// Whether the turn counts as stopped.
+    pub(super) stopped: bool,
+    /// Whether the next prompt deferred for the session goes out.
+    pub(super) drain: bool,
+}
+
+/// What a turn that ends with `status` and `outcome` leaves while a permission request of the
+/// session is `waiting` or not. Requests that wait outlast the turn: the session shows
+/// [`WaitingForYou`](Status::WaitingForYou) and returns to `status` once they are answered.
+/// Only a turn [`Cancelled`](StopReason::Cancelled) counts as stopped. The next deferred
+/// prompt goes out when no request waits and the turn was not stopped.
+pub(super) fn turn_end(status: Status, outcome: &ChildOutcome, waiting: bool) -> TurnEnd {
+    let stopped = *outcome == ChildOutcome::Ended(StopReason::Cancelled);
+    TurnEnd {
+        shown: if waiting {
+            Status::WaitingForYou
+        } else {
+            status
+        },
+        outlast: waiting.then_some(status),
+        stopped,
+        drain: !waiting && !stopped,
+    }
+}
+
+/// The status of a turn the agent starts: [`WaitingForYou`](Status::WaitingForYou) while a
+/// permission request of the session is `waiting`, else [`Running`](Status::Running).
+pub(super) fn started_status(waiting: bool) -> Status {
+    if waiting {
+        Status::WaitingForYou
+    } else {
+        Status::Running
     }
 }
 

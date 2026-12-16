@@ -10,16 +10,18 @@
 //! it: only a rejection or a cancel may answer it.
 //!
 //! What happens to a new request is a rule without state: [`own_tool`] finds the option that
-//! allows a Partitur tool at once, and [`verdict`] decides any other request on the facts the
-//! router gathers.
+//! allows a Partitur tool at once, [`path_check`] tells whose paths wait for the files port,
+//! and [`verdict`] decides any other request on the facts the router gathers.
 //!
 //! [`Permissions`] also keeps the status a session returns to once none of its requests
 //! waits: the one its turn's end gave it, or the one it had when a request arrived outside a
 //! turn. None is kept while the requests belong to a running turn. Kept in memory only: after
-//! a restart no request waits.
+//! a restart no request waits. What that status leads to is a rule without state too:
+//! [`after_last_answer`] once the last request is answered, [`after_close`] once the
+//! connection to the agent closed. The two differ when no status is kept.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::files_ask::FilesAsk;
 use super::ids::{FilesOwner, Ids};
@@ -27,7 +29,8 @@ use crate::backend::{PermissionKind, PermissionOption, ToolKind};
 use crate::files::FilesRequestId;
 use crate::ids::{PermissionId, PermissionOptionId, SessionId};
 use crate::orchestrator::{PathCheck, PathDecision, denial_notice, restrained};
-use crate::session::Status;
+use crate::session::{Session, Status};
+use crate::transcript::Transcript;
 
 /// The tool call a permission request is about.
 #[derive(Debug)]
@@ -291,6 +294,19 @@ impl Permissions {
         self.after.contains_key(session)
     }
 
+    /// The requests `transcript`, the loaded history of `session`, holds unanswered that no
+    /// longer wait here, in the order the history asked them: a quit left them unanswered.
+    pub(super) fn stale_in(
+        &self,
+        session: &SessionId,
+        transcript: &Transcript,
+    ) -> Vec<PermissionId> {
+        transcript
+            .unanswered_permissions()
+            .filter(|permission| !self.waiting.contains_key(&(session.clone(), *permission)))
+            .collect()
+    }
+
     /// Whether anything here still mentions `session`.
     #[cfg(test)]
     pub(super) fn holds(&self, session: &SessionId) -> bool {
@@ -302,6 +318,88 @@ impl Permissions {
                 .any(|(resolving, _)| resolving == session)
             || self.after.contains_key(session)
     }
+}
+
+/// What the last answered permission request of a session leaves: the status it takes,
+/// whether its pending settings apply and whether its next deferred prompt goes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct AfterAnswer {
+    /// The status the session takes.
+    pub(super) status: Status,
+    /// Whether its pending settings apply.
+    pub(super) apply_pending: bool,
+    /// Whether its next deferred prompt goes out.
+    pub(super) deliver: bool,
+}
+
+/// What the last answered request of a session leaves, given the status it returns to,
+/// `restored`, and whether its latest turn `was_stopped`. With a status returned to, the
+/// requests outlasted their turn or came outside one: the session takes that status, its
+/// pending settings apply and its next deferred prompt goes out unless the turn was stopped.
+/// With none, the requests belonged to a running turn: the session runs again, and nothing
+/// applies or goes out.
+pub(super) fn after_last_answer(restored: Option<Status>, was_stopped: bool) -> AfterAnswer {
+    AfterAnswer {
+        status: restored.unwrap_or(Status::Running),
+        apply_pending: restored.is_some(),
+        deliver: restored.is_some() && !was_stopped,
+    }
+}
+
+/// What a closed connection to the agent leaves a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AfterClose {
+    /// Outside a turn with no status to return to: the session stays as it is.
+    Unchanged,
+    /// Outside a turn with a status to return to: the session takes `status`, its pending
+    /// settings apply, then its next deferred prompt goes out when `deliver`.
+    Restored {
+        /// The status the session takes.
+        status: Status,
+        /// Whether its next deferred prompt goes out.
+        deliver: bool,
+    },
+    /// In an open turn: the session fails, and the turn settles as failed.
+    TurnFails,
+}
+
+/// What a closed connection leaves a session whose turn was `turn_open` when it closed, given
+/// the status it returned to then, `restored`, and whether its latest turn `was_stopped`. An
+/// open turn fails whatever is remembered. Outside one, a session with a status to return to
+/// takes it, its pending settings apply and its next deferred prompt goes out unless the turn
+/// was stopped, as after the [last answer](after_last_answer); one without stays as it is,
+/// where the last answer sets it running.
+pub(super) fn after_close(
+    turn_open: bool,
+    restored: Option<Status>,
+    was_stopped: bool,
+) -> AfterClose {
+    if turn_open {
+        return AfterClose::TurnFails;
+    }
+    match restored {
+        None => AfterClose::Unchanged,
+        Some(status) => AfterClose::Restored {
+            status,
+            deliver: !was_stopped,
+        },
+    }
+}
+
+/// The check of the paths `call` names, when `session` asked it and its decision waits for
+/// the files port to resolve them: only an orchestrator's request is checked, against its
+/// working folder and its children's worktrees `child_worktrees`, and only one that
+/// [needs facts](PathCheck::needs_facts). `None` when the request is decided at once.
+pub(super) fn path_check(
+    session: &Session,
+    call: &PermissionCall,
+    child_worktrees: &[&Path],
+) -> Option<PathCheck> {
+    if !session.role.is_orchestrator() {
+        return None;
+    }
+    let check = PathCheck::new(call.kind, &call.locations, &session.cwd, child_worktrees);
+    check.needs_facts().then_some(check)
 }
 
 /// What happens to a permission request that is not a Partitur tool allowed at once.

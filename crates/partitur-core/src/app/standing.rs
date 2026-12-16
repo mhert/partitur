@@ -1,9 +1,11 @@
 //! Where a session stands: whether it is in a turn, what it waits for, what a finished turn
-//! of it leaves, whether its orchestrator decides for it, whether it takes a generated prompt
+//! of it leaves and how a remembered status reads now, whether an agent's update is ignored,
+//! whether its orchestrator decides for it, whether it takes a generated prompt
 //! now, what the end of its turn reports and whether it can be resumed, which sessions were
 //! interrupted, which gate the user is taken to next and which one can be approved, which
 //! orchestrator hears of a finished task, where a child stands, which question is open, which
-//! sessions wait only at a review, whether a session is archived, and whether a session
+//! sessions wait only at a review, whether a session is archived, whether it waited only for
+//! the proposals just decided, and whether a session
 //! waited only for a stale gate. Each is a pure query over shared references to the sessions,
 //! their permission requests, their undecided proposals and the state of their turns, and the
 //! stale-gate rule and `child_state` are also handed a loaded transcript; the router builds a
@@ -18,7 +20,7 @@ use crate::app::reviews;
 use crate::app::sessions::Sessions;
 use crate::app::turns::Turns;
 use crate::app::undecided::Undecided;
-use crate::backend::{ChildState, ChildWait};
+use crate::backend::{AgentUpdate, ChildState, ChildWait};
 use crate::ids::{ProjectId, QuestionId, RepositoryId, SessionId};
 use crate::project::Project;
 use crate::review::OpenReview;
@@ -280,6 +282,54 @@ impl<'a> Standing<'a> {
         self.session(session)?;
         let waits = self.waits(session);
         Ok(waits.proposal || waits.gate || waits.question || waits.review)
+    }
+
+    /// The status `status`, one a session returns to or ends its turn with, as it reads now: a
+    /// [`Done`](Status::Done) or [`WaitingForYou`](Status::WaitingForYou) becomes
+    /// [`WaitingForYou`](Status::WaitingForYou) while the session
+    /// [waits for you](Self::waits_for_you), else [`Done`](Status::Done); any other status
+    /// stays as it is, and only then is nothing asked of the session.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no session has this id and `status` is
+    /// [`Done`](Status::Done) or [`WaitingForYou`](Status::WaitingForYou).
+    pub(super) fn reread(&self, session: &SessionId, status: Status) -> Result<Status, AppError> {
+        Ok(match status {
+            Status::Done | Status::WaitingForYou if self.waits_for_you(session)? => {
+                Status::WaitingForYou
+            }
+            Status::Done | Status::WaitingForYou => Status::Done,
+            other => other,
+        })
+    }
+
+    /// Whether `update` of the agent of `session` is ignored: a
+    /// [`TurnStarted`](AgentUpdate::TurnStarted) while a [turn is open](Self::turn_open), which
+    /// the session is in already. Only for that update is the turn asked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no session has this id and `update` is a
+    /// [`TurnStarted`](AgentUpdate::TurnStarted).
+    pub(super) fn ignores(
+        &self,
+        session: &SessionId,
+        update: &AgentUpdate,
+    ) -> Result<bool, AppError> {
+        Ok(*update == AgentUpdate::TurnStarted && self.turn_open(session)?)
+    }
+
+    /// Whether `session`, whose decided proposals were just taken off the undecided ones,
+    /// waited for you only for them: it
+    /// [waits only for a question or a review](Self::waits_only_for_question_or_review), if
+    /// for anything, so no gate, other undecided proposal or permission request of it waits.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no session has this id.
+    pub(super) fn waited_only_for_proposals(&self, session: &SessionId) -> Result<bool, AppError> {
+        self.waits_only_for_question_or_review(session)
     }
 
     /// Whether the review of its commits is all `session` waits for you for: it waits for

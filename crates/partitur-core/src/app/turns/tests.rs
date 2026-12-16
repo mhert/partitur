@@ -224,3 +224,85 @@ fn forget_leaves_nothing_of_the_session_and_all_of_another() {
     assert_eq!(turns.take_applied(&other), Some("line".to_owned()));
     assert_eq!(turns.take_origin(&other), Some(TurnOrigin::User));
 }
+
+/// The ends of a turn other than a cancel.
+fn other_ends() -> Vec<ChildOutcome> {
+    vec![
+        ChildOutcome::Ended(StopReason::EndTurn),
+        ChildOutcome::Ended(StopReason::MaxTokens),
+        ChildOutcome::Ended(StopReason::MaxTurnRequests),
+        ChildOutcome::Ended(StopReason::Refusal),
+        ChildOutcome::Failed("boom".into()),
+    ]
+}
+
+#[test]
+fn a_turn_the_agent_starts_runs_unless_a_request_waits() {
+    assert_eq!(started_status(false), Status::Running);
+    assert_eq!(started_status(true), Status::WaitingForYou);
+}
+
+#[test]
+fn a_turn_that_ends_with_a_request_waiting_shows_waiting_and_outlasts_with_its_status() {
+    for status in [Status::Done, Status::Failed, Status::WaitingForYou] {
+        let end = turn_end(status, &ChildOutcome::Ended(StopReason::EndTurn), true);
+
+        assert_eq!(end.shown, Status::WaitingForYou, "{status:?}");
+        assert_eq!(end.outlast, Some(status), "{status:?}");
+        assert!(!end.drain, "{status:?}");
+    }
+}
+
+#[test]
+fn a_turn_that_ends_with_no_request_waiting_shows_its_status_and_outlasts_nothing() {
+    for status in [Status::Done, Status::Failed, Status::WaitingForYou] {
+        let end = turn_end(status, &ChildOutcome::Ended(StopReason::EndTurn), false);
+
+        assert_eq!(end.shown, status, "{status:?}");
+        assert_eq!(end.outlast, None, "{status:?}");
+    }
+}
+
+#[test]
+fn only_a_cancelled_end_counts_as_stopped() {
+    for waiting in [false, true] {
+        let cancelled = ChildOutcome::Ended(StopReason::Cancelled);
+        assert!(turn_end(Status::Done, &cancelled, waiting).stopped);
+        for outcome in other_ends() {
+            assert!(
+                !turn_end(Status::Done, &outcome, waiting).stopped,
+                "{outcome:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_queue_moves_on_only_when_no_request_waits_and_the_turn_was_not_stopped() {
+    let cancelled = ChildOutcome::Ended(StopReason::Cancelled);
+    for outcome in other_ends() {
+        assert!(turn_end(Status::Done, &outcome, false).drain, "{outcome:?}");
+        assert!(!turn_end(Status::Done, &outcome, true).drain, "{outcome:?}");
+    }
+    assert!(!turn_end(Status::Done, &cancelled, false).drain);
+    assert!(!turn_end(Status::Done, &cancelled, true).drain);
+}
+
+#[test]
+fn a_cancelled_end_with_a_request_waiting_still_shows_waiting_and_outlasts() {
+    let end = turn_end(
+        Status::Done,
+        &ChildOutcome::Ended(StopReason::Cancelled),
+        true,
+    );
+
+    assert_eq!(
+        end,
+        TurnEnd {
+            shown: Status::WaitingForYou,
+            outlast: Some(Status::Done),
+            stopped: true,
+            drain: false,
+        }
+    );
+}
