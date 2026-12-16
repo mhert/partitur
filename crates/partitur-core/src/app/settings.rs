@@ -18,6 +18,12 @@ use crate::notify_event::NotifyEvents;
 use crate::proposal_settings::ProposalRules;
 use crate::settings::{GlobalSettings, ProjectSettings};
 
+/// Whether `backends` has one whose id is `backend`; the app loads only when they list the
+/// default backend.
+pub(super) fn lists_backend(backends: &[BackendInfo], backend: &BackendId) -> bool {
+    backends.iter().any(|info| &info.id == backend)
+}
+
 /// The global settings, the configured backends and every project's settings.
 pub(super) struct Settings {
     /// The global settings layer from `config.toml`, the home folder a worktree path's leading
@@ -66,7 +72,7 @@ impl Settings {
 
     /// Whether `backend` is one of the configured backends.
     pub(super) fn has_backend(&self, backend: &BackendId) -> bool {
-        self.backends.iter().any(|info| &info.id == backend)
+        lists_backend(&self.backends, backend)
     }
 
     /// The settings of `project`, or the reason its file cannot be used; `None` when they were

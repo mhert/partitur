@@ -1011,7 +1011,11 @@ fn each_session_and_the_warm_one_get_the_note_of_their_projects_rules() {
     world.sessions.add(unreadable);
     let warm = SessionId::new();
 
-    let notes = world.query().tool_notes(Some((&warm, &world.project.id)));
+    let notes = tool_notes(
+        &world.sessions,
+        &world.settings,
+        Some((&warm, &world.project.id)),
+    );
 
     let note = "Backends you may suggest: claude. Models you may suggest on claude: sonnet.";
     let expected: HashMap<SessionId, String> = [first, second, warm]
@@ -1027,7 +1031,7 @@ fn without_a_warm_session_only_the_sessions_get_notes() {
     let mut world = World::new();
     let proposer = world.proposer();
 
-    let notes = world.query().tool_notes(None);
+    let notes = tool_notes(&world.sessions, &world.settings, None);
 
     assert_eq!(
         notes,

@@ -22,8 +22,15 @@
 //! cannot be read restricts nothing here: its cards cannot be approved until the settings are
 //! fixed.
 //!
+//! A proposal may not suggest what the rules of its project refuse, as
+//! [`ProposalRules::refusal`] tells, a model matched through the models its backend reported
+//! within the last day ([`ProposalQuery::refused_suggestion`]); of a call's children the first
+//! refused one tells why ([`ProposalQuery::refused_children`]). Each session's proposal tools
+//! carry the note of what its project allows them to suggest ([`tool_notes`]).
+//!
 //! Each is a pure query of [`ProposalQuery`] over shared references to the sessions, the
 //! settings and the probes; the time the cached lists are checked against arrives as a value.
+//! The notes need no time and are a pure function over the sessions and the settings.
 
 use std::collections::HashMap;
 
@@ -53,6 +60,36 @@ pub(crate) fn chosen(
     wanted: Option<&str>,
 ) -> Option<ConfigValueId> {
     find_choice(choices?, wanted?).map(|choice| choice.id.clone())
+}
+
+/// The note of the proposal tools of every session of `sessions` and of the warm session
+/// `draft` of the new-session sheet, by session: the backends and models its project allows a
+/// proposal to suggest, as `settings` hold its rules. A session of a project whose rules cannot
+/// be read gets none. The note of a project is made once.
+pub(super) fn tool_notes(
+    sessions: &Sessions,
+    settings: &Settings,
+    draft: Option<(&SessionId, &ProjectId)>,
+) -> HashMap<SessionId, String> {
+    let mut by_project: HashMap<&ProjectId, Option<String>> = HashMap::new();
+    let mut notes = HashMap::new();
+    let sessions = sessions
+        .all()
+        .iter()
+        .map(|session| (&session.id, &session.project))
+        .chain(draft);
+    for (session, project) in sessions {
+        let note = by_project.entry(project).or_insert_with(|| {
+            settings
+                .proposal_rules(project)
+                .ok()
+                .map(|rules| rules.note(settings.backends()))
+        });
+        if let Some(note) = note {
+            notes.insert(session.clone(), note.clone());
+        }
+    }
+    notes
 }
 
 /// The components the rules about a proposal's rows read, and the time the cached model and
@@ -345,36 +382,6 @@ impl<'a> ProposalQuery<'a> {
     pub(super) fn rules_of(&self, session: &SessionId) -> Result<ProposalRules, AppError> {
         let project = &self.session(session)?.project;
         Ok(self.settings.proposal_rules(project).unwrap_or_default())
-    }
-
-    /// The note of the proposal tools of every session and of the warm session `draft` of the
-    /// new-session sheet, by session: the backends and models its project allows a proposal
-    /// to suggest. A session of a project whose rules cannot be read gets none. The note of a
-    /// project is made once.
-    pub(super) fn tool_notes(
-        &self,
-        draft: Option<(&SessionId, &ProjectId)>,
-    ) -> HashMap<SessionId, String> {
-        let mut by_project: HashMap<&ProjectId, Option<String>> = HashMap::new();
-        let mut notes = HashMap::new();
-        let sessions = self
-            .sessions
-            .all()
-            .iter()
-            .map(|session| (&session.id, &session.project))
-            .chain(draft);
-        for (session, project) in sessions {
-            let note = by_project.entry(project).or_insert_with(|| {
-                self.settings
-                    .proposal_rules(project)
-                    .ok()
-                    .map(|rules| rules.note(self.settings.backends()))
-            });
-            if let Some(note) = note {
-                notes.insert(session.clone(), note.clone());
-            }
-        }
-        notes
     }
 
     /// Why a proposal in `project` may not suggest `suggested`, whose model is meant for

@@ -72,6 +72,21 @@ fn apply_returns_the_update_check_of_the_file() {
 }
 
 #[test]
+fn a_backend_is_listed_only_when_one_of_the_backends_has_its_id() {
+    let backends = [backend("claude"), backend("codex")];
+
+    assert!(lists_backend(
+        &backends,
+        &BackendId::try_from("codex").unwrap()
+    ));
+    assert!(!lists_backend(
+        &backends,
+        &BackendId::try_from("work").unwrap()
+    ));
+    assert!(!lists_backend(&[], &BackendId::try_from("claude").unwrap()));
+}
+
+#[test]
 fn has_backend_knows_only_configured_backends() {
     let mut settings = settings();
     assert!(settings.has_backend(&BackendId::try_from("claude").unwrap()));

@@ -22,6 +22,7 @@ use crate::app::test_support::{
 };
 use crate::app::test_support::{answer_files, disk_chain, disk_preamble};
 use crate::archive::Archived;
+use crate::attachments::image_mime;
 use crate::backend::SessionFailure;
 use crate::backend::{
     ConfigCategory, ConfigChoice, PermissionKind, PermissionOption, PromptContent, StopReason,

@@ -6,6 +6,8 @@
 //! no clock, no way to make a session id or read the time, and not `App`. It also fails a
 //! component that names `files_owner`, `git_owner` or `forget_git`; only `ids.rs` is exempt from
 //! those three, and from `SessionId::new`, `ProjectId::new`, `ProposalId::new` and `ReviewId::new`.
+//! No source file of the crate outside the router (`app.rs` and the files under `app/route/`)
+//! and the tests holds an `impl` of `App`. Nothing else is exempt.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -46,10 +48,6 @@ const FORBIDDEN_PATHS: &[&str] = &[
     "SessionId::new",
 ];
 
-/// The modules under `app/` that do not follow the rules yet, as paths relative to `app/`. Each
-/// step of the break-up removed the modules it converted; the list is empty and stays so.
-const UNCONVERTED: &[&str] = &[];
-
 /// The allocator `Ids`, which makes the random ids the components ask it for, as a path relative
 /// to `app/`. It is the one module that may name the constructors in [`ID_ALLOCATOR_MAY`].
 const ID_ALLOCATOR: &str = "ids.rs";
@@ -66,22 +64,11 @@ const ID_ALLOCATOR_MAY: &[&str] = &[
     "forget_git",
 ];
 
-/// The most entries [`UNCONVERTED`] may hold. It was lowered whenever an entry was removed, is 0
-/// now and is never raised.
-const UNCONVERTED_AT_MOST: usize = 0;
-
-/// The router files that still hold a rule that depends on domain state, as paths relative to
-/// `app/` and joined onto it, so `../app.rs` is `app.rs` itself. A source scan cannot tell a
-/// rule from routing, so review keeps this list; the tests check only that it does not grow and
-/// that every file on it exists.
-const ROUTER_DEBT: &[&str] = &["../app.rs"];
-
-/// The most entries [`ROUTER_DEBT`] may hold. It is lowered whenever an entry is removed and
-/// never raised.
-const ROUTER_DEBT_AT_MOST: usize = 1;
-
-/// The directory the scan starts in.
+/// The directory the scan of the components starts in.
 const APP_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/app");
+
+/// The directory the scan for an `impl` of `App` starts in: the crate's sources.
+const SRC_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
 
 /// The forbidden names that occur as a whole identifier in `source`, outside of comment lines,
 /// in the order of [`FORBIDDEN`], followed by the forbidden paths that occur in it, in the order
@@ -103,14 +90,32 @@ fn forbidden_in(source: &str) -> Vec<&'static str> {
     words.chain(paths).collect()
 }
 
-/// What `source`, the file at `relative` under `app/`, breaks: [`forbidden_in`], except that the
-/// allocator [`ID_ALLOCATOR`] may name the paths in [`ID_ALLOCATOR_MAY`] and nothing else.
+/// What `source`, the file at `relative` under `app/`, breaks: nothing for a router file (one
+/// under `route/`), else [`forbidden_in`], except that the allocator [`ID_ALLOCATOR`] may name
+/// the paths in [`ID_ALLOCATOR_MAY`] and nothing else.
 fn broken_in(relative: &str, source: &str) -> Vec<&'static str> {
+    if relative.starts_with("route/") {
+        return Vec::new();
+    }
     let mut words = forbidden_in(source);
     if relative == ID_ALLOCATOR {
         words.retain(|word| !ID_ALLOCATOR_MAY.contains(word));
     }
     words
+}
+
+/// Whether `source`, the file at `relative` under `src/`, holds an `impl` of `App` though it is
+/// no router file (`app.rs` or one under `app/route/`): a line outside of comments that starts
+/// with `impl` and names `App` as a whole identifier.
+fn impls_app_outside_the_router(relative: &str, source: &str) -> bool {
+    if relative == "app.rs" || relative.starts_with("app/route/") {
+        return false;
+    }
+    source
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| !line.starts_with("//"))
+        .any(|line| line.starts_with("impl") && contains_word(line, "App"))
 }
 
 /// Whether `word` occurs in `text` with no letter, digit or underscore on either side.
@@ -157,7 +162,7 @@ fn longer_names_and_comments_are_not_found() {
 }
 
 /// Every module under `app/` that is not a router or a test names no port and not `App`, makes
-/// no random id and reads no clock (the allocator aside), unless it is still listed as unconverted.
+/// no random id and reads no clock (the allocator aside).
 #[test]
 fn components_name_no_port_and_not_the_app() {
     let root = Path::new(APP_DIR);
@@ -166,9 +171,6 @@ fn components_name_no_port_and_not_the_app() {
     let mut broken = Vec::new();
     for file in files {
         let relative = file.to_string_lossy().replace('\\', "/");
-        if relative.starts_with("route/") || UNCONVERTED.contains(&relative.as_str()) {
-            continue;
-        }
         let words = broken_in(&relative, &fs::read_to_string(root.join(&file)).unwrap());
         if !words.is_empty() {
             broken.push(format!("{relative} names {}", words.join(", ")));
@@ -178,36 +180,6 @@ fn components_name_no_port_and_not_the_app() {
         broken.is_empty(),
         "components break the rules:\n{}",
         broken.join("\n")
-    );
-}
-
-/// The list only shrinks: a file on it that is clean, or gone, must come off it. With the list
-/// empty this checks nothing; it would bite again only if an entry returned, which
-/// [`UNCONVERTED_AT_MOST`] forbids.
-#[test]
-fn every_unconverted_module_still_breaks_a_rule() {
-    let root = Path::new(APP_DIR);
-    for entry in UNCONVERTED {
-        let read = fs::read_to_string(root.join(entry));
-        assert!(read.is_ok(), "{entry} is gone: take it off UNCONVERTED");
-        let text = read.unwrap();
-        assert!(
-            !forbidden_in(&text).is_empty(),
-            "{entry} is clean: take it off UNCONVERTED"
-        );
-    }
-}
-
-/// The list never grows: adding a module to it would hide a rule it breaks.
-// With the cap at 0 the comparison can only fail when the list holds an entry, which is the
-// check; clippy flags a comparison with the least `usize`.
-#[allow(clippy::absurd_extreme_comparisons)]
-#[test]
-fn the_unconverted_list_does_not_grow() {
-    assert!(
-        UNCONVERTED.len() <= UNCONVERTED_AT_MOST,
-        "UNCONVERTED has {} entries, at most {UNCONVERTED_AT_MOST} are allowed",
-        UNCONVERTED.len()
     );
 }
 
@@ -289,23 +261,71 @@ fn a_concrete_port_type_is_caught() {
     assert!(!forbidden_in("let updates = NoUpdates;").is_empty());
 }
 
-/// The router's list never grows: adding a file to it would hide a rule it breaks.
+/// A module under `app/` that is no router fails when it names `App`, a port or the clock, or
+/// reads the time, the allocator included; a router file under `route/` may.
 #[test]
-fn router_debt_does_not_grow() {
-    assert!(
-        ROUTER_DEBT.len() <= ROUTER_DEBT_AT_MOST,
-        "ROUTER_DEBT has {} entries, at most {ROUTER_DEBT_AT_MOST} are allowed",
-        ROUTER_DEBT.len()
-    );
+fn a_module_that_is_no_router_fails_on_the_app_a_port_or_the_clock() {
+    for (text, word) in [
+        ("impl App {", "App"),
+        ("store: Box<dyn Store>,", "Store"),
+        ("fn f(backend: &mut dyn Backend) {}", "Backend"),
+        ("clock: &dyn Clock,", "Clock"),
+        ("let now = Instant::now();", "Instant::now"),
+    ] {
+        assert_eq!(broken_in("settings.rs", text), vec![word], "{text}");
+        assert_eq!(broken_in("draft/branch.rs", text), vec![word], "{text}");
+        assert_eq!(broken_in(ID_ALLOCATOR, text), vec![word], "{text}");
+        assert!(broken_in("route/settings.rs", text).is_empty(), "{text}");
+    }
 }
 
-/// A file that is gone must come off the list.
+/// An `impl` of `App` outside `app.rs` and `app/route/` is caught, in `app/` and elsewhere in
+/// the crate; one in a comment, or of another type, is not.
 #[test]
-fn every_router_debt_file_exists() {
-    for entry in ROUTER_DEBT {
+fn an_impl_of_the_app_outside_the_router_is_caught() {
+    for text in ["impl App {", "    impl App {", "impl Drop for App {"] {
         assert!(
-            Path::new(APP_DIR).join(entry).is_file(),
-            "{entry} is gone: take it off ROUTER_DEBT"
+            impls_app_outside_the_router("app/settings.rs", text),
+            "{text}"
+        );
+        assert!(impls_app_outside_the_router("app/route.rs", text), "{text}");
+        assert!(impls_app_outside_the_router("session.rs", text), "{text}");
+        assert!(!impls_app_outside_the_router("app.rs", text), "{text}");
+        assert!(
+            !impls_app_outside_the_router("app/route/tools.rs", text),
+            "{text}"
         );
     }
+    for text in [
+        "// impl App {",
+        "/// See the `impl App` of the router.",
+        "impl Apple {",
+        "impl From<StoreError> for AppError {",
+        "let app = App::load();",
+    ] {
+        assert!(!impls_app_outside_the_router("session.rs", text), "{text}");
+    }
+}
+
+/// No source file of the crate but the router and the tests holds an `impl` of `App`.
+#[test]
+fn only_the_router_implements_the_app() {
+    let root = Path::new(SRC_DIR);
+    let mut files = Vec::new();
+    scan(root, root, &mut files);
+    let outside: Vec<String> = files
+        .iter()
+        .map(|file| file.to_string_lossy().replace('\\', "/"))
+        .filter(|relative| {
+            impls_app_outside_the_router(
+                relative,
+                &fs::read_to_string(root.join(relative)).unwrap(),
+            )
+        })
+        .collect();
+    assert!(
+        outside.is_empty(),
+        "impl App outside the router:\n{}",
+        outside.join("\n")
+    );
 }

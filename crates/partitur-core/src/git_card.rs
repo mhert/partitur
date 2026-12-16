@@ -16,7 +16,8 @@ use std::path::{Component, Components, Path, PathBuf};
 
 use crate::backend::SentAttachment;
 use crate::git::Head;
-use crate::session::Workspace;
+use crate::session::{Session, Workspace};
+use crate::settings::GlobalSettings;
 use crate::transcript::{Entry, Transcript};
 
 /// How many characters of a detached commit are shown.
@@ -103,6 +104,27 @@ pub(crate) struct Boundary {
 }
 
 impl Boundary {
+    /// Where `session` works: inside its folder as it is recorded and as a reading of git
+    /// resolved it, ignoring the temporary folders of `global` (both forms) and the session's
+    /// `attachment_dir` when the store named one, and with the home folder of `global`. Nothing
+    /// is resolved here, so the view never waits on the file system.
+    pub(crate) fn of(
+        session: &Session,
+        global: &GlobalSettings,
+        attachment_dir: Option<PathBuf>,
+    ) -> Self {
+        let mut ignored = global.temp_dirs.clone();
+        ignored.extend(attachment_dir);
+        let inside = std::iter::once(session.cwd.clone())
+            .chain(session.resolved_cwd.clone())
+            .collect();
+        Self {
+            inside,
+            ignored,
+            home: global.home.clone(),
+        }
+    }
+
     /// Whether touching `path` takes the session outside its folder.
     fn leaves(&self, path: &Path) -> bool {
         let inside = |folder: &PathBuf| within(path, folder, IGNORE_CASE);
@@ -186,12 +208,66 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::app::test_support::{project_at, stored_session};
     use crate::backend::{SentAttachment, ToolKind, ToolStatus};
     use crate::git::Head;
     use crate::ids::ToolCallId;
     use crate::record::TranscriptRecord;
     use crate::session::Workspace;
+    use crate::settings::GlobalSettings;
     use crate::transcript::Transcript;
+
+    /// The global settings with the temporary folders `/tmp` and `/private/tmp` and the home
+    /// folder `/home/me`.
+    fn global() -> GlobalSettings {
+        GlobalSettings {
+            temp_dirs: vec![PathBuf::from("/tmp"), PathBuf::from("/private/tmp")],
+            home: Some(PathBuf::from("/home/me")),
+            ..GlobalSettings::default()
+        }
+    }
+
+    #[test]
+    fn a_session_works_in_both_spellings_of_its_folder_and_ignores_temp_and_attachments() {
+        let project = project_at("/p", "p");
+        let mut session = stored_session(&project, "api", 1);
+        session.cwd = PathBuf::from("/p/api");
+        session.resolved_cwd = Some(PathBuf::from("/var/p/api"));
+
+        let boundary = Boundary::of(&session, &global(), Some(PathBuf::from("/store/att")));
+
+        assert_eq!(
+            boundary,
+            Boundary {
+                inside: vec![PathBuf::from("/p/api"), PathBuf::from("/var/p/api")],
+                ignored: vec![
+                    PathBuf::from("/tmp"),
+                    PathBuf::from("/private/tmp"),
+                    PathBuf::from("/store/att"),
+                ],
+                home: Some(PathBuf::from("/home/me")),
+            }
+        );
+    }
+
+    #[test]
+    fn a_session_without_a_resolved_folder_or_an_attachment_folder_has_neither() {
+        let project = project_at("/p", "p");
+        let mut session = stored_session(&project, "api", 1);
+        session.cwd = PathBuf::from("/p/api");
+        let global = GlobalSettings::default();
+
+        let boundary = Boundary::of(&session, &global, None);
+
+        assert_eq!(
+            boundary,
+            Boundary {
+                inside: vec![PathBuf::from("/p/api")],
+                ignored: Vec::new(),
+                home: global.home.clone(),
+            }
+        );
+    }
 
     fn touching(paths: &[&str]) -> Transcript {
         let mut transcript = Transcript::default();

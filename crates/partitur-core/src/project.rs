@@ -48,6 +48,21 @@ pub struct Project {
 }
 
 impl Project {
+    /// The folder a session of `scope` works in when it has no worktree of its own: the project
+    /// root for the whole project, else the folder of the repository it names. The id of that
+    /// repository when the project has none of that id.
+    pub(crate) fn folder_of(&self, scope: &Scope) -> Result<PathBuf, RepositoryId> {
+        match scope {
+            Scope::Project => Ok(self.root.clone()),
+            Scope::Repository(id) => self
+                .repositories
+                .iter()
+                .find(|repository| &repository.id == id)
+                .map(|repository| repository.path.clone())
+                .ok_or_else(|| id.clone()),
+        }
+    }
+
     /// The repository a session of `scope` runs in: the one it names, or for a project
     /// session the root folder when that is a repository itself. `None` when there is none.
     #[must_use]
@@ -292,6 +307,40 @@ mod tests {
 
     use super::*;
     use crate::files::{FolderListing, SCAN_ENTRIES};
+
+    #[test]
+    fn a_session_works_in_the_root_or_in_the_folder_of_its_repository() {
+        let api = Repository {
+            id: RepositoryId::try_from("api").unwrap(),
+            path: PathBuf::from("/work/api"),
+            name: "api".into(),
+            instruction_files: Vec::new(),
+            is_root: false,
+        };
+        let project = Project {
+            id: ProjectId::new(),
+            root: PathBuf::from("/work"),
+            name: "work".into(),
+            repositories: vec![api.clone()],
+            instruction_files: Vec::new(),
+            closed: false,
+            fold: Fold::Open,
+        };
+        let missing = RepositoryId::try_from("web").unwrap();
+
+        assert_eq!(
+            project.folder_of(&Scope::Project),
+            Ok(PathBuf::from("/work"))
+        );
+        assert_eq!(
+            project.folder_of(&Scope::Repository(api.id)),
+            Ok(PathBuf::from("/work/api"))
+        );
+        assert_eq!(
+            project.folder_of(&Scope::Repository(missing.clone())),
+            Err(missing)
+        );
+    }
 
     fn repository_ids(project: &Project) -> Vec<&str> {
         project.repositories.iter().map(|r| r.id.as_str()).collect()

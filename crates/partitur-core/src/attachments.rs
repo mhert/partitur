@@ -6,7 +6,7 @@
 //! again, so no one else writes into that folder or knows how its files are named.
 //!
 //! [`Attachments::prepare`] readies the files of a prompt that is about to be sent: every image
-//! among them (see [`image_mime`](crate::image_mime)) is copied into the folder, with a small
+//! among them (see [`image_mime`]) is copied into the folder, with a small
 //! preview beside it, and encoded as the inline content the agent is sent, so the transcript
 //! shows exactly what was sent even after the original changed or vanished; any other file is
 //! only linked and never read. [`Attachments::discard`] removes the copies of a prompt that
@@ -102,6 +102,18 @@ impl Attachments for NoAttachments {
     }
 
     fn discard_pasted(&self, _path: &Path) {}
+}
+
+/// The media type of an image the agent can be sent inline, judged by the file extension.
+pub fn image_mime(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

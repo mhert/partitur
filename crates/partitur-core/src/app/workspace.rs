@@ -229,6 +229,12 @@ pub(super) fn planned_workspace(planned: Option<&Planned>) -> Workspace {
     planned.map_or(Workspace::CheckedOut, workspace_of)
 }
 
+/// The git work of the children of an approval that were not created: the plans in `plans`
+/// after the first `created`, without the children that have no git work.
+pub(super) fn unmade(plans: Vec<Option<Planned>>, created: usize) -> Vec<Planned> {
+    plans.into_iter().skip(created).flatten().collect()
+}
+
 /// What a session records once the steps of `planned` succeeded.
 pub(super) fn workspace_of(planned: &Planned) -> Workspace {
     let branch = planned.branch.clone();

@@ -325,3 +325,53 @@ fn the_children_count_what_is_below_the_top_at_any_depth() {
     let sessions = holding(&[top.clone(), stranger, child, sibling]);
     assert_eq!(summary_work(&sessions, &top, none).children, 2);
 }
+
+#[test]
+fn a_summary_tells_the_top_its_project_its_role_and_what_its_family_does() {
+    let project = a_project();
+    let mut top = at(plain(&project), Status::Done);
+    top.role = Role::Orchestrator;
+    let child = at(child_of(&project, &top.id), Status::Running);
+    let sessions = holding(&[top.clone(), child]);
+
+    let shown = summary(&sessions, &top, &project, background(&[(&top.id, 2)]));
+
+    assert_eq!(
+        shown,
+        SessionSummary {
+            id: top.id.clone(),
+            title: top.title.clone(),
+            project: project.name.clone(),
+            orchestrator: true,
+            children: 1,
+            status: Status::Running,
+            background: 2,
+            stops: true,
+            cleanup: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn a_summary_of_a_plain_session_alone_is_its_own() {
+    let project = a_project();
+    let top = at(plain(&project), Status::Idle);
+    let sessions = holding(std::slice::from_ref(&top));
+
+    let shown = summary(&sessions, &top, &project, none);
+
+    assert_eq!(
+        shown,
+        SessionSummary {
+            id: top.id.clone(),
+            title: top.title.clone(),
+            project: project.name.clone(),
+            orchestrator: false,
+            children: 0,
+            status: Status::Idle,
+            background: 0,
+            stops: false,
+            cleanup: Vec::new(),
+        }
+    );
+}

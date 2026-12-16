@@ -23,7 +23,7 @@ use std::sync::Arc;
 use crate::archive::Archived;
 use crate::backend::{ConfigCategory, ConfigChoice, ConfigOption, PermissionOption};
 use crate::git::{CommitInfo, Diff};
-use crate::git_card::{GitCardView, LiveGit};
+use crate::git_card::{Boundary, GitCardView, LiveGit, outside_paths};
 use crate::ids::{
     BackendId, BackendInfo, ConfigValueId, PermissionId, ProjectId, ProposalId, RepositoryId,
     ReviewId, SessionId,
@@ -446,6 +446,25 @@ pub struct SessionViewModel<'a> {
     pub load_failed: bool,
 }
 
+/// What the view of a session shows that the app knows beyond its record and its transcript,
+/// each as the field of [`SessionViewModel`] of the same name says.
+pub(crate) struct SessionViewParts {
+    /// Whether the session's history is still loading.
+    pub(crate) loading: bool,
+    /// Whether the latest load of the session's history failed.
+    pub(crate) load_failed: bool,
+    /// The approval of one of its proposals in flight or failed last.
+    pub(crate) approval: Option<ApprovalView>,
+    /// The permission requests of its children that wait for the user.
+    pub(crate) child_permissions: Vec<ChildPermission>,
+    /// Its permission requests whose paths are still being resolved.
+    pub(crate) resolving_permissions: Vec<PermissionId>,
+    /// Whether it can be resumed without a typed prompt.
+    pub(crate) resumable: bool,
+    /// The folder holding its attachments, `None` when the store cannot name it.
+    pub(crate) attachment_dir: Option<PathBuf>,
+}
+
 /// A permission request of a child session that waits for the user, shown in its
 /// orchestrator's session and answered there for the child.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -755,6 +774,13 @@ pub struct SessionSummary {
     pub cleanup: Vec<CleanupView>,
 }
 
+impl SessionSummary {
+    /// The summary with `cleanup` as what deleting can also remove from git.
+    pub(crate) fn with_cleanup(self, cleanup: Vec<CleanupView>) -> Self {
+        Self { cleanup, ..self }
+    }
+}
+
 /// One line of the delete sheet: what deleting can also remove for one session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CleanupView {
@@ -838,6 +864,21 @@ impl TreeModel {
                 .collect(),
             opening: Vec::new(),
         }
+    }
+
+    /// The tree with what the app knows beyond the sessions: each project
+    /// [`cleaning`](ProjectNode::cleaning) as `cleaning` answers for it, and `opening`, the
+    /// folders being opened.
+    pub(crate) fn with(
+        mut self,
+        cleaning: impl Fn(&ProjectId) -> bool,
+        opening: Vec<OpeningNode>,
+    ) -> Self {
+        for project in &mut self.projects {
+            project.cleaning = cleaning(&project.id);
+        }
+        self.opening = opening;
+        self
     }
 
     /// The live or archived session `session`, at any depth.
@@ -1128,6 +1169,30 @@ impl<'a> SessionViewModel<'a> {
             load_failed: false,
         }
     }
+
+    /// The view with `parts`, what the app knows of the session beyond its record and its
+    /// transcript.
+    pub(crate) fn with(self, parts: SessionViewParts) -> Self {
+        let SessionViewParts {
+            loading,
+            load_failed,
+            approval,
+            child_permissions,
+            resolving_permissions,
+            resumable,
+            attachment_dir,
+        } = parts;
+        Self {
+            resumable,
+            approval,
+            child_permissions,
+            resolving_permissions,
+            attachment_dir,
+            loading,
+            load_failed,
+            ..self
+        }
+    }
 }
 
 impl EnvViewModel {
@@ -1183,12 +1248,28 @@ impl EnvViewModel {
             git: git_card(project, session),
         }
     }
+
+    /// The view with its Git card, when it has one, filled in: `live`, the latest reading of
+    /// git, and the paths the tool calls of `transcript` touched outside the session's
+    /// boundary, which `boundary` gives. A view without a Git card asks for no boundary.
+    pub(crate) fn with_git(
+        mut self,
+        transcript: &Transcript,
+        live: LiveGit,
+        boundary: impl FnOnce() -> Boundary,
+    ) -> Self {
+        if let Some(card) = self.git.as_mut() {
+            card.live = live;
+            card.outside = outside_paths(transcript, &boundary());
+        }
+        self
+    }
 }
 
 /// The Git card of `session`, which belongs to `project`, when it runs in a repository (a
 /// project session does when the project folder is one): its saved workspace and the branch
 /// drift is measured against. Nothing was read from git yet, and no touched file is counted
-/// outside the folder; the app fills both in.
+/// outside the folder; [`EnvViewModel::with_git`] fills both in.
 fn git_card(project: &Project, session: &Session) -> Option<GitCardView> {
     let repository = project.repository_of(&session.scope)?;
     let (expected, expected_seen) = match session.workspace.branch() {
@@ -3189,5 +3270,197 @@ mod tests {
 
         assert_eq!(tree.reviews_waiting(), 2);
         assert_eq!(tree.gates_waiting(), 0);
+    }
+
+    #[test]
+    fn the_tree_takes_each_projects_cleaning_and_the_folders_being_opened() {
+        let (cleaning, quiet) = (project(), project());
+        let opening = vec![OpeningNode {
+            name: "new".into(),
+            folder: PathBuf::from("/new"),
+        }];
+
+        let tree = TreeModel::build(
+            &[cleaning.clone(), quiet.clone()],
+            &[],
+            live(&HashMap::new()),
+        )
+        .with(|project| project == &cleaning.id, opening.clone());
+
+        let flags: Vec<(ProjectId, bool)> = tree
+            .projects
+            .iter()
+            .map(|node| (node.id.clone(), node.cleaning))
+            .collect();
+        assert_eq!(flags, [(cleaning.id, true), (quiet.id, false)]);
+        assert_eq!(tree.opening, opening);
+    }
+
+    #[test]
+    fn the_session_view_takes_every_part_the_app_knows() {
+        let project = project();
+        let session = session(&project, 1, Status::Idle, None);
+        let transcript = Transcript::default();
+        let child = SessionId::new();
+        let permission = ChildPermission {
+            child: child.clone(),
+            repository: "api".into(),
+            permission: PermissionId(3),
+            title: "edit".into(),
+            options: Vec::new(),
+        };
+        let approval = ApprovalView {
+            proposal: ProposalId::new(),
+            pending: true,
+            error: None,
+        };
+
+        let view = SessionViewModel::build(
+            &project,
+            &[],
+            live(&HashMap::new()),
+            &session,
+            &transcript,
+            &[],
+            &[],
+        )
+        .with(SessionViewParts {
+            loading: true,
+            load_failed: true,
+            approval: Some(approval.clone()),
+            child_permissions: vec![permission.clone()],
+            resolving_permissions: vec![PermissionId(4)],
+            resumable: true,
+            attachment_dir: Some(PathBuf::from("/store/att")),
+        });
+
+        assert!(view.loading);
+        assert!(view.load_failed);
+        assert_eq!(view.approval, Some(approval));
+        assert_eq!(view.child_permissions, [permission]);
+        assert_eq!(view.resolving_permissions, [PermissionId(4)]);
+        assert!(view.resumable);
+        assert_eq!(view.attachment_dir, Some(PathBuf::from("/store/att")));
+    }
+
+    #[test]
+    fn the_session_view_without_parts_shows_none_of_them() {
+        let project = project();
+        let session = session(&project, 1, Status::Idle, None);
+        let transcript = Transcript::default();
+
+        let view = SessionViewModel::build(
+            &project,
+            &[],
+            live(&HashMap::new()),
+            &session,
+            &transcript,
+            &[],
+            &[],
+        )
+        .with(SessionViewParts {
+            loading: false,
+            load_failed: false,
+            approval: None,
+            child_permissions: Vec::new(),
+            resolving_permissions: Vec::new(),
+            resumable: false,
+            attachment_dir: None,
+        });
+
+        assert!(!view.loading && !view.load_failed && !view.resumable);
+        assert_eq!(view.approval, None);
+        assert!(view.child_permissions.is_empty() && view.resolving_permissions.is_empty());
+        assert_eq!(view.attachment_dir, None);
+    }
+
+    /// A transcript whose tool call touched `/elsewhere/a.rs` and `/store/att/b.png`.
+    fn touching_outside() -> Transcript {
+        let mut transcript = Transcript::default();
+        for (n, path) in ["/elsewhere/a.rs", "/store/att/b.png"].iter().enumerate() {
+            transcript.apply(&TranscriptRecord::ToolCall {
+                id: ToolCallId::new(format!("call-{n}")),
+                title: "edit".into(),
+                kind: ToolKind::Edit,
+                status: crate::backend::ToolStatus::Completed,
+                content: Vec::new(),
+                locations: vec![PathBuf::from(path)],
+                raw_input: None,
+                call_result: None,
+                widget: None,
+            });
+        }
+        transcript
+    }
+
+    #[test]
+    fn the_git_card_takes_the_live_reading_and_the_files_outside_its_boundary() {
+        let mut project = project();
+        project.repositories.push(repository("api", true));
+        let session = session(&project, 1, Status::Idle, None);
+        let transcript = touching_outside();
+        let boundary = Boundary {
+            inside: vec![PathBuf::from("/work")],
+            ignored: vec![PathBuf::from("/store/att")],
+            home: None,
+        };
+
+        let env = EnvViewModel::build(&project, &[], &session, None, &transcript, &[], &[])
+            .with_git(&transcript, LiveGit::Checking, || boundary);
+
+        let card = env.git.unwrap();
+        assert_eq!(card.live, LiveGit::Checking);
+        assert_eq!(card.outside, [PathBuf::from("/elsewhere/a.rs")]);
+    }
+
+    #[test]
+    fn without_a_git_card_the_boundary_is_not_asked_for() {
+        let project = project();
+        let session = session(&project, 1, Status::Idle, None);
+        let transcript = touching_outside();
+        let asked = std::cell::Cell::new(false);
+
+        let env = EnvViewModel::build(&project, &[], &session, None, &transcript, &[], &[])
+            .with_git(&transcript, LiveGit::Checking, || {
+                asked.set(true);
+                Boundary::default()
+            });
+
+        assert_eq!(env.git, None);
+        assert!(!asked.get());
+    }
+
+    #[test]
+    fn a_summary_takes_the_cleanup_lines_and_keeps_the_rest() {
+        let summary = SessionSummary {
+            id: SessionId::new(),
+            title: "top".into(),
+            project: "work".into(),
+            orchestrator: true,
+            children: 2,
+            status: Status::Running,
+            background: 1,
+            stops: true,
+            cleanup: Vec::new(),
+        };
+        let line = CleanupView {
+            session: SessionId::new(),
+            title: "child".into(),
+            repository: "api".into(),
+            loading: true,
+            busy: false,
+            worktree: None,
+            branch: None,
+        };
+
+        let with = summary.clone().with_cleanup(vec![line.clone()]);
+
+        assert_eq!(
+            with,
+            SessionSummary {
+                cleanup: vec![line],
+                ..summary
+            }
+        );
     }
 }

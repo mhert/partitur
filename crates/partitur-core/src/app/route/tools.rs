@@ -14,7 +14,7 @@ use crate::app::workflow::Closing;
 use crate::app::{App, AppError};
 use crate::backend::{GateDecision, OrchestratorTool, ProposedChild, TurnOrigin};
 use crate::child_settings::ProposedSettings;
-use crate::drawing::{Drawing, KEPT, SHOWN};
+use crate::drawing::Drawing;
 use crate::ids::SessionId;
 use crate::orchestrator::PROPOSAL_RECORDED;
 use crate::question::QuestionOutcome;
@@ -136,17 +136,13 @@ impl App {
     }
 
     /// Handles `show_svg` and `show_html`: a blank or oversized drawing is refused
-    /// ([`checked_drawing`]); otherwise the drawing is queued for the UI when `session` is the
-    /// selected one, and a newer one replaces a queued one. A session the user is not looking
-    /// at keeps its drawing in the transcript only.
+    /// ([`checked_drawing`]); otherwise it is answered as
+    /// [`Drawings::show`](crate::app::drawings::Drawings::show) answers, told whether `session`
+    /// is the selected one: queued for the UI then, and kept in the transcript only otherwise.
     fn show(&mut self, session: &SessionId, drawing: Drawing) -> Result<String, String> {
         checked_drawing(&drawing).map_err(str::to_owned)?;
-        if self.current_session().as_ref() == Some(session) {
-            self.drawing = Some(drawing);
-            Ok(SHOWN.to_owned())
-        } else {
-            Ok(KEPT.to_owned())
-        }
+        let selected = self.current_session().as_ref() == Some(session);
+        Ok(self.drawings.show(drawing, selected).to_owned())
     }
 
     /// `propose_children`: records the proposal in the orchestrator's transcript and among the
@@ -200,9 +196,13 @@ impl App {
         if let Some(refusal) = self.tool_query().configure_refusal(session, &children) {
             return Ok(Err(refusal));
         }
+        // Every child exists once the call is not refused, so the clock is read after every
+        // lookup that can fail, and once for all of them.
+        let query = self.proposal_query();
         for settings in &children {
             let backend = suggestion_backend(self.session(&settings.child)?);
-            if let Some(refusal) = self.refused_suggestion(&project, backend, &settings.suggested) {
+            if let Some(refusal) = query.refused_suggestion(&project, backend, &settings.suggested)
+            {
                 return Ok(Err(refusal));
             }
         }

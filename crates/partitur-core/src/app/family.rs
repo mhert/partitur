@@ -7,7 +7,8 @@
 //!
 //! A session is at work by [`at_work`]: running, waiting for you, or done or idle while its
 //! agent runs background tasks. [`members_at_work`] are the members archiving stops, and
-//! [`summary_work`] is what the archive and delete confirmations show of the family.
+//! [`summary_work`] is what the archive and delete confirmations show of the family;
+//! [`summary`] composes what they show of its top.
 //! The background tasks are handed in by the caller as a closure. Closing a project asks
 //! something else: [`closing_stops`] are the sessions running or waiting for you, by status
 //! alone, so a `Done` session whose background tasks run is not stopped there.
@@ -15,8 +16,9 @@
 use crate::app::AppError;
 use crate::app::sessions::Sessions;
 use crate::ids::{ProjectId, SessionId};
+use crate::project::Project;
 use crate::session::{Session, Status};
-use crate::view_model::at_work;
+use crate::view_model::{SessionSummary, at_work};
 
 #[cfg(test)]
 mod tests;
@@ -124,5 +126,29 @@ pub(super) fn summary_work(
         },
         stops: family.iter().any(active),
         children: family.len().saturating_sub(1),
+    }
+}
+
+/// What the archive and delete confirmations show of the top-level session `top`, a session of
+/// `project`: its id, title, project name and whether it is an orchestrator, what its family
+/// does as [`summary_work`] tells, and the background tasks its own agent runs, `background`
+/// telling how many a session's agent runs. It offers nothing to remove from git.
+pub(super) fn summary(
+    sessions: &Sessions,
+    top: &Session,
+    project: &Project,
+    background: impl Fn(&SessionId) -> usize,
+) -> SessionSummary {
+    let work = summary_work(sessions, top, &background);
+    SessionSummary {
+        id: top.id.clone(),
+        title: top.title.clone(),
+        project: project.name.clone(),
+        orchestrator: top.role.is_orchestrator(),
+        children: work.children,
+        status: work.status,
+        background: background(&top.id),
+        stops: work.stops,
+        cleanup: Vec::new(),
     }
 }

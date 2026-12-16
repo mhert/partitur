@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use super::locked;
 use crate::app::Prepared;
-use crate::app::image_mime;
+use crate::attachments::image_mime;
 use crate::attachments::{AttachmentError, Attachments, PastedImage};
 use crate::backend::PromptContent;
 use crate::backend::SentAttachment;

@@ -685,6 +685,21 @@ pub(crate) struct SessionChoices {
     pub(crate) title_source: TitleSource,
 }
 
+impl SessionChoices {
+    /// What a session the user opens in the tree starts with: `backend`, the agent's own model
+    /// and effort, asking for every permission, no review and a title the agent derives.
+    pub(crate) fn opened_on(backend: BackendId) -> Self {
+        Self {
+            backend,
+            model: None,
+            effort: None,
+            auto_allow: false,
+            review: ReviewMode::None,
+            title_source: TitleSource::Derived,
+        }
+    }
+}
+
 /// Everything a [new session](Session::new) is made of that is not the same for every new one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SessionStart {
@@ -1874,6 +1889,23 @@ mod tests {
             review: crate::ReviewMode::None,
             review_state: None,
         }
+    }
+
+    #[test]
+    fn a_session_the_user_opens_runs_on_the_default_backend_with_every_default_choice() {
+        let backend = BackendId::trusted("codex");
+
+        assert_eq!(
+            SessionChoices::opened_on(backend.clone()),
+            SessionChoices {
+                backend,
+                model: None,
+                effort: None,
+                auto_allow: false,
+                review: ReviewMode::None,
+                title_source: TitleSource::Derived,
+            }
+        );
     }
 
     #[test]

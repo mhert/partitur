@@ -905,3 +905,23 @@ fn a_child_without_git_work_works_checked_out_and_one_with_it_where_its_plan_mad
     assert_eq!(planned_workspace(None), Workspace::CheckedOut);
     assert_eq!(planned_workspace(Some(&planned)), workspace_of(&planned));
 }
+
+#[test]
+fn the_unmade_work_is_that_of_the_children_after_the_created_ones() {
+    let picked = planned_of(choice(BranchMode::ExistingWorktree, Some("feat/x")))
+        .unwrap()
+        .unwrap();
+    let plan = |branch: &str| Planned {
+        branch: branch.into(),
+        ..picked.clone()
+    };
+    let plans = || vec![Some(plan("a")), None, Some(plan("c")), Some(plan("d"))];
+    let branches = |unmade: Vec<Planned>| -> Vec<String> {
+        unmade.into_iter().map(|planned| planned.branch).collect()
+    };
+
+    assert_eq!(branches(unmade(plans(), 0)), ["a", "c", "d"]);
+    assert_eq!(branches(unmade(plans(), 1)), ["c", "d"]);
+    assert_eq!(branches(unmade(plans(), 3)), ["d"]);
+    assert!(unmade(plans(), 4).is_empty());
+}

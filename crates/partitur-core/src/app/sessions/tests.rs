@@ -849,3 +849,35 @@ fn a_session_that_works_elsewhere_remembers_no_branch() {
     assert!(!remember_into(&mut session, "main".into()));
     assert_eq!(session.seen_branch, None);
 }
+
+#[test]
+fn the_child_worktrees_are_those_of_the_children_that_work_in_one_in_list_order() {
+    let project = a_project();
+    let root = plain(&project, "root");
+    let worktree = |title: &str, path: &str| {
+        let mut child = child_of(&project, &root.id, title);
+        child.workspace = Workspace::Worktree {
+            branch: title.into(),
+            base: "main".into(),
+            fetched: false,
+            path: path.into(),
+        };
+        child
+    };
+    let first = worktree("first", "/wt/first");
+    let checked_out = child_of(&project, &root.id, "checked out");
+    let mut grandchild = worktree("grandchild", "/wt/grandchild");
+    grandchild.role = Role::Child {
+        parent: first.id.clone(),
+    };
+    let second = worktree("second", "/wt/second");
+    let mut other = worktree("other", "/wt/other");
+    other.role = Role::Plain;
+    let sessions = holding(&[root.clone(), first, checked_out, grandchild, second, other]);
+
+    assert_eq!(
+        sessions.child_worktrees(&root.id),
+        [Path::new("/wt/first"), Path::new("/wt/second")]
+    );
+    assert!(sessions.child_worktrees(&SessionId::new()).is_empty());
+}

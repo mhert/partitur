@@ -457,3 +457,51 @@ fn an_id_nothing_waits_for_is_stale() {
     ));
     assert_eq!(says(&transcripts, &a), (false, true, false, true));
 }
+
+#[test]
+fn the_shown_transcript_is_the_loaded_one() {
+    let mut transcripts = Transcripts::default();
+    let a = session();
+    transcripts.start_empty(&a);
+    transcripts.record(&a, &prompt("hello"));
+
+    let shown = transcripts.shown(&a).unwrap();
+
+    assert_eq!(shown.entries(), transcripts.get(&a).unwrap().entries());
+    assert_eq!(shown.entries().len(), 1);
+}
+
+#[test]
+fn the_shown_transcript_is_empty_while_loading_and_after_a_failed_load() {
+    let mut transcripts = Transcripts::default();
+    let mut ids = Ids::new();
+    let (loading_one, failed) = (session(), session());
+    loading(&mut transcripts, &mut ids, &loading_one);
+    transcripts.record(&loading_one, &prompt("kept aside"));
+    transcripts.failed_load(&failed);
+
+    for session in [&loading_one, &failed] {
+        let shown = transcripts.shown(session).unwrap();
+        assert!(shown.entries().is_empty());
+        assert_eq!(shown.revision(), Transcript::default().revision());
+    }
+}
+
+#[test]
+fn a_transcript_never_asked_for_is_not_shown() {
+    let transcripts = Transcripts::default();
+
+    assert!(transcripts.shown(&session()).is_none());
+}
+
+#[test]
+fn the_search_is_indexed_only_once_the_store_said_so() {
+    let mut transcripts = Transcripts::default();
+    assert!(!transcripts.search_indexed());
+
+    transcripts.indexed();
+
+    assert!(transcripts.search_indexed());
+    transcripts.indexed();
+    assert!(transcripts.search_indexed());
+}

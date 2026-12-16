@@ -88,8 +88,22 @@
 //!    or as siblings: their parent, first prompt and skill, and the prompt that wakes the
 //!    proposer; `configure::child_choices` tells what each runs on. A new session's role is
 //!    `orchestrator::role_of`, its folder `Workspace::folder` and its record `Session::new`.
-//!    `ProposalQuery` also tells the note of each session's proposal tools and which child a
-//!    proposal may not suggest.
+//!    `ProposalQuery` also tells why a proposal may not suggest what it suggests, for one
+//!    suggestion and as the first refused child of a call, and `proposal_options::tool_notes`
+//!    the note of each session's proposal tools, which needs no time.
+//!    The views are composed by their own modules: `TreeModel::with`, `SessionViewModel::with`
+//!    and `EnvViewModel::with_git` add what the app knows beside the records to what `build`
+//!    made, the router reading the port values they take first (`Store::attachment_dir`; for
+//!    the Git card's `Boundary::of` lazily, only when there is a card); `Transcripts::shown` is
+//!    the transcript a view shows and `family::summary` what the archive and delete
+//!    confirmations show.
+//!
+//! Every field of `App` is a port, a component or `Ids`. `tool_notes` is a port: a map shared
+//! with the tool server's thread, which reads it, and that the app only writes into, whole,
+//! when it is handed over, a session is created, the new-session sheet warms a session up, a
+//! project is added or a project's settings change; a change of the global settings does not
+//! write it. The drawing a tool call asked to show is the component `Drawings`; whether every
+//! session has its search file is state of `Transcripts`.
 //!
 //! The projects, the sessions of every project, the sessions deleted in this process and the
 //! current session are one component, `Sessions`, a repository. It keeps the projects and the
@@ -159,26 +173,23 @@
 //! `forget_git` too, the methods that take a request's owner out of `Ids`. `ids.rs` alone may name
 //! `SessionId::new`, `ProjectId::new`, `ProposalId::new`, `ReviewId::new` and those three methods,
 //! and nothing else of the list. That is the naming half of rules 3 and 8, and the half of rule 3
-//! on randomness and the clock. Its `UNCONVERTED` list would name the modules that do not follow
-//! the rules yet, which would be exempt; it is empty, and its cap, lowered with every entry
-//! removed, is 0 and never raised. The test does not scan `app.rs` itself or anything under
-//! `app/route/`. Its `ROUTER_DEBT` list names the router files that still hold a rule that
-//! depends on domain state, which breaks rule 1: `app.rs` alone, due in phase 6. A scan
-//! cannot tell a rule from routing, so review keeps that list; the test checks only that it has
-//! a cap it never exceeds and that every file on it exists. The other rules are kept by review
-//! and by the shape of the signatures. The table of rule 7 that tells which
-//! component an id belongs to is built for the files requests and for the git requests; every
-//! request at the git port belongs to a component, and a hold belongs to the queue.
+//! on randomness and the clock. It also reads every source file of the crate and fails one that
+//! holds an `impl` of `App` outside `app.rs` and `app/route/`, the other half of rule 8. The
+//! router files and the tests (`tests.rs`, `test_support.rs`) are the only files it does not
+//! check, and it keeps no list of modules exempt from it. Tests of the scan itself feed it
+//! source texts and show both failures. A scan cannot tell a rule from routing, so rule 1 and
+//! the other rules are kept by review and by the shape of the signatures. The table of rule 7
+//! that tells which component an id belongs to is built for the files requests and for the git
+//! requests; every request at the git port belongs to a component, and a hold belongs to the
+//! queue.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use thiserror::Error;
 
-use self::family::{
-    FamilyAction, check_family, closing_stops, members_at_work, restores_anything, summary_work,
-};
+use self::family::{FamilyAction, check_family, closing_stops, members_at_work, restores_anything};
 use self::prompt_drafts::PromptDrafts;
 use self::workflow::Closing;
 use crate::archive::Archived;
@@ -194,7 +205,7 @@ use crate::drawing::Drawing;
 use crate::file_opener::FileOpener;
 use crate::files::{Files, FilesError, ProjectListing};
 use crate::git::{Git, GitError};
-use crate::git_card::{Boundary, outside_paths};
+use crate::git_card::Boundary;
 use crate::history_marks::HistoryMarks;
 use crate::ids::{
     BackendId, BackendInfo, ConfigId, ConfigValueId, PermissionId, PermissionOptionId, ProjectId,
@@ -206,10 +217,9 @@ use crate::notifier::{NoNotifier, Notifier};
 use crate::orchestrator::{PathDecision, role_of};
 use crate::project::Project;
 use crate::project_settings_file::{NoProjectSettingsFile, ProjectSettingsFile};
-use crate::proposal_settings::Suggested;
 use crate::question::QuestionOutcome;
 use crate::record::TranscriptRecord;
-use crate::review::{OpenReview, ReviewDecision, ReviewMode, ReviewState};
+use crate::review::{OpenReview, ReviewDecision, ReviewState};
 use crate::session::{
     ReportedWorkspace, Scope, Session, SessionChoices, SessionStart, Status, TitleSource, Workspace,
 };
@@ -220,7 +230,8 @@ use crate::tool_notes::ToolNotes;
 use crate::transcript::Transcript;
 use crate::updates::{NoUpdates, Updates};
 use crate::view_model::{
-    ChildPermission, EnvViewModel, Live, SessionSummary, SessionViewModel, TreeModel,
+    ChildPermission, EnvViewModel, Live, SessionSummary, SessionViewModel, SessionViewParts,
+    TreeModel,
 };
 use crate::workflow::{Decider, GateCloser};
 
@@ -230,6 +241,7 @@ mod choices;
 mod configure;
 mod contexts;
 mod draft;
+mod drawings;
 mod env_cards;
 mod family;
 mod files_ask;
@@ -303,17 +315,17 @@ pub use splits::{Approval, ChildChoice};
 use standing::Standing;
 use turns::{RequestsAtEnd, requests_at_end, started_status, turn_end};
 use updates::UpdateCheck;
-use workspace::{Planned, planned_workspace};
+use workspace::{Planned, planned_workspace, unmade};
 pub use workspaces::Cleanup;
 
 /// The title of a session until the agent titles it.
 const NEW_SESSION_TITLE: &str = "untitled";
 
-/// What the views of a session show while its transcript loads.
-static NOT_LOADED: LazyLock<Transcript> = LazyLock::new(Transcript::default);
-
 /// The notice shown when a stored session could not be resumed and a fresh one replaced it.
 const RESUMED_NOTICE: &str = "resumed without the agent's memory of earlier turns";
+
+/// Why a session has no history marks: the store could not read its history at start.
+const UNREAD_HISTORY: &str = "the history of this session could not be read when Partitur started";
 
 /// Why an [`App`] operation failed.
 #[derive(Debug, Error)]
@@ -477,10 +489,9 @@ pub struct App {
     lookups: lookups::Lookups,
     /// The time, for every stamp the app writes.
     clock: Box<dyn Clock>,
-    /// The note of each session's proposal tools, shared with the tool server.
+    /// The note of each session's proposal tools, shared with the tool server's thread, which
+    /// reads it; the app only writes into it. A port, like the store queue.
     tool_notes: ToolNotes,
-    /// Whether every session has its search file.
-    search_indexed: bool,
     /// The readings of start commits and the `request_review` calls waiting for git.
     review_flow: review_flow::ReviewFlow,
     /// The `report_workspace` calls waiting for git, by the request that serves each.
@@ -510,7 +521,8 @@ pub struct App {
     /// waiting for it, a pending model change, its unanswered option changes and its
     /// background tasks.
     agents: agents::Agents,
-    /// The transcripts loaded so far, the loads on their way and what waits for them.
+    /// The transcripts loaded so far, the loads on their way and what waits for them, and
+    /// whether every session has its search file.
     transcripts: transcripts::Transcripts,
     /// The latest context of each session that arrived, and the latest read of it on its way.
     contexts: contexts::Contexts,
@@ -546,7 +558,7 @@ pub struct App {
     /// Where every request id comes from.
     ids: ids::Ids,
     /// The drawing the last tool call asked to show, until the UI takes it.
-    drawing: Option<Drawing>,
+    drawings: drawings::Drawings,
     /// The port every desktop notification goes to.
     notifier: Box<dyn Notifier>,
     /// The hub that decides which notices reach the notifier and when.
@@ -637,7 +649,7 @@ impl App {
         global: GlobalSettings,
         clock: Box<dyn Clock>,
     ) -> Result<Self, AppError> {
-        if !backends.iter().any(|info| info.id == default) {
+        if !settings::lists_backend(&backends, &default) {
             return Err(AppError::NoBackends);
         }
         let projects = store.load_projects()?;
@@ -679,7 +691,6 @@ impl App {
             lookups: lookups::Lookups::default(),
             clock,
             tool_notes: ToolNotes::default(),
-            search_indexed: false,
             review_flow: review_flow::ReviewFlow::default(),
             workspace_reports: reported::WorkspaceReports::default(),
             review_tab: review_tab::ReviewTab::default(),
@@ -700,7 +711,7 @@ impl App {
             settings_cards: settings_cards::SettingsCards::default(),
             env_cards: env_cards::EnvCards::default(),
             ids: ids::Ids::new(),
-            drawing: None,
+            drawings: drawings::Drawings::default(),
             notifier: Box::new(NoNotifier),
             notifications: notifications::Notifications::new(),
             notices: SessionNotices::new(interrupted),
@@ -730,7 +741,7 @@ impl App {
                 Err(AppError::Store(StoreEvent::damaged_history(path, skipped)))
             }
             StoreEvent::SearchIndexed => {
-                self.search_indexed = true;
+                self.transcripts.indexed();
                 Ok(())
             }
             StoreEvent::Loaded {
@@ -753,7 +764,7 @@ impl App {
     /// Whether every session has its search file: `false` until a
     /// [`StoreEvent::SearchIndexed`] was applied.
     pub fn search_indexed(&self) -> bool {
-        self.search_indexed
+        self.transcripts.search_indexed()
     }
 
     /// The configured backends, in the order [`load`](Self::load) received them (sorted by
@@ -1133,33 +1144,23 @@ impl App {
         check_family(summarized, FamilyAction::Delete)?;
         let summary = self.summary(summarized)?;
         self.read_cleanup(session);
-        Ok(SessionSummary {
-            cleanup: self.cleanup(session),
-            ..summary
-        })
+        Ok(summary.with_cleanup(self.cleanup(session)))
     }
 
-    /// The summary of the top-level session `summarized` and the sessions below it.
+    /// The summary of the top-level session `summarized` and the sessions below it, as
+    /// [`family::summary`] composes it.
     ///
     /// # Errors
     ///
     /// Returns [`AppError::UnknownProject`] when its project does not exist.
     fn summary(&self, summarized: &Session) -> Result<SessionSummary, AppError> {
-        let session = &summarized.id;
-        let work = summary_work(&self.sessions, summarized, |member| {
-            self.background_of(member)
-        });
-        Ok(SessionSummary {
-            id: session.clone(),
-            title: summarized.title.clone(),
-            project: self.project(&summarized.project)?.name.clone(),
-            orchestrator: summarized.role.is_orchestrator(),
-            children: work.children,
-            status: work.status,
-            background: self.background_of(session),
-            stops: work.stops,
-            cleanup: Vec::new(),
-        })
+        let project = self.project(&summarized.project)?;
+        Ok(family::summary(
+            &self.sessions,
+            summarized,
+            project,
+            |member| self.background_of(member),
+        ))
     }
 
     /// What this process knows of its sessions beyond what is stored, for the view-models,
@@ -1223,14 +1224,7 @@ impl App {
     /// the scope's repository does not exist, [`AppError::Backend`] when the backend cannot queue
     /// the command (no session is created then).
     pub fn new_session(&mut self, project: ProjectId, scope: Scope) -> Result<SessionId, AppError> {
-        let choices = SessionChoices {
-            backend: self.settings.default_backend().clone(),
-            model: None,
-            effort: None,
-            auto_allow: false,
-            review: ReviewMode::None,
-            title_source: TitleSource::Derived,
-        };
+        let choices = SessionChoices::opened_on(self.settings.default_backend().clone());
         let id = self.create_session(
             project,
             scope,
@@ -1375,7 +1369,7 @@ impl App {
     /// the selected session queues it, and a newer call replaces one nobody took yet. The UI
     /// calls this right after [`call_tool`](Self::call_tool) to open its viewer.
     pub fn take_drawing(&mut self) -> Option<Drawing> {
-        self.drawing.take()
+        self.drawings.take()
     }
 
     /// The selected session, if any.
@@ -1399,16 +1393,15 @@ impl App {
     /// [opened](Self::open_project) follow as [`opening`](TreeModel::opening).
     pub fn tree(&self) -> TreeModel {
         let (delegated, reviewing) = (self.delegated(), self.reviewing());
-        let mut tree = TreeModel::build(
+        TreeModel::build(
             self.sessions.projects(),
             self.sessions.all(),
             self.live_view(&delegated, &reviewing),
-        );
-        for project in &mut tree.projects {
-            project.cleaning = self.workspaces.cleaning(&project.id);
-        }
-        tree.opening = self.openings.nodes();
-        tree
+        )
+        .with(
+            |project| self.workspaces.cleaning(project),
+            self.openings.nodes(),
+        )
     }
 
     /// Sends a prompt to the current session.
@@ -1888,10 +1881,7 @@ impl App {
     pub fn link_opener(&self, session: &SessionId) -> Result<LinkOpener, AppError> {
         let session = self.session(session)?;
         let settings = self.project_settings(&session.project)?;
-        let repository = match &session.scope {
-            Scope::Project => None,
-            Scope::Repository(repository) => Some(repository),
-        };
+        let repository = session.scope.repository();
         Ok(settings.link_opener(&self.settings.global().layer, repository))
     }
 
@@ -1907,10 +1897,7 @@ impl App {
     pub fn file_opener(&self, session: &SessionId) -> Result<FileOpener, AppError> {
         let session = self.session(session)?;
         let settings = self.project_settings(&session.project)?;
-        let repository = match &session.scope {
-            Scope::Project => None,
-            Scope::Repository(repository) => Some(repository),
-        };
+        let repository = session.scope.repository();
         Ok(settings.file_opener(&self.settings.global().layer, repository))
     }
 
@@ -2085,9 +2072,9 @@ impl App {
     pub fn session_view(&self) -> Option<SessionViewModel<'_>> {
         let session = self.session(self.sessions.current()?).ok()?;
         let project = self.project(&session.project).ok()?;
-        let transcript = self.shown_transcript(&session.id)?;
+        let transcript = self.transcripts.shown(&session.id)?;
         let (delegated, reviewing) = (self.delegated(), self.reviewing());
-        let mut view = SessionViewModel::build(
+        let view = SessionViewModel::build(
             project,
             self.sessions.all(),
             self.live_view(&delegated, &reviewing),
@@ -2096,17 +2083,20 @@ impl App {
             self.config_of(&session.id),
             self.settings.backends(),
         );
-        view.loading = self.loading(&session.id);
-        view.load_failed = self.load_failed_for(&session.id);
-        view.approval = self.approval_view(&session.id);
-        view.child_permissions = self.child_permissions(&session.id);
-        view.resolving_permissions = self.permissions.resolving_of(&session.id);
-        view.resumable = self.resumable(&session.id);
-        view.attachment_dir = self
-            .store
-            .attachment_dir(session.project.clone(), session.id.clone())
-            .ok();
-        Some(view)
+        Some(
+            view.with(SessionViewParts {
+                loading: self.loading(&session.id),
+                load_failed: self.load_failed_for(&session.id),
+                approval: self.approval_view(&session.id),
+                child_permissions: self.child_permissions(&session.id),
+                resolving_permissions: self.permissions.resolving_of(&session.id),
+                resumable: self.resumable(&session.id),
+                attachment_dir: self
+                    .store
+                    .attachment_dir(session.project.clone(), session.id.clone())
+                    .ok(),
+            }),
+        )
     }
 
     /// The environment of the selected session, or `None` when no session is selected or its
@@ -2119,8 +2109,8 @@ impl App {
     pub fn env_view(&self) -> Option<EnvViewModel> {
         let session = self.session(self.sessions.current()?).ok()?;
         let project = self.project(&session.project).ok()?;
-        let transcript = self.shown_transcript(&session.id)?;
-        let mut model = EnvViewModel::build(
+        let transcript = self.transcripts.shown(&session.id)?;
+        let model = EnvViewModel::build(
             project,
             self.sessions.all(),
             session,
@@ -2130,41 +2120,15 @@ impl App {
             self.config_of(&session.id),
             self.settings.backends(),
         );
-        if let Some(card) = model.git.as_mut() {
-            card.live = self.env_live(&session.id);
-            card.outside = outside_paths(transcript, &self.boundary(session));
-        }
-        Some(model)
-    }
-
-    /// The transcript the views of `session` show: the loaded one, an empty one while it
-    /// loads or after its load failed, and `None` when it was never asked for.
-    fn shown_transcript(&self, session: &SessionId) -> Option<&Transcript> {
-        if let Some(transcript) = self.transcripts.get(session) {
-            return Some(transcript);
-        }
-        self.transcripts.opened(session).then_some(&*NOT_LOADED)
-    }
-
-    /// Where `session` works, for the Git card's files outside its folder: its folder as it is
-    /// recorded and as a reading of git resolved it; the temporary folder (both forms)
-    /// and the session's attachment folder ignored; and the home folder. Nothing is resolved
-    /// here, so the view never waits on the file system.
-    fn boundary(&self, session: &Session) -> Boundary {
-        let mut ignored = self.settings.global().temp_dirs.clone();
-        ignored.extend(
-            self.store
-                .attachment_dir(session.project.clone(), session.id.clone())
-                .ok(),
-        );
-        let inside = std::iter::once(session.cwd.clone())
-            .chain(session.resolved_cwd.clone())
-            .collect();
-        Boundary {
-            inside,
-            ignored,
-            home: self.settings.global().home.clone(),
-        }
+        Some(model.with_git(transcript, self.env_live(&session.id), || {
+            Boundary::of(
+                session,
+                self.settings.global(),
+                self.store
+                    .attachment_dir(session.project.clone(), session.id.clone())
+                    .ok(),
+            )
+        }))
     }
 
     /// Saves `top` as the folder git resolved the folder of `session` to, when it differs from
@@ -2209,11 +2173,8 @@ impl App {
             &session,
             &TranscriptRecord::StartCommit { sha: sha.clone() },
         )?;
-        // A review requested before this answer already started the state: it stays.
         self.change_session(session, |started| {
-            started
-                .review_state
-                .get_or_insert_with(|| ReviewState::started(sha));
+            ReviewState::start_once(&mut started.review_state, sha);
         })
     }
 
@@ -2268,10 +2229,7 @@ impl App {
         self.apply_update(session, &record)?;
         let round_start = opening.round_start;
         self.change_session(session.clone(), |reviewed| {
-            reviewed
-                .review_state
-                .get_or_insert_with(|| ReviewState::started(round_start))
-                .open(review);
+            ReviewState::open_in(&mut reviewed.review_state, round_start, review);
         })
     }
 
@@ -2754,11 +2712,10 @@ impl App {
     /// Returns [`AppError::UnknownSession`] for an unknown session and [`AppError::Store`]
     /// when the store could not read its history to fill them in when it loaded the session.
     fn marks(&self, id: &SessionId) -> Result<&HistoryMarks, AppError> {
-        self.session(id)?.history.as_ref().ok_or_else(|| {
-            AppError::Store(StoreError::Unavailable(
-                "the history of this session could not be read when Partitur started".into(),
-            ))
-        })
+        self.session(id)?
+            .history
+            .as_ref()
+            .ok_or_else(|| AppError::Store(StoreError::Unavailable(UNREAD_HISTORY.into())))
     }
 
     /// Whether `backend` is one of the configured backends.
@@ -2770,17 +2727,11 @@ impl App {
         self.agents.options(session)
     }
 
+    /// [`Project::folder_of`] of `project`.
     fn working_directory(&self, project: &ProjectId, scope: &Scope) -> Result<PathBuf, AppError> {
-        let project = self.project(project)?;
-        match scope {
-            Scope::Project => Ok(project.root.clone()),
-            Scope::Repository(id) => project
-                .repositories
-                .iter()
-                .find(|repository| &repository.id == id)
-                .map(|repository| repository.path.clone())
-                .ok_or_else(|| AppError::UnknownRepository(id.clone())),
-        }
+        self.project(project)?
+            .folder_of(scope)
+            .map_err(AppError::UnknownRepository)
     }
 
     fn next_request(&mut self) -> RequestId {
@@ -3123,7 +3074,7 @@ impl App {
         }
         let found = self.session(session)?;
         let orchestrator = found.role.is_orchestrator();
-        if let Some(check) = path_check(found, &call, &self.child_worktrees(session)) {
+        if let Some(check) = path_check(found, &call, &self.sessions.child_worktrees(session)) {
             self.resolve_paths(session, permission, call, options, check);
             return Ok(());
         }
@@ -3163,14 +3114,6 @@ impl App {
                 self.set_status(session.clone(), Status::WaitingForYou)
             }
         }
-    }
-
-    /// The worktrees of the session's children.
-    fn child_worktrees(&self, session: &SessionId) -> Vec<&Path> {
-        self.sessions
-            .children(session)
-            .filter_map(|child| child.workspace.worktree())
-            .collect()
     }
 
     /// Ends the session's turn with `status`: a child reports `outcome` to its parent, and
@@ -3460,30 +3403,22 @@ impl App {
     }
 
     /// Writes the note of every session's proposal tools anew, the new-session sheet's warm
-    /// session included, as
-    /// [`ProposalQuery::tool_notes`](proposal_options::ProposalQuery::tool_notes) tells.
+    /// session included, as [`proposal_options::tool_notes`] tells. A change of the global
+    /// settings does not write them anew; the next write after it does.
     fn refresh_tool_notes(&self) {
-        let notes = self.proposal_query().tool_notes(self.draft_session());
+        let notes =
+            proposal_options::tool_notes(&self.sessions, &self.settings, self.draft_session());
         self.tool_notes.replace(notes);
     }
 
-    /// [`refused_suggestion`](proposal_options::ProposalQuery::refused_suggestion) of the query.
-    fn refused_suggestion(
-        &self,
-        project: &ProjectId,
-        default: &BackendId,
-        suggested: &Suggested,
-    ) -> Option<String> {
-        self.proposal_query()
-            .refused_suggestion(project, default, suggested)
-    }
-
-    /// [`refused_children`](proposal_options::ProposalQuery::refused_children) of the query.
+    /// [`refused_children`](proposal_options::ProposalQuery::refused_children) of the query,
+    /// which reads the clock once `proposer` is found.
     fn refused_children(
         &self,
         proposer: &SessionId,
         children: &[ProposedChild],
     ) -> Result<Option<String>, AppError> {
+        self.session(proposer)?;
         self.proposal_query().refused_children(proposer, children)
     }
 
@@ -3597,20 +3532,19 @@ impl App {
             plans,
         } = approving;
         let mut created = 0;
-        let started = self.start_each(&session, &children, &titles, &plans, &mut created);
-        let (approved_as, approved) = match started {
-            Ok(started) => started,
+        let outcome = self.start_each(&session, &children, &titles, &plans, &mut created);
+        let (start, approved) = match outcome {
+            Ok(outcome) => outcome,
             Err(error) => {
-                let unmade: Vec<Planned> = plans.into_iter().skip(created).flatten().collect();
                 // The failure that is returned matters more than whether its undo queued.
-                drop(self.undo_split(&unmade));
+                drop(self.undo_split(&unmade(plans, created)));
                 return Err(error);
             }
         };
-        let started = approved.iter().map(|child| child.session.clone()).collect();
-        let wake = approved_as.wake(&approved);
+        let sessions = approved.iter().map(|child| child.session.clone()).collect();
+        let wake = start.wake(&approved);
         self.decide(session, proposal, Decision::Approved(approved), wake)?;
-        Ok(started)
+        Ok(sessions)
     }
 
     /// Creates and prompts each of `children` as a child of `session`, titled from `titles`
@@ -3632,7 +3566,7 @@ impl App {
         created: &mut usize,
     ) -> Result<(Approved, Vec<ApprovedChild>), AppError> {
         let project = self.session(session)?.project.clone();
-        let approved_as = approved_as(self.session(session)?);
+        let start = approved_as(self.session(session)?);
         let mut approved = Vec::new();
         for ((child, title_source), planned) in children.iter().zip(titles).zip(plans) {
             let workspace = planned_workspace(planned.as_ref());
@@ -3645,7 +3579,7 @@ impl App {
             let id = self.create_session(
                 project.clone(),
                 Scope::Repository(child.repository.clone()),
-                approved_as.parent(session),
+                start.parent(session),
                 child.title.clone(),
                 choices,
                 workspace.clone(),
@@ -3656,8 +3590,8 @@ impl App {
             // split, whose other children still start.
             drop(self.queue_start_commit(&id));
             let cwd = self.session(&id)?.cwd.clone();
-            self.start_generated(&id, &approved_as.first_prompt(&child.prompt))?;
-            if let StartSkill::Set(skill) = approved_as.skill(&child.prompt) {
+            self.start_generated(&id, &start.first_prompt(&child.prompt))?;
+            if let StartSkill::Set(skill) = start.skill(&child.prompt) {
                 self.change_session(id.clone(), |started| started.skill = skill)?;
             }
             approved.push(ApprovedChild {
@@ -3671,7 +3605,7 @@ impl App {
                 cwd,
             });
         }
-        Ok((approved_as, approved))
+        Ok((start, approved))
     }
 
     /// Records `decision` on the orchestrator `session`'s proposal `proposal` and wakes it
@@ -3804,18 +3738,6 @@ fn event_session(event: &BackendEvent) -> &SessionId {
         | BackendEvent::Update { session, .. }
         | BackendEvent::SessionClosed { session, .. }
         | BackendEvent::RequestFailed { session, .. } => session,
-    }
-}
-
-/// The media type of an image the agent can be sent inline, judged by the file extension.
-pub fn image_mime(path: &Path) -> Option<&'static str> {
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    match extension.as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        _ => None,
     }
 }
 

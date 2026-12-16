@@ -59,10 +59,10 @@ pub use app::settings_dialog::{
 pub use app::{
     App, AppError, Approval, ChildChoice, Cleanup, Created, FilesAnswers, NO_CHILD_LEFT,
     NotifierOutcome, Prepared, RESUME_PROMPT, REVIEW_APPROVED, REVIEW_CHANGES_PREFIX,
-    SettingsChoice, image_mime,
+    SettingsChoice,
 };
 pub use archive::{Archived, day_month};
-pub use attachments::{AttachmentError, Attachments, NoAttachments, PastedImage};
+pub use attachments::{AttachmentError, Attachments, NoAttachments, PastedImage, image_mime};
 pub use backend::{
     AgentUpdate, ApprovedChild, Backend, BackendError, BackendEvent, ChildOutcome, ChildState,
     ChildWait, ConfigCategory, ConfigChoice, ConfigOption, Decision, GateDecision,

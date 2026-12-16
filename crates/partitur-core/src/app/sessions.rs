@@ -32,7 +32,7 @@
 //! session's folder to, and [`remember_into`], the first branch it saw.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::archive::Archived;
 use crate::files::ProjectListing;
@@ -183,6 +183,14 @@ impl Sessions {
         self.list
             .iter()
             .filter(move |child| child.role.parent() == Some(parent))
+    }
+
+    /// The worktrees of the sessions whose parent is `parent`, in the order they were added; a
+    /// child that works in no worktree of its own has none.
+    pub(super) fn child_worktrees(&self, parent: &SessionId) -> Vec<&Path> {
+        self.children(parent)
+            .filter_map(|child| child.workspace.worktree())
+            .collect()
     }
 
     /// The parent of the session `session`; `None` for an unknown session and for one that has no

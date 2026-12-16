@@ -23,8 +23,15 @@
 //! something needs it again. The component never runs what waited, and never answers a read:
 //! the router does. A read waits until its load arrives, also when its session is deleted
 //! meanwhile ([`Transcripts::forget`] leaves the reads); the router then has it refused.
+//!
+//! The views show a session's transcript as [`Transcripts::shown`] tells: the loaded one, an
+//! empty one while it loads or after its load failed, and none when it was never asked for.
+//!
+//! The component also keeps whether every session has its search file: false until the store
+//! says so once ([`Transcripts::indexed`]), true from then on.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::LazyLock;
 
 use super::generated::Generated;
 use super::ids::Ids;
@@ -36,6 +43,9 @@ use crate::store::LoadId;
 use crate::tool_call::ToolCall;
 use crate::transcript::Transcript;
 use crate::view_model::LoadedTranscripts;
+
+/// What the views of a session show while its transcript loads or after its load failed.
+static NOT_LOADED: LazyLock<Transcript> = LazyLock::new(Transcript::default);
 
 /// Where the transcript of a session stands in this process, when it is not unloaded.
 #[expect(
@@ -121,6 +131,8 @@ pub(super) struct Transcripts {
     states: HashMap<SessionId, TranscriptState>,
     /// The `read_session` calls whose loads are queued, by load; their answers are not kept.
     reads: HashMap<LoadId, PeerRead>,
+    /// Whether every session has its search file.
+    search_indexed: bool,
 }
 
 impl Transcripts {
@@ -130,6 +142,25 @@ impl Transcripts {
             TranscriptState::Loaded(transcript) => Some(transcript),
             TranscriptState::Failed | TranscriptState::Loading { .. } => None,
         }
+    }
+
+    /// The transcript the views of `session` show: the loaded one, an empty one while it
+    /// loads or after its load failed, and `None` when it was never asked for.
+    pub(super) fn shown(&self, session: &SessionId) -> Option<&Transcript> {
+        match self.states.get(session)? {
+            TranscriptState::Loaded(transcript) => Some(transcript),
+            TranscriptState::Failed | TranscriptState::Loading { .. } => Some(&NOT_LOADED),
+        }
+    }
+
+    /// The store said every session has its search file.
+    pub(super) fn indexed(&mut self) {
+        self.search_indexed = true;
+    }
+
+    /// Whether every session has its search file: `false` until [`indexed`](Self::indexed).
+    pub(super) fn search_indexed(&self) -> bool {
+        self.search_indexed
     }
 
     /// Whether the load of `session`'s transcript is on its way.
@@ -146,6 +177,7 @@ impl Transcripts {
     }
 
     /// Whether `session`'s transcript was asked for: it is loaded, loading or failed.
+    #[cfg(test)]
     pub(super) fn opened(&self, session: &SessionId) -> bool {
         self.states.contains_key(session)
     }

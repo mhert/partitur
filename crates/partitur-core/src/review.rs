@@ -119,6 +119,20 @@ impl ReviewState {
         }
     }
 
+    /// Starts `state`, a session's review state, at the commit `sha`, unless a review requested
+    /// earlier started it already: that one stays as it is.
+    pub(crate) fn start_once(state: &mut Option<Self>, sha: String) {
+        state.get_or_insert_with(|| Self::started(sha));
+    }
+
+    /// Opens `review` in `state`, a session's review state, which starts at `round_start` first
+    /// when the session has none yet.
+    pub(crate) fn open_in(state: &mut Option<Self>, round_start: String, review: OpenReview) {
+        state
+            .get_or_insert_with(|| Self::started(round_start))
+            .open(review);
+    }
+
     /// Opens `review`, which counts as one more round.
     pub fn open(&mut self, review: OpenReview) {
         self.rounds += 1;
@@ -196,6 +210,37 @@ mod tests {
         let before = state.clone();
         assert_eq!(state.close(ReviewDecision::Approved), None);
         assert_eq!(state, before);
+    }
+
+    #[test]
+    fn a_start_commit_starts_a_state_only_where_there_is_none() {
+        let mut none = None;
+        ReviewState::start_once(&mut none, "a".into());
+        assert_eq!(none, Some(ReviewState::started("a".into())));
+
+        let mut opened = ReviewState::started("x".into());
+        opened.open(review());
+        let mut kept = Some(opened.clone());
+        ReviewState::start_once(&mut kept, "a".into());
+        assert_eq!(kept, Some(opened));
+    }
+
+    #[test]
+    fn a_review_opens_in_a_state_started_at_its_round_start_where_there_is_none() {
+        let first = review();
+        let mut none = None;
+        ReviewState::open_in(&mut none, "a".into(), first.clone());
+        let mut expected = ReviewState::started("a".into());
+        expected.open(first);
+        assert_eq!(none, Some(expected));
+
+        let mut later = ReviewState::started("x".into());
+        later.round_start = "y".into();
+        let mut existing = Some(later.clone());
+        let second = review();
+        ReviewState::open_in(&mut existing, "a".into(), second.clone());
+        later.open(second);
+        assert_eq!(existing, Some(later));
     }
 
     #[test]
