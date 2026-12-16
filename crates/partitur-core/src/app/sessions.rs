@@ -276,6 +276,11 @@ impl Sessions {
         self.current.as_ref()
     }
 
+    /// Whether the selected session is one of `family`.
+    pub(super) fn shows_any(&self, family: &[SessionId]) -> bool {
+        self.current().is_some_and(|shown| family.contains(shown))
+    }
+
     /// Selects `session`, or nothing.
     pub(super) fn select(&mut self, session: Option<SessionId>) {
         self.current = session;

@@ -80,6 +80,12 @@ impl EnvCards {
         self.open
     }
 
+    /// Whether restoring a family reads git again for the shown session's card: only when the
+    /// shown session is of the family, as `shown_in_family` tells, and the Env tab is showing.
+    pub(super) fn rechecks_on_restore(&self, shown_in_family: bool) -> bool {
+        shown_in_family && self.open
+    }
+
     /// Returns a reading of `session`, which works in `folder` of `repository`, under a new
     /// id; the session's card shows it checking and waits for this reading only.
     pub(super) fn check(

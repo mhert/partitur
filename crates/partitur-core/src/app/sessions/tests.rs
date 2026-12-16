@@ -451,6 +451,18 @@ fn replaced_projects_find_the_first_of_a_duplicate_id() {
     assert_eq!(names(&sessions), ["first, changed", "duplicate", "after"]);
 }
 
+#[test]
+fn a_family_is_shown_when_the_current_session_is_one_of_it() {
+    let (mut sessions, shown, other) = shown_and_other();
+
+    assert!(sessions.shows_any(&[other.clone(), shown.clone()]));
+    assert!(!sessions.shows_any(std::slice::from_ref(&other)));
+    assert!(!sessions.shows_any(&[]));
+
+    sessions.select(None);
+    assert!(!sessions.shows_any(&[shown, other]));
+}
+
 /// Two sessions of one project, `shown` selected and `other` not.
 fn shown_and_other() -> (Sessions, SessionId, SessionId) {
     let project = a_project();

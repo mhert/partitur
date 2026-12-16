@@ -735,6 +735,47 @@ fn the_delegated_sessions_are_those_that_wait_for_their_orchestrator() {
 }
 
 #[test]
+fn the_reviewing_sessions_are_those_that_await_only_a_review() {
+    let mut world = World::default();
+    let reviewing = world.add(Status::WaitingForYou);
+    world.hold(&reviewing, Hold::Review);
+    let also_at_gate = world.add(Status::WaitingForYou);
+    world.hold(&also_at_gate, Hold::Review);
+    world.hold(&also_at_gate, Hold::Gate);
+    let running = world.add(Status::Running);
+    world.hold(&running, Hold::Review);
+    world.add(Status::WaitingForYou);
+
+    assert_eq!(world.standing().reviewing(), HashSet::from([reviewing]));
+}
+
+#[test]
+fn no_session_is_reviewing_when_none_awaits_a_review() {
+    let mut world = World::default();
+    world.add(Status::WaitingForYou);
+
+    assert!(world.standing().reviewing().is_empty());
+}
+
+#[test]
+fn a_session_is_archived_by_its_archive_mark_and_an_unknown_one_is_an_error() {
+    let mut world = World::default();
+    let session = world.add(Status::Idle);
+    assert!(!world.standing().is_archived(&session).unwrap());
+
+    world.change(&session, |marked| {
+        marked.archived = Some(Archived { at: 5 });
+    });
+    assert!(world.standing().is_archived(&session).unwrap());
+
+    let unknown = SessionId::new();
+    assert!(matches!(
+        world.standing().is_archived(&unknown),
+        Err(AppError::UnknownSession(id)) if id == unknown
+    ));
+}
+
+#[test]
 fn the_wait_mark_is_the_open_question_before_the_open_gate() {
     let mut world = World::default();
     let session = world.add(Status::WaitingForYou);

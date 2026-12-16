@@ -64,6 +64,9 @@
 //!    state. A rule over a stored session that no component holds yet is such a pure function
 //!    too: `at_load` tells what a session becomes when the app loads it, and the router reads
 //!    its records from the store only when `at_load` asks, and records the notice it answers.
+//!    `family` holds pure functions over a session and the session list: whether an action
+//!    may be done to a family, which of its members are at work, told the background tasks by
+//!    a closure, and which sessions closing a project stops.
 //!
 //! The projects, the sessions of every project, the sessions deleted in this process and the
 //! current session are one component, `Sessions`, a repository. It keeps the projects and the
@@ -150,6 +153,9 @@ use std::sync::{Arc, LazyLock};
 
 use thiserror::Error;
 
+use self::family::{
+    FamilyAction, check_family, closing_stops, members_at_work, restores_anything, summary_work,
+};
 use self::prompt_drafts::PromptDrafts;
 use self::workflow::Closing;
 use crate::archive::Archived;
@@ -194,8 +200,7 @@ use crate::tool_notes::ToolNotes;
 use crate::transcript::Transcript;
 use crate::updates::{NoUpdates, Updates};
 use crate::view_model::{
-    ChildPermission, EnvViewModel, Live, SessionSummary, SessionViewModel, TreeModel, at_work,
-    scope_label,
+    ChildPermission, EnvViewModel, Live, SessionSummary, SessionViewModel, TreeModel, scope_label,
 };
 use crate::workflow::{Decider, GateCloser};
 
@@ -205,6 +210,7 @@ mod configure;
 mod contexts;
 mod draft;
 mod env_cards;
+mod family;
 mod files_ask;
 mod folders;
 mod generated;
@@ -758,12 +764,7 @@ impl App {
         if self.sessions.open_project(&project).is_none() {
             return Err(AppError::UnknownProject(project));
         }
-        let turns: Vec<SessionId> = self
-            .sessions
-            .of(&project)
-            .filter(|session| matches!(session.status, Status::Running | Status::WaitingForYou))
-            .map(|session| session.id.clone())
-            .collect();
+        let turns = closing_stops(&self.sessions, &project);
         self.mark_closed(&project, true);
         for session in turns {
             match self.stop_turn(session) {
@@ -800,26 +801,16 @@ impl App {
     /// when it is the child of an orchestrator, [`AppError::Archived`] when it is archived already
     /// (nothing changes in these cases) and [`AppError::Backend`] when a turn cannot be stopped
     /// (the family stays live then, and a result held for it meanwhile goes out).
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the public signature takes the id the UI hands over by value"
+    )]
     pub fn archive(&mut self, session: SessionId) -> Result<(), AppError> {
         let archived = self.session(&session)?;
-        if archived.role.parent().is_some() {
-            return Err(AppError::ArchiveChild(session));
-        }
-        if archived.archived.is_some() {
-            return Err(AppError::Archived(session));
-        }
+        check_family(archived, FamilyAction::Archive)?;
         let project = archived.project.clone();
         let family = self.family(&session);
-        let turns: Vec<SessionId> = self
-            .sessions
-            .all()
-            .iter()
-            .filter(|member| {
-                family.contains(&member.id)
-                    && at_work(member.status, self.background_of(&member.id))
-            })
-            .map(|member| member.id.clone())
-            .collect();
+        let turns = members_at_work(&self.sessions, &family, |member| self.background_of(member));
         self.mark_archived(
             &family,
             Some(Archived {
@@ -881,12 +872,14 @@ impl App {
     /// when it is the child of an orchestrator (nothing changes in these cases),
     /// [`AppError::Backend`] when the backend cannot queue a deferred prompt or a waiting child's
     /// report and [`AppError::Store`] when a waiting child's transcript cannot be loaded.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the public signature takes the id the UI hands over by value"
+    )]
     pub fn restore(&mut self, session: SessionId) -> Result<(), AppError> {
         let restored = self.session(&session)?;
-        if restored.role.parent().is_some() {
-            return Err(AppError::ArchiveChild(session));
-        }
-        if restored.archived.is_none() {
+        check_family(restored, FamilyAction::Restore)?;
+        if !restores_anything(restored) {
             return Ok(());
         }
         let project = restored.project.clone();
@@ -894,10 +887,8 @@ impl App {
         self.mark_archived(&family, None);
         self.save_sessions(&project);
         if self
-            .sessions
-            .current()
-            .is_some_and(|shown| family.contains(shown))
-            && self.env_cards.is_open()
+            .env_cards
+            .rechecks_on_restore(self.sessions.shows_any(&family))
         {
             self.check_env_git();
         }
@@ -947,11 +938,13 @@ impl App {
     /// closing a backend session, [`AppError::CleanupKept`] when a checked line's repository
     /// is busy or a checked worktree or branch is in use by another session by then, or
     /// [`AppError::Cleanup`] when the git port cannot queue a removal's reading.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the public signature takes the id the UI hands over by value"
+    )]
     pub fn delete(&mut self, session: SessionId, cleanup: &[Cleanup]) -> Result<(), AppError> {
         let deleted = self.session(&session)?;
-        if deleted.role.parent().is_some() {
-            return Err(AppError::DeleteChild(session));
-        }
+        check_family(deleted, FamilyAction::Delete)?;
         let project = deleted.project.clone();
         let family = self.family(&session);
         self.queue.send(StoreCommand::SaveSessions {
@@ -1094,12 +1087,7 @@ impl App {
     /// does.
     pub fn archive_summary(&self, session: &SessionId) -> Result<SessionSummary, AppError> {
         let summarized = self.session(session)?;
-        if summarized.role.parent().is_some() {
-            return Err(AppError::ArchiveChild(session.clone()));
-        }
-        if summarized.archived.is_some() {
-            return Err(AppError::Archived(session.clone()));
-        }
+        check_family(summarized, FamilyAction::Archive)?;
         self.summary(summarized)
     }
 
@@ -1123,9 +1111,7 @@ impl App {
     /// [`delete`](Self::delete) does.
     pub fn delete_summary(&mut self, session: &SessionId) -> Result<SessionSummary, AppError> {
         let summarized = self.session(session)?;
-        if summarized.role.parent().is_some() {
-            return Err(AppError::DeleteChild(session.clone()));
-        }
+        check_family(summarized, FamilyAction::Delete)?;
         let summary = self.summary(summarized)?;
         self.read_cleanup(session);
         Ok(SessionSummary {
@@ -1142,24 +1128,18 @@ impl App {
     fn summary(&self, summarized: &Session) -> Result<SessionSummary, AppError> {
         let session = &summarized.id;
         let family = self.family(session);
-        let active = |member: &SessionId| {
-            self.session(member)
-                .is_ok_and(|found| at_work(found.status, self.background_of(member)))
-        };
-        let below_is_active = family.iter().skip(1).any(active);
+        let work = summary_work(&self.sessions, summarized, &family, |member| {
+            self.background_of(member)
+        });
         Ok(SessionSummary {
             id: session.clone(),
             title: summarized.title.clone(),
             project: self.project(&summarized.project)?.name.clone(),
             orchestrator: summarized.role.is_orchestrator(),
             children: family.len() - 1,
-            status: if summarized.status == Status::Done && below_is_active {
-                Status::Running
-            } else {
-                summarized.status
-            },
+            status: work.status,
             background: self.background_of(session),
-            stops: family.iter().any(active),
+            stops: work.stops,
             cleanup: Vec::new(),
         })
     }
@@ -1200,9 +1180,9 @@ impl App {
         self.sessions.archive(family, mark);
     }
 
-    /// Whether the session is archived.
+    /// [`Standing::is_archived`](crate::app::Standing::is_archived).
     fn is_archived(&self, session: &SessionId) -> Result<bool, AppError> {
-        Ok(self.session(session)?.archived.is_some())
+        self.standing().is_archived(session)
     }
 
     /// Marks the project closed or open in memory; the caller saves the project list.
@@ -1784,9 +1764,7 @@ impl App {
         self.session(session)?;
         let children: Vec<SessionId> = self
             .sessions
-            .all()
-            .iter()
-            .filter(|child| child.role.parent() == Some(session))
+            .children(session)
             .map(|child| child.id.clone())
             .collect();
         for child in children {
@@ -2408,15 +2386,9 @@ impl App {
         self.standing().awaits_review(session)
     }
 
-    /// The sessions that [wait only at a review](Self::awaits_review).
+    /// [`Standing::reviewing`](crate::app::Standing::reviewing).
     fn reviewing(&self) -> HashSet<SessionId> {
-        self.sessions
-            .all()
-            .iter()
-            .map(|session| &session.id)
-            .filter(|session| self.awaits_review(session))
-            .cloned()
-            .collect()
+        self.standing().reviewing()
     }
 
     /// Closes the open review of `session`, if it has one, as `decision` by `decider`: records
@@ -3351,9 +3323,7 @@ impl App {
     /// The worktrees of the session's children.
     fn child_worktrees(&self, session: &SessionId) -> Vec<&Path> {
         self.sessions
-            .all()
-            .iter()
-            .filter(|child| child.role.parent() == Some(session))
+            .children(session)
             .filter_map(|child| child.workspace.worktree())
             .collect()
     }

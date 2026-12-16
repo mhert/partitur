@@ -2,11 +2,12 @@
 //! of it leaves, whether its orchestrator decides for it, whether it takes a generated prompt
 //! now, what the end of its turn reports and whether it can be resumed, which sessions were
 //! interrupted, which gate the user is taken to next and which one can be approved, which
-//! orchestrator hears of a finished task, where a child stands, which question is open, and
-//! whether a session waited only for a stale gate. Each is a pure query over shared references
-//! to the sessions, their permission requests, their undecided proposals and the state of
-//! their turns, and the stale-gate rule and `child_state` are also handed a loaded transcript;
-//! the router builds a [`Standing`] where it asks one of them.
+//! orchestrator hears of a finished task, where a child stands, which question is open, which
+//! sessions wait only at a review, whether a session is archived, and whether a session
+//! waited only for a stale gate. Each is a pure query over shared references to the sessions,
+//! their permission requests, their undecided proposals and the state of their turns, and the
+//! stale-gate rule and `child_state` are also handed a loaded transcript; the router builds a
+//! [`Standing`] where it asks one of them.
 
 use std::collections::HashSet;
 
@@ -298,6 +299,17 @@ impl<'a> Standing<'a> {
             && !waits.permission
     }
 
+    /// The sessions that [wait only at a review](Self::awaits_review).
+    pub(super) fn reviewing(&self) -> HashSet<SessionId> {
+        self.sessions
+            .all()
+            .iter()
+            .map(|session| &session.id)
+            .filter(|session| self.awaits_review(session))
+            .cloned()
+            .collect()
+    }
+
     /// Whether `session` waits for you only for a question or a review, if for anything: it
     /// is [`WaitingForYou`](Status::WaitingForYou), and no gate, undecided proposal or
     /// permission request of it waits. An open question and an open review are not asked.
@@ -458,6 +470,15 @@ impl<'a> Standing<'a> {
         }
         let gate = session.workflow.as_ref()?.gate.as_ref()?;
         Some(WaitMark::Gate { since: gate.since })
+    }
+
+    /// Whether the session is archived.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no session has this id.
+    pub(super) fn is_archived(&self, session: &SessionId) -> Result<bool, AppError> {
+        Ok(self.session(session)?.archived.is_some())
     }
 
     /// Whether the session takes no generated prompt for now: its project is closed, the

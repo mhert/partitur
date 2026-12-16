@@ -237,6 +237,17 @@ fn the_tab_is_open_as_last_set() {
 }
 
 #[test]
+fn a_restore_rechecks_the_card_only_of_a_shown_session_while_the_tab_is_open() {
+    let mut cards = EnvCards::default();
+    assert!(!cards.rechecks_on_restore(true));
+    assert!(!cards.rechecks_on_restore(false));
+
+    cards.set_open(true);
+    assert!(cards.rechecks_on_restore(true));
+    assert!(!cards.rechecks_on_restore(false));
+}
+
+#[test]
 fn an_event_of_another_kind_forgets_the_reading_and_keeps_the_card() {
     let mut ids = Ids::new();
     let (mut cards, session, ask) = checked(&mut ids);
