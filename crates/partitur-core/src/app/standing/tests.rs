@@ -314,6 +314,67 @@ fn the_open_gate_question_and_review_are_read_from_the_session() {
 }
 
 #[test]
+fn the_question_of_a_session_is_its_open_one_and_none_without_one_or_unknown() {
+    let mut world = World::default();
+    let session = world.add(Status::WaitingForYou);
+    assert_eq!(world.standing().question_of(&session), None);
+
+    world.hold(&session, Hold::Question);
+
+    let open = world.sessions.get(&session).unwrap().question.clone();
+    assert!(open.is_some());
+    assert_eq!(world.standing().question_of(&session), open.as_ref());
+    assert_eq!(world.standing().question_of(&SessionId::new()), None);
+}
+
+#[test]
+fn only_a_session_waiting_for_you_waits_only_for_a_question_or_a_review() {
+    for status in STATUSES {
+        let mut world = World::default();
+        let session = world.add(status);
+
+        assert_eq!(
+            world
+                .standing()
+                .waits_only_for_question_or_review(&session)
+                .unwrap(),
+            status == Status::WaitingForYou,
+            "{status:?}"
+        );
+    }
+}
+
+#[test]
+fn a_gate_a_proposal_or_a_permission_request_alone_is_more_than_a_question_or_a_review() {
+    for hold in HOLDS {
+        let mut world = World::default();
+        let session = world.add(Status::WaitingForYou);
+        world.hold(&session, hold);
+
+        assert_eq!(
+            world
+                .standing()
+                .waits_only_for_question_or_review(&session)
+                .unwrap(),
+            matches!(hold, Hold::Question | Hold::Review),
+            "{hold:?}"
+        );
+    }
+}
+
+#[test]
+fn waits_only_for_question_or_review_answers_unknown_session_for_an_unknown_one() {
+    let mut world = World::default();
+    let unknown = SessionId::new();
+    world.hold(&unknown, Hold::Permission);
+
+    assert!(matches!(
+        world.standing().waits_only_for_question_or_review(&unknown),
+        Err(AppError::UnknownSession(id)) if id == unknown
+    ));
+}
+
+#[test]
 fn a_finished_turn_waits_for_you_for_each_hold_but_a_permission_request() {
     for hold in HOLDS {
         let mut world = World::default();

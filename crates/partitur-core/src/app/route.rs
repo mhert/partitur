@@ -10,6 +10,7 @@ mod permissions;
 mod probes;
 mod prompt_drafts;
 mod proposal_options;
+mod question;
 mod reports;
 pub(super) mod resume;
 mod review;

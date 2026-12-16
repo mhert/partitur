@@ -7,10 +7,13 @@
 //! orchestrator's child results nor a child's follow-ups from its orchestrator; answering it
 //! lets the next one go out once the answer's turn ends, and dismissing it outside a turn
 //! lets it go out at once. Closing a child's question drops the
-//! `child waits` prompt still queued for its orchestrator.
+//! `child waits` prompt still queued for its orchestrator. Which question a session has
+//! open, and whether a session waits for you only for a question or a review, which decides
+//! whether dismissing its question makes it done, are queries of
+//! [`Standing`](crate::app::Standing).
 
-use super::workflow::Closing;
-use super::{App, AppError};
+use crate::app::workflow::Closing;
+use crate::app::{App, AppError};
 use crate::backend::TurnOrigin;
 use crate::ids::{QuestionId, SessionId};
 use crate::question::{QUESTION_RECORDED, Question, QuestionOutcome, check};
@@ -60,8 +63,10 @@ impl App {
     }
 
     /// Dismisses the open question of `session`: it closes as cancelled, and nothing is sent
-    /// to the agent and nothing reported to a parent. A session that waited for you only for
-    /// the question is [`Done`](Status::Done) afterwards. A session not in a turn then takes
+    /// to the agent and nothing reported to a parent. A session that is then
+    /// [`WaitingForYou`](Status::WaitingForYou) with no gate, undecided proposal or permission
+    /// request of it waiting is [`Done`](Status::Done) afterwards, also with a review of it
+    /// open. A session not in a turn then takes
     /// the oldest generated prompt its question held back, also after a stopped turn: the
     /// user acted on it.
     ///
@@ -76,12 +81,10 @@ impl App {
             return Err(AppError::NoQuestion(session));
         }
         self.close_question(&session, QuestionOutcome::Cancelled, Decider::User)?;
-        let waits = self.standing().waits(&session);
-        let waited_only_for_the_question = self.session(&session)?.status == Status::WaitingForYou
-            && !waits.gate
-            && !waits.proposal
-            && !waits.permission;
-        if waited_only_for_the_question {
+        if self
+            .standing()
+            .waits_only_for_question_or_review(&session)?
+        {
             self.set_status(session.clone(), Status::Done)?;
         }
         if self.in_turn(&session)? {
@@ -95,14 +98,11 @@ impl App {
     /// it is cheap enough to ask on every frame, like
     /// [`current_workflow`](Self::current_workflow).
     pub fn current_question(&self) -> Option<&QuestionId> {
-        self.session(self.sessions.current()?)
-            .ok()?
-            .question
-            .as_ref()
+        self.standing().question_of(self.sessions.current()?)
     }
 
     /// [`Standing::question_open`](crate::app::Standing::question_open).
-    pub(super) fn question_open(&self, session: &SessionId) -> bool {
+    pub(in crate::app) fn question_open(&self, session: &SessionId) -> bool {
         self.standing().question_open(session)
     }
 
@@ -113,7 +113,7 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when the session does not exist.
-    pub(super) fn ask(
+    pub(in crate::app) fn ask(
         &mut self,
         session: &SessionId,
         question: Question,
@@ -141,7 +141,7 @@ impl App {
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when the session does not exist.
-    pub(super) fn close_question(
+    pub(in crate::app) fn close_question(
         &mut self,
         session: &SessionId,
         outcome: QuestionOutcome,

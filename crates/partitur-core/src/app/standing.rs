@@ -15,7 +15,7 @@ use crate::app::sessions::Sessions;
 use crate::app::turns::Turns;
 use crate::app::undecided::Undecided;
 use crate::backend::{ChildState, ChildWait};
-use crate::ids::{ProjectId, RepositoryId, SessionId};
+use crate::ids::{ProjectId, QuestionId, RepositoryId, SessionId};
 use crate::project::Project;
 use crate::review::OpenReview;
 use crate::session::{Scope, Session, Status, WaitMark};
@@ -131,6 +131,12 @@ impl<'a> Standing<'a> {
             .is_some_and(|asked| asked.question.is_some())
     }
 
+    /// The open question of `session`, `None` when none is open or the session does not
+    /// exist.
+    pub(super) fn question_of(&self, session: &SessionId) -> Option<&'a QuestionId> {
+        self.sessions.get(session)?.question.as_ref()
+    }
+
     /// The review `session` waits for, `None` when none is open or the session does not
     /// exist.
     pub(super) fn review_open(&self, session: &SessionId) -> Option<&'a OpenReview> {
@@ -181,6 +187,24 @@ impl<'a> Standing<'a> {
             && !waits.question
             && !waits.proposal
             && !waits.permission
+    }
+
+    /// Whether `session` waits for you only for a question or a review, if for anything: it
+    /// is [`WaitingForYou`](Status::WaitingForYou), and no gate, undecided proposal or
+    /// permission request of it waits. An open question and an open review are not asked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no session has this id.
+    pub(super) fn waits_only_for_question_or_review(
+        &self,
+        session: &SessionId,
+    ) -> Result<bool, AppError> {
+        let waits = self.waits(session);
+        Ok(self.session(session)?.status == Status::WaitingForYou
+            && !waits.gate
+            && !waits.proposal
+            && !waits.permission)
     }
 
     /// Where `child` stands in its workflow: the step of its tree cell, `None` without a
