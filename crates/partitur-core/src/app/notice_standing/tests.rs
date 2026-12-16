@@ -317,6 +317,18 @@ fn a_question_and_a_gate_count_only_while_the_session_waits_for_you() {
 }
 
 #[test]
+fn a_permission_request_notifies_whatever_the_session_waits_for() {
+    let mut world = World::new();
+    let plain = world.add("plain", Status::Running);
+    world.ask_permission(&plain, "Edit a.rs");
+    let (_, child) = world.family(Status::Running);
+    world.ask_permission(&child, "Edit b.rs");
+
+    assert_eq!(world.reason(&plain), Some(NotifyEvent::Permission));
+    assert_eq!(world.reason(&child), Some(NotifyEvent::ChildPermission));
+}
+
+#[test]
 fn a_session_waiting_with_nothing_open_has_no_reason() {
     let mut world = World::new();
     let session = world.add("waiting", Status::WaitingForYou);

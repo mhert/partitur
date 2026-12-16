@@ -1088,6 +1088,7 @@ fn a_child_notifies_for_exactly_the_child_form_its_setting_names() {
         ),
         // A permission request that waits keeps the wait with the user, so the question
         // counts although the child has an orchestrator.
+        // This route also shows it notifying while the child's turn still runs, kept on purpose.
         (
             "child_question",
             "has a question",
@@ -1099,6 +1100,7 @@ fn a_child_notifies_for_exactly_the_child_form_its_setting_names() {
                 child.clone()
             },
         ),
+        // This route also shows it notifying while the child's turn still runs, kept on purpose.
         ("child_gate", "waits at a gate", |fixture, _, _, child| {
             orchestrate(fixture, child);
             call_report(fixture, child, build_plan_gate()).unwrap();
