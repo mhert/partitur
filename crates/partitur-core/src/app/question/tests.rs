@@ -1252,3 +1252,36 @@ fn a_failed_append_of_the_old_questions_closing_leaves_the_new_one_recorded_and_
     assert_eq!(kinds, ["asked", "asked"]);
     assert!(fixture.app.question_open(&session));
 }
+
+#[test]
+fn closing_a_question_appends_the_record_before_the_session_is_saved() {
+    let mut fixture = fixture();
+    let session = plain(&mut fixture);
+    ask(&mut fixture, &session, &["a", "b"]);
+    let (mut restarted, log) =
+        crate::app::test_support::logging_app_on(&fixture.store, &fixture.backend);
+
+    restarted
+        .close_question(&session, QuestionOutcome::Cancelled, Decider::User)
+        .unwrap();
+
+    assert_eq!(log.take(), ["append QuestionClosed", "save sessions"]);
+}
+
+#[test]
+fn asking_appends_the_record_before_the_session_is_saved() {
+    let mut fixture = fixture();
+    let session = plain(&mut fixture);
+    let (mut restarted, log) =
+        crate::app::test_support::logging_app_on(&fixture.store, &fixture.backend);
+
+    restarted
+        .ask(&session, question(&["a", "b"]))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(
+        log.take(),
+        ["append QuestionAsked", "save sessions", "save sessions"]
+    );
+}

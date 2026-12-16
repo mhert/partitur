@@ -1243,3 +1243,66 @@ pub(crate) fn git_knows(family: &Family, session: &SessionId, head: &str, start:
         .git
         .set_merge_base(&folder, start, "HEAD", base);
 }
+
+/// What a [`logging_app_on`] app sent its store queue, in order: for each command its
+/// [`name`](crate::StoreCommand::name), and for an append the kind of its record after it.
+#[derive(Clone, Default)]
+pub(crate) struct QueueLog(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl QueueLog {
+    /// The commands sent since the last call, oldest first.
+    pub(crate) fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+/// A store queue that logs every command and hands it on to the store.
+struct LoggingQueue {
+    store: MemoryStore,
+    log: QueueLog,
+}
+
+impl crate::StoreQueue for LoggingQueue {
+    fn send(&self, command: crate::StoreCommand) {
+        let label = match &command {
+            crate::StoreCommand::Append { record, .. } => {
+                let text = format!("{record:?}");
+                let kind = text
+                    .split(|c: char| !c.is_alphanumeric())
+                    .next()
+                    .unwrap_or_default();
+                format!("append {kind}")
+            }
+            other => other.name().to_owned(),
+        };
+        self.log.0.lock().unwrap().push(label);
+        crate::StoreQueue::send(&self.store, command);
+    }
+}
+
+/// An app like [`app_on`] whose store queue logs the commands it is sent; the log starts
+/// empty once the app is loaded.
+pub(crate) fn logging_app_on(
+    store: &MemoryStore,
+    backend: &RecordingBackend,
+) -> (Guarded, QueueLog) {
+    let (backends, default) = single_claude();
+    let log = QueueLog::default();
+    let app = App::load(
+        Box::new(backend.clone()),
+        Box::new(store.clone()),
+        Box::new(LoggingQueue {
+            store: store.clone(),
+            log: log.clone(),
+        }),
+        Box::new(MemoryGit::new()),
+        Box::new(MemoryFiles::on_disk().with_settings_from(store.clone())),
+        backends,
+        default,
+        GlobalSettings::default(),
+        Box::new(crate::testing::FixedClock::default()),
+    )
+    .unwrap();
+    log.take();
+    (guarded(app, store), log)
+}

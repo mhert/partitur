@@ -2019,7 +2019,7 @@ impl crate::clock::Clock for Ticking {
 }
 
 #[test]
-fn recording_reads_the_clock_once_for_the_record_and_the_view() {
+fn one_clock_reading_stamps_both_the_record_and_the_view() {
     let mut fixture = fixture(&["api", "web"]);
     let session = repository_session(&mut fixture);
     let (backends, default) = crate::testing::single_claude();
@@ -2067,4 +2067,21 @@ fn refreshing_an_unknown_session_is_refused() {
             .refresh_workflow(&stranger, &crate::transcript::Transcript::default(), &[]);
 
     assert!(matches!(refused, Err(AppError::UnknownSession(id)) if id == stranger));
+}
+
+#[test]
+fn a_workflow_record_is_appended_before_the_view_is_saved() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = repository_session(&mut fixture);
+    let (mut restarted, log) =
+        crate::app::test_support::logging_app_on(&fixture.store, &fixture.backend);
+
+    restarted
+        .record_workflow(&session, superpowers(design_gate()))
+        .unwrap();
+
+    assert_eq!(
+        log.take(),
+        ["append Workflow", "save sessions", "save sessions"]
+    );
 }
