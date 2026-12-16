@@ -41,7 +41,8 @@ pub(super) const WAIT_OUTCOME: ChildOutcome = ChildOutcome::Ended(StopReason::En
 pub(super) const WAIT_ORIGIN: TurnOrigin = TurnOrigin::Orchestrator;
 
 /// Who a generated turn counts as started by: the orchestrator. A prompt from an orchestrator
-/// is, and the others go to orchestrators, which have no parent to report the origin to.
+/// is, and the others go to top-level sessions (orchestrators, proposers woken by a decision
+/// and new siblings), which have no parent to report the origin to.
 pub(super) const GENERATED_ORIGIN: TurnOrigin = TurnOrigin::Orchestrator;
 
 /// What a turn that ends without its agent ending it leaves, stopped before its prompts went

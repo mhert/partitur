@@ -16,19 +16,18 @@
 //! The handlers of the card and of applying settings are in `route/configure.rs`, and the rows
 //! the card reported are kept by [`SettingsCards`](super::settings_cards::SettingsCards). This
 //! file holds the public types and the pure functions the handlers use: what a child runs,
-//! [`effective`] and [`running`], the repository it works in, [`repository_of`], a row of the
-//! card, [`start_row`], whether a proposed child gets one, [`has_row`], the check of an approved
-//! row, [`row_refusal`], the check of an approval, [`check_approval`], the outcome of a row that
-//! changes nothing, [`unchanged_outcome`], the refusal of a move to a backend that is not
-//! configured, [`move_refusal`], whether a child has an agent,
-//! [`has_agent`], how a new backend reaches a child, [`backend_move`], what a new review mode
-//! does, [`review_change`], and what it records, [`new_review`], what a new model and effort
-//! differ in, [`model_effort`], and what becomes of the effort, [`ModelEffort::effort_after`],
-//! what applying settings to a child in a turn is called, [`IN_TURN_OUTCOME`], whether a
-//! switched child keeps its status, [`keeps_status`], whether it holds pending settings,
-//! [`holds_pending`], what applying settings is called, [`outcome`], and the texts
-//! [`not_applied`], [`applied_line`] and [`switch_notice_for`]. What a child the user approved
-//! on a split card starts with is [`child_choices`].
+//! [`effective`] and [`running`], the repository it works in, [`repository_of`], a row of the card,
+//! [`start_row`], whether a proposed child gets one, [`has_row`], the check of an approved row,
+//! [`row_refusal`], the check of an approval, [`check_approval`], the outcome of a row that changes
+//! nothing, [`unchanged_outcome`], the refusal of a move to a backend that is not configured,
+//! [`move_refusal`], whether a child has an agent, [`has_agent`], how a new backend reaches a
+//! child, [`backend_move`], what a new review mode does, [`review_change`], and what it records,
+//! [`new_review`], what a new model and effort differ in, [`model_effort`], and what becomes of the
+//! effort, [`ModelEffort::effort_after`], what applying settings to a child in a turn is called,
+//! [`IN_TURN_OUTCOME`], whether a switched child keeps its status, [`keeps_status`], whether it
+//! holds pending settings, [`holds_pending`], what applying settings is called, [`outcome`], and
+//! the texts [`not_applied`], [`applied_line`] and [`switch_notice_for`]. What a child the user
+//! approved on a split card starts with is [`child_choices`].
 //!
 //! It also holds what a model or effort the user picks by hand records, [`picked_by_hand`],
 //! whether switching a session's backend is refused or changes anything, [`switches`] and

@@ -154,7 +154,8 @@ impl App {
     /// turn of the session ends.
     ///
     /// A generated turn counts as started by the orchestrator: a prompt from an orchestrator
-    /// is, and the others go to orchestrators, which have no parent to report the origin to.
+    /// is, and the others go to top-level sessions (orchestrators, proposers woken by a
+    /// decision and new siblings), which have no parent to report the origin to.
     ///
     /// # Errors
     ///
