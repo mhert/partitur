@@ -348,6 +348,20 @@ fn an_answered_permission_after_the_turn_keeps_waiting_for_an_open_question() {
 }
 
 #[test]
+fn a_failed_turn_with_an_open_question_leaves_the_session_failed() {
+    let mut fixture = fixture();
+    let session = plain(&mut fixture);
+    select(&mut fixture.app, &fixture.store, session.clone());
+    fixture.app.submit_prompt("start").unwrap();
+    ask(&mut fixture, &session, &["a", "b"]);
+
+    send(&mut fixture, &session, AgentUpdate::Failed("boom".into()));
+
+    assert!(fixture.app.question_open(&session));
+    assert_eq!(status(&fixture, &session), Status::Failed);
+}
+
+#[test]
 fn a_question_asked_while_a_late_permission_waits_wins_over_done() {
     let mut fixture = fixture();
     let session = plain(&mut fixture);

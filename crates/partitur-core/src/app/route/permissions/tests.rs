@@ -141,6 +141,27 @@ fn orchestrator_edit_outside_is_denied_after_resolution() {
 }
 
 #[test]
+fn a_request_of_a_session_that_is_no_orchestrator_has_its_paths_left_unchecked() {
+    let (mut family, worktree) = mid_turn();
+    let child = family.child.clone();
+    let fixture = &mut family.fixture;
+    crate::app::test_support::orchestrate(fixture, &child);
+    let asked = fixture.files.queries().len();
+
+    send(
+        fixture,
+        &child,
+        request_at(ToolKind::Read, &[worktree.join("src/main.rs")]),
+    );
+
+    assert_eq!(fixture.files.queries().len(), asked);
+    assert_eq!(fixture.files.waiting(), 0);
+    assert!(fixture.app.standing().waits(&child).permission);
+    assert_eq!(status(&fixture.app, &child), Status::WaitingForYou);
+    assert!(fixture.app.permissions.resolving_of(&child).is_empty());
+}
+
+#[test]
 fn permission_waits_for_resolution() {
     let (mut family, worktree) = mid_turn();
     let parent = family.parent.clone();

@@ -1655,6 +1655,40 @@ fn a_permission_left_unanswered_by_a_quit_is_cancelled_when_its_transcript_loads
 }
 
 #[test]
+fn every_permission_left_unanswered_by_a_quit_is_cancelled_when_its_transcript_loads() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let project = fixture.open(dir.path());
+    let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+    fixture.app.submit_prompt("go").unwrap();
+    answer_files(&mut fixture);
+    for id in [1, 2, 3] {
+        send(
+            &mut fixture,
+            &session,
+            permission(id, &[("allow", PermissionKind::AllowOnce)]),
+        );
+    }
+
+    let mut restarted = fixture_with(fixture.store.clone());
+    select(&mut restarted.app, &restarted.store, session.clone());
+
+    let mut cancelled = answered_updates(&restarted.store, &session);
+    cancelled.sort_by_key(|record| match record {
+        TranscriptRecord::PermissionAnswered { id, .. } => id.0,
+        _ => 0,
+    });
+    assert_eq!(
+        cancelled,
+        [1, 2, 3].map(|id| TranscriptRecord::PermissionAnswered {
+            id: PermissionId(id),
+            option: None,
+        })
+    );
+    assert!(!restarted.app.session_view().unwrap().running());
+}
+
+#[test]
 fn a_permission_a_session_still_waits_on_stays_open_when_its_transcript_loads() {
     let dir = project_dir(&[]);
     let project = discovered(dir.path());
@@ -4741,6 +4775,65 @@ fn a_rejected_change_falls_back_to_the_value_the_agent_reported_last() {
 }
 
 #[test]
+fn a_rejection_of_a_change_nobody_made_leaves_the_record_alone() {
+    let (_dir, mut fixture, project, session) = resumed_on_sonnet("sonnet", "high");
+    fixture
+        .app
+        .change_session(session.clone(), |recorded| {
+            recorded.model = Some(ConfigValueId::new("opus"));
+            recorded.effort = Some(ConfigValueId::new("low"));
+        })
+        .unwrap();
+
+    send(&mut fixture, &session, rejected("model", "haiku"));
+    send(&mut fixture, &session, rejected("effort", "low"));
+
+    let kept = saved(&fixture.store, &project, &session);
+    assert_eq!(kept.model, Some(ConfigValueId::new("opus")));
+    assert_eq!(kept.effort, Some(ConfigValueId::new("low")));
+}
+
+#[test]
+fn the_first_option_of_a_category_gives_the_recorded_value() {
+    let (_dir, mut fixture, project, session) = resumed_on_sonnet("sonnet", "high");
+
+    send(
+        &mut fixture,
+        &session,
+        AgentUpdate::ConfigOptions(vec![
+            option(
+                "model",
+                ConfigCategory::Model,
+                "opus",
+                &[("sonnet", "Sonnet"), ("opus", "Opus")],
+            ),
+            option(
+                "fallback",
+                ConfigCategory::Model,
+                "sonnet",
+                &[("sonnet", "Sonnet"), ("opus", "Opus")],
+            ),
+            option(
+                "effort",
+                ConfigCategory::Effort,
+                "low",
+                &[("low", "Low"), ("high", "High")],
+            ),
+            option(
+                "more",
+                ConfigCategory::Effort,
+                "high",
+                &[("low", "Low"), ("high", "High")],
+            ),
+        ]),
+    );
+
+    let recorded = saved(&fixture.store, &project, &session);
+    assert_eq!(recorded.model, Some(ConfigValueId::new("opus")));
+    assert_eq!(recorded.effort, Some(ConfigValueId::new("low")));
+}
+
+#[test]
 fn a_recorded_value_the_agent_does_not_list_is_replaced_by_its_current_one() {
     let dir = project_dir(&[]);
     let project = discovered(dir.path());
@@ -5095,6 +5188,32 @@ fn switching_a_session_with_entries_notices_that_the_new_agent_forgets_them() {
         last_call(&fixture.backend),
         Call::NewSession { backend, .. } if backend == backend_id("b")
     ));
+}
+
+#[test]
+fn a_switch_whose_new_agent_cannot_be_asked_for_leaves_the_session_idle_on_the_new_backend() {
+    let dir = project_dir(&[]);
+    let project = discovered(dir.path());
+    let mut old = stored_session(&project, "old", 1);
+    old.backend = backend_id("a");
+    let store = store_with(&project, std::slice::from_ref(&old));
+    let mut fixture = fixture_on(store, backends_a_and_b(), backend_id("a"));
+    fixture
+        .app
+        .change_session(old.id.clone(), |changed| changed.status = Status::Done)
+        .unwrap();
+    fixture.backend.fail_next_call();
+
+    let result = fixture.app.switch_backend(old.id.clone(), backend_id("b"));
+
+    assert!(matches!(result, Err(AppError::Backend(_))));
+    let switched = fixture.app.session(&old.id).unwrap();
+    assert_eq!(switched.backend, backend_id("b"));
+    assert_eq!(switched.status, Status::Idle);
+    assert_eq!(
+        saved(&fixture.store, &project.id, &old.id).status,
+        Status::Idle
+    );
 }
 
 #[test]

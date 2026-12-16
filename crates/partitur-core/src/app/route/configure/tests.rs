@@ -1440,6 +1440,117 @@ fn pending_settings_apply_before_a_follow_up_released_by_a_permission_answer() {
 }
 
 #[test]
+fn a_permission_answered_inside_a_turn_leaves_pending_settings_pending() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    orchestrate(&mut family.fixture, &child);
+    approved_mid_turn(&mut family, &settings("claude", Some("opus"), Some("high")));
+    send(&mut family.fixture, &child, read_request());
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+
+    family
+        .fixture
+        .app
+        .answer_permission(
+            child.clone(),
+            PermissionId(1),
+            Some(PermissionOptionId::new("allow")),
+        )
+        .unwrap();
+
+    assert_eq!(status(&family.fixture.app, &child), Status::Running);
+    assert!(set_configs(&family).is_empty());
+    assert!(
+        family
+            .fixture
+            .app
+            .session(&child)
+            .unwrap()
+            .pending_settings
+            .is_some()
+    );
+}
+
+#[test]
+fn the_status_a_last_answer_restores_is_saved_before_the_pending_settings_apply() {
+    let (mut family, log) = logging();
+    let child = family.child.clone();
+    orchestrate(&mut family.fixture, &child);
+    approved_mid_turn(&mut family, &settings("work", Some("gpt"), None));
+    send(&mut family.fixture, &child, read_request());
+    end_with(&mut family.fixture, &child, "Endpoint added.");
+    log.take();
+
+    family
+        .fixture
+        .app
+        .answer_permission(
+            child.clone(),
+            PermissionId(1),
+            Some(PermissionOptionId::new("allow")),
+        )
+        .unwrap();
+
+    assert_eq!(status(&family.fixture.app, &child), Status::Done);
+    assert_eq!(
+        family.fixture.app.session(&child).unwrap().backend,
+        backend_id("work")
+    );
+    assert_eq!(
+        log.take(),
+        [
+            "append PermissionAnswered",
+            "save sessions",
+            "save sessions",
+            "append Notice",
+            "save sessions",
+            "save sessions",
+            "save sessions",
+            "save sessions",
+            "save sessions",
+        ]
+    );
+}
+
+#[test]
+fn the_status_a_closed_connection_restores_is_saved_before_the_pending_settings_apply() {
+    let (mut family, log) = logging();
+    let child = family.child.clone();
+    orchestrate(&mut family.fixture, &child);
+    approved_mid_turn(&mut family, &settings("work", Some("gpt"), None));
+    send(&mut family.fixture, &child, read_request());
+    end_with(&mut family.fixture, &child, "Endpoint added.");
+    log.take();
+
+    family
+        .fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: child.clone(),
+            error: SessionFailure::AgentExited,
+        })
+        .unwrap();
+
+    assert_eq!(status(&family.fixture.app, &child), Status::Done);
+    assert_eq!(
+        family.fixture.app.session(&child).unwrap().backend,
+        backend_id("work")
+    );
+    assert_eq!(
+        log.take(),
+        [
+            "append PermissionAnswered",
+            "save sessions",
+            "append Notice",
+            "save sessions",
+            "append Notice",
+            "save sessions",
+            "save sessions",
+        ]
+    );
+}
+
+#[test]
 fn pending_settings_switching_the_backend_at_a_gate_keep_the_child_waiting() {
     let mut family = with_options();
     let (parent, child) = (family.parent.clone(), family.child.clone());
@@ -1872,6 +1983,71 @@ fn a_model_or_effort_the_user_picks_by_hand_replaces_the_pending_one() {
             review: ReviewMode::AtEnd,
             ..settings("claude", Some("haiku"), Some("low"))
         })
+    );
+}
+
+#[test]
+fn a_model_picked_by_hand_changes_neither_the_pending_effort_nor_the_recorded_one() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    approved_mid_turn(&mut family, &settings("claude", Some("opus"), Some("high")));
+    let effort = family.fixture.app.session(&child).unwrap().effort.clone();
+    assert!(effort.is_some());
+
+    family
+        .fixture
+        .app
+        .set_model(child.clone(), value("haiku"))
+        .unwrap();
+
+    let changed = family.fixture.app.session(&child).unwrap();
+    assert_eq!(
+        changed.pending_settings,
+        Some(settings("claude", Some("haiku"), Some("high")))
+    );
+    assert_eq!(changed.model, Some(value("haiku")));
+    assert_eq!(changed.effort, effort);
+}
+
+#[test]
+fn an_effort_picked_by_hand_changes_neither_the_pending_model_nor_the_recorded_one() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    approved_mid_turn(&mut family, &settings("claude", Some("opus"), Some("high")));
+    let model = family.fixture.app.session(&child).unwrap().model.clone();
+    assert!(model.is_some());
+
+    family
+        .fixture
+        .app
+        .set_effort(child.clone(), value("low"))
+        .unwrap();
+
+    let changed = family.fixture.app.session(&child).unwrap();
+    assert_eq!(
+        changed.pending_settings,
+        Some(settings("claude", Some("opus"), Some("low")))
+    );
+    assert_eq!(changed.effort, Some(value("low")));
+    assert_eq!(changed.model, model);
+}
+
+#[test]
+fn an_effort_picked_by_hand_leaves_pending_settings_for_another_backend_alone() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    let work = settings("work", Some("gpt"), Some("max"));
+    approved_mid_turn(&mut family, &work);
+
+    family
+        .fixture
+        .app
+        .set_effort(child.clone(), value("low"))
+        .unwrap();
+
+    assert_eq!(
+        family.fixture.app.session(&child).unwrap().pending_settings,
+        Some(work)
     );
 }
 

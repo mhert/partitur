@@ -1371,6 +1371,38 @@ fn creating_before_the_answer_applies_the_choices_when_it_arrives() {
 }
 
 #[test]
+fn a_session_created_before_the_answer_fails_when_the_warm_up_fails() {
+    let (_dir, mut fixture, project) = open_project(&[]);
+    fixture
+        .app
+        .prepare_session(project.clone(), Scope::Project)
+        .unwrap();
+    let (request, draft) = warm_up(&fixture.backend);
+    let created = create(&mut fixture);
+    assert_eq!(created, draft);
+    let calls = fixture.backend.calls().len();
+
+    fixture
+        .app
+        .apply_event(BackendEvent::RequestFailed {
+            request,
+            session: created.clone(),
+            error: SessionFailure::RequestFailed("agent did not start".into()),
+        })
+        .unwrap();
+
+    assert_eq!(fixture.backend.calls().len(), calls);
+    assert_eq!(
+        saved(&fixture.store, &project, &created).status,
+        Status::Failed
+    );
+    assert_eq!(
+        fixture.app.loaded(&created).entries(),
+        [Entry::Notice("agent did not start".into())]
+    );
+}
+
+#[test]
 fn creating_before_the_answer_drops_a_seed_the_agent_does_not_offer() {
     let dir = project_dir(&[]);
     let project = discovered(dir.path());
@@ -1533,6 +1565,30 @@ fn creating_while_the_model_is_on_its_way_applies_the_effort_with_its_options() 
     let session = saved(&fixture.store, &project, &draft);
     assert_eq!(session.model, Some(value("opus")));
     assert_eq!(session.effort, Some(value("xhigh")));
+}
+
+#[test]
+fn a_prompt_to_an_attached_agent_goes_out_although_a_model_change_is_on_its_way() {
+    let (_dir, mut fixture, _project, draft) = seeded_opus_answered_on_sonnet();
+    fixture.app.create_from_draft().unwrap();
+    fixture
+        .app
+        .change_session(draft.clone(), |created| {
+            created.instructions_injected = true;
+        })
+        .unwrap();
+    let calls = fixture.backend.calls().len();
+
+    fixture.app.submit_prompt("hi").unwrap();
+
+    let sent = fixture.backend.calls()[calls..].to_vec();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Call::Prompt { session, .. }] if *session == draft
+        ),
+        "{sent:?}"
+    );
 }
 
 /// The options of an agent on `sonnet` whose effort is `low`.

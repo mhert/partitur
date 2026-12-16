@@ -689,6 +689,36 @@ fn a_cancelled_turn_reports_but_does_not_drain() {
 }
 
 #[test]
+fn a_failed_turn_drains_the_deferred_prompts() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let web = attached_child(&mut fixture, &project, &parent, "web", "Web page");
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    fixture.app.submit_prompt("Plan it").unwrap();
+    finish(&mut fixture, &child, "api done");
+    finish(&mut fixture, &web, "web done");
+    assert_eq!(deferred(&fixture.app, &parent), 2);
+
+    send(&mut fixture, &parent, AgentUpdate::Failed("boom".into()));
+
+    assert_eq!(
+        last_prompt(&fixture.backend, &parent),
+        result_text(
+            &child,
+            TurnOrigin::Orchestrator,
+            &ChildOutcome::Ended(StopReason::EndTurn),
+            "api done"
+        )
+    );
+    assert_eq!(deferred(&fixture.app, &parent), 1);
+}
+
+#[test]
 fn a_child_whose_connection_closes_mid_turn_reports_the_failure() {
     let Family {
         mut fixture,
