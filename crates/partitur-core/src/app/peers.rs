@@ -75,7 +75,7 @@ impl PeerRead {
 }
 
 /// The error result of `propose_session` with a blank prompt.
-pub(super) const NO_PROMPT: &str = "propose_session needs a prompt";
+pub(super) const PROPOSE_SESSION_NEEDS_PROMPT: &str = "propose_session needs a prompt";
 
 /// The error result of `propose_session` without a repository from a session of a project
 /// that has none.

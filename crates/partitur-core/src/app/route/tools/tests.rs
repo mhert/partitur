@@ -2548,6 +2548,8 @@ fn an_orchestrators_answer_leaves_the_proposals_of_the_child_it_answers_undecide
     } = family();
     ended_with_question(&mut fixture, &child);
     // A child proposes nothing today; a proposal it holds stays the user's to decide.
+    // The state is forged: only `record_proposal` writes it, the tools refuse both proposal tools
+    // to a child and a role never changes, so no public method reaches it.
     fixture
         .app
         .record_proposal(&child, vec![proposed("web", "Add the page", "Web page")])

@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use crate::app::peers::{
-    NO_PROMPT, PeerRead, page_answer, proposed_repository, read_answer, readable, sessions_list,
+    PROPOSE_SESSION_NEEDS_PROMPT, PeerRead, page_answer, proposed_repository, read_answer,
+    readable, sessions_list,
 };
 use crate::app::splits::checked_children;
 use crate::app::titles::clean_title;
@@ -123,7 +124,7 @@ impl App {
         suggested: Suggested,
     ) -> Result<ToolAnswer, AppError> {
         if prompt.trim().is_empty() {
-            return Ok(Err(NO_PROMPT.to_owned()));
+            return Ok(Err(PROPOSE_SESSION_NEEDS_PROMPT.to_owned()));
         }
         let session = self.session(caller)?;
         let project = self.project(&session.project)?;

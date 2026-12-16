@@ -6,8 +6,9 @@
 use crate::app::generated::Generated;
 use crate::app::splits::checked_children;
 use crate::app::tools::{
-    ChildSend, NO_PROMPT, ToolQuery, cancel_requested, checked_drawing, child_line, child_result,
-    child_send, children_list, not_running, sent_answer, still_working, suggestion_backend,
+    ChildSend, SEND_TO_CHILD_NEEDS_PROMPT, ToolQuery, cancel_requested, checked_drawing,
+    child_line, child_result, child_send, children_list, not_running, sent_answer, still_working,
+    suggestion_backend,
 };
 use crate::app::transcripts::AfterLoad;
 use crate::app::workflow::Closing;
@@ -247,7 +248,7 @@ impl App {
         decision: Option<GateDecision>,
     ) -> Result<Result<String, String>, AppError> {
         if prompt.trim().is_empty() && decision != Some(GateDecision::Approve) {
-            return Ok(Err(NO_PROMPT.to_owned()));
+            return Ok(Err(SEND_TO_CHILD_NEEDS_PROMPT.to_owned()));
         }
         if let Err(refusal) = self.tool_query().check_child(session, child) {
             return Ok(Err(refusal));

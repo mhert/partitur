@@ -22,7 +22,6 @@ use crate::app::test_support::{
 };
 use crate::app::test_support::{answer_files, disk_chain, disk_preamble};
 use crate::archive::Archived;
-use crate::attachments::image_mime;
 use crate::backend::SessionFailure;
 use crate::backend::{
     ConfigCategory, ConfigChoice, PermissionKind, PermissionOption, PromptContent, StopReason,
@@ -2951,19 +2950,6 @@ fn prompting_or_cancelling_without_a_selected_session_fails() {
     assert!(matches!(prompt, Err(AppError::NoCurrentSession)));
     assert!(matches!(cancel, Err(AppError::NoCurrentSession)));
     assert!(fixture.backend.calls().is_empty());
-}
-
-#[test]
-fn only_image_extensions_have_a_media_type_in_any_case() {
-    let mime = |name: &str| image_mime(Path::new(name));
-
-    assert_eq!(mime("a.PNG"), Some("image/png"));
-    assert_eq!(mime("b.jpg"), Some("image/jpeg"));
-    assert_eq!(mime("c.Jpeg"), Some("image/jpeg"));
-    assert_eq!(mime("d.gif"), Some("image/gif"));
-    assert_eq!(mime("e.webp"), Some("image/webp"));
-    assert_eq!(mime("notes.txt"), None);
-    assert_eq!(mime("png"), None);
 }
 
 #[test]
@@ -10672,7 +10658,7 @@ fn a_backend_switch_zeroes_the_background_count_of_a_session_with_nothing_waitin
 // The rules `App` still decides inline, pinned through its public methods before they move.
 mod inline_rules {
     use super::*;
-    use crate::app::reviews::{REVIEWS_OFF_NOTE, review_instructions};
+    use crate::app::reviews::review_instructions;
     use crate::app::test_support::{attached_session, last_prompt, repository};
     use crate::orchestrator::{child_block, preamble};
     use crate::review::ReviewMode;
@@ -10986,13 +10972,17 @@ mod inline_rules {
                     reviewed.review_note = true;
                 })
                 .unwrap();
-            let note = review_instructions(mode).unwrap_or(REVIEWS_OFF_NOTE);
-            if mode == ReviewMode::None {
-                assert_eq!(
-                    note,
+            let note = match mode {
+                ReviewMode::None => {
                     "<partitur-review>Reviews are off for this session now: do not call request_review.</partitur-review>"
-                );
-            }
+                }
+                ReviewMode::EachUnit => {
+                    "<partitur-review>Commit each finished, coherent piece of work, then call request_review with a summary and end your turn. Never call it with uncommitted changes. After the user asks for changes, fix them, commit and call request_review again.</partitur-review>"
+                }
+                ReviewMode::AtEnd => {
+                    "<partitur-review>When all the work is done and committed, call request_review once with a summary and end your turn. Never call it with uncommitted changes. After the user asks for changes, fix them, commit and call request_review again.</partitur-review>"
+                }
+            };
 
             fixture.app.submit_prompt("two").unwrap();
             answer_files(&mut fixture);

@@ -123,6 +123,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_image_extensions_have_a_media_type_in_any_case() {
+        let mime = |name: &str| image_mime(Path::new(name));
+
+        assert_eq!(mime("a.PNG"), Some("image/png"));
+        assert_eq!(mime("b.jpg"), Some("image/jpeg"));
+        assert_eq!(mime("c.Jpeg"), Some("image/jpeg"));
+        assert_eq!(mime("d.gif"), Some("image/gif"));
+        assert_eq!(mime("e.webp"), Some("image/webp"));
+        assert_eq!(mime("notes.txt"), None);
+        assert_eq!(mime("png"), None);
+    }
+
+    #[test]
     fn the_errors_say_what_could_not_be_kept() {
         let attach = AttachmentError::Attach {
             path: PathBuf::from("/a/shot.png"),

@@ -931,6 +931,49 @@ pub(crate) fn call_send_to_child(
 }
 
 impl App {
+    /// Whether anything `App` keeps per session still mentions `session`: the session list, its
+    /// entry in `Agents` and its entry in `Turns` (each true from the first change recorded for it,
+    /// even when every value is back to empty), its transcript, its context and the read of it on
+    /// its way, its undecided proposals and settings proposals, the requests, permissions and
+    /// splits made for it, whether `EnvCards` still keeps its Env tab's Git card (asked through
+    /// `EnvCards::reads_for`, true while the card exists, checking or read), whether `Workspaces`
+    /// still keeps a delete sheet of it (asked through `Workspaces::reads_for`, true while the
+    /// sheet exists, loading or read), the draft whose warm session it is, its unsent prompt, and
+    /// the shown session. What a forgotten split leaves behind no longer names its session, so
+    /// it counts for every session: worktree folders still shown for a proposal no split is
+    /// left for, and a hold that keeps repositories busy for no waiting Create or approval.
+    /// Whether it is known as deleted is left out on purpose: a forgotten session stays known
+    /// as deleted, so its late events, loads and reads are refused.
+    pub(crate) fn holds_anything_for(&self, session: &SessionId) -> bool {
+        let owned_holds: Vec<crate::ids::GitRequestId> = self
+            .split_holds()
+            .into_iter()
+            .chain(self.draft_hold())
+            .collect();
+        self.sessions.get(session).is_some()
+            || self.agents.holds(session)
+            || self.turns.holds(session)
+            || self.transcripts.opened(session)
+            || self.contexts.holds(session)
+            || self.undecided.holds(session)
+            || self.requests.any_for(session)
+            || self.permissions.holds(session)
+            || self.splits.any_of(session)
+            || self.env_cards.reads_for(session)
+            || self.workspaces.reads_for(session)
+            || self.is_draft(session)
+            || self.prompt_drafts.holds(session)
+            || self.sessions.current() == Some(session)
+            || self
+                .folders
+                .proposals()
+                .any(|proposal| !self.splits.has(proposal))
+            || self
+                .git_queue
+                .holds()
+                .any(|hold| !owned_holds.contains(&hold))
+    }
+
     /// The loaded transcript of `session`.
     pub(crate) fn loaded(&self, session: &SessionId) -> &Transcript {
         self.transcript(session).unwrap()

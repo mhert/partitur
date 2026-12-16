@@ -45,7 +45,7 @@ const UNKNOWN_SESSION: &str = "unknown session";
 pub(super) const DELETED_SESSION: &str = "the session was deleted";
 
 /// The answer to a `send_to_child` call with a blank prompt.
-pub(super) const NO_PROMPT: &str = "send_to_child needs a prompt";
+pub(super) const SEND_TO_CHILD_NEEDS_PROMPT: &str = "send_to_child needs a prompt";
 
 /// The components the rules about the tool calls read: who may call what, which sessions are
 /// the caller's children and which of them are listed, which transcript a call waits for, and

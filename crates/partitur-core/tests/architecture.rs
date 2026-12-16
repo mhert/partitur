@@ -31,6 +31,7 @@ const FORBIDDEN: &[&str] = &[
     "NoProjectSettingsFile",
     "NoUpdates",
     "NoNotifier",
+    "ToolNotes",
     "files_owner",
     "git_owner",
     "forget_git",
@@ -41,11 +42,34 @@ const FORBIDDEN: &[&str] = &[
 /// a UUID. Matched as plain substrings of lines that are not comments.
 const FORBIDDEN_PATHS: &[&str] = &[
     "Instant::now",
+    "SystemTime::now",
+    "Uuid::new_v4",
+    "rand::",
+    ".send(",
     "ProjectId::new",
     "ProposalId::new",
     "QuestionId::new",
     "ReviewId::new",
     "SessionId::new",
+    "ProjectId::default",
+    "ProposalId::default",
+    "QuestionId::default",
+    "ReviewId::default",
+    "SessionId::default",
+];
+
+/// The source files outside `app/` that hold rules moved out of the router. They get the same
+/// scan as a component module, as paths relative to `src/`, but only on the code before their
+/// test module (the first line that is `#[cfg(test)]` at the start of the line).
+///
+/// `project.rs` is left out: `discover_project` makes the id of the project it finds, which is
+/// its job, so it names `ProjectId::new` for a legitimate reason.
+const MOVED_RULE_MODULES: &[&str] = &[
+    "session.rs",
+    "view_model.rs",
+    "git_card.rs",
+    "review.rs",
+    "orchestrator.rs",
 ];
 
 /// The allocator `Ids`, which makes the random ids the components ask it for, as a path relative
@@ -86,7 +110,7 @@ fn forbidden_in(source: &str) -> Vec<&'static str> {
     let paths = FORBIDDEN_PATHS
         .iter()
         .copied()
-        .filter(|path| code.contains(path));
+        .filter(|path| contains_path(&code, path));
     words.chain(paths).collect()
 }
 
@@ -115,7 +139,36 @@ fn impls_app_outside_the_router(relative: &str, source: &str) -> bool {
         .lines()
         .map(str::trim_start)
         .filter(|line| !line.starts_with("//"))
+        .map(without_attributes)
         .any(|line| line.starts_with("impl") && contains_word(line, "App"))
+}
+
+/// `line` without the attributes (`#[cfg(test)]` and the like) that open it on the same line.
+fn without_attributes(mut line: &str) -> &str {
+    while line.starts_with("#[") {
+        match line.find(']') {
+            Some(end) => line = line[end + 1..].trim_start(),
+            None => break,
+        }
+    }
+    line
+}
+
+/// Whether `path` occurs in `text`; one that starts with a letter or underscore needs no letter,
+/// digit or underscore before it, so `rand::` is not found in `operand::`.
+fn contains_path(text: &str, path: &str) -> bool {
+    let is_part = |c: char| c.is_alphanumeric() || c == '_';
+    let starts_a_name = path.chars().next().is_some_and(is_part);
+    text.match_indices(path)
+        .any(|(at, _)| !(starts_a_name && text[..at].chars().next_back().is_some_and(is_part)))
+}
+
+/// `source` up to its test module: the text before the first line that is `#[cfg(test)]`.
+fn before_tests(source: &str) -> &str {
+    match source.find("\n#[cfg(test)]\n") {
+        Some(at) => &source[..at],
+        None => source,
+    }
 }
 
 /// Whether `word` occurs in `text` with no letter, digit or underscore on either side.
@@ -327,5 +380,98 @@ fn only_the_router_implements_the_app() {
         outside.is_empty(),
         "impl App outside the router:\n{}",
         outside.join("\n")
+    );
+}
+
+/// A component that draws an id through `Default` is caught, like one that calls `new`.
+#[test]
+fn a_component_that_draws_an_id_through_default_is_caught() {
+    for id in [
+        "ProjectId",
+        "ProposalId",
+        "QuestionId",
+        "ReviewId",
+        "SessionId",
+    ] {
+        let text = format!("let id = {id}::default();");
+        assert_eq!(broken_in("other.rs", &text), vec![format!("{id}::default")]);
+        assert_eq!(broken_in(ID_ALLOCATOR, &text).len(), 1, "{text}");
+    }
+}
+
+/// A component that reads the system clock or makes a UUID or random number itself is caught; a
+/// longer name that only ends the same way is not.
+#[test]
+fn a_component_that_reads_another_clock_or_draws_randomness_is_caught() {
+    for (text, path) in [
+        ("let now = SystemTime::now();", "SystemTime::now"),
+        ("let id = Uuid::new_v4();", "Uuid::new_v4"),
+        ("let n = rand::random::<u8>();", "rand::"),
+        ("use rand::Rng;", "rand::"),
+    ] {
+        assert_eq!(broken_in("other.rs", text), vec![path], "{text}");
+    }
+    assert!(forbidden_in("let n = operand::value();").is_empty());
+}
+
+/// `ToolNotes` is a port: a component that names it is caught.
+#[test]
+fn a_component_that_names_the_tool_notes_is_caught() {
+    assert_eq!(forbidden_in("notes: ToolNotes,"), vec!["ToolNotes"]);
+    assert!(forbidden_in("fn tool_notes(&self) {}").is_empty());
+}
+
+/// A component that calls a reply (`ToolReply::send`) is caught; holding one is not.
+#[test]
+fn a_component_that_sends_a_reply_is_caught() {
+    assert_eq!(forbidden_in("reply.send(Ok(text));"), vec![".send("]);
+    assert!(forbidden_in("reply: Arc<dyn ToolReply>,").is_empty());
+}
+
+/// The modules outside `app/` that hold moved rules get the scan of a component module.
+#[test]
+fn the_modules_of_moved_rules_name_no_port_and_not_the_app() {
+    let root = Path::new(SRC_DIR);
+    let mut broken = Vec::new();
+    for relative in MOVED_RULE_MODULES {
+        let words = forbidden_in(before_tests(
+            &fs::read_to_string(root.join(relative)).unwrap(),
+        ));
+        if !words.is_empty() {
+            broken.push(format!("{relative} names {}", words.join(", ")));
+        }
+    }
+    assert!(
+        broken.is_empty(),
+        "modules of moved rules break the rules:\n{}",
+        broken.join("\n")
+    );
+}
+
+/// An `impl` of `App` behind an attribute on the same line is caught.
+#[test]
+fn an_impl_of_the_app_behind_an_attribute_is_caught() {
+    for text in [
+        "#[cfg(test)] impl App {",
+        "    #[cfg(test)] #[allow(dead_code)] impl App {",
+    ] {
+        assert!(impls_app_outside_the_router("session.rs", text), "{text}");
+        assert!(!impls_app_outside_the_router("app.rs", text), "{text}");
+    }
+    assert!(!impls_app_outside_the_router(
+        "session.rs",
+        "#[cfg(test)] impl Apple {"
+    ));
+}
+
+/// The scan of a module of moved rules stops at its test module, so a test may make ids.
+#[test]
+fn the_code_after_the_test_module_is_not_scanned() {
+    let text = "fn f() {}\n#[cfg(test)]\nmod tests { fn t() { SessionId::new(); } }\n";
+    assert_eq!(before_tests(text), "fn f() {}");
+    assert!(forbidden_in(before_tests(text)).is_empty());
+    assert_eq!(
+        forbidden_in(before_tests("fn f() { SessionId::new(); }\n")),
+        vec!["SessionId::new"]
     );
 }
