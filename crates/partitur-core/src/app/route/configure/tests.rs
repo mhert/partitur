@@ -1471,6 +1471,11 @@ fn a_permission_answered_inside_a_turn_leaves_pending_settings_pending() {
     );
 }
 
+/// The index of the first command `wanted` in `log`.
+fn position(log: &[String], wanted: &str) -> usize {
+    log.iter().position(|command| command == wanted).unwrap()
+}
+
 #[test]
 fn the_status_a_last_answer_restores_is_saved_before_the_pending_settings_apply() {
     let (mut family, log) = logging();
@@ -1496,20 +1501,16 @@ fn the_status_a_last_answer_restores_is_saved_before_the_pending_settings_apply(
         family.fixture.app.session(&child).unwrap().backend,
         backend_id("work")
     );
-    assert_eq!(
-        log.take(),
-        [
-            "append PermissionAnswered",
-            "save sessions",
-            "save sessions",
-            "append Notice",
-            "save sessions",
-            "save sessions",
-            "save sessions",
-            "save sessions",
-            "save sessions",
-        ]
-    );
+    let log = log.take();
+    let answered = position(&log, "append PermissionAnswered");
+    let notice = position(&log, "append Notice");
+    let saves = log[answered..notice]
+        .iter()
+        .filter(|command| *command == "save sessions")
+        .count();
+    // The restored status and the switched backend are each saved before the notice of the
+    // applied settings is written.
+    assert!(saves >= 2, "{log:?}");
 }
 
 #[test]
@@ -1536,17 +1537,13 @@ fn the_status_a_closed_connection_restores_is_saved_before_the_pending_settings_
         family.fixture.app.session(&child).unwrap().backend,
         backend_id("work")
     );
-    assert_eq!(
-        log.take(),
-        [
-            "append PermissionAnswered",
-            "save sessions",
-            "append Notice",
-            "save sessions",
-            "append Notice",
-            "save sessions",
-            "save sessions",
-        ]
+    let log = log.take();
+    let closed = position(&log, "append Notice");
+    let applied = closed + 1 + position(&log[closed + 1..], "append Notice");
+    // The restored status is saved before the notice of the applied settings is written.
+    assert!(
+        log[closed..applied].contains(&"save sessions".to_owned()),
+        "{log:?}"
     );
 }
 

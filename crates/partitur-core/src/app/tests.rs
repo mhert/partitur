@@ -1673,11 +1673,7 @@ fn every_permission_left_unanswered_by_a_quit_is_cancelled_when_its_transcript_l
     let mut restarted = fixture_with(fixture.store.clone());
     select(&mut restarted.app, &restarted.store, session.clone());
 
-    let mut cancelled = answered_updates(&restarted.store, &session);
-    cancelled.sort_by_key(|record| match record {
-        TranscriptRecord::PermissionAnswered { id, .. } => id.0,
-        _ => 0,
-    });
+    let cancelled = answered_updates(&restarted.store, &session);
     assert_eq!(
         cancelled,
         [1, 2, 3].map(|id| TranscriptRecord::PermissionAnswered {
