@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use futures::channel::mpsc::UnboundedReceiver;
 use partitur_backend_acp::{AcpBackend, AcpConfig, AcpError, Resolution, ThinkingDisplay};
+use partitur_core::ToolEndpoints;
 use partitur_core::{
     AgentUpdate, Backend, BackendError, BackendEvent, BackendId, BackendSessionId, ConfigCategory,
     ConfigChoice, ConfigId, ConfigOption, ConfigValueId, ModuleEvent, OrchestratorTool,
@@ -18,7 +19,6 @@ use partitur_core::{
     SessionId, SessionSetup, StopReason, SuperpowersV7Event, ToolCall, ToolCallId, ToolContent,
     ToolKind, ToolRole, ToolStatus, Widget, WidgetSlot,
 };
-use partitur_core::{ToolEndpoint, ToolEndpoints};
 use partitur_mcp::{SessionEndpoints, ToolServer};
 use tokio::runtime::Runtime;
 use tokio::time::timeout;
@@ -3322,7 +3322,7 @@ fn the_tool_guard_outlives_a_running_adapter() {
     };
     let (backend, mut events) = AcpBackend::start(
         only_claude(adapter),
-        |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
+        |_: &SessionId, _: ToolRole| partitur_core::ToolEndpoint::default(),
         guard,
     )
     .expect("the backend starts");
