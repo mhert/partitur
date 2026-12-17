@@ -265,7 +265,7 @@ fn the_first_status_outside_a_turn_is_kept() {
     let session = SessionId::new();
 
     permissions.outside_turn(&session, Status::Idle);
-    permissions.outside_turn(&session, Status::Idle);
+    permissions.outside_turn(&session, Status::Failed);
 
     assert!(permissions.outlasted(&session));
     assert_eq!(permissions.returned(&session), Some(Status::Idle));
@@ -276,7 +276,7 @@ fn outlasting_a_turn_replaces_the_remembered_status() {
     let mut permissions = Permissions::default();
     let session = SessionId::new();
 
-    permissions.outside_turn(&session, Status::Idle);
+    permissions.outside_turn(&session, Status::Failed);
     permissions.outlast(&session, Status::Idle);
 
     assert_eq!(permissions.returned(&session), Some(Status::Idle));

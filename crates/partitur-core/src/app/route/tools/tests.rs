@@ -1353,18 +1353,18 @@ fn stopping_the_children_stops_every_child_in_a_turn_and_nothing_else() {
         child: running,
     } = family();
     let waiting = attached_child(&mut fixture, &project, &parent, "web", "Web page");
-    let done = attached_child(&mut fixture, &project, &parent, "web", "Docs");
+    let finished = attached_child(&mut fixture, &project, &parent, "web", "Docs");
     let idle = attached_child(&mut fixture, &project, &parent, "api", "Later");
     let below = attached_child(&mut fixture, &project, &running, "api", "Below");
     let stranger = attached_session(&mut fixture, &project, Scope::Repository(repository("web")));
-    for session in [&running, &waiting, &done, &below, &stranger] {
+    for session in [&running, &waiting, &finished, &below, &stranger] {
         orchestrate(&mut fixture, session);
     }
     send(&mut fixture, &waiting, read_request());
     // The finished child's result starts a turn of the orchestrator itself.
     send(
         &mut fixture,
-        &done,
+        &finished,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
     assert_eq!(status(&fixture.app, &parent), Status::Running);
@@ -1392,7 +1392,7 @@ fn stopping_the_children_stops_every_child_in_a_turn_and_nothing_else() {
     // A cancelled turn stays running until the backend reports its end.
     assert_eq!(status(&fixture.app, &running), Status::Running);
     assert_eq!(status(&fixture.app, &waiting), Status::Running);
-    assert_eq!(status(&fixture.app, &done), Status::Idle);
+    assert_eq!(status(&fixture.app, &finished), Status::Idle);
     assert_eq!(status(&fixture.app, &idle), Status::Idle);
     assert_eq!(status(&fixture.app, &below), Status::Running);
     assert_eq!(status(&fixture.app, &stranger), Status::Running);

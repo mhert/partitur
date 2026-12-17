@@ -6,8 +6,8 @@
 //! after them. A session is listed when the query's characters appear in order in its title,
 //! project, repository and parent's title, whatever their case; an empty query lists every
 //! session. Live sessions come before archived ones, then sessions waiting for the user, then
-//! running ones, then failed, interrupted and idle ones, and done ones and those waiting for
-//! their orchestrator last. Among sessions that stand alike a title match comes first, then
+//! running ones and idle ones whose background tasks run, then failed and interrupted ones,
+//! and idle ones and those waiting for their orchestrator last. Among sessions that stand alike a title match comes first, then
 //! one elsewhere in one piece, then a scattered one, and equally good ones keep the tree's
 //! order. The list holds at most [`JumpModel::ROWS`] entries, cut after the ranking. An entry
 //! carries whether its session is unread, which does not change its place.

@@ -3306,6 +3306,22 @@ fn an_idle_orchestrator_shows_as_running_while_a_child_works() {
 }
 
 #[test]
+fn an_orchestrator_that_has_not_run_since_the_start_shows_as_running_while_a_child_works() {
+    let mut fixture = orchestrated();
+    crate::test_support::end_turn(&mut fixture.state, &fixture.orchestrator);
+    // After a restart the orchestrator is idle without having run a turn, as one stored
+    // before its status changed loads, and its interrupted child runs again once resumed.
+    crate::test_support::restart(&mut fixture);
+    fixture.state.app.resume(&fixture.child).unwrap();
+    fixture.state.tab = Tab::Session;
+    let model = fixture.state.app.session_view().unwrap();
+
+    assert_eq!(model.status, Status::Idle);
+    assert!(model.children.iter().any(crate::status_pills::in_turn));
+    assert_eq!(shown_status(&model), Status::Running);
+}
+
+#[test]
 fn the_children_strip_shows_each_child_and_a_click_opens_it() {
     let mut fixture = orchestrated();
     fixture.state.tab = Tab::Session;

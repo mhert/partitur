@@ -77,8 +77,8 @@ fn load_marks_sessions_left_in_a_turn_as_interrupted() {
     running.status = Status::Running;
     let mut waiting = stored_session(&project, "waiting", 2);
     waiting.status = Status::WaitingForYou;
-    let mut done = stored_session(&project, "done", 3);
-    done.status = Status::Idle;
+    let mut finished = stored_session(&project, "finished", 3);
+    finished.status = Status::Idle;
     let mut failed = stored_session(&project, "failed", 4);
     failed.status = Status::Failed;
     let idle = stored_session(&project, "idle", 5);
@@ -93,7 +93,7 @@ fn load_marks_sessions_left_in_a_turn_as_interrupted() {
             &[
                 running.clone(),
                 waiting.clone(),
-                done.clone(),
+                finished.clone(),
                 failed.clone(),
                 idle.clone(),
                 archived.clone(),
@@ -114,7 +114,7 @@ fn load_marks_sessions_left_in_a_turn_as_interrupted() {
     assert_eq!(status_of(&running.id), Status::Interrupted);
     assert_eq!(status_of(&waiting.id), Status::Interrupted);
     assert_eq!(status_of(&archived.id), Status::Interrupted);
-    assert_eq!(status_of(&done.id), Status::Idle);
+    assert_eq!(status_of(&finished.id), Status::Idle);
     assert_eq!(status_of(&failed.id), Status::Idle);
     assert_eq!(status_of(&idle.id), Status::Idle);
     let notice = TranscriptRecord::Notice(INTERRUPTED.into());
@@ -132,7 +132,7 @@ fn load_marks_sessions_left_in_a_turn_as_interrupted() {
             .unwrap(),
         [asked, notice]
     );
-    for quiet in [&done, &failed, &idle] {
+    for quiet in [&finished, &failed, &idle] {
         assert!(
             store
                 .load_records(quiet.project.clone(), quiet.id.clone())
@@ -181,12 +181,12 @@ fn an_interrupted_session_is_noted_once_across_restarts() {
 fn a_load_that_finds_nothing_left_in_a_turn_saves_nothing() {
     let dir = project_dir(&[]);
     let project = discovered(dir.path());
-    let mut done = stored_session(&project, "done", 1);
-    done.status = Status::Idle;
+    let mut finished = stored_session(&project, "finished", 1);
+    finished.status = Status::Idle;
     let store = MemoryStore::new();
     store.save_projects(std::slice::from_ref(&project)).unwrap();
     store
-        .save_sessions(project.id.clone(), std::slice::from_ref(&done))
+        .save_sessions(project.id.clone(), std::slice::from_ref(&finished))
         .unwrap();
 
     drop(fixture_with(store.clone()));
@@ -383,16 +383,19 @@ fn resume_leaves_a_session_that_is_not_interrupted_alone() {
     let dir = project_dir(&[]);
     let project = discovered(dir.path());
     let idle = stored_session(&project, "idle", 1);
-    let mut done = stored_session(&project, "done", 2);
-    done.status = Status::Idle;
-    let mut fixture = loaded(&[(project, vec![idle.clone(), done.clone()])]);
-    let before = session_status(&fixture.app, &done.id);
+    let failed = stored_session(&project, "failed", 2);
+    let mut fixture = loaded(&[(project, vec![idle.clone(), failed.clone()])]);
+    // A failed session loads idle, so it fails after the start.
+    fixture
+        .app
+        .set_status(failed.id.clone(), Status::Failed)
+        .unwrap();
 
     fixture.app.resume(&idle.id).unwrap();
-    fixture.app.resume(&done.id).unwrap();
+    fixture.app.resume(&failed.id).unwrap();
 
     assert_eq!(session_status(&fixture.app, &idle.id), Status::Idle);
-    assert_eq!(session_status(&fixture.app, &done.id), before);
+    assert_eq!(session_status(&fixture.app, &failed.id), Status::Failed);
     assert_eq!(prompts_of(&fixture.backend), 0);
 }
 
@@ -2029,16 +2032,16 @@ fn closing_a_project_cancels_its_running_sessions() {
 #[test]
 fn closing_a_project_stops_the_background_tasks_of_its_idle_sessions() {
     let (_dir, mut fixture, project, unknown) = ended_with_background(1);
-    let done = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+    let finished = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
-    send(&mut fixture, &done, AgentUpdate::RunningBackground(2));
+    send(&mut fixture, &finished, AgentUpdate::RunningBackground(2));
     send(
         &mut fixture,
-        &done,
+        &finished,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
-    assert_eq!(session_status(&fixture.app, &done), Status::Idle);
+    assert_eq!(session_status(&fixture.app, &finished), Status::Idle);
     let before = fixture.backend.calls().len();
     fixture
         .backend
@@ -2051,7 +2054,7 @@ fn closing_a_project_stops_the_background_tasks_of_its_idle_sessions() {
     };
     assert_eq!(
         fixture.backend.calls()[before..],
-        [cancel(&unknown), cancel(&done)]
+        [cancel(&unknown), cancel(&finished)]
     );
     assert!(fixture.app.tree().projects.is_empty());
 }
@@ -2103,12 +2106,12 @@ fn closing_a_project_stops_no_session_that_is_not_in_a_turn() {
 fn closing_a_project_stops_no_finished_or_failed_session_without_background_tasks() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (project, done) = done_session(&mut fixture, &dir);
+    let (project, finished) = finished_session(&mut fixture, &dir);
     let failed = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
     send(&mut fixture, &failed, AgentUpdate::Failed("broke".into()));
-    assert_eq!(session_status(&fixture.app, &done), Status::Idle);
+    assert_eq!(session_status(&fixture.app, &finished), Status::Idle);
     assert_eq!(session_status(&fixture.app, &failed), Status::Failed);
     let before = fixture.backend.calls().len();
 
@@ -6282,7 +6285,7 @@ fn archived(app: &App, id: &SessionId) -> Option<Archived> {
 }
 
 /// An open project with a session that finished a turn.
-fn done_session(fixture: &mut Fixture, dir: &TempDir) -> (ProjectId, SessionId) {
+fn finished_session(fixture: &mut Fixture, dir: &TempDir) -> (ProjectId, SessionId) {
     let project = fixture.open(dir.path());
     let session = created_session(fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
@@ -6299,7 +6302,7 @@ fn done_session(fixture: &mut Fixture, dir: &TempDir) -> (ProjectId, SessionId) 
 fn archiving_an_idle_session_keeps_its_status_and_saves_the_mark() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (project, session) = done_session(&mut fixture, &dir);
+    let (project, session) = finished_session(&mut fixture, &dir);
 
     fixture.app.archive(session.clone()).unwrap();
 
@@ -6312,7 +6315,7 @@ fn archiving_an_idle_session_keeps_its_status_and_saves_the_mark() {
 fn archiving_records_the_clocks_time() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (project, session) = done_session(&mut fixture, &dir);
+    let (project, session) = finished_session(&mut fixture, &dir);
     fixture.clock.set(1_234);
 
     fixture.app.archive(session.clone()).unwrap();
@@ -6337,7 +6340,7 @@ fn creating_a_session_stamps_it_with_the_clocks_time() {
 fn the_live_sessions_leave_out_the_archived_ones() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (project, archived) = done_session(&mut fixture, &dir);
+    let (project, archived) = finished_session(&mut fixture, &dir);
     let live = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     assert_eq!(
         fixture.app.live_sessions(),
@@ -6520,7 +6523,7 @@ fn an_unknown_backend_session_does_not_block_archiving() {
 fn an_archived_session_takes_no_prompt() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (_, session) = done_session(&mut fixture, &dir);
+    let (_, session) = finished_session(&mut fixture, &dir);
     fixture.app.archive(session.clone()).unwrap();
     let before = fixture.backend.calls().len();
 
@@ -6534,7 +6537,7 @@ fn an_archived_session_takes_no_prompt() {
 fn archiving_twice_is_refused() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (_, session) = done_session(&mut fixture, &dir);
+    let (_, session) = finished_session(&mut fixture, &dir);
     fixture.app.archive(session.clone()).unwrap();
     let first = archived(&fixture.app, &session);
 
@@ -6584,7 +6587,7 @@ fn restoring_brings_back_the_previous_status() {
 fn restoring_a_live_session_changes_nothing() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (project, session) = done_session(&mut fixture, &dir);
+    let (project, session) = finished_session(&mut fixture, &dir);
     let saves = fixture.store.session_saves(&project);
 
     fixture.app.restore(session.clone()).unwrap();
@@ -6597,7 +6600,7 @@ fn restoring_a_live_session_changes_nothing() {
 fn an_archived_session_stays_archived_after_reload() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (_, session) = done_session(&mut fixture, &dir);
+    let (_, session) = finished_session(&mut fixture, &dir);
     fixture.app.archive(session.clone()).unwrap();
     let mark = archived(&fixture.app, &session);
 
@@ -6611,7 +6614,7 @@ fn an_archived_session_stays_archived_after_reload() {
 fn session_and_env_models_tell_that_the_session_is_archived() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (_, session) = done_session(&mut fixture, &dir);
+    let (_, session) = finished_session(&mut fixture, &dir);
     assert_eq!(fixture.app.session_view().unwrap().archived, None);
     assert_eq!(fixture.app.env_view().unwrap().archived, None);
 
@@ -6627,7 +6630,7 @@ fn session_and_env_models_tell_that_the_session_is_archived() {
 fn the_archive_summary_of_an_idle_session() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (_, session) = done_session(&mut fixture, &dir);
+    let (_, session) = finished_session(&mut fixture, &dir);
 
     let summary = fixture.app.archive_summary(&session).unwrap();
 
@@ -6676,7 +6679,7 @@ fn the_archive_summary_tells_when_a_waiting_session_is_stopped() {
 fn the_archive_summary_refuses_what_archiving_refuses() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (_, session) = done_session(&mut fixture, &dir);
+    let (_, session) = finished_session(&mut fixture, &dir);
     let unknown = SessionId::new();
     fixture.app.archive(session.clone()).unwrap();
 
@@ -6711,7 +6714,7 @@ fn deleting_a_session_removes_it_and_its_transcript_and_closes_it() {
     let unrelated = created_session(&mut fixture, &other_project, Scope::Project, Vec::new());
     let project = fixture.open(dir.path());
     let kept = created_session(&mut fixture, &project, Scope::Project, Vec::new());
-    let (_, session) = done_session(&mut fixture, &dir);
+    let (_, session) = finished_session(&mut fixture, &dir);
     assert!(
         !fixture
             .store
@@ -6751,7 +6754,7 @@ fn deleting_a_session_removes_it_and_its_transcript_and_closes_it() {
 fn deleting_another_session_keeps_the_current_one_selected() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (project, deleted) = done_session(&mut fixture, &dir);
+    let (project, deleted) = finished_session(&mut fixture, &dir);
     let current = created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     fixture.app.delete(deleted, &[]).unwrap();
@@ -6764,7 +6767,7 @@ fn deleting_another_session_keeps_the_current_one_selected() {
 fn an_archived_session_can_be_deleted() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (project, session) = done_session(&mut fixture, &dir);
+    let (project, session) = finished_session(&mut fixture, &dir);
     assert!(fixture.store.has_records(&session));
     fixture.app.archive(session.clone()).unwrap();
 
@@ -6791,7 +6794,7 @@ fn deleting_an_unknown_session_fails() {
 fn a_failed_save_still_deletes_the_session_and_is_reported() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (_project, session) = done_session(&mut fixture, &dir);
+    let (_project, session) = finished_session(&mut fixture, &dir);
 
     fixture.store.fail_next_session_save();
     fixture.app.delete(session.clone(), &[]).unwrap();
@@ -6810,7 +6813,7 @@ fn a_failed_save_still_deletes_the_session_and_is_reported() {
 fn a_failed_close_still_deletes_the_transcript_and_is_reported() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (project, session) = done_session(&mut fixture, &dir);
+    let (project, session) = finished_session(&mut fixture, &dir);
     assert!(fixture.store.has_records(&session));
 
     fixture.backend.fail_next_call();
@@ -6829,7 +6832,7 @@ fn a_failed_close_still_deletes_the_transcript_and_is_reported() {
 fn a_failed_transcript_delete_is_reported_after_closing() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (project, session) = done_session(&mut fixture, &dir);
+    let (project, session) = finished_session(&mut fixture, &dir);
 
     fixture.store.fail_next_delete();
     fixture.app.delete(session.clone(), &[]).unwrap();
@@ -6848,7 +6851,7 @@ fn a_failed_transcript_delete_is_reported_after_closing() {
 fn the_close_error_is_returned_and_the_delete_error_reported_later() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (_, session) = done_session(&mut fixture, &dir);
+    let (_, session) = finished_session(&mut fixture, &dir);
 
     fixture.backend.fail_next_call();
     fixture.store.fail_next_delete();
@@ -6967,7 +6970,7 @@ fn deleting_a_session_leaves_what_others_wait_for() {
         .new_session(project.clone(), Scope::Project)
         .unwrap();
     let (request, _, _) = new_session_request(&fixture.backend);
-    let (_, deleted) = done_session(&mut fixture, &dir);
+    let (_, deleted) = finished_session(&mut fixture, &dir);
     send(
         &mut fixture,
         &deleted,
@@ -8044,7 +8047,7 @@ fn the_first_prompt_of_a_session_marks_the_instructions_as_sent_and_saves_with_t
 fn the_delete_summary_tells_about_live_and_archived_sessions() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let (_, session) = done_session(&mut fixture, &dir);
+    let (_, session) = finished_session(&mut fixture, &dir);
     let live = fixture.app.delete_summary(&session).unwrap();
     assert_eq!(live, fixture.app.archive_summary(&session).unwrap());
     fixture.app.archive(session.clone()).unwrap();
@@ -8530,7 +8533,7 @@ fn a_parent_with_a_child_running_background_tasks_shows_running() {
         fixture.app.delete_summary(&parent).unwrap().status,
         Status::Running
     );
-    // The child running background tasks ranks with the running ones, before the newer done one.
+    // The child running background tasks ranks with the running ones, before the newer idle one.
     let below: Vec<SessionId> = tree_node(&fixture.app, &parent)
         .children
         .iter()
