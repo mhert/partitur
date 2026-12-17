@@ -2453,7 +2453,7 @@ impl App {
     /// once. Any other permission request
     /// makes the session [`WaitingForYou`](Status::WaitingForYou), or
     /// with auto-allow is answered at once with the first "allow once" option (else the first
-    /// "allow always" one); the end of a turn makes it [`Done`](Status::Done), a failure
+    /// "allow always" one); the end of a turn makes it [`Idle`](Status::Idle), a failure
     /// [`Failed`](Status::Failed), and the end settles its waiting permission requests as
     /// [`end_turn`](Self::end_turn) describes. New config
     /// options replace the session's and set its model and effort to their current values.
@@ -3132,12 +3132,12 @@ impl App {
     /// the next prompt Partitur deferred for the session goes out. A cancelled turn reports
     /// too but sends nothing: a stopped session stays quiet until the user prompts it, and
     /// its queue moves on when a later turn ends otherwise. A session that would be
-    /// [`Done`](Status::Done) with an undecided proposal is
+    /// [`Idle`](Status::Idle) with an undecided proposal is
     /// [`WaitingForYou`](Status::WaitingForYou) instead: it waits for the decision, but its
     /// turn is over, so it takes a user prompt and its next deferred prompt goes out as
     /// after any other turn; the turn that starts ends in
     /// [`WaitingForYou`](Status::WaitingForYou) again while the proposal is undecided. A
-    /// session that would be [`Done`](Status::Done) with a gate or a question open waits
+    /// session that would be [`Idle`](Status::Idle) with a gate or a question open waits
     /// for you the same way, until the user approves the gate, answers the question or
     /// prompts it. A turn the agent started on its own ends the same way and reports to the
     /// parent as started by the agent.
@@ -3151,8 +3151,8 @@ impl App {
     /// lapses as well. After a cancelled turn, settling a request that comes later sends no
     /// deferred prompt either.
     ///
-    /// `status` is [`Done`](Status::Done) or [`Failed`](Status::Failed). It is
-    /// [read again](crate::app::Standing::reread) first, which makes a `Done` wait for you as
+    /// `status` is [`Idle`](Status::Idle) or [`Failed`](Status::Failed). It is
+    /// [read again](crate::app::Standing::reread) first, which makes an `Idle` wait for you as
     /// above and leaves a `Failed` as it is; what the end leaves then is
     /// [`turn_end`]'s.
     fn end_turn(

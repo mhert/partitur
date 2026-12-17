@@ -153,10 +153,11 @@ is no orchestrator.
     you wrote one, `note: <note>`.
   - A child that is not in a turn gets its settings at once. A backend change switches an
     attached or starting agent to the new backend, which has no memory of earlier turns, and
-    keeps a child's `asks you` or decision wait as it was, and a `Done` or `Failed` child so; a child without an agent gets the
-    new backend, model and effort written onto its record, with the notice `switched to
-    <backend>; the new agent has no memory of earlier turns` when it has a transcript, and
-    starts on them. On the same backend an attached agent is asked to switch model and effort,
+    keeps a child's `asks you` or decision wait as it was, and a `Failed` child so; any other
+    child becomes `idle`. A child without an agent gets the new backend, model and effort
+    written onto its record, with the notice `switched to <backend>; the new agent has no
+    memory of earlier turns` when it has a transcript, and starts on them. On the same backend
+    an attached agent is asked to switch model and effort,
     and a child without one records them for its next start. Setting an attached child's
     model or effort to `agent default` sends nothing to the running agent: it keeps its
     current value until its agent next starts. A review change is described under
@@ -265,8 +266,8 @@ is no orchestrator.
   them, and the ones that ask you.
 - Above the transcript a strip sums up the children. A bar splits into one segment per state,
   as wide as its share, over a line that counts them (`51 finished · 1 running`; also
-  `waiting`, `interrupted` and `failed`). A child is finished when its status is `done` or
-  `idle` and no background task of it runs; the header's `N of M children done` counts the
+  `waiting`, `interrupted` and `failed`). A child is finished when its status is `idle` and
+  no background task of it runs; the header's `N of M children done` counts the
   same. Each child still at work gets a card (repository, title, status, context usage) that
   opens it. The finished ones fold behind `Show finished (N)`, which `Hide finished` undoes;
   the choice holds per orchestrator until Partitur quits. The cards show at most four lines
@@ -403,7 +404,7 @@ is no orchestrator.
   dropped, and if the orchestrator acts on one it already got, a decision is refused with
   `child <id> has no open gate`, or with the `now waits` refusal above once the child waits
   again. `Cancel` on a child's question closes it without an answer in the same way: the
-  child becomes `Done`, or runs the follow-up queued for it, and the orchestrator hears from
+  child becomes `idle`, or runs the follow-up queued for it, and the orchestrator hears from
   it again after its next turn.
 - In the tree a child that waits for its orchestrator reads `waits for orchestrator`, not
   `asks you`, and marks none of the sessions above it. `N gates waiting` and `G` count only

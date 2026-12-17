@@ -574,7 +574,7 @@ fn a_long_background_pill_fits_its_column_on_one_line() {
 }
 
 #[test]
-fn a_session_whose_background_tasks_run_after_its_turn_shows_them_in_place_of_done() {
+fn a_session_whose_background_tasks_run_after_its_turn_shows_them_in_place_of_idle() {
     let mut fixture = crate::test_support::plain();
     let session = fixture.session.clone();
     deliver(
@@ -590,7 +590,7 @@ fn a_session_whose_background_tasks_run_after_its_turn_shows_them_in_place_of_do
     let mut ui = simulator(view(&fixture.state));
     let row = bounds_of(&mut ui, format!("session-{session}"));
     assert!(shows_within(&mut ui, "2 background tasks", row));
-    assert!(!shows_within(&mut ui, "done", row));
+    assert!(!shows_within(&mut ui, "idle", row));
     drop(ui);
 
     deliver(
@@ -602,7 +602,7 @@ fn a_session_whose_background_tasks_run_after_its_turn_shows_them_in_place_of_do
     );
     let mut ui = simulator(view(&fixture.state));
     let row = bounds_of(&mut ui, format!("session-{session}"));
-    assert!(shows_within(&mut ui, "done", row));
+    assert!(shows_within(&mut ui, "idle", row));
 }
 
 #[test]
@@ -1263,7 +1263,7 @@ fn a_folded_parent_of_a_failed_child_is_marked_and_counted() {
     let parent = bounds_of(&mut ui, format!("session-{orchestrator}"));
     assert!(ui.find(format!("session-{}", fixture.child)).is_err());
     assert!(shows_within(&mut ui, CHILD_ASKS_YOU, parent));
-    assert!(shows_within(&mut ui, "done", parent));
+    assert!(shows_within(&mut ui, "idle", parent));
     ui.find("1 failed").unwrap();
 }
 
@@ -1343,7 +1343,7 @@ fn a_parent_of_a_waiting_child_is_marked_in_the_tree() {
 }
 
 #[test]
-fn a_done_parent_with_a_running_child_reads_running() {
+fn an_idle_parent_with_a_running_child_reads_running() {
     let mut fixture = orchestrated();
     let orchestrator = fixture.orchestrator.clone();
     deliver(&mut fixture.state, turn_ended(&orchestrator));
@@ -1354,7 +1354,7 @@ fn a_done_parent_with_a_running_child_reads_running() {
     assert_eq!(parent.status, Status::Running);
     let mut ui = simulator(view(&fixture.state));
     ui.find("running").unwrap();
-    assert!(ui.find("done").is_err());
+    assert!(ui.find("idle").is_err());
     assert!(ui.find("child asks you").is_err());
 }
 
@@ -1399,7 +1399,7 @@ fn the_status_line_counts_the_sessions_by_status_at_any_depth() {
         let mut ui = simulator(view(&fixture.state));
         ui.find("2 running").unwrap();
         ui.find("1 idle").unwrap();
-        for absent in ["asks you", "failed", "done"] {
+        for absent in ["asks you", "failed"] {
             assert!(ui.find(format!("0 {absent}").as_str()).is_err());
             assert!(ui.find(format!("1 {absent}").as_str()).is_err());
         }
@@ -1435,7 +1435,7 @@ fn the_status_line_counts_the_sessions_by_status_at_any_depth() {
     }
     deliver(&mut fixture.state, turn_ended(&orchestrator));
     let mut ui = simulator(view(&fixture.state));
-    ui.find("1 done").unwrap();
+    ui.find("2 idle").unwrap();
     ui.find("1 failed").unwrap();
     assert!(ui.find("1 running").is_err());
 }
@@ -2103,8 +2103,8 @@ fn the_status_line_counts_archived_sessions_apart() {
     let mut ui = simulator(view(&state));
 
     ui.find("1 archived").unwrap();
-    ui.find("1 done").unwrap();
-    assert!(ui.find("2 done").is_err());
+    ui.find("1 idle").unwrap();
+    assert!(ui.find("2 idle").is_err());
 }
 
 #[test]
@@ -2363,13 +2363,13 @@ fn the_status_line_counts_idle_and_shows_three_key_hints() {
         ui.find(shown).unwrap();
     }
     ui.find("archive").unwrap();
-    for absent in ["delete", "D", "Tab", "0 done", "0 running", "0 asks you"] {
+    for absent in ["delete", "D", "Tab", "0 idle", "0 running", "0 asks you"] {
         assert!(ui.find(absent).is_err(), "{absent}");
     }
 }
 
 #[test]
-fn the_status_line_joins_its_counts_with_dots() {
+fn the_status_line_counts_a_session_whose_turn_ended_with_the_idle_ones() {
     let dir = project_dir();
     let (mut state, backend, [first, second]) = state_with_project(&dir);
     attach(&mut state, &backend, &first, "b");
@@ -2377,17 +2377,8 @@ fn the_status_line_joins_its_counts_with_dots() {
     state.app.submit_prompt("go").unwrap();
     deliver(&mut state, turn_ended(&first));
     let mut ui = simulator(view(&state));
-    let idle = ui.find("1 idle").unwrap().bounds();
-    let done = ui.find("1 done").unwrap().bounds();
-    let dot = ui
-        .find(move |candidate: Candidate<'_>| match candidate {
-            Candidate::Text {
-                content, bounds, ..
-            } if content == "·" && bounds.x > idle.x && bounds.x < done.x => Some(()),
-            _ => None,
-        })
-        .is_ok();
-    assert!(dot);
+    ui.find("2 idle").unwrap();
+    assert!(ui.find("1 idle").is_err());
     drop(ui);
 
     attach(&mut state, &backend, &second, "c");
@@ -2399,12 +2390,12 @@ fn the_status_line_joins_its_counts_with_dots() {
         },
     );
     let mut ui = simulator(view(&state));
-    assert!(ui.find("1 idle").is_err());
-    // A failed session needs you: it is counted with its dot, before the settled ones,
-    // and marks no session but those above it.
-    let done = ui.find("1 done").unwrap().bounds();
+    assert!(ui.find("2 idle").is_err());
+    // A failed session needs you: it is counted with its dot, before the idle ones, and
+    // marks no session but those above it.
+    let idle = ui.find("1 idle").unwrap().bounds();
     let failed = ui.find("1 failed").unwrap().bounds();
-    assert!(failed.x < done.x);
+    assert!(failed.x < idle.x);
     assert_eq!(shown(&mut ui, CHILD_ASKS_YOU), 0);
 }
 
@@ -2843,7 +2834,7 @@ fn a_skill_shows_as_a_chip_before_the_title() {
 }
 
 #[test]
-fn the_context_column_shows_only_for_live_sessions() {
+fn the_context_column_shows_for_running_and_idle_sessions_and_not_for_failed_or_interrupted() {
     let dir = project_dir();
     let (mut state, session) = running(&dir, "Build it");
     report(
@@ -2861,11 +2852,46 @@ fn the_context_column_shows_only_for_live_sessions() {
         assert!(shows_within(&mut ui, "68k / 1M", row));
     }
 
+    // A session whose turn ended is idle and keeps its context.
     deliver(&mut state, turn_ended(&session));
+    {
+        let mut ui = simulator(view(&state));
+        let row = bounds_of(&mut ui, format!("session-{session}"));
+        assert!(shows_within(&mut ui, "idle", row));
+        assert!(shows_within(&mut ui, "68k / 1M", row));
+    }
 
+    state.app.select_session(session.clone()).unwrap();
+    state.app.submit_prompt("again").unwrap();
+    report(
+        &mut state,
+        &session,
+        TranscriptRecord::Failed("crashed".into()),
+    );
+    {
+        let mut ui = simulator(view(&state));
+        let row = bounds_of(&mut ui, format!("session-{session}"));
+        assert!(shows_within(&mut ui, "failed", row));
+        assert!(ui.find("68k / 1M").is_err());
+    }
+
+    let interrupted_dir = project_dir();
+    let mut state = state_after_interrupted_turn(&interrupted_dir);
+    let interrupted = state.app.tree().projects[0].sessions[0].id.clone();
+    state
+        .app
+        .record(
+            &interrupted,
+            &TranscriptRecord::Usage {
+                used: 68_000,
+                size: 1_000_000,
+            },
+        )
+        .unwrap();
+    assert_eq!(node(&state, &interrupted).usage, Some((68_000, 1_000_000)));
     let mut ui = simulator(view(&state));
-    let row = bounds_of(&mut ui, format!("session-{session}"));
-    assert!(shows_within(&mut ui, "done", row));
+    let row = bounds_of(&mut ui, format!("session-{interrupted}"));
+    assert!(shows_within(&mut ui, "interrupted", row));
     assert!(ui.find("68k / 1M").is_err());
 }
 

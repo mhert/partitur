@@ -189,14 +189,10 @@ fn layer(level: Level, events: &[NotifyEvent]) -> SettingsLayer {
 }
 
 /// The statuses with their event as a session's and as a child's.
-const STATUS_EVENTS: [(Status, Option<(NotifyEvent, NotifyEvent)>); 6] = [
+const STATUS_EVENTS: [(Status, Option<(NotifyEvent, NotifyEvent)>); 5] = [
     (
         Status::Running,
         Some((NotifyEvent::Running, NotifyEvent::ChildRunning)),
-    ),
-    (
-        Status::Done,
-        Some((NotifyEvent::Idle, NotifyEvent::ChildIdle)),
     ),
     (
         Status::Idle,
@@ -226,7 +222,7 @@ fn a_finished_turn_raises_the_idle_event_and_nothing_once_idle_is_off() {
     let plain = world.add("plain", Status::Running);
     let (_, child) = world.family(Status::Running);
     for session in [&plain, &child] {
-        world.change(session, |finished| finished.status = Status::Done);
+        world.change(session, |finished| finished.status = Status::Idle);
     }
 
     assert_eq!(world.reason(&plain), Some(NotifyEvent::Idle));
@@ -295,7 +291,7 @@ fn a_disabled_event_is_skipped_for_the_next_enabled_one() {
     let session = world.add("all", Status::WaitingForYou);
     world.ask_permission(&session, "Edit a.rs");
     // The request outlasted its turn, so the question and the gate count.
-    world.permissions.outlast(&session, Status::Done);
+    world.permissions.outlast(&session, Status::Idle);
     world.ask_question(&session);
     world.reach_gate(&session);
     world.propose(&session);
@@ -316,7 +312,6 @@ fn a_question_and_a_gate_count_only_while_the_session_waits_for_you() {
     for status in [
         Status::Running,
         Status::Idle,
-        Status::Done,
         Status::Failed,
         Status::Interrupted,
     ] {
@@ -372,7 +367,7 @@ fn a_question_or_gate_is_no_reason_while_a_permission_request_of_the_turn_waits(
 
     // The requests outlast the end of the turn: the question and the gate count again.
     for session in [&asked, &gated, &child] {
-        world.permissions.outlast(session, Status::Done);
+        world.permissions.outlast(session, Status::Idle);
     }
     assert_eq!(world.reason(&asked), Some(NotifyEvent::Question));
     assert_eq!(world.reason(&gated), Some(NotifyEvent::Gate));
@@ -584,11 +579,11 @@ fn a_permission_notice_names_the_requests_title() {
 #[test]
 fn an_archived_session_or_one_of_a_closed_or_unknown_project_does_not_notify() {
     let mut world = World::new();
-    let archived = world.add("archived", Status::Done);
+    let archived = world.add("archived", Status::Idle);
     world.change(&archived, |stored| {
         stored.archived = Some(Archived { at: 5 });
     });
-    let open = world.add("open", Status::Done);
+    let open = world.add("open", Status::Idle);
     let closed_project = Project {
         closed: true,
         ..shop("closed")
@@ -650,7 +645,7 @@ fn standings_follow_the_order_of_the_sessions_and_each_names_its_own_project() {
 #[test]
 fn the_standing_of_one_session_is_its_entry_among_the_standings() {
     let mut world = World::new();
-    world.add("first", Status::Done);
+    world.add("first", Status::Idle);
     let second = world.add("second", Status::Failed);
 
     let standings = world.query().standings();

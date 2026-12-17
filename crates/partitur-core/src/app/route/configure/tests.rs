@@ -563,14 +563,14 @@ fn superseding_the_review_releases_a_queued_follow_up() {
 }
 
 #[test]
-fn superseding_the_review_leaves_the_child_done_as_a_cancelled_question_does() {
+fn superseding_the_review_leaves_the_child_idle_as_a_cancelled_question_does() {
     let mut family = waiting_at_review();
     let child = family.child.clone();
     let calls = family.fixture.backend.calls().len();
 
     apply(&mut family, settings("claude", None, None));
 
-    assert_eq!(status(&family.fixture.app, &child), Status::Done);
+    assert_eq!(status(&family.fixture.app, &child), Status::Idle);
     assert_eq!(family.fixture.backend.calls().len(), calls);
 }
 
@@ -1496,7 +1496,7 @@ fn the_status_a_last_answer_restores_is_saved_before_the_pending_settings_apply(
         )
         .unwrap();
 
-    assert_eq!(status(&family.fixture.app, &child), Status::Done);
+    assert_eq!(status(&family.fixture.app, &child), Status::Idle);
     assert_eq!(
         family.fixture.app.session(&child).unwrap().backend,
         backend_id("work")
@@ -1533,7 +1533,7 @@ fn the_status_a_closed_connection_restores_is_saved_before_the_pending_settings_
         })
         .unwrap();
 
-    assert_eq!(status(&family.fixture.app, &child), Status::Done);
+    assert_eq!(status(&family.fixture.app, &child), Status::Idle);
     assert_eq!(
         family.fixture.app.session(&child).unwrap().backend,
         backend_id("work")
@@ -1872,19 +1872,36 @@ fn a_card_keeps_the_childs_own_model_changed_while_it_is_open() {
 }
 
 #[test]
-fn a_backend_switch_keeps_a_done_or_failed_child_so() {
-    for kept in [Status::Done, Status::Failed] {
-        let mut family = with_options();
-        let child = family.child.clone();
-        family.fixture.app.set_status(child.clone(), kept).unwrap();
+fn a_backend_switch_leaves_a_child_whose_turn_ended_idle() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    finish(&mut family.fixture, &child, "Done.");
+    assert_eq!(status(&family.fixture.app, &child), Status::Idle);
 
-        let outcome = apply(&mut family, settings("work", None, None));
+    let outcome = apply(&mut family, settings("work", None, None));
 
-        assert_eq!(outcome, ConfigOutcome::Applied);
-        let app = &family.fixture.app;
-        assert_eq!(app.session(&child).unwrap().backend, backend_id("work"));
-        assert_eq!(status(app, &child), kept);
-    }
+    assert_eq!(outcome, ConfigOutcome::Applied);
+    let app = &family.fixture.app;
+    assert_eq!(app.session(&child).unwrap().backend, backend_id("work"));
+    assert_eq!(status(app, &child), Status::Idle);
+}
+
+#[test]
+fn a_backend_switch_keeps_a_failed_child_failed() {
+    let mut family = with_options();
+    let child = family.child.clone();
+    family
+        .fixture
+        .app
+        .set_status(child.clone(), Status::Failed)
+        .unwrap();
+
+    let outcome = apply(&mut family, settings("work", None, None));
+
+    assert_eq!(outcome, ConfigOutcome::Applied);
+    let app = &family.fixture.app;
+    assert_eq!(app.session(&child).unwrap().backend, backend_id("work"));
+    assert_eq!(status(app, &child), Status::Failed);
 }
 
 #[test]
@@ -4353,7 +4370,7 @@ fn rows_refused_while_the_transcript_is_not_loaded_leave_no_card_behind() {
 }
 
 #[test]
-fn a_stopped_turn_that_superseded_the_review_leaves_the_child_done() {
+fn a_stopped_turn_that_superseded_the_review_leaves_the_child_idle() {
     let mut family = reviews_turned_off_mid_turn();
     let (parent, child) = (family.parent.clone(), family.child.clone());
 
@@ -4364,7 +4381,7 @@ fn a_stopped_turn_that_superseded_the_review_leaves_the_child_done() {
         AgentUpdate::TurnEnded(StopReason::Cancelled),
     );
 
-    assert_eq!(status(&family.fixture.app, &child), Status::Done);
+    assert_eq!(status(&family.fixture.app, &child), Status::Idle);
 }
 
 #[test]
@@ -4391,7 +4408,7 @@ fn pending_settings_that_supersede_a_review_release_the_child_at_load() {
     let session = app.session(&child).unwrap();
     assert_eq!(session.review, ReviewMode::None);
     assert_eq!(session.pending_settings, None);
-    assert_eq!(session.status, Status::Done);
+    assert_eq!(session.status, Status::Idle);
 }
 
 #[test]
@@ -4408,7 +4425,7 @@ fn a_follow_up_the_backend_cannot_queue_leaves_the_child_released_from_its_revie
         .apply_settings(&child, settings("claude", None, None));
 
     assert!(matches!(failed, Err(AppError::Backend(_))), "{failed:?}");
-    assert_eq!(status(&family.fixture.app, &child), Status::Done);
+    assert_eq!(status(&family.fixture.app, &child), Status::Idle);
     assert_eq!(
         family.fixture.app.session(&child).unwrap().review,
         ReviewMode::None

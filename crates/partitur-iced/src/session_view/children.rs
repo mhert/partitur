@@ -70,14 +70,14 @@ pub(crate) enum ChildState {
     Failed,
 }
 
-/// Where `child` stands: finished when its status is `Done` or `Idle` and no background
-/// task of it shows, else the state its work is in.
+/// Where `child` stands: finished when its status is `Idle` and no background task of it
+/// shows, else the state its work is in.
 pub(crate) fn child_state(child: &SessionNode) -> ChildState {
     if background_shown(child.status, child.background) {
         return ChildState::Running;
     }
     match child.status {
-        Status::Done | Status::Idle => ChildState::Finished,
+        Status::Idle => ChildState::Finished,
         Status::Running => ChildState::Running,
         Status::WaitingForYou => ChildState::Waiting,
         Status::Interrupted => ChildState::Interrupted,
@@ -381,10 +381,9 @@ mod tests {
 
     #[test]
     fn a_child_is_finished_only_when_its_turn_is_over_and_nothing_runs() {
-        assert_eq!(child_state(&node(Status::Done, 0)), ChildState::Finished);
         assert_eq!(child_state(&node(Status::Idle, 0)), ChildState::Finished);
-        assert_eq!(child_state(&node(Status::Done, 2)), ChildState::Running);
         assert_eq!(child_state(&node(Status::Idle, 1)), ChildState::Running);
+        assert_eq!(child_state(&node(Status::Idle, 2)), ChildState::Running);
         assert_eq!(child_state(&node(Status::Running, 0)), ChildState::Running);
         assert_eq!(
             child_state(&node(Status::WaitingForYou, 0)),
@@ -411,7 +410,7 @@ mod tests {
     fn the_summary_names_only_the_states_that_have_children() {
         let children = [
             node(Status::Idle, 0),
-            node(Status::Done, 0),
+            node(Status::Idle, 0),
             node(Status::Running, 0),
         ];
         let tally = Tally::of(&children);
@@ -425,7 +424,7 @@ mod tests {
         );
         assert_eq!(tally.summary(), "2 finished · 1 running");
         let all = [
-            node(Status::Done, 0),
+            node(Status::Idle, 0),
             node(Status::Running, 0),
             node(Status::WaitingForYou, 0),
             node(Status::Interrupted, 0),

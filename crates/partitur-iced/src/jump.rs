@@ -5,9 +5,9 @@
 //! The panel lies over the window, which stays visible under a dimming backdrop: a card
 //! with a search field and, under it, the list in two parts. The first part lists at most
 //! eight of the sessions whose title, project, repository or parent matches what was typed.
-//! Sessions waiting for the user come first, then running ones, then failed,
-//! interrupted and idle ones, and done ones last, whatever was typed. A child that waits for
-//! its orchestrator does not wait for the user: it is listed with the done ones, and its
+//! Sessions waiting for the user come first, then running ones, then failed and
+//! interrupted ones, and idle ones last, whatever was typed. A child that waits for
+//! its orchestrator does not wait for the user: it is listed with the idle ones, and its
 //! pill says `waits for orchestrator`. Among sessions that stand alike the best match comes
 //! first, and equally good ones keep the tree's order.
 //!

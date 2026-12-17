@@ -127,7 +127,8 @@ impl Scope {
 /// Where a session stands, shown as a badge next to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
-    /// Nothing is happening; the user can prompt.
+    /// Nothing is happening: the session's turn ended or it never ran one; the user can prompt.
+    #[serde(alias = "Done")]
     Idle,
     /// The agent is working on a turn.
     Running,
@@ -136,8 +137,6 @@ pub enum Status {
     /// Partitur closed while the session was in a turn, which never ended. A new turn
     /// resumes the session.
     Interrupted,
-    /// The last turn finished and the user has not looked at it yet.
-    Done,
     /// The session could not be created or broke down.
     Failed,
 }
@@ -1250,6 +1249,16 @@ mod tests {
         let session: Session = serde_json::from_str(json).unwrap();
 
         assert_eq!(session.archived, None);
+        assert_eq!(session.status, Status::Idle);
+    }
+
+    #[test]
+    fn a_stored_done_status_loads_as_idle() {
+        assert_eq!(
+            serde_json::from_str::<Status>("\"Done\"").unwrap(),
+            Status::Idle
+        );
+        assert_eq!(serde_json::to_string(&Status::Idle).unwrap(), "\"Idle\"");
     }
 
     #[test]

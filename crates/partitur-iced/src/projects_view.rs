@@ -51,11 +51,10 @@
 //! Picking a session elsewhere (the search panel, a card) opens its project when it is folded.
 //!
 //! The status line counts the live sessions that run, that wait for the user, that were
-//! interrupted and that failed, each with its dot, then those that are idle and done, joined
-//! by dots, and, dim, the archived
-//! ones, leaving out every count of none. Beside the interrupted count, `Resume all` resumes
-//! every interrupted session of the open projects. On the right it names the keys `Enter`,
-//! `G`, `N` and `A`.
+//! interrupted and that failed, each with its dot, then those that are idle, and, dim, the
+//! archived ones, leaving out every count of none. Beside the interrupted count, `Resume all`
+//! resumes every interrupted session of the open projects. On the right it names the keys
+//! `Enter`, `G`, `N` and `A`.
 //!
 //! A session whose review waits for the user reads `review` in its step column, beside the
 //! colour of a session that asks the user.
@@ -1614,9 +1613,9 @@ fn mono<'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
 }
 
 /// The line at the bottom of the tab: on the left, each with its dot, how many live sessions
-/// of `tree` run, wait for the user, were interrupted and failed, then how many are idle and
-/// done joined by dots, then, dim, how many are archived, every count only when there is one; on the right
-/// the keys. The interrupted count is followed by a button that resumes them all.
+/// of `tree` run, wait for the user, were interrupted and failed, then how many are idle, then,
+/// dim, how many are archived, every count only when there is one; on the right the keys. The
+/// interrupted count is followed by a button that resumes them all.
 fn status_line<'a>(tree: &TreeModel) -> Element<'a, Message> {
     let count = |status: Status| tree.sessions_showing(status);
     let dotted: [(Status, &str, Ink); 4] = [
@@ -1665,22 +1664,9 @@ fn status_line<'a>(tree: &TreeModel) -> Element<'a, Message> {
             line = line.push(told);
         }
     }
-    let settled: Vec<Element<'a, Message>> = [(Status::Idle, "idle"), (Status::Done, "done")]
-        .into_iter()
-        .filter_map(|(status, label)| {
-            let count = count(status);
-            (count > 0).then(|| small(format!("{count} {label}")))
-        })
-        .collect();
-    if !settled.is_empty() {
-        let mut parts = Row::new().spacing(6).align_y(Alignment::Center);
-        for (index, part) in settled.into_iter().enumerate() {
-            if index > 0 {
-                parts = parts.push(small("·"));
-            }
-            parts = parts.push(part);
-        }
-        line = line.push(parts);
+    let idle = count(Status::Idle);
+    if idle > 0 {
+        line = line.push(small(format!("{idle} idle")));
     }
     let archived: usize = tree
         .projects

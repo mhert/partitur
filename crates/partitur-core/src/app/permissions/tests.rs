@@ -265,7 +265,7 @@ fn the_first_status_outside_a_turn_is_kept() {
     let session = SessionId::new();
 
     permissions.outside_turn(&session, Status::Idle);
-    permissions.outside_turn(&session, Status::Done);
+    permissions.outside_turn(&session, Status::Idle);
 
     assert!(permissions.outlasted(&session));
     assert_eq!(permissions.returned(&session), Some(Status::Idle));
@@ -277,9 +277,9 @@ fn outlasting_a_turn_replaces_the_remembered_status() {
     let session = SessionId::new();
 
     permissions.outside_turn(&session, Status::Idle);
-    permissions.outlast(&session, Status::Done);
+    permissions.outlast(&session, Status::Idle);
 
-    assert_eq!(permissions.returned(&session), Some(Status::Done));
+    assert_eq!(permissions.returned(&session), Some(Status::Idle));
 }
 
 #[test]
@@ -299,7 +299,7 @@ fn the_remembered_status_is_returned_once() {
 fn a_started_turn_forgets_the_remembered_status() {
     let mut permissions = Permissions::default();
     let session = SessionId::new();
-    permissions.outlast(&session, Status::Done);
+    permissions.outlast(&session, Status::Idle);
 
     permissions.turn_started(&session);
 
@@ -348,7 +348,7 @@ fn forgetting_a_session_leaves_nothing_of_it_and_all_of_another() {
         permissions.held(id, PermissionId(1), options());
         permissions.asked(id, PermissionId(2), options(), "Edit".into());
         resolving(&mut permissions, id, PermissionId(3), &mut ids);
-        permissions.outlast(id, Status::Done);
+        permissions.outlast(id, Status::Idle);
     }
 
     permissions.forget(&session);
@@ -770,12 +770,7 @@ fn an_orchestrators_request_that_needs_no_facts_is_not_checked() {
 
 #[test]
 fn the_last_answer_returns_the_session_to_its_remembered_status() {
-    for remembered in [
-        Status::Done,
-        Status::WaitingForYou,
-        Status::Failed,
-        Status::Idle,
-    ] {
+    for remembered in [Status::Idle, Status::WaitingForYou, Status::Failed] {
         assert_eq!(
             after_last_answer(Some(remembered), false),
             AfterAnswer {
@@ -791,9 +786,9 @@ fn the_last_answer_returns_the_session_to_its_remembered_status() {
 #[test]
 fn the_last_answer_after_a_stopped_turn_sends_no_deferred_prompt() {
     assert_eq!(
-        after_last_answer(Some(Status::Done), true),
+        after_last_answer(Some(Status::Idle), true),
         AfterAnswer {
-            status: Status::Done,
+            status: Status::Idle,
             apply_pending: true,
             deliver: false,
         }
@@ -817,7 +812,7 @@ fn the_last_answer_of_a_running_turn_runs_again_and_applies_and_sends_nothing() 
 
 #[test]
 fn a_connection_closed_in_an_open_turn_fails_the_turn_whatever_is_remembered() {
-    for remembered in [None, Some(Status::Done)] {
+    for remembered in [None, Some(Status::Idle)] {
         for stopped in [false, true] {
             assert_eq!(
                 after_close(true, remembered, stopped),
@@ -837,7 +832,7 @@ fn a_connection_closed_outside_a_turn_with_nothing_remembered_changes_nothing() 
 
 #[test]
 fn a_connection_closed_outside_a_turn_returns_the_session_to_its_remembered_status() {
-    for remembered in [Status::Done, Status::WaitingForYou, Status::Failed] {
+    for remembered in [Status::Idle, Status::WaitingForYou, Status::Failed] {
         assert_eq!(
             after_close(false, Some(remembered), false),
             AfterClose::Restored {
@@ -852,9 +847,9 @@ fn a_connection_closed_outside_a_turn_returns_the_session_to_its_remembered_stat
 #[test]
 fn a_connection_closed_after_a_stopped_turn_sends_no_deferred_prompt() {
     assert_eq!(
-        after_close(false, Some(Status::Done), true),
+        after_close(false, Some(Status::Idle), true),
         AfterClose::Restored {
-            status: Status::Done,
+            status: Status::Idle,
             deliver: false,
         }
     );

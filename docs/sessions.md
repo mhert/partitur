@@ -276,10 +276,10 @@ Every session, whatever its role, has two tools to look at the sessions of its o
   `- <title> · <repository> · session <id> · <status>`. The second field is the repository
   the session works in, `orchestrator` for an orchestrator and `project` for any other
   session of the whole project. The status is `idle`, `running`, `waiting for you`,
-  `interrupted`, `done` or `failed`. Further fields follow when they apply, in this order:
-  the workflow step, `asks a question` for an open question or else `waits at its <gate>` for
-  an open gate, `child of <orchestrator id>`, `archived`, and `this session` on the caller's
-  own line.
+  `interrupted` or `failed`; a session whose turn ended is `idle`. Further fields follow when
+  they apply, in this order: the workflow step, `asks a question` for an open question or
+  else `waits at its <gate>` for an open gate, `child of <orchestrator id>`, `archived`, and
+  `this session` on the caller's own line.
 - `read_session(session_id, page?)` returns a session's conversation as text. A session of
   another project, or one that does not exist, is refused (`<id> is not a session of this
   project`). The text is cut into pages of about 20,000 characters, oldest first; an entry is
@@ -472,7 +472,7 @@ A session that asks you to allow a tool call shows `waiting for you` until you a
   session wait for you too, once it asks you: an orchestrator's read or edit whose paths
   Partitur is still checking leaves the session as it is until it is decided, and a turn
   that starts meanwhile takes it over.
-- Once every open request is answered, the session goes back to the status it had: `done`,
+- Once every open request is answered, the session goes back to the status it had: `idle`,
   or `waiting for you` while a proposal, a [workflow gate](workflows.md#gates) or a
   [question](#questions) is open at that moment. A prompt Partitur generated for it meanwhile,
   such as an orchestrator's follow-up, waits until then and goes out after the answer, unless
@@ -525,8 +525,8 @@ so a folded parent still shows it, and the status line counts it, with its dot, 
 Claude Code can leave work running in the background after its reply ends: subagents,
 commands it sent to the background, monitors and other tasks. While any run, the session's
 pill reads `1 background task` or `N background tasks` in the running colour instead of
-`done` (or `idle`), in the tree, the search panel, the session header, a parent's child cards
-and the archive and delete sheets. The pill turns to `done` when the last one ends.
+`idle`, in the tree, the search panel, the session header, a parent's child cards and the
+archive and delete sheets. The pill turns to `idle` when the last one ends.
 
 - The session takes prompts at once: its turn is over, and a prompt does not wait for the
   background work.
@@ -760,7 +760,7 @@ whose turn ends with a question open `asks you` in the tree, and still does afte
 with its card open. An orchestrator's child asks its orchestrator instead: it reads
 `waits for orchestrator`, and the orchestrator answers it (see
 [Orchestration](orchestration.md)); you may still answer its card yourself. After `Cancel`, a
-session that waited only for the question is `done`. While a question is open the session
+session that waited only for the question is `idle`. While a question is open the session
 takes no prompt Partitur generated for it, such as an orchestrator's follow-up; answering
 sends it after the answer's turn, and `Cancel` sends it at once.
 
@@ -931,7 +931,7 @@ A finished session can leave the tree without losing anything. The highlighted r
 row under the pointer, end in an `Archive` button; `A` does the same for the highlighted row.
 A sheet asks for confirmation first, and only on confirmation does anything change.
 
-- `Done`, `Failed`, `Interrupted` and idle sessions archive directly. A session that runs,
+- Idle, failed and interrupted sessions archive directly. A session that runs,
   waits for you or still runs background work offers `Stop and archive`: confirming stops
   its turn and its subagents first, the way the stop button does.
 - An orchestrator archives together with its children. A child cannot be archived on its own;

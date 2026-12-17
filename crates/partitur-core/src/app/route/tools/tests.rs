@@ -941,7 +941,7 @@ fn list_children_lists_direct_children_with_status() {
         .unwrap();
     fixture
         .app
-        .change_session(finished.clone(), |child| child.status = Status::Done)
+        .change_session(finished.clone(), |child| child.status = Status::Idle)
         .unwrap();
 
     let answer = call_list_children(&mut fixture, &parent);
@@ -949,7 +949,7 @@ fn list_children_lists_direct_children_with_status() {
     assert_eq!(
         answer,
         Ok(format!(
-            "children:\n- API endpoint · api · session {running} · running\n- Web page · web · session {finished} · done"
+            "children:\n- API endpoint · api · session {running} · running\n- Web page · web · session {finished} · idle"
         ))
     );
     assert!(!answer.as_ref().unwrap().contains("set by you"));
@@ -971,7 +971,6 @@ fn list_children_names_every_status() {
         (Status::Running, "running"),
         (Status::WaitingForYou, "waiting for you"),
         (Status::Interrupted, "interrupted"),
-        (Status::Done, "done"),
         (Status::Failed, "failed"),
     ] {
         let listed = attached_child(&mut fixture, &project, &parent, "web", "Web page");
@@ -1218,7 +1217,7 @@ fn get_child_result_returns_the_last_final_message() {
 
     let answer = call_get_child_result(&mut fixture, &parent, &child);
 
-    assert_eq!(answer, Ok(format!("child {child} · done\n\nAll done")));
+    assert_eq!(answer, Ok(format!("child {child} · idle\n\nAll done")));
 }
 
 #[test]
@@ -1393,7 +1392,7 @@ fn stopping_the_children_stops_every_child_in_a_turn_and_nothing_else() {
     // A cancelled turn stays running until the backend reports its end.
     assert_eq!(status(&fixture.app, &running), Status::Running);
     assert_eq!(status(&fixture.app, &waiting), Status::Running);
-    assert_eq!(status(&fixture.app, &done), Status::Done);
+    assert_eq!(status(&fixture.app, &done), Status::Idle);
     assert_eq!(status(&fixture.app, &idle), Status::Idle);
     assert_eq!(status(&fixture.app, &below), Status::Running);
     assert_eq!(status(&fixture.app, &stranger), Status::Running);
@@ -4176,7 +4175,7 @@ fn configure_children_refuses_an_empty_list() {
         &parent,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
-    assert_eq!(status(&fixture.app, &parent), Status::Done);
+    assert_eq!(status(&fixture.app, &parent), Status::Idle);
 }
 
 /// Lets `child` end its turn with a gate at its checkpoint and "Merge or PR?" both open.
@@ -4664,7 +4663,7 @@ fn cancel_child_names_the_status_of_a_child_that_is_not_running() {
     let before = fixture.backend.calls().len();
 
     for (status, word) in [
-        (Status::Done, "done"),
+        (Status::Idle, "idle"),
         (Status::Failed, "failed"),
         (Status::Interrupted, "interrupted"),
         (Status::WaitingForYou, "waiting for you"),
@@ -4763,7 +4762,7 @@ fn get_child_result_names_the_status_of_a_child_without_a_result() {
 
     for (status, word) in [
         (Status::Interrupted, "interrupted"),
-        (Status::Done, "done"),
+        (Status::Idle, "idle"),
         (Status::WaitingForYou, "waiting for you"),
     ] {
         fixture

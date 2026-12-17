@@ -148,7 +148,7 @@ pub use view_model::{
     CleanupView, DraftChoice, DraftView, EnvViewModel, ExistingOption, InstructionFileView,
     OpeningNode, PastReview, ProjectNode, RepositoryNode, ReviewContent, ReviewView, ScopeChoice,
     SessionNode, SessionSummary, SessionViewModel, StepCell, TreeModel, Warmup, WorkflowView,
-    WorktreeCleanup, background_shown,
+    WorktreeCleanup, background_shown, status_over_work,
 };
 pub use workflow::display::{
     AtWork, BlockMark, DocRef, GateView, OutlineBlock, OutlineLine, PhasePill, RailRight, RailStep,

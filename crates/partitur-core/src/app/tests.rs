@@ -78,7 +78,7 @@ fn load_marks_sessions_left_in_a_turn_as_interrupted() {
     let mut waiting = stored_session(&project, "waiting", 2);
     waiting.status = Status::WaitingForYou;
     let mut done = stored_session(&project, "done", 3);
-    done.status = Status::Done;
+    done.status = Status::Idle;
     let mut failed = stored_session(&project, "failed", 4);
     failed.status = Status::Failed;
     let idle = stored_session(&project, "idle", 5);
@@ -182,7 +182,7 @@ fn a_load_that_finds_nothing_left_in_a_turn_saves_nothing() {
     let dir = project_dir(&[]);
     let project = discovered(dir.path());
     let mut done = stored_session(&project, "done", 1);
-    done.status = Status::Done;
+    done.status = Status::Idle;
     let store = MemoryStore::new();
     store.save_projects(std::slice::from_ref(&project)).unwrap();
     store
@@ -193,7 +193,7 @@ fn a_load_that_finds_nothing_left_in_a_turn_saves_nothing() {
 
     assert_eq!(
         store.load_sessions(project.id.clone()).unwrap()[0].status,
-        Status::Done
+        Status::Idle
     );
 }
 
@@ -384,7 +384,7 @@ fn resume_leaves_a_session_that_is_not_interrupted_alone() {
     let project = discovered(dir.path());
     let idle = stored_session(&project, "idle", 1);
     let mut done = stored_session(&project, "done", 2);
-    done.status = Status::Done;
+    done.status = Status::Idle;
     let mut fixture = loaded(&[(project, vec![idle.clone(), done.clone()])]);
     let before = session_status(&fixture.app, &done.id);
 
@@ -2023,11 +2023,11 @@ fn closing_a_project_cancels_its_running_sessions() {
         &running,
         AgentUpdate::TurnEnded(StopReason::Cancelled),
     );
-    assert_eq!(session_status(&fixture.app, &running), Status::Done);
+    assert_eq!(session_status(&fixture.app, &running), Status::Idle);
 }
 
 #[test]
-fn closing_a_project_stops_the_background_tasks_of_its_done_sessions() {
+fn closing_a_project_stops_the_background_tasks_of_its_idle_sessions() {
     let (_dir, mut fixture, project, unknown) = ended_with_background(1);
     let done = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
@@ -2038,7 +2038,7 @@ fn closing_a_project_stops_the_background_tasks_of_its_done_sessions() {
         &done,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
-    assert_eq!(session_status(&fixture.app, &done), Status::Done);
+    assert_eq!(session_status(&fixture.app, &done), Status::Idle);
     let before = fixture.backend.calls().len();
     fixture
         .backend
@@ -2100,7 +2100,7 @@ fn closing_a_project_stops_no_session_that_is_not_in_a_turn() {
 }
 
 #[test]
-fn closing_a_project_stops_no_done_or_failed_session_without_background_tasks() {
+fn closing_a_project_stops_no_finished_or_failed_session_without_background_tasks() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
     let (project, done) = done_session(&mut fixture, &dir);
@@ -2108,7 +2108,7 @@ fn closing_a_project_stops_no_done_or_failed_session_without_background_tasks() 
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
     send(&mut fixture, &failed, AgentUpdate::Failed("broke".into()));
-    assert_eq!(session_status(&fixture.app, &done), Status::Done);
+    assert_eq!(session_status(&fixture.app, &done), Status::Idle);
     assert_eq!(session_status(&fixture.app, &failed), Status::Failed);
     let before = fixture.backend.calls().len();
 
@@ -3378,7 +3378,7 @@ fn a_permission_still_waiting_when_the_turn_ends_stays_open() {
             option: Some(PermissionOptionId::new("allow")),
         }]
     );
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
     assert_eq!(
         answered_updates(&fixture.store, &session),
         [answered(1, Some("allow"))]
@@ -3407,7 +3407,7 @@ fn a_permission_waiting_at_a_cancelled_turn_end_is_cancelled_with_the_agent() {
         option: None,
     };
     assert_eq!(fixture.backend.calls()[calls..], [cancel(1), cancel(2)]);
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
     assert_eq!(
         answered_updates(&fixture.store, &session),
         [answered(1, None), answered(2, None)]
@@ -3430,7 +3430,7 @@ fn a_cancel_the_backend_refuses_at_a_cancelled_turn_end_lapses() {
         AgentUpdate::TurnEnded(StopReason::Cancelled),
     );
 
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
     assert_eq!(
         answered_updates(&fixture.store, &session),
         [answered(2, None), answered(1, None)]
@@ -3483,7 +3483,7 @@ fn a_permission_after_the_turn_returns_the_session_to_its_status() {
         &session,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
 
     send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
     send(&mut fixture, &session, permission(2, &ALLOW_ONCE));
@@ -3503,7 +3503,7 @@ fn a_permission_after_the_turn_returns_the_session_to_its_status() {
         .app
         .answer_permission(session.clone(), PermissionId(2), None)
         .unwrap();
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
     fixture.app.submit_prompt("again").unwrap();
 }
 
@@ -3552,11 +3552,11 @@ fn a_permission_answered_at_once_after_the_turn_leaves_the_status_alone() {
         answered_updates(&fixture.store, &session),
         [answered(1, Some("allow"))]
     );
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
 }
 
 #[test]
-fn stop_cancels_a_late_permission_and_leaves_the_session_done() {
+fn stop_cancels_a_late_permission_and_leaves_the_session_idle() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
     let session = prompted_session(&mut fixture, dir.path());
@@ -3573,7 +3573,7 @@ fn stop_cancels_a_late_permission_and_leaves_the_session_done() {
         answered_updates(&fixture.store, &session),
         [answered(1, None)]
     );
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
 }
 
 #[test]
@@ -3634,7 +3634,7 @@ fn a_prompt_while_a_turn_runs_is_refused() {
 }
 
 #[test]
-fn turn_ended_sets_done_and_failed_sets_failed() {
+fn turn_ended_sets_idle_and_failed_sets_failed() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
     let project = fixture.open(dir.path());
@@ -3648,11 +3648,11 @@ fn turn_ended_sets_done_and_failed_sets_failed() {
         &session,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
     assert!(!fixture.app.session_view().unwrap().running());
     assert_eq!(
         saved(&fixture.store, &project, &session).status,
-        Status::Done
+        Status::Idle
     );
 
     fixture.app.submit_prompt("again").unwrap();
@@ -3696,7 +3696,7 @@ fn cancel_asks_the_backend_and_the_turn_end_settles_the_status() {
         &session,
         AgentUpdate::TurnEnded(StopReason::Cancelled),
     );
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
 }
 
 #[test]
@@ -4063,7 +4063,7 @@ fn cancel_answers_waiting_permissions_before_cancelling_the_turn() {
         &session,
         AgentUpdate::TurnEnded(StopReason::Cancelled),
     );
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
 }
 
 #[test]
@@ -4259,7 +4259,7 @@ fn a_status_remembered_before_a_cancelled_end_is_forgotten() {
         &session,
         AgentUpdate::TurnEnded(StopReason::Cancelled),
     );
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
 
     send(&mut fixture, &session, permission(3, &ALLOW_ONCE));
     fixture
@@ -4267,7 +4267,7 @@ fn a_status_remembered_before_a_cancelled_end_is_forgotten() {
         .answer_permission(session.clone(), PermissionId(3), None)
         .unwrap();
 
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
 }
 
 #[test]
@@ -4283,15 +4283,15 @@ fn a_status_remembered_before_a_backend_switch_is_forgotten() {
         &session,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
-    assert_eq!(status(&fixture.app), Status::Done);
-    // An orchestrator's read waits for its paths to be resolved: the status stays `Done`
+    assert_eq!(status(&fixture.app), Status::Idle);
+    // An orchestrator's read waits for its paths to be resolved: the status stays `Idle`
     // and the session is not in a turn, so it can switch.
     let mut request = permission_for(1, "Read main.rs", ToolKind::Read, None, &ALLOW_ONCE);
     if let AgentUpdate::PermissionRequested { locations, .. } = &mut request {
         locations.push(dir.path().join("api/src/main.rs"));
     }
     send(&mut fixture, &session, request);
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
 
     fixture
         .app
@@ -4323,7 +4323,7 @@ fn updates_for_a_session_this_process_never_opened_are_dropped() {
     let dir = project_dir(&[]);
     let project = discovered(dir.path());
     let mut stored = stored_session(&project, "old", 1);
-    stored.status = Status::Done;
+    stored.status = Status::Idle;
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&stored)));
     let session = stored.id.clone();
     let before = fixture.app.session(&session).unwrap().status;
@@ -5081,7 +5081,7 @@ fn a_closed_connection_leaves_a_finished_session_alone_but_reloads_it() {
         })
         .unwrap();
 
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
     assert_eq!(
         entries(&fixture.app).last(),
         Some(&Entry::Notice(
@@ -5214,7 +5214,7 @@ fn a_switch_whose_new_agent_cannot_be_asked_for_leaves_the_session_idle_on_the_n
     let mut fixture = fixture_on(store, backends_a_and_b(), backend_id("a"));
     fixture
         .app
-        .change_session(old.id.clone(), |changed| changed.status = Status::Done)
+        .change_session(old.id.clone(), |changed| changed.status = Status::Idle)
         .unwrap();
     fixture.backend.fail_next_call();
 
@@ -6183,7 +6183,7 @@ fn repository_sessions_are_not_restrained() {
 }
 
 #[test]
-fn agent_turn_makes_a_done_session_running() {
+fn agent_turn_makes_an_idle_session_running() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
     let project = fixture.open(dir.path());
@@ -6195,7 +6195,7 @@ fn agent_turn_makes_a_done_session_running() {
         &session,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
-    assert_eq!(status(&fixture.app), Status::Done);
+    assert_eq!(status(&fixture.app), Status::Idle);
 
     send(&mut fixture, &session, AgentUpdate::TurnStarted);
 
@@ -6296,7 +6296,7 @@ fn done_session(fixture: &mut Fixture, dir: &TempDir) -> (ProjectId, SessionId) 
 }
 
 #[test]
-fn archiving_a_done_session_keeps_its_status_and_saves_the_mark() {
+fn archiving_an_idle_session_keeps_its_status_and_saves_the_mark() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
     let (project, session) = done_session(&mut fixture, &dir);
@@ -6304,7 +6304,7 @@ fn archiving_a_done_session_keeps_its_status_and_saves_the_mark() {
     fixture.app.archive(session.clone()).unwrap();
 
     let stored = saved(&fixture.store, &project, &session);
-    assert_eq!(stored.status, Status::Done);
+    assert_eq!(stored.status, Status::Idle);
     assert_eq!(fixture.app.current_session(), Some(session));
 }
 
@@ -6372,7 +6372,7 @@ fn archiving_a_running_session_stops_its_turn() {
         &session,
         AgentUpdate::TurnEnded(StopReason::Cancelled),
     );
-    assert_eq!(session_status(&fixture.app, &session), Status::Done);
+    assert_eq!(session_status(&fixture.app, &session), Status::Idle);
     assert!(archived(&fixture.app, &session).is_some());
 }
 
@@ -6624,7 +6624,7 @@ fn session_and_env_models_tell_that_the_session_is_archived() {
 }
 
 #[test]
-fn the_archive_summary_of_a_done_session() {
+fn the_archive_summary_of_an_idle_session() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
     let (_, session) = done_session(&mut fixture, &dir);
@@ -6644,7 +6644,7 @@ fn the_archive_summary_of_a_done_session() {
                 .into_owned(),
             orchestrator: false,
             children: 0,
-            status: Status::Done,
+            status: Status::Idle,
             background: 0,
             stops: false,
             cleanup: Vec::new(),
@@ -8404,7 +8404,7 @@ fn ended_with_background(background: usize) -> (TempDir, Fixture, ProjectId, Ses
 fn running_background_tasks_show_on_the_session_and_are_not_stored() {
     let (_dir, mut fixture, _project, session) = ended_with_background(2);
 
-    assert_eq!(session_status(&fixture.app, &session), Status::Done);
+    assert_eq!(session_status(&fixture.app, &session), Status::Idle);
     assert_eq!(tree_node(&fixture.app, &session).background, 2);
     assert_eq!(fixture.app.session_view().unwrap().background, 2);
     assert_eq!(fixture.app.delete_summary(&session).unwrap().background, 2);
@@ -8540,7 +8540,7 @@ fn a_parent_with_a_child_running_background_tasks_shows_running() {
 }
 
 #[test]
-fn a_summary_shows_only_a_done_session_as_running_for_a_member_below_at_work() {
+fn a_summary_shows_only_an_idle_session_as_running_for_a_member_below_at_work() {
     let (_dir, mut fixture, project, child) = ended_with_background(1);
     let parent = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture
@@ -8554,12 +8554,11 @@ fn a_summary_shows_only_a_done_session_as_running_for_a_member_below_at_work() {
         .unwrap();
 
     for (own, shown) in [
-        (Status::Idle, Status::Idle),
         (Status::Running, Status::Running),
         (Status::WaitingForYou, Status::WaitingForYou),
         (Status::Failed, Status::Failed),
         (Status::Interrupted, Status::Interrupted),
-        (Status::Done, Status::Running),
+        (Status::Idle, Status::Running),
     ] {
         fixture
             .app
@@ -8575,12 +8574,12 @@ fn a_summary_shows_only_a_done_session_as_running_for_a_member_below_at_work() {
 }
 
 #[test]
-fn a_done_session_with_background_tasks_of_its_own_shows_done_and_stops_them() {
+fn an_idle_session_with_background_tasks_of_its_own_shows_idle_and_stops_them() {
     let (_dir, fixture, _project, session) = ended_with_background(1);
 
     let summary = fixture.app.archive_summary(&session).unwrap();
 
-    assert_eq!(summary.status, Status::Done);
+    assert_eq!(summary.status, Status::Idle);
     assert_eq!(summary.children, 0);
     assert_eq!(summary.background, 1);
     assert!(summary.stops);

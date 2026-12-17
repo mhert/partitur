@@ -90,13 +90,13 @@ pub(super) fn failed_turn(failure: TurnFailure, notice: String) -> EndWithoutAge
 }
 
 /// What a turn its agent ends with `record` leaves: a
-/// [`TurnEnded`](TranscriptRecord::TurnEnded) record makes the session [`Done`](Status::Done)
+/// [`TurnEnded`](TranscriptRecord::TurnEnded) record makes the session [`Idle`](Status::Idle)
 /// and reports the turn as ended for its reason, a [`Failed`](TranscriptRecord::Failed) record
 /// makes it [`Failed`](Status::Failed) and reports the failure with its error. `None` for any
 /// other record.
 pub(super) fn ended_as(record: &TranscriptRecord) -> Option<(Status, ChildOutcome)> {
     match record {
-        TranscriptRecord::TurnEnded(reason) => Some((Status::Done, ChildOutcome::Ended(*reason))),
+        TranscriptRecord::TurnEnded(reason) => Some((Status::Idle, ChildOutcome::Ended(*reason))),
         TranscriptRecord::Failed(error) => {
             Some((Status::Failed, ChildOutcome::Failed(error.clone())))
         }

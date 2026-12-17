@@ -3168,13 +3168,13 @@ fn the_header_and_a_child_card_show_the_background_tasks_that_run_after_the_turn
     crate::test_support::end_turn(&mut fixture.state, &orchestrator);
     assert_eq!(
         fixture.state.app.session_view().unwrap().status,
-        Status::Done
+        Status::Idle
     );
 
     let mut ui = simulator(view(&fixture.state));
     ui.find("1 background task").unwrap();
     ui.find("2 background tasks").unwrap();
-    assert!(ui.find("done").is_err());
+    assert!(ui.find("idle").is_err());
     // A child whose background tasks still run is not done yet.
     ui.find("0 of 1 children done").unwrap();
 }
@@ -3273,7 +3273,7 @@ fn the_breadcrumb_row_counts_the_children_that_are_done() {
 }
 
 #[test]
-fn an_orchestrator_that_is_done_shows_as_running_while_a_child_works() {
+fn an_idle_orchestrator_shows_as_running_while_a_child_works() {
     let mut fixture = orchestrated();
     fixture.state.tab = Tab::Session;
     report(
@@ -3282,13 +3282,13 @@ fn an_orchestrator_that_is_done_shows_as_running_while_a_child_works() {
         TranscriptRecord::TurnEnded(StopReason::EndTurn),
     );
     let model = fixture.state.app.session_view().unwrap();
-    assert_eq!(model.status, Status::Done);
+    assert_eq!(model.status, Status::Idle);
     assert_eq!(shown_status(&model), Status::Running);
     drop(model);
     // The orchestrator's pill and the child's.
     let mut ui = simulator(view(&fixture.state));
     assert_eq!(shown(&mut ui, "running"), 2);
-    assert_eq!(shown(&mut ui, "done"), 0);
+    assert_eq!(shown(&mut ui, "idle"), 0);
     drop(ui);
 
     report(
@@ -3302,7 +3302,7 @@ fn an_orchestrator_that_is_done_shows_as_running_while_a_child_works() {
         TranscriptRecord::TurnEnded(StopReason::EndTurn),
     );
     let model = fixture.state.app.session_view().unwrap();
-    assert_eq!(shown_status(&model), Status::Done);
+    assert_eq!(shown_status(&model), Status::Idle);
 }
 
 #[test]

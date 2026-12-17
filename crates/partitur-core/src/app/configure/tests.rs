@@ -548,10 +548,8 @@ fn a_child_waiting_for_you_passes_on_the_error_of_the_read() {
 }
 
 #[test]
-fn a_done_or_failed_child_keeps_its_status_without_the_read() {
-    for before in [Status::Done, Status::Failed] {
-        assert!(keeps_status(before, || panic!("not read")).unwrap());
-    }
+fn a_failed_child_keeps_its_status_without_the_read() {
+    assert!(keeps_status(Status::Failed, || panic!("not read")).unwrap());
 }
 
 #[test]

@@ -366,7 +366,7 @@ fn a_request_still_resolving_at_the_turn_end_is_decided_afterwards() {
 
     assert_eq!(responses(fixture), [allowed(&parent)]);
     assert!(!fixture.app.standing().waits(&parent).permission);
-    assert_eq!(status(&fixture.app, &parent), Status::Done);
+    assert_eq!(status(&fixture.app, &parent), Status::Idle);
 }
 
 #[test]
@@ -384,7 +384,7 @@ fn a_late_request_still_resolving_when_a_turn_starts_belongs_to_that_turn() {
         &parent,
         request_at(ToolKind::Read, &[worktree.join("src/main.rs")]),
     );
-    assert_eq!(status(&fixture.app, &parent), Status::Done);
+    assert_eq!(status(&fixture.app, &parent), Status::Idle);
     assert!(
         fixture
             .app

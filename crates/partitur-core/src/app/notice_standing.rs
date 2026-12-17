@@ -171,7 +171,7 @@ fn notifying_project<'a>(projects: &'a [Project], session: &Session) -> Option<&
 fn status_event(status: Status) -> Option<(NotifyEvent, NotifyEvent)> {
     match status {
         Status::Running => Some((NotifyEvent::Running, NotifyEvent::ChildRunning)),
-        Status::Done | Status::Idle => Some((NotifyEvent::Idle, NotifyEvent::ChildIdle)),
+        Status::Idle => Some((NotifyEvent::Idle, NotifyEvent::ChildIdle)),
         Status::Failed => Some((NotifyEvent::Failed, NotifyEvent::ChildFailed)),
         Status::Interrupted => Some((NotifyEvent::Interrupted, NotifyEvent::ChildInterrupted)),
         Status::WaitingForYou => None,

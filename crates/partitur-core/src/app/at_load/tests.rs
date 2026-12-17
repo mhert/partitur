@@ -181,7 +181,7 @@ fn the_notice_changes_a_session_without_marks_too() {
 fn a_session_that_waits_at_an_open_gate_with_a_question_or_with_an_open_review_starts_waiting() {
     let mut gate = stored(Status::Idle);
     gate.workflow = at_gate();
-    let mut question = stored(Status::Done);
+    let mut question = stored(Status::Idle);
     question.question = Some(QuestionId::new());
     let mut review = stored(Status::Failed);
     review.review_state = Some(open_review());
@@ -212,7 +212,7 @@ fn a_workflow_without_an_open_gate_or_a_review_state_without_an_open_review_does
 
 #[test]
 fn every_other_session_starts_idle_unchanged() {
-    for status in [Status::Idle, Status::Done, Status::Failed] {
+    for status in [Status::Idle, Status::Failed] {
         let mut session = stored(status);
 
         let at_load = start_unread(&session);
@@ -231,12 +231,7 @@ fn a_running_session_is_left_in_a_turn_without_a_read() {
 
 #[test]
 fn a_session_neither_running_nor_waiting_is_not_left_in_a_turn_and_is_not_read() {
-    for status in [
-        Status::Idle,
-        Status::Interrupted,
-        Status::Done,
-        Status::Failed,
-    ] {
+    for status in [Status::Idle, Status::Interrupted, Status::Failed] {
         assert!(!left_in_turn(&stored(status), unread).unwrap());
     }
 }

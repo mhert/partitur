@@ -281,16 +281,16 @@ fn rank(entry: &JumpEntry, query: &str) -> Option<Rank> {
 
 /// Where a session at `status` running `background` stands in the list, lowest first: a
 /// session waiting for the user, then a running one or one whose background tasks run after its
-/// turn, then a failed, interrupted or idle one, and a done one or one that is `delegated`,
-/// waiting for its orchestrator, last.
+/// turn, then a failed or interrupted one, and an idle one or one that is `delegated`, waiting
+/// for its orchestrator, last.
 fn urgency(status: Status, background: usize, delegated: bool) -> u8 {
     match status {
         _ if delegated => 3,
         Status::WaitingForYou => 0,
         _ if background_shown(status, background) => 1,
         Status::Running => 1,
-        Status::Failed | Status::Interrupted | Status::Idle => 2,
-        Status::Done => 3,
+        Status::Failed | Status::Interrupted => 2,
+        Status::Idle => 3,
     }
 }
 
@@ -442,7 +442,7 @@ mod tests {
         waiting.unread = true;
         let id = waiting.id.clone();
         let mut tree = tree(vec![("work", vec![waiting])]);
-        let mut old = with_status("old", Status::Done);
+        let mut old = with_status("old", Status::Idle);
         old.archived = Some(Archived { at: 7 });
         tree.projects[0].archived.push(old);
 
@@ -550,11 +550,10 @@ mod tests {
     }
 
     #[test]
-    fn waiting_sessions_come_first_then_running_then_the_rest_and_done_last() {
+    fn waiting_sessions_come_first_then_running_then_the_rest_and_idle_last() {
         let tree = tree(vec![(
             "work",
             vec![
-                with_status("finished", Status::Done),
                 with_status("quiet", Status::Idle),
                 with_status("busy", Status::Running),
                 with_status("broken", Status::Failed),
@@ -565,17 +564,17 @@ mod tests {
 
         assert_eq!(
             titles(&tree, ""),
-            ["asking", "busy", "quiet", "broken", "cut off", "finished"]
+            ["asking", "busy", "broken", "cut off", "quiet"]
         );
     }
 
     #[test]
     fn status_comes_before_how_well_the_query_matches() {
-        // "fix" is in the done session's title, only scattered in the waiting one's.
+        // "fix" is in the idle session's title, only scattered in the waiting one's.
         let tree = tree(vec![(
             "work",
             vec![
-                with_status("fix login", Status::Done),
+                with_status("fix login", Status::Idle),
                 with_status("find a box", Status::WaitingForYou),
             ],
         )]);
@@ -584,9 +583,9 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_session_survives_the_cut_below_many_done_ones() {
+    fn a_waiting_session_survives_the_cut_below_many_idle_ones() {
         let mut sessions: Vec<SessionNode> = (0..10)
-            .map(|number| with_status(&format!("done {number}"), Status::Done))
+            .map(|number| with_status(&format!("idle {number}"), Status::Idle))
             .collect();
         sessions.push(with_status("asking", Status::WaitingForYou));
         let tree = tree(vec![("work", sessions)]);
@@ -599,7 +598,7 @@ mod tests {
 
     #[test]
     fn archived_sessions_follow_live_ones_whatever_their_status() {
-        let mut tree = tree(vec![("work", vec![with_status("finished", Status::Done)])]);
+        let mut tree = tree(vec![("work", vec![with_status("finished", Status::Idle)])]);
         let mut asking = with_status("asking", Status::WaitingForYou);
         asking.archived = Some(Archived { at: 0 });
         tree.projects[0].archived.push(asking);
@@ -615,24 +614,23 @@ mod tests {
     }
 
     #[test]
-    fn a_done_session_running_background_tasks_lists_with_the_running_ones() {
-        let mut working = with_status("working", Status::Done);
+    fn an_idle_session_running_background_tasks_lists_with_the_running_ones() {
+        let mut working = with_status("working", Status::Idle);
         working.background = 1;
         let tree = tree(vec![(
             "work",
             vec![
-                with_status("finished", Status::Done),
-                working,
                 with_status("quiet", Status::Idle),
+                working,
                 with_status("busy", Status::Running),
             ],
         )]);
 
-        assert_eq!(titles(&tree, ""), ["working", "busy", "quiet", "finished"]);
+        assert_eq!(titles(&tree, ""), ["working", "busy", "quiet"]);
     }
 
     #[test]
-    fn a_session_waiting_for_its_orchestrator_lists_with_the_done_ones() {
+    fn a_session_waiting_for_its_orchestrator_lists_with_the_idle_ones() {
         let mut delegated = with_status("deferring", Status::WaitingForYou);
         delegated.delegated = true;
         let mut delegated_running = with_status("deferring busy", Status::Running);
@@ -642,14 +640,14 @@ mod tests {
             vec![
                 delegated,
                 delegated_running,
-                with_status("finished", Status::Done),
                 with_status("quiet", Status::Idle),
+                with_status("broken", Status::Failed),
             ],
         )]);
 
         assert_eq!(
             titles(&tree, ""),
-            ["quiet", "deferring", "deferring busy", "finished"]
+            ["broken", "deferring", "deferring busy", "quiet"]
         );
     }
 
@@ -764,7 +762,7 @@ mod tests {
     #[test]
     fn archived_hits_need_include_archived() {
         let live = node("live", "", Vec::new());
-        let mut old = with_status("old", Status::Done);
+        let mut old = with_status("old", Status::Idle);
         old.archived = Some(Archived { at: 1 });
         let hits = [hit(&old, MatchTier::Phrase, "o")];
         let mut tree = tree(vec![("work", vec![live])]);
@@ -821,7 +819,7 @@ mod tests {
     fn scopes_cover_children_and_archived_only_when_asked() {
         let child = node("child", "", Vec::new());
         let parent = node("parent", "", vec![child]);
-        let mut old = with_status("old", Status::Done);
+        let mut old = with_status("old", Status::Idle);
         old.archived = Some(Archived { at: 1 });
         let mut tree = tree(vec![("work", vec![parent])]);
         let old_id = old.id.clone();
@@ -842,12 +840,11 @@ mod tests {
         assert_eq!(urgency(Status::WaitingForYou, 0, false), 0);
         assert_eq!(urgency(Status::Running, 0, false), 1);
         assert_eq!(urgency(Status::Idle, 1, false), 1);
-        assert_eq!(urgency(Status::Done, 1, false), 1);
         assert_eq!(urgency(Status::Failed, 1, false), 2);
-        assert_eq!(urgency(Status::Idle, 0, false), 2);
         assert_eq!(urgency(Status::Failed, 0, false), 2);
         assert_eq!(urgency(Status::Interrupted, 0, false), 2);
-        assert_eq!(urgency(Status::Done, 0, false), 3);
+        assert_eq!(urgency(Status::Idle, 0, false), 3);
+        assert_eq!(urgency(Status::Idle, 0, true), 3);
         assert_eq!(urgency(Status::WaitingForYou, 0, true), 3);
         assert_eq!(urgency(Status::Running, 2, true), 3);
     }

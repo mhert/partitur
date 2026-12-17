@@ -184,7 +184,7 @@ fn a_child_turn_end_prompts_its_idle_parent_with_the_result() {
         })
     );
     assert_eq!(status(&fixture.app, &parent), Status::Running);
-    assert_eq!(status(&fixture.app, &child), Status::Done);
+    assert_eq!(status(&fixture.app, &child), Status::Idle);
 }
 
 #[test]
@@ -349,7 +349,7 @@ fn results_queue_while_the_parent_is_mid_turn_and_go_out_one_per_turn() {
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
     assert_eq!(prompts(&fixture.backend, &parent).len(), 3);
-    assert_eq!(status(&fixture.app, &parent), Status::Done);
+    assert_eq!(status(&fixture.app, &parent), Status::Idle);
 }
 
 #[test]
@@ -480,7 +480,7 @@ fn a_session_without_a_parent_reports_to_nobody() {
     );
 
     assert_eq!(fixture.backend.calls(), calls);
-    assert_eq!(status(&fixture.app, &lone), Status::Done);
+    assert_eq!(status(&fixture.app, &lone), Status::Idle);
 }
 
 #[test]
@@ -624,7 +624,7 @@ fn a_turn_that_ends_in_a_closed_project_sends_nothing_deferred() {
 
     assert_eq!(prompts(&fixture.backend, &parent), ["Plan it"]);
     assert_eq!(deferred(&fixture.app, &parent), 1);
-    assert_eq!(status(&fixture.app, &parent), Status::Done);
+    assert_eq!(status(&fixture.app, &parent), Status::Idle);
 }
 
 #[test]
@@ -953,7 +953,7 @@ fn a_generated_prompt_never_jumps_deferred_ones() {
         &parent,
         AgentUpdate::TurnEnded(StopReason::Cancelled),
     );
-    assert_eq!(status(&fixture.app, &parent), Status::Done);
+    assert_eq!(status(&fixture.app, &parent), Status::Idle);
 
     finish(&mut fixture, &child, "api done again");
 
@@ -1100,7 +1100,7 @@ fn child_reports_agent_turn_to_parent() {
             "all green"
         )
     );
-    assert_eq!(status(&fixture.app, &child), Status::Done);
+    assert_eq!(status(&fixture.app, &child), Status::Idle);
 }
 
 #[test]
@@ -1397,7 +1397,7 @@ fn the_archive_summary_counts_children_and_shows_them_running() {
     attached_child(&mut fixture, &project, &child, "web", "Web page");
     fixture
         .app
-        .change_session(parent.clone(), |done| done.status = Status::Done)
+        .change_session(parent.clone(), |done| done.status = Status::Idle)
         .unwrap();
     orchestrate(&mut fixture, &child);
 
@@ -1414,7 +1414,7 @@ fn the_archive_summary_counts_children_and_shows_them_running() {
 }
 
 #[test]
-fn the_archive_summary_of_a_done_orchestrator_with_idle_children() {
+fn the_archive_summary_of_an_idle_orchestrator_with_idle_children() {
     let Family {
         mut fixture,
         parent,
@@ -1422,14 +1422,14 @@ fn the_archive_summary_of_a_done_orchestrator_with_idle_children() {
     } = family();
     fixture
         .app
-        .change_session(parent.clone(), |done| done.status = Status::Done)
+        .change_session(parent.clone(), |done| done.status = Status::Idle)
         .unwrap();
 
     let summary = fixture.app.archive_summary(&parent).unwrap();
 
     assert_eq!(summary.children, 1);
     assert!(!summary.stops);
-    assert_eq!(summary.status, Status::Done);
+    assert_eq!(summary.status, Status::Idle);
 }
 
 #[test]
@@ -2841,7 +2841,7 @@ fn a_close_after_the_turn_ended_with_a_request_open_reports_nothing_more() {
     close(&mut fixture, &child);
 
     assert_eq!(prompts(&fixture.backend, &parent).len(), reported);
-    assert_eq!(status(&fixture.app, &child), Status::Done);
+    assert_eq!(status(&fixture.app, &child), Status::Idle);
     assert!(child_asks(&fixture.app, &parent).is_empty());
     assert!(!fixture.app.standing().waits(&child).permission);
 }
@@ -2906,7 +2906,7 @@ fn a_close_after_a_stopped_turn_keeps_its_deferred_prompt() {
     close(&mut fixture, &child);
 
     assert_eq!(deferred(&fixture.app, &child), 1);
-    assert_eq!(status(&fixture.app, &child), Status::Done);
+    assert_eq!(status(&fixture.app, &child), Status::Idle);
 }
 
 #[test]
@@ -2928,7 +2928,7 @@ fn an_automatic_answer_after_a_stopped_turn_sends_no_deferred_prompt() {
     assert_eq!(responses_to(&fixture, &child), 1);
     assert_eq!(deferred(&fixture.app, &child), 1);
     assert_eq!(prompts(&fixture.backend, &child).len(), 1);
-    assert_eq!(status(&fixture.app, &child), Status::Done);
+    assert_eq!(status(&fixture.app, &child), Status::Idle);
 }
 
 #[test]
@@ -3016,7 +3016,7 @@ fn a_proposal_made_while_a_late_request_waits_keeps_the_session_waiting_after_th
         &parent,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
-    assert_eq!(status(&fixture.app, &parent), Status::Done);
+    assert_eq!(status(&fixture.app, &parent), Status::Idle);
     send(&mut fixture, &parent, read_request());
     propose_now(&mut fixture, &parent, two_children());
 
@@ -3048,7 +3048,7 @@ fn a_gate_opened_while_a_late_request_waits_keeps_the_session_waiting_after_the_
         mut fixture, child, ..
     } = family();
     finish(&mut fixture, &child, "done");
-    assert_eq!(status(&fixture.app, &child), Status::Done);
+    assert_eq!(status(&fixture.app, &child), Status::Idle);
     send(&mut fixture, &child, asking(1, "Read api.rs"));
     at_task_four(&mut fixture, &child);
     reach_checkpoint(&mut fixture, &child);
@@ -3097,7 +3097,7 @@ fn a_review_opened_while_a_late_request_waits_keeps_the_session_waiting_after_th
     );
     family.fixture.app.submit_prompt("Go").unwrap();
     end_with(&mut family.fixture, &session, "Nothing yet.");
-    assert_eq!(status(&family.fixture.app, &session), Status::Done);
+    assert_eq!(status(&family.fixture.app, &session), Status::Idle);
     send(&mut family.fixture, &session, read_request());
     open_review(&mut family, &session);
 
@@ -3140,7 +3140,7 @@ fn an_automatic_answer_after_a_stop_outside_a_turn_sends_no_deferred_prompt() {
     send(&mut fixture, &child, asking(1, "Read api.rs"));
     orchestrate(&mut fixture, &child);
     fixture.app.stop_children(&parent).unwrap();
-    assert_eq!(status(&fixture.app, &child), Status::Done);
+    assert_eq!(status(&fixture.app, &child), Status::Idle);
     fixture.app.set_auto_allow(child.clone(), true).unwrap();
 
     send(&mut fixture, &child, asking(2, "Read lib.rs"));
@@ -3148,7 +3148,7 @@ fn an_automatic_answer_after_a_stop_outside_a_turn_sends_no_deferred_prompt() {
     assert_eq!(responses_to(&fixture, &child), 2);
     assert_eq!(deferred(&fixture.app, &child), 1);
     assert_eq!(prompts(&fixture.backend, &child).len(), 1);
-    assert_eq!(status(&fixture.app, &child), Status::Done);
+    assert_eq!(status(&fixture.app, &child), Status::Idle);
 }
 
 /// How many permission answers went to `session`'s agent.

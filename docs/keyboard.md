@@ -23,7 +23,8 @@ command key.
 - `Ctrl F` (`⌘F` on macOS) opens the search panel; the toolbar's `Search sessions` button does
   the same. Type to filter the sessions of all open projects by title, move with the arrow
   keys, `Enter` opens the highlighted session, `Escape` closes the panel. Sessions waiting for
-  you come first, then running ones, then the rest, and done ones last, whatever you type;
+  you come first, then running ones, then failed and interrupted ones, and idle ones last,
+  whatever you type;
   within each, the best match comes first, and at most 8 are listed. Archived sessions are
   listed only while its `include archived` box is checked, after the live ones, and the box
   applies to the conversation search below too.

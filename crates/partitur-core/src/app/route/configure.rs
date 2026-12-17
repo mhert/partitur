@@ -217,14 +217,14 @@ impl App {
     /// with a note of the new mode. Then the backend: a child whose agent is attached or starting
     /// [switches](Self::switch_backend) to the new one, keeping its status when it still waits for
     /// you (a proposal of it is undecided, or a gate, a question or a review of it is open; a
-    /// permission request alone does not count), or is [`Done`](crate::session::Status::Done) or
-    /// [`Failed`](crate::session::Status::Failed), and the model and effort are recorded for the
-    /// [re-application](Self::reapply_choices) on attach; a child without one gets the backend,
-    /// model and effort written onto its record, with the switch notice when its transcript has
-    /// entries. On the same backend an attached agent is asked to switch model and effort (the
-    /// agent default sends nothing; a new effort waits for the options of a new model), and without
-    /// one they are recorded. Last, a child whose open review was superseded is
-    /// [released from it](Self::release_from_review).
+    /// permission request alone does not count) or is [`Failed`](crate::session::Status::Failed),
+    /// else becoming [`Idle`](crate::session::Status::Idle), and the model and effort are
+    /// recorded for the [re-application](Self::reapply_choices) on attach; a child without one
+    /// gets the backend, model and effort written onto its record, with the switch notice when
+    /// its transcript has entries. On the same backend an attached agent is asked to switch
+    /// model and effort (the agent default sends nothing; a new effort waits for the options of
+    /// a new model), and without one they are recorded. Last, a child whose open review was
+    /// superseded is [released from it](Self::release_from_review).
     ///
     /// Returns [`Applied`](ConfigOutcome::Applied) when the child's agent is attached or
     /// starting, and [`Recorded`](ConfigOutcome::Recorded) when only the record changed.
@@ -386,7 +386,7 @@ impl App {
 
     /// Lets `child` go on after its open review was superseded, as
     /// [`cancel_question`](Self::cancel_question) does after a dismissed question: a child
-    /// that waited for you only for the review is [`Done`](crate::session::Status::Done), and a
+    /// that waited for you only for the review is [`Idle`](crate::session::Status::Idle), and a
     /// child not in a turn takes the oldest generated prompt the review held back. Nothing is
     /// reported to its orchestrator, which hears from the child again after its next turn.
     fn release_from_review(&mut self, child: &SessionId) -> Result<(), AppError> {

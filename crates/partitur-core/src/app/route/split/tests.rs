@@ -356,7 +356,7 @@ fn an_orchestrator_waiting_only_on_its_card_takes_a_prompt_that_supersedes_it() 
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
 
-    assert_eq!(status(&fixture.app, &parent), Status::Done);
+    assert_eq!(status(&fixture.app, &parent), Status::Idle);
     assert!(matches!(
         fixture.app.approve_proposal(
             parent.clone(),
@@ -1342,7 +1342,7 @@ fn a_prompt_after_a_restart_supersedes_the_proposals_from_before_it() {
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
 
-    assert_eq!(status(&restarted.app, &parent), Status::Done);
+    assert_eq!(status(&restarted.app, &parent), Status::Idle);
     assert_eq!(deferred(&restarted.app, &parent), 0);
 }
 
@@ -1566,7 +1566,7 @@ fn another_undecided_proposal_keeps_the_orchestrator_waiting() {
             "proposal rejected by the user\nnote: later"
         ]
     );
-    assert_eq!(status(&fixture.app, &parent), Status::Done);
+    assert_eq!(status(&fixture.app, &parent), Status::Idle);
     assert_eq!(deferred(&fixture.app, &parent), 0);
 }
 

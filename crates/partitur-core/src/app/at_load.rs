@@ -128,6 +128,6 @@ pub(super) fn left_in_turn<E>(
                 .next()
                 .is_some(),
         },
-        Status::Idle | Status::Interrupted | Status::Done | Status::Failed => false,
+        Status::Idle | Status::Interrupted | Status::Failed => false,
     })
 }

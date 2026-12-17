@@ -129,9 +129,21 @@ impl Live<'_> {
 }
 
 /// Whether a session at `status` shows its `background` instead of its status: it does while
-/// any run and its own turn is over, `Done` or `Idle`.
+/// any run and it is [`Idle`](Status::Idle).
 pub fn background_shown(status: Status, background: usize) -> bool {
-    background > 0 && matches!(status, Status::Done | Status::Idle)
+    background > 0 && status == Status::Idle
+}
+
+/// Where a session at `own` stands, shown over the work below it: an [`Idle`](Status::Idle)
+/// session shows [`Running`](Status::Running) while a session below it is at work
+/// (`below_at_work`), since the work is not over while its children still run; any other
+/// status shows as it is.
+pub fn status_over_work(own: Status, below_at_work: bool) -> Status {
+    if own == Status::Idle && below_at_work {
+        Status::Running
+    } else {
+        own
+    }
 }
 
 /// Whether a session at `status` running `background` is still at work: running, waiting for
@@ -152,9 +164,9 @@ pub struct SessionNode {
     pub id: SessionId,
     /// Display title.
     pub title: String,
-    /// Where the session stands: the session's own status, except that a `Done` session with
-    /// a session below it at work (showing `Running` or `WaitingForYou`, or running
-    /// background tasks) shows `Running`, since the work is not over while its children still run.
+    /// Where the session stands: its own status [over the work](status_over_work) below it, so
+    /// an `Idle` session with a session below it at work (showing `Running` or
+    /// `WaitingForYou`, or running background tasks) shows `Running`.
     pub status: Status,
     /// How many background tasks the session's agent runs; 0 when none.
     pub background: usize,
@@ -760,7 +772,7 @@ pub struct SessionSummary {
     pub orchestrator: bool,
     /// How many sessions below it go with it.
     pub children: usize,
-    /// Where it stands, as the tree shows it: a `Done` session with a session below it
+    /// Where it stands, as the tree shows it: an `Idle` session with a session below it
     /// that is at work shows `Running`.
     pub status: Status,
     /// How many background tasks its agent runs; 0 when none.
@@ -1404,11 +1416,7 @@ fn session_nodes(
             let node = SessionNode {
                 id: session.id.clone(),
                 title: session.title.clone(),
-                status: if session.status == Status::Done && below_is_active {
-                    Status::Running
-                } else {
-                    session.status
-                },
+                status: status_over_work(session.status, below_is_active),
                 background: live.background(&session.id),
                 attention: (session.status == Status::WaitingForYou && !delegated)
                     || matches!(session.status, Status::Interrupted | Status::Failed)
@@ -1696,11 +1704,11 @@ mod tests {
     #[test]
     fn siblings_order_asks_you_then_running_then_by_activity() {
         let project = project();
-        let done = active(session(&project, 1, Status::Done, None), 50);
+        let done = active(session(&project, 1, Status::Idle, None), 50);
         let running = active(session(&project, 2, Status::Running, None), 10);
         let waiting = active(session(&project, 3, Status::WaitingForYou, None), 5);
         let idle = active(session(&project, 4, Status::Idle, None), 80);
-        let parent = active(session(&project, 5, Status::Done, None), 60);
+        let parent = active(session(&project, 5, Status::Idle, None), 60);
         let below = active(
             session(&project, 6, Status::WaitingForYou, Some(&parent)),
             1,
@@ -1759,9 +1767,9 @@ mod tests {
 
     #[test]
     fn running_background_tasks_show_only_once_the_turn_is_over() {
-        assert!(background_shown(Status::Done, 1));
+        assert!(background_shown(Status::Idle, 1));
         assert!(background_shown(Status::Idle, 2));
-        assert!(!background_shown(Status::Done, 0));
+        assert!(!background_shown(Status::Idle, 0));
         for status in [
             Status::Running,
             Status::WaitingForYou,
@@ -1770,19 +1778,34 @@ mod tests {
         ] {
             assert!(!background_shown(status, 1), "{status:?}");
         }
-        assert!(at_work(Status::Done, 1));
+        assert!(at_work(Status::Idle, 1));
         assert!(at_work(Status::Running, 0));
         assert!(at_work(Status::WaitingForYou, 0));
-        assert!(!at_work(Status::Done, 0));
+        assert!(!at_work(Status::Idle, 0));
         assert!(!at_work(Status::Failed, 1));
+    }
+
+    #[test]
+    fn only_an_idle_status_shows_running_while_work_below_goes_on() {
+        assert_eq!(status_over_work(Status::Idle, true), Status::Running);
+        assert_eq!(status_over_work(Status::Idle, false), Status::Idle);
+        for status in [
+            Status::Running,
+            Status::WaitingForYou,
+            Status::Interrupted,
+            Status::Failed,
+        ] {
+            assert_eq!(status_over_work(status, true), status, "{status:?}");
+            assert_eq!(status_over_work(status, false), status, "{status:?}");
+        }
     }
 
     #[test]
     fn archived_sessions_leave_the_live_list_with_their_children() {
         let project = project();
-        let unarchived = session(&project, 3, Status::Done, None);
-        let orchestrator = archived_at(session(&project, 2, Status::Done, None), 10);
-        let child = archived_at(session(&project, 1, Status::Done, Some(&orchestrator)), 10);
+        let unarchived = session(&project, 3, Status::Idle, None);
+        let orchestrator = archived_at(session(&project, 2, Status::Idle, None), 10);
+        let child = archived_at(session(&project, 1, Status::Idle, Some(&orchestrator)), 10);
 
         let tree = TreeModel::build(
             std::slice::from_ref(&project),
@@ -1801,9 +1824,9 @@ mod tests {
     #[test]
     fn the_archived_list_shows_the_latest_archive_first() {
         let project = project();
-        let early = archived_at(session(&project, 3, Status::Done, None), 10);
-        let late = archived_at(session(&project, 1, Status::Done, None), 20);
-        let late_too = archived_at(session(&project, 2, Status::Done, None), 20);
+        let early = archived_at(session(&project, 3, Status::Idle, None), 10);
+        let late = archived_at(session(&project, 1, Status::Idle, None), 20);
+        let late_too = archived_at(session(&project, 2, Status::Idle, None), 20);
 
         let tree = TreeModel::build(
             std::slice::from_ref(&project),
@@ -2519,8 +2542,8 @@ mod tests {
     #[test]
     fn an_interrupted_child_needs_you_and_marks_its_folded_parent() {
         let project = project();
-        let parent = session(&project, 1, Status::Done, None);
-        let done = session(&project, 2, Status::Done, Some(&parent));
+        let parent = session(&project, 1, Status::Idle, None);
+        let done = session(&project, 2, Status::Idle, Some(&parent));
         let interrupted = session(&project, 3, Status::Interrupted, Some(&parent));
         let idle = session(&project, 4, Status::Idle, None);
 
@@ -2530,7 +2553,7 @@ mod tests {
         assert_eq!(titles(&tree), ["session 1", "session 4"]);
         let parent = &tree[0];
         assert!(parent.attention);
-        assert_eq!(parent.status, Status::Done);
+        assert_eq!(parent.status, Status::Idle);
         assert_eq!(titles(&parent.children), ["session 3", "session 2"]);
         assert!(parent.children[0].attention);
         assert!(!parent.children[1].attention);
@@ -2539,8 +2562,8 @@ mod tests {
     #[test]
     fn a_failed_child_needs_you_and_marks_its_folded_parent() {
         let project = project();
-        let parent = session(&project, 1, Status::Done, None);
-        let done = session(&project, 2, Status::Done, Some(&parent));
+        let parent = session(&project, 1, Status::Idle, None);
+        let done = session(&project, 2, Status::Idle, Some(&parent));
         let failed = session(&project, 3, Status::Failed, Some(&parent));
         let idle = session(&project, 4, Status::Idle, None);
 
@@ -2550,7 +2573,7 @@ mod tests {
         assert_eq!(titles(&tree), ["session 1", "session 4"]);
         let parent = &tree[0];
         assert!(parent.attention);
-        assert_eq!(parent.status, Status::Done);
+        assert_eq!(parent.status, Status::Idle);
         assert_eq!(titles(&parent.children), ["session 3", "session 2"]);
         assert!(parent.children[0].attention);
         assert!(!parent.children[1].attention);
@@ -2569,7 +2592,7 @@ mod tests {
         let mut gated = session(&project, 3, Status::WaitingForYou, Some(&parent));
         gated.workflow = delegated.workflow.clone();
         let running = session(&project, 4, Status::Running, Some(&parent));
-        let done = session(&project, 5, Status::Done, Some(&parent));
+        let done = session(&project, 5, Status::Idle, Some(&parent));
         let (delegated_id, gated_id) = (delegated.id.clone(), gated.id.clone());
         let sessions = [parent, delegated, gated, running, done];
         let marked = HashSet::from([delegated_id.clone()]);
@@ -2622,7 +2645,7 @@ mod tests {
     }
 
     #[test]
-    fn a_done_parent_with_a_running_child_shows_running() {
+    fn an_idle_parent_with_a_child_at_work_shows_running() {
         let project = project();
         let status_of = |parent: Status, child: Status| {
             let parent = session(&project, 1, parent, None);
@@ -2630,13 +2653,26 @@ mod tests {
             roots(&project, &[parent, child])[0].status
         };
 
-        assert_eq!(status_of(Status::Done, Status::Running), Status::Running);
+        assert_eq!(status_of(Status::Idle, Status::Running), Status::Running);
         assert_eq!(
-            status_of(Status::Done, Status::WaitingForYou),
+            status_of(Status::Idle, Status::WaitingForYou),
             Status::Running
         );
-        assert_eq!(status_of(Status::Done, Status::Done), Status::Done);
-        assert_eq!(status_of(Status::Idle, Status::Running), Status::Idle);
+        assert_eq!(status_of(Status::Idle, Status::Idle), Status::Idle);
+        assert_eq!(status_of(Status::Failed, Status::Running), Status::Failed);
+    }
+
+    #[test]
+    fn an_orchestrator_that_never_ran_shows_running_while_its_child_runs() {
+        let project = project();
+        let mut orchestrator = session(&project, 1, Status::Idle, None);
+        orchestrator.role = Role::Orchestrator;
+        let child = session(&project, 2, Status::Running, Some(&orchestrator));
+
+        let tree = roots(&project, &[orchestrator, child]);
+
+        assert!(tree[0].orchestrator);
+        assert_eq!(tree[0].status, Status::Running);
     }
 
     #[test]
@@ -2663,7 +2699,7 @@ mod tests {
     fn the_session_view_lists_the_sessions_spawned_from_it() {
         let project = project();
         let parent = session(&project, 1, Status::Running, None);
-        let older = session(&project, 2, Status::Done, Some(&parent));
+        let older = session(&project, 2, Status::Idle, Some(&parent));
         let newer = session(&project, 3, Status::WaitingForYou, Some(&parent));
         let below = session(&project, 4, Status::Running, Some(&older));
         let stranger = session(&project, 5, Status::Running, None);
@@ -2796,7 +2832,7 @@ mod tests {
         assert!(!running_of(Status::WaitingForYou, &settled));
         assert!(!running_of(Status::WaitingForYou, &empty));
         assert!(!running_of(Status::Idle, &asking));
-        assert!(!running_of(Status::Done, &empty));
+        assert!(!running_of(Status::Idle, &empty));
         assert!(!running_of(Status::Failed, &empty));
     }
 
@@ -3203,7 +3239,7 @@ mod tests {
 
         assert_eq!(tree.sessions_showing(Status::WaitingForYou), 3);
         assert_eq!(tree.sessions_showing(Status::Running), 1);
-        assert_eq!(tree.sessions_showing(Status::Done), 0);
+        assert_eq!(tree.sessions_showing(Status::Idle), 0);
     }
 
     #[test]

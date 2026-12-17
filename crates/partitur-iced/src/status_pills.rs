@@ -4,7 +4,7 @@
 
 use iced::Element;
 use iced::widget::text;
-use partitur_core::{SessionNode, SessionViewModel, Status};
+use partitur_core::{SessionNode, SessionViewModel, Status, status_over_work};
 
 use crate::app::Message;
 use crate::session_view::children::Tally;
@@ -45,15 +45,11 @@ pub(crate) fn trailing<'a>(
     .flatten()
 }
 
-/// Where the session stands, as its pill says it: its own status, except that a session
-/// that is done while a child of it is in a turn shows as running, like its row in the
-/// tree, since the work is not over.
+/// Where the session stands, as its pill says it: its own status
+/// [over the work](status_over_work) of its children, so an idle session shows as running
+/// while a child of it is in a turn, like its row in the tree, since the work is not over.
 pub(crate) fn shown_status(model: &SessionViewModel<'_>) -> Status {
-    if model.status == Status::Done && model.children.iter().any(in_turn) {
-        Status::Running
-    } else {
-        model.status
-    }
+    status_over_work(model.status, model.children.iter().any(in_turn))
 }
 
 /// Whether `child` is in a turn: it runs, or it waits for the user's answer to a

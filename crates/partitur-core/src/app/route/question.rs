@@ -60,7 +60,7 @@ impl App {
     /// Dismisses the open question of `session`: it closes as cancelled, and nothing is sent
     /// to the agent and nothing reported to a parent. A session that is then
     /// [`WaitingForYou`](crate::session::Status::WaitingForYou) with no gate, review, undecided
-    /// proposal or permission request of it waiting is [`Done`](crate::session::Status::Done)
+    /// proposal or permission request of it waiting is [`Idle`](crate::session::Status::Idle)
     /// afterwards; an open review keeps it waiting. A session not in a turn then takes the
     /// oldest generated prompt its question held back, also after a stopped turn: the user
     /// acted on it.

@@ -78,7 +78,6 @@ pub fn status<'a, Message: 'a>(status: Status) -> Element<'a, Message> {
         Status::Idle => return idle(),
         Status::Running => |tokens| tokens.running,
         Status::WaitingForYou | Status::Interrupted => |tokens| tokens.asks_you,
-        Status::Done => |tokens| tokens.done,
         Status::Failed => |tokens| tokens.failed,
     };
     pill(status_word(status), pick)
@@ -137,7 +136,6 @@ pub fn status_word(status: Status) -> &'static str {
         Status::Running => "running",
         Status::WaitingForYou => "asks you",
         Status::Interrupted => "interrupted",
-        Status::Done => "done",
         Status::Failed => "failed",
     }
 }
@@ -148,8 +146,8 @@ fn idle<'a, Message: 'a>() -> Element<'a, Message> {
 }
 
 /// A pill with `label` that is only outlined: no surface, a one-pixel border and muted
-/// letters. It is as high as every other pill: its border takes the place of a pixel of
-/// padding above and below.
+/// letters. It is as high as every other pill: it has the same padding above and below, and
+/// its border, drawn inside, takes a pixel of the padding at its sides.
 pub fn outlined<'a, Message: 'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     container(
         text(label)
@@ -158,7 +156,7 @@ pub fn outlined<'a, Message: 'a>(label: impl text::IntoFragment<'a>) -> Element<
             .wrapping(text::Wrapping::None)
             .style(style::muted),
     )
-    .padding([0, 7])
+    .padding([1, 7])
     .style(|theme: &Theme| container::Style {
         border: Border::default()
             .rounded(RADIUS)
@@ -263,6 +261,8 @@ pub fn dot<'a, Message: 'a>(pick: fn(&Tokens) -> Color) -> Element<'a, Message> 
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     #[test]
@@ -279,22 +279,37 @@ mod tests {
     #[test]
     fn a_session_whose_turn_is_over_names_its_running_background_tasks() {
         assert_eq!(
-            session_word(Status::Done, 1, false, false),
+            session_word(Status::Idle, 1, false, false),
             "1 background task"
         );
         assert_eq!(
-            session_word(Status::Done, 2, false, false),
+            session_word(Status::Idle, 2, false, false),
             "2 background tasks"
         );
-        assert_eq!(
-            session_word(Status::Idle, 3, false, false),
-            "3 background tasks"
-        );
-        assert_eq!(session_word(Status::Done, 0, false, false), "done");
+        assert_eq!(session_word(Status::Idle, 0, false, false), "idle");
         assert_eq!(session_word(Status::Running, 2, false, false), "running");
         assert_eq!(
             session_word(Status::WaitingForYou, 2, false, false),
             "asks you"
+        );
+    }
+
+    #[test]
+    fn an_outlined_pill_is_as_high_as_a_filled_one() {
+        let pills: Element<'_, ()> = iced::widget::row![
+            container(outlined("idle")).id("outlined"),
+            container(pill("idle", |tokens| tokens.done)).id("filled"),
+        ]
+        .into();
+        let mut ui = iced_test::simulator(pills);
+
+        let outlined = ui.find(iced::widget::Id::new("outlined")).unwrap().bounds();
+        let filled = ui.find(iced::widget::Id::new("filled")).unwrap().bounds();
+
+        assert!(outlined.height > 0.0, "{outlined:?}");
+        assert!(
+            (outlined.height - filled.height).abs() < f32::EPSILON,
+            "{outlined:?} {filled:?}"
         );
     }
 
@@ -317,7 +332,7 @@ mod tests {
             "waits for orchestrator"
         );
         assert_eq!(
-            session_word(Status::Done, 2, true, false),
+            session_word(Status::Idle, 2, true, false),
             "waits for orchestrator"
         );
         for tokens in [&theme::LIGHT, &theme::DARK] {

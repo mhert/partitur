@@ -176,12 +176,11 @@ fn only(hold: Hold) -> Waits {
     }
 }
 
-const STATUSES: [Status; 6] = [
+const STATUSES: [Status; 5] = [
     Status::Idle,
     Status::Running,
     Status::WaitingForYou,
     Status::Interrupted,
-    Status::Done,
     Status::Failed,
 ];
 
@@ -236,7 +235,7 @@ fn a_turn_whose_request_outlasted_it_is_in_a_turn_but_not_open() {
     world.hold(&session, Hold::Permission);
     assert!(world.standing().turn_open(&session).unwrap());
 
-    world.permissions.outlast(&session, Status::Done);
+    world.permissions.outlast(&session, Status::Idle);
 
     assert!(world.standing().in_turn(&session).unwrap());
     assert!(!world.standing().turn_open(&session).unwrap());
@@ -245,7 +244,7 @@ fn a_turn_whose_request_outlasted_it_is_in_a_turn_but_not_open() {
 #[test]
 fn a_session_not_in_a_turn_has_no_open_turn() {
     let mut world = World::default();
-    let session = world.add(Status::Done);
+    let session = world.add(Status::Idle);
 
     assert!(!world.standing().turn_open(&session).unwrap());
 }
@@ -417,7 +416,7 @@ fn waits_only_for_review_answers_unknown_session_for_an_unknown_one() {
 fn a_finished_turn_waits_for_you_for_each_hold_but_a_permission_request() {
     for hold in HOLDS {
         let mut world = World::default();
-        let session = world.add(Status::Done);
+        let session = world.add(Status::Idle);
         world.hold(&session, hold);
 
         assert_eq!(
@@ -932,7 +931,7 @@ fn each_filter_alone_keeps_a_child_from_the_unreported_waits() {
             });
         }),
         ("not waiting for you", |world, _, child| {
-            world.change(child, |done| done.status = Status::Done);
+            world.change(child, |done| done.status = Status::Idle);
         }),
         ("in a turn", |world, _, child| {
             world.hold(child, Hold::Permission);
@@ -1123,7 +1122,7 @@ fn a_child_of_a_parent_in_a_repository_reports_to_the_parent_and_the_repository(
 #[test]
 fn a_session_without_a_parent_reports_to_nobody_also_in_a_repository() {
     let mut world = World::default();
-    let session = world.add(Status::Done);
+    let session = world.add(Status::Idle);
     world.change(&session, |plain| {
         plain.scope = Scope::Repository(RepositoryId::try_from("api").unwrap());
     });
@@ -1201,7 +1200,7 @@ fn each_filter_alone_keeps_a_session_from_the_interrupted_ones() {
     type Change = fn(&mut World, &SessionId);
     let changes: [(&str, Change); 3] = [
         ("not interrupted", |world, session| {
-            world.change(session, |done| done.status = Status::Done);
+            world.change(session, |done| done.status = Status::Idle);
         }),
         ("archived", |world, session| {
             world.change(session, |marked| {
@@ -1440,7 +1439,7 @@ fn a_request_that_outlasted_the_turn_keeps_the_session_in_a_turn_for_gate_and_st
     let session = world.add(Status::WaitingForYou);
     world.hold(&session, Hold::Gate);
     world.hold(&session, Hold::Permission);
-    world.permissions.outlast(&session, Status::Done);
+    world.permissions.outlast(&session, Status::Idle);
 
     assert_eq!(world.standing().approvable_gate(&session), None);
     assert!(
@@ -1685,15 +1684,15 @@ fn waits_only_for_stale_gate_answers_unknown_session_only_when_the_rebuilt_view_
 }
 
 #[test]
-fn a_done_or_waiting_status_is_reread_as_waiting_while_anything_but_a_request_waits() {
-    for status in [Status::Done, Status::WaitingForYou] {
+fn an_idle_or_waiting_status_is_reread_as_waiting_while_anything_but_a_request_waits() {
+    for status in [Status::Idle, Status::WaitingForYou] {
         for hold in HOLDS {
             let mut world = World::default();
             let session = world.add(Status::Idle);
             world.hold(&session, hold);
 
             let expected = if matches!(hold, Hold::Permission) {
-                Status::Done
+                Status::Idle
             } else {
                 Status::WaitingForYou
             };
@@ -1707,14 +1706,14 @@ fn a_done_or_waiting_status_is_reread_as_waiting_while_anything_but_a_request_wa
 }
 
 #[test]
-fn a_done_or_waiting_status_is_reread_as_done_when_nothing_waits() {
-    for status in [Status::Done, Status::WaitingForYou] {
+fn an_idle_or_waiting_status_is_reread_as_idle_when_nothing_waits() {
+    for status in [Status::Idle, Status::WaitingForYou] {
         let mut world = World::default();
         let session = world.add(Status::Idle);
 
         assert_eq!(
             world.standing().reread(&session, status).unwrap(),
-            Status::Done,
+            Status::Idle,
             "{status:?}"
         );
     }
@@ -1722,12 +1721,7 @@ fn a_done_or_waiting_status_is_reread_as_done_when_nothing_waits() {
 
 #[test]
 fn any_other_status_is_reread_as_itself_whatever_waits() {
-    for status in [
-        Status::Idle,
-        Status::Running,
-        Status::Interrupted,
-        Status::Failed,
-    ] {
+    for status in [Status::Running, Status::Interrupted, Status::Failed] {
         for hold in HOLDS {
             let mut world = World::default();
             let session = world.add(Status::Idle);
@@ -1743,11 +1737,11 @@ fn any_other_status_is_reread_as_itself_whatever_waits() {
 }
 
 #[test]
-fn reread_asks_about_an_unknown_session_only_for_a_done_or_waiting_status() {
+fn reread_asks_about_an_unknown_session_only_for_an_idle_or_waiting_status() {
     let world = World::default();
     let unknown = SessionId::new();
 
-    for status in [Status::Done, Status::WaitingForYou] {
+    for status in [Status::Idle, Status::WaitingForYou] {
         assert!(matches!(
             world.standing().reread(&unknown, status),
             Err(AppError::UnknownSession(id)) if id == unknown
@@ -1775,10 +1769,10 @@ fn a_turn_started_signal_inside_an_open_turn_is_ignored() {
 #[test]
 fn a_turn_started_signal_outside_an_open_turn_is_taken() {
     let mut world = World::default();
-    let done = world.add(Status::Done);
+    let done = world.add(Status::Idle);
     let outlasted = world.add(Status::WaitingForYou);
     world.hold(&outlasted, Hold::Permission);
-    world.permissions.outlast(&outlasted, Status::Done);
+    world.permissions.outlast(&outlasted, Status::Idle);
 
     for session in [done, outlasted] {
         assert!(
@@ -1889,7 +1883,7 @@ fn a_session_waiting_for_you_with_a_review_open_keeps_its_status_once_its_questi
 }
 
 #[test]
-fn a_session_waiting_for_you_for_nothing_else_is_done_once_its_question_is_dismissed() {
+fn a_session_waiting_for_you_for_nothing_else_is_idle_once_its_question_is_dismissed() {
     for status in STATUSES {
         let mut world = World::default();
         let session = world.add(status);
@@ -1899,7 +1893,7 @@ fn a_session_waiting_for_you_for_nothing_else_is_done_once_its_question_is_dismi
                 .standing()
                 .status_after_dismissed_question(&session)
                 .unwrap(),
-            (status == Status::WaitingForYou).then_some(Status::Done),
+            (status == Status::WaitingForYou).then_some(Status::Idle),
             "{status:?}"
         );
     }
@@ -1922,7 +1916,7 @@ fn a_session_waiting_for_you_for_nothing_else_is_done_once_its_question_is_dismi
 }
 
 #[test]
-fn a_session_waiting_for_you_only_for_its_review_is_done_once_it_is_superseded() {
+fn a_session_waiting_for_you_only_for_its_review_is_idle_once_it_is_superseded() {
     for status in STATUSES {
         let mut world = World::default();
         let session = world.add(status);
@@ -1932,7 +1926,7 @@ fn a_session_waiting_for_you_only_for_its_review_is_done_once_it_is_superseded()
                 .standing()
                 .status_after_superseded_review(&session)
                 .unwrap(),
-            (status == Status::WaitingForYou).then_some(Status::Done),
+            (status == Status::WaitingForYou).then_some(Status::Idle),
             "{status:?}"
         );
     }
@@ -1946,7 +1940,7 @@ fn a_session_waiting_for_you_only_for_its_review_is_done_once_it_is_superseded()
                 .standing()
                 .status_after_superseded_review(&session)
                 .unwrap(),
-            matches!(hold, Hold::Review).then_some(Status::Done),
+            matches!(hold, Hold::Review).then_some(Status::Idle),
             "{hold:?}"
         );
     }

@@ -493,8 +493,9 @@ fn switch_notice(backend: &BackendId) -> String {
 /// waits for you, as the new agent changes nothing about what it waits for; the router passes
 /// whether a proposal of it is undecided or a gate, a question or a review of it is open, and a
 /// permission request alone does not count.
-/// [`Done`](Status::Done) and [`Failed`](Status::Failed) are always kept, as the new agent
-/// changes nothing about how the last turn ended. Any other status is never kept.
+/// [`Failed`](Status::Failed) is always kept, as the new agent changes nothing about how the
+/// last turn ended. Any other status is never kept; the switch leaves the child
+/// [`Idle`](Status::Idle).
 /// `still_waits` is called only for `WaitingForYou`.
 ///
 /// # Errors
@@ -506,7 +507,7 @@ pub(super) fn keeps_status(
 ) -> Result<bool, AppError> {
     match before {
         Status::WaitingForYou => still_waits(),
-        Status::Done | Status::Failed => Ok(true),
+        Status::Failed => Ok(true),
         _ => Ok(false),
     }
 }

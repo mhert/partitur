@@ -761,8 +761,8 @@ fn cancel_answers_name_the_child() {
         format!("cancel requested for child {child}; its result follows as a child result")
     );
     assert_eq!(
-        not_running(&child, Status::Done),
-        format!("child {child} is not running (done)")
+        not_running(&child, Status::Idle),
+        format!("child {child} is not running (idle)")
     );
 }
 
@@ -788,9 +788,9 @@ fn a_result_is_the_final_message_under_the_header_and_state_lines() {
     let child = SessionId::new();
 
     assert_eq!(
-        child_result(&child, Status::Done, &waiting_state(), "All done."),
+        child_result(&child, Status::Idle, &waiting_state(), "All done."),
         format!(
-            "child {child} · done\nexecute · task 4/11 · asks: Merge or PR?\n\
+            "child {child} · idle\nexecute · task 4/11 · asks: Merge or PR?\n\
              options: Merge · PR\n\nAll done."
         )
     );

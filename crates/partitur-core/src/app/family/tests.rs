@@ -9,12 +9,11 @@ use crate::project::Project;
 use crate::session::Role;
 use crate::testing::discovered;
 
-const STATUSES: [Status; 6] = [
+const STATUSES: [Status; 5] = [
     Status::Idle,
     Status::Running,
     Status::WaitingForYou,
     Status::Interrupted,
-    Status::Done,
     Status::Failed,
 ];
 
@@ -159,12 +158,7 @@ fn closing_stops_the_running_and_waiting_sessions_of_the_project_in_list_order()
 #[test]
 fn closing_stops_no_session_of_another_status_without_background_tasks() {
     let project = a_project();
-    for status in [
-        Status::Idle,
-        Status::Interrupted,
-        Status::Done,
-        Status::Failed,
-    ] {
+    for status in [Status::Idle, Status::Interrupted, Status::Failed] {
         let sessions = holding(&[at(plain(&project), status)]);
 
         assert!(
@@ -175,7 +169,7 @@ fn closing_stops_no_session_of_another_status_without_background_tasks() {
 }
 
 #[test]
-fn closing_stops_a_done_or_idle_session_whose_background_tasks_run() {
+fn closing_stops_an_idle_session_whose_background_tasks_run() {
     let project = a_project();
     for status in STATUSES {
         let member = at(plain(&project), status);
@@ -185,17 +179,17 @@ fn closing_stops_a_done_or_idle_session_whose_background_tasks_run() {
 
         assert_eq!(stopped == [member.id], at_work(status, 1), "{status:?}");
     }
-    let done = at(plain(&project), Status::Done);
-    let idle = at(plain(&project), Status::Idle);
-    let quiet = at(plain(&project), Status::Done);
-    let sessions = holding(&[done.clone(), quiet, idle.clone()]);
+    let first = at(plain(&project), Status::Idle);
+    let second = at(plain(&project), Status::Idle);
+    let quiet = at(plain(&project), Status::Idle);
+    let sessions = holding(&[first.clone(), quiet, second.clone()]);
     let stopped = closing_stops(
         &sessions,
         &project.id,
-        background(&[(&done.id, 2), (&idle.id, 1)]),
+        background(&[(&first.id, 2), (&second.id, 1)]),
     );
 
-    assert_eq!(stopped, [done.id, idle.id]);
+    assert_eq!(stopped, [first.id, second.id]);
 }
 
 #[test]
@@ -210,7 +204,7 @@ fn a_member_is_at_work_by_its_status_or_by_background_tasks_its_turn_shows() {
             let found = members_at_work(&sessions, &family, background(&[(&member.id, count)]));
 
             let expected = matches!(status, Status::Running | Status::WaitingForYou)
-                || (count > 0 && matches!(status, Status::Done | Status::Idle));
+                || (count > 0 && status == Status::Idle);
             assert_eq!(found == [member.id], expected, "{status:?} {count}");
         }
     }
@@ -246,7 +240,7 @@ fn members_at_work_come_in_the_order_of_the_list_not_of_the_family() {
 }
 
 #[test]
-fn only_a_done_top_shows_running_for_a_member_below_at_work() {
+fn only_an_idle_top_shows_running_for_a_member_below_at_work() {
     let project = a_project();
     for status in STATUSES {
         let top = at(plain(&project), status);
@@ -255,7 +249,7 @@ fn only_a_done_top_shows_running_for_a_member_below_at_work() {
 
         let work = summary_work(&sessions, &top, none);
 
-        let shown = if status == Status::Done {
+        let shown = if status == Status::Idle {
             Status::Running
         } else {
             status
@@ -266,9 +260,9 @@ fn only_a_done_top_shows_running_for_a_member_below_at_work() {
 }
 
 #[test]
-fn a_member_further_below_at_work_shows_a_done_top_running_too() {
+fn a_member_further_below_at_work_shows_an_idle_top_running_too() {
     let project = a_project();
-    let top = at(plain(&project), Status::Done);
+    let top = at(plain(&project), Status::Idle);
     let child = child_of(&project, &top.id);
     let grandchild = at(child_of(&project, &child.id), Status::WaitingForYou);
     let sessions = holding(&[top.clone(), child, grandchild]);
@@ -280,10 +274,10 @@ fn a_member_further_below_at_work_shows_a_done_top_running_too() {
 }
 
 #[test]
-fn a_member_below_whose_background_tasks_run_shows_a_done_top_running() {
+fn a_member_below_whose_background_tasks_run_shows_an_idle_top_running() {
     let project = a_project();
-    let top = at(plain(&project), Status::Done);
-    let child = at(child_of(&project, &top.id), Status::Done);
+    let top = at(plain(&project), Status::Idle);
+    let child = at(child_of(&project, &top.id), Status::Idle);
     let sessions = holding(&[top.clone(), child.clone()]);
 
     let work = summary_work(&sessions, &top, background(&[(&child.id, 1)]));
@@ -293,15 +287,15 @@ fn a_member_below_whose_background_tasks_run_shows_a_done_top_running() {
 }
 
 #[test]
-fn a_done_top_with_background_tasks_of_its_own_shows_done_and_stops() {
+fn an_idle_top_with_background_tasks_of_its_own_shows_idle_and_stops() {
     let project = a_project();
-    let top = at(plain(&project), Status::Done);
+    let top = at(plain(&project), Status::Idle);
     let child = at(child_of(&project, &top.id), Status::Idle);
     let sessions = holding(&[top.clone(), child]);
 
     let work = summary_work(&sessions, &top, background(&[(&top.id, 1)]));
 
-    assert_eq!(work.status, Status::Done);
+    assert_eq!(work.status, Status::Idle);
     assert!(work.stops);
 }
 
@@ -321,13 +315,13 @@ fn a_top_at_work_by_its_status_alone_stops() {
 #[test]
 fn a_family_with_no_member_at_work_shows_its_top_as_it_is_and_stops_nothing() {
     let project = a_project();
-    let top = at(plain(&project), Status::Done);
+    let top = at(plain(&project), Status::Idle);
     let child = at(child_of(&project, &top.id), Status::Failed);
     let sessions = holding(&[top.clone(), child.clone()]);
 
     let work = summary_work(&sessions, &top, background(&[(&child.id, 3)]));
 
-    assert_eq!(work.status, Status::Done);
+    assert_eq!(work.status, Status::Idle);
     assert!(!work.stops);
 }
 
@@ -353,7 +347,7 @@ fn the_children_count_what_is_below_the_top_at_any_depth() {
 #[test]
 fn a_summary_tells_the_top_its_project_its_role_and_what_its_family_does() {
     let project = a_project();
-    let mut top = at(plain(&project), Status::Done);
+    let mut top = at(plain(&project), Status::Idle);
     top.role = Role::Orchestrator;
     let child = at(child_of(&project, &top.id), Status::Running);
     let sessions = holding(&[top.clone(), child]);

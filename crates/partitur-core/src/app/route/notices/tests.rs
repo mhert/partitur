@@ -15,6 +15,7 @@ use crate::backend::{AgentUpdate, BackendEvent, SessionFailure, StopReason};
 use crate::ids::{PermissionId, PermissionOptionId, ProjectId, ProposalId, RequestId, SessionId};
 use crate::notifications::FocusRule;
 use crate::notifier::{Notice, NoticeKey, NotifierEvent};
+use crate::notify_event::NotifyEvent;
 use crate::record::TranscriptRecord;
 use crate::session::{Role, Scope, Status};
 use crate::settings::{GlobalSettings, Level, ProjectSettings, RepositorySettings, SettingsLayer};
@@ -146,7 +147,7 @@ fn the_first_sync_records_without_posting() {
     let dir = project_dir(&[]);
     let project = discovered(dir.path());
     let mut done = stored_session(&project, "done", 1);
-    done.status = Status::Done;
+    done.status = Status::Idle;
     let mut failed = stored_session(&project, "failed", 2);
     failed.status = Status::Failed;
     let mut fixture = fixture_with(store_with(&project, &[done, failed]));
@@ -1323,6 +1324,45 @@ fn a_session_that_waits_with_nothing_open_for_an_enabled_event_notifies_for_noth
     fixture.app.sync_notifications();
 
     assert!(notifier.calls().is_empty());
+}
+
+#[test]
+fn a_turn_that_ends_leaves_the_session_idle_and_raises_the_idle_notice_once() {
+    let mut fixture = fixture_with(notify_store(&["idle"]));
+    let (_dir, project, session) = plain(&mut fixture);
+    let notifier = watched(&mut fixture);
+    run(&mut fixture, &session);
+    // The app syncs after every update, so it saw the turn run before it ended.
+    fixture.app.sync_notifications();
+
+    end_with(&mut fixture, &session, "Done");
+    fixture.app.sync_notifications();
+    fixture.app.sync_notifications();
+
+    assert_eq!(fixture.app.session(&session).unwrap().status, Status::Idle);
+    let place = name_of(&fixture, &project);
+    assert_eq!(bodies(&notifier), [format!("{place} — is idle")]);
+}
+
+#[test]
+fn a_turn_that_ends_raises_no_notice_while_the_idle_event_is_off() {
+    let others: Vec<&str> = NotifyEvent::ALL
+        .into_iter()
+        .filter(|event| *event != NotifyEvent::Idle)
+        .map(NotifyEvent::name)
+        .collect();
+    let mut fixture = fixture_with(notify_store(&others));
+    let (_dir, _project, session) = plain(&mut fixture);
+    let notifier = watched(&mut fixture);
+    run(&mut fixture, &session);
+    fixture.app.sync_notifications();
+    let before = shown(&notifier).len();
+
+    end_with(&mut fixture, &session, "Done");
+    fixture.app.sync_notifications();
+
+    assert_eq!(fixture.app.session(&session).unwrap().status, Status::Idle);
+    assert_eq!(shown(&notifier).len(), before);
 }
 
 #[test]

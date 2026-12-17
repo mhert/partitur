@@ -265,7 +265,7 @@ fn earlier_run(
     let shop = partitur_core::testing::open_project(&mut state.app, &scans, shop).unwrap();
     let taffle = partitur_core::testing::open_project(&mut state.app, &scans, taffle).unwrap();
 
-    // The older orchestrator: its child reported back and both are done.
+    // The older orchestrator: its child reported back and both are idle.
     let checkout = prompted(&mut state, backend, &shop, "Fix checkout 500");
     let fixes = split(
         &mut state,
@@ -326,15 +326,15 @@ fn earlier_run(
 /// outlive the state.
 ///
 /// The project `shop-app` has three repositories and two orchestrators: `Add gift cards`
-/// waits for the user while one of its two children runs and the other is done; the cursor
+/// waits for the user while one of its two children runs and the other is idle; the cursor
 /// is on it, and its children are folded into their summary. `Fix checkout 500` and its
 /// child have been idle since yesterday, folded too. The project `taffle` is a single
-/// repository with a session that asks the user, a running `/brainstorming` one, a done one
-/// and, from earlier runs of Partitur, one idle for two hours, one idle since yesterday and
-/// one interrupted three days ago. The context usage of the live sessions is known. The
-/// window tells the activity four minutes after the last session started. The git behind
-/// the projects knows every repository, each with `main` checked out, a branch `develop`
-/// besides and `origin/main` on the remote.
+/// repository with a session that asks the user, a running `/brainstorming` one, one whose
+/// turn just ended and, from earlier runs of Partitur, one idle for two hours, one idle since
+/// yesterday and one interrupted three days ago. The context usage of the live sessions is
+/// known. The window tells the activity four minutes after the last session started. The git
+/// behind the projects knows every repository, each with `main` checked out, a branch
+/// `develop` besides and `origin/main` on the remote.
 fn two_projects() -> (State, RecordingBackend, MemoryGit, MemoryFiles, TempDir) {
     let root = TempDir::new().unwrap();
     let folder = partitur_process::canonical(root.path()).unwrap();
@@ -1928,7 +1928,7 @@ fn titled(state: &State, title: &str) -> SessionId {
 }
 
 /// Renders archiving and deleting over the state of [`two_projects`]: `Rename config keys`
-/// is archived in `taffle`, whose archived sessions are shown, and the cursor is on the done
+/// is archived in `taffle`, whose archived sessions are shown, and the cursor is on the idle
 /// orchestrator `Fix checkout 500`, whose row shows the action strip, while the pointer is
 /// over the archived row, which shows its own (`archive-tree`); then
 /// the archive sheet for that orchestrator (`archive-sheet`), the archived session on the

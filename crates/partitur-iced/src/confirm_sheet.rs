@@ -452,7 +452,7 @@ fn with_notes(
 }
 
 /// What the session is, how many sessions go with it and where it stands:
-/// `orchestrator session · 2 child sessions · done`, or `session · done`.
+/// `orchestrator session · 2 child sessions · idle`, or `session · idle`.
 fn subline(summary: &SessionSummary) -> String {
     // A top-level session has no orchestrator to wait for.
     let status = badge::session_word(summary.status, summary.background, false, false);
@@ -682,7 +682,7 @@ mod tests {
         assert_eq!(archived(&state), 0);
         let mut ui = simulator(app_view(&state));
         ui.find("Archive “untitled”").unwrap();
-        ui.find("session · done").unwrap();
+        ui.find("session · idle").unwrap();
         ui.find("Archive").unwrap();
         assert!(ui.find("children archive with it").is_err());
     }
@@ -702,7 +702,7 @@ mod tests {
 
         let mut ui = simulator(app_view(&state));
         ui.find("session · 2 background tasks").unwrap();
-        assert!(ui.find("session · done").is_err());
+        assert!(ui.find("session · idle").is_err());
     }
 
     #[test]
@@ -714,7 +714,7 @@ mod tests {
         assert_eq!(top_level(&state), 1);
         let mut ui = simulator(app_view(&state));
         ui.find("Delete “untitled”").unwrap();
-        ui.find("session · done").unwrap();
+        ui.find("session · idle").unwrap();
         ui.find("To keep it out of sight instead, archive it")
             .unwrap();
         ui.find("Delete").unwrap();

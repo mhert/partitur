@@ -107,7 +107,7 @@ impl<'a> Standing<'a> {
         Ok(match self.session(id)?.status {
             Status::Running => true,
             Status::WaitingForYou => self.permissions.any_of(id),
-            Status::Idle | Status::Interrupted | Status::Done | Status::Failed => false,
+            Status::Idle | Status::Interrupted | Status::Failed => false,
         })
     }
 
@@ -286,22 +286,24 @@ impl<'a> Standing<'a> {
         Ok(waits.proposal || waits.gate || waits.question || waits.review)
     }
 
-    /// The status `status`, one a session returns to or ends its turn with, as it reads now: a
-    /// [`Done`](Status::Done) or [`WaitingForYou`](Status::WaitingForYou) becomes
+    /// The status `status`, one a session returns to or ends its turn with, as it reads now: an
+    /// [`Idle`](Status::Idle) or [`WaitingForYou`](Status::WaitingForYou) becomes
     /// [`WaitingForYou`](Status::WaitingForYou) while the session
-    /// [waits for you](Self::waits_for_you), else [`Done`](Status::Done); any other status
-    /// stays as it is, and only then is nothing asked of the session.
+    /// [waits for you](Self::waits_for_you), else [`Idle`](Status::Idle); any other status
+    /// stays as it is, and only then is nothing asked of the session. Its callers pass only the
+    /// status a turn ended with, or the one a request that outlasted its turn returns to, so
+    /// a session that never ran a turn does not come here.
     ///
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when no session has this id and `status` is
-    /// [`Done`](Status::Done) or [`WaitingForYou`](Status::WaitingForYou).
+    /// [`Idle`](Status::Idle) or [`WaitingForYou`](Status::WaitingForYou).
     pub(super) fn reread(&self, session: &SessionId, status: Status) -> Result<Status, AppError> {
         Ok(match status {
-            Status::Done | Status::WaitingForYou if self.waits_for_you(session)? => {
+            Status::Idle | Status::WaitingForYou if self.waits_for_you(session)? => {
                 Status::WaitingForYou
             }
-            Status::Done | Status::WaitingForYou => Status::Done,
+            Status::Idle | Status::WaitingForYou => Status::Idle,
             other => other,
         })
     }
@@ -408,7 +410,7 @@ impl<'a> Standing<'a> {
     }
 
     /// The status `session` takes once the user dismissed its question (closed before it is
-    /// asked): [`Done`](Status::Done) when it
+    /// asked): [`Idle`](Status::Idle) when it
     /// [waits for nothing else](Self::waits_for_nothing_else), `None` when it keeps the status
     /// it has, also while a review of it is open.
     ///
@@ -421,11 +423,11 @@ impl<'a> Standing<'a> {
     ) -> Result<Option<Status>, AppError> {
         Ok(self
             .waits_for_nothing_else(session)?
-            .then_some(Status::Done))
+            .then_some(Status::Idle))
     }
 
     /// The status `session` takes once applying settings superseded its open review:
-    /// [`Done`](Status::Done) when it [waits only for its review](Self::waits_only_for_review),
+    /// [`Idle`](Status::Idle) when it [waits only for its review](Self::waits_only_for_review),
     /// `None` when it keeps the status it has.
     ///
     /// # Errors
@@ -435,7 +437,7 @@ impl<'a> Standing<'a> {
         &self,
         session: &SessionId,
     ) -> Result<Option<Status>, AppError> {
-        Ok(self.waits_only_for_review(session)?.then_some(Status::Done))
+        Ok(self.waits_only_for_review(session)?.then_some(Status::Idle))
     }
 
     /// Whether `session` waits for you only for its review, if for anything: it

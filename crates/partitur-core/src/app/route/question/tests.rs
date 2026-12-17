@@ -364,7 +364,7 @@ fn a_failed_turn_with_an_open_question_leaves_the_session_failed() {
 }
 
 #[test]
-fn a_question_asked_while_a_late_permission_waits_wins_over_done() {
+fn a_question_asked_while_a_late_permission_waits_wins_over_idle() {
     let mut fixture = fixture();
     let session = plain(&mut fixture);
     select(&mut fixture.app, &fixture.store, session.clone());
@@ -379,7 +379,7 @@ fn a_question_asked_while_a_late_permission_waits_wins_over_done() {
 }
 
 #[test]
-fn a_question_dismissed_while_a_permission_outlasts_the_turn_leaves_the_session_done() {
+fn a_question_dismissed_while_a_permission_outlasts_the_turn_leaves_the_session_idle() {
     let mut fixture = fixture();
     let session = plain(&mut fixture);
     select(&mut fixture.app, &fixture.store, session.clone());
@@ -392,7 +392,7 @@ fn a_question_dismissed_while_a_permission_outlasts_the_turn_leaves_the_session_
 
     allow_edit(&mut fixture, &session);
 
-    assert_eq!(status(&fixture, &session), Status::Done);
+    assert_eq!(status(&fixture, &session), Status::Idle);
 }
 
 #[test]
@@ -443,7 +443,7 @@ fn answering_sends_the_label_as_the_users_prompt() {
     assert!(!fixture.app.question_open(&session));
     assert_eq!(status(&fixture, &session), Status::Running);
     end_turn(&mut fixture, &session);
-    assert_eq!(status(&fixture, &session), Status::Done);
+    assert_eq!(status(&fixture, &session), Status::Idle);
 }
 
 #[test]
@@ -506,7 +506,7 @@ fn a_typed_prompt_answers_the_open_question() {
     );
     assert!(!fixture.app.question_open(&session));
     end_turn(&mut fixture, &session);
-    assert_eq!(status(&fixture, &session), Status::Done);
+    assert_eq!(status(&fixture, &session), Status::Idle);
 }
 
 #[test]
@@ -536,7 +536,7 @@ fn cancel_closes_the_question_and_sends_nothing() {
         [Some(QuestionOutcome::Cancelled)]
     );
     assert!(!fixture.app.question_open(&session));
-    assert_eq!(status(&fixture, &session), Status::Done);
+    assert_eq!(status(&fixture, &session), Status::Idle);
 }
 
 #[test]
@@ -636,7 +636,7 @@ fn approving_a_gate_answers_the_open_question_with_the_approval_text() {
     );
     assert_eq!(fixture.app.session(&session).unwrap().question, None);
     end_turn(&mut fixture, &session);
-    assert_eq!(status(&fixture, &session), Status::Done);
+    assert_eq!(status(&fixture, &session), Status::Idle);
 }
 
 #[test]

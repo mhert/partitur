@@ -396,7 +396,7 @@ fn get_child_result_waits_for_the_childs_transcript() {
     settle_store(&mut fixture);
     assert_eq!(
         reply.answers(),
-        [Ok(format!("child {child} · done\n\nAll done"))]
+        [Ok(format!("child {child} · idle\n\nAll done"))]
     );
 }
 

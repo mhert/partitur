@@ -19,7 +19,7 @@ use crate::app::sessions::Sessions;
 use crate::ids::{ProjectId, SessionId};
 use crate::project::Project;
 use crate::session::{Session, Status};
-use crate::view_model::{SessionSummary, at_work};
+use crate::view_model::{SessionSummary, at_work, status_over_work};
 
 #[cfg(test)]
 mod tests;
@@ -107,10 +107,10 @@ pub(super) struct FamilySummary {
 
 /// What a confirmation shows of the family of `top`, `background` telling how many background
 /// tasks a session's agent runs. A member is at work when it exists and is [at work](at_work).
-/// The top shows [`Running`](Status::Running) when it is [`Done`](Status::Done) and a member
-/// below it is at work, else its own status; the family stops something when any member, the
-/// top included, is at work; `children` counts the members below the top, none for a family of
-/// the top alone.
+/// The top shows its status [over the work](status_over_work) of the members below it, so
+/// [`Running`](Status::Running) when it is [`Idle`](Status::Idle) and one of them is at work;
+/// the family stops something when any member, the top included, is at work; `children`
+/// counts the members below the top, none for a family of the top alone.
 pub(super) fn summary_work(
     sessions: &Sessions,
     top: &Session,
@@ -124,11 +124,7 @@ pub(super) fn summary_work(
     };
     let below_is_active = family.iter().skip(1).any(active);
     FamilySummary {
-        status: if top.status == Status::Done && below_is_active {
-            Status::Running
-        } else {
-            top.status
-        },
+        status: status_over_work(top.status, below_is_active),
         stops: family.iter().any(active),
         children: family.len().saturating_sub(1),
     }

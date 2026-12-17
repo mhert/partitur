@@ -553,7 +553,21 @@ fn a_turn_that_ends_with_a_gate_open_waits_for_you() {
     answer_and_end(&mut fixture, &plain, "Done");
 
     assert_eq!(status_of(&fixture, &gated), Status::WaitingForYou);
-    assert_eq!(status_of(&fixture, &plain), Status::Done);
+    assert_eq!(status_of(&fixture, &plain), Status::Idle);
+}
+
+#[test]
+fn the_turn_an_approved_gate_starts_ends_idle() {
+    let mut fixture = fixture(&["api", "web"]);
+    let session = repository_session(&mut fixture);
+    turn_at_gate(&mut fixture, &session, design_gate(), "The design is ready");
+    assert_eq!(status_of(&fixture, &session), Status::WaitingForYou);
+
+    fixture.app.approve_gate(session.clone()).unwrap();
+    assert_eq!(status_of(&fixture, &session), Status::Running);
+    answer_and_end(&mut fixture, &session, "The plan is written");
+
+    assert_eq!(status_of(&fixture, &session), Status::Idle);
 }
 
 #[test]

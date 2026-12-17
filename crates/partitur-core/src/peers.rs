@@ -85,7 +85,6 @@ pub(crate) fn status_word(status: Status) -> &'static str {
         Status::Running => "running",
         Status::WaitingForYou => "waiting for you",
         Status::Interrupted => "interrupted",
-        Status::Done => "done",
         Status::Failed => "failed",
     }
 }
@@ -857,5 +856,19 @@ mod tests {
         defaults.repository = None;
 
         assert_eq!(defaults.for_child(&proposed("api", None)).base, None);
+    }
+
+    #[test]
+    fn a_session_whose_turn_ended_lists_as_idle_and_no_status_as_done() {
+        assert_eq!(status_word(Status::Idle), "idle");
+        for status in [
+            Status::Idle,
+            Status::Running,
+            Status::WaitingForYou,
+            Status::Interrupted,
+            Status::Failed,
+        ] {
+            assert_ne!(status_word(status), "done", "{status:?}");
+        }
     }
 }

@@ -275,7 +275,7 @@ fn a_turn_the_agent_starts_runs_unless_a_request_waits() {
 
 #[test]
 fn a_turn_that_ends_with_a_request_waiting_shows_waiting_and_outlasts_with_its_status() {
-    for status in [Status::Done, Status::Failed, Status::WaitingForYou] {
+    for status in [Status::Idle, Status::Failed, Status::WaitingForYou] {
         let end = turn_end(status, &ChildOutcome::Ended(StopReason::EndTurn), true);
 
         assert_eq!(end.shown, Status::WaitingForYou, "{status:?}");
@@ -286,7 +286,7 @@ fn a_turn_that_ends_with_a_request_waiting_shows_waiting_and_outlasts_with_its_s
 
 #[test]
 fn a_turn_that_ends_with_no_request_waiting_shows_its_status_and_outlasts_nothing() {
-    for status in [Status::Done, Status::Failed, Status::WaitingForYou] {
+    for status in [Status::Idle, Status::Failed, Status::WaitingForYou] {
         let end = turn_end(status, &ChildOutcome::Ended(StopReason::EndTurn), false);
 
         assert_eq!(end.shown, status, "{status:?}");
@@ -298,10 +298,10 @@ fn a_turn_that_ends_with_no_request_waiting_shows_its_status_and_outlasts_nothin
 fn only_a_cancelled_end_counts_as_stopped() {
     for waiting in [false, true] {
         let cancelled = ChildOutcome::Ended(StopReason::Cancelled);
-        assert!(turn_end(Status::Done, &cancelled, waiting).stopped);
+        assert!(turn_end(Status::Idle, &cancelled, waiting).stopped);
         for outcome in other_ends() {
             assert!(
-                !turn_end(Status::Done, &outcome, waiting).stopped,
+                !turn_end(Status::Idle, &outcome, waiting).stopped,
                 "{outcome:?}"
             );
         }
@@ -312,17 +312,17 @@ fn only_a_cancelled_end_counts_as_stopped() {
 fn the_queue_moves_on_only_when_no_request_waits_and_the_turn_was_not_stopped() {
     let cancelled = ChildOutcome::Ended(StopReason::Cancelled);
     for outcome in other_ends() {
-        assert!(turn_end(Status::Done, &outcome, false).drain, "{outcome:?}");
-        assert!(!turn_end(Status::Done, &outcome, true).drain, "{outcome:?}");
+        assert!(turn_end(Status::Idle, &outcome, false).drain, "{outcome:?}");
+        assert!(!turn_end(Status::Idle, &outcome, true).drain, "{outcome:?}");
     }
-    assert!(!turn_end(Status::Done, &cancelled, false).drain);
-    assert!(!turn_end(Status::Done, &cancelled, true).drain);
+    assert!(!turn_end(Status::Idle, &cancelled, false).drain);
+    assert!(!turn_end(Status::Idle, &cancelled, true).drain);
 }
 
 #[test]
 fn a_cancelled_end_with_a_request_waiting_still_shows_waiting_and_outlasts() {
     let end = turn_end(
-        Status::Done,
+        Status::Idle,
         &ChildOutcome::Ended(StopReason::Cancelled),
         true,
     );
@@ -331,7 +331,7 @@ fn a_cancelled_end_with_a_request_waiting_still_shows_waiting_and_outlasts() {
         end,
         TurnEnd {
             shown: Status::WaitingForYou,
-            outlast: Some(Status::Done),
+            outlast: Some(Status::Idle),
             stopped: true,
             drain: false,
         }
@@ -362,11 +362,11 @@ fn a_generated_turn_counts_as_started_by_the_orchestrator() {
 }
 
 #[test]
-fn a_turn_its_agent_ended_leaves_the_session_done_and_reports_the_reason() {
+fn a_turn_its_agent_ended_leaves_the_session_idle_and_reports_the_reason() {
     for reason in [StopReason::EndTurn, StopReason::Cancelled] {
         assert_eq!(
             ended_as(&TranscriptRecord::TurnEnded(reason)),
-            Some((Status::Done, ChildOutcome::Ended(reason)))
+            Some((Status::Idle, ChildOutcome::Ended(reason)))
         );
     }
 }

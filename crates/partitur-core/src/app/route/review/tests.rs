@@ -1263,7 +1263,7 @@ mod deciding {
         let session = waiting(&mut family);
 
         let app = &family.fixture.app;
-        assert_eq!(status(app, &quiet), Status::Done);
+        assert_eq!(status(app, &quiet), Status::Idle);
         assert_eq!(status(app, &session), Status::WaitingForYou);
         let node = tree_node(app, &session);
         assert!(node.attention);
