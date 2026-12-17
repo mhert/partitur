@@ -669,6 +669,14 @@ fn fresh_dir() -> PathBuf {
     std::env::temp_dir().join(format!("partitur-instructions-{}", SessionId::new()))
 }
 
+/// Lets go of this process's lock of its run folder in the instructions folder `dir`
+/// ([`HELD`]), so the test can remove the folder: the lock is otherwise held until the process
+/// exits, and Windows removes no file opened without sharing its deletion, as the lock file is.
+fn let_go_of_run_lock(dir: &Path) {
+    let key = fs::canonicalize(dir).unwrap();
+    lock(&*HELD).remove(&key);
+}
+
 #[test]
 fn a_session_folder_is_named_after_the_session_and_its_connection() {
     let dir = Path::new("/data/agent-instructions");
@@ -715,6 +723,7 @@ fn preparing_clears_stale_session_and_role_folders() {
     }
     // Without anything stale there is nothing to remove, and no error.
     prepare_instructions(&dir).unwrap();
+    let_go_of_run_lock(&dir);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -751,6 +760,7 @@ fn a_live_runs_folder_survives_preparing() {
         prepare_instructions(&dir).unwrap();
         std::thread::sleep(Duration::from_millis(10));
     }
+    let_go_of_run_lock(&dir);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -771,6 +781,7 @@ fn preparing_keeps_this_runs_own_folder() {
     assert!(prepare_every_instructions(&backends).is_empty());
     assert!(open.join(INSTRUCTIONS_FILE).is_file());
     assert!(holds_run_lock(&dir));
+    let_go_of_run_lock(&dir);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -782,9 +793,11 @@ fn a_run_folder_locked_afresh_is_emptied_of_what_an_earlier_process_of_its_id_le
     prepare_instructions(&dir).unwrap();
     assert!(!left.exists());
     assert!(holds_run_lock(&dir));
+    let_go_of_run_lock(&dir);
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn a_lock_file_removed_under_this_process_is_locked_afresh() {
     let dir = fresh_dir();
@@ -800,6 +813,24 @@ fn a_lock_file_removed_under_this_process_is_locked_afresh() {
     prepare_instructions(&dir).unwrap();
     assert!(open.is_dir());
     assert!(holds_run_lock(&dir));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_held_lock_file_cannot_be_removed_under_this_process() {
+    // Windows removes no file opened without sharing its deletion, so the lock file stays in
+    // its place and its lock held, and preparing again keeps the connections' folders.
+    let dir = fresh_dir();
+    prepare_instructions(&dir).unwrap();
+    let run = dir.join("sessions").join(std::process::id().to_string());
+    let open = session_folder(&dir, &SessionId::new(), 1);
+    fs::create_dir_all(&open).unwrap();
+    assert!(fs::remove_file(run.join(LOCK_FILE)).is_err());
+    prepare_instructions(&dir).unwrap();
+    assert!(open.is_dir());
+    assert!(holds_run_lock(&dir));
+    let_go_of_run_lock(&dir);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -826,6 +857,7 @@ fn a_run_folder_removed_while_its_lock_is_held_is_created_and_locked_anew() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
 #[test]
 fn a_lock_file_is_in_place_only_while_it_is_the_file_at_its_path() {
     let dir = fresh_dir();
@@ -840,6 +872,28 @@ fn a_lock_file_is_in_place_only_while_it_is_the_file_at_its_path() {
     assert!(!is_in_place(&file, &path).unwrap());
     // A path that cannot be read is an error.
     assert!(is_in_place(&file, &path.join("x")).is_err());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_lock_file_is_in_place_while_its_path_is_there() {
+    let dir = fresh_dir();
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(LOCK_FILE);
+    let file = open_own_lock(&path).unwrap();
+    assert!(is_in_place(&file, &path).unwrap());
+    // Opened without sharing its deletion, it can be neither removed nor replaced.
+    assert!(fs::remove_file(&path).is_err());
+    let other = dir.join("other");
+    fs::write(&other, "").unwrap();
+    assert!(fs::rename(&other, &path).is_err());
+    assert!(is_in_place(&file, &path).unwrap());
+    // A path that is not there holds no lock file.
+    assert!(!is_in_place(&file, &dir.join("missing")).unwrap());
+    // A path that cannot be read is an error.
+    assert!(is_in_place(&file, &dir.join("a|b")).is_err());
+    drop(file);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -884,6 +938,7 @@ fn an_old_shared_file_that_cannot_be_removed_is_no_error() {
     prepare_instructions(&dir).unwrap();
     assert!(dir.join(INSTRUCTIONS_FILE).is_dir());
     assert!(dir.join("sessions").is_dir());
+    let_go_of_run_lock(&dir);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -924,6 +979,7 @@ fn a_session_folder_is_written_and_removed() {
     assert!(!folder.exists());
     // A folder that is gone already is no error.
     remove_session_folder(&folder).unwrap();
+    let_go_of_run_lock(&dir);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -935,7 +991,9 @@ fn a_session_folder_that_cannot_be_written_or_removed_is_an_error() {
     let folder = session_folder(&dir, &SessionId::new(), 1);
     let setup = SessionSetup::for_role(ToolRole::Plain);
     assert!(write_session_folder(&folder, &setup).is_err());
-    assert!(remove_session_folder(&folder).is_err());
+    // Unix calls a path through a file no folder, an error; Windows calls it not found, so
+    // there the folder is gone already.
+    assert_eq!(remove_session_folder(&folder).is_err(), cfg!(unix));
     // A file that cannot be replaced fails too, and leaves nothing beside it.
     fs::remove_file(dir.join("sessions")).unwrap();
     fs::create_dir_all(folder.join(INSTRUCTIONS_FILE)).unwrap();
@@ -970,9 +1028,13 @@ fn only_an_entry_that_is_there_and_stays_is_worth_a_warning() {
     assert!(remove_any(&dir.join("file")).is_none());
     assert!(!dir.join("file").exists());
     assert!(remove_any(&dir.join("missing")).is_none());
-    // A path through a file is no entry that could be removed.
+    // A path through a file is no entry that could be removed: Unix calls it no folder, an
+    // error; Windows calls it not found, so there it is no entry at all.
     fs::write(dir.join("blocker"), "a file, not a folder").unwrap();
-    assert!(remove_any(&dir.join("blocker").join("x")).is_some());
+    assert_eq!(
+        remove_any(&dir.join("blocker").join("x")).is_some(),
+        cfg!(unix)
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1004,6 +1066,7 @@ fn every_instructions_folder_is_prepared_once_and_the_failed_ones_are_returned()
     assert_eq!(prepare_every_instructions(&backends), HashSet::from([bad]));
     assert!(good.join("sessions").is_dir());
     assert!(holds_run_lock(&good));
+    let_go_of_run_lock(&good);
     fs::remove_dir_all(good).unwrap();
     fs::remove_file(blocker).unwrap();
 }
@@ -1290,6 +1353,7 @@ fn a_reconfigure_prepares_the_new_instructions_folders_before_later_opens() {
     // Preparing locked this process's run folder in it.
     assert!(holds_run_lock(&dir));
     backend.shutdown();
+    let_go_of_run_lock(&dir);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1330,6 +1394,7 @@ fn a_session_folder_comes_with_geminis_files() {
             assert!(policy.contains(r#"decision = "deny""#));
         }
     }
+    let_go_of_run_lock(&dir);
     fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 

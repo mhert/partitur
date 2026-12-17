@@ -2682,6 +2682,19 @@ fn fresh_dir() -> PathBuf {
     std::env::temp_dir().join(format!("partitur-instructions-{}", SessionId::new()))
 }
 
+/// Removes the test's folder `root`, in which the backend prepared an instructions folder.
+/// This process holds the lock of its run folder there until it exits, and Windows removes no
+/// file opened without sharing its deletion, as the lock file is: there the lock file, and the
+/// folders holding it, stay behind.
+fn remove_prepared(root: &Path) {
+    /// Windows' `ERROR_SHARING_VIOLATION`.
+    const SHARING_VIOLATION: i32 = 32;
+    match std::fs::remove_dir_all(root) {
+        Err(error) if cfg!(windows) && error.raw_os_error() == Some(SHARING_VIOLATION) => {}
+        removed => removed.expect("the folder is removed"),
+    }
+}
+
 /// A folder that cannot be created, under a file, and the file to remove afterwards.
 fn unwritable_dir() -> (PathBuf, PathBuf) {
     let blocker = fresh_dir();
@@ -2736,7 +2749,7 @@ fn the_instructions_folder_reaches_the_agent() {
             update(&session, AgentUpdate::TurnEnded(StopReason::EndTurn)),
         ]
     );
-    std::fs::remove_dir_all(root).expect("the folder is removed");
+    remove_prepared(&root);
 }
 
 #[test]
@@ -2833,7 +2846,7 @@ fn a_written_instructions_folder_brings_no_notice() {
             .join("partitur.instructions.md")
             .is_file()
     );
-    std::fs::remove_dir_all(root).expect("the folder is removed");
+    remove_prepared(&root);
 }
 
 #[test]
@@ -2858,7 +2871,7 @@ fn a_session_folder_holds_the_setups_instructions_while_open() {
         .expect("the close is queued");
     wait_until_gone(&folder);
     assert!(dir.join("sessions").is_dir());
-    std::fs::remove_dir_all(root).expect("the folder is removed");
+    remove_prepared(&root);
 }
 
 #[test]
@@ -2880,7 +2893,7 @@ fn an_ending_connection_leaves_a_newer_ones_folder() {
             .expect("the newer connection's instructions stay"),
         partitur_core::tool_instructions(ToolRole::Plain)
     );
-    std::fs::remove_dir_all(root).expect("the folder is removed");
+    remove_prepared(&root);
 }
 
 #[test]
@@ -2893,10 +2906,12 @@ fn an_unwritable_session_folder_marks_the_session_uninstructed() {
     // The first session shows the folder was prepared, and brings no notice.
     let prepared = fake.create();
     assert_nothing_more_on_v2(&mut fake, &prepared);
-    let sessions = dir.join("sessions");
-    std::fs::remove_dir_all(&sessions).expect("the sessions folder is removed");
-    std::fs::write(&sessions, "a file, not a folder").expect("the blocker is written");
-    let session = fake.create();
+    // A file in the place of the next connection's folder, the backend's second, keeps it
+    // from being created.
+    let session = SessionId::new();
+    std::fs::write(session_folder(&dir, &session, 1), "a file, not a folder")
+        .expect("the blocker is written");
+    fake.create_on(RequestId(2), &session, &claude(), "fake-1");
     assert_eq!(
         fake.next(),
         update(
@@ -2904,7 +2919,7 @@ fn an_unwritable_session_folder_marks_the_session_uninstructed() {
             AgentUpdate::Notice(UNINSTRUCTED_NOTICE.to_owned())
         )
     );
-    std::fs::remove_dir_all(root).expect("the folder is removed");
+    remove_prepared(&root);
 }
 
 /// The variable that renames the fake agents in their `initialize` answer.
@@ -3063,7 +3078,7 @@ fn generic_v1_agent_still_gets_the_instructions_folder() {
             update(&session, AgentUpdate::TurnEnded(StopReason::EndTurn)),
         ]
     );
-    std::fs::remove_dir_all(root).expect("the folder is removed");
+    remove_prepared(&root);
     let _ = std::fs::remove_file(log);
 }
 
