@@ -162,7 +162,9 @@ pub(crate) fn translate_update(
                 .meta(defined(info.meta)),
         ),
         one::SessionUpdate::UsageUpdate(usage) => two::SessionUpdate::UsageUpdate(
-            two::UsageUpdate::new(usage.used, usage.size)
+            two::UsageUpdate::new()
+                .used(usage.used)
+                .size(usage.size)
                 .cost(defined(
                     usage.cost.as_ref().and_then(reencode::<_, two::Cost>),
                 ))
@@ -275,7 +277,7 @@ fn translate_content(content: one::ToolCallContent) -> Option<two::ToolCallConte
                 None => two::DiffChange::add(diff.path),
             };
             let diff = two::Diff::patch(text, vec![change]).meta(diff.meta);
-            Some(two::ToolCallContent::Diff(diff))
+            Some(two::ToolCallContent::Diff(Box::new(diff)))
         }
         other => reencode(&other),
     }

@@ -979,7 +979,7 @@ fn closing(status: ToolCallStatus, output: &str) -> [SessionUpdate; 3] {
     [
         SessionUpdate::ToolCallUpdate(call),
         SessionUpdate::ToolCallUpdate(result),
-        SessionUpdate::UsageUpdate(UsageUpdate::new(10, 1000)),
+        SessionUpdate::UsageUpdate(UsageUpdate::new().used(10).size(1000)),
     ]
 }
 

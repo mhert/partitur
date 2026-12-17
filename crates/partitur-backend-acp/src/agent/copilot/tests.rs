@@ -28,7 +28,7 @@ fn state(state: two::StateUpdate) -> two::UpdateSessionNotification {
 fn assistant_idle(stop: two::StopReason) -> two::UpdateSessionNotification {
     let work = two::BackgroundWork::Other(two::OtherBackgroundWork::new(
         COPILOT_SESSION_WORK,
-        std::collections::BTreeMap::new(),
+        agent_client_protocol::schema::IndexMap::new(),
     ));
     state(two::StateUpdate::Idle(
         two::IdleStateUpdate::new()

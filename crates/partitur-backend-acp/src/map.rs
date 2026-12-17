@@ -63,6 +63,9 @@ pub struct SessionState {
     subagents: Vec<schema::SessionId>,
     /// How many items the last reported background list named, of any kind.
     background: usize,
+    /// The tokens in context and the size of the context window as last reported, each until
+    /// an update clears it.
+    usage: (Option<u64>, Option<u64>),
     /// The MCP server and `ui://` URI of the widget of each tool that declares one, by the
     /// name the agent reports for the tool, `mcp__<server>__<tool>`.
     widget_tools: HashMap<String, (String, String)>,
@@ -158,10 +161,7 @@ pub fn map_update(update: SessionUpdate, state: &mut SessionState) -> Option<Age
         SessionUpdate::ConfigOptionUpdate(update) => Some(AgentUpdate::ConfigOptions(
             map_config_options(&update.config_options),
         )),
-        SessionUpdate::UsageUpdate(usage) => Some(AgentUpdate::Usage {
-            used: usage.used,
-            size: usage.size,
-        }),
+        SessionUpdate::UsageUpdate(usage) => state.usage(usage.used, usage.size),
         SessionUpdate::Notice(notice) => Some(AgentUpdate::Notice(match notice.description {
             Some(description) => format!("{}: {description}", notice.title),
             None => notice.title,
@@ -384,6 +384,28 @@ impl SessionState {
             ToolCallContent::Content(content) => ToolContent::Text(chunk_text(&content.content)),
             _ => ToolContent::Text(NON_TEXT_PLACEHOLDER.into()),
         }
+    }
+
+    /// Takes up a usage update, which leaves an omitted value as last reported and clears a
+    /// `null` one, and reports the usage when both the tokens in context and the size of the
+    /// context window are known.
+    fn usage(
+        &mut self,
+        used: MaybeUndefined<u64>,
+        size: MaybeUndefined<u64>,
+    ) -> Option<AgentUpdate> {
+        let patch = |known: &mut Option<u64>, value| match value {
+            MaybeUndefined::Undefined => {}
+            MaybeUndefined::Null => *known = None,
+            MaybeUndefined::Value(value) => *known = Some(value),
+        };
+        patch(&mut self.usage.0, used);
+        patch(&mut self.usage.1, size);
+        let (used, size) = self.usage;
+        Some(AgentUpdate::Usage {
+            used: used?,
+            size: size?,
+        })
     }
 
     /// Replaces the output of terminal `id` with `bytes`, or appends them if `append`, and

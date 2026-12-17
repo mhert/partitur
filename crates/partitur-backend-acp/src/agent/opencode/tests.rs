@@ -741,7 +741,7 @@ fn partiturs_tools_get_their_mcp_name() {
     // A call without a name, and an update that is no tool call, pass unchanged.
     let unnamed = two::SessionUpdate::ToolCallUpdate(two::ToolCallUpdate::new("t1"));
     assert_eq!(OpenCode.adapt_update(unnamed.clone()), unnamed);
-    let usage = two::SessionUpdate::UsageUpdate(two::UsageUpdate::new(1, 2));
+    let usage = two::SessionUpdate::UsageUpdate(two::UsageUpdate::new().used(1).size(2));
     assert_eq!(OpenCode.adapt_update(usage.clone()), usage);
 }
 

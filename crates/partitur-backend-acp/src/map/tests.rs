@@ -5,10 +5,9 @@
     clippy::indexing_slicing
 )]
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use agent_client_protocol::schema::MaybeUndefined;
+use agent_client_protocol::schema::{IndexMap, MaybeUndefined};
 use agent_client_protocol::v2::schema::{
     AgentMessage, AgentThought, BackgroundSubagent, BackgroundTerminal, BackgroundToolCall,
     ContentChunk, Diff, DiffChange, DiffChangeOperation, ErrorStopReason, IdleStateUpdate,
@@ -864,7 +863,7 @@ fn a_raw_output_is_mapped_next_to_the_content_never_into_it() {
 fn diff_maps_to_patch() {
     let patched = Diff::patch("@@ -1 +1 @@\n-a\n+b\n", vec![DiffChange::modify("/a.rs")]);
     assert_eq!(
-        map_content(ToolCallContent::Diff(patched)),
+        map_content(ToolCallContent::Diff(Box::new(patched))),
         ToolContent::Patch {
             paths: vec![PathBuf::from("/a.rs")],
             text: "@@ -1 +1 @@\n-a\n+b\n".into(),
@@ -877,11 +876,11 @@ fn diff_maps_to_patch() {
         DiffChange::copy("/src.rs", "/copy.rs"),
         DiffChange::new(DiffChangeOperation::Other(OtherDiffChange::new(
             "_rewrite",
-            BTreeMap::default(),
+            IndexMap::default(),
         ))),
     ]);
     assert_eq!(
-        map_content(ToolCallContent::Diff(unpatched)),
+        map_content(ToolCallContent::Diff(Box::new(unpatched))),
         ToolContent::Patch {
             paths: ["/new.rs", "/old.rs", "/to.rs", "/copy.rs"]
                 .map(PathBuf::from)
@@ -905,7 +904,7 @@ fn non_text_tool_content_becomes_a_placeholder() {
     );
     let other = ToolCallContent::Other(schema::OtherToolCallContent::new(
         "_widget",
-        BTreeMap::default(),
+        IndexMap::default(),
     ));
     assert_eq!(
         map_content(other),
@@ -1213,7 +1212,7 @@ fn every_stop_reason_maps() {
         (schema::StopReason::Refusal, StopReason::Refusal),
         (schema::StopReason::Cancelled, StopReason::Cancelled),
         (
-            schema::StopReason::Other(schema::OtherStopReason::new("_paused", BTreeMap::default())),
+            schema::StopReason::Other(schema::OtherStopReason::new("_paused", IndexMap::default())),
             StopReason::EndTurn,
         ),
     ];
@@ -1245,9 +1244,50 @@ fn notice_keeps_title_and_description() {
 }
 
 #[test]
+fn a_usage_update_patches_the_usage_last_reported() {
+    let mut state = SessionState::default();
+    let mut usage =
+        |update: UsageUpdate| map_update(SessionUpdate::UsageUpdate(update), &mut state);
+    assert_eq!(usage(UsageUpdate::new().used(10)), None);
+    assert_eq!(
+        usage(UsageUpdate::new().size(200)),
+        Some(AgentUpdate::Usage {
+            used: 10,
+            size: 200
+        })
+    );
+    assert_eq!(
+        usage(UsageUpdate::new().used(30)),
+        Some(AgentUpdate::Usage {
+            used: 30,
+            size: 200
+        })
+    );
+    assert_eq!(
+        usage(UsageUpdate::new()),
+        Some(AgentUpdate::Usage {
+            used: 30,
+            size: 200
+        })
+    );
+    assert_eq!(usage(UsageUpdate::new().size(MaybeUndefined::Null)), None);
+    assert_eq!(usage(UsageUpdate::new().used(40)), None);
+    assert_eq!(
+        usage(UsageUpdate::new().size(100)),
+        Some(AgentUpdate::Usage {
+            used: 40,
+            size: 100
+        })
+    );
+    assert_eq!(usage(UsageUpdate::new().used(MaybeUndefined::Null)), None);
+}
+
+#[test]
 fn usage_and_config_updates_map() {
     assert_eq!(
-        map(SessionUpdate::UsageUpdate(UsageUpdate::new(10, 200))),
+        map(SessionUpdate::UsageUpdate(
+            UsageUpdate::new().used(10).size(200)
+        )),
         Some(AgentUpdate::Usage {
             used: 10,
             size: 200

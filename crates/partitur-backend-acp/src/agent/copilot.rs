@@ -200,7 +200,7 @@ pub(crate) fn translate_event(event: &CopilotEvent) -> Option<two::UpdateSession
             };
             let work = two::BackgroundWork::Other(two::OtherBackgroundWork::new(
                 COPILOT_SESSION_WORK,
-                std::collections::BTreeMap::new(),
+                agent_client_protocol::schema::IndexMap::new(),
             ));
             two::StateUpdate::Idle(
                 two::IdleStateUpdate::new()

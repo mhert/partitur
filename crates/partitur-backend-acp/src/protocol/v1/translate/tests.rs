@@ -167,21 +167,21 @@ fn a_diff_becomes_a_whole_file_patch() {
     let edit = one::Diff::new("/work/a.rs", "one\nthree\n").old_text("one\ntwo\n".to_owned());
     assert_eq!(
         translate_content(one::ToolCallContent::Diff(edit.meta(meta("diff")))),
-        Some(two::ToolCallContent::Diff(
+        Some(two::ToolCallContent::Diff(Box::new(
             two::Diff::patch(
                 "--- /work/a.rs\n+++ /work/a.rs\n@@ -1,2 +1,2 @@\n-one\n-two\n+one\n+three\n",
                 vec![two::DiffChange::modify("/work/a.rs")],
             )
             .meta(meta("diff"))
-        ))
+        )))
     );
     let created = one::Diff::new("/work/b.rs", "new\n");
     assert_eq!(
         translate_content(one::ToolCallContent::Diff(created)),
-        Some(two::ToolCallContent::Diff(two::Diff::patch(
+        Some(two::ToolCallContent::Diff(Box::new(two::Diff::patch(
             "--- /dev/null\n+++ /work/b.rs\n@@ -0,0 +1,1 @@\n+new\n",
             vec![two::DiffChange::add("/work/b.rs")],
-        )))
+        ))))
     );
     assert_eq!(
         whole_file_patch(&PathBuf::from("/c"), Some("gone\n"), ""),
@@ -481,7 +481,9 @@ fn session_info_usage_and_notices_keep_their_fields() {
     assert_eq!(
         translated(one::SessionUpdate::UsageUpdate(usage)),
         two::SessionUpdate::UsageUpdate(
-            two::UsageUpdate::new(10, 1000)
+            two::UsageUpdate::new()
+                .used(10)
+                .size(1000)
                 .cost(two::Cost::new(0.5, "USD"))
                 .meta(meta("u"))
         )
