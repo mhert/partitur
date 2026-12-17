@@ -6,6 +6,7 @@
 )]
 
 use iced::advanced::renderer::{Headless, Style};
+use iced::widget::Widget as _;
 use iced::widget::container;
 use iced::{Color, Element, Length, Size, Theme, mouse};
 use iced_test::runtime::user_interface::{self, UserInterface};
@@ -20,11 +21,10 @@ const WINDOW: f32 = 12.0;
 /// The colour of the window behind the picture.
 const BACKGROUND: [u8; 4] = [0, 0, 0, 255];
 
-/// The headless renderer of `backend`: `tiny-skia` or `wgpu`.
+/// The headless renderer of `backend`: `vello-cpu` or `wgpu`.
 fn renderer(backend: &str) -> Renderer {
     futures::executor::block_on(<Renderer as Headless>::new(
-        iced::Font::DEFAULT,
-        iced::Pixels(16.0),
+        iced::advanced::renderer::Settings::default(),
         Some(backend),
     ))
     .unwrap()
@@ -63,7 +63,7 @@ fn colour(x: u32, y: u32) -> [u8; 4] {
 /// from the window's top-left corner, in a window of the scale factor `scale`: the window's
 /// physical width and its pixels in RGBA. The software renderer draws it.
 fn drawn(frame: &Frame, scale: f32, inset: f32, side: f32) -> (usize, Vec<u8>) {
-    drawn_by("tiny-skia", frame, scale, inset, side)
+    drawn_by("vello-cpu", frame, scale, inset, side)
 }
 
 /// [`drawn`] by the renderer of `backend`.
@@ -92,7 +92,7 @@ fn drawn_with(
         Length::Fixed(side),
     ))
     .padding(inset)
-    .into();
+    .boxed();
     let mut ui = UserInterface::build(
         element,
         Size::new(WINDOW, WINDOW),

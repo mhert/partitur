@@ -183,7 +183,7 @@ jobs:
   # bundle is sealed, the window opens on the runner's real window session, the widget engine
   # starts sandboxed, and the login shell's environment is read and used, since the smoke fails
   # unless the log says it came from the shell.
-  # The window draws through the software renderer (ICED_BACKEND=tiny-skia), as on Linux.
+  # The window draws through the software renderer (ICED_BACKEND=vello-cpu), as on Linux.
   # It does not prove the GPU path a user's Mac takes, wgpu over Metal; nor what Gatekeeper
   # shows for a bundle downloaded by a browser and quarantined, which CI cannot reproduce;
   # nor a user's own shell and dotfiles; nor a start on macOS 11 to 14: the runners are
@@ -205,7 +205,7 @@ jobs:
   # the window once with `--smoke`, and checks `--version` and the adapter of the zip's copy too. Then it runs msiexec /x and checks
   # that the folder, the entry and the shortcut are gone. That proves the signatures (if any), the
   # installer, the uninstaller and a first frame on the runner's real window session, drawn by
-  # the software renderer (ICED_BACKEND=tiny-skia). It does not prove the GPU path a user's PC
+  # the software renderer (ICED_BACKEND=vello-cpu). It does not prove the GPU path a user's PC
   # takes, wgpu over DirectX or Vulkan; nor what SmartScreen shows for a download, which rests on
   # the reputation a release builds up rather than on its signature alone; nor a real session
   # against the adapter with a user's Node install; nor Windows 10 or 11 desktops: the runner is

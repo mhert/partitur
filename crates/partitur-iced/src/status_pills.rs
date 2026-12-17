@@ -3,6 +3,7 @@
 //! user and how many of its children are done. The projects tab's rows use the same mark.
 
 use iced::Element;
+use iced::widget::Widget as _;
 use iced::widget::text;
 use partitur_core::{SessionNode, SessionViewModel, Status, status_over_work};
 
@@ -38,8 +39,8 @@ pub(crate) fn trailing<'a>(
             .then(|| badge::pill(CHILD_ASKS_YOU, |tokens| tokens.asks_you)),
         progress
             .is_some()
-            .then(|| small("·".to_owned()).style(style::dim).into()),
-        progress.map(|progress| small(progress).style(style::muted).into()),
+            .then(|| small("·".to_owned()).style(style::dim).boxed()),
+        progress.map(|progress| small(progress).style(style::muted).boxed()),
     ]
     .into_iter()
     .flatten()

@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::test_support::simulator;
 use futures::StreamExt;
 use iced::advanced::renderer::Headless;
 use iced::advanced::widget::Operation;
@@ -15,8 +16,8 @@ use iced::advanced::widget::operation::Scrollable;
 use iced::keyboard::{self, Key, Modifiers, key};
 use iced::widget::{Id, text_editor};
 use iced::{Point, Rectangle, Size, Vector, mouse};
+use iced_test::runtime;
 use iced_test::runtime::user_interface::{self, UserInterface};
-use iced_test::{runtime, simulator};
 use partitur_core::testing::{Call, MemoryGit, MemoryStore, RecordingBackend, single_claude};
 use partitur_core::{
     AgentUpdate, App, BackendEvent, BackendId, BackendInfo, BackendSessionId, ChildOutcome,
@@ -1059,8 +1060,32 @@ fn submitting_sends_the_prompt_and_clears_the_editor() {
 #[derive(Debug, Default, Clone, Copy)]
 struct Scrolled {
     bounds: Rectangle,
-    content_bounds: Rectangle,
+    content_bounds: Size,
     translation: Vector,
+}
+
+/// Where the scrollable `id` of `ui` stands once the window drew its next frame, which is
+/// when iced's scrollables take up where an operation or the wheel moved them.
+fn scrolled(
+    ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
+    renderer: &mut iced::Renderer,
+    id: &Id,
+) -> Scrolled {
+    let _ = crate::test_support::update_ui(
+        ui,
+        &[iced::Event::Window(iced::window::Event::RedrawRequested(
+            iced::time::Instant::now(),
+        ))],
+        mouse::Cursor::Unavailable,
+        renderer,
+        &mut Vec::new(),
+    );
+    let mut read = ReadScroll {
+        id: id.clone(),
+        found: None,
+    };
+    ui.operate(renderer, &mut read);
+    read.found.unwrap()
 }
 
 /// Reads where the scrollable `id` stands.
@@ -1078,7 +1103,7 @@ impl Operation for ReadScroll {
         &mut self,
         id: Option<&Id>,
         bounds: Rectangle,
-        content_bounds: Rectangle,
+        content_bounds: Size,
         translation: Vector,
         _state: &mut dyn Scrollable,
     ) {
@@ -1097,8 +1122,7 @@ fn submitting_scrolls_the_transcript_to_its_end() {
     let mut fixture =
         fixture((0..60).map(|turn| TranscriptRecord::UserText(format!("Question number {turn}"))));
     let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
-        iced::Font::DEFAULT,
-        iced::Pixels(16.0),
+        iced::advanced::renderer::Settings::default(),
         None,
     ))
     .unwrap();
@@ -1109,14 +1133,13 @@ fn submitting_scrolls_the_transcript_to_its_end() {
         &mut renderer,
     );
     // The user scrolls up to read an earlier turn.
-    let mut clipboard = iced::advanced::clipboard::Null;
-    let _ = ui.update(
+    let _ = crate::test_support::update_ui(
+        &mut ui,
         &[iced::Event::Mouse(mouse::Event::WheelScrolled {
             delta: mouse::ScrollDelta::Lines { x: 0.0, y: 10.0 },
         })],
         mouse::Cursor::Available(Point::new(512.0, 300.0)),
         &mut renderer,
-        &mut clipboard,
         &mut Vec::new(),
     );
     let cache = ui.into_cache();
@@ -1143,15 +1166,8 @@ fn submitting_scrolls_the_transcript_to_its_end() {
         cache,
         &mut renderer,
     );
-    let read = |ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>| {
-        let mut read = ReadScroll {
-            id: fixture.state.session.scroll.clone(),
-            found: None,
-        };
-        ui.operate(&renderer, &mut read);
-        read.found.unwrap()
-    };
-    let before = read(&mut ui);
+    let id = fixture.state.session.scroll.clone();
+    let before = scrolled(&mut ui, &mut renderer, &id);
     let end = before.content_bounds.height - before.bounds.height;
     assert!(end > 0.0, "the transcript is taller than its viewport");
     assert!(before.translation.y < end, "the user scrolled up");
@@ -1163,7 +1179,7 @@ fn submitting_scrolls_the_transcript_to_its_end() {
     };
     ui.operate(&renderer, snap.as_mut());
 
-    let after = read(&mut ui);
+    let after = scrolled(&mut ui, &mut renderer, &id);
     assert!(
         (after.translation.y - end).abs() < 0.5,
         "the transcript shows its end, it stands at {} of {end}",
@@ -1175,8 +1191,7 @@ fn submitting_scrolls_the_transcript_to_its_end() {
 fn coming_back_to_the_session_tab_shows_the_transcripts_end() {
     let mut fixture = long_transcript();
     let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
-        iced::Font::DEFAULT,
-        iced::Pixels(16.0),
+        iced::advanced::renderer::Settings::default(),
         None,
     ))
     .unwrap();
@@ -1188,13 +1203,13 @@ fn coming_back_to_the_session_tab_shows_the_transcripts_end() {
         &mut renderer,
     );
     let mut messages = Vec::new();
-    let _ = ui.update(
+    let _ = crate::test_support::update_ui(
+        &mut ui,
         &[iced::Event::Mouse(mouse::Event::WheelScrolled {
             delta: mouse::ScrollDelta::Lines { x: 0.0, y: 10.0 },
         })],
         mouse::Cursor::Available(Point::new(512.0, 300.0)),
         &mut renderer,
-        &mut iced::advanced::clipboard::Null,
         &mut messages,
     );
     let mut cache = ui.into_cache();
@@ -1210,12 +1225,11 @@ fn coming_back_to_the_session_tab_shows_the_transcripts_end() {
         apply(&mut fixture.state, [Message::SelectTab(Tab::Session)]);
         let mut ui = UserInterface::build(view(&fixture.state), size, away, &mut renderer);
 
-        let mut read = ReadScroll {
-            id: fixture.state.session.scroll.clone(),
-            found: None,
-        };
-        ui.operate(&renderer, &mut read);
-        let found = read.found.unwrap();
+        let found = scrolled(
+            &mut ui,
+            &mut renderer,
+            &fixture.state.session.scroll.clone(),
+        );
         let end = found.content_bounds.height - found.bounds.height;
         assert!(
             (found.translation.y - end).abs() < 0.5,
@@ -1275,8 +1289,7 @@ fn the_latest_button_shows_only_while_scrolled_away_from_the_end() {
 fn the_latest_button_showing_keeps_where_the_transcript_stands() {
     let mut fixture = long_transcript();
     let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
-        iced::Font::DEFAULT,
-        iced::Pixels(16.0),
+        iced::advanced::renderer::Settings::default(),
         None,
     ))
     .unwrap();
@@ -1288,13 +1301,13 @@ fn the_latest_button_showing_keeps_where_the_transcript_stands() {
         &mut renderer,
     );
     let mut messages = Vec::new();
-    let _ = ui.update(
+    let _ = crate::test_support::update_ui(
+        &mut ui,
         &[iced::Event::Mouse(mouse::Event::WheelScrolled {
             delta: mouse::ScrollDelta::Lines { x: 0.0, y: 10.0 },
         })],
         mouse::Cursor::Available(Point::new(512.0, 300.0)),
         &mut renderer,
-        &mut iced::advanced::clipboard::Null,
         &mut messages,
     );
     let cache = ui.into_cache();
@@ -1303,12 +1316,11 @@ fn the_latest_button_showing_keeps_where_the_transcript_stands() {
 
     let mut ui = UserInterface::build(view(&fixture.state), size, cache, &mut renderer);
 
-    let mut read = ReadScroll {
-        id: fixture.state.session.scroll.clone(),
-        found: None,
-    };
-    ui.operate(&renderer, &mut read);
-    let found = read.found.unwrap();
+    let found = scrolled(
+        &mut ui,
+        &mut renderer,
+        &fixture.state.session.scroll.clone(),
+    );
     let end = found.content_bounds.height - found.bounds.height;
     assert!(
         found.translation.y < end - LATEST_SLACK,
@@ -1348,8 +1360,9 @@ fn the_wheel_beside_the_latest_button_still_scrolls_the_transcript() {
     let button = ui.find(Id::new("to-latest")).unwrap().bounds();
 
     ui.point_at(Point::new(button.x - 60.0, button.center_y()));
+    // The transcript stands at its end, so the wheel turns towards the older entries.
     let _ = ui.simulate([iced::Event::Mouse(mouse::Event::WheelScrolled {
-        delta: mouse::ScrollDelta::Lines { x: 0.0, y: -3.0 },
+        delta: mouse::ScrollDelta::Lines { x: 0.0, y: 3.0 },
     })]);
 
     assert!(
@@ -1415,13 +1428,13 @@ fn measured_in_a_frame(
 ) -> (HashSet<RowKey>, user_interface::Cache) {
     let mut ui = UserInterface::build(view(state), Size::new(1024.0, 768.0), cache, renderer);
     let mut messages = Vec::new();
-    let _ = ui.update(
+    let _ = crate::test_support::update_ui(
+        &mut ui,
         &[iced::Event::Window(iced::window::Event::RedrawRequested(
             iced::time::Instant::now(),
         ))],
         mouse::Cursor::Unavailable,
         renderer,
-        &mut iced::advanced::clipboard::Null,
         &mut messages,
     );
     let measured = messages
@@ -1438,8 +1451,7 @@ fn measured_in_a_frame(
 fn every_row_that_slides_into_the_window_is_measured() {
     let mut fixture = long_transcript();
     let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
-        iced::Font::DEFAULT,
-        iced::Pixels(16.0),
+        iced::advanced::renderer::Settings::default(),
         None,
     ))
     .unwrap();
@@ -1494,8 +1506,7 @@ fn every_row_that_slides_into_the_window_is_measured() {
 fn a_row_that_stays_in_the_sliding_window_keeps_its_state() {
     let mut fixture = long_transcript();
     let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
-        iced::Font::DEFAULT,
-        iced::Pixels(16.0),
+        iced::advanced::renderer::Settings::default(),
         None,
     ))
     .unwrap();
@@ -1637,8 +1648,7 @@ fn a_row_below_the_viewport_that_turns_out_taller_scrolls_the_view_along() {
         panic!("the measurement scrolls the transcript");
     };
     let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
-        iced::Font::DEFAULT,
-        iced::Pixels(16.0),
+        iced::advanced::renderer::Settings::default(),
         None,
     ))
     .unwrap();
@@ -1649,13 +1659,12 @@ fn a_row_below_the_viewport_that_turns_out_taller_scrolls_the_view_along() {
         user_interface::Cache::default(),
         &mut renderer,
     );
-    let mut read = ReadScroll {
-        id: fixture.state.session.scroll.clone(),
-        found: None,
-    };
     ui.operate(&renderer, scroll.as_mut());
-    ui.operate(&renderer, &mut read);
-    let found = read.found.unwrap();
+    let found = scrolled(
+        &mut ui,
+        &mut renderer,
+        &fixture.state.session.scroll.clone(),
+    );
     let end = found.content_bounds.height - found.bounds.height;
     // Pinned to the end, the content moved down by as much as the row grew.
     assert!(
@@ -2108,8 +2117,7 @@ fn the_prompt_keeps_the_focus_when_a_paste_adds_chips() {
     let mut fixture = fixture(Vec::new());
     fixture.store.set_attachment_root(dir.path());
     let mut renderer = futures::executor::block_on(<iced::Renderer as Headless>::new(
-        iced::Font::DEFAULT,
-        iced::Pixels(16.0),
+        iced::advanced::renderer::Settings::default(),
         None,
     ))
     .unwrap();
@@ -5332,7 +5340,7 @@ fn a_saved_draft_shows_when_its_session_opens() {
     assert_eq!(shown.prompt.text(), "draft");
     assert_eq!(
         shown.prompt.cursor().position,
-        text_editor::Position { line: 0, column: 5 }
+        iced::advanced::text::Position { line: 0, index: 5 }
     );
 }
 
@@ -5784,7 +5792,8 @@ fn answer_links(fixture: &Fixture, index: usize) -> Vec<String> {
             _ => None,
         })
         .flat_map(|text| {
-            text.spans(style::markdown(&theme::DARK).style)
+            crate::prose::Ink(&theme::DARK)
+                .spans(text, style::markdown())
                 .iter()
                 .filter_map(|span| span.link.clone())
                 .collect::<Vec<_>>()

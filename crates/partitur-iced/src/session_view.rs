@@ -81,6 +81,7 @@ mod window;
 mod workflow_rows;
 
 pub(crate) use composer::Composer;
+use iced::widget::Widget as _;
 pub(crate) use proposal::refresh_checks;
 pub use proposal::{ProposalDraft, ProposalMessage};
 pub use question::QuestionMessage;
@@ -99,6 +100,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iced::time::Instant;
+use iced::widget::operation::Animation;
+use iced::widget::operation::scrollable::{self as scroll, AbsoluteOffset, RelativeOffset};
 use iced::widget::{
     Id, Row, Space, button, column, container, keyed_column, markdown, operation, pick_list, row,
     scrollable, space, stack, text, text_editor, toggler,
@@ -395,6 +398,9 @@ pub enum SessionMessage {
     Prompt(text_editor::Action),
     /// The user sent the prompt.
     Submit,
+    /// The prompt box kept a key it does nothing with, so that the window does not get it:
+    /// Enter while a turn runs.
+    KeyKept,
     /// The user asked to stop the running turn.
     Stop,
     /// The user pressed ↑ or ↓ in an empty or recalled prompt.
@@ -522,8 +528,11 @@ pub fn view<'a>(
             entries::transcript(model, state, widgets, tokens),
             Padding::ZERO.top(top),
         ))
+        .smooth_scroll(false)
         .anchor_bottom()
-        .on_scroll(|viewport| Message::Session(SessionMessage::Scrolled(Visible::of(viewport))))
+        .on_scroll(|viewport| {
+            Message::Session(SessionMessage::Scrolled(Visible::of(&viewport.viewport)))
+        })
         .id(state.scroll.clone())
         .width(Length::Fill)
         .height(Length::Fill);
@@ -532,9 +541,9 @@ pub fn view<'a>(
         let latest: Element<'a, Message> = if away_from_the_end(state.visible) {
             latest_button()
         } else {
-            Space::new().into()
+            Space::new().boxed()
         };
-        page = page.push(stack![widget::wheel_to_widgets(transcript.into()), latest]);
+        page = page.push(stack![widget::wheel_to_widgets(transcript.boxed()), latest].boxed());
     }
     // An archived session is read-only: it takes no prompt until it is restored.
     if model.archived.is_none() {
@@ -546,7 +555,7 @@ pub fn view<'a>(
     // No other tab's page is a container, so iced builds the tab's widgets anew whenever
     // it is shown again instead of handing them another tab's state: the transcript then
     // always stands at its end.
-    container(page).into()
+    container(page).boxed()
 }
 
 /// Whether the transcript's viewport `visible` stands further than [`LATEST_SLACK`] from its
@@ -578,7 +587,7 @@ fn latest_button<'a>() -> Element<'a, Message> {
     .height(Length::Fill)
     .align_right(Length::Fill)
     .align_bottom(Length::Fill)
-    .into()
+    .boxed()
 }
 
 /// How wide the transcript's rows are in the viewport `visible`: the frame's width, or less
@@ -592,7 +601,7 @@ fn text_width(visible: Option<Visible>) -> f32 {
 
 /// `content` in the frame every tab shares, with `padding` above and below.
 fn centered(content: Element<'_, Message>, padding: Padding) -> Element<'_, Message> {
-    layout::framed(content, padding).into()
+    layout::framed(content, padding).boxed()
 }
 
 /// The display name of `repository` in the session's project, or its id when the project
@@ -651,7 +660,8 @@ fn apply(state: &mut State, current: Option<SessionId>, message: SessionMessage)
         | SessionMessage::Submit
         | SessionMessage::Attach
         | SessionMessage::RemoveAttachment(_)
-        | SessionMessage::Paste => {}
+        | SessionMessage::Paste
+        | SessionMessage::KeyKept => {}
         SessionMessage::Prepared {
             session: id,
             text,
@@ -756,9 +766,10 @@ fn measured(state: &mut State, owner: &SessionId, key: RowKey, extent: f32) -> T
         return Task::none();
     };
     visible.bottom += shift;
-    operation::scroll_by(
+    scroll::scroll_by(
         session.scroll.clone(),
-        operation::AbsoluteOffset { x: 0.0, y: shift },
+        AbsoluteOffset { x: 0.0, y: shift },
+        Animation::Instant,
     )
 }
 
@@ -1139,7 +1150,11 @@ pub(crate) fn to_the_end(session: &mut SessionState) -> Task<Message> {
     shows_the_end(session);
     // The transcript is anchored at the bottom, so its offsets count from its end: the
     // start offset is the newest entry, and `snap_to_end` would jump to the oldest.
-    operation::snap_to(session.scroll.clone(), operation::RelativeOffset::START)
+    scroll::snap_to(
+        session.scroll.clone(),
+        RelativeOffset::START,
+        Animation::Instant,
+    )
 }
 
 /// The transcript entries of the session `model` whose rows the Session tab lays out, as
@@ -1186,7 +1201,7 @@ fn open_link(state: &mut State, uri: &str) -> Task<Message> {
 /// Writes `text` to the clipboard and notes it as copied now, so its button reads `Copied`.
 fn copy(session: &mut SessionState, text: String) -> Task<Message> {
     session.copied = Some((text.clone(), Instant::now()));
-    iced::clipboard::write(text)
+    iced::clipboard::write(text).discard()
 }
 
 /// Forgets what was copied once [`COPIED_FOR`] has passed since.
@@ -1258,8 +1273,10 @@ fn pasted_into(state: &mut State, id: &SessionId, pasted: paste::Pasted) -> Task
         // hold text, as before pasting files was possible.
         paste::Pasted::Nothing => {
             let id = id.clone();
-            return iced::clipboard::read()
-                .map(move |text| Message::Session(SessionMessage::PastedText(id.clone(), text)));
+            return iced::clipboard::read_text().map(move |text| {
+                let text = text.ok().map(|text| String::clone(&text));
+                Message::Session(SessionMessage::PastedText(id.clone(), text))
+            });
         }
     }
     Task::none()
@@ -1317,7 +1334,7 @@ fn composer<'a>(model: &SessionViewModel<'_>, state: &'a SessionState) -> Elemen
     composer
         .push("prompt", prompt_frame(model, shown, state.recall.as_ref()))
         .push("options", options(model))
-        .into()
+        .boxed()
 }
 
 /// Steps the recall of the sent prompts of `id`, the current session, as `step` asks, filling
@@ -1408,7 +1425,7 @@ fn prompt_frame<'a>(
         .key_binding(move |press| prompt_keys::binding(press, keys))
         .padding(0)
         .line_height(Pixels(theme::LINE_HEIGHT))
-        .max_height(PROMPT_MAX_HEIGHT)
+        .height(Length::Fit.max(PROMPT_MAX_HEIGHT))
         .style(|theme: &Theme, _status| {
             let tokens = theme::tokens(theme);
             text_editor::Style {
@@ -1426,10 +1443,16 @@ fn prompt_frame<'a>(
             button(label("Stop"))
                 .padding([3, 10])
                 .style(style::danger_button)
-                .on_press(Message::Session(SessionMessage::Stop)),
+                .on_press(Message::Session(SessionMessage::Stop))
+                .boxed(),
         )
     } else if state.sending {
-        line.push(text("sending…").size(theme::SMALL).style(style::muted))
+        line.push(
+            text("sending…")
+                .size(theme::SMALL)
+                .style(style::muted)
+                .boxed(),
+        )
     } else {
         let resume = resumable(model, state) && !state.pasting();
         let can_send =
@@ -1438,7 +1461,8 @@ fn prompt_frame<'a>(
             button(label(if resume { "Resume" } else { "Send" }))
                 .padding([3, 10])
                 .style(style::primary_button)
-                .on_press_maybe(can_send.then_some(Message::Session(SessionMessage::Submit))),
+                .on_press_maybe(can_send.then_some(Message::Session(SessionMessage::Submit)))
+                .boxed(),
         )
     };
     container(line)
@@ -1454,7 +1478,7 @@ fn prompt_frame<'a>(
                 ..container::Style::default()
             }
         })
-        .into()
+        .boxed()
 }
 
 /// What the empty prompt box says: whom the prompt goes to. An orchestrator's says what a
@@ -1490,9 +1514,9 @@ fn key_hints<'a>(resume: bool) -> Element<'a, Message> {
             ]
             .spacing(6)
             .align_y(Alignment::Center)
-            .into()
+            .boxed()
         });
-    Row::with_children(hints).spacing(10).into()
+    Row::with_children(hints).spacing(10).boxed()
 }
 
 /// One chip per attached file: an image's thumbnail once `thumbnails` has it (found by
@@ -1509,14 +1533,16 @@ fn attachment_chips<'a>(
             .style(style::row_button)
             .on_press(Message::Session(SessionMessage::RemoveAttachment(index)));
         let remove = container(remove).id(format!("remove-attachment-{index}"));
-        let mut line = row![].spacing(4).align_y(Alignment::Center);
+        let mut line = Row::<Element<'_, Message>>::new()
+            .spacing(4)
+            .align_y(Alignment::Center);
         if let Some(picture) = thumbnails.get(path) {
             let picture = iced::widget::image(picture.clone()).height(f32::from(THUMB_SIDE));
-            line = line.push(container(picture).id(format!("thumbnail-{index}")));
+            line = line.push(container(picture).id(format!("thumbnail-{index}")).boxed());
         }
         attachment_chip(
-            line.push(text(file_name(path)).size(theme::SMALL))
-                .push(remove),
+            line.push(text(file_name(path)).size(theme::SMALL).boxed())
+                .push(remove.boxed()),
             Padding::from([1, 4]).left(8),
         )
     });
@@ -1524,23 +1550,23 @@ fn attachment_chips<'a>(
         container(text("pasting…").size(theme::SMALL).style(style::muted))
             .padding(Padding::from([1, 8]))
             .style(badge::surface)
-            .into()
+            .boxed()
     });
     Row::with_children(chips.chain(pending))
         .spacing(6)
         .wrap()
-        .into()
+        .boxed()
 }
 
 /// `content` in the small surface chip an attachment is shown in, padded by `padding`.
 fn attachment_chip<'a>(
-    content: impl Into<Element<'a, Message>>,
+    content: impl iced::widget::Widget<Message> + 'a,
     padding: Padding,
 ) -> Element<'a, Message> {
     container(content)
         .padding(padding)
         .style(badge::surface)
-        .into()
+        .boxed()
 }
 
 /// The file's name, or the whole path when it has none.
@@ -1556,7 +1582,9 @@ fn file_name(path: &Path) -> String {
 /// children (while one of them is in a turn) and, at the right, the context usage (once
 /// the agent reported it).
 fn options<'a>(model: &SessionViewModel<'_>) -> Element<'a, Message> {
-    let mut options = Row::new().spacing(18).align_y(Alignment::Center);
+    let mut options = Row::<Element<'_, Message>>::new()
+        .spacing(18)
+        .align_y(Alignment::Center);
     if let Some(choice) = &model.model {
         let picker = picker(choice, SessionMessage::SetModel);
         options = options.push(labelled("Model:", container(picker).id(MODEL)));
@@ -1575,30 +1603,34 @@ fn options<'a>(model: &SessionViewModel<'_>) -> Element<'a, Message> {
         .on_toggle(|enabled| Message::Session(SessionMessage::SetAutoAllow(enabled)));
     options = options
         .push(labelled("Backend:", backend))
-        .push(container(auto_allow).id(AUTO_ALLOW));
+        .push(container(auto_allow).id(AUTO_ALLOW).boxed());
     if model.orchestrator && model.children.iter().any(in_turn) {
         options = options.push(
             button(text("Stop children").size(theme::SMALL))
                 .padding([3, 6])
                 .style(style::danger_button)
-                .on_press(Message::Session(SessionMessage::StopChildren)),
+                .on_press(Message::Session(SessionMessage::StopChildren))
+                .boxed(),
         );
     }
-    options = options.push(space::horizontal());
+    options = options.push(space::horizontal().boxed());
     if let Some((used, size)) = model.usage {
         options = options.push(usage(used, size));
     }
-    container(options).padding([0, 4]).into()
+    container(options).padding([0, 4]).boxed()
 }
 
 /// `value` behind the muted `label` that says what it sets.
-fn labelled<'a>(label: &'a str, value: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn labelled<'a>(
+    label: &'a str,
+    value: impl iced::widget::Widget<Message> + 'a,
+) -> Element<'a, Message> {
     row![
         text(label).size(theme::SMALL).style(style::muted),
-        value.into()
+        value.boxed()
     ]
     .align_y(Alignment::Center)
-    .into()
+    .boxed()
 }
 
 /// The context usage: a bar filled as far as `used` of `size` tokens reach, then both
@@ -1629,7 +1661,7 @@ fn usage<'a>(used: u64, size: u64) -> Element<'a, Message> {
     ]
     .spacing(8)
     .align_y(Alignment::Center)
-    .into()
+    .boxed()
 }
 
 /// The configured backends to switch the session to, with the session's own selected.
@@ -1642,19 +1674,18 @@ fn backend_picker<'a>(model: &SessionViewModel<'_>) -> Element<'a, Message> {
         let name = current.map_or_else(|| model.backend.to_string(), |option| option.name);
         return container(text(name).size(theme::SMALL).style(style::soft))
             .padding(PICKER_PADDING)
-            .into();
+            .boxed();
     }
     let configured = current.is_some();
-    let picker = pick_list(options, current, |picked: BackendChoice| {
-        Message::Session(SessionMessage::SetBackend(picked.id))
-    })
-    .on_open(Message::Picker(true))
-    .on_close(Message::Picker(false))
-    .text_size(theme::SMALL)
-    .padding(PICKER_PADDING)
-    .handle(pick_list::Handle::None)
-    .style(bare_picker)
-    .menu_style(style::menu);
+    let picker = pick_list(current, options, BackendChoice::to_string)
+        .on_select(|picked: BackendChoice| Message::Session(SessionMessage::SetBackend(picked.id)))
+        .on_open(Message::Picker(true))
+        .on_close(Message::Picker(false))
+        .text_size(theme::SMALL)
+        .padding(PICKER_PADDING)
+        .handle(pick_list::Handle::None)
+        .style(bare_picker)
+        .menu_style(style::menu);
     // A pick list is as wide as its widest text, so the placeholder is set only when it
     // shows: beside a backend's name it would only push the chevron away.
     if configured {
@@ -1692,16 +1723,15 @@ fn picker<'a>(
         id: choice.current.clone(),
         name: choice.current_name.clone(),
     };
-    let picker = pick_list(options, Some(current), move |picked: Choice| {
-        Message::Session(on_select(picked.id))
-    })
-    .on_open(Message::Picker(true))
-    .on_close(Message::Picker(false))
-    .text_size(theme::SMALL)
-    .padding(PICKER_PADDING)
-    .handle(pick_list::Handle::None)
-    .style(bare_picker)
-    .menu_style(style::menu);
+    let picker = pick_list(Some(current), options, Choice::to_string)
+        .on_select(move |picked: Choice| Message::Session(on_select(picked.id)))
+        .on_open(Message::Picker(true))
+        .on_close(Message::Picker(false))
+        .text_size(theme::SMALL)
+        .padding(PICKER_PADDING)
+        .handle(pick_list::Handle::None)
+        .style(bare_picker)
+        .menu_style(style::menu);
     with_chevron(picker)
 }
 

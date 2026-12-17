@@ -10,8 +10,10 @@
 //! and only then hands the state out by position. A row that stays keeps its own.
 
 use iced::advanced::layout::{self, Layout};
+use iced::advanced::widget::Meta;
 use iced::advanced::widget::{Operation, Tree, tree};
-use iced::advanced::{Clipboard, Shell, Widget, overlay, renderer};
+use iced::advanced::{Shell, Widget, overlay, renderer};
+use iced::widget::Widget as _;
 use iced::{
     Alignment, Element, Event, Length, Padding, Rectangle, Renderer, Size, Theme, Vector, mouse,
 };
@@ -36,8 +38,11 @@ pub(super) struct Rows<'a, Message> {
     children: Vec<Element<'a, Message>>,
 }
 
-/// The tree state of [`Rows`]: the index of the first row the children's state belongs to.
-struct First(usize);
+/// The tree state of [`Rows`]: the index of the first row the children's state belongs to, and
+/// the cache of the layout that stacks them.
+struct First(usize, layout::flex::Cache);
+
+impl<Message> Meta for Rows<'_, Message> {}
 
 impl<Message> Widget<Message, Theme, Renderer> for Rows<'_, Message> {
     fn tag(&self) -> tree::Tag {
@@ -45,15 +50,11 @@ impl<Message> Widget<Message, Theme, Renderer> for Rows<'_, Message> {
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(First(self.first))
+        tree::State::new(First(self.first, layout::flex::Cache::default()))
     }
 
-    fn children(&self) -> Vec<Tree> {
-        self.children.iter().map(Tree::new).collect()
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        let First(before) = *tree.state.downcast_ref::<First>();
+    fn diff(&mut self, tree: &mut Tree) {
+        let before = tree.state.downcast_ref::<First>().0;
         if self.first > before {
             // The rows before the new first one left.
             let left = (self.first - before).min(tree.children.len());
@@ -67,22 +68,18 @@ impl<Message> Widget<Message, Theme, Renderer> for Rows<'_, Message> {
                 .map(Tree::new);
             drop(tree.children.splice(..0, came));
         }
-        *tree.state.downcast_mut::<First>() = First(self.first);
+        tree.state.downcast_mut::<First>().0 = self.first;
         // The rows that stayed now stand at their positions; the run ends where it ends.
-        tree.diff_children(&self.children);
+        tree.diff_children(&mut self.children);
     }
 
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Shrink)
     }
 
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        layout::flex::resolve(
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) {
+        let First(_, cache) = tree.state.downcast_mut::<First>();
+        tree.size = layout::flex::resolve(
             layout::flex::Axis::Vertical,
             renderer,
             limits,
@@ -91,9 +88,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Rows<'_, Message> {
             Padding::ZERO,
             0.0,
             Alignment::Start,
-            &mut self.children,
             &mut tree.children,
-        )
+            &mut self.children,
+            cache,
+        );
     }
 
     fn draw(
@@ -102,41 +100,36 @@ impl<Message> Widget<Message, Theme, Renderer> for Rows<'_, Message> {
         renderer: &mut Renderer,
         theme: &Theme,
         style: &renderer::Style,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        for ((child, tree), layout) in self
+        for (child, (layout, tree)) in self
             .children
             .iter()
-            .zip(&tree.children)
-            .zip(layout.children())
-            .filter(|(_, layout)| layout.bounds().intersects(viewport))
+            .zip(layout.iter(&tree.children))
+            .filter(|(_, (layout, _))| layout.bounds().intersects(viewport))
         {
-            child
-                .as_widget()
-                .draw(tree, renderer, theme, style, layout, cursor, viewport);
+            child.draw(tree, renderer, theme, style, layout, cursor, viewport);
         }
     }
 
     fn operate(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
+        viewport: &Rectangle,
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        operation.container(None, layout.bounds());
+        operation.container(None, layout.bounds(), viewport);
         operation.traverse(&mut |operation| {
-            for ((child, tree), layout) in self
+            for (child, (layout, tree)) in self
                 .children
                 .iter_mut()
-                .zip(&mut tree.children)
-                .zip(layout.children())
+                .zip(layout.iter_mut(&mut tree.children))
             {
-                child
-                    .as_widget_mut()
-                    .operate(tree, layout, renderer, operation);
+                child.operate(tree, layout, viewport, renderer, operation);
             }
         });
     }
@@ -145,41 +138,34 @@ impl<Message> Widget<Message, Theme, Renderer> for Rows<'_, Message> {
         &mut self,
         tree: &mut Tree,
         event: &Event,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
-        for ((child, tree), layout) in self
+        for (child, (layout, tree)) in self
             .children
             .iter_mut()
-            .zip(&mut tree.children)
-            .zip(layout.children())
+            .zip(layout.iter_mut(&mut tree.children))
         {
-            child.as_widget_mut().update(
-                tree, event, layout, cursor, renderer, clipboard, shell, viewport,
-            );
+            child.update(tree, event, layout, cursor, renderer, shell, viewport);
         }
     }
 
     fn mouse_interaction(
         &self,
         tree: &Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
         self.children
             .iter()
-            .zip(&tree.children)
-            .zip(layout.children())
-            .map(|((child, tree), layout)| {
-                child
-                    .as_widget()
-                    .mouse_interaction(tree, layout, cursor, viewport, renderer)
+            .zip(layout.iter(&tree.children))
+            .map(|(child, (layout, tree))| {
+                child.mouse_interaction(tree, layout, cursor, viewport, renderer)
             })
             .max()
             .unwrap_or_default()
@@ -188,11 +174,12 @@ impl<Message> Widget<Message, Theme, Renderer> for Rows<'_, Message> {
     fn overlay<'b>(
         &'b mut self,
         tree: &'b mut Tree,
-        layout: Layout<'b>,
+        layout: Layout,
         renderer: &Renderer,
         viewport: &Rectangle,
         translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+        window: Size,
+    ) -> Vec<overlay::Element<'b, Message, Theme, Renderer>> {
         overlay::from_children(
             &mut self.children,
             tree,
@@ -200,13 +187,14 @@ impl<Message> Widget<Message, Theme, Renderer> for Rows<'_, Message> {
             renderer,
             viewport,
             translation,
+            window,
         )
     }
 }
 
 impl<'a, Message: 'a> From<Rows<'a, Message>> for Element<'a, Message> {
     fn from(rows: Rows<'a, Message>) -> Self {
-        Element::new(rows)
+        rows.boxed()
     }
 }
 
@@ -231,7 +219,7 @@ mod tests {
             shown.map(|index| {
                 sensor(text(index.to_string()))
                     .on_show(move |_| index)
-                    .into()
+                    .boxed()
             }),
         )
         .into()
@@ -246,13 +234,13 @@ mod tests {
     ) -> (BTreeSet<usize>, user_interface::Cache) {
         let mut ui = UserInterface::build(view(shown), Size::new(400.0, 4000.0), cache, renderer);
         let mut reported = Vec::new();
-        let _ = ui.update(
+        let _ = crate::test_support::update_ui(
+            &mut ui,
             &[Event::Window(iced::window::Event::RedrawRequested(
                 iced::time::Instant::now(),
             ))],
             mouse::Cursor::Unavailable,
             renderer,
-            &mut iced::advanced::clipboard::Null,
             &mut reported,
         );
         (reported.into_iter().collect(), ui.into_cache())
@@ -261,8 +249,7 @@ mod tests {
     #[test]
     fn only_the_rows_that_come_in_get_fresh_state() {
         let mut renderer = futures::executor::block_on(<Renderer as Headless>::new(
-            iced::Font::DEFAULT,
-            iced::Pixels(16.0),
+            iced::advanced::renderer::Settings::default(),
             None,
         ))
         .unwrap();

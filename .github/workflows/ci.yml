@@ -13,7 +13,7 @@ permissions:
 # needed on a runner. Set for every job because the test, coverage and mutation lanes all run the
 # workspace tests.
 env:
-  ICED_TEST_BACKEND: tiny-skia
+  ICED_TEST_BACKEND: vello-cpu
 
 # A new push to the same ref supersedes any run already in flight for it,
 # so the stale run is cancelled instead of racing the new one to completion.
@@ -199,9 +199,9 @@ jobs:
         run: sh scripts/cef-runtime.test.sh
       - name: widget-engine-app.sh tests
         run: sh scripts/widget-engine-app.test.sh
-      # vendor/winit must stay the published winit with vendor/winit.patch and nothing else, and
+      # vendor/winit must stay iced's winit fork with vendor/winit.patch and nothing else, and
       # the build must use it, so a hand-edit or a half-done upgrade fails here.
-      - name: the vendored winit is the published one with its patch
+      - name: the vendored winit is iced's fork with its patch
         run: sh scripts/winit-vendor.test.sh
       - name: the desktop entry is valid
         run: sudo apt-get update && sudo apt-get install -y desktop-file-utils && desktop-file-validate packaging/linux/mhert.partitur.desktop

@@ -9,11 +9,18 @@
 //! `Copied` while that code is what was copied last. The Spec tab's documents offer no copy.
 
 use std::marker::PhantomData;
+use std::sync::Arc;
 
-use iced::widget::{Column, button, container, hover, markdown, scrollable, text};
-use iced::{Element, Length, Padding, Pixels, Theme};
+use iced::advanced::text::{Highlighter, highlighter};
+use iced::font;
+use iced::widget::Widget as _;
+use iced::widget::{
+    Column, button, checkbox, container, hover, markdown, rule, scrollable, table, text,
+};
+use iced::{Border, Code, Color, Element, Length, Padding, Pixels, Theme};
 
 use crate::app::Message;
+use crate::theme::Tokens;
 use crate::{selectable, style, theme};
 
 /// What a copy button reads.
@@ -42,21 +49,23 @@ pub(crate) trait LinkTarget: 'static {
 /// `Links`, and a code block has a copy button where `Links` copies; the button of the code
 /// that is `copied` reads [`COPIED`].
 pub(crate) struct Prose<'c, Links> {
+    ink: Ink,
     copied: Option<&'c str>,
     links: PhantomData<Links>,
 }
 
 impl<Links> Prose<'_, Links> {
-    /// The viewer, with nothing copied.
-    pub(crate) fn new() -> Self {
-        Self::copying(None)
+    /// The viewer in the colours of `ink`, with nothing copied.
+    pub(crate) fn new(ink: Ink) -> Self {
+        Self::copying(ink, None)
     }
 }
 
 impl<'c, Links> Prose<'c, Links> {
-    /// The viewer, with `copied` as what was copied last.
-    pub(crate) fn copying(copied: Option<&'c str>) -> Self {
+    /// The viewer in the colours of `ink`, with `copied` as what was copied last.
+    pub(crate) fn copying(ink: Ink, copied: Option<&'c str>) -> Self {
         Self {
+            ink,
             copied,
             links: PhantomData,
         }
@@ -81,10 +90,18 @@ pub(crate) fn copy_button(
         .padding([2, 8])
         .style(style::floating_button)
         .on_press_with(move || copy(source.to_owned()))
-        .into()
+        .boxed()
 }
 
 impl<'a, 'c: 'a, Links: LinkTarget> markdown::Viewer<'a, Message> for Prose<'c, Links> {
+    fn theme(&self) -> &Theme {
+        theme::themed(self.ink.0)
+    }
+
+    fn highlighter(&self) -> &dyn Highlighter<Code, Theme> {
+        &code_style
+    }
+
     fn on_link_click(uri: markdown::Uri) -> Message {
         Links::message(uri)
     }
@@ -93,12 +110,11 @@ impl<'a, 'c: 'a, Links: LinkTarget> markdown::Viewer<'a, Message> for Prose<'c, 
         &self,
         settings: markdown::Settings,
         text: &markdown::Text,
-    ) -> Element<'a, Message> {
-        selectable::rich(text.spans(settings.style))
+    ) -> impl iced::widget::Widget<Message> + 'a {
+        selectable::rich(self.ink.spans(text, settings))
             .size(settings.text_size)
             .line_height(LINE)
             .on_link_click(Self::on_link_click)
-            .into()
     }
 
     fn heading(
@@ -106,8 +122,7 @@ impl<'a, 'c: 'a, Links: LinkTarget> markdown::Viewer<'a, Message> for Prose<'c, 
         settings: markdown::Settings,
         level: &'a markdown::HeadingLevel,
         text: &'a markdown::Text,
-        index: usize,
-    ) -> Element<'a, Message> {
+    ) -> impl iced::widget::Widget<Message> + 'a {
         let size = match level {
             markdown::HeadingLevel::H1 => settings.h1_size,
             markdown::HeadingLevel::H2 => settings.h2_size,
@@ -116,19 +131,9 @@ impl<'a, 'c: 'a, Links: LinkTarget> markdown::Viewer<'a, Message> for Prose<'c, 
             markdown::HeadingLevel::H5 => settings.h5_size,
             markdown::HeadingLevel::H6 => settings.h6_size,
         };
-        // Like iced, a heading after other blocks keeps half a line's distance to them.
-        let top = if index > 0 {
-            settings.text_size.0 / 2.0
-        } else {
-            0.0
-        };
-        container(
-            selectable::rich(text.spans(settings.style))
-                .size(size)
-                .on_link_click(Self::on_link_click),
-        )
-        .padding(Padding::ZERO.top(top))
-        .into()
+        selectable::rich(self.ink.spans(text, settings))
+            .size(size)
+            .on_link_click(Self::on_link_click)
     }
 
     fn code_block(
@@ -137,36 +142,221 @@ impl<'a, 'c: 'a, Links: LinkTarget> markdown::Viewer<'a, Message> for Prose<'c, 
         _language: Option<&'a str>,
         code: &'a str,
         lines: &'a [markdown::Text],
-    ) -> Element<'a, Message> {
+    ) -> impl iced::widget::Widget<Message> + 'a {
         let lines = lines.iter().map(|line| {
-            selectable::rich(line.spans(settings.style))
-                .font(settings.style.code_block_font)
-                .size(settings.code_size)
+            selectable::rich(self.ink.spans(line, settings))
+                .font(settings.code_block_font)
+                .size(settings.code_block_size)
                 .on_link_click(Self::on_link_click)
-                .into()
+                .boxed()
         });
-        let bar = settings.code_size.0 / 2.0;
+        let size = settings.code_block_size.0;
+        let bar = size / 2.0;
         // Like iced, long lines scroll sideways instead of wrapping.
-        let lines =
-            scrollable(container(Column::with_children(lines)).padding(settings.code_size.0))
-                .direction(scrollable::Direction::Horizontal(
-                    scrollable::Scrollbar::default()
-                        .width(bar)
-                        .scroller_width(bar),
-                ));
+        let lines = scrollable(container(Column::with_children(lines)).padding(size))
+            .smooth_scroll(false)
+            .direction(scrollable::Direction::Horizontal(
+                scrollable::Scrollbar::default()
+                    .width(bar)
+                    .scroller_width(bar),
+            ));
         let block = container(lines)
             .width(Length::Fill)
-            .padding(settings.code_size.0 / 4.0)
+            .padding(size / 4.0)
             .class(<Theme as markdown::Catalog>::code_block());
         let code = copied_code(code);
         match Links::copy() {
             Some(copy) => hover(
                 block,
                 container(copy_button(code, copy, self.copied == Some(code)))
-                    .padding(settings.code_size.0 / 2.0)
+                    .padding(size / 2.0)
                     .align_right(Length::Fill),
-            ),
-            None => block.into(),
+            )
+            .boxed(),
+            None => block.boxed(),
         }
+    }
+}
+
+/// How code of the kind `code` is drawn in Markdown under `theme`: in its colour from
+/// [`theme::syntax`], a comment in italics.
+fn code_style(code: Code, theme: &Theme) -> highlighter::Style {
+    Ink(theme::tokens(theme)).code_style(code)
+}
+
+/// The colours Markdown is drawn in, those of a token set: links in the colour of tools,
+/// inline code on a soft chip in the text colour, code in the colours of [`theme::syntax`].
+///
+/// iced takes these colours from a theme's Markdown catalog, whose colours for iced's own
+/// themes are not the design's. So the spans of a text are made with this catalog instead;
+/// every other style it hands on to the iced theme of the same tokens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Ink(pub(crate) &'static Tokens);
+
+impl Ink {
+    /// The colours of `tokens`, which is the light or the dark token set.
+    pub(crate) fn of(tokens: &Tokens) -> Self {
+        Self(if *tokens == theme::LIGHT {
+            &theme::LIGHT
+        } else {
+            &theme::DARK
+        })
+    }
+
+    /// The spans of `text` under `settings`, in these colours. iced keeps them with the text
+    /// until the settings or the token set change.
+    pub(crate) fn spans(
+        self,
+        text: &markdown::Text,
+        settings: markdown::Settings,
+    ) -> Arc<[text::Span<'static, markdown::Uri>]> {
+        text.spans(settings, &self, &Self::code_style_of)
+    }
+
+    /// The iced theme of the same tokens, which draws everything but the spans.
+    fn theme(self) -> &'static Theme {
+        theme::themed(self.0)
+    }
+
+    /// How code of the kind `code` is drawn: in its colour, a comment in italics.
+    fn code_style(self, code: Code) -> highlighter::Style {
+        highlighter::Style {
+            color: theme::syntax(code, self.0),
+            style: (code == Code::Comment).then_some(font::Style::Italic),
+        }
+    }
+
+    /// [`Ink::code_style`] in the shape of a highlighter.
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "iced's highlighter is a function of the theme by reference"
+    )]
+    fn code_style_of(code: Code, ink: &Self) -> highlighter::Style {
+        ink.code_style(code)
+    }
+}
+
+impl markdown::Catalog for Ink {
+    fn id(&self) -> &str {
+        if *self.0 == theme::LIGHT {
+            "partitur-light"
+        } else {
+            "partitur-dark"
+        }
+    }
+
+    fn link_color(&self) -> Color {
+        self.0.tools_mcp
+    }
+
+    fn code(&self) -> markdown::InlineCode {
+        markdown::InlineCode {
+            padding: Padding::from([0, 5]),
+            highlight: markdown::Highlight {
+                background: self.0.border_soft.into(),
+                border: Border::default().rounded(3),
+            },
+            color: self.0.text,
+        }
+    }
+
+    fn code_block<'a>() -> container::StyleFn<'a, Self> {
+        Box::new(|ink: &Self| {
+            <Theme as container::Catalog>::style(
+                ink.theme(),
+                &<Theme as markdown::Catalog>::code_block(),
+            )
+        })
+    }
+
+    fn quote<'a>() -> container::StyleFn<'a, Self> {
+        Box::new(|ink: &Self| {
+            <Theme as container::Catalog>::style(
+                ink.theme(),
+                &<Theme as markdown::Catalog>::quote(),
+            )
+        })
+    }
+
+    fn highlighter(&self) -> &dyn Highlighter<Code, Self> {
+        &Self::code_style_of
+    }
+}
+
+impl container::Catalog for Ink {
+    type Class<'a> = container::StyleFn<'a, Self>;
+
+    fn default<'a>() -> Self::Class<'a> {
+        Box::new(|ink: &Self| ink.theme().style(&<Theme as container::Catalog>::default()))
+    }
+
+    fn style(&self, class: &Self::Class<'_>) -> container::Style {
+        class(self)
+    }
+}
+
+impl scrollable::Catalog for Ink {
+    type Class<'a> = ();
+
+    fn default<'a>() -> Self::Class<'a> {}
+
+    fn style(&self, (): &Self::Class<'_>, status: scrollable::Status) -> scrollable::Style {
+        scrollable::Catalog::style(
+            self.theme(),
+            &<Theme as scrollable::Catalog>::default(),
+            status,
+        )
+    }
+}
+
+impl text::Catalog for Ink {
+    type Class<'a> = ();
+
+    fn default<'a>() -> Self::Class<'a> {}
+
+    fn style(&self, (): &Self::Class<'_>) -> text::Style {
+        text::Catalog::style(self.theme(), &<Theme as text::Catalog>::default())
+    }
+
+    fn selection(&self) -> Color {
+        text::Catalog::selection(self.theme())
+    }
+}
+
+impl rule::Catalog for Ink {
+    type Class<'a> = ();
+
+    fn default<'a>() -> Self::Class<'a> {}
+
+    fn style(&self, (): &Self::Class<'_>) -> rule::Style {
+        rule::Catalog::style(self.theme(), &<Theme as rule::Catalog>::default())
+    }
+}
+
+impl checkbox::Catalog for Ink {
+    type Class<'a> = ();
+
+    fn default<'a>() -> Self::Class<'a> {}
+
+    fn style(&self, (): &Self::Class<'_>, status: checkbox::Status) -> checkbox::Style {
+        checkbox::Catalog::style(
+            self.theme(),
+            &<Theme as checkbox::Catalog>::default(),
+            status,
+        )
+    }
+
+    fn selection(&self) -> Color {
+        checkbox::Catalog::selection(self.theme())
+    }
+}
+
+impl table::Catalog for Ink {
+    type Class<'a> = ();
+
+    fn default<'a>() -> Self::Class<'a> {}
+
+    fn style(&self, (): &Self::Class<'_>) -> table::Style {
+        table::Catalog::style(self.theme(), &<Theme as table::Catalog>::default())
     }
 }

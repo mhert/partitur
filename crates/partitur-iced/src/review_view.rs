@@ -53,10 +53,13 @@
 
 mod highlight;
 
+use iced::widget::Widget as _;
 use std::ops::Range;
 use std::sync::Arc;
 
 use iced::theme::Mode;
+use iced::widget::operation::Animation;
+use iced::widget::operation::scrollable::{AbsoluteOffset, RelativeOffset};
 use iced::widget::text::{Shaping, Wrapping};
 use iced::widget::{
     Column, Id, Space, button, column, container, mouse_area, opaque, operation, responsive, row,
@@ -350,7 +353,7 @@ fn measure(state: &mut State) -> Task<Message> {
     review.widest = widest(&diff, picked_commit(&commits, &model.scope));
     review.measured = Some(diff);
     review.top = 0.0;
-    operation::snap_to(Id::new(DIFF), operation::RelativeOffset::START)
+    operation::scrollable::snap_to(Id::new(DIFF), RelativeOffset::START, Animation::Instant)
 }
 
 /// The width the widest row of `diff` under `message` needs: a file's header, a hunk's header,
@@ -499,7 +502,11 @@ fn scroll_to_file(state: &mut State, index: usize) -> Task<Message> {
     let lead = message_height(picked_commit(commits, &model.scope));
     let y = file_offset(&diff.files, collapsed, index, lead);
     state.review.top = y;
-    operation::scroll_to(Id::new(DIFF), operation::AbsoluteOffset { x: 0.0, y })
+    operation::scrollable::scroll_to(
+        Id::new(DIFF),
+        AbsoluteOffset { x: 0.0, y },
+        Animation::Instant,
+    )
 }
 
 /// Where file `index` of `files`, folded as `collapsed` says, starts in the diff, under a
@@ -552,7 +559,7 @@ fn message_block<'a>(commit: &CommitInfo) -> Element<'a, Message> {
     ]
     .spacing(12)
     .align_y(Alignment::Center);
-    let mut block = Column::new().push(fixed(title));
+    let mut block = Column::<Element<'_, Message>>::new().push(fixed(title));
     for line in commit.body.lines() {
         block = block.push(fixed(
             text(line.to_owned())
@@ -565,9 +572,10 @@ fn message_block<'a>(commit: &CommitInfo) -> Element<'a, Message> {
         .push(
             container(style::hairline(|tokens| tokens.border_soft))
                 .height(MESSAGE_GAP)
-                .align_y(Alignment::Center),
+                .align_y(Alignment::Center)
+                .boxed(),
         )
-        .into()
+        .boxed()
 }
 
 /// The height the diff gives `file`, `folded` or not, the space under it included.
@@ -626,10 +634,7 @@ pub(crate) fn view<'a>(
     if let Some(archived) = session.archived {
         page = page.push(layout::archived_banner(&session.id, archived));
     }
-    page = page.push(layout::framed(
-        heading(model),
-        Padding::ZERO.top(16).bottom(12),
-    ));
+    page = page.push(layout::framed(heading(model), Padding::ZERO.top(16).bottom(12)).boxed());
     page = page.push(style::hairline(|tokens| tokens.border_soft));
     let top = match &model.content {
         ReviewContent::Loaded { .. } => 0.0,
@@ -640,15 +645,15 @@ pub(crate) fn view<'a>(
         Padding::ZERO.top(top),
     )
     .height(Length::Fill)
-    .into();
+    .boxed();
     page = page.push(match review.menu.and_then(|menu| menu_panel(model, menu)) {
-        Some(menu) => stack![body, menu].into(),
+        Some(menu) => stack![body, menu].boxed(),
         None => body,
     });
     if model.open {
         page = page.push(bar(approvable));
     }
-    page.into()
+    page.boxed()
 }
 
 /// The header, the summary, the note on rewritten history and the row of pickers.
@@ -669,18 +674,22 @@ fn heading<'a>(model: &ReviewView) -> Element<'a, Message> {
         clock::local_time(review.requested_at),
         standing(model.open, model.decision),
     );
-    let mut heading = Column::new()
-        .spacing(8)
-        .push(text(header).size(theme::SMALL).font(theme::UI_MEDIUM));
-    heading = heading.push(text(review.summary.clone()).style(style::soft));
+    let mut heading = Column::<Element<'_, Message>>::new().spacing(8).push(
+        text(header)
+            .size(theme::SMALL)
+            .font(theme::UI_MEDIUM)
+            .boxed(),
+    );
+    heading = heading.push(text(review.summary.clone()).style(style::soft).boxed());
     if review.rewritten {
         heading = heading.push(
             text(REWRITTEN)
                 .size(theme::SMALL)
-                .style(style::ink(|tokens| tokens.asks_you.fg)),
+                .style(style::ink(|tokens| tokens.asks_you.fg))
+                .boxed(),
         );
     }
-    heading.push(pickers(model)).into()
+    heading.push(pickers(model)).boxed()
 }
 
 /// The row of pickers: commits, files and, with more than one, the session's reviews, then
@@ -722,7 +731,7 @@ fn pickers<'a>(model: &ReviewView) -> Element<'a, Message> {
             Some(Menu::Past),
         ));
     }
-    pickers = pickers.push(Space::new().width(Length::Fill));
+    pickers = pickers.push(Space::new().width(Length::Fill).boxed());
     if model.offers_since_approval {
         let since = model.scope == ReviewScope::SinceApproval;
         pickers = pickers.push(branch_controls::switch(
@@ -747,7 +756,7 @@ fn pickers<'a>(model: &ReviewView) -> Element<'a, Message> {
             }),
         ));
     }
-    pickers.into()
+    pickers.boxed()
 }
 
 /// A picker, found by `id`: `label`, cut off at `width`, and a chevron; a click opens `menu`,
@@ -772,7 +781,7 @@ fn picker<'a>(
             .on_press_maybe(menu.map(|menu| Message::Review(ReviewMessage::Menu(menu)))),
     )
     .id(id)
-    .into()
+    .boxed()
 }
 
 /// The open `menu` over the diff, under its picker: its entries in a card that scrolls once
@@ -788,7 +797,7 @@ fn menu_panel<'a>(model: &ReviewView, menu: Menu) -> Option<Element<'a, Message>
         Menu::Files => COMMITS_WIDTH + PICKER_GAP,
         Menu::Past => COMMITS_WIDTH + FILES_WIDTH + 2.0 * PICKER_GAP,
     };
-    let mut list = Column::new().spacing(2);
+    let mut list = Column::<Element<'_, Message>>::new().spacing(2);
     for (label, selected, message) in entries {
         let style = if selected {
             style::selected_row_button
@@ -800,12 +809,13 @@ fn menu_panel<'a>(model: &ReviewView, menu: Menu) -> Option<Element<'a, Message>
                 .width(Length::Fill)
                 .padding([4, 8])
                 .style(style)
-                .on_press(Message::Review(message)),
+                .on_press(Message::Review(message))
+                .boxed(),
         );
     }
-    let card = container(scrollable(list))
+    let card = container(scrollable(list).smooth_scroll(false))
         .width(MENU_WIDTH)
-        .max_height(MENU_HEIGHT)
+        .height(Length::Fit.max(MENU_HEIGHT))
         .padding(4)
         .clip(true)
         .style(style::card);
@@ -815,7 +825,7 @@ fn menu_panel<'a>(model: &ReviewView, menu: Menu) -> Option<Element<'a, Message>
         row![Space::new().width(offset), opaque(card)],
         Padding::ZERO.top(2),
     );
-    Some(stack![beside, placed].into())
+    Some(stack![beside, placed].boxed())
 }
 
 /// The entries of `menu`: each one's label, whether it is the one shown, and what a pick
@@ -962,7 +972,7 @@ fn pane<'a>(
     review: &ReviewState,
 ) -> Element<'a, Message> {
     match content {
-        ReviewContent::Loading => text(LOADING).style(style::muted).into(),
+        ReviewContent::Loading => text(LOADING).style(style::muted).boxed(),
         ReviewContent::Failed(error) => column![
             text(error.clone()).style(style::ink(|tokens| tokens.failed.fg)),
             button(text("retry").size(theme::SMALL))
@@ -971,7 +981,7 @@ fn pane<'a>(
                 .on_press(Message::Review(ReviewMessage::Retry)),
         ]
         .spacing(8)
-        .into(),
+        .boxed(),
         ReviewContent::Loaded {
             commits,
             diff,
@@ -994,7 +1004,7 @@ fn pane<'a>(
                     size,
                 )
             })
-            .into()
+            .boxed()
         }
     }
 }
@@ -1025,7 +1035,7 @@ fn diff_rows<'a>(
     // A diff that got shorter may leave the last offset reported past its end.
     let top = top.min((total - size.height).max(0.0));
     let (from, to) = (top - MARGIN, top + size.height + MARGIN);
-    let mut rows = Column::new();
+    let mut rows = Column::<Element<'_, Message>>::new();
     let mut skipped = 0.0;
     let mut y = lead;
     match message {
@@ -1038,7 +1048,7 @@ fn diff_rows<'a>(
             skipped += file_height;
         } else {
             rows = rows
-                .push(Space::new().height(std::mem::take(&mut skipped)))
+                .push(Space::new().height(std::mem::take(&mut skipped)).boxed())
                 .push(file_section(
                     index,
                     file,
@@ -1050,12 +1060,13 @@ fn diff_rows<'a>(
         }
         y += file_height;
     }
-    rows = rows.push(Space::new().height(skipped));
+    rows = rows.push(Space::new().height(skipped).boxed());
     scrollable(
         container(rows)
             .id(Id::new(DIFF_ROWS))
             .width(content_width(widest, size.width)),
     )
+    .smooth_scroll(false)
     .direction(scrollable::Direction::Both {
         vertical: scrollable::Scrollbar::default(),
         horizontal: scrollable::Scrollbar::default(),
@@ -1063,8 +1074,12 @@ fn diff_rows<'a>(
     .id(Id::new(DIFF))
     .width(Length::Fill)
     .height(Length::Fill)
-    .on_scroll(|viewport| Message::Review(ReviewMessage::Scrolled(viewport.absolute_offset().y)))
-    .into()
+    .on_scroll(|viewport| {
+        Message::Review(ReviewMessage::Scrolled(
+            viewport.viewport.absolute_offset().y,
+        ))
+    })
+    .boxed()
 }
 
 /// How wide the diff's rows are in a pane `available` wide: the whole pane, or the `widest`
@@ -1101,7 +1116,7 @@ fn file_section<'a>(
     )
     .height(FILE_HEADER)
     .align_y(Alignment::Center);
-    let mut section = Column::new().push(header);
+    let mut section = Column::<Element<'_, Message>>::new().push(header.boxed());
     if file.binary {
         section = section.push(fixed(text("binary").size(theme::SMALL).style(style::muted)));
     } else if folded {
@@ -1114,13 +1129,14 @@ fn file_section<'a>(
                     .on_press(Message::Review(ReviewMessage::Expand(index))),
             )
             .height(FOLD)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .boxed(),
         );
     } else {
         let total = body_rows(file);
         let first = row_at(from - FILE_HEADER).min(total);
         let last = (row_at(to - FILE_HEADER) + 1).clamp(first, total);
-        section = section.push(Space::new().height(LINE * as_f32(first)));
+        section = section.push(Space::new().height(LINE * as_f32(first)).boxed());
         let mut start = 0;
         for (hunk_index, hunk) in file.hunks.iter().enumerate() {
             let size = hunk.lines.len() + 1;
@@ -1147,18 +1163,18 @@ fn file_section<'a>(
             }
             start += size;
         }
-        section = section.push(Space::new().height(LINE * as_f32(total - last)));
+        section = section.push(Space::new().height(LINE * as_f32(total - last)).boxed());
     }
-    section.push(Space::new().height(FILE_GAP)).into()
+    section.push(Space::new().height(FILE_GAP).boxed()).boxed()
 }
 
 /// `content` in a row of the diff's fixed height.
-fn fixed<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn fixed<'a>(content: impl iced::widget::Widget<Message> + 'a) -> Element<'a, Message> {
     container(content)
         .height(LINE)
         .width(Length::Fill)
         .align_y(Alignment::Center)
-        .into()
+        .boxed()
 }
 
 /// One line of a hunk: its old and new line numbers and its text after its marker, on the
@@ -1181,7 +1197,7 @@ fn diff_line<'a>(line: &DiffLine, spans: &[(Range<usize>, Color)]) -> Element<'a
             .font(theme::MONO)
             .shaping(Shaping::Advanced)
             .wrapping(Wrapping::None)
-            .into()
+            .boxed()
     } else {
         let parts = line_parts(line, spans)
             .into_iter()
@@ -1191,7 +1207,7 @@ fn diff_line<'a>(line: &DiffLine, spans: &[(Range<usize>, Color)]) -> Element<'a
             .size(theme::SMALL)
             .font(theme::MONO)
             .wrapping(Wrapping::None)
-            .into()
+            .boxed()
     };
     container(
         row![number(line.old), number(line.new), content]
@@ -1202,7 +1218,7 @@ fn diff_line<'a>(line: &DiffLine, spans: &[(Range<usize>, Color)]) -> Element<'a
     .width(Length::Fill)
     .align_y(Alignment::Center)
     .style(style::diff_line(line.kind))
-    .into()
+    .boxed()
 }
 
 /// How many characters [`shown_text`] has for `line`, counted without building it.
@@ -1279,7 +1295,7 @@ fn bar<'a>(approvable: bool) -> Element<'a, Message> {
         .align_y(Alignment::Center);
     let bar = layout::framed(bar, Padding::ZERO.top(12).bottom(12))
         .style(style::fill(|tokens| tokens.panel));
-    column![style::hairline(|tokens| tokens.border), bar].into()
+    column![style::hairline(|tokens| tokens.border), bar].boxed()
 }
 
 #[cfg(test)]
@@ -1293,9 +1309,9 @@ mod tests {
 
     use std::path::Path;
 
+    use crate::test_support::simulator;
     use iced::keyboard::{Key, Modifiers, key};
     use iced::widget::text_editor;
-    use iced_test::simulator;
     use partitur_core::testing::Call;
     use partitur_core::{
         Approval, BranchChoice, ChildChoice, CommitInfo, Decider, Diff, DiffLine, FileDiff,
@@ -2565,8 +2581,8 @@ mod tests {
             (shown(&mut ui, "120"), shown(&mut ui, "@@ -120,2 +120,2 @@")),
             plain
         );
-        // A coloured line is rich text, which the simulator's selectors do not read.
-        assert_eq!(shown(&mut ui, "+ pub fn retry() {}"), 0);
+        // A coloured line is rich text, which shows the same text.
+        assert_eq!(shown(&mut ui, "+ pub fn retry() {}"), 1);
     }
 
     #[test]

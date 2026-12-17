@@ -42,7 +42,8 @@
 //! scroll past the widget. So the transcript sits in [`wheel_to_widgets`], which looks, before
 //! each turn of the wheel, whether the pointer is over one of its frames whose page can scroll: it walks the frames
 //! where they are laid out at that moment, with the pointer where it is then, moved by the
-//! scrolling of the scrollables around each frame. It does not rely on what a frame saw last,
+//! scrolling of the scrollables around each frame as last drawn, which is the scrolling iced's
+//! scrollable hands its content. It does not rely on what a frame saw last,
 //! since a frame the transcript scrolls under a resting pointer may have seen nothing since:
 //! the pointer did not move, and the turns stayed with the scrollable. When the pointer is
 //! over one, the scrollable is first handed the release of a mouse button no device has, which
@@ -54,8 +55,9 @@
 //! other way, would mean keeping a copy of it.
 
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{Operation, Tree, operation, tree};
-use iced::advanced::{Clipboard, Shell, Widget, renderer};
+use iced::advanced::widget::{Meta, Operation, Tree, operation, tree};
+use iced::advanced::{Shell, Widget, renderer, shell};
+use iced::widget::Widget as _;
 use iced::widget::{Space, container, sensor, text};
 use iced::{
     Element, Event, Length, Padding, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
@@ -98,11 +100,11 @@ pub(super) fn below<'a>(
                 .style(style::muted),
         )
         .padding([0, 12])
-        .into(),
+        .boxed(),
         Look::View(view) if !view.sized() => return Some(unmeasured(view, widgets.scale())),
         Look::View(view) => shown(view, widgets.scale()),
     };
-    Some(container(below).padding(Padding::ZERO.top(GAP)).into())
+    Some(container(below).padding(Padding::ZERO.top(GAP)).boxed())
 }
 
 /// The open `view` whose page has not reported a height yet, in a window of the scale factor
@@ -122,15 +124,16 @@ fn unmeasured(view: &View, scale: f32) -> Element<'_, Message> {
                 },
             )
         });
-    let visible = Element::new(InSight {
-        content: sized.into(),
+    let visible = InSight {
+        content: sized.boxed(),
         view: at,
-    });
+    }
+    .boxed();
     container(visible)
         .id(id(at))
         .padding([0, 12])
         .width(Length::Fill)
-        .into()
+        .boxed()
 }
 
 /// The words `line` that say the widget is loading, or why it waits, `height` tall, for the
@@ -140,7 +143,7 @@ fn pending<'a>(line: &'static str, height: Length) -> Element<'a, Message> {
         .width(Length::Fill)
         .height(height)
         .center_y(height)
-        .into()
+        .boxed()
 }
 
 /// The open `view` in a window of the scale factor `scale`, in its frame: its last picture,
@@ -161,10 +164,11 @@ fn shown(view: &View, scale: f32) -> Element<'_, Message> {
             scale,
         })
     });
-    let visible = Element::new(InSight {
-        content: sized.into(),
+    let visible = InSight {
+        content: sized.boxed(),
         view: at,
-    });
+    }
+    .boxed();
     entries::panel(container(visible).id(id(at)).width(Length::Fill))
 }
 
@@ -194,7 +198,7 @@ pub(crate) fn page<'a>(
                 },
             )
         })
-        .into()
+        .boxed()
 }
 
 /// The picture `frame` of `view`, filling the width at `height` and drawn pixel for pixel from
@@ -222,6 +226,8 @@ struct InSight<'a> {
 #[derive(Default)]
 struct Sighted(Option<(ViewId, bool)>);
 
+impl Meta for InSight<'_> {}
+
 impl Widget<Message, Theme, Renderer> for InSight<'_> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<Sighted>()
@@ -231,28 +237,23 @@ impl Widget<Message, Theme, Renderer> for InSight<'_> {
         tree::State::new(Sighted::default())
     }
 
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.content));
     }
 
     fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
+        self.content.size()
     }
 
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        match tree.children.first_mut() {
-            Some(child) => self.content.as_widget_mut().layout(child, renderer, limits),
-            None => layout::Node::new(Size::ZERO),
-        }
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) {
+        tree.size = match tree.children.first_mut() {
+            Some(child) => {
+                self.content.layout(child, renderer, limits);
+                child.translation = Vector::ZERO;
+                child.size
+            }
+            None => Size::ZERO,
+        };
     }
 
     fn draw(
@@ -261,13 +262,12 @@ impl Widget<Message, Theme, Renderer> for InSight<'_> {
         renderer: &mut Renderer,
         theme: &Theme,
         style: &renderer::Style,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
         if let Some(child) = tree.children.first() {
             self.content
-                .as_widget()
                 .draw(child, renderer, theme, style, layout, cursor, viewport);
         }
     }
@@ -275,7 +275,7 @@ impl Widget<Message, Theme, Renderer> for InSight<'_> {
     fn mouse_interaction(
         &self,
         tree: &Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
         renderer: &Renderer,
@@ -284,7 +284,6 @@ impl Widget<Message, Theme, Renderer> for InSight<'_> {
             .first()
             .map_or(mouse::Interaction::None, |child| {
                 self.content
-                    .as_widget()
                     .mouse_interaction(child, layout, cursor, viewport, renderer)
             })
     }
@@ -292,14 +291,14 @@ impl Widget<Message, Theme, Renderer> for InSight<'_> {
     fn operate(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
+        viewport: &Rectangle,
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
         if let Some(child) = tree.children.first_mut() {
             self.content
-                .as_widget_mut()
-                .operate(child, layout, renderer, operation);
+                .operate(child, layout, viewport, renderer, operation);
         }
     }
 
@@ -307,10 +306,9 @@ impl Widget<Message, Theme, Renderer> for InSight<'_> {
         &mut self,
         tree: &mut Tree,
         event: &Event,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
@@ -342,9 +340,8 @@ impl Widget<Message, Theme, Renderer> for InSight<'_> {
             *sighted = Some((self.view, in_sight));
         }
         if let Some(child) = tree.children.first_mut() {
-            self.content.as_widget_mut().update(
-                child, event, layout, cursor, renderer, clipboard, shell, viewport,
-            );
+            self.content
+                .update(child, event, layout, cursor, renderer, shell, viewport);
         }
     }
 }
@@ -398,6 +395,8 @@ struct Pointer {
     scrolls: bool,
 }
 
+impl Meta for Surface<'_> {}
+
 impl Widget<Message, Theme, Renderer> for Surface<'_> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<Pointer>()
@@ -407,28 +406,23 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
         tree::State::new(Pointer::default())
     }
 
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.content));
     }
 
     fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
+        self.content.size()
     }
 
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        match tree.children.first_mut() {
-            Some(child) => self.content.as_widget_mut().layout(child, renderer, limits),
-            None => layout::Node::new(Size::ZERO),
-        }
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) {
+        tree.size = match tree.children.first_mut() {
+            Some(child) => {
+                self.content.layout(child, renderer, limits);
+                child.translation = Vector::ZERO;
+                child.size
+            }
+            None => Size::ZERO,
+        };
     }
 
     fn draw(
@@ -437,13 +431,12 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
         renderer: &mut Renderer,
         theme: &Theme,
         style: &renderer::Style,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
         if let Some(child) = tree.children.first() {
             self.content
-                .as_widget()
                 .draw(child, renderer, theme, style, layout, cursor, viewport);
         }
     }
@@ -451,7 +444,7 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
     fn mouse_interaction(
         &self,
         _tree: &Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         _viewport: &Rectangle,
         _renderer: &Renderer,
@@ -466,7 +459,8 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
     fn operate(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
+        viewport: &Rectangle,
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
@@ -475,8 +469,7 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
         operation.custom(None, layout.bounds(), pointer);
         if let Some(child) = tree.children.first_mut() {
             self.content
-                .as_widget_mut()
-                .operate(child, layout, renderer, operation);
+                .operate(child, layout, viewport, renderer, operation);
         }
     }
 
@@ -484,10 +477,9 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
         &mut self,
         tree: &mut Tree,
         event: &Event,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         _renderer: &Renderer,
-        _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
     ) {
@@ -555,16 +547,17 @@ impl Widget<Message, Theme, Renderer> for Surface<'_> {
 
 impl<'a> From<Surface<'a>> for Element<'a, Message> {
     fn from(surface: Surface<'a>) -> Self {
-        Element::new(surface)
+        surface.boxed()
     }
 }
 
 /// `transcript`, the scrollable of the transcript, with the wheel over a widget's frame handed
 /// to the frame at once; see the module documentation.
 pub(super) fn wheel_to_widgets(transcript: Element<'_, Message>) -> Element<'_, Message> {
-    Element::new(WheelToWidgets {
+    WheelToWidgets {
         content: transcript,
-    })
+    }
+    .boxed()
 }
 
 /// The wrapper [`wheel_to_widgets`] puts around the transcript.
@@ -626,7 +619,7 @@ impl Operation for PointerOverFrame {
         &mut self,
         _id: Option<&iced::widget::Id>,
         bounds: Rectangle,
-        _content_bounds: Rectangle,
+        _content: Size,
         translation: Vector,
         _state: &mut dyn operation::Scrollable,
     ) {
@@ -658,6 +651,8 @@ impl Operation for PointerOverFrame {
     }
 }
 
+impl Meta for WheelToWidgets<'_> {}
+
 impl Widget<Message, Theme, Renderer> for WheelToWidgets<'_> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<Held>()
@@ -667,32 +662,23 @@ impl Widget<Message, Theme, Renderer> for WheelToWidgets<'_> {
         tree::State::new(Held::default())
     }
 
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.content));
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.content));
     }
 
     fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
+        self.content.size()
     }
 
-    fn size_hint(&self) -> Size<Length> {
-        self.content.as_widget().size_hint()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        match tree.children.first_mut() {
-            Some(child) => self.content.as_widget_mut().layout(child, renderer, limits),
-            None => layout::Node::new(Size::ZERO),
-        }
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) {
+        tree.size = match tree.children.first_mut() {
+            Some(child) => {
+                self.content.layout(child, renderer, limits);
+                child.translation = Vector::ZERO;
+                child.size
+            }
+            None => Size::ZERO,
+        };
     }
 
     fn draw(
@@ -701,13 +687,12 @@ impl Widget<Message, Theme, Renderer> for WheelToWidgets<'_> {
         renderer: &mut Renderer,
         theme: &Theme,
         style: &renderer::Style,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
         if let Some(child) = tree.children.first() {
             self.content
-                .as_widget()
                 .draw(child, renderer, theme, style, layout, cursor, viewport);
         }
     }
@@ -715,7 +700,7 @@ impl Widget<Message, Theme, Renderer> for WheelToWidgets<'_> {
     fn mouse_interaction(
         &self,
         tree: &Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
         renderer: &Renderer,
@@ -724,7 +709,6 @@ impl Widget<Message, Theme, Renderer> for WheelToWidgets<'_> {
             .first()
             .map_or(mouse::Interaction::None, |child| {
                 self.content
-                    .as_widget()
                     .mouse_interaction(child, layout, cursor, viewport, renderer)
             })
     }
@@ -732,14 +716,14 @@ impl Widget<Message, Theme, Renderer> for WheelToWidgets<'_> {
     fn operate(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
+        viewport: &Rectangle,
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
         if let Some(child) = tree.children.first_mut() {
             self.content
-                .as_widget_mut()
-                .operate(child, layout, renderer, operation);
+                .operate(child, layout, viewport, renderer, operation);
         }
     }
 
@@ -747,10 +731,9 @@ impl Widget<Message, Theme, Renderer> for WheelToWidgets<'_> {
         &mut self,
         tree: &mut Tree,
         event: &Event,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
@@ -772,39 +755,38 @@ impl Widget<Message, Theme, Renderer> for WheelToWidgets<'_> {
         if let Some(pointer) = cursor.position().filter(|_| wheel_to_frame) {
             let mut over = PointerOverFrame::at(pointer);
             self.content
-                .as_widget_mut()
-                .operate(child, layout, renderer, &mut over);
+                .operate(child, layout, viewport, renderer, &mut over);
             if over.over {
                 // Nothing in the transcript acts on this release, so nothing it says is kept.
-                let mut said = Vec::new();
-                self.content.as_widget_mut().update(
+                let mut said = shell::Bus::new();
+                self.content.update(
                     child,
                     &NO_BUTTON,
                     layout,
                     cursor,
                     renderer,
-                    clipboard,
-                    &mut Shell::new(&mut said),
+                    &mut shell.local(&mut said),
                     viewport,
                 );
             }
         }
-        self.content.as_widget_mut().update(
-            child, event, layout, cursor, renderer, clipboard, shell, viewport,
-        );
+        self.content
+            .update(child, event, layout, cursor, renderer, shell, viewport);
     }
 
     fn overlay<'b>(
         &'b mut self,
         tree: &'b mut Tree,
-        layout: Layout<'b>,
+        layout: Layout,
         renderer: &Renderer,
         viewport: &Rectangle,
         translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        let child = tree.children.first_mut()?;
+        window: Size,
+    ) -> Vec<overlay::Element<'b, Message, Theme, Renderer>> {
+        let Some(child) = tree.children.first_mut() else {
+            return Vec::new();
+        };
         self.content
-            .as_widget_mut()
-            .overlay(child, layout, renderer, viewport, translation)
+            .overlay(child, layout, renderer, viewport, translation, window)
     }
 }

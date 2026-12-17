@@ -33,12 +33,14 @@
 //! Escape, the ✕ and a click on the backdrop close the dialog and drop its drafts; the core
 //! owns everything else (see [`partitur_core::App::open_settings`]).
 
+use iced::widget::Widget as _;
 use std::collections::HashMap;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use iced::widget::operation::{self, AbsoluteOffset};
+use iced::widget::operation::Animation;
+use iced::widget::operation::scrollable::{self as scroll, AbsoluteOffset};
 use iced::widget::{
     Id, Space, TextInput, button, column, container, row, text, text_input, toggler,
 };
@@ -186,7 +188,11 @@ pub(crate) fn update(state: &mut State, message: SettingsMessage) -> Task<Messag
             let page = Page::Project(project);
             let y = sidebar_offset(&state.app.settings_groups(), &page);
             open(state, page);
-            return operation::scroll_to(Id::new(pages::SIDEBAR_ID), AbsoluteOffset { x: 0.0, y });
+            return scroll::scroll_to(
+                Id::new(pages::SIDEBAR_ID),
+                AbsoluteOffset { x: 0.0, y },
+                Animation::Instant,
+            );
         }
         SettingsMessage::Close => {
             settle(state);
@@ -463,18 +469,17 @@ pub(crate) fn view<'a>(
                 container(shown).width(Length::Fill).height(Length::Fill)
             ]
             .spacing(GAP)
-            .height(Length::Fill),
+            .height(Length::Fill)
+            .boxed(),
         )
         .push(footer(dialog));
     let card = container(content.height(Length::Fill))
         .id(CARD_ID)
-        .width(Length::Fill)
-        .max_width(MAX_WIDTH)
-        .height(Length::Fill)
-        .max_height(MAX_HEIGHT)
+        .width(Length::Fill.max(MAX_WIDTH))
+        .height(Length::Fill.max(MAX_HEIGHT))
         .padding(PADDING)
         .style(sheet_style)
-        .into();
+        .boxed();
     sheet::modal(
         page,
         card,
@@ -514,7 +519,7 @@ fn title<'a>(path: Option<&Path>) -> Element<'a, Message> {
     ]
     .spacing(12)
     .align_y(Alignment::Center)
-    .into()
+    .boxed()
 }
 
 /// The banners above the sections: the file changed outside Partitur, the file cannot be
@@ -560,7 +565,8 @@ fn banner<'a>(message: String, reload: Option<Message>, tokens: &Tokens) -> Elem
             button(text("Reload").size(theme::SMALL))
                 .padding([2, 10])
                 .style(style::outlined_button)
-                .on_press(reload),
+                .on_press(reload)
+                .boxed(),
         );
     }
     container(line)
@@ -571,7 +577,7 @@ fn banner<'a>(message: String, reload: Option<Message>, tokens: &Tokens) -> Elem
             border: Border::default().rounded(style::ROW_RADIUS),
             ..container::Style::default()
         })
-        .into()
+        .boxed()
 }
 
 /// The General section: the two text settings and the check for updates.
@@ -615,7 +621,7 @@ fn general<'a>(
         container(updates).id(Id::new("settings-update-check")),
     ]
     .spacing(GAP)
-    .into()
+    .boxed()
 }
 
 /// The label and the help line of the text setting `field`, which the General section and
@@ -713,10 +719,11 @@ fn text_control<'a>(
         setting = setting.push(
             text(error)
                 .size(theme::SMALL)
-                .style(style::ink(|tokens| tokens.failed.fg)),
+                .style(style::ink(|tokens| tokens.failed.fg))
+                .boxed(),
         );
     }
-    setting.into()
+    setting.boxed()
 }
 
 /// The footer: what applies as the user goes on the left, how many changes are not saved on
@@ -733,10 +740,11 @@ fn footer<'a>(dialog: &SettingsDialog) -> Element<'a, Message> {
         line = line.push(
             text(unsaved)
                 .size(theme::SMALL)
-                .style(style::ink(|tokens| tokens.asks_you.fg)),
+                .style(style::ink(|tokens| tokens.asks_you.fg))
+                .boxed(),
         );
     }
-    line.into()
+    line.boxed()
 }
 
 #[cfg(test)]
@@ -750,7 +758,7 @@ mod tests {
 
     use std::path::PathBuf;
 
-    use iced_test::simulator;
+    use crate::test_support::simulator;
     use partitur_core::testing::{ConfigCall, ScriptedConfigFile};
     use partitur_core::{
         AppliedConfig, ConfigEdit, ConfigEvent, ConfigFileError, ConfigProblem, ConfigSnapshot,

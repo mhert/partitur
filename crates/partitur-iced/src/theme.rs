@@ -5,9 +5,12 @@
 //! active theme, so the dark and the light window differ only by the values in [`DARK`] and
 //! [`LIGHT`].
 
+use std::sync::LazyLock;
+
 use iced::font::Weight;
-use iced::theme::{Mode, Palette};
-use iced::{Color, Font, Theme, color};
+use iced::theme::Mode;
+use iced::theme::palette::Seed;
+use iced::{Code, Color, Font, Theme, color};
 
 /// The size of interface text and prose, in logical pixels.
 pub const TEXT: f32 = 13.5;
@@ -25,7 +28,7 @@ pub const TINY: f32 = 11.0;
 pub const LINE_HEIGHT: f32 = 20.0;
 
 /// Inter, the interface font, at regular weight.
-pub const UI: Font = Font::with_name("Inter");
+pub const UI: Font = Font::new("Inter");
 
 /// Inter at medium weight: selected titles and repository names.
 pub const UI_MEDIUM: Font = Font {
@@ -40,7 +43,7 @@ pub const UI_SEMIBOLD: Font = Font {
 };
 
 /// The monospaced font, for paths, identifiers, routes, counts and key caps.
-pub const MONO: Font = Font::with_name("JetBrains Mono");
+pub const MONO: Font = Font::new("JetBrains Mono");
 
 /// The bundled font files, each one weight of [`UI`] (Inter) or [`MONO`] (`JetBrains` Mono); both families are under
 /// the SIL Open Font License, whose texts sit next to the files.
@@ -252,17 +255,28 @@ pub fn tokens_for(mode: Mode) -> &'static Tokens {
 /// The iced theme for the desktop's preference `mode`, built from the tokens
 /// [`tokens_for`] picks.
 pub fn theme(mode: Mode) -> Theme {
-    let tokens = tokens_for(mode);
-    let name = if mode == Mode::Light {
-        "Partitur Light"
+    themed(tokens_for(mode)).clone()
+}
+
+/// The iced theme built from `tokens`: the light one for [`LIGHT`], the dark one otherwise.
+/// Each is built once.
+pub(crate) fn themed(tokens: &Tokens) -> &'static Theme {
+    static DARK_THEME: LazyLock<Theme> = LazyLock::new(|| build("Partitur Dark", &DARK));
+    static LIGHT_THEME: LazyLock<Theme> = LazyLock::new(|| build("Partitur Light", &LIGHT));
+    if *tokens == LIGHT {
+        &LIGHT_THEME
     } else {
-        "Partitur Dark"
-    };
-    // iced derives the colours of widgets no view styles itself from this palette. The
+        &DARK_THEME
+    }
+}
+
+/// The iced theme called `name` with the colours of `tokens`.
+fn build(name: &'static str, tokens: &Tokens) -> Theme {
+    // iced derives the colours of widgets no view styles itself from this seed. The
     // design has no accent colour, so the primary role takes the soft text colour.
     Theme::custom(
         name,
-        Palette {
+        Seed {
             background: tokens.bg,
             text: tokens.text,
             primary: tokens.text_soft,
@@ -276,11 +290,29 @@ pub fn theme(mode: Mode) -> Theme {
 /// The tokens that belong to `theme`: [`DARK`] for a theme with a dark background,
 /// [`LIGHT`] otherwise.
 pub fn tokens(theme: &Theme) -> &'static Tokens {
-    if theme.extended_palette().is_dark {
+    if theme.palette().is_dark {
         &DARK
     } else {
         &LIGHT
     }
+}
+
+/// The colour highlighted code of the kind `code` is drawn in under `tokens`, made readable
+/// by [`code_color`]; `None` for code drawn in the plain text colour. Keywords take the
+/// orchestrator's violet, strings the green of a running session, constants the amber of a
+/// question, names of functions, types and paths the blue of links, comments the muted
+/// grey and invalid code the red of a failure.
+pub(crate) fn syntax(code: Code, tokens: &Tokens) -> Option<Color> {
+    let color = match code {
+        Code::Keyword | Code::Support => tokens.orchestrator.fg,
+        Code::String => tokens.running.fg,
+        Code::Constant => tokens.asks_you.fg,
+        Code::Function | Code::Type | Code::Path => tokens.tools_mcp,
+        Code::Comment => tokens.muted,
+        Code::Invalid => tokens.failed.fg,
+        Code::Variable | Code::Punctuation | Code::Other => return None,
+    };
+    Some(code_color(color, tokens))
 }
 
 /// The relative luminance of `color`, as WCAG 2 defines it.
@@ -469,10 +501,11 @@ mod tests {
     #[test]
     fn the_theme_takes_its_base_colours_from_the_tokens() {
         for (mode, tokens) in [(Mode::Dark, &DARK), (Mode::Light, &LIGHT)] {
-            let palette = theme(mode).palette();
+            let theme = theme(mode);
+            let palette = theme.palette();
 
-            assert_eq!(palette.background, tokens.bg);
-            assert_eq!(palette.text, tokens.text);
+            assert_eq!(palette.background.base.color, tokens.bg);
+            assert_eq!(palette.background.base.text, tokens.text);
         }
     }
 }

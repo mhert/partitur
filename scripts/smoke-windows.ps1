@@ -17,7 +17,7 @@
 #
 # partitur.exe is a GUI program with no console of its own: it writes to stdout and stderr only
 # when they are redirected, so every run here goes through Start-Process with both redirected
-# to files. The window draws in software (ICED_BACKEND=tiny-skia): the machines this runs on
+# to files. The window draws in software (ICED_BACKEND=vello-cpu): the machines this runs on
 # have no usable GPU. The release workflow runs it on the installed program and on the zip's;
 # it runs by hand on any Windows machine too, and leaves the calling shell's environment as it
 # found it. Exits with status 1 on the first check that fails.
@@ -122,7 +122,7 @@ if ($VersionOnly) {
 # by hand from an interactive shell hands that shell back unchanged.
 $saved = @{ RUST_LOG = $env:RUST_LOG; ICED_BACKEND = $env:ICED_BACKEND }
 $env:RUST_LOG = 'partitur=debug'
-$env:ICED_BACKEND = 'tiny-skia'
+$env:ICED_BACKEND = 'vello-cpu'
 try {
     $run = Invoke-Bounded @('--smoke') 30
 } finally {

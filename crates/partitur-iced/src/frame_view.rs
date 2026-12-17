@@ -18,7 +18,7 @@
 //! whole picture is written only into a new texture, or when the texture missed a picture
 //! between, and an unchanged picture is not written again. A texture of another size is made
 //! only when the picture's size changes, and a view not drawn in a frame gives its texture up
-//! after it. On the software renderer (tiny-skia), which the tests and machines without a
+//! after it. On the software renderer (vello-cpu), which the tests and machines without a
 //! usable GPU use, the picture is turned into an image in RGBA with straight alpha once, at its
 //! first draw, and drawn at its own size, its pixels divided by the scale factor in logical
 //! pixels, with the nearest pixel taken, and cut off at the bounds.
@@ -27,8 +27,9 @@ mod gpu;
 
 use iced::advanced::image::{self as image_renderer, FilterMethod, Image};
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::widget::{Tree, tree};
+use iced::advanced::widget::{self, Tree, tree};
 use iced::advanced::{Widget, renderer};
+use iced::widget::Widget as _;
 use iced::widget::image::Handle;
 use iced::widget::shader;
 use iced::{Element, Length, Radians, Rectangle, Renderer, Size, Theme, mouse};
@@ -112,16 +113,17 @@ pub(crate) fn frame_view<'a, Message: 'a>(
     width: Length,
     height: Length,
 ) -> Element<'a, Message> {
-    Element::new(FrameView {
+    FrameView {
         gpu: shader(gpu::FrameProgram::new(frame))
             .width(width)
             .height(height)
-            .into(),
+            .boxed(),
         frame: frame.clone(),
         scale,
         width,
         height,
-    })
+    }
+    .boxed()
 }
 
 /// The widget [`frame_view`] makes.
@@ -138,30 +140,27 @@ struct FrameView<'a, Message> {
     height: Length,
 }
 
+impl<Message> widget::Meta for FrameView<'_, Message> {}
+
 impl<Message> Widget<Message, Theme, Renderer> for FrameView<'_, Message> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::stateless()
     }
 
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.gpu)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(std::slice::from_ref(&self.gpu));
+    fn diff(&mut self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_mut(&mut self.gpu));
     }
 
     fn size(&self) -> Size<Length> {
         Size::new(self.width, self.height)
     }
 
-    fn layout(
-        &mut self,
-        _tree: &mut Tree,
-        _renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        layout::atomic(limits, self.width, self.height)
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) {
+        tree.size = layout::atomic(limits, self.width, self.height);
+        if let Some(child) = tree.children.first_mut() {
+            self.gpu
+                .layout(child, renderer, &layout::Limits::new(tree.size, tree.size));
+        }
     }
 
     fn draw(
@@ -170,7 +169,7 @@ impl<Message> Widget<Message, Theme, Renderer> for FrameView<'_, Message> {
         renderer: &mut Renderer,
         theme: &Theme,
         style: &renderer::Style,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
@@ -179,7 +178,6 @@ impl<Message> Widget<Message, Theme, Renderer> for FrameView<'_, Message> {
             Renderer::Primary(_) => {
                 if let Some(child) = tree.children.first() {
                     self.gpu
-                        .as_widget()
                         .draw(child, renderer, theme, style, layout, cursor, viewport);
                 }
             }
@@ -195,7 +193,6 @@ impl<Message> Widget<Message, Theme, Renderer> for FrameView<'_, Message> {
                             rotation: Radians(0.0),
                             border_radius: iced::border::Radius::default(),
                             opacity: 1.0,
-                            snap: true,
                         },
                         at_own_size(bounds, *size, self.scale),
                         bounds,

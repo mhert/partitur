@@ -5,6 +5,7 @@
 //! works from, and every report without a row of its own is a small `step` row with a note
 //! that tells what happened, such as the user approving a plan at a local time.
 
+use iced::widget::Widget as _;
 use iced::widget::{Row, container, row as line_of, text};
 use std::path::Path;
 
@@ -57,14 +58,15 @@ fn task_start<'a>(
 ) -> Element<'a, Message> {
     let mut line = line_of![label(label_text)];
     if let Some(title) = title {
-        line = line.push(text(title).line_height(super::entries::LINE));
+        line = line.push(text(title).line_height(super::entries::LINE).boxed());
     }
     if !files.is_empty() {
         line = line.push(dot()).push(
             text(files.join(", "))
                 .font(theme::MONO)
                 .size(theme::SMALL)
-                .style(style::soft),
+                .style(style::soft)
+                .boxed(),
         );
     }
     event_row(with_note(line, note), None)
@@ -86,7 +88,8 @@ fn persona_start<'a>(
             text(path.display().to_string())
                 .font(theme::MONO)
                 .size(theme::SMALL)
-                .style(style::soft),
+                .style(style::soft)
+                .boxed(),
         );
     }
     event_row(line, None)
@@ -102,7 +105,7 @@ fn phase<'a>(label_text: &'a str, pill: &PhasePill, note: Option<&str>) -> Eleme
 /// no note.
 fn step<'a>(note: Option<String>) -> Element<'a, Message> {
     let Some(note) = note else {
-        return Row::new().into();
+        return Row::<Element<'_, Message>>::new().boxed();
     };
     let line = line_of![
         text("step").size(STEP_SIZE).style(style::dim),
@@ -114,16 +117,17 @@ fn step<'a>(note: Option<String>) -> Element<'a, Message> {
         .padding([6, 12])
         .width(Length::Fill)
         .style(style::fill(|tokens| tokens.panel))
-        .into()
+        .boxed()
 }
 
 /// `line` with the agent's `note` at its end, in muted text, when there is one.
-fn with_note<'a>(line: Row<'a, Message>, note: Option<&str>) -> Row<'a, Message> {
+fn with_note<'a>(line: Row<Element<'a, Message>>, note: Option<&str>) -> Row<Element<'a, Message>> {
     match note {
         Some(note) => line.push(
             text(note.to_owned())
                 .line_height(super::entries::LINE)
-                .style(style::muted),
+                .style(style::muted)
+                .boxed(),
         ),
         None => line,
     }

@@ -7,10 +7,10 @@
 
 use std::fs;
 
+use crate::test_support::simulator;
 use futures::channel::mpsc;
 use iced::Point;
 use iced::widget::Id;
-use iced_test::simulator;
 use std::path::PathBuf;
 
 use iced::event;

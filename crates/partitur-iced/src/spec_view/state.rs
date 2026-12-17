@@ -632,7 +632,7 @@ mod tests {
 
     use std::path::PathBuf;
 
-    use iced_test::simulator;
+    use crate::test_support::simulator;
     use partitur_core::testing::{Call, MemoryStore, RecordingBackend};
     use partitur_core::workflow::bmad_v6_12::{
         EpicPlan, Event as BmadEvent, RunPath, StoryRef, WorkflowKind,
@@ -1189,9 +1189,9 @@ mod tests {
             assert_eq!(composer_of(&fixture.state).prompt.text(), expected);
             assert_eq!(
                 composer_of(&fixture.state).prompt.cursor().position,
-                text_editor::Position {
+                iced::advanced::text::Position {
                     line: 0,
-                    column: expected.len()
+                    index: expected.len()
                 }
             );
         }
@@ -1214,9 +1214,9 @@ mod tests {
         );
         assert_eq!(
             composer_of(&fixture.state).prompt.cursor().position,
-            text_editor::Position {
+            iced::advanced::text::Position {
                 line: 0,
-                column: "Changes to the plan: ".len()
+                index: "Changes to the plan: ".len()
             }
         );
     }
@@ -1373,7 +1373,8 @@ mod tests {
                 _ => None,
             })
             .flat_map(|text| {
-                text.spans(crate::style::markdown(&crate::theme::DARK).style)
+                crate::prose::Ink(&crate::theme::DARK)
+                    .spans(text, crate::style::markdown())
                     .iter()
                     .filter_map(|span| span.link.clone())
                     .collect::<Vec<_>>()

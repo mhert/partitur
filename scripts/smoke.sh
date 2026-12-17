@@ -20,7 +20,7 @@
 # refuse the user namespaces the sandbox needs (the helper then runs unsandboxed after a warning).
 #
 # Needs xvfb-run (for X11) and weston (for Wayland) on the PATH. Both runs draw in software
-# (ICED_BACKEND=tiny-skia): the machines this runs on have no GPU.
+# (ICED_BACKEND=vello-cpu): the machines this runs on have no GPU.
 set -eu
 
 bin="${1:?usage: $0 <partitur> [expected-version]}"
@@ -77,7 +77,7 @@ echo "smoke ok: the adapter announces the widgets"
 
 # Debug logging so a failed start says where it stopped.
 export RUST_LOG=partitur=debug
-export ICED_BACKEND=tiny-skia
+export ICED_BACKEND=vello-cpu
 
 # Prints the log of a `--smoke` run, then fails unless it shows the widget engine started (and
 # sandboxed, when PARTITUR_SMOKE_SANDBOX=1).

@@ -7,11 +7,12 @@
 
 use std::fs;
 
+use crate::test_support::simulator;
 use futures::channel::mpsc;
 use iced::Rectangle;
 use iced::widget::Id;
+use iced_test::Simulator;
 use iced_test::selector::Candidate;
-use iced_test::{Simulator, simulator};
 use partitur_core::Store;
 use partitur_core::testing::{
     Call, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, single_claude,
@@ -158,8 +159,21 @@ fn create(state: &mut State) {
 
 fn click(state: &State, id: String) -> Vec<crate::app::Message> {
     let mut ui = simulator(view(state));
+    point_at(&mut ui, Id::from(id.clone()));
     ui.click(Id::from(id)).unwrap();
     ui.into_messages().collect()
+}
+
+/// Moves the pointer onto the middle of the widget found by `id`, as a user does before a
+/// click, and forgets what the rows said about it: iced's mouse areas notice where the
+/// pointer is at the first event they see.
+fn point_at(ui: &mut Simulator<'_, crate::app::Message>, id: Id) {
+    let position = ui.find(id).unwrap().visible_bounds().unwrap().center();
+    ui.point_at(position);
+    let _ = ui.simulate([iced::Event::Mouse(iced::mouse::Event::CursorMoved {
+        position,
+    })]);
+    let _ = ui.drain().count();
 }
 
 /// Where the widget found by `id` is.

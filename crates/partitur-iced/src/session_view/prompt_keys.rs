@@ -63,7 +63,7 @@ pub(super) fn recall_ready(
 /// Enter stays with the box even while it does nothing: a key the box lets through goes
 /// to the window, where Enter approves a proposed split.
 pub(super) fn binding(press: text_editor::KeyPress, keys: PromptKeys) -> Option<Binding<Message>> {
-    if !matches!(press.status, text_editor::Status::Focused { .. }) {
+    if !press.is_focused {
         return None;
     }
     if let Some(tab) = app::tab_shortcut(&press.key, press.physical_key, press.modifiers) {
@@ -97,7 +97,7 @@ pub(super) fn binding(press: text_editor::KeyPress, keys: PromptKeys) -> Option<
             ))))
         }
         keyboard::Key::Named(key::Named::Enter) if !shift => Some(if keys.running {
-            Binding::Sequence(Vec::new())
+            Binding::Custom(Message::Session(SessionMessage::KeyKept))
         } else {
             Binding::Custom(Message::Session(SessionMessage::Submit))
         }),
@@ -149,7 +149,7 @@ mod tests {
             physical_key: key::Physical::Unidentified(key::NativeCode::Unidentified),
             modifiers,
             text: None,
-            status: text_editor::Status::Focused { is_hovered: false },
+            is_focused: true,
         }
     }
 

@@ -28,6 +28,7 @@
 //! While the card is locked by its approval each picker is a frame that shows its value, and
 //! the switch is disabled.
 
+use iced::widget::Widget as _;
 use std::fmt;
 
 use iced::widget::{Column, container, row, text};
@@ -320,7 +321,7 @@ pub(super) fn rows<'a>(
         review: &review_of,
     };
     let [backend, model, effort, review] = pickers(&values, options, &proposer.names, sends, &ids);
-    let mut lines = Column::new()
+    let mut lines = Column::<Element<'_, Message>>::new()
         .spacing(6)
         .push(labelled(
             "Backend",
@@ -344,7 +345,7 @@ pub(super) fn rows<'a>(
     {
         lines = lines.push(dim(note));
     }
-    lines.into()
+    lines.boxed()
 }
 
 /// The Backend picker of a row showing `values` over the backends `options` offers, found by
@@ -370,7 +371,7 @@ fn backend_picker<'a>(
         }
         _ => value_frame(current.name),
     };
-    container(control).id((ids.widget)("backend")).into()
+    container(control).id((ids.widget)("backend")).boxed()
 }
 
 /// The Model picker of a row showing `values` over the models `options` offers, found by
@@ -407,7 +408,7 @@ fn model_picker<'a>(
             )
         }
     };
-    container(control).id((ids.widget)("model")).into()
+    container(control).id((ids.widget)("model")).boxed()
 }
 
 /// The Effort picker of a row showing `values` over the efforts `options` offers for its
@@ -442,7 +443,7 @@ fn effort_picker<'a>(
         }
         (None, _) => hinted(value_frame(name), EFFORTS_UNKNOWN.to_owned()),
     };
-    container(control).id((ids.widget)("effort")).into()
+    container(control).id((ids.widget)("effort")).boxed()
 }
 
 /// The `Review` switch with `review` selected, each segment found by `review` of its mode;
@@ -483,7 +484,7 @@ where
 
 /// A picker's frame that shows `value`, for a picker that cannot be opened.
 fn value_frame<'a>(value: String) -> Element<'a, Message> {
-    frame(text(value).size(theme::SMALL).style(style::soft).into())
+    frame(text(value).size(theme::SMALL).style(style::soft).boxed())
 }
 
 /// `control` with the dim `hint` beside it.
@@ -491,5 +492,5 @@ fn hinted(control: Element<'_, Message>, hint: String) -> Element<'_, Message> {
     row![control, text(hint).size(theme::SMALL).style(style::dim)]
         .spacing(10)
         .align_y(Alignment::Center)
-        .into()
+        .boxed()
 }

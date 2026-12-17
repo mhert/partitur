@@ -6,6 +6,7 @@
 //! a chevron over the room a pick list keeps for one, so a click on the chevron opens the
 //! picker like one on the value.
 
+use iced::widget::Widget as _;
 use std::fmt;
 
 use iced::widget::{container, stack};
@@ -24,27 +25,29 @@ const PICKER_RADIUS: f32 = 6.0;
 /// `picker` with a chevron at its right end. A pick list keeps room for a handle there
 /// even when it draws none; the chevron lies over that room and takes no clicks, so a
 /// click on it opens the picker like one on the value.
-pub(crate) fn with_chevron<'a>(picker: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub(crate) fn with_chevron<'a>(
+    picker: impl iced::widget::Widget<Message> + 'a,
+) -> Element<'a, Message> {
     with_chevron_inset(picker, 0.0)
 }
 
 /// `picker` with a chevron `inset` logical pixels in from its right end, as
 /// [`with_chevron`] draws it, for a picker whose frame the chevron must not touch.
 pub(crate) fn with_chevron_inset<'a>(
-    picker: impl Into<Element<'a, Message>>,
+    picker: impl iced::widget::Widget<Message> + 'a,
     inset: f32,
 ) -> Element<'a, Message> {
     let chevron = icon(Icon::ChevronDown, |tokens| tokens.muted)
         .width(CHEVRON_SIZE)
         .height(CHEVRON_SIZE);
     stack![
-        picker.into(),
+        picker.boxed(),
         container(chevron)
             .align_right(Length::Fill)
             .center_y(Length::Fill)
             .padding(Padding::default().right(inset))
     ]
-    .into()
+    .boxed()
 }
 
 /// The rounded one-pixel outline of a picker in `color`.

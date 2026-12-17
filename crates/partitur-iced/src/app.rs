@@ -20,6 +20,7 @@
 //! newer release is known and not dismissed. It holds the search port the search panel
 //! sends its queries to, and the port's answers go to the panel (see [`jump`]).
 
+use iced::widget::Widget as _;
 use std::cell::OnceCell;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1063,16 +1064,19 @@ fn overlaid(state: &State) -> Element<'_, Message> {
     // As the title bar the toolbar stays out from under the sheets, so the window can still
     // be moved and closed.
     let (title_bar, mut page) = if state.chrome.drags {
-        (Some(bar), column![])
+        (
+            Some(bar),
+            iced::widget::Column::<Element<'_, Message>>::new(),
+        )
     } else {
         (None, column![bar])
     };
     if let Some(error) = &state.error {
         page = page.push(layout::error_bar(error));
     }
-    let page = covered(state, page.push(body).into(), tree);
+    let page = covered(state, page.push(body).boxed(), tree);
     match title_bar {
-        Some(bar) => column![bar, page].into(),
+        Some(bar) => column![bar, page].boxed(),
         None => page,
     }
 }
@@ -1395,12 +1399,12 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use crate::test_support::simulator;
     use futures::channel::mpsc;
     use iced::keyboard::key;
     use iced::keyboard::{self, Key, Modifiers};
     use iced::widget::Id;
     use iced::{Point, Rectangle, Size};
-    use iced_test::simulator;
     use partitur_core::testing::{
         Call, FixedClock, MemoryGit, MemoryStore, NotifierCall, ProjectSettingsCall,
         RecordingBackend, RecordingNotifier, RecordingReply, RecordingUpdates, ScriptedConfigFile,
@@ -2270,7 +2274,7 @@ mod tests {
         let _ = ui.simulate([Event::Mouse(iced::mouse::Event::CursorMoved {
             position: moved,
         })]);
-        let _ = ui.simulate(simulator::click());
+        let _ = ui.simulate(iced_test::simulator::click());
         assert_eq!(
             ui.into_messages().collect::<Vec<_>>(),
             [Message::BarMoved, Message::BarPressed, Message::BarReleased]

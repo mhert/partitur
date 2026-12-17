@@ -7,11 +7,11 @@
 
 use std::path::PathBuf;
 
+use crate::test_support::simulator;
 use futures::channel::mpsc;
 use iced::event;
 use iced::keyboard::key;
 use iced::widget::Id;
-use iced_test::simulator;
 use partitur_core::testing::{
     Call, GitOp, MemoryGit, MemoryStore, RecordingBackend, repo_info, single_claude,
 };
@@ -2294,7 +2294,7 @@ impl Fixture {
         // The card scrolls with the transcript, so the picker is where it shows.
         let picker = ui.find(target).unwrap().visible_bounds().unwrap();
         ui.point_at(picker.center());
-        let _ = ui.simulate(simulator::click());
+        let _ = ui.simulate(iced_test::simulator::click());
         #[allow(clippy::cast_precision_loss)]
         let (entries, position) = (entries as f32, position as f32);
         let top = if picker.center().y < 768.0 / 2.0 {
@@ -2306,7 +2306,7 @@ impl Fixture {
         let entry = iced::Point::new(picker.x + 12.0, y);
         ui.point_at(entry);
         let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: entry });
-        let _ = ui.simulate(std::iter::once(moved).chain(simulator::click()));
+        let _ = ui.simulate(std::iter::once(moved).chain(iced_test::simulator::click()));
         let messages: Vec<Message> = ui.into_messages().collect();
         apply(&mut self.state, messages.clone());
         messages

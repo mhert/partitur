@@ -36,6 +36,7 @@
 //! save to the store runs in the background, so a failed one does not keep the sheet open: the
 //! action is done, and the error bar says what could not be saved once the store reports it.
 
+use iced::widget::Widget as _;
 use iced::widget::{Column, Id, Row, button, column, container, rich_text, row, span};
 use iced::widget::{space, text};
 use iced::{Alignment, Border, Element, Length, Padding, Task, Theme};
@@ -322,7 +323,8 @@ pub fn view<'a>(
         content = content.push(
             text(error.to_owned())
                 .size(theme::SMALL)
-                .style(style::ink(|tokens| tokens.failed.fg)),
+                .style(style::ink(|tokens| tokens.failed.fg))
+                .boxed(),
         );
     }
     content = content.push(actions(sheet.action, summary));
@@ -330,7 +332,7 @@ pub fn view<'a>(
         .width(WIDTH)
         .padding(PADDING)
         .style(sheet_style)
-        .into();
+        .boxed();
     sheet::modal(
         page,
         card,
@@ -348,7 +350,7 @@ fn cleanup<'a>(sheet: &ConfirmSheet, lines: &[CleanupView]) -> Option<Element<'a
         .enumerate()
         .filter_map(|(index, line)| cleanup_block(index, line, sheet.cleanup.get(index)))
         .collect();
-    (!blocks.is_empty()).then(|| Column::from_vec(blocks).spacing(12).into())
+    (!blocks.is_empty()).then(|| Column::from_vec(blocks).spacing(12).boxed())
 }
 
 /// The block of the cleanup `line` at `index`, with the `boxes` checked on it: its heading,
@@ -413,7 +415,7 @@ fn cleanup_block<'a>(
         let warning = (!branch.merged).then(|| "not merged".to_owned());
         block = block.push(with_notes(toggle, warning, blocked));
     }
-    Some(block.into())
+    Some(block.boxed())
 }
 
 /// `heading` with the dim `note` beside it.
@@ -421,7 +423,7 @@ fn note(heading: text::Text<'_>, note: String) -> Element<'_, Message> {
     row![heading, text(note).size(theme::SMALL).style(style::dim)]
         .spacing(8)
         .align_y(Alignment::Center)
-        .into()
+        .boxed()
 }
 
 /// The checkbox `toggle` over the `warning`, in the colour of a session that asks for the
@@ -434,21 +436,22 @@ fn with_notes(
     if warning.is_none() && reason.is_none() {
         return toggle;
     }
-    let mut notes = Row::new().spacing(8);
+    let mut notes = Row::<Element<'_, Message>>::new().spacing(8);
     if let Some(warning) = warning {
         notes = notes.push(
             text(warning)
                 .size(theme::SMALL)
-                .style(style::ink(|tokens| tokens.asks_you.fg)),
+                .style(style::ink(|tokens| tokens.asks_you.fg))
+                .boxed(),
         );
     }
     if let Some(reason) = reason {
-        notes = notes.push(text(reason).size(theme::SMALL).style(style::dim));
+        notes = notes.push(text(reason).size(theme::SMALL).style(style::dim).boxed());
     }
     let indent = CHECKBOX_SIZE + CHECKBOX_SPACING;
     column![toggle, container(notes).padding(Padding::ZERO.left(indent))]
         .spacing(2)
-        .into()
+        .boxed()
 }
 
 /// What the session is, how many sessions go with it and where it stands:
@@ -477,13 +480,13 @@ fn what_stays<'a>(project: &str, tokens: &Tokens) -> Element<'a, Message> {
     .size(theme::SMALL)
     .line_height(box_line_height())
     .color(tokens.muted);
-    let excluded = Row::new()
+    let excluded = Row::<Element<'_, Message>>::new()
         .push(small("Excluded from status counts and from"))
         .push(badge::key_cap(badge::command_shortcut("F")))
         .push(small("unless “include archived” is on."))
         .spacing(4)
         .align_y(Alignment::Center);
-    meaning_box(column![kept, excluded].spacing(4).into())
+    meaning_box(column![kept, excluded].spacing(4).boxed())
 }
 
 /// The box that tells what deleting removes and that it cannot be undone, and, unless the
@@ -500,14 +503,15 @@ fn what_goes<'a>(archived: bool, tokens: &Tokens) -> Element<'a, Message> {
     let mut lines = column![gone].spacing(4);
     if !archived {
         lines = lines.push(
-            Row::new()
+            Row::<Element<'_, Message>>::new()
                 .push(small("To keep it out of sight instead, archive it"))
                 .push(badge::key_cap("A"))
                 .spacing(4)
-                .align_y(Alignment::Center),
+                .align_y(Alignment::Center)
+                .boxed(),
         );
     }
-    meaning_box(lines.into())
+    meaning_box(lines.boxed())
 }
 
 /// The line height of the text in the box that tells what the action means.
@@ -526,7 +530,7 @@ pub(crate) fn meaning_box(content: Element<'_, Message>) -> Element<'_, Message>
             border: Border::default().rounded(BOX_RADIUS),
             ..iced::widget::container::Style::default()
         })
-        .into()
+        .boxed()
 }
 
 /// The buttons, found by `<action>-confirm` and `<action>-cancel` (`archive-confirm`,
@@ -574,12 +578,12 @@ fn actions<'a>(action: Action, summary: &SessionSummary) -> Element<'a, Message>
             Action::Delete => "children are deleted with it",
         }));
     }
-    actions.into()
+    actions.boxed()
 }
 
 /// Small muted text.
 fn small(label: &str) -> Element<'_, Message> {
-    text(label).size(theme::SMALL).style(style::muted).into()
+    text(label).size(theme::SMALL).style(style::muted).boxed()
 }
 
 #[cfg(test)]
@@ -591,10 +595,10 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use crate::test_support::simulator;
     use futures::channel::mpsc;
     use iced::Point;
     use iced::widget::Id;
-    use iced_test::simulator;
     use std::path::PathBuf;
 
     use partitur_core::testing::{

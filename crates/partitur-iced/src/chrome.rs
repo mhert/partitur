@@ -10,6 +10,7 @@
 //! window's edges, wider at its corners, whose press starts resizing the window in that
 //! direction; inside the frame every event passes through to the content.
 
+use iced::widget::Widget as _;
 use iced::widget::{Id, Space, column, container, mouse_area, row, stack};
 use iced::{Element, Length, Size, mouse, window};
 
@@ -201,7 +202,7 @@ pub(crate) fn resize_edges(content: Element<'_, Message>) -> Element<'_, Message
         .width(Length::Fill),
         handle("resize-south-east", Direction::SouthEast, CORNER, CORNER),
     ];
-    stack![content, column![top, middle, bottom]].into()
+    stack![content, column![top, middle, bottom]].boxed()
 }
 
 /// The strip named `id` of `width` and `height` that resizes the window towards `direction`
@@ -218,7 +219,7 @@ fn handle(
             .on_press(Message::Window(WindowAction::Resize(direction))),
     )
     .id(Id::new(id))
-    .into()
+    .boxed()
 }
 
 /// The cursor that shows the mouse resizes the window towards `direction`.

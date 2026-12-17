@@ -1,5 +1,6 @@
 //! The strip of an orchestrator's children on the Session tab.
 
+use iced::widget::Widget as _;
 use iced::widget::{Column, Row, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Border, Element, Length, Theme};
 use partitur_core::{SessionNode, SessionViewModel, Status, background_shown};
@@ -174,16 +175,17 @@ pub(crate) fn strip<'a>(
     let mut strip = column![summary(model, &tally, finished_shown)].spacing(CARD_GAP);
     if !cards.is_empty() {
         strip = strip.push(
-            container(
-                scrollable(grid(&cards)).direction(scrollable::Direction::Vertical(
+            container(scrollable(grid(&cards)).smooth_scroll(false).direction(
+                scrollable::Direction::Vertical(
                     scrollable::Scrollbar::default().spacing(SCROLLBAR_GAP),
-                )),
-            )
+                ),
+            ))
             .id(CHILDREN_CARDS)
-            .max_height(CARDS_MAX_HEIGHT),
+            .height(Length::Fit.max(CARDS_MAX_HEIGHT))
+            .boxed(),
         );
     }
-    strip.into()
+    strip.boxed()
 }
 
 /// The summary line of a strip whose children count as `tally`: the counts and, while any
@@ -220,13 +222,14 @@ fn summary<'a>(
                 .style(style::soft_link_button)
                 .on_press(Message::Session(SessionMessage::ToggleFinished(
                     model.id.clone(),
-                ))),
+                )))
+                .boxed(),
         );
     }
     container(column![bar(tally), line].spacing(6))
         .id(CHILDREN_SUMMARY)
         .width(Length::Fill)
-        .into()
+        .boxed()
 }
 
 /// The bar of a strip whose children count as `tally`: one segment, found by
@@ -250,9 +253,9 @@ fn bar<'a>(tally: &Tally) -> Element<'a, Message> {
                     border: Border::default().rounded(BAR_HEIGHT / 2.0),
                     ..container::Style::default()
                 })
-                .into()
+                .boxed()
         });
-    Row::with_children(segments).spacing(2).into()
+    Row::with_children(segments).spacing(2).boxed()
 }
 
 /// The tint of the pill of a child in `state`, whose letters colour its bar segment.
@@ -273,12 +276,12 @@ fn grid<'a>(children: &[&SessionNode]) -> Element<'a, Message> {
         // A line that is not full keeps the width of its cards: empty room stands in for
         // the missing ones.
         let missing = per_line.saturating_sub(line.len());
-        let room = (0..missing).map(|_| Space::new().width(Length::Fill).into());
+        let room = (0..missing).map(|_| Space::new().width(Length::Fill).boxed());
         Row::with_children(cards.chain(room))
             .spacing(CARD_GAP)
-            .into()
+            .boxed()
     });
-    Column::with_children(lines).spacing(CARD_GAP).into()
+    Column::with_children(lines).spacing(CARD_GAP).boxed()
 }
 
 /// The card of `child`, found by `child-<id>`, in a strip with `per_line` cards on a line:
@@ -313,7 +316,8 @@ fn child_card<'a>(child: &SessionNode, per_line: usize) -> Element<'a, Message> 
                 .font(theme::MONO)
                 .size(theme::SMALL)
                 .wrapping(text::Wrapping::None)
-                .style(style::muted),
+                .style(style::muted)
+                .boxed(),
         );
     }
     let card = button(line)
@@ -324,7 +328,7 @@ fn child_card<'a>(child: &SessionNode, per_line: usize) -> Element<'a, Message> 
     container(card)
         .id(format!("child-{}", child.id))
         .width(Length::Fill)
-        .into()
+        .boxed()
 }
 
 /// The most characters of a child's title its card shows when `per_line` cards share a

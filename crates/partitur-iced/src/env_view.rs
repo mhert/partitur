@@ -16,6 +16,7 @@
 //! tab. An archived session has a banner under them that says when it was archived and
 //! restores it.
 
+use iced::widget::Widget as _;
 use std::path::{Path, PathBuf};
 
 use iced::widget::{Column, Row, Space, Text, button, column, container, row, scrollable, stack};
@@ -98,11 +99,11 @@ pub fn view<'a>(
 ) -> Element<'a, Message> {
     let home = std::env::home_dir();
     let remark = [
-        Text::new("·").size(theme::SMALL).style(style::dim).into(),
+        Text::new("·").size(theme::SMALL).style(style::dim).boxed(),
         Text::new("what shaped this session")
             .size(theme::SMALL)
             .style(style::muted)
-            .into(),
+            .boxed(),
     ];
     let cards = column![side_by_side(
         instructions(model),
@@ -122,8 +123,14 @@ pub fn view<'a>(
         page = page.push(layout::archived_banner(session, archived));
     }
     let cards = layout::framed(cards, Padding::ZERO.top(MARGIN_Y).bottom(MARGIN_Y));
-    page.push(scrollable(cards).width(Length::Fill).height(Length::Fill))
-        .into()
+    page.push(
+        scrollable(cards)
+            .smooth_scroll(false)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .boxed(),
+    )
+    .boxed()
 }
 
 /// Applies `message` to the Env tab and returns the follow-up work: a clicked file is
@@ -143,7 +150,10 @@ pub fn update(env: &ProcessEnv, message: EnvMessage) -> Task<Message> {
 /// A row sizes each of its parts by itself, so the cards' surfaces are drawn under the
 /// contents instead of around them: the contents give the row its height, and each surface
 /// fills its half of that.
-fn side_by_side<'a>(left: Column<'a, Message>, right: Column<'a, Message>) -> Element<'a, Message> {
+fn side_by_side<'a>(
+    left: Column<Element<'a, Message>>,
+    right: Column<Element<'a, Message>>,
+) -> Element<'a, Message> {
     let surface = || {
         container(Space::new())
             .width(Length::Fill)
@@ -155,17 +165,17 @@ fn side_by_side<'a>(left: Column<'a, Message>, right: Column<'a, Message>) -> El
         .spacing(CARD_GAP)
         .height(Length::Fill);
     stack![contents]
-        .push_under(surfaces)
+        .push_under(surfaces.boxed())
         .width(Length::Fill)
-        .into()
+        .boxed()
 }
 
 /// A card's content: `heading` over `body`, with the room a card keeps around them.
 fn card<'a>(
-    heading: impl Into<Element<'a, Message>>,
-    body: impl Into<Element<'a, Message>>,
-) -> Column<'a, Message> {
-    column![heading.into(), body.into()]
+    heading: impl iced::widget::Widget<Message> + 'a,
+    body: impl iced::widget::Widget<Message> + 'a,
+) -> Column<Element<'a, Message>> {
+    column![heading.boxed(), body.boxed()]
         .spacing(HEADING_GAP)
         .padding(CARD_PADDING)
 }
@@ -179,13 +189,16 @@ fn heading(title: &str) -> Text<'_> {
 }
 
 /// One row of a card: `label` in its column, then `value`.
-fn field<'a>(label: &'a str, value: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+fn field<'a>(
+    label: &'a str,
+    value: impl iced::widget::Widget<Message> + 'a,
+) -> Element<'a, Message> {
     row![
         prose(label).width(LABEL_WIDTH).style(style::muted),
-        value.into()
+        value.boxed()
     ]
     .spacing(LABEL_GAP)
-    .into()
+    .boxed()
 }
 
 /// A line of text in the interface font, as high as every line of a card.
@@ -205,12 +218,16 @@ const READING: &str = "reading AGENTS.md…";
 /// The `Instructions` card: a row per instruction file, a note that none applies, or, before
 /// the files were first read, that they are being read; and for a session an orchestrator
 /// started how the orchestrator's first prompt begins.
-fn instructions<'a>(model: &EnvViewModel) -> Column<'a, Message> {
-    let mut rows = Column::new().spacing(ROW_GAP);
+fn instructions<'a>(model: &EnvViewModel) -> Column<Element<'a, Message>> {
+    let mut rows = Column::<Element<'_, Message>>::new().spacing(ROW_GAP);
     if !model.instructions_read {
-        rows = rows.push(prose(READING).size(theme::SMALL).style(style::dim));
+        rows = rows.push(prose(READING).size(theme::SMALL).style(style::dim).boxed());
     } else if model.instruction_files.is_empty() {
-        rows = rows.push(prose("No AGENTS.md applies to this session").style(style::muted));
+        rows = rows.push(
+            prose("No AGENTS.md applies to this session")
+                .style(style::muted)
+                .boxed(),
+        );
     }
     for file in &model.instruction_files {
         rows = rows.push(instruction(file));
@@ -235,12 +252,17 @@ fn instruction<'a>(file: &InstructionFileView) -> Element<'a, Message> {
         .padding(0)
         .style(style::soft_link_button)
         .on_press(Message::Env(EnvMessage::Open(file.path.clone())));
-    let mut value = Row::new().spacing(8).push(open);
+    let mut value = Row::<Element<'_, Message>>::new()
+        .spacing(8)
+        .push(open.boxed());
     if let Some(reason) = &file.skipped_reason {
-        value = value
-            .push(state(format!("skipped: {reason}")).style(style::ink(|tokens| tokens.failed.fg)));
+        value = value.push(
+            state(format!("skipped: {reason}"))
+                .style(style::ink(|tokens| tokens.failed.fg))
+                .boxed(),
+        );
     } else if !file.injected {
-        value = value.push(state("not injected yet").style(style::muted));
+        value = value.push(state("not injected yet").style(style::muted).boxed());
     }
     field(scope, value)
 }
@@ -273,12 +295,12 @@ fn brief_beginning(brief: &str) -> String {
 /// The `Backend` card: the backend's id and command, the folder the session runs in with
 /// the `home` directory shortened, the model and the reasoning effort, then the line of the
 /// settings an approved proposal keeps pending until the session's turn ends, if any.
-fn backend<'a>(model: &EnvViewModel, home: Option<&Path>) -> Column<'a, Message> {
+fn backend<'a>(model: &EnvViewModel, home: Option<&Path>) -> Column<Element<'a, Message>> {
     let command: Element<'a, Message> = match &model.command {
         Some(command) => mono(keep_start(command, PATH_BUDGET))
             .style(style::soft)
-            .into(),
-        None => prose("not configured").style(style::muted).into(),
+            .boxed(),
+        None => prose("not configured").style(style::muted).boxed(),
     };
     let folder = keep_end(&home_path::abbreviated(&model.cwd, home), PATH_BUDGET);
     let mut rows = column![
@@ -296,7 +318,7 @@ fn backend<'a>(model: &EnvViewModel, home: Option<&Path>) -> Column<'a, Message>
     ]
     .spacing(ROW_GAP);
     if let Some(pending) = &model.pending {
-        rows = rows.push(prose(pending.clone()).style(style::muted));
+        rows = rows.push(prose(pending.clone()).style(style::muted).boxed());
     }
     card(heading("Backend"), rows)
 }
@@ -334,19 +356,19 @@ fn git_card<'a>(git: &GitCardView, folder: &Path, home: Option<&Path>) -> Elemen
         rows = rows.push(field(expected_label, mono(made).style(style::soft)));
     }
     let now: Element<'a, Message> = match &git.live {
-        LiveGit::NotChecked => prose("not checked").style(style::muted).into(),
+        LiveGit::NotChecked => prose("not checked").style(style::muted).boxed(),
         LiveGit::Checking => prose("checking…")
             .size(theme::SMALL)
             .style(style::dim)
-            .into(),
+            .boxed(),
         LiveGit::Read { head, uncommitted } => {
             mono(format!("{} · {uncommitted} uncommitted", head_label(head)))
                 .style(style::soft)
-                .into()
+                .boxed()
         }
         LiveGit::Failed(reason) => state(format!("git could not read {}: {reason}", path(folder)))
             .style(style::ink(|tokens| tokens.failed.fg))
-            .into(),
+            .boxed(),
     };
     rows = rows.push(field("now", now));
     if let (Some(current), Some(expected)) = (git.branch_drift(), &git.expected) {
@@ -366,7 +388,7 @@ fn git_card<'a>(git: &GitCardView, folder: &Path, home: Option<&Path>) -> Elemen
     container(card(heading("Git"), rows))
         .width(Length::Fill)
         .style(style::card)
-        .into()
+        .boxed()
 }
 
 /// The branch the session was made on and its base, `, fetched` added when the base was
@@ -401,7 +423,7 @@ fn warning<'a>(words: String) -> Element<'a, Message> {
         .size(theme::SMALL)
         .width(Length::Fill)
         .style(style::ink(|tokens| tokens.asks_you.fg))
-        .into()
+        .boxed()
 }
 
 /// The current choice's name, or "default" when the backend offers no such option.
@@ -428,7 +450,7 @@ fn context<'a>(usage: Option<(u64, u64)>) -> Element<'a, Message> {
     container(content.spacing(CONTEXT_GAP).padding(CARD_PADDING))
         .width(Length::Fill)
         .style(style::card)
-        .into()
+        .boxed()
 }
 
 /// The bar across the `Context` card, filled from the left as far as `used` of `size`
@@ -454,7 +476,7 @@ fn usage_bar<'a>(used: u64, size: u64) -> Element<'a, Message> {
         ]
     ]
     .width(Length::Fill);
-    container(bar).id(USAGE_BAR).into()
+    container(bar).id(USAGE_BAR).boxed()
 }
 
 #[cfg(test)]
@@ -468,9 +490,9 @@ mod tests {
 
     use std::fs;
 
+    use crate::test_support::simulator;
     use futures::channel::mpsc;
     use iced::widget::Id;
-    use iced_test::simulator;
     use partitur_core::testing::{
         Call, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, single_claude,
     };
@@ -833,13 +855,13 @@ mod tests {
         let line =
             "pending: work · gpt · agent default · review at_end · applies when its turn ends";
         let mut model = bare_model();
-        let none: Element<'_, Message> = backend(&model, None).into();
+        let none: Element<'_, Message> = backend(&model, None).boxed();
         let mut ui = simulator(none);
         assert!(ui.find(line).is_err());
         drop(ui);
 
         model.pending = Some(line.into());
-        let pending: Element<'_, Message> = backend(&model, None).into();
+        let pending: Element<'_, Message> = backend(&model, None).boxed();
         let mut ui = simulator(pending);
         ui.find(line).unwrap();
     }
@@ -848,7 +870,7 @@ mod tests {
     fn the_folder_is_written_from_the_home_directory_and_keeps_its_end() {
         let mut model = bare_model();
         model.cwd = PathBuf::from("/home/me/shop");
-        let near: Element<'_, Message> = backend(&model, Some(Path::new("/home/me"))).into();
+        let near: Element<'_, Message> = backend(&model, Some(Path::new("/home/me"))).boxed();
         let mut ui = simulator(near);
         ui.find(format!("~{}shop", std::path::MAIN_SEPARATOR).as_str())
             .unwrap();
@@ -856,7 +878,7 @@ mod tests {
 
         model.cwd = PathBuf::from(format!("/home/me/{}/shop", "d".repeat(PATH_BUDGET)));
         model.command = Some(format!("agent {}", "x".repeat(PATH_BUDGET)));
-        let far: Element<'_, Message> = backend(&model, Some(Path::new("/home/me"))).into();
+        let far: Element<'_, Message> = backend(&model, Some(Path::new("/home/me"))).boxed();
         let mut ui = simulator(far);
         let kept = "d".repeat(PATH_BUDGET - "/shop".len());
         ui.find(format!("…{kept}/shop").as_str()).unwrap();

@@ -35,6 +35,7 @@
 
 pub(crate) mod state;
 
+use iced::widget::Widget as _;
 use iced::widget::{
     Column, Row, Space, button, column, container, markdown, row, scrollable, text,
 };
@@ -47,7 +48,7 @@ use partitur_core::{
 use self::state::{self as flow, DocumentState, FlowMessage, FlowState};
 use crate::app::Message;
 use crate::ellipsis::keep_start;
-use crate::prose::{LinkTarget, Prose};
+use crate::prose::{Ink, LinkTarget, Prose};
 use crate::status_pills;
 use crate::theme::{self, Tokens};
 use crate::{badge, breadcrumb, clock, flow_rail, layout, style};
@@ -92,7 +93,7 @@ pub fn view<'a>(
     tokens: &Tokens,
 ) -> Element<'a, Message> {
     let Some(workflow) = &model.workflow else {
-        return Space::new().into();
+        return Space::new().boxed();
     };
     let shown = flow.selected(&model.id, workflow);
     let shown = shown.as_deref();
@@ -109,13 +110,14 @@ pub fn view<'a>(
     page = page.push(
         container(pane(model, workflow, shown, flow, tokens))
             .width(Length::Fill)
-            .height(Length::Fill),
+            .height(Length::Fill)
+            .boxed(),
     );
     let live = model.archived.is_none();
     if let Some(bar) = gate_bar(workflow, approvable, live, tokens) {
         page = page.push(bar);
     }
-    page.into()
+    page.boxed()
 }
 
 /// The row of the documents of `workflow` that no step of its rail opens, each a button
@@ -154,10 +156,10 @@ fn others<'a>(workflow: &WorkflowView, shown: Option<&str>) -> Option<Element<'a
             .padding([4, 10])
             .style(style)
             .on_press(Message::Flow(FlowMessage::Select(key.to_owned())))
-            .into()
+            .boxed()
     });
     let row = Row::with_children(buttons).spacing(8).wrap();
-    Some(layout::framed(row, Padding::ZERO.top(OTHERS_TOP)).into())
+    Some(layout::framed(row, Padding::ZERO.top(OTHERS_TOP)).boxed())
 }
 
 /// The line under a document's title that tells where the document keyed `key` stands in
@@ -183,27 +185,36 @@ fn standing<'a>(
     } else {
         tokens.muted
     };
-    let mut line = Row::new().spacing(14).align_y(Alignment::Center).push(
-        text(label)
-            .size(theme::TINY)
-            .font(theme::UI_MEDIUM)
-            .color(colour),
-    );
+    let mut line = Row::<Element<'_, Message>>::new()
+        .spacing(14)
+        .align_y(Alignment::Center)
+        .push(
+            text(label)
+                .size(theme::TINY)
+                .font(theme::UI_MEDIUM)
+                .color(colour)
+                .boxed(),
+        );
     for each in &block.lines {
         line = line.push(match each {
             OutlineLine::Path(path) => text(keep_start(path, PATH_BUDGET))
                 .size(theme::SMALL)
                 .font(theme::MONO)
-                .color(tokens.text_soft),
-            OutlineLine::Note(note) => text(note.clone()).size(theme::SMALL).color(tokens.muted),
+                .color(tokens.text_soft)
+                .boxed(),
+            OutlineLine::Note(note) => text(note.clone())
+                .size(theme::SMALL)
+                .color(tokens.muted)
+                .boxed(),
             OutlineLine::Timed { text: words, at } => {
                 text(format!("{words} · {}", clock::local_time(*at)))
                     .size(theme::SMALL)
                     .color(tokens.muted)
+                    .boxed()
             }
         });
     }
-    Some(line.into())
+    Some(line.boxed())
 }
 
 /// The document keyed `shown` of the session `model`, scrolling under its header: the one
@@ -217,7 +228,7 @@ fn pane<'a>(
     tokens: &Tokens,
 ) -> Element<'a, Message> {
     let Some(key) = shown else {
-        return Space::new().into();
+        return Space::new().boxed();
     };
     let document = workflow.document(key);
     let label = document.map_or(key, |document| document.label.as_str());
@@ -235,16 +246,17 @@ fn pane<'a>(
                 PANE_PADDING,
             )
             .height(Length::Fill)
-            .into();
+            .boxed();
         };
         let content = column![
             headed(title_text(label.to_owned(), tokens), standing),
             task_list(tasks, tokens)
         ];
         return scrollable(layout::framed(content.spacing(20), PANE_PADDING))
+            .smooth_scroll(false)
             .width(Length::Fill)
             .height(Length::Fill)
-            .into();
+            .boxed();
     };
     let path = flow::absolute(model, reported);
     let state = flow.document(&model.id, key);
@@ -271,16 +283,16 @@ fn pane<'a>(
     ]
     .spacing(12)
     .align_y(Alignment::Center);
-    let mut content = column![headed(header.into(), standing)].spacing(20);
+    let mut content = column![headed(header.boxed(), standing)].spacing(20);
     if let Some(tasks) = tasks {
         content = content.push(task_list(tasks, tokens));
     }
     let note = |words: String| -> Element<'a, Message> {
-        text(words).size(theme::SMALL).color(tokens.muted).into()
+        text(words).size(theme::SMALL).color(tokens.muted).boxed()
     };
     let body = match state {
         None | Some(DocumentState::Loading) => {
-            text(READING).size(theme::SMALL).color(tokens.dim).into()
+            text(READING).size(theme::SMALL).color(tokens.dim).boxed()
         }
         Some(DocumentState::Missing) => note(format!("not found at {}", path.display())),
         Some(DocumentState::Failed(error)) => {
@@ -288,19 +300,21 @@ fn pane<'a>(
         }
         Some(DocumentState::Ready { items, .. }) => {
             let soft = tokens.text_soft;
-            let markdown = markdown::view_with(items, prose(tokens), &Prose::<InDocument>::new());
+            let markdown =
+                markdown::view_with(items, prose(), &Prose::<InDocument>::new(Ink::of(tokens)));
             container(markdown)
                 .style(move |_: &Theme| container::Style {
                     text_color: Some(soft),
                     ..container::Style::default()
                 })
-                .into()
+                .boxed()
         }
     };
     scrollable(layout::framed(content.push(body), PANE_PADDING))
+        .smooth_scroll(false)
         .width(Length::Fill)
         .height(Length::Fill)
-        .into()
+        .boxed()
 }
 
 /// A document's `header` over the line that tells where it `standing`s, when it has one.
@@ -309,7 +323,7 @@ fn headed<'a>(
     standing: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     match standing {
-        Some(standing) => column![header, standing].spacing(8).into(),
+        Some(standing) => column![header, standing].spacing(8).boxed(),
         None => header,
     }
 }
@@ -320,20 +334,21 @@ fn title_text<'a>(title: String, tokens: &Tokens) -> Element<'a, Message> {
         .size(TITLE_SIZE)
         .font(theme::UI_SEMIBOLD)
         .color(tokens.text)
-        .into()
+        .boxed()
 }
 
 /// A document's `tasks`: every task as a row, so a reviewer sees the whole plan, then what
 /// the workflow adds after them.
 fn task_list<'a>(tasks: &TaskList, tokens: &Tokens) -> Element<'a, Message> {
-    let mut section = Column::new().spacing(6).push(
+    let mut section = Column::<Element<'_, Message>>::new().spacing(6).push(
         container(
             text("Tasks")
                 .size(theme::TEXT)
                 .font(theme::UI_SEMIBOLD)
                 .color(tokens.text),
         )
-        .padding(Padding::ZERO.bottom(4)),
+        .padding(Padding::ZERO.bottom(4))
+        .boxed(),
     );
     for task in &tasks.rows {
         section = section.push(task_row(task, tokens));
@@ -345,10 +360,11 @@ fn task_list<'a>(tasks: &TaskList, tokens: &Tokens) -> Element<'a, Message> {
                     .size(theme::SMALL)
                     .color(tokens.muted),
             )
-            .padding([2, 12]),
+            .padding([2, 12])
+            .boxed(),
         );
     }
-    section.into()
+    section.boxed()
 }
 
 /// One task's row: its number, its title with a `done` pill once it is done and, on an
@@ -367,7 +383,12 @@ fn task_row<'a>(task: &TaskRowView, tokens: &Tokens) -> Element<'a, Message> {
         title = title.push(badge::pill("done", |tokens| tokens.done));
     }
     if let Some(worker) = &task.worker {
-        title = title.push(text(worker.clone()).size(theme::SMALL).color(tokens.muted));
+        title = title.push(
+            text(worker.clone())
+                .size(theme::SMALL)
+                .color(tokens.muted)
+                .boxed(),
+        );
     }
     let background = if task.current {
         tokens.selection
@@ -402,7 +423,7 @@ fn task_row<'a>(task: &TaskRowView, tokens: &Tokens) -> Element<'a, Message> {
             .color(border),
         ..container::Style::default()
     })
-    .into()
+    .boxed()
 }
 
 /// The bar under the document while the gate of `workflow` waits: approve (enabled when
@@ -438,7 +459,7 @@ fn gate_bar<'a>(
         .spacing(10)
         .align_y(Alignment::Center);
     if gate.doc.is_some() {
-        bar = bar.push(secondary("Open in editor", Some(FlowMessage::OpenInEditor)));
+        bar = bar.push(secondary("Open in editor", Some(FlowMessage::OpenInEditor)).boxed());
     }
     bar = bar.push(
         container(
@@ -447,16 +468,17 @@ fn gate_bar<'a>(
                 .color(tokens.muted),
         )
         .width(Length::Fill)
-        .padding(Padding::ZERO.left(6)),
+        .padding(Padding::ZERO.left(6))
+        .boxed(),
     );
     let bar = layout::framed(bar, Padding::ZERO.top(12).bottom(12))
         .style(style::fill(|tokens| tokens.panel));
-    Some(column![style::hairline(|tokens| tokens.border), bar].into())
+    Some(column![style::hairline(|tokens| tokens.border), bar].boxed())
 }
 
-/// How a document's Markdown is drawn with `tokens`: as the transcript draws an answer,
+/// How a document's Markdown is drawn: as the transcript draws an answer,
 /// except that its headings stay below the size of the document's title.
-fn prose(tokens: &Tokens) -> markdown::Settings {
+fn prose() -> markdown::Settings {
     let section = Pixels(HEADING_SIZE);
     let text = Pixels(theme::TEXT);
     markdown::Settings {
@@ -466,7 +488,7 @@ fn prose(tokens: &Tokens) -> markdown::Settings {
         h4_size: text,
         h5_size: text,
         h6_size: text,
-        ..style::markdown(tokens)
+        ..style::markdown()
     }
 }
 
@@ -490,8 +512,8 @@ mod tests {
 
     use std::path::PathBuf;
 
+    use crate::test_support::simulator;
     use iced::keyboard::{Key, Modifiers, key};
-    use iced_test::simulator;
     use partitur_core::{
         ModuleEvent, ModuleState, PartiturTool, PlannedTask, SessionId, SuperpowersV7Event,
         SuperpowersV7State, WorkflowStatus,

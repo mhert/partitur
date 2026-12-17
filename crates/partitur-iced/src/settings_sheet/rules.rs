@@ -9,6 +9,7 @@
 //! file has at either setting shows in red under its block. Every control is disabled while
 //! the core does not let the setting be edited.
 
+use iced::widget::Widget as _;
 use iced::widget::{Id, button, checkbox, column, container, row, text, text_input};
 use iced::{Alignment, Element};
 use partitur_core::{App, BackendId, ModelBlock, ProjectId, ProjectKey, Scope, Shift};
@@ -91,7 +92,7 @@ fn heading<'a>(label: &'static str) -> Element<'a, Message> {
     text(label)
         .size(theme::SMALL)
         .font(theme::UI_SEMIBOLD)
-        .into()
+        .boxed()
 }
 
 /// A line of red text.
@@ -99,7 +100,7 @@ fn problem<'a>(message: String) -> Element<'a, Message> {
     text(message)
         .size(theme::SMALL)
         .style(style::ink(|tokens| tokens.failed.fg))
-        .into()
+        .boxed()
 }
 
 /// A checkbox that is `checked`, labelled `label`, found by `id`; it sends `toggle` unless
@@ -111,14 +112,14 @@ fn tick<'a>(label: String, checked: bool, id: Id, toggle: Option<Message>) -> El
         .size(CHECKBOX_SIZE)
         .spacing(CHECKBOX_SPACING)
         .text_size(theme::SMALL);
-    container(tick).id(id).into()
+    container(tick).id(id).boxed()
 }
 
 /// The two blocks: the backends and, below, the models.
-pub(super) fn view<'a>(app: &App, project: &ProjectId, ui: &SettingsUi) -> Element<'a, Message> {
+pub(super) fn view<'a>(app: &App, project: &ProjectId, ui: &'a SettingsUi) -> Element<'a, Message> {
     column![backends(app, project), models(app, project, ui)]
         .spacing(GAP)
-        .into()
+        .boxed()
 }
 
 /// The block of backends proposals may suggest.
@@ -156,23 +157,24 @@ fn backends<'a>(app: &App, project: &ProjectId) -> Element<'a, Message> {
                             .style(style::outlined_button)
                             .on_press_maybe(press),
                     )
-                    .id(shift_id(&backend.entry, shift)),
+                    .id(shift_id(&backend.entry, shift))
+                    .boxed(),
                 );
             }
         }
         if !backend.configured {
             line = line.push(problem(UNCONFIGURED_BACKEND.to_owned()));
         }
-        block = block.push(line);
+        block = block.push(line.boxed());
     }
     if let Some(message) = problem_at(app, project, &Scope::Project, ProjectKey::Backends) {
         block = block.push(problem(message));
     }
-    block.into()
+    block.boxed()
 }
 
 /// The block of models: a sub-block per backend, the ones `config.toml` lacks last.
-fn models<'a>(app: &App, project: &ProjectId, ui: &SettingsUi) -> Element<'a, Message> {
+fn models<'a>(app: &App, project: &ProjectId, ui: &'a SettingsUi) -> Element<'a, Message> {
     let editable = app.project_editable(project, &Scope::Project, ProjectKey::Models);
     let mut block = column![heading("Models")].spacing(10);
     for each in app.project_model_blocks(project) {
@@ -181,7 +183,7 @@ fn models<'a>(app: &App, project: &ProjectId, ui: &SettingsUi) -> Element<'a, Me
     if let Some(message) = problem_at(app, project, &Scope::Project, ProjectKey::Models) {
         block = block.push(problem(message));
     }
-    block.into()
+    block.boxed()
 }
 
 /// The sub-block of `each`: its name, a checkbox per model, a note when there are none to
@@ -191,7 +193,7 @@ fn model_block<'a>(
     project: &ProjectId,
     each: &ModelBlock,
     editable: bool,
-    ui: &SettingsUi,
+    ui: &'a SettingsUi,
 ) -> Element<'a, Message> {
     let mut block = column![
         text(each.name.clone())
@@ -218,20 +220,26 @@ fn model_block<'a>(
         ));
     }
     if !each.configured {
-        return block.into();
+        return block.boxed();
     }
     if each.loading {
-        block = block.push(text("loading…").size(theme::SMALL).style(style::muted));
+        block = block.push(
+            text("loading…")
+                .size(theme::SMALL)
+                .style(style::muted)
+                .boxed(),
+        );
     } else if !each.cached {
         block = block.push(
             text("No models reported yet")
                 .size(theme::SMALL)
-                .style(style::muted),
+                .style(style::muted)
+                .boxed(),
         );
     }
     block
         .push(add_model(project, &each.backend, editable, ui))
-        .into()
+        .boxed()
 }
 
 /// The field that adds a model of `backend` on Enter, with its `Add` button.
@@ -239,7 +247,7 @@ fn add_model<'a>(
     project: &ProjectId,
     backend: &BackendId,
     editable: bool,
-    ui: &SettingsUi,
+    ui: &'a SettingsUi,
 ) -> Element<'a, Message> {
     let typed = ui
         .model_inputs
@@ -271,7 +279,7 @@ fn add_model<'a>(
     row![input, button]
         .spacing(8)
         .align_y(Alignment::Center)
-        .into()
+        .boxed()
 }
 
 #[cfg(test)]

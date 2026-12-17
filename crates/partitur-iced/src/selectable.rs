@@ -14,6 +14,7 @@
 //! draws its share of the selection behind its glyphs. Text drawn by iced's own widgets,
 //! such as labels, buttons and list bullets, is not part of the selection.
 
+use iced::widget::Widget as _;
 use std::any::Any;
 
 use iced::advanced::graphics::text::Paragraph;
@@ -22,13 +23,13 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::mouse::click;
 use iced::advanced::text::{Paragraph as _, Span};
 use iced::advanced::widget::operation::{Operation, Scrollable};
-use iced::advanced::widget::{Id, Tree, tree};
-use iced::advanced::{Clipboard, Shell, Widget, clipboard, overlay, renderer};
+use iced::advanced::widget::{Id, Meta, Tree, tree};
+use iced::advanced::{Shell, Widget, overlay, renderer};
 use iced::keyboard::{self, key};
 use iced::mouse;
 use iced::widget::text::{self, LineHeight, Shaping, Wrapping};
 use iced::{
-    Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
+    Color, Element, Event, Font, Length, Pixels, Point, Rectangle, Renderer, Size, Theme, Vector,
     alignment,
 };
 
@@ -57,9 +58,11 @@ where
 }
 
 /// The region whose selectable [`Text`] shares one selection, around `content`.
-pub fn area<'a, Message: 'a>(content: impl Into<Element<'a, Message>>) -> Area<'a, Message> {
+pub fn area<'a, Message: 'a>(
+    content: impl iced::widget::Widget<Message> + 'a,
+) -> Area<'a, Message> {
     Area {
-        content: content.into(),
+        content: content.boxed(),
         epoch: 0,
         on_selection: None,
     }
@@ -142,6 +145,8 @@ struct State<Link> {
     link_pressed: Option<usize>,
 }
 
+impl<Link, Message> Meta for Text<'_, Link, Message> {}
+
 impl<Link, Message> Widget<Message, Theme, Renderer> for Text<'_, Link, Message>
 where
     Link: Clone + 'static,
@@ -162,22 +167,17 @@ where
         Size::new(self.width, Length::Shrink)
     }
 
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) {
         let state = tree.state.downcast_mut::<State<Link>>();
         let spans = (*self.spans).as_ref();
-        layout::sized(limits, self.width, Length::Shrink, |limits| {
-            let bounds = limits.max();
+        tree.size = layout::sized(limits, self.width, Length::Shrink, |limits| {
+            let bounds = limits.max;
             let size = self
                 .size
-                .unwrap_or_else(|| iced::advanced::text::Renderer::default_size(renderer));
+                .unwrap_or_else(|| iced::advanced::text::Renderer::text_size(renderer));
             let font = self
                 .font
-                .unwrap_or_else(|| iced::advanced::text::Renderer::default_font(renderer));
+                .unwrap_or_else(|| iced::advanced::text::Renderer::font(renderer));
             let shape = iced::advanced::Text {
                 content: (),
                 bounds,
@@ -188,6 +188,8 @@ where
                 align_y: alignment::Vertical::Top,
                 shaping: Shaping::Advanced,
                 wrapping: Wrapping::default(),
+                ellipsis: text::Ellipsis::default(),
+                hint_factor: renderer::Renderer::hint_factor(renderer),
             };
             if state.spans.as_slice() == spans {
                 match state.leaf.paragraph.compare(shape) {
@@ -204,7 +206,7 @@ where
                 state.spans = spans.iter().cloned().map(Span::to_static).collect();
             }
             state.leaf.paragraph.min_bounds()
-        })
+        });
     }
 
     fn draw(
@@ -213,7 +215,7 @@ where
         renderer: &mut Renderer,
         theme: &Theme,
         defaults: &renderer::Style,
-        layout: Layout<'_>,
+        layout: Layout,
         _cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
@@ -248,6 +250,7 @@ where
             bounds,
             &state.leaf.paragraph,
             style,
+            Color::TRANSPARENT,
             viewport,
         );
     }
@@ -256,10 +259,9 @@ where
         &mut self,
         tree: &mut Tree,
         event: &Event,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         _renderer: &Renderer,
-        _clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         _viewport: &Rectangle,
     ) {
@@ -301,7 +303,7 @@ where
     fn mouse_interaction(
         &self,
         _tree: &Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         _viewport: &Rectangle,
         _renderer: &Renderer,
@@ -318,17 +320,18 @@ where
     fn operate(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
+        _viewport: &Rectangle,
         _renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
         // Like iced's plain text, the leaf tells what it says, so it can be found by it.
-        let said: String = (*self.spans)
+        let mut said: String = (*self.spans)
             .as_ref()
             .iter()
             .map(|span| span.text.as_ref())
             .collect();
-        operation.text(None, layout.bounds(), &said);
+        operation.text(None, layout.bounds(), &mut said);
         let state = tree.state.downcast_mut::<State<Link>>();
         operation.custom(None, layout.bounds(), &mut state.leaf);
     }
@@ -372,7 +375,7 @@ impl<Link, Message> Text<'_, Link, Message> {
             let size = span
                 .size
                 .or(self.size)
-                .unwrap_or_else(|| iced::advanced::text::Renderer::default_size(renderer));
+                .unwrap_or_else(|| iced::advanced::text::Renderer::text_size(renderer));
             let line_height = span
                 .line_height
                 .unwrap_or(self.line_height)
@@ -411,7 +414,7 @@ where
     Message: 'a,
 {
     fn from(text: Text<'a, Link, Message>) -> Self {
-        Element::new(text)
+        text.boxed()
     }
 }
 
@@ -420,12 +423,13 @@ where
 fn highlights(buffer: &Buffer, start: Cursor, end: Cursor) -> Vec<Rectangle> {
     buffer
         .layout_runs()
-        .filter_map(|run| {
-            let (x, width) = run.highlight(start, end)?;
-            Some(Rectangle::new(
-                Point::new(x, run.line_top),
-                Size::new(width, run.line_height),
-            ))
+        .flat_map(|run| {
+            run.highlight(start, end).map(move |(x, width)| {
+                Rectangle::new(
+                    Point::new(x, run.line_top),
+                    Size::new(width, run.line_height),
+                )
+            })
         })
         .collect()
 }
@@ -519,11 +523,10 @@ impl Selection {
 
 impl<Message> Area<'_, Message> {
     /// Every leaf of the content in reading order.
-    fn leaves(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &Renderer) -> Vec<Found> {
+    fn leaves(&mut self, tree: &mut Tree, layout: Layout, renderer: &Renderer) -> Vec<Found> {
         let mut collect = Collect::default();
         self.content
-            .as_widget_mut()
-            .operate(tree, layout, renderer, &mut collect);
+            .operate(tree, layout, &Rectangle::INFINITE, renderer, &mut collect);
         collect.found
     }
 
@@ -544,16 +547,17 @@ impl<Message> Area<'_, Message> {
     fn assign(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         renderer: &Renderer,
         range: Option<(Mark, Mark)>,
     ) {
         let mut assign = Assign { range, next: 0 };
         self.content
-            .as_widget_mut()
-            .operate(tree, layout, renderer, &mut assign);
+            .operate(tree, layout, &Rectangle::INFINITE, renderer, &mut assign);
     }
 }
+
+impl<Message> Meta for Area<'_, Message> {}
 
 impl<Message> Widget<Message, Theme, Renderer> for Area<'_, Message> {
     fn tag(&self) -> tree::Tag {
@@ -564,11 +568,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Area<'_, Message> {
         tree::State::new(Selection::default())
     }
 
-    fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(&self.content)]
-    }
-
-    fn diff(&self, tree: &mut Tree) {
+    fn diff(&mut self, tree: &mut Tree) {
         let selection = tree.state.downcast_mut::<Selection>();
         if selection.epoch != self.epoch {
             *selection = Selection {
@@ -577,39 +577,30 @@ impl<Message> Widget<Message, Theme, Renderer> for Area<'_, Message> {
                 ..Selection::default()
             };
         }
-        tree.diff_children(std::slice::from_ref(&self.content));
+        tree.diff_children(std::slice::from_mut(&mut self.content));
     }
 
     fn size(&self) -> Size<Length> {
-        self.content.as_widget().size()
+        self.content.size()
     }
 
-    fn size_hint(&self) -> Size<Length> {
-        self.content.as_widget().size_hint()
-    }
-
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
+    fn layout(&mut self, tree: &mut Tree, renderer: &Renderer, limits: &layout::Limits) {
         let Some(content) = tree.children.first_mut() else {
-            return layout::Node::default();
+            tree.size = Size::ZERO;
+            return;
         };
-        let node = self
-            .content
-            .as_widget_mut()
-            .layout(content, renderer, limits);
+        self.content.layout(content, renderer, limits);
+        content.translation = Vector::ZERO;
+        let size = content.size;
+        tree.size = size;
         // Leaves keep their state by position, so changed content may have moved a share
         // to another leaf: hand them out again.
         let range = tree.state.downcast_ref::<Selection>().range();
         if range.is_some()
             && let Some(content) = tree.children.first_mut()
         {
-            self.assign(content, Layout::new(&node), renderer, range);
+            self.assign(content, Layout::new(size), renderer, range);
         }
-        node
     }
 
     fn draw(
@@ -618,13 +609,12 @@ impl<Message> Widget<Message, Theme, Renderer> for Area<'_, Message> {
         renderer: &mut Renderer,
         theme: &Theme,
         style: &renderer::Style,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
         if let Some(content) = tree.children.first() {
             self.content
-                .as_widget()
                 .draw(content, renderer, theme, style, layout, cursor, viewport);
         }
     }
@@ -632,14 +622,14 @@ impl<Message> Widget<Message, Theme, Renderer> for Area<'_, Message> {
     fn operate(
         &mut self,
         tree: &mut Tree,
-        layout: Layout<'_>,
+        layout: Layout,
+        viewport: &Rectangle,
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
         if let Some(content) = tree.children.first_mut() {
             self.content
-                .as_widget_mut()
-                .operate(content, layout, renderer, operation);
+                .operate(content, layout, viewport, renderer, operation);
         }
     }
 
@@ -647,19 +637,17 @@ impl<Message> Widget<Message, Theme, Renderer> for Area<'_, Message> {
         &mut self,
         tree: &mut Tree,
         event: &Event,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) {
         let Some(content) = tree.children.first_mut() else {
             return;
         };
-        self.content.as_widget_mut().update(
-            content, event, layout, cursor, renderer, clipboard, shell, viewport,
-        );
+        self.content
+            .update(content, event, layout, cursor, renderer, shell, viewport);
         let selection = tree.state.downcast_mut::<Selection>();
         let before = selection.range();
         match event {
@@ -731,7 +719,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Area<'_, Message> {
                     && let Some(range) = before
                 {
                     let leaves = self.leaves(content, layout, renderer);
-                    clipboard.write(clipboard::Kind::Standard, copied(&leaves, range));
+                    shell.write_clipboard(copied(&leaves, range));
                     shell.capture_event();
                 }
             }
@@ -751,7 +739,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Area<'_, Message> {
     fn mouse_interaction(
         &self,
         tree: &Tree,
-        layout: Layout<'_>,
+        layout: Layout,
         cursor: mouse::Cursor,
         viewport: &Rectangle,
         renderer: &Renderer,
@@ -763,7 +751,6 @@ impl<Message> Widget<Message, Theme, Renderer> for Area<'_, Message> {
             .first()
             .map_or(mouse::Interaction::None, |content| {
                 self.content
-                    .as_widget()
                     .mouse_interaction(content, layout, cursor, viewport, renderer)
             })
     }
@@ -771,21 +758,23 @@ impl<Message> Widget<Message, Theme, Renderer> for Area<'_, Message> {
     fn overlay<'b>(
         &'b mut self,
         tree: &'b mut Tree,
-        layout: Layout<'b>,
+        layout: Layout,
         renderer: &Renderer,
         viewport: &Rectangle,
         translation: Vector,
-    ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        let content = tree.children.first_mut()?;
+        window: Size,
+    ) -> Vec<overlay::Element<'b, Message, Theme, Renderer>> {
+        let Some(content) = tree.children.first_mut() else {
+            return Vec::new();
+        };
         self.content
-            .as_widget_mut()
-            .overlay(content, layout, renderer, viewport, translation)
+            .overlay(content, layout, renderer, viewport, translation, window)
     }
 }
 
 impl<'a, Message: 'a> From<Area<'a, Message>> for Element<'a, Message> {
     fn from(area: Area<'a, Message>) -> Self {
-        Element::new(area)
+        area.boxed()
     }
 }
 
@@ -818,7 +807,7 @@ impl Operation for Collect {
         &mut self,
         _id: Option<&Id>,
         _bounds: Rectangle,
-        _content_bounds: Rectangle,
+        _content: Size,
         translation: Vector,
         _state: &mut dyn Scrollable,
     ) {
@@ -1058,6 +1047,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
     use super::*;
+    use iced::advanced::widget::operation::Animation;
 
     fn mark(leaf: usize, line: usize, index: usize) -> Mark {
         Mark { leaf, line, index }
@@ -1224,15 +1214,30 @@ mod tests {
     struct Unscrolled;
 
     impl Scrollable for Unscrolled {
-        fn snap_to(&mut self, _offset: iced::widget::scrollable::RelativeOffset<Option<f32>>) {}
+        fn snap_to(
+            &mut self,
+            _offset: iced::widget::scrollable::RelativeOffset<Option<f32>>,
+            _animation: Animation,
+            _bounds: Rectangle,
+            _content: Size,
+        ) {
+        }
 
-        fn scroll_to(&mut self, _offset: iced::widget::scrollable::AbsoluteOffset<Option<f32>>) {}
+        fn scroll_to(
+            &mut self,
+            _offset: iced::widget::scrollable::AbsoluteOffset<Option<f32>>,
+            _animation: Animation,
+            _bounds: Rectangle,
+            _content: Size,
+        ) {
+        }
 
         fn scroll_by(
             &mut self,
             _offset: iced::widget::scrollable::AbsoluteOffset,
+            _animation: Animation,
             _bounds: Rectangle,
-            _content_bounds: Rectangle,
+            _content: Size,
         ) {
         }
     }
@@ -1244,7 +1249,7 @@ mod tests {
         collect.scrollable(
             None,
             Rectangle::default(),
-            Rectangle::default(),
+            Size::ZERO,
             Vector::new(50.0, 0.0),
             &mut Unscrolled,
         );
@@ -1284,18 +1289,9 @@ mod tests {
             Selecting(bool),
         }
 
+        /// The texts the interface asked to write to the clipboard, in order.
         #[derive(Default)]
         struct Recorded(Vec<String>);
-
-        impl Clipboard for Recorded {
-            fn read(&self, _kind: clipboard::Kind) -> Option<String> {
-                None
-            }
-
-            fn write(&mut self, _kind: clipboard::Kind, contents: String) {
-                self.0.push(contents);
-            }
-        }
 
         struct Harness<'a> {
             ui: UserInterface<'a, Probe, Theme, Renderer>,
@@ -1305,11 +1301,13 @@ mod tests {
         }
 
         impl<'a> Harness<'a> {
-            fn new(content: impl Into<Element<'a, Probe>>) -> Self {
-                let mut renderer = iced_test::futures::futures::executor::block_on(
-                    <Renderer as Headless>::new(Font::DEFAULT, Pixels(16.0), None),
-                )
-                .expect("a headless renderer");
+            fn new(content: impl iced::widget::Widget<Probe> + 'a) -> Self {
+                let mut renderer =
+                    iced_test::futures::futures::executor::block_on(<Renderer as Headless>::new(
+                        iced::advanced::renderer::Settings::default(),
+                        None,
+                    ))
+                    .expect("a headless renderer");
                 let ui = UserInterface::build(
                     content,
                     Size::new(400.0, 300.0),
@@ -1325,13 +1323,24 @@ mod tests {
             }
 
             fn send(&mut self, at: Point, event: Event) -> user_interface::State {
-                let (state, _) = self.ui.update(
+                let (state, _) = crate::test_support::update_ui(
+                    &mut self.ui,
                     &[event],
                     mouse::Cursor::Available(at),
                     &mut self.renderer,
-                    &mut self.clipboard,
                     &mut self.messages,
                 );
+                if let user_interface::State::Updated {
+                    clipboard:
+                        iced::advanced::clipboard::Clipboard {
+                            write: Some(iced::advanced::clipboard::Content::Text(text)),
+                            ..
+                        },
+                    ..
+                } = &state
+                {
+                    self.clipboard.0.push(text.clone());
+                }
                 state
             }
 
@@ -1377,7 +1386,7 @@ mod tests {
 
             /// The interface built anew from `content`, keeping the widgets' state the way
             /// iced does between two views.
-            fn rebuild(self, content: impl Into<Element<'a, Probe>>) -> Self {
+            fn rebuild(self, content: impl iced::widget::Widget<Probe> + 'a) -> Self {
                 let Self {
                     ui,
                     mut renderer,

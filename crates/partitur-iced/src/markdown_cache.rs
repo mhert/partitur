@@ -290,7 +290,8 @@ mod tests {
         let [markdown::Item::Paragraph(text)] = items else {
             panic!("expected one paragraph, got {items:?}");
         };
-        text.spans(style::markdown(&theme::DARK).style)
+        crate::prose::Ink(&theme::DARK)
+            .spans(text, style::markdown())
             .iter()
             .map(|span| span.text.as_ref())
             .collect()
@@ -305,7 +306,8 @@ mod tests {
                 _ => None,
             })
             .flat_map(|text| {
-                text.spans(style::markdown(&theme::DARK).style)
+                crate::prose::Ink(&theme::DARK)
+                    .spans(text, style::markdown())
                     .iter()
                     .filter_map(|span| span.link.clone())
                     .collect::<Vec<_>>()
@@ -319,7 +321,8 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 markdown::Item::Paragraph(text) => Some(
-                    text.spans(style::markdown(&theme::DARK).style)
+                    crate::prose::Ink(&theme::DARK)
+                        .spans(text, style::markdown())
                         .iter()
                         .map(|span| span.text.as_ref())
                         .collect(),

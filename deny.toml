@@ -27,3 +27,9 @@ multiple-versions = "warn"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# iced is built from its master branch, which pins a cosmic-text fork and cryoglyph by revision.
+allow-git = [
+    "https://github.com/iced-rs/iced.git",
+    "https://github.com/iced-rs/cryoglyph.git",
+    "https://github.com/hecrj/cosmic-text.git",
+]

@@ -15,7 +15,8 @@
 //! closed: `answered: <text>`, `answered by orchestrator: <text>` when the session's
 //! orchestrator answered for the user, `cancelled` or `replaced by a newer question`.
 
-use iced::widget::{Column, button, column, container, operation, row, space, text, text_input};
+use iced::widget::Widget as _;
+use iced::widget::{button, column, container, operation, row, space, text, text_input};
 use iced::{Alignment, Border, Element, Length, Task, Theme};
 use partitur_core::{
     Decider, Entry, Question, QuestionId, QuestionOutcome, SessionId, SessionViewModel,
@@ -179,7 +180,7 @@ pub(crate) fn card<'a>(
     model: &SessionViewModel<'_>,
     id: &QuestionId,
     question: &'a Question,
-    other: &str,
+    other: &'a str,
 ) -> Element<'a, Message> {
     let running = model.running();
     let header = row![
@@ -207,12 +208,17 @@ pub(crate) fn card<'a>(
                     option.description.as_deref(),
                     pick,
                 ))
-                .id(widget(id, &format!("option-{index}"))),
+                .id(widget(id, &format!("option-{index}")))
+                .boxed(),
             );
     }
     card = card
         .push(style::hairline(|tokens| tokens.border_soft))
-        .push(container(answer_row(id, other, running)).padding(PADDING));
+        .push(
+            container(answer_row(id, other, running))
+                .padding(PADDING)
+                .boxed(),
+        );
     container(card)
         .padding(1)
         .width(Length::Fill)
@@ -228,7 +234,7 @@ pub(crate) fn card<'a>(
                 ..container::Style::default()
             }
         })
-        .into()
+        .boxed()
 }
 
 /// The row of the option at `index`: its key, its `label` and its `description`, all
@@ -240,24 +246,37 @@ fn option_row<'a>(
     on_press: Option<Message>,
 ) -> Element<'a, Message> {
     let enabled = on_press.is_some();
-    let mut words = Column::new().spacing(2).width(Length::Fill);
-    words = words.push(text(label).font(theme::UI_MEDIUM).line_height(LINE).style(
-        move |theme: &Theme| {
-            if enabled {
-                style::ink(|tokens| tokens.text)(theme)
-            } else {
-                style::muted(theme)
-            }
-        },
-    ));
+    let mut words = iced::widget::Column::<Element<'_, Message>>::new()
+        .spacing(2)
+        .width(Length::Fill);
+    words = words.push(
+        text(label)
+            .font(theme::UI_MEDIUM)
+            .line_height(LINE)
+            .style(move |theme: &Theme| {
+                if enabled {
+                    style::ink(|tokens| tokens.text)(theme)
+                } else {
+                    style::muted(theme)
+                }
+            })
+            .boxed(),
+    );
     if let Some(description) = description {
-        words = words.push(text(description).line_height(LINE).style(style::soft));
+        words = words.push(
+            text(description)
+                .line_height(LINE)
+                .style(style::soft)
+                .boxed(),
+        );
     }
-    let mut line = row![].spacing(12).align_y(Alignment::Start);
+    let mut line = iced::widget::Row::<Element<'_, Message>>::new()
+        .spacing(12)
+        .align_y(Alignment::Start);
     if let Some(key) = KEYS.get(index) {
-        line = line.push(container(badge::key_cap(*key)).padding([2, 0]));
+        line = line.push(container(badge::key_cap(*key)).padding([2, 0]).boxed());
     }
-    button(line.push(words))
+    button(line.push(words.boxed()))
         .padding(PADDING)
         .width(Length::Fill)
         .style(|theme: &Theme, status| {
@@ -270,12 +289,12 @@ fn option_row<'a>(
             }
         })
         .on_press_maybe(on_press)
-        .into()
+        .boxed()
 }
 
 /// The last row of the card: the `Other` field holding `other` with `Send`, and `Cancel`.
 /// While the session is `running`, Send and Enter in the field send nothing.
-fn answer_row<'a>(id: &QuestionId, other: &str, running: bool) -> Element<'a, Message> {
+fn answer_row<'a>(id: &QuestionId, other: &'a str, running: bool) -> Element<'a, Message> {
     let on_input = id.clone();
     let send =
         (!running && !other.trim().is_empty()).then(|| message(id, QuestionMessage::SendOther));
@@ -301,7 +320,7 @@ fn answer_row<'a>(id: &QuestionId, other: &str, running: bool) -> Element<'a, Me
     ]
     .spacing(10)
     .align_y(Alignment::Center)
-    .into()
+    .boxed()
 }
 
 /// The dimmed card of a closed `question`: its header with how it was closed, `outcome`, and
@@ -351,7 +370,7 @@ pub(crate) fn closed<'a>(
                 ..container::Style::default()
             }
         })
-        .into()
+        .boxed()
 }
 
 /// The id of the widget `name` on the card of the question `id`.
@@ -373,10 +392,10 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use crate::test_support::simulator;
     use iced::keyboard::{self, Key, Modifiers, key};
     use iced::widget::Id;
     use iced::{Event, event, window};
-    use iced_test::simulator;
     use partitur_core::testing::Call;
     use partitur_core::{
         Decider, Entry, PartiturTool, PromptContent, Question, QuestionId, QuestionOption,

@@ -12,16 +12,16 @@
 //! side's. A hunk that starts inside a block comment or a string over several lines is
 //! coloured wrongly until that ends.
 //!
-//! The colours are those of a built-in theme of the highlighter, `InspiredGitHub` in the light
-//! theme and `Base16Eighties` in the dark one. A colour that is too faint on one of the
-//! surfaces a diff line can have, as the themes' comment greys are, is moved towards the
-//! plain text colour until it is readable ([`theme::code_color`]).
+//! The highlighter names the kind of each stretch of code (a keyword, a string, a comment and
+//! so on), and [`theme::syntax`] gives each kind its colour from the tokens of the light or
+//! the dark theme. A colour that is too faint on one of the surfaces a diff line can have is
+//! moved towards the plain text colour until it is readable ([`theme::code_color`]).
 
 use std::ops::Range;
 use std::path::Path;
 
 use iced::Color;
-use iced::highlighter::{Settings, Stream, Theme};
+use iced::highlighter::{Settings, Stream};
 use iced::theme::Mode;
 use partitur_core::{Diff, DiffLine, FileDiff, Hunk, LineKind};
 
@@ -69,21 +69,13 @@ pub(crate) fn code(line: &DiffLine) -> String {
 /// The colours of `diff` in the dark theme when `dark`, else in the light one. A file that
 /// `skipped` marks, as one that is folded, gets none.
 pub(crate) fn highlight(diff: &Diff, skipped: &[bool], dark: bool) -> Highlights {
-    let (mode, theme) = if dark {
-        (Mode::Dark, Theme::Base16Eighties)
-    } else {
-        (Mode::Light, Theme::InspiredGitHub)
-    };
-    let tokens = theme::tokens_for(mode);
+    let tokens = theme::tokens_for(if dark { Mode::Dark } else { Mode::Light });
     let files = diff.files.iter().enumerate().map(|(index, file)| {
         let skipped = skipped.get(index).copied().unwrap_or(false);
         if skipped || file.binary {
             return Vec::new();
         }
-        let settings = Settings {
-            theme,
-            token: token(file),
-        };
+        let settings = Settings { token: token(file) };
         file.hunks
             .iter()
             .map(|hunk| hunk_spans(hunk, &settings, tokens))
@@ -123,16 +115,15 @@ fn hunk_spans(hunk: &Hunk, settings: &Settings, tokens: &Tokens) -> Vec<Spans> {
         .collect()
 }
 
-/// Reads `code` as the next line of `stream` and returns its spans: those the theme gives a
-/// colour, made readable under `tokens`, neighbours of one colour as one.
+/// Reads `code` as the next line of `stream` and returns its spans: those whose kind has a
+/// colour under `tokens`, neighbours of one colour as one.
 fn read(stream: &mut Stream, code: &str, tokens: &Tokens) -> Spans {
     let mut spans: Spans = Vec::new();
-    for (range, highlight) in stream.highlight_line(code) {
+    for (range, kind) in stream.parse_line(code) {
         let range = range.start..range.end.min(code.len());
-        let Some(color) = highlight.color() else {
+        let Some(color) = theme::syntax(kind, tokens) else {
             continue;
         };
-        let color = theme::code_color(color, tokens);
         if range.is_empty()
             || !code.is_char_boundary(range.start)
             || !code.is_char_boundary(range.end)

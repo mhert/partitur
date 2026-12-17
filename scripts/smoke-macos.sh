@@ -22,7 +22,7 @@
 #
 # Written for macOS's own /bin/sh and BSD tools. macOS has no `timeout`, so the run is started
 # in the background and killed after 100 s: the engine may probe its sandbox on two starts of
-# up to 40 s each, besides the window. It draws in software (ICED_BACKEND=tiny-skia): the
+# up to 40 s each, besides the window. It draws in software (ICED_BACKEND=vello-cpu): the
 # machines this runs on have no usable GPU.
 set -eu
 
@@ -113,7 +113,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 
 # Debug logging so a failed start says where it stopped.
-RUST_LOG=partitur=debug ICED_BACKEND=tiny-skia "$bin" --smoke </dev/null 2>"$log" &
+RUST_LOG=partitur=debug ICED_BACKEND=vello-cpu "$bin" --smoke </dev/null 2>"$log" &
 pid=$!
 
 # A tenth of a second per round, 1000 rounds: 100 s, for two probing starts of the widget engine

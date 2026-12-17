@@ -21,8 +21,7 @@ rfd.workspace = true
 arboard.workspace = true
 # Saves a pasted image as a PNG.
 image.workspace = true
-# Parses an agent's SVG off the update loop and writes it back without the files it names;
-# the version iced uses.
+# Parses an agent's SVG off the update loop and writes it back without the files it names.
 usvg.workspace = true
 open.workspace = true
 # Formats times in the user's local time zone.
@@ -30,8 +29,8 @@ jiff.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Hands a notification click's activation token to winit, so the window comes to the front on
-# Wayland; the version iced uses, which the workspace patches (vendor/README.md).
-winit = { version = "0.30", default-features = false, features = ["wayland"] }
+# Wayland; iced's fork at the revision iced uses, which the workspace patches (vendor/README.md).
+winit = { git = "https://github.com/iced-rs/winit.git", rev = "48116469f15d3bc52b5e56bb516694be8882870d", default-features = false, features = ["wayland"] }
 
 [dev-dependencies]
 iced_test.workspace = true

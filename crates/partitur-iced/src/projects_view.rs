@@ -64,6 +64,7 @@
 //! it marks none of the sessions above it, and neither `N gates waiting`, `asks you` nor `G`
 //! counts it.
 
+use iced::widget::Widget as _;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -305,15 +306,17 @@ pub enum ProjectsMessage {
 ///
 /// The element owns what it shows, so it does not borrow `tree`, which the caller builds
 /// afresh for every frame.
-pub fn view<'a>(tree: &TreeModel, state: &ProjectsState, now: u64) -> Element<'a, Message> {
+pub fn view<'a>(tree: &TreeModel, state: &'a ProjectsState, now: u64) -> Element<'a, Message> {
     let home = std::env::home_dir();
-    let mut content = Column::new()
+    let mut content = Column::<Element<'_, Message>>::new()
         .spacing(PROJECT_GAP)
-        .width(Length::Fill)
-        .max_width(CONTENT_WIDTH);
+        .width(Length::Fill.max(CONTENT_WIDTH));
     if tree.projects.is_empty() && tree.opening.is_empty() {
-        content = content
-            .push(container(text("No projects open").style(style::muted)).padding([0.0, BLEED]));
+        content = content.push(
+            container(text("No projects open").style(style::muted))
+                .padding([0.0, BLEED])
+                .boxed(),
+        );
     }
     for project in &tree.projects {
         content = content.push(project_section(project, state, home.as_deref(), now));
@@ -328,10 +331,13 @@ pub fn view<'a>(tree: &TreeModel, state: &ProjectsState, now: u64) -> Element<'a
         .center_x(Length::Fill)
         .padding([TREE_MARGIN_Y, TREE_MARGIN_X]);
     column![
-        scrollable(centred).width(Length::Fill).height(Length::Fill),
+        scrollable(centred)
+            .smooth_scroll(false)
+            .width(Length::Fill)
+            .height(Length::Fill),
         status_line(tree),
     ]
-    .into()
+    .boxed()
 }
 
 /// Applies `message` to the Projects tab and returns the follow-up work.
@@ -748,7 +754,7 @@ fn start_rename(
     projects.renaming = Some((session, title));
     Task::batch([
         iced::widget::operation::focus(field.clone()),
-        iced::widget::operation::select_all(field),
+        iced::widget::operation::text_input::select_all(field),
     ])
 }
 
@@ -799,7 +805,7 @@ fn step_cell<'a>(session: &SessionNode, highlighted: bool) -> Element<'a, Messag
     let (dot, label): (Ink, String) = match &session.step {
         _ if session.review_waiting => (|tokens| tokens.asks_you.fg, REVIEW_LABEL.to_owned()),
         Some(step) => (step_dot(step, session.status), step.label.clone()),
-        None => return Space::new().into(),
+        None => return Space::new().boxed(),
     };
     // The weaker muted colour is too faint on the selection colour.
     let label_ink: Ink = if highlighted {
@@ -823,7 +829,7 @@ fn step_cell<'a>(session: &SessionNode, highlighted: bool) -> Element<'a, Messag
     ]
     .spacing(6)
     .align_y(Alignment::Center)
-    .into()
+    .boxed()
 }
 
 /// The colour of the dot of `step` for a session at `status`: amber while a gate waits for
@@ -844,16 +850,16 @@ fn step_dot(step: &StepCell, status: Status) -> Ink {
 /// archived sessions under it while they are shown.
 fn project_section<'a>(
     project: &ProjectNode,
-    state: &ProjectsState,
+    state: &'a ProjectsState,
     home: Option<&Path>,
     now: u64,
 ) -> Element<'a, Message> {
     let hovered = state.hovered_project.as_ref() == Some(&project.id);
-    let mut section = Column::new()
+    let mut section = Column::<Element<'_, Message>>::new()
         .spacing(ROW_GAP)
         .push(project_header(project, hovered, home));
     if project.fold == Fold::Folded {
-        return section.into();
+        return section.boxed();
     }
     for session in &project.sessions {
         section = push_session(section, session, 0, state, now);
@@ -868,7 +874,7 @@ fn project_section<'a>(
             }
         }
     }
-    section.into()
+    section.boxed()
 }
 
 /// The project's header, found by `project-<id>`: the chevron that folds and opens the
@@ -894,7 +900,12 @@ fn project_header<'a>(
         facts = facts.push(mono(file.clone()));
     }
     if project.cleaning {
-        facts = facts.push(text("cleaning up…").size(theme::SMALL).style(style::dim));
+        facts = facts.push(
+            text("cleaning up…")
+                .size(theme::SMALL)
+                .style(style::dim)
+                .boxed(),
+        );
     }
     let toggle = button(
         container(icon(fold_icon(project.fold), |tokens| tokens.muted)).center(Length::Fill),
@@ -925,7 +936,11 @@ fn project_header<'a>(
             .on_press(Message::Settings(SettingsMessage::OpenProject(
                 project.id.clone(),
             )));
-        line = line.push(container(gear).id(format!("settings-{}", project.id)));
+        line = line.push(
+            container(gear)
+                .id(format!("settings-{}", project.id))
+                .boxed(),
+        );
         let close = button(icon(Icon::Close, |tokens| tokens.muted))
             .padding(CLOSE_PADDING)
             .width(CLOSE_SIZE)
@@ -934,7 +949,7 @@ fn project_header<'a>(
             .on_press(Message::Projects(ProjectsMessage::Close(
                 project.id.clone(),
             )));
-        line = line.push(container(close).id(format!("close-{}", project.id)));
+        line = line.push(container(close).id(format!("close-{}", project.id)).boxed());
     }
     let header = container(line)
         .height(HEADER_HEIGHT)
@@ -957,7 +972,7 @@ fn project_header<'a>(
         .on_exit(Message::Projects(ProjectsMessage::UnhoverProject(
             project.id.clone(),
         )))
-        .into()
+        .boxed()
 }
 
 /// The header of a folder being opened as a project, found by `opening-<folder>`: in a
@@ -984,7 +999,7 @@ fn opening_header<'a>(opening: &OpeningNode, home: Option<&Path>) -> Element<'a,
             .padding(Padding::ZERO.left(BLEED - SLOT_REACH)),
     )
     .id(format!("opening-{}", opening.folder.display()))
-    .into()
+    .boxed()
 }
 
 /// What a folder being opened says until it is ready.
@@ -1020,12 +1035,12 @@ fn repository_count(count: usize) -> String {
 /// Adds the row of `session`, `depth` levels below the top-level sessions, and under it the
 /// rows of the sessions spawned from it while it is expanded, else the row that sums them up.
 fn push_session<'a>(
-    mut section: Column<'a, Message>,
+    mut section: Column<Element<'a, Message>>,
     session: &SessionNode,
     depth: u16,
-    state: &ProjectsState,
+    state: &'a ProjectsState,
     now: u64,
-) -> Column<'a, Message> {
+) -> Column<Element<'a, Message>> {
     section = section.push(session_row(session, depth, state, now));
     if session.children.is_empty() {
         return section;
@@ -1048,7 +1063,7 @@ fn push_session<'a>(
 fn session_row<'a>(
     session: &SessionNode,
     depth: u16,
-    state: &ProjectsState,
+    state: &'a ProjectsState,
     now: u64,
 ) -> Element<'a, Message> {
     let highlighted = state.cursor.as_ref() == Some(&session.id);
@@ -1064,8 +1079,8 @@ fn session_row<'a>(
             .font(theme::MONO)
             .size(theme::SMALL)
             .style(style::ink(muted_ink))
-            .into(),
-        _ => Space::new().into(),
+            .boxed(),
+        _ => Space::new().boxed(),
     };
     let activity = text(age_label(now, session.active_at))
         .size(theme::SMALL)
@@ -1090,7 +1105,7 @@ fn session_row<'a>(
         format!("session-{}", session.id),
         f32::from(depth) * LEVEL_INDENT,
         chevron(session, muted_ink),
-        line.into(),
+        line.boxed(),
         highlighted,
         Message::SelectSession(session.id.clone()),
     );
@@ -1101,7 +1116,7 @@ fn session_row<'a>(
         .on_exit(Message::Projects(ProjectsMessage::Unhover(
             session.id.clone(),
         )))
-        .into()
+        .boxed()
 }
 
 /// Whether a session in `status` has a context worth showing: it runs, waits for the user or
@@ -1120,7 +1135,7 @@ fn is_live(status: Status) -> bool {
 fn title_cell<'a>(
     session: &SessionNode,
     depth: u16,
-    state: &ProjectsState,
+    state: &'a ProjectsState,
     highlighted: bool,
     shows_strip: bool,
 ) -> Element<'a, Message> {
@@ -1160,7 +1175,7 @@ fn title_cell<'a>(
         text(session.scope_label.clone())
             .style(style::ink(ink))
             .wrapping(Wrapping::None)
-            .into()
+            .boxed()
     });
     let (first, second) = if leads_with_repository {
         (repository, Some(title))
@@ -1168,7 +1183,9 @@ fn title_cell<'a>(
         (Some(title), repository)
     };
     // The skill chip sits closer to what follows it than the parts of the row do.
-    let mut lead = Row::new().spacing(SKILL_GAP).align_y(Alignment::Center);
+    let mut lead = Row::<Element<'_, Message>>::new()
+        .spacing(SKILL_GAP)
+        .align_y(Alignment::Center);
     if session.unread {
         lead = lead.push(unread_dot(format!("unread-{}", session.id)));
     }
@@ -1178,11 +1195,14 @@ fn title_cell<'a>(
                 .font(theme::MONO)
                 .size(theme::SMALL)
                 .style(style::ink(muted_ink))
-                .wrapping(Wrapping::None),
+                .wrapping(Wrapping::None)
+                .boxed(),
         );
     }
-    let mut named = Row::new().spacing(PART_GAP).align_y(Alignment::Center);
-    named = named.push(lead.extend(first));
+    let mut named = Row::<Element<'_, Message>>::new()
+        .spacing(PART_GAP)
+        .align_y(Alignment::Center);
+    named = named.push(lead.extend(first).boxed());
     named = named.extend(second);
     if session.orchestrator {
         named = named.push(badge::orchestrator());
@@ -1195,14 +1215,14 @@ fn title_cell<'a>(
     {
         named = named.push(badge::pill(CHILD_ASKS_YOU, |tokens| tokens.asks_you));
     }
-    let mut cell = Row::new()
+    let mut cell = Row::<Element<'_, Message>>::new()
         .spacing(PART_GAP)
         .align_y(Alignment::Center)
-        .push(container(named).width(Length::Fill).clip(true));
+        .push(container(named).width(Length::Fill).clip(true).boxed());
     if shows_strip {
         cell = cell.push(action_strip(session, depth));
     }
-    cell.into()
+    cell.boxed()
 }
 
 /// The dot before the title of a session whose agent sent a message since the user last
@@ -1210,7 +1230,7 @@ fn title_cell<'a>(
 pub(crate) fn unread_dot<'a>(id: String) -> Element<'a, Message> {
     container(badge::dot(|tokens| tokens.running.fg))
         .id(id)
-        .into()
+        .boxed()
 }
 
 /// The title of `session`, cut to [`TITLE_BUDGET`] characters and never wrapped, with the
@@ -1222,7 +1242,7 @@ fn title_text<'a>(session: &SessionNode, strong: bool, ink: Ink) -> Element<'a, 
         .style(style::ink(ink))
         .wrapping(Wrapping::None);
     if session.first_prompt.is_empty() {
-        label.into()
+        label.boxed()
     } else {
         tooltip(
             label,
@@ -1234,25 +1254,25 @@ fn title_text<'a>(session: &SessionNode, strong: bool, ink: Ink) -> Element<'a, 
                 ))
                 .size(theme::SMALL),
             )
-            .max_width(PROMPT_TIP_WIDTH)
+            .width(Length::Fit.max(PROMPT_TIP_WIDTH))
             .padding([4, 8])
             .style(style::card),
-            tooltip::Position::Bottom,
         )
+        .position(tooltip::Position::Bottom)
         .into()
     }
 }
 
 /// The field that edits the title of `session`, holding `typed`, found by `rename-<id>`.
 /// Enter commits what it holds.
-fn rename_field<'a>(session: &SessionNode, typed: &str) -> Element<'a, Message> {
+fn rename_field<'a>(session: &SessionNode, typed: &'a str) -> Element<'a, Message> {
     text_input("title", typed)
         .id(rename_field_id(&session.id))
         .on_input(|typed| Message::Projects(ProjectsMessage::RenameInput(typed)))
         .on_submit(Message::Projects(ProjectsMessage::CommitRename))
         .padding([1, 6])
         .width(Length::Fill)
-        .into()
+        .boxed()
 }
 
 /// The row under a folded orchestrator, found by `summary-<id>`, that sums up its children,
@@ -1269,7 +1289,7 @@ fn children_summary<'a>(session: &SessionNode, indent: f32) -> Element<'a, Messa
     .height(SUMMARY_HEIGHT)
     .center_y(SUMMARY_HEIGHT)
     .padding(Padding::ZERO.left(BLEED + indent + SESSION_INDENT))
-    .into()
+    .boxed()
 }
 
 /// What the summary row of `session` says: how many children it has, then each child's
@@ -1330,12 +1350,12 @@ fn action_strip<'a>(session: &SessionNode, depth: u16) -> Element<'a, Message> {
                 .on_press(Message::Projects(ProjectsMessage::Archive(
                     session.id.clone(),
                 )))
-                .into(),
+                .boxed(),
             delete
                 .on_press(Message::Projects(ProjectsMessage::Delete(
                     session.id.clone(),
                 )))
-                .into(),
+                .boxed(),
         )
     } else {
         (
@@ -1349,28 +1369,31 @@ fn action_strip<'a>(session: &SessionNode, depth: u16) -> Element<'a, Message> {
     ]
     .spacing(6)
     .align_y(Alignment::Center)
-    .into()
+    .boxed()
 }
 
 /// A button of the action strip around `content`, drawn in `style`.
 fn strip_button(
-    content: Row<'_, Message>,
+    content: Row<Element<'_, Message>>,
     style: fn(&iced::Theme, button::Status) -> button::Style,
-) -> button::Button<'_, Message> {
+) -> button::Button<'_, Message, Row<Element<'_, Message>>> {
     button(content.spacing(6).align_y(Alignment::Center))
         .padding([2, 8])
         .style(style)
 }
 
 /// `control` with `tip` above it while the pointer is on it.
-fn with_tooltip<'a>(control: button::Button<'a, Message>, tip: &'a str) -> Element<'a, Message> {
+fn with_tooltip<'a>(
+    control: impl iced::widget::Widget<Message> + 'a,
+    tip: &'a str,
+) -> Element<'a, Message> {
     tooltip(
         control,
         container(text(tip).size(theme::SMALL))
             .padding([2, 8])
             .style(style::card),
-        tooltip::Position::Top,
     )
+    .position(tooltip::Position::Top)
     .into()
 }
 
@@ -1379,7 +1402,7 @@ fn with_tooltip<'a>(control: button::Button<'a, Message>, tip: &'a str) -> Eleme
 /// shown and right while they are hidden.
 fn chevron<'a>(session: &SessionNode, ink: Ink) -> Element<'a, Message> {
     if session.children.is_empty() {
-        return Space::new().width(SLOT_WIDTH).into();
+        return Space::new().width(SLOT_WIDTH).boxed();
     }
     let direction = if session.expanded {
         Icon::ChevronDown
@@ -1396,7 +1419,7 @@ fn chevron<'a>(session: &SessionNode, ink: Ink) -> Element<'a, Message> {
         )));
     container(toggle)
         .id(format!("toggle-{}", session.id))
-        .into()
+        .boxed()
 }
 
 /// The row that shows or hides the archived sessions of `project`, found by
@@ -1416,24 +1439,24 @@ fn archived_group_row<'a>(project: &ProjectNode, open: bool) -> Element<'a, Mess
     container(tree_row(
         format!("archived-{}", project.id),
         SESSION_INDENT,
-        slot.into(),
+        slot.boxed(),
         line,
         false,
         Message::Projects(ProjectsMessage::ToggleArchived(project.id.clone())),
     ))
     .padding(Padding::ZERO.top(ARCHIVED_GAP))
-    .into()
+    .boxed()
 }
 
 /// Adds the row of the archived `session`, `depth` levels below the top-level sessions, and
 /// under it the rows of the sessions archived with it while it is expanded, else the row
 /// that sums them up.
 fn push_archived<'a>(
-    mut section: Column<'a, Message>,
+    mut section: Column<Element<'a, Message>>,
     session: &SessionNode,
     depth: u16,
     state: &ProjectsState,
-) -> Column<'a, Message> {
+) -> Column<Element<'a, Message>> {
     section = section.push(archived_row(session, depth, state));
     if session.children.is_empty() {
         return section;
@@ -1465,16 +1488,20 @@ fn archived_row<'a>(
     } else {
         (|tokens| tokens.muted, |tokens| tokens.muted)
     };
-    let mut line = Row::new()
-        .push(text(keep_start(&session.title, TITLE_BUDGET)).style(style::ink(title_ink)));
+    let mut line = Row::<Element<'_, Message>>::new().push(
+        text(keep_start(&session.title, TITLE_BUDGET))
+            .style(style::ink(title_ink))
+            .boxed(),
+    );
     if let Some(mark) = session.archived {
         line = line.push(
             text(format!("archived {}", day_month(mark.at)))
                 .size(theme::SMALL)
-                .style(style::ink(meta_ink)),
+                .style(style::ink(meta_ink))
+                .boxed(),
         );
     }
-    line = line.push(space::horizontal());
+    line = line.push(space::horizontal().boxed());
     if depth == 1 && state.hovered.as_ref() == Some(&session.id) {
         line = line.push(archived_strip(session));
     }
@@ -1493,7 +1520,7 @@ fn archived_row<'a>(
         .on_exit(Message::Projects(ProjectsMessage::Unhover(
             session.id.clone(),
         )))
-        .into()
+        .boxed()
 }
 
 /// The actions at the right end of an archived session's row, drawn like a live row's: the
@@ -1523,7 +1550,7 @@ fn archived_strip<'a>(session: &SessionNode) -> Element<'a, Message> {
     ]
     .spacing(6)
     .align_y(Alignment::Center)
-    .into()
+    .boxed()
 }
 
 /// The row with a plus and `new session` that opens the new-session sheet for `project`,
@@ -1532,7 +1559,12 @@ fn archived_strip<'a>(session: &SessionNode) -> Element<'a, Message> {
 fn new_session_row<'a>(project: &ProjectNode) -> Element<'a, Message> {
     let mut label = row![text("new session").style(style::muted)];
     if project.repositories.len() >= 2 {
-        label = label.push(text(NEW_SESSION_HINT).size(theme::SMALL).style(style::dim));
+        label = label.push(
+            text(NEW_SESSION_HINT)
+                .size(theme::SMALL)
+                .style(style::dim)
+                .boxed(),
+        );
     }
     tree_row(
         format!("new-session-{}", project.id),
@@ -1588,19 +1620,19 @@ fn tree_row<'a>(
         .height(ROW_HEIGHT)
         .style(style)
         .on_press(on_press)
-        .into()
+        .boxed()
 }
 
 /// The parts of a row's line, spaced apart and centred on one another.
-fn parts(line: Row<'_, Message>) -> Element<'_, Message> {
-    line.spacing(PART_GAP).align_y(Alignment::Center).into()
+fn parts(line: Row<Element<'_, Message>>) -> Element<'_, Message> {
+    line.spacing(PART_GAP).align_y(Alignment::Center).boxed()
 }
 
 /// The plus in the slot of a row that adds something.
 fn plus<'a>() -> Element<'a, Message> {
     container(icon(Icon::Plus, |tokens| tokens.dim))
         .center_x(SLOT_WIDTH)
-        .into()
+        .boxed()
 }
 
 /// A path or file name: monospaced, small and dim.
@@ -1609,7 +1641,7 @@ fn mono<'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
         .font(theme::MONO)
         .size(theme::SMALL)
         .style(style::dim)
-        .into()
+        .boxed()
 }
 
 /// The line at the bottom of the tab: on the left, each with its dot, how many live sessions
@@ -1632,7 +1664,9 @@ fn status_line<'a>(tree: &TreeModel) -> Element<'a, Message> {
         (tree.gates_waiting(), "gate", "gates"),
         (tree.reviews_waiting(), "review", "reviews"),
     ];
-    let mut line = Row::new().spacing(18).align_y(Alignment::Center);
+    let mut line = Row::<Element<'_, Message>>::new()
+        .spacing(18)
+        .align_y(Alignment::Center);
     for (status, label, dot) in dotted {
         let mut count = count(status);
         if status == Status::WaitingForYou {
@@ -1644,7 +1678,8 @@ fn status_line<'a>(tree: &TreeModel) -> Element<'a, Message> {
                     line = line.push(
                         row![badge::dot(dot), small(format!("{waits} {noun} waiting"))]
                             .spacing(6)
-                            .align_y(Alignment::Center),
+                            .align_y(Alignment::Center)
+                            .boxed(),
                     );
                 }
             }
@@ -1658,10 +1693,11 @@ fn status_line<'a>(tree: &TreeModel) -> Element<'a, Message> {
                     button(text("Resume all").size(theme::SMALL))
                         .padding([3, 10])
                         .style(style::primary_button)
-                        .on_press(Message::Projects(ProjectsMessage::ResumeAll)),
+                        .on_press(Message::Projects(ProjectsMessage::ResumeAll))
+                        .boxed(),
                 );
             }
-            line = line.push(told);
+            line = line.push(told.boxed());
         }
     }
     let idle = count(Status::Idle);
@@ -1677,18 +1713,19 @@ fn status_line<'a>(tree: &TreeModel) -> Element<'a, Message> {
         line = line.push(
             text(format!("{archived} archived"))
                 .size(theme::SMALL)
-                .style(style::dim),
+                .style(style::dim)
+                .boxed(),
         );
     }
     let hints = KEY_HINTS.into_iter().map(|(keys, action)| {
         row![badge::key_cap(keys), small(action)]
             .spacing(6)
             .align_y(Alignment::Center)
-            .into()
+            .boxed()
     });
     line = line
-        .push(space::horizontal())
-        .push(Row::with_children(hints).spacing(14));
+        .push(space::horizontal().boxed())
+        .push(Row::with_children(hints).spacing(14).boxed());
     column![
         style::hairline(|tokens| tokens.border),
         container(line)
@@ -1696,12 +1733,12 @@ fn status_line<'a>(tree: &TreeModel) -> Element<'a, Message> {
             .padding([0.0, TREE_MARGIN_X])
             .style(style::fill(|tokens| tokens.panel)),
     ]
-    .into()
+    .boxed()
 }
 
 /// Small muted text, as the status line writes it.
 fn small<'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
-    text(label).size(theme::SMALL).style(style::muted).into()
+    text(label).size(theme::SMALL).style(style::muted).boxed()
 }
 
 #[cfg(test)]

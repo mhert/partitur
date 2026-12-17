@@ -12,6 +12,7 @@
 //! asks again; renaming one says the same under the name. A removal the core refuses, of the
 //! default backend or the last one, shows the core's reason on the row.
 
+use iced::widget::Widget as _;
 use iced::widget::{Id, Space, button, column, container, row, scrollable, text, text_input};
 use iced::{Alignment, Border, Element, Length, Padding, Task, Theme};
 use partitur_core::{
@@ -239,7 +240,7 @@ pub(super) fn view<'a>(
     tokens: &Tokens,
 ) -> Element<'a, Message> {
     let editable = dialog.editable(EditTarget::Backends);
-    let mut rows = column![].spacing(4);
+    let mut rows = iced::widget::Column::<Element<'_, Message>>::new().spacing(4);
     let unfolded = ui
         .expanded
         .as_ref()
@@ -259,7 +260,8 @@ pub(super) fn view<'a>(
                 "The file defines no backend; the built-in one is used and kept when you add one.",
             )
             .size(theme::SMALL)
-            .style(style::muted),
+            .style(style::muted)
+            .boxed(),
         );
     }
     let add = container(
@@ -271,12 +273,13 @@ pub(super) fn view<'a>(
     .id(Id::from("backend-add"));
     column![
         scrollable(container(rows).padding([0, 12]))
+            .smooth_scroll(false)
             .width(Length::Fill)
             .height(Length::Fill),
         add
     ]
     .spacing(8)
-    .into()
+    .boxed()
 }
 
 /// The collapsed row of `draft`: the fold mark, name, `default` pill, command and
@@ -324,20 +327,23 @@ fn header<'a>(
                 background: Some(tint.bg.into()),
                 border: Border::default().rounded(8),
                 ..container::Style::default()
-            }),
+            })
+            .boxed(),
         );
     }
-    line = line.push(Space::new().width(Length::Fill)).push(
+    line = line.push(Space::new().width(Length::Fill).boxed()).push(
         text(summary(draft))
             .size(theme::SMALL)
             .font(theme::MONO)
-            .style(style::muted),
+            .style(style::muted)
+            .boxed(),
     );
     if unresolved {
         line = line.push(
             text("⚠ not found")
                 .size(theme::SMALL)
-                .style(style::ink(|tokens| tokens.asks_you.fg)),
+                .style(style::ink(|tokens| tokens.asks_you.fg))
+                .boxed(),
         );
     }
     let target = if open { None } else { Some(index) };
@@ -353,7 +359,7 @@ fn header<'a>(
             .on_press(msg(BackendMessage::Expand(target))),
     )
     .id(Id::from(format!("backend-{index}")))
-    .into()
+    .boxed()
 }
 
 /// The command of `draft` with its arguments and how many variables it sets, in short.
@@ -411,7 +417,7 @@ impl Unfolded {
             .size(theme::SMALL)
             .font(theme::MONO)
             .style(input_style)
-            .into()
+            .boxed()
     }
 
     /// The id of the widget `name` of the row.
@@ -470,7 +476,8 @@ fn editor<'a>(
         body = body.push(
             text(shown)
                 .size(theme::SMALL)
-                .style(style::ink(|tokens| tokens.failed.fg)),
+                .style(style::ink(|tokens| tokens.failed.fg))
+                .boxed(),
         );
     }
     container(body)
@@ -480,7 +487,7 @@ fn editor<'a>(
             bottom: 10.0,
             left: 26.0,
         })
-        .into()
+        .boxed()
 }
 
 /// The name field, and under it what a rename does to the projects that name the backend.
@@ -499,7 +506,7 @@ fn name_part<'a>(app: &App, draft: &'a BackendDraft, at: &Unfolded) -> Element<'
             )));
         }
     }
-    name.into()
+    name.boxed()
 }
 
 /// The arguments, one field each with its ✕, and the button that adds one.
@@ -520,7 +527,8 @@ fn arguments_part<'a>(draft: &'a BackendDraft, at: &Unfolded) -> Element<'a, Mes
                 ),
             ]
             .spacing(8)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .boxed(),
         );
     }
     args.push(add_button(
@@ -528,7 +536,7 @@ fn arguments_part<'a>(draft: &'a BackendDraft, at: &Unfolded) -> Element<'a, Mes
         at.id("add-arg"),
         at.change(BackendPart::AddArg),
     ))
-    .into()
+    .boxed()
 }
 
 /// The variables, a name and a value each with its ✕, and the button that adds one.
@@ -555,7 +563,8 @@ fn environment_part<'a>(draft: &'a BackendDraft, at: &Unfolded) -> Element<'a, M
                 ),
             ]
             .spacing(8)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .boxed(),
         );
     }
     env.push(add_button(
@@ -563,7 +572,7 @@ fn environment_part<'a>(draft: &'a BackendDraft, at: &Unfolded) -> Element<'a, M
         at.id("add-env"),
         at.change(BackendPart::AddEnv),
     ))
-    .into()
+    .boxed()
 }
 
 /// The switch between summarized and omitted thinking.
@@ -590,7 +599,7 @@ fn thinking_part<'a>(draft: &BackendDraft, at: &Unfolded) -> Element<'a, Message
         },
         Some(move |thinking| msg(BackendMessage::Thinking(index, thinking))),
     );
-    column![label("Thinking"), thinking].spacing(4).into()
+    column![label("Thinking"), thinking].spacing(4).boxed()
 }
 
 /// The buttons *Make default* and *Remove backend* of a backend the file has, or in place of
@@ -604,12 +613,14 @@ fn actions<'a>(
 ) -> Element<'a, Message> {
     let editable = at.editable;
     let Some(id) = draft.original().cloned() else {
-        return Space::new().into();
+        return Space::new().boxed();
     };
     let is_default = dialog
         .values()
         .is_some_and(|values| values.default.as_ref() == Some(&id));
-    let mut line = row![].spacing(8).align_y(Alignment::Center);
+    let mut line = iced::widget::Row::<Element<'_, Message>>::new()
+        .spacing(8)
+        .align_y(Alignment::Center);
     if !is_default {
         line = line.push(
             container(
@@ -618,7 +629,8 @@ fn actions<'a>(
                     .style(style::outlined_button)
                     .on_press_maybe(editable.then(|| msg(BackendMessage::MakeDefault(id.clone())))),
             )
-            .id(Id::from(at.id("make-default"))),
+            .id(Id::from(at.id("make-default")))
+            .boxed(),
         );
     }
     if ui.confirming.as_ref() == Some(&id) {
@@ -638,7 +650,7 @@ fn actions<'a>(
             .id(Id::from(at.id("confirm-remove"))),
         ]
         .spacing(6)
-        .into();
+        .boxed();
     }
     line = line.push(
         container(
@@ -647,9 +659,10 @@ fn actions<'a>(
                 .style(style::danger_button)
                 .on_press_maybe(editable.then(|| msg(BackendMessage::Remove(id)))),
         )
-        .id(Id::from(at.id("remove"))),
+        .id(Id::from(at.id("remove")))
+        .boxed(),
     );
-    line.into()
+    line.boxed()
 }
 
 /// A part's heading.
@@ -657,7 +670,7 @@ fn label<'a>(label: &'static str) -> Element<'a, Message> {
     text(label)
         .size(theme::SMALL)
         .font(theme::UI_SEMIBOLD)
-        .into()
+        .boxed()
 }
 
 /// A note about projects, in the colour of what waits for the user.
@@ -665,7 +678,7 @@ fn notice<'a>(note: String) -> Element<'a, Message> {
     text(note)
         .size(theme::SMALL)
         .style(style::ink(|tokens| tokens.asks_you.fg))
-        .into()
+        .boxed()
 }
 
 /// The ✕ that removes an argument or a variable, found by `id`.
@@ -685,7 +698,7 @@ fn remove_mark<'a>(id: String, on_press: Option<Message>) -> Element<'a, Message
         .on_press_maybe(on_press),
     )
     .id(Id::from(id))
-    .into()
+    .boxed()
 }
 
 /// The small button `label` that adds an argument or a variable, found by `id`.
@@ -701,7 +714,7 @@ fn add_button<'a>(
             .on_press_maybe(on_press),
     )
     .id(Id::from(id))
-    .into()
+    .boxed()
 }
 
 #[cfg(test)]
@@ -715,7 +728,7 @@ mod tests {
 
     use std::collections::BTreeMap;
 
-    use iced_test::simulator;
+    use crate::test_support::simulator;
     use partitur_core::testing::{ConfigCall, MemoryStore};
     use partitur_core::{BackendEntry, SettingField};
     use partitur_core::{

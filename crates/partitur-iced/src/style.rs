@@ -2,9 +2,10 @@
 //! Markdown, all read from the active theme's tokens.
 
 use iced::overlay::menu;
-use iced::widget::markdown::{Highlight, Settings};
+use iced::widget::Widget as _;
+use iced::widget::markdown::Settings;
 use iced::widget::{Space, button, container, text, toggler};
-use iced::{Border, Color, Element, Length, Padding, Pixels, Theme};
+use iced::{Border, Color, Element, Length, Pixels, Theme};
 use partitur_core::LineKind;
 
 use crate::theme::{self, Tokens};
@@ -22,6 +23,7 @@ const ARCHIVE_RADIUS: f32 = 4.0;
 pub fn ink(pick: fn(&Tokens) -> Color) -> impl Fn(&Theme) -> text::Style {
     move |theme| text::Style {
         color: Some(pick(theme::tokens(theme))),
+        selection: None,
     }
 }
 
@@ -71,7 +73,7 @@ pub fn hairline<'a, Message: 'a>(pick: fn(&Tokens) -> Color) -> Element<'a, Mess
         .width(Length::Fill)
         .height(1)
         .style(fill(pick))
-        .into()
+        .boxed()
 }
 
 /// A card: the panel colour inside a one-pixel border with rounded corners.
@@ -314,28 +316,18 @@ pub fn menu(theme: &Theme) -> menu::Style {
     }
 }
 
-/// How Markdown is drawn with `tokens`: prose in the interface font and size, inline code
-/// monospaced on a soft chip, code blocks monospaced, links in the colour of tools.
-///
-/// The settings hold the colours themselves, not a way to look them up, so they are built
-/// for the token set of the active theme.
-pub fn markdown(tokens: &Tokens) -> Settings {
-    let style = iced::widget::markdown::Style {
+/// How Markdown is drawn: prose in the interface font and size, inline code monospaced at
+/// the same size, code blocks monospaced and smaller. Its colours come from the viewer, see
+/// [`crate::prose::Ink`].
+pub fn markdown() -> Settings {
+    Settings {
         font: theme::UI,
-        inline_code_highlight: Highlight {
-            background: tokens.border_soft.into(),
-            border: Border::default().rounded(3),
-        },
-        inline_code_padding: Padding::from([0, 5]),
-        inline_code_color: tokens.text,
         inline_code_font: theme::MONO,
         code_block_font: theme::MONO,
-        link_color: tokens.tools_mcp,
-    };
-    Settings {
-        code_size: Pixels(theme::SMALL),
+        inline_code_size: Pixels(theme::TEXT),
+        code_block_size: Pixels(theme::SMALL),
         spacing: Pixels(6.0),
-        ..Settings::with_text_size(theme::TEXT, style)
+        ..Settings::with_text_size(theme::TEXT)
     }
 }
 

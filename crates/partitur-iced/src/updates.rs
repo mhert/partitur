@@ -11,6 +11,7 @@
 //! version alone in a narrow window, so the cross that dismisses it never goes first; where
 //! even that does not fit it is cut at the slot.
 
+use iced::widget::Widget as _;
 use iced::widget::{Id, button, container, opaque, responsive, row, text, tooltip};
 use iced::window;
 use iced::{Alignment, Element, Length, Padding, Task};
@@ -106,11 +107,11 @@ pub(crate) fn pill_slot<'a>(version: String) -> Element<'a, Message> {
             .align_x(Alignment::End)
             .align_y(Alignment::Center)
             .clip(true)
-            .into()
+            .boxed()
     })
     .width(Length::FillPortion(1))
     .height(Length::Fill)
-    .into()
+    .boxed()
 }
 
 /// The pill that announces the release `version` as `label`: the label, which opens the
@@ -129,8 +130,8 @@ fn pill<'a>(label: String, version: &str) -> Element<'a, Message> {
         container(text(tip(version)).size(theme::SMALL))
             .padding([4, 8])
             .style(style::card),
-        tooltip::Position::Bottom,
-    );
+    )
+    .position(tooltip::Position::Bottom);
     let dismiss = button(icon(Icon::Close, |tokens| tokens.muted))
         .padding([2, 4])
         .style(style::link_button)
@@ -144,7 +145,7 @@ fn pill<'a>(label: String, version: &str) -> Element<'a, Message> {
     )
     .style(badge::surface)
     .clip(true)
-    .into()
+    .boxed()
 }
 
 #[cfg(test)]

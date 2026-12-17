@@ -222,7 +222,7 @@ on stderr (default `partitur=info`).
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo deny check
-ICED_TEST_BACKEND=tiny-skia cargo test --workspace --all-features
+ICED_TEST_BACKEND=vello-cpu cargo test --workspace --all-features
 ```
 
 ## License

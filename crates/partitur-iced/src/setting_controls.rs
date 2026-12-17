@@ -28,7 +28,8 @@ pub(crate) fn framed_list<'a, T>(
 where
     T: ToString + PartialEq + Clone + 'a,
 {
-    pick_list(options, current, on_select)
+    pick_list(current, options, T::to_string)
+        .on_select(on_select)
         .width(PICKER_WIDTH)
         .padding(PICKER_PADDING)
         .handle(pick_list::Handle::None)
@@ -38,7 +39,7 @@ where
 
 /// The framed pick list `picker` with its chevron inside the frame.
 pub(crate) fn with_frame_chevron<'a>(
-    picker: impl Into<Element<'a, Message>>,
+    picker: impl iced::widget::Widget<Message> + 'a,
 ) -> Element<'a, Message> {
     with_chevron_inset(picker, PICKER_PADDING[1])
 }

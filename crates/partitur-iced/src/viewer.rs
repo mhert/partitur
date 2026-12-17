@@ -31,6 +31,7 @@
 //! Escape or a click beside the content closes the viewer, a click on the content does not,
 //! and no other key reaches the window while it is open.
 
+use iced::widget::Widget as _;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, OnceLock};
 
@@ -314,7 +315,7 @@ pub(crate) fn view<'a>(
             let loading = || {
                 container(text(line).style(style::muted))
                     .center(Length::Fill)
-                    .into()
+                    .boxed()
             };
             let content = match widgets.page().filter(|page| page.id == *view) {
                 Some(page) => session_view::page(page, widgets.scale(), loading()),
@@ -325,7 +326,7 @@ pub(crate) fn view<'a>(
         Viewer::Image(handle) => (
             image(handle.clone())
                 .content_fit(ContentFit::ScaleDown)
-                .into(),
+                .boxed(),
             Padding::ZERO,
         ),
         Viewer::Svg {
@@ -342,19 +343,19 @@ pub(crate) fn view<'a>(
                     (window.height - 2.0 * MARGIN).max(0.0),
                 );
                 sheet::modal(
-                    space().width(Length::Fill).height(Length::Fill).into(),
+                    space().width(Length::Fill).height(Length::Fill).boxed(),
                     framed(canvas(handle.clone(), filled(size, room)), Padding::ZERO),
                     Alignment::Center,
                     MARGIN,
                     Message::CloseViewer,
                 )
             });
-            return stack![page, over].into();
+            return stack![page, over].boxed();
         }
         Viewer::Svg { handle, .. } => (canvas(handle.clone(), None), Padding::ZERO),
-        Viewer::Loading(_) => (text("loading…").style(style::muted).into(), PADDING.into()),
+        Viewer::Loading(_) => (text("loading…").style(style::muted).boxed(), PADDING.into()),
         Viewer::Failed(reason) => (
-            text(reason.clone()).style(style::muted).into(),
+            text(reason.clone()).style(style::muted).boxed(),
             PADDING.into(),
         ),
     };
@@ -373,7 +374,7 @@ fn framed(content: Element<'_, Message>, padding: Padding) -> Element<'_, Messag
         .id("viewer-frame")
         .padding(padding)
         .style(sheet_style)
-        .into()
+        .boxed()
 }
 
 /// A drawing on its white canvas (`viewer-canvas`): `fill` sized, the drawing fitted into it,
@@ -396,7 +397,7 @@ fn canvas<'a>(handle: svg::Handle, fill: Option<Size>) -> Element<'a, Message> {
                 .height(Length::Shrink),
         ),
     };
-    canvas.id("viewer-canvas").style(canvas_style).into()
+    canvas.id("viewer-canvas").style(canvas_style).boxed()
 }
 
 /// The largest size at the ratio of `size` that fits `room`; none for a drawing without an
@@ -426,9 +427,9 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use crate::test_support::simulator;
     use iced::Point;
     use iced::widget::Id;
-    use iced_test::simulator;
 
     use super::*;
     use crate::app::{BareKey, Message, State, Tab, update as app_update, view as app_view};
@@ -676,12 +677,12 @@ mod tests {
         let mut ui = simulator(app_view(state));
         let canvas = ui.find(Id::new("viewer-canvas")).unwrap().bounds();
         ui.point_at(canvas.center());
-        ui.simulate(simulator::click());
+        ui.simulate(iced_test::simulator::click());
         assert_eq!(ui.into_messages().count(), 0);
 
         let mut ui = simulator(app_view(state));
         ui.point_at(Point::new(canvas.center_x(), canvas.y - 40.0));
-        ui.simulate(simulator::click());
+        ui.simulate(iced_test::simulator::click());
         let messages: Vec<Message> = ui.into_messages().collect();
         assert_eq!(messages, [Message::CloseViewer]);
     }
@@ -738,7 +739,7 @@ mod tests {
         let view = opened(&fixture.host);
         let mut ui = simulator(app_view(state));
         ui.point_at(Point::new(4.0, 300.0));
-        ui.simulate(simulator::click());
+        ui.simulate(iced_test::simulator::click());
         let messages: Vec<Message> = ui.into_messages().collect();
         assert_eq!(messages, [Message::CloseViewer]);
         let _task = app_update(state, Message::CloseViewer);
@@ -913,7 +914,7 @@ mod tests {
 
         let mut ui = simulator(app_view(state));
         ui.point_at(Point::new(4.0, 300.0));
-        ui.simulate(simulator::click());
+        ui.simulate(iced_test::simulator::click());
         let messages: Vec<Message> = ui.into_messages().collect();
         assert_eq!(messages, [Message::CloseViewer]);
         let _task = app_update(state, Message::CloseViewer);
@@ -932,12 +933,12 @@ mod tests {
         assert!(frame.width < 12.0 && frame.height < 10.0, "{frame:?}");
         let middle = frame.center();
         ui.point_at(middle);
-        ui.simulate(simulator::click());
+        ui.simulate(iced_test::simulator::click());
         assert_eq!(ui.into_messages().count(), 0);
 
         let mut ui = simulator(app_view(state));
         ui.point_at(Point::new(middle.x + 100.0, middle.y));
-        ui.simulate(simulator::click());
+        ui.simulate(iced_test::simulator::click());
         let messages: Vec<Message> = ui.into_messages().collect();
         assert_eq!(messages, [Message::CloseViewer]);
     }

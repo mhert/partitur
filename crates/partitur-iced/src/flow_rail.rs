@@ -28,6 +28,7 @@
 //! on it, its title, its phase as a pill (red, green, or outlined in a neutral tone) and a
 //! link that shows a document on the Spec tab.
 
+use iced::widget::Widget as _;
 use iced::widget::{Row, Space, button, container, row, text};
 use iced::{Alignment, Border, Color, Element, Length, Theme};
 use partitur_core::{PhasePill, RailRight, RailStep, StepState, Tone, WorkflowView};
@@ -111,7 +112,7 @@ pub fn rail<'a>(
             background: Some(panel.into()),
             ..container::Style::default()
         });
-    iced::widget::column![bar, style::hairline(|tokens| tokens.border)].into()
+    iced::widget::column![bar, style::hairline(|tokens| tokens.border)].boxed()
 }
 
 /// The chip that says `name`, the workflow's, with the room that parts it from the steps.
@@ -133,7 +134,7 @@ fn chip<'a>(name: &str, tokens: &Tokens) -> Element<'a, Message> {
     });
     container(chip)
         .padding(iced::Padding::ZERO.right(CHIP_GAP))
-        .into()
+        .boxed()
 }
 
 /// The workflow's `steps`, joined by lines, the current one drawn as waiting for the user
@@ -143,8 +144,8 @@ fn steps<'a>(
     shown: Option<&str>,
     waiting: bool,
     tokens: &Tokens,
-) -> Row<'a, Message> {
-    let mut line = Row::new().align_y(Alignment::Center);
+) -> Row<Element<'a, Message>> {
+    let mut line = Row::<Element<'_, Message>>::new().align_y(Alignment::Center);
     for (index, step) in steps.iter().enumerate() {
         if index > 0 {
             line = line.push(join(tokens));
@@ -190,7 +191,7 @@ fn step_view<'a>(
             ..style::link_button(theme, status)
         })
         .on_press_maybe(doc.map(|doc| Message::Flow(FlowMessage::Open(doc.to_owned()))))
-        .into()
+        .boxed()
 }
 
 /// A plain step: its dot, its `label` and, for the current step, its `detail`.
@@ -202,33 +203,43 @@ fn plain_step<'a>(
     tokens: &Tokens,
 ) -> Element<'a, Message> {
     let label = text(label.to_owned()).size(theme::SMALL);
-    let parts = Row::new().spacing(PART_GAP).align_y(Alignment::Center);
+    let parts = Row::<Element<'_, Message>>::new()
+        .spacing(PART_GAP)
+        .align_y(Alignment::Center);
     let parts = match state {
-        StepState::Done => parts.push(dot(tokens.dim)).push(label.color(tokens.muted)),
+        StepState::Done => parts
+            .push(dot(tokens.dim))
+            .push(label.color(tokens.muted).boxed()),
         StepState::Upcoming => parts
             .push(hollow(tokens.dim))
-            .push(label.color(tokens.muted)),
+            .push(label.color(tokens.muted).boxed()),
         StepState::Current if waiting => parts
             .push(dot(tokens.asks_you.fg))
-            .push(label.font(theme::UI_MEDIUM).color(tokens.text))
-            .push(text(WAITING).size(theme::SMALL).color(tokens.asks_you.fg)),
+            .push(label.font(theme::UI_MEDIUM).color(tokens.text).boxed())
+            .push(
+                text(WAITING)
+                    .size(theme::SMALL)
+                    .color(tokens.asks_you.fg)
+                    .boxed(),
+            ),
         StepState::Current => {
             let parts = parts
                 .push(dot(tokens.text))
-                .push(label.font(theme::UI_MEDIUM).color(tokens.text));
+                .push(label.font(theme::UI_MEDIUM).color(tokens.text).boxed());
             match detail {
                 Some(detail) => parts
-                    .push(text("·").size(theme::SMALL).color(tokens.muted))
+                    .push(text("·").size(theme::SMALL).color(tokens.muted).boxed())
                     .push(
                         text(detail.to_owned())
                             .size(theme::SMALL)
-                            .color(tokens.muted),
+                            .color(tokens.muted)
+                            .boxed(),
                     ),
                 None => parts,
             }
         }
     };
-    parts.into()
+    parts.boxed()
 }
 
 /// A loop: a box around its muted `label` and its `phases` joined by arrows, the `active`
@@ -240,23 +251,24 @@ fn loop_box<'a>(
     state: StepState,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
-    let mut parts = Row::new()
+    let mut parts = Row::<Element<'_, Message>>::new()
         .spacing(PART_GAP)
         .align_y(Alignment::Center)
         .push(
             text(label.to_owned())
                 .size(theme::SMALL)
-                .color(tokens.muted),
+                .color(tokens.muted)
+                .boxed(),
         );
     for (index, phase) in phases.iter().enumerate() {
         if index > 0 {
-            parts = parts.push(text("→").size(theme::SMALL).color(tokens.muted));
+            parts = parts.push(text("→").size(theme::SMALL).color(tokens.muted).boxed());
         }
         let phase = text(phase.clone()).size(theme::SMALL);
         parts = parts.push(if active == Some(index) {
-            phase.font(theme::UI_MEDIUM).color(tokens.text)
+            phase.font(theme::UI_MEDIUM).color(tokens.text).boxed()
         } else {
-            phase.color(tokens.muted)
+            phase.color(tokens.muted).boxed()
         });
     }
     let border = match state {
@@ -272,7 +284,7 @@ fn loop_box<'a>(
                 .color(border),
             ..container::Style::default()
         })
-        .into()
+        .boxed()
 }
 
 /// The line that joins two steps.
@@ -285,7 +297,7 @@ fn join<'a>(tokens: &Tokens) -> Element<'a, Message> {
             background: Some(border.into()),
             ..container::Style::default()
         })
-        .into()
+        .boxed()
 }
 
 /// A filled dot in `colour`.
@@ -298,7 +310,7 @@ fn dot<'a>(colour: Color) -> Element<'a, Message> {
             border: Border::default().rounded(DOT / 2.0),
             ..container::Style::default()
         })
-        .into()
+        .boxed()
 }
 
 /// A hollow dot: only its outline, in `colour`.
@@ -310,7 +322,7 @@ fn hollow<'a>(colour: Color) -> Element<'a, Message> {
             border: Border::default().rounded(DOT / 2.0).width(1).color(colour),
             ..container::Style::default()
         })
-        .into()
+        .boxed()
 }
 
 /// The right of the rail as `right` describes it: the button that approves a waiting gate,
@@ -328,7 +340,7 @@ fn unit_of_work<'a>(right: &RailRight, approvable: bool, tokens: &Tokens) -> Ele
                 .padding([3, 10])
                 .style(style::primary_button)
                 .on_press_maybe(approvable.then_some(Message::Flow(FlowMessage::Approve)))
-                .into();
+                .boxed();
         }
         RailRight::Unit {
             persona,
@@ -337,15 +349,23 @@ fn unit_of_work<'a>(right: &RailRight, approvable: bool, tokens: &Tokens) -> Ele
             link,
         } => (persona, title, pill, link),
     };
-    let mut work = Row::new().spacing(10).align_y(Alignment::Center);
+    let mut work = Row::<Element<'_, Message>>::new()
+        .spacing(10)
+        .align_y(Alignment::Center);
     if let Some(persona) = persona {
-        work = work.push(text(persona.clone()).size(theme::SMALL).color(tokens.muted));
+        work = work.push(
+            text(persona.clone())
+                .size(theme::SMALL)
+                .color(tokens.muted)
+                .boxed(),
+        );
     }
     if let Some(title) = title {
         work = work.push(
             text(keep_start(title, TITLE_BUDGET))
                 .size(theme::SMALL)
-                .color(tokens.text_soft),
+                .color(tokens.text_soft)
+                .boxed(),
         );
     }
     if let Some(pill) = pill {
@@ -356,10 +376,11 @@ fn unit_of_work<'a>(right: &RailRight, approvable: bool, tokens: &Tokens) -> Ele
             button(text(caption.clone()).size(theme::SMALL))
                 .padding(0)
                 .style(style::link_button)
-                .on_press(Message::Flow(FlowMessage::Open(doc.clone()))),
+                .on_press(Message::Flow(FlowMessage::Open(doc.clone())))
+                .boxed(),
         );
     }
-    work.into()
+    work.boxed()
 }
 
 /// The `pill` in its tone: red, green, or outlined for the neutral tone.

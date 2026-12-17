@@ -23,6 +23,7 @@
 //! survives every other redraw; while git has not answered it is a frame that says `loading…`,
 //! and while disabled one that shows the branch picked.
 
+use iced::widget::Widget as _;
 use std::fmt;
 use std::path::Path;
 
@@ -90,12 +91,12 @@ pub(crate) fn switch<'a, T: Copy + Eq + 'a>(
             .padding(SEGMENT_PADDING)
             .style(move |theme: &Theme, status| segment(theme, status, selected))
             .on_press_maybe(message(value, disabled));
-        container(segment).id(id(value)).into()
+        container(segment).id(id(value)).boxed()
     });
     container(row(segments).spacing(SWITCH_INSET))
         .padding(SWITCH_INSET)
         .style(framed)
-        .into()
+        .boxed()
 }
 
 /// The segments of the folder switch, `Main checkout` and `Worktree`, each disabled when no
@@ -216,13 +217,18 @@ pub(crate) fn existing_picker<'a>(
     on_pick: Option<impl Fn(String) -> Message + 'static>,
 ) -> Element<'a, Message> {
     match on_pick {
-        _ if loading => frame(text("loading…").size(theme::SMALL).style(style::dim).into()),
+        _ if loading => frame(
+            text("loading…")
+                .size(theme::SMALL)
+                .style(style::dim)
+                .boxed(),
+        ),
         None => frame(
             text(picked.unwrap_or_default().to_owned())
                 .size(theme::SMALL)
                 .font(theme::MONO)
                 .style(style::soft)
-                .into(),
+                .boxed(),
         ),
         Some(on_pick) => combo_box(
             &pick.state,
@@ -236,7 +242,7 @@ pub(crate) fn existing_picker<'a>(
         .font(theme::MONO)
         .input_style(field)
         .menu_style(style::menu)
-        .into(),
+        .boxed(),
     }
 }
 
@@ -247,7 +253,7 @@ pub(crate) fn use_existing_link<'a>(on_press: Option<Message>) -> Element<'a, Me
         .padding(0)
         .style(style::link_button)
         .on_press_maybe(on_press)
-        .into()
+        .boxed()
 }
 
 /// A field that is typed in: the window colour inside a picker's outline, which takes the
@@ -261,7 +267,6 @@ pub(crate) fn field(theme: &Theme, status: text_input::Status) -> text_input::St
     text_input::Style {
         background: tokens.bg.into(),
         border: picker_border(outline),
-        icon: tokens.muted,
         placeholder: tokens.dim,
         value: if status == text_input::Status::Disabled {
             tokens.text_soft
@@ -315,18 +320,23 @@ pub(crate) fn base_picker<'a>(
     on_pick: Option<impl Fn(String) -> Message + 'a>,
 ) -> Element<'a, Message> {
     let control = match on_pick {
-        _ if loading => frame(text("loading…").size(theme::SMALL).style(style::dim).into()),
+        _ if loading => frame(
+            text("loading…")
+                .size(theme::SMALL)
+                .style(style::dim)
+                .boxed(),
+        ),
         _ if bases.is_empty() => frame(
             text("per child")
                 .size(theme::SMALL)
                 .style(style::soft)
-                .into(),
+                .boxed(),
         ),
         None => frame(
             text(base.unwrap_or_default().to_owned())
                 .size(theme::SMALL)
                 .style(style::soft)
-                .into(),
+                .boxed(),
         ),
         Some(on_pick) => {
             let options = base_options(bases, proposer);
@@ -344,7 +354,7 @@ pub(crate) fn base_picker<'a>(
             with_frame_chevron(picker)
         }
     };
-    container(control).id(id).into()
+    container(control).id(id).boxed()
 }
 
 /// The checkbox, found by `id`, that fetches `remote` before the new branch starts from
@@ -384,7 +394,7 @@ pub(crate) fn fetch_checkbox<'a>(
         .size(CHECKBOX_SIZE)
         .spacing(CHECKBOX_SPACING)
         .text_size(theme::SMALL);
-    container(toggle).id(id).into()
+    container(toggle).id(id).boxed()
 }
 
 /// `content` in the frame of a picker, for a picker that cannot be opened.
@@ -398,7 +408,7 @@ pub(crate) fn frame_of_width(content: Element<'_, Message>, width: f32) -> Eleme
         .width(width)
         .padding(PICKER_PADDING)
         .style(framed)
-        .into()
+        .boxed()
 }
 
 /// The look of a picker's frame around something that is no pick list: the window colour
@@ -417,7 +427,7 @@ fn framed(theme: &Theme) -> container::Style {
 pub(crate) fn framed_picker(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
     let tokens = theme::tokens(theme);
     let outline = match status {
-        pick_list::Status::Active => tokens.border,
+        pick_list::Status::Active | pick_list::Status::Disabled => tokens.border,
         pick_list::Status::Hovered | pick_list::Status::Opened { .. } => tokens.border_input,
     };
     pick_list::Style {

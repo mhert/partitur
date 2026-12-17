@@ -65,8 +65,9 @@ tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 agent-client-protocol = { version = "=5.9.0", features = ["process", "unstable_protocol_v2"] }
 agent-client-protocol-schema = { version = "=1.25.0", default-features = false }
-iced = { version = "0.14", features = ["markdown", "highlighter", "lazy", "image", "svg", "advanced", "tokio"] }
-iced_test = "0.14"
+# iced's master branch at a fixed commit, ahead of its 0.15 release.
+iced = { git = "https://github.com/iced-rs/iced.git", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734", features = ["markdown", "highlighter", "image", "svg", "advanced", "tokio"] }
+iced_test = { git = "https://github.com/iced-rs/iced.git", rev = "1778a675d3183f40c2e7cc2ab3234fe03cdba734" }
 usvg = "0.51"
 rfd = "0.18"
 arboard = { version = "3.7", features = ["wayland-data-control"] }
@@ -82,9 +83,10 @@ rustix = { version = "1", default-features = false, features = ["std", "stdio"] 
 objc2 = "0.6.3"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder"] }
 
-[patch.crates-io]
-# winit with a focus token for Wayland's focus_window; vendor/README.md says why and how to redo it on an upgrade.
+[patch."https://github.com/iced-rs/winit.git"]
+# iced's winit with a focus token for Wayland's focus_window; vendor/README.md says why and how to redo it on an upgrade.
 winit = { path = "vendor/winit" }
+dpi = { path = "vendor/winit/dpi" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

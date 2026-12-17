@@ -7,12 +7,13 @@
 
 use std::collections::HashSet;
 
+use crate::test_support::simulator;
 use futures::channel::mpsc;
 use iced::advanced::renderer::Headless;
 use iced::theme::Mode;
 use iced::{Point, Size, mouse};
+use iced_test::Simulator;
 use iced_test::runtime::user_interface::{self, UserInterface};
-use iced_test::{Simulator, simulator};
 use partitur_core::testing::{MemoryGit, MemoryStore, RecordingBackend, single_claude};
 use partitur_core::{
     App, GlobalSettings, Level, ProjectSettings, SessionId, SettingsLayer, ToolCallId, ToolContent,
@@ -196,7 +197,7 @@ const TALL: Size = Size::new(1024.0, 1400.0);
 
 /// The simulator of the window of `state` at [`TALL`].
 fn tall(state: &State) -> Simulator<'_, Message> {
-    Simulator::with_size(iced::Settings::default(), TALL, view(state))
+    crate::test_support::sized_simulator(TALL, view(state))
 }
 
 fn size_changed(height: u32) -> String {
@@ -231,13 +232,13 @@ fn one_frame_at(
 ) -> (Vec<Message>, user_interface::Cache) {
     let mut ui = UserInterface::build(view(state), size, cache, renderer);
     let mut messages = Vec::new();
-    let _ = ui.update(
+    let _ = crate::test_support::update_ui(
+        &mut ui,
         &[iced::Event::Window(iced::window::Event::RedrawRequested(
             iced::time::Instant::now(),
         ))],
         mouse::Cursor::Unavailable,
         renderer,
-        &mut iced::advanced::clipboard::Null,
         &mut messages,
     );
     (messages, ui.into_cache())
@@ -245,9 +246,8 @@ fn one_frame_at(
 
 fn renderer() -> iced::Renderer {
     futures::executor::block_on(<iced::Renderer as Headless>::new(
-        iced::Font::DEFAULT,
-        iced::Pixels(16.0),
-        Some("tiny-skia"),
+        iced::advanced::renderer::Settings::default(),
+        Some("vello-cpu"),
     ))
     .unwrap()
 }
@@ -1115,13 +1115,13 @@ fn a_tall_view_sticking_out_at_both_ends_stays_visible() {
     let seen = |ui: &mut UserInterface<'_, Message, iced::Theme, iced::Renderer>,
                 renderer: &mut iced::Renderer| {
         let mut messages = Vec::new();
-        let _ = ui.update(
+        let _ = crate::test_support::update_ui(
+            ui,
             &[iced::Event::Window(iced::window::Event::RedrawRequested(
                 iced::time::Instant::now(),
             ))],
             mouse::Cursor::Unavailable,
             renderer,
-            &mut iced::advanced::clipboard::Null,
             &mut messages,
         );
         messages
@@ -1145,6 +1145,7 @@ fn a_tall_view_sticking_out_at_both_ends_stays_visible() {
             &mut iced::advanced::widget::operation::scrollable::scroll_by(
                 fixture.state.session.scroll.clone(),
                 iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: by },
+                iced::advanced::widget::operation::Animation::Instant,
             ),
         );
     };
@@ -1240,13 +1241,13 @@ fn interaction_at(state: &State, at: Point) -> mouse::Interaction {
         user_interface::Cache::default(),
         &mut renderer,
     );
-    let (outcome, _) = ui.update(
+    let (outcome, _) = crate::test_support::update_ui(
+        &mut ui,
         &[iced::Event::Mouse(mouse::Event::CursorMoved {
             position: at,
         })],
         mouse::Cursor::Available(at),
         &mut renderer,
-        &mut iced::advanced::clipboard::Null,
         &mut Vec::new(),
     );
     match outcome {
@@ -1427,8 +1428,9 @@ fn the_wheel_reaches_a_view_right_after_the_transcript_scrolled() {
     let (fixture, view_id) = painted_below_a_long_transcript();
     let mut ui = tall(&fixture.state);
     let bounds = on_screen_bounds(&mut ui, view_id);
-    // Scrolling up by a line moves the view down by less than this, so the point stays on it.
-    let over = Point::new(bounds.x + 10.0, bounds.y + 100.0);
+    // Scrolling up by a line (120 pixels) moves the view down by less than this, so the point
+    // stays on it.
+    let over = Point::new(bounds.x + 10.0, bounds.y + 160.0);
     let above = Point::new(bounds.x + 10.0, bounds.y - 30.0);
 
     // The pointer comes onto the view right after the transcript scrolled.
@@ -1468,7 +1470,7 @@ fn the_wheel_reaches_a_view_right_after_the_transcript_scrolled() {
 }
 
 /// The window of `state` at the widget state of `cache`, given `events` with the pointer
-/// resting at `at`, and then a redraw when `redraw`: how many wheel turns reached `view`,
+/// resting at `at`, and then a redraw: how many wheel turns reached `view`,
 /// whether the transcript scrolled, and the cache for the next batch. The messages are
 /// applied to `state`, as the application does before it draws again.
 fn batch(
@@ -1477,29 +1479,20 @@ fn batch(
     cache: user_interface::Cache,
     (at, view_id): (Point, ViewId),
     events: &[iced::Event],
-    redraw: bool,
 ) -> (usize, bool, user_interface::Cache) {
     let mut ui = UserInterface::build(view(state), TALL, cache, renderer);
     let mut messages = Vec::new();
     let cursor = mouse::Cursor::Available(at);
-    let _ = ui.update(
-        events,
+    let _ = crate::test_support::update_ui(&mut ui, events, cursor, renderer, &mut messages);
+    let _ = crate::test_support::update_ui(
+        &mut ui,
+        &[iced::Event::Window(iced::window::Event::RedrawRequested(
+            iced::time::Instant::now(),
+        ))],
         cursor,
         renderer,
-        &mut iced::advanced::clipboard::Null,
         &mut messages,
     );
-    if redraw {
-        let _ = ui.update(
-            &[iced::Event::Window(iced::window::Event::RedrawRequested(
-                iced::time::Instant::now(),
-            ))],
-            cursor,
-            renderer,
-            &mut iced::advanced::clipboard::Null,
-            &mut messages,
-        );
-    }
     let cache = ui.into_cache();
     let (wheels, scrolled) = wheels_and_scrolls(messages.clone().into_iter(), view_id);
     for message in messages {
@@ -1510,64 +1503,61 @@ fn batch(
 
 // The pointer rests over the transcript while the wheel scrolls a widget under it. The
 // frame sees no event that tells it the pointer is over it now: the pointer does not
-// move, and the scrollable keeps the turns to itself. Still the next turn is the widget's,
-// whether the window drew a frame between the turns or not.
+// move, and the scrollable keeps the turns to itself. Still the next turn is the widget's
+// once the window drew the scrolled transcript, which iced's scrollable hands its content
+// only from the next frame on.
 #[test]
 fn the_wheel_reaches_a_view_it_scrolled_under_a_resting_pointer() {
-    for redraw in [false, true] {
-        let (mut fixture, view_id) = painted_below_a_long_transcript();
-        let bounds = on_screen_bounds(&mut tall(&fixture.state), view_id);
-        let mut renderer = renderer();
-        // Scrolled up by 200 pixels, the view's top is 50 pixels below the pointer.
-        let at = Point::new(bounds.x + 10.0, bounds.y + 150.0);
-        let mut ui = UserInterface::build(
-            view(&fixture.state),
-            TALL,
-            user_interface::Cache::default(),
-            &mut renderer,
-        );
-        ui.operate(
-            &renderer,
-            &mut iced::advanced::widget::operation::scrollable::scroll_by(
-                fixture.state.session.scroll.clone(),
-                iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 200.0 },
-            ),
-        );
-        let cache = ui.into_cache();
-        let moved = iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
-        let (wheels, _, cache) = batch(
-            &mut fixture.state,
-            &mut renderer,
-            cache,
-            (at, view_id),
-            &[moved],
-            true,
-        );
-        assert_eq!(wheels, 0);
+    let (mut fixture, view_id) = painted_below_a_long_transcript();
+    let bounds = on_screen_bounds(&mut tall(&fixture.state), view_id);
+    let mut renderer = renderer();
+    // Scrolled up by 200 pixels, the view's top is 50 pixels below the pointer.
+    let at = Point::new(bounds.x + 10.0, bounds.y + 150.0);
+    let mut ui = UserInterface::build(
+        view(&fixture.state),
+        TALL,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    ui.operate(
+        &renderer,
+        &mut iced::advanced::widget::operation::scrollable::scroll_by(
+            fixture.state.session.scroll.clone(),
+            iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: 200.0 },
+            iced::advanced::widget::operation::Animation::Instant,
+        ),
+    );
+    let cache = ui.into_cache();
+    let moved = iced::Event::Mouse(mouse::Event::CursorMoved { position: at });
+    let (wheels, _, cache) = batch(
+        &mut fixture.state,
+        &mut renderer,
+        cache,
+        (at, view_id),
+        &[moved],
+    );
+    assert_eq!(wheels, 0);
 
-        // A turn down scrolls the transcript by 60 pixels: the view is under the pointer.
-        let (wheels, scrolled, cache) = batch(
-            &mut fixture.state,
-            &mut renderer,
-            cache,
-            (at, view_id),
-            &[wheel(-1.0)],
-            redraw,
-        );
-        assert!(scrolled, "the first turn scrolls the transcript ({redraw})");
-        assert_eq!(wheels, 0, "the first turn is the transcript's ({redraw})");
+    // A turn down scrolls the transcript by 120 pixels: the view is under the pointer.
+    let (wheels, scrolled, cache) = batch(
+        &mut fixture.state,
+        &mut renderer,
+        cache,
+        (at, view_id),
+        &[wheel(-1.0)],
+    );
+    assert!(scrolled, "the first turn scrolls the transcript");
+    assert_eq!(wheels, 0, "the first turn is the transcript's");
 
-        let (wheels, scrolled, _) = batch(
-            &mut fixture.state,
-            &mut renderer,
-            cache,
-            (at, view_id),
-            &[wheel(-1.0)],
-            redraw,
-        );
-        assert_eq!(wheels, 1, "the next turn reaches the view ({redraw})");
-        assert!(!scrolled, "the transcript stays ({redraw})");
-    }
+    let (wheels, scrolled, _) = batch(
+        &mut fixture.state,
+        &mut renderer,
+        cache,
+        (at, view_id),
+        &[wheel(-1.0)],
+    );
+    assert_eq!(wheels, 1, "the next turn reaches the view");
+    assert!(!scrolled, "the transcript stays");
 }
 
 // A widget whose page fits its view has nothing to scroll: the wheel over it scrolls the

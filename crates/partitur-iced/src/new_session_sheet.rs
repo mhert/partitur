@@ -56,6 +56,7 @@
 //! success the sheet closes and the new session is shown with the focus in its prompt box;
 //! when git fails the sheet says why and Create can be pressed again.
 
+use iced::widget::Widget as _;
 use std::path::Path;
 
 use iced::widget::{
@@ -322,7 +323,8 @@ pub fn view<'a>(
         content = content.push(
             text(failure.to_owned())
                 .size(theme::SMALL)
-                .color(tokens.failed.fg),
+                .color(tokens.failed.fg)
+                .boxed(),
         );
     }
     content = content.push(actions(draft.can_create(), draft.creating));
@@ -330,7 +332,7 @@ pub fn view<'a>(
         .width(WIDTH)
         .padding(PADDING)
         .style(sheet::sheet_style)
-        .into();
+        .boxed();
     sheet::modal(
         page,
         card,
@@ -373,7 +375,7 @@ fn setting<'a>(
 ) -> Element<'a, Message> {
     row![text(label).width(LABEL_WIDTH).style(style::muted), control]
         .align_y(align)
-        .into()
+        .boxed()
 }
 
 /// The picker of `choice`, found by `id`, that sends `on_select` with the picked value while
@@ -398,22 +400,27 @@ fn picker<'a>(
             let mut line = row![text(value).style(style::soft), space::horizontal()]
                 .align_y(Alignment::Center);
             if loading {
-                line = line.push(text("loading…").size(theme::SMALL).style(style::dim));
+                line = line.push(
+                    text("loading…")
+                        .size(theme::SMALL)
+                        .style(style::dim)
+                        .boxed(),
+                );
             }
-            frame(line.into())
+            frame(line.boxed())
         }
         DraftChoice::Offered(choice) if editable => offered(choice, on_select),
         DraftChoice::Offered(choice) => {
-            frame(text(choice.current_name.clone()).style(style::soft).into())
+            frame(text(choice.current_name.clone()).style(style::soft).boxed())
         }
         DraftChoice::NotOffered => frame(
             text("not offered by this backend")
                 .size(theme::SMALL)
                 .style(style::dim)
-                .into(),
+                .boxed(),
         ),
     };
-    container(control).id(id).into()
+    container(control).id(id).boxed()
 }
 
 /// A framed pick list over the values `choice` offers, with its current value selected.
@@ -450,13 +457,13 @@ fn backend_picker<'a>(draft: &DraftView) -> Element<'a, Message> {
         .cloned();
     let control = if draft.creating {
         let name = current.map_or_else(|| draft.backend.to_string(), |current| current.to_string());
-        frame(text(name).style(style::soft).into())
+        frame(text(name).style(style::soft).boxed())
     } else {
         with_frame_chevron(framed_list(options, current, |picked: BackendChoice| {
             Message::NewSession(NewSessionMessage::Backend(picked.id))
         }))
     };
-    container(control).id(BACKEND).into()
+    container(control).id(BACKEND).boxed()
 }
 
 /// The entry of the Repo field that is the draft's own: the one with its scope and
@@ -477,7 +484,7 @@ fn repo_picker<'a>(draft: &DraftView) -> Element<'a, Message> {
     let current = picked_scope(draft);
     let control = if draft.creating || draft.scopes.len() < 2 {
         let label = current.map_or_else(|| draft.project.clone(), |current| current.to_string());
-        frame_of_width(text(label).style(style::soft).into(), REPO_WIDTH)
+        frame_of_width(text(label).style(style::soft).boxed(), REPO_WIDTH)
     } else {
         let picker = framed_list(draft.scopes.clone(), current, |picked: ScopeChoice| {
             Message::NewSession(NewSessionMessage::Scope(picked))
@@ -485,7 +492,7 @@ fn repo_picker<'a>(draft: &DraftView) -> Element<'a, Message> {
         .width(REPO_WIDTH);
         with_frame_chevron(picker)
     };
-    container(control).id(REPO).into()
+    container(control).id(REPO).boxed()
 }
 
 /// The auto-allow checkbox, found by its id, and under its label what it means; it can be
@@ -509,7 +516,7 @@ fn permissions<'a>(auto_allow: bool, editable: bool) -> Element<'a, Message> {
         .padding(iced::Padding::default().left(CHECKBOX_SIZE + CHECKBOX_SPACING)),
     ]
     .spacing(4)
-    .into()
+    .boxed()
 }
 
 /// The id of the segment of the review switch that picks `mode`.
@@ -529,12 +536,15 @@ fn review_row<'a>(draft: &DraftView, editable: bool, home: Option<&Path>) -> Ele
     let segments = review_segments(draft.review_offered);
     let on_pick = (editable && draft.review_offered)
         .then_some(|mode| Message::NewSession(NewSessionMessage::Review(mode)));
-    let mut control = Column::new().spacing(4).push(branch_controls::switch(
-        &segments,
-        draft.review,
-        review_id,
-        on_pick,
-    ));
+    let mut control =
+        Column::<Element<'_, Message>>::new()
+            .spacing(4)
+            .push(branch_controls::switch(
+                &segments,
+                draft.review,
+                review_id,
+                on_pick,
+            ));
     if let Some(folder) = &draft.review_shares {
         control = control.push(
             text(format!(
@@ -542,10 +552,11 @@ fn review_row<'a>(draft: &DraftView, editable: bool, home: Option<&Path>) -> Ele
                 home_path::abbreviated(Path::new(folder), home)
             ))
             .size(theme::SMALL)
-            .style(style::muted),
+            .style(style::muted)
+            .boxed(),
         );
     }
-    setting("Review", control.into(), Alignment::Start)
+    setting("Review", control.boxed(), Alignment::Start)
 }
 
 /// The id of the segment of the folder switch that picks `folder`.
@@ -575,7 +586,7 @@ fn branch_and_worktree<'a>(
     let branch = &draft.branch;
     let editable = !draft.creating;
     let folder = branch.mode.folder();
-    let mut lines: Column<'a, Message> = column![
+    let mut lines: Column<Element<'a, Message>> = column![
         text("Branch & worktree")
             .size(theme::SMALL)
             .font(theme::UI_MEDIUM)
@@ -635,7 +646,7 @@ fn branch_and_worktree<'a>(
                 branch.loading,
                 editable.then_some(|name| Message::NewSession(NewSessionMessage::Existing(name))),
             );
-            lines = lines.push(line("existing", container(picker).id(EXISTING).into()));
+            lines = lines.push(line("existing", container(picker).id(EXISTING).boxed()));
         }
     }
     if folder == Folder::Worktree
@@ -647,7 +658,7 @@ fn branch_and_worktree<'a>(
                 .size(theme::SMALL)
                 .font(theme::MONO)
                 .style(style::soft)
-                .into(),
+                .boxed(),
         ));
     }
     if let Some(note) = note {
@@ -656,7 +667,7 @@ fn branch_and_worktree<'a>(
     if let Some(blocker) = &branch.blocker {
         lines = lines.push(blocker_line(draft, blocker));
     }
-    confirm_sheet::meaning_box(lines.into())
+    confirm_sheet::meaning_box(lines.boxed())
 }
 
 /// A dim line of the box that says what the choice does or why Create cannot be pressed.
@@ -664,7 +675,7 @@ fn hint<'a>(hint: &str) -> Element<'a, Message> {
     text(hint.to_owned())
         .size(theme::SMALL)
         .style(style::dim)
-        .into()
+        .boxed()
 }
 
 /// Why Create cannot be pressed, and beside it the `use existing` link when core offers it,
@@ -680,7 +691,7 @@ fn blocker_line<'a>(draft: &DraftView, blocker: &str) -> Element<'a, Message> {
     row![hint(blocker), container(link).id(USE_EXISTING)]
         .spacing(8)
         .align_y(Alignment::Center)
-        .into()
+        .boxed()
 }
 
 /// One row of the box: the dim `label` in its column, then `control` on its centre line.
@@ -693,14 +704,14 @@ fn line<'a>(label: &'a str, control: Element<'a, Message>) -> Element<'a, Messag
         control
     ]
     .align_y(Alignment::Center)
-    .into()
+    .boxed()
 }
 
 /// The field the new branch's name is typed in, found by its id; it can be typed in only
 /// while the sheet is `editable`. It has no submit, so Enter goes on to the sheet, which
 /// creates the session.
 fn name_field<'a>(name: &str, editable: bool) -> Element<'a, Message> {
-    text_input("name of the new branch", name)
+    text_input("name of the new branch", name.to_owned())
         .id(BRANCH)
         .on_input_maybe(
             editable.then_some(|name| Message::NewSession(NewSessionMessage::Branch(name))),
@@ -710,7 +721,7 @@ fn name_field<'a>(name: &str, editable: bool) -> Element<'a, Message> {
         .size(theme::SMALL)
         .font(theme::MONO)
         .style(field)
-        .into()
+        .boxed()
 }
 
 /// The checkbox that fetches the base first. An orchestrator's children each fetch their
@@ -754,7 +765,7 @@ fn checked_out_line<'a>(draft: &DraftView) -> Option<Element<'a, Message>> {
             text("children work in their repositories as they are now")
                 .size(theme::SMALL)
                 .style(style::muted)
-                .into(),
+                .boxed(),
         );
     }
     if branch.modes.len() < 2 {
@@ -780,7 +791,7 @@ fn checked_out_line<'a>(draft: &DraftView) -> Option<Element<'a, Message>> {
                 .style(style::muted),
         ]
         .spacing(8)
-        .into(),
+        .boxed(),
     ))
 }
 
@@ -821,7 +832,7 @@ fn actions<'a>(can_create: bool, creating: bool) -> Element<'a, Message> {
     ]
     .spacing(10)
     .align_y(Alignment::Center)
-    .into()
+    .boxed()
 }
 
 #[cfg(test)]

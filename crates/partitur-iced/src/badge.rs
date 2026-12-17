@@ -5,6 +5,7 @@
 //! A session that waits for you only at the review of its commits carries `awaits review`
 //! in the same amber as `asks you`: it needs you as much, but has no question.
 
+use iced::widget::Widget as _;
 use iced::widget::{Space, container, text};
 use iced::{Border, Color, Element, Pixels, Theme};
 use partitur_core::{Status, background_shown};
@@ -58,7 +59,7 @@ pub fn pill<'a, Message: 'a>(
             ..container::Style::default()
         }
     })
-    .into()
+    .boxed()
 }
 
 /// The neutral pill's surface alone, for a pill that holds more than a label.
@@ -164,7 +165,7 @@ pub fn outlined<'a, Message: 'a>(label: impl text::IntoFragment<'a>) -> Element<
             .color(theme::tokens(theme).border),
         ..container::Style::default()
     })
-    .into()
+    .boxed()
 }
 
 /// A neutral pill with `label`, for facts such as a tool's kind or a repository's name.
@@ -243,7 +244,7 @@ fn cap<'a, Message: 'a>(
             .color(outline(theme::tokens(theme))),
         ..container::Style::default()
     })
-    .into()
+    .boxed()
 }
 
 /// A round dot in the colour `pick` takes from the active theme's tokens.
@@ -256,7 +257,7 @@ pub fn dot<'a, Message: 'a>(pick: fn(&Tokens) -> Color) -> Element<'a, Message> 
             border: Border::default().rounded(DOT / 2.0),
             ..container::Style::default()
         })
-        .into()
+        .boxed()
 }
 
 #[cfg(test)]
@@ -300,8 +301,8 @@ mod tests {
             container(outlined("idle")).id("outlined"),
             container(pill("idle", |tokens| tokens.done)).id("filled"),
         ]
-        .into();
-        let mut ui = iced_test::simulator(pills);
+        .boxed();
+        let mut ui = crate::test_support::simulator(pills);
 
         let outlined = ui.find(iced::widget::Id::new("outlined")).unwrap().bounds();
         let filled = ui.find(iced::widget::Id::new("filled")).unwrap().bounds();

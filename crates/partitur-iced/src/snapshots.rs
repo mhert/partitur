@@ -18,7 +18,7 @@
 //! test is ignored by default:
 //!
 //! ```text
-//! ICED_TEST_BACKEND=tiny-skia cargo test -p partitur-iced snapshots -- --ignored
+//! ICED_TEST_BACKEND=vello-cpu cargo test -p partitur-iced snapshots -- --ignored
 //! ```
 //!
 //! The files land in `target/snapshots`, at twice the window's 1100 by 720 logical pixels. A

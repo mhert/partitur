@@ -8,6 +8,7 @@
 //! the gear of a project's row scrolls the sidebar to its group. A page that holds an invalid
 //! draft or its file's problem carries a red dot.
 
+use iced::widget::Widget as _;
 use iced::widget::text::Wrapping;
 use iced::widget::{Id, Space, button, column, container, row, scrollable, text};
 use iced::{Alignment, Border, Element, Length, Padding, Theme};
@@ -118,21 +119,24 @@ pub(super) fn sidebar<'a>(
         let page = Page::Project(group.project.clone());
         list = list.push(
             container(entry(app, "Project".to_owned(), page, selected, tokens))
-                .id(format!("settings-page-{}", group.project)),
+                .id(format!("settings-page-{}", group.project))
+                .boxed(),
         );
         for repository in &group.repositories {
             let page = Page::Repository(group.project.clone(), repository.clone());
             list = list.push(
                 container(entry(app, repository.to_string(), page, selected, tokens))
-                    .id(format!("settings-page-{}-{repository}", group.project)),
+                    .id(format!("settings-page-{}-{repository}", group.project))
+                    .boxed(),
             );
         }
     }
     scrollable(list.width(SIDEBAR))
+        .smooth_scroll(false)
         .id(Id::new(SIDEBAR_ID))
         .width(SIDEBAR)
         .height(Length::Fill)
-        .into()
+        .boxed()
 }
 
 /// A heading of the sidebar that says `label`.
@@ -148,7 +152,7 @@ fn heading<'a>(label: String) -> Element<'a, Message> {
     .width(Length::Fill)
     .padding(Padding::ZERO.left(10))
     .align_y(Alignment::End)
-    .into()
+    .boxed()
 }
 
 /// The entry of `page`, which says `label`, marked when it is `selected`, with a red dot when
@@ -175,7 +179,8 @@ fn entry<'a>(
                     background: Some(red.into()),
                     border: Border::default().rounded(DOT / 2.0),
                     ..container::Style::default()
-                }),
+                })
+                .boxed(),
         );
     }
     let style = if page == *selected {
@@ -189,16 +194,17 @@ fn entry<'a>(
         .padding([6, 10])
         .style(style)
         .on_press(Message::Settings(SettingsMessage::Page(page)))
-        .into()
+        .boxed()
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+    use crate::test_support::simulator;
     use iced::Rectangle;
+    use iced_test::Simulator;
     use iced_test::selector::Candidate;
-    use iced_test::{Simulator, simulator};
     use partitur_core::ProjectValues;
 
     use super::*;

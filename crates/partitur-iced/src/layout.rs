@@ -1,6 +1,7 @@
 //! The layout every tab body shares (one centered frame of one width), the bar that reports errors under the toolbar, and the
 //! banner that marks an archived session on the Session, Spec and Env tabs.
 
+use iced::widget::Widget as _;
 use iced::widget::{button, container, row, space, text};
 use iced::{Alignment, Element, Length, Padding, Theme};
 use partitur_core::{Archived, SessionId, day_month};
@@ -20,13 +21,13 @@ pub(crate) const MARGIN_X: f32 = 40.0;
 /// Places `content` in the frame every tab uses: at most [`FRAME_WIDTH`] wide, centered
 /// horizontally, with [`MARGIN_X`] left and right of it and `padding` above and below.
 pub(crate) fn framed<'a>(
-    content: impl Into<Element<'a, Message>>,
+    content: impl iced::widget::Widget<Message> + 'a,
     padding: Padding,
-) -> container::Container<'a, Message> {
+) -> container::Container<'a, Element<'a, Message>> {
     container(
         container(content)
-            .width(Length::Fill)
-            .max_width(FRAME_WIDTH),
+            .width(Length::Fill.max(FRAME_WIDTH))
+            .boxed(),
     )
     .center_x(Length::Fill)
     .padding(padding.left(MARGIN_X).right(MARGIN_X))
@@ -34,12 +35,12 @@ pub(crate) fn framed<'a>(
 
 /// Places `content` in the frame, filling the height below the toolbar.
 pub fn centered(content: Element<'_, Message>) -> Element<'_, Message> {
-    framed(content, Padding::ZERO).height(Length::Fill).into()
+    framed(content, Padding::ZERO).height(Length::Fill).boxed()
 }
 
 /// A tab body that only says `message`, for a tab with nothing to show.
 pub fn empty<'a>(message: impl text::IntoFragment<'a>) -> Element<'a, Message> {
-    centered(text(message).into())
+    centered(text(message).boxed())
 }
 
 /// A tab body that only says `message`, as [`empty`] does, in the theme's error colour: for a
@@ -48,7 +49,7 @@ pub fn empty_failed<'a>(message: impl text::IntoFragment<'a>) -> Element<'a, Mes
     centered(
         text(message)
             .style(style::ink(|tokens| tokens.failed.fg))
-            .into(),
+            .boxed(),
     )
 }
 
@@ -72,7 +73,7 @@ pub fn error_bar(error: &str) -> Element<'_, Message> {
             ..container::Style::default()
         }
     })
-    .into()
+    .boxed()
 }
 
 /// The banner across the window under the breadcrumb of the archived `session`: when it was
@@ -100,5 +101,5 @@ pub fn archived_banner<'a>(session: &SessionId, archived: Archived) -> Element<'
             ..container::Style::default()
         }
     })
-    .into()
+    .boxed()
 }

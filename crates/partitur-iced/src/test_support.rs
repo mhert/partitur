@@ -754,3 +754,63 @@ pub(crate) fn composer_of(state: &State) -> &crate::session_view::Composer {
     let id = state.app.current_session().unwrap();
     state.session.composer(&id).unwrap()
 }
+
+/// Hands `events` to `ui` as a window with no platform window behind it would, the pointer
+/// at `cursor`, and adds the messages its widgets publish to `messages`. Returns what iced
+/// reports of the update: the interface's state and each event's status.
+pub(crate) fn update_ui<'a, M: 'a>(
+    ui: &mut iced_test::runtime::UserInterface<'a, M, iced::Theme, iced::Renderer>,
+    events: &[iced::Event],
+    cursor: iced::mouse::Cursor,
+    renderer: &mut iced::Renderer,
+    messages: &mut Vec<M>,
+) -> (
+    iced_test::runtime::user_interface::State,
+    Vec<iced::event::Status>,
+) {
+    let mut bus = iced::advanced::shell::Bus::new();
+    let outcome = ui.update(
+        &iced::window::Headless,
+        &iced::advanced::shell::Waker::noop(),
+        events,
+        cursor,
+        renderer,
+        &mut bus,
+    );
+    messages.extend(bus);
+    outcome
+}
+
+/// The line height every text without one of its own takes, as [`crate::settings`] sets it.
+pub(crate) const LINE_HEIGHT: iced::widget::text::LineHeight =
+    iced::widget::text::LineHeight::Relative(1.3);
+
+/// A simulator of `element` in a window of iced's default size, with iced's default font and
+/// text size and the window's line height ([`LINE_HEIGHT`]).
+pub(crate) fn simulator<'a, M: 'a>(
+    element: impl iced::advanced::Widget<M, iced::Theme, iced::Renderer> + 'a,
+) -> iced_test::Simulator<'a, M> {
+    sized_simulator(iced::window::Settings::default().size, element)
+}
+
+/// A simulator of `element` as [`simulator`] makes one, in a window of `size`.
+pub(crate) fn sized_simulator<'a, M: 'a>(
+    size: iced::Size,
+    element: impl iced::advanced::Widget<M, iced::Theme, iced::Renderer> + 'a,
+) -> iced_test::Simulator<'a, M> {
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings {
+            line_height: LINE_HEIGHT,
+            ..iced::Settings::default()
+        },
+        size,
+        element,
+    );
+    // The runtime asks for a redraw before it draws the first frame, and iced's scrollables
+    // place their content only then.
+    let _ = ui.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(
+        iced::time::Instant::now(),
+    ))]);
+    let _ = ui.drain().count();
+    ui
+}

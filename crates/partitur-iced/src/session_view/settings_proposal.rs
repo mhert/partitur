@@ -35,6 +35,7 @@
 //! `<backend> · <model> · <effort> · review <mode>`, and how they reached it (`applied`,
 //! `recorded; takes effect when it next starts`, `applies when its turn ends` or `unchanged`).
 
+use iced::widget::Widget as _;
 use iced::widget::{Column, button, column, container, row, space, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 use partitur_core::{
@@ -256,7 +257,7 @@ pub(crate) fn card<'a>(
     let card = framed(table(header_line(header(rows.len()), None), lines));
     column![card, actions(id, draft)]
         .spacing(ACTIONS_GAP)
-        .into()
+        .boxed()
 }
 
 /// The card of an undecided settings proposal of `children` that has no draft: the header and
@@ -301,7 +302,11 @@ pub(crate) fn decided<'a>(
     if let Some(note) = note {
         card = card
             .push(style::hairline(|tokens| tokens.border_soft))
-            .push(container(text(note).line_height(LINE).style(style::soft)).padding(ROW_PADDING));
+            .push(
+                container(text(note).line_height(LINE).style(style::soft))
+                    .padding(ROW_PADDING)
+                    .boxed(),
+            );
     }
     framed(card)
 }
@@ -321,16 +326,16 @@ fn header_line(title: String, said: Option<&str>) -> Element<'_, Message> {
     .spacing(10)
     .align_y(Alignment::Center);
     if let Some(said) = said {
-        line = line.push(text(said).style(style::muted));
+        line = line.push(text(said).style(style::muted).boxed());
     }
-    container(line).padding(ROW_PADDING).into()
+    container(line).padding(ROW_PADDING).boxed()
 }
 
 /// The card's `header` over `rows`, parted by hairlines.
 fn table<'a>(
     header: Element<'a, Message>,
     rows: impl Iterator<Item = Element<'a, Message>>,
-) -> Column<'a, Message> {
+) -> Column<Element<'a, Message>> {
     let mut table = column![header, style::hairline(|tokens| tokens.border)];
     for (index, row) in rows.enumerate() {
         if index > 0 {
@@ -355,7 +360,7 @@ fn named_rows<'a>(
         container(text(name).line_height(LINE).font(theme::UI_MEDIUM))
             .padding(ROW_PADDING)
             .width(Length::Fill)
-            .into()
+            .boxed()
     })
 }
 
@@ -396,7 +401,7 @@ fn configured_rows<'a>(
         container(lines)
             .padding(ROW_PADDING)
             .width(Length::Fill)
-            .into()
+            .boxed()
     })
 }
 
@@ -448,18 +453,24 @@ fn closed_row<'a>(
     names: &Names<'_>,
     rounded: bool,
 ) -> Element<'a, Message> {
-    let mut lines = Column::new().spacing(2).push(
+    let mut lines = Column::<Element<'_, Message>>::new().spacing(2).push(
         text(name.to_owned())
             .line_height(LINE)
-            .font(theme::UI_MEDIUM),
+            .font(theme::UI_MEDIUM)
+            .boxed(),
     );
     let changes = changes(row, options, names);
     if changes.is_empty() {
-        lines = lines.push(text(NO_CHANGE).size(theme::SMALL).style(style::muted));
+        lines = lines.push(
+            text(NO_CHANGE)
+                .size(theme::SMALL)
+                .style(style::muted)
+                .boxed(),
+        );
     }
     for (label, change) in changes {
         let change = text(change).size(theme::SMALL).style(style::soft);
-        lines = lines.push(labelled(label, change.into(), None));
+        lines = lines.push(labelled(label, change.boxed(), None));
     }
     for warning in warnings(row) {
         lines = lines.push(dim(warning));
@@ -467,7 +478,7 @@ fn closed_row<'a>(
     let open = message(at.id, SettingsMessage::OpenRow(at.index));
     container(table_row(row![lines], Some(open), rounded))
         .id(at.widget("row"))
-        .into()
+        .boxed()
 }
 
 /// The open row `row` of the child the card calls `name`: the split card's pickers over
@@ -521,11 +532,8 @@ fn form<'a>(
         .padding([3, 0])
         .style(style::link_button)
         .on_press(message(at.id, SettingsMessage::CloseRow));
-    lines = lines.push(row![
-        space::horizontal(),
-        container(done).id(at.widget("done"))
-    ]);
-    container(lines).padding(ROW_PADDING).into()
+    lines = lines.push(row![space::horizontal(), container(done).id(at.widget("done"))].boxed());
+    container(lines).padding(ROW_PADDING).boxed()
 }
 
 /// What `row` changes, each as its label and `<current> → <new>`, in the order backend,
@@ -644,9 +652,9 @@ fn actions<'a>(id: &ProposalId, draft: &'a SettingsDraft) -> Element<'a, Message
         .spacing(10)
         .align_y(Alignment::Center);
     if empty {
-        column![buttons, dim(NO_CHILD_LEFT)].spacing(6).into()
+        column![buttons, dim(NO_CHILD_LEFT)].spacing(6).boxed()
     } else {
-        buttons.into()
+        buttons.boxed()
     }
 }
 

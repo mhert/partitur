@@ -16,6 +16,7 @@
 //! that it does not apply as a whole, each with *Reload*, and why the last change of the
 //! notify switch or grid was not saved.
 
+use iced::widget::Widget as _;
 use iced::widget::{Id, column, container, scrollable, text, text_input};
 use iced::{Element, Length, Padding, Task};
 use partitur_core::{
@@ -183,11 +184,11 @@ pub(super) fn view<'a>(
     dialog: &'a SettingsDialog,
     project: ProjectId,
     scope: Scope,
-    ui: &SettingsUi,
+    ui: &'a SettingsUi,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
     let page = dialog.project(&project);
-    let mut body = column![].spacing(GAP);
+    let mut body = iced::widget::Column::<Element<'_, Message>>::new().spacing(GAP);
     for field in FIELDS {
         body = body.push(text_field(
             app,
@@ -204,9 +205,10 @@ pub(super) fn view<'a>(
         body = body.push(rules);
     }
     scrollable(container(body).padding(Padding::ZERO.right(12)))
+        .smooth_scroll(false)
         .width(Length::Fill)
         .height(Length::Fill)
-        .into()
+        .boxed()
 }
 
 /// The greyed text of a field that falls back to `fallback`.
@@ -256,7 +258,7 @@ fn text_field<'a>(
     let editable = app.project_editable(project, scope, key);
     let edit = (project.clone(), scope.clone());
     let input = text_input(
-        &placeholder(&app.project_fallback(project, scope, field)),
+        placeholder(&app.project_fallback(project, scope, field)),
         value,
     )
     .id(field_id(field))
@@ -337,10 +339,11 @@ fn notify<'a>(app: &App, project: ProjectId, scope: Scope) -> Element<'a, Messag
         block = block.push(
             text(problem)
                 .size(theme::SMALL)
-                .style(style::ink(|tokens| tokens.failed.fg)),
+                .style(style::ink(|tokens| tokens.failed.fg))
+                .boxed(),
         );
     }
-    block.push(grid(&choice.events, on_toggle)).into()
+    block.push(grid(&choice.events, on_toggle)).boxed()
 }
 
 #[cfg(test)]
@@ -352,7 +355,7 @@ pub(super) mod tests {
         clippy::indexing_slicing
     )]
 
-    use iced_test::simulator;
+    use crate::test_support::simulator;
     use partitur_core::testing::{ProjectSettingsCall, ScriptedProjectSettingsFile};
     use partitur_core::{
         ConfigFileError, ConfigSnapshot, Fingerprint, LayerValues, ProjectEdit, ProjectProblem,

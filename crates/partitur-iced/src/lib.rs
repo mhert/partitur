@@ -58,12 +58,14 @@ mod snapshots;
 #[cfg(test)]
 mod test_support;
 
+use iced::widget::Widget as _;
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::sync::Arc;
 
 use futures::channel::mpsc::UnboundedReceiver;
 use iced::widget::space;
+use iced::widget::text::LineHeight;
 use iced::{Element, Pixels, Settings, Subscription, Task, Theme, window};
 use partitur_core::{
     App, Attachments, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NotifierEvent,
@@ -93,7 +95,7 @@ pub mod bench {
 
     /// The fonts and sizes the window starts with.
     pub mod theme {
-        pub use crate::theme::{DARK, FONTS, TEXT, UI};
+        pub use crate::theme::{DARK, FONTS, TEXT, UI, theme};
     }
 }
 
@@ -288,12 +290,13 @@ pub fn run(
 }
 
 /// The settings every renderer of the interface starts with: the bundled fonts, Inter as
-/// the default font and the interface's text size.
+/// the default font, the interface's text size and its line height, 1.3 times the size.
 pub(crate) fn settings() -> Settings {
     Settings {
         fonts: theme::FONTS.into_iter().map(Cow::Borrowed).collect(),
-        default_font: theme::UI,
-        default_text_size: Pixels(theme::TEXT),
+        font: theme::UI,
+        text_size: Pixels(theme::TEXT),
+        line_height: LineHeight::Relative(1.3),
         ..Settings::default()
     }
 }
@@ -320,7 +323,7 @@ impl Shell {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        self.0.as_ref().map_or_else(|| space().into(), app::view)
+        self.0.as_ref().map_or_else(|| space().boxed(), app::view)
     }
 
     /// The theme for the desktop's preference; the dark one before the interface booted.

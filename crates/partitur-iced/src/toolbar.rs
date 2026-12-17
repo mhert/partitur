@@ -17,6 +17,7 @@
 //! press, so the presses of a double click never start one. On macOS the bar keeps room at its
 //! left for the traffic lights and the window has no buttons of its own.
 
+use iced::widget::Widget as _;
 use iced::widget::svg;
 use iced::widget::{Id, Space, button, column, container, mouse_area, opaque, row, text};
 use iced::{Alignment, Color, Element, Length, Padding, Theme};
@@ -96,7 +97,7 @@ pub(crate) fn toolbar<'a>(
     // slot's edges where it is too wide.
     let pill_slot: Element<'a, Message> = match update {
         Some(version) => updates::pill_slot(version),
-        None => Space::new().width(Length::FillPortion(1)).into(),
+        None => Space::new().width(Length::FillPortion(1)).boxed(),
     };
     let middle = row![Space::new().width(Length::FillPortion(1)), tabs, pill_slot]
         .height(Length::Fill)
@@ -107,9 +108,9 @@ pub(crate) fn toolbar<'a>(
         row![jump_button(!modal), Space::new().width(8)]
             .extend(controls(maximized))
             .align_y(Alignment::Center)
-            .into()
+            .boxed()
     } else {
-        container(jump_button(!modal)).align_right(SIDE).into()
+        container(jump_button(!modal)).align_right(SIDE).boxed()
     };
     let bar = container(
         row![
@@ -144,15 +145,15 @@ pub(crate) fn toolbar<'a>(
             area.on_move(|_| Message::BarMoved)
                 .on_exit(Message::BarMoved)
                 .on_release(Message::BarReleased)
-                .into()
+                .boxed()
         } else {
-            area.into()
+            area.boxed()
         }
     } else {
-        bar.into()
+        bar.boxed()
     };
 
-    column![bar, style::hairline(|tokens| tokens.border)].into()
+    column![bar, style::hairline(|tokens| tokens.border)].boxed()
 }
 
 /// The window's minimize, maximize and close buttons, the maximize button showing the icon
@@ -211,7 +212,7 @@ fn control<'a>(
         .padding(0)
         .style(move |theme, status| control_style(theme, status, close))
         .on_press(Message::Window(action));
-    container(control).id(Id::new(id)).into()
+    container(control).id(Id::new(id)).boxed()
 }
 
 /// A window button: no surface while idle, the selection's surface while hovered or pressed,
@@ -243,6 +244,7 @@ fn jump_button<'a>(enabled: bool) -> Element<'a, Message> {
         .style(style::link_button)
         .on_press_maybe(enabled.then_some(Message::Jump(JumpMessage::Open))),
     )
+    .boxed()
 }
 
 /// The button that opens the settings dialog, a gear left of the wordmark. Unless it is
@@ -261,7 +263,7 @@ fn gear_button<'a>(enabled: bool) -> Element<'a, Message> {
         .padding(0)
         .style(|theme, status| control_style(theme, status, false))
         .on_press_maybe(enabled.then_some(Message::Settings(SettingsMessage::Open)));
-    opaque(container(button).id(Id::new("settings-gear")))
+    opaque(container(button).id(Id::new("settings-gear"))).boxed()
 }
 
 /// The label a tab's button shows.
@@ -309,6 +311,7 @@ fn tab_button<'a>(tab: Tab, active: bool, enabled: bool) -> Element<'a, Message>
             .style(move |theme, status| tab_style(theme, status, active))
             .on_press_maybe(enabled.then_some(Message::SelectTab(tab))),
     )
+    .boxed()
 }
 
 /// A tab button: plain text, in the text colour when active or hovered, dim while disabled

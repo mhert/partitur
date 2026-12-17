@@ -69,6 +69,7 @@
 //! Once approved, the decision shows as the same one-row card headed `Proposed session`, whose
 //! row opens the session that started.
 
+use iced::widget::Widget as _;
 use std::fmt;
 use std::path::Path;
 
@@ -510,7 +511,7 @@ pub(crate) fn card<'a>(
         let row = skipped_row(&repository.name, add, rounded(position));
         container(row)
             .id(widget(id, &format!("skipped-{}", repository.id)))
-            .into()
+            .boxed()
     });
     let picker = editing_all.then(|| add_row(model, id, locked));
     let header = header(model, draft.split.children.len(), skipped.len());
@@ -547,9 +548,9 @@ pub(crate) fn card<'a>(
         .into_iter()
         .flatten()
     {
-        card = card.push(text(failure).size(theme::SMALL).style(failed_ink));
+        card = card.push(text(failure).size(theme::SMALL).style(failed_ink).boxed());
     }
-    card.push(actions(id, draft, locked, sibling)).into()
+    card.push(actions(id, draft, locked, sibling)).boxed()
 }
 
 /// The row of the draft's child at `at`, which works in the repository `name`, as the last
@@ -582,7 +583,7 @@ fn draft_row<'a>(
     );
     container(row)
         .id(widget(id, &format!("row-{index}")))
-        .into()
+        .boxed()
 }
 
 /// The split card of an undecided proposal of `children` that has no draft: the same
@@ -654,7 +655,7 @@ pub(super) fn decided<'a>(
         );
         container(row)
             .id(widget(id, &format!("row-{index}")))
-            .into()
+            .boxed()
     });
     let header = Header {
         title: SIBLING_TITLE,
@@ -735,7 +736,7 @@ fn table<'a>(
     .spacing(10)
     .align_y(Alignment::Center);
     if let Some(hint) = hint {
-        header = header.push(text(hint).size(theme::SMALL).style(style::muted));
+        header = header.push(text(hint).size(theme::SMALL).style(style::muted).boxed());
     }
     let column_name = |name| {
         text(name)
@@ -744,9 +745,9 @@ fn table<'a>(
             .style(style::muted)
     };
     let columns = cells(
-        column_name("Repo").into(),
-        column_name("Brief").into(),
-        column_name("Starts").into(),
+        column_name("Repo").boxed(),
+        column_name("Brief").boxed(),
+        column_name("Starts").boxed(),
     );
     let mut table = column![
         container(header).padding([10, 14]),
@@ -762,7 +763,7 @@ fn table<'a>(
 }
 
 /// `card` in the frame of a proposal's card: the panel colour inside the rounded border.
-pub(super) fn framed(card: Column<'_, Message>) -> Element<'_, Message> {
+pub(super) fn framed(card: Column<Element<'_, Message>>) -> Element<'_, Message> {
     // The padding keeps the rows off the border, which a hovered row would paint over.
     container(card)
         .padding(1)
@@ -779,7 +780,7 @@ pub(super) fn framed(card: Column<'_, Message>) -> Element<'_, Message> {
                 ..container::Style::default()
             }
         })
-        .into()
+        .boxed()
 }
 
 /// One line of the table: the repository, the brief and when the child starts, each in
@@ -788,7 +789,7 @@ fn cells<'a>(
     repository: Element<'a, Message>,
     brief: Element<'a, Message>,
     starts: Element<'a, Message>,
-) -> Row<'a, Message> {
+) -> Row<Element<'a, Message>> {
     row![
         container(repository).width(REPOSITORY_WIDTH),
         container(brief).width(Length::Fill),
@@ -815,23 +816,26 @@ fn child_row<'a>(
     on_press: Option<Message>,
     rounded: bool,
 ) -> Element<'a, Message> {
-    let mut brief = Column::new().spacing(2);
+    let mut brief = Column::<Element<'_, Message>>::new().spacing(2);
     if !title.trim().is_empty() {
-        brief = brief.push(text(title).line_height(LINE));
+        brief = brief.push(text(title).line_height(LINE).boxed());
     }
     let prompt = prompt.trim();
     brief = brief.push(if prompt.is_empty() {
-        text(NO_BRIEF).line_height(LINE).style(style::muted)
+        text(NO_BRIEF).line_height(LINE).style(style::muted).boxed()
     } else {
-        text(prompt.to_owned()).line_height(LINE).style(style::soft)
+        text(prompt.to_owned())
+            .line_height(LINE)
+            .style(style::soft)
+            .boxed()
     });
     if let Some(branch) = branch {
         brief = brief.push(branch);
     }
     let line = cells(
-        repository_cell(name).font(theme::UI_MEDIUM).into(),
-        brief.into(),
-        text(starts).line_height(LINE).style(style::muted).into(),
+        repository_cell(name).font(theme::UI_MEDIUM).boxed(),
+        brief.boxed(),
+        text(starts).line_height(LINE).style(style::muted).boxed(),
     );
     table_row(line, on_press, rounded)
 }
@@ -866,7 +870,8 @@ fn branch_summary<'a>(
             text(name.to_owned())
                 .size(theme::SMALL)
                 .font(theme::MONO)
-                .style(style::soft),
+                .style(style::soft)
+                .boxed(),
         );
     }
     let review = summary_of.review;
@@ -874,17 +879,23 @@ fn branch_summary<'a>(
         summary = summary.push(
             text(format!("review: {}", review.label().to_lowercase()))
                 .size(theme::SMALL)
-                .style(style::muted),
+                .style(style::muted)
+                .boxed(),
         );
     }
     if let Some(settings) = summary_of.settings {
-        summary = summary.push(text(settings).size(theme::SMALL).style(style::muted));
+        summary = summary.push(
+            text(settings)
+                .size(theme::SMALL)
+                .style(style::muted)
+                .boxed(),
+        );
     }
     let mut lines = column![summary].spacing(2);
     if let Some(note) = note(check, locked, use_existing) {
         lines = lines.push(note);
     }
-    lines.into()
+    lines.boxed()
 }
 
 /// What a child's row says besides its branch: its review mode, and its backend and model
@@ -919,7 +930,7 @@ pub(super) fn dim<'a>(line: &str) -> Element<'a, Message> {
     text(line.to_owned())
         .size(theme::SMALL)
         .style(style::dim)
-        .into()
+        .boxed()
 }
 
 /// `problem` in the failure colour.
@@ -927,7 +938,7 @@ fn problem_text<'a>(problem: &str) -> Element<'a, Message> {
     text(problem.to_owned())
         .size(theme::SMALL)
         .style(failed_ink)
-        .into()
+        .boxed()
 }
 
 /// The `use existing` link of one child: the card of the proposal `id` and the child's
@@ -956,7 +967,7 @@ fn problem_line<'a>(
     ]
     .spacing(8)
     .align_y(Alignment::Center)
-    .into()
+    .boxed()
 }
 
 /// The style of a line that says what keeps the split from being approved.
@@ -968,9 +979,12 @@ fn failed_ink(theme: &Theme) -> text::Style {
 /// `on_press`; `rounded` as for a [`child_row`].
 fn skipped_row<'a>(name: &str, on_press: Option<Message>, rounded: bool) -> Element<'a, Message> {
     let line = cells(
-        repository_cell(name).style(style::muted).into(),
-        text("—").line_height(LINE).style(style::dim).into(),
-        text("skipped").line_height(LINE).style(style::muted).into(),
+        repository_cell(name).style(style::muted).boxed(),
+        text("—").line_height(LINE).style(style::dim).boxed(),
+        text("skipped")
+            .line_height(LINE)
+            .style(style::muted)
+            .boxed(),
     );
     table_row(line, on_press, rounded)
 }
@@ -978,7 +992,7 @@ fn skipped_row<'a>(name: &str, on_press: Option<Message>, rounded: bool) -> Elem
 /// `line` as a row of the table that sends `on_press` when clicked and lights up under the
 /// pointer; with the bottom corners of the card when `rounded`.
 pub(super) fn table_row(
-    line: Row<'_, Message>,
+    line: Row<Element<'_, Message>>,
     on_press: Option<Message>,
     rounded: bool,
 ) -> Element<'_, Message> {
@@ -1001,7 +1015,7 @@ pub(super) fn table_row(
             }
         })
         .on_press_maybe(on_press)
-        .into()
+        .boxed()
 }
 
 /// What the form of one child works with: the card of the proposal `id`, the child's
@@ -1097,14 +1111,14 @@ fn form<'a>(
             .padding([3, 6])
             .style(style::danger_button)
             .on_press_maybe(editable.then(|| message(id, ProposalMessage::Remove(index))));
-        controls = controls.push(container(remove).id(edit.widget("remove")));
+        controls = controls.push(container(remove).id(edit.widget("remove")).boxed());
     }
     if closable {
         let done = button(small("done"))
             .padding([3, 0])
             .style(style::link_button)
             .on_press_maybe(editable.then(|| message(id, ProposalMessage::CloseRow)));
-        controls = controls.push(container(done).id(edit.widget("done")));
+        controls = controls.push(container(done).id(edit.widget("done")).boxed());
     }
     let settings = settings::rows(edit, child, parts.settings, parts.proposer);
     let branch = branch_form(edit, &child.branch, pick, std::env::home_dir().as_deref());
@@ -1115,7 +1129,7 @@ fn form<'a>(
         column![title, prompt, settings, branch, controls].spacing(8),
     ]
     .spacing(COLUMN_GAP);
-    container(line).padding([10, 14]).into()
+    container(line).padding([10, 14]).boxed()
 }
 
 /// A child's branch settings in its form, as `edit` describes the child: the folder switch
@@ -1128,7 +1142,7 @@ fn form<'a>(
 /// fetch as they apply once git has described the repository; the existing branch never is.
 fn branch_form<'a>(
     edit: &Edit<'_>,
-    branch: &BranchChoice,
+    branch: &'a BranchChoice,
     pick: Option<&'a ExistingPick>,
     home: Option<&Path>,
 ) -> Element<'a, Message> {
@@ -1178,7 +1192,7 @@ fn branch_form<'a>(
                 None => frame(dim(LOADING)),
             };
             let picker = container(picker).id(edit.widget("existing"));
-            lines = lines.push(setting("existing", picker.into(), false));
+            lines = lines.push(setting("existing", picker.boxed(), false));
         }
         BranchKind::AsIs => {}
     }
@@ -1189,7 +1203,7 @@ fn branch_form<'a>(
             .size(theme::SMALL)
             .font(theme::MONO)
             .style(style::soft);
-        lines = lines.push(setting("worktree at", folder.into(), false));
+        lines = lines.push(setting("worktree at", folder.boxed(), false));
     }
     if let Some(note) = &check.note {
         lines = lines.push(dim(note));
@@ -1197,14 +1211,14 @@ fn branch_form<'a>(
     if let Some(problem) = check.problem.as_deref().filter(|_| !edit.locked) {
         lines = lines.push(problem_line(problem, &check, &UseExisting { id, index }));
     }
-    lines.into()
+    lines.boxed()
 }
 
 /// The settings of a child's new branch in its form, as [`branch_form`] describes them: its
 /// name, its base and whether the base is fetched first.
 fn new_branch<'a>(
     edit: &Edit<'_>,
-    branch: &BranchChoice,
+    branch: &'a BranchChoice,
     check: &ChildCheck,
 ) -> [Element<'a, Message>; 3] {
     let (defaults, id, index) = (edit.defaults, edit.id, edit.index);
@@ -1253,7 +1267,7 @@ fn new_branch<'a>(
     [
         setting(
             "branch name",
-            name.into(),
+            name.boxed(),
             defaults.is_some_and(|defaults| defaults.branch == branch.branch),
         ),
         setting("base branch", base, base_inherited),
@@ -1292,8 +1306,8 @@ fn setting<'a>(
 fn mark<'a>(id: Option<iced::widget::Id>) -> Element<'a, Message> {
     let mark = container(text(FROM_ORCHESTRATOR).size(theme::SMALL).style(style::dim));
     match id {
-        Some(id) => mark.id(id).into(),
-        None => mark.into(),
+        Some(id) => mark.id(id).boxed(),
+        None => mark.boxed(),
     }
 }
 
@@ -1316,7 +1330,7 @@ pub(super) fn labelled<'a>(
     if let Some(mark) = mark {
         line = line.push(mark);
     }
-    line.into()
+    line.boxed()
 }
 
 /// The card's last line while every child shows its form: the picker that adds a child in
@@ -1330,13 +1344,14 @@ fn add_row<'a>(
     let picker: Element<'a, Message> = if locked {
         container(text(ADD_CHILD).size(theme::SMALL).style(style::muted))
             .padding([4, 8])
-            .into()
+            .boxed()
     } else {
         let picker = pick_list(
-            add_choices(model),
             None::<RepositoryChoice>,
-            move |picked| message(&on_add, ProposalMessage::Add(picked.id)),
+            add_choices(model),
+            RepositoryChoice::to_string,
         )
+        .on_select(move |picked| message(&on_add, ProposalMessage::Add(picked.id)))
         .placeholder(ADD_CHILD)
         .on_open(Message::Picker(true))
         .on_close(Message::Picker(false))
@@ -1362,7 +1377,7 @@ fn add_row<'a>(
     ]
     .spacing(8)
     .align_y(Alignment::Center);
-    container(line).padding([10, 14]).into()
+    container(line).padding([10, 14]).boxed()
 }
 
 /// The buttons under the card: approve, edit every child at once, and reject with the
@@ -1420,14 +1435,14 @@ fn actions<'a>(
         .on_press_maybe(editable.then(|| message(id, ProposalMessage::Reject)));
     let mut buttons = row![approve];
     if !sibling {
-        buttons = buttons.push(edit);
+        buttons = buttons.push(edit.boxed());
     }
     buttons
-        .push(note)
-        .push(reject)
+        .push(note.boxed())
+        .push(reject.boxed())
         .spacing(10)
         .align_y(Alignment::Center)
-        .into()
+        .boxed()
 }
 
 /// A text field of the card: the panel colour inside an outline, with a muted value while
@@ -1443,7 +1458,6 @@ pub(super) fn field(theme: &Theme, status: text_input::Status) -> text_input::St
     text_input::Style {
         background: tokens.panel.into(),
         border: outline(theme, focused),
-        icon: tokens.muted,
         placeholder: tokens.muted,
         value,
         selection: tokens.selection,

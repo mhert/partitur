@@ -88,8 +88,8 @@ pub struct Visible {
 impl Visible {
     /// Reads the report of a transcript scrollable that is anchored to its end, where iced
     /// stores the offset as the distance from the end.
-    pub(crate) fn of(viewport: scrollable::Viewport) -> Self {
-        let bounds = viewport.bounds();
+    pub(crate) fn of(viewport: &scrollable::Viewport) -> Self {
+        let bounds = viewport.bounds;
         Self {
             bottom: viewport.absolute_offset().y,
             height: bounds.height,

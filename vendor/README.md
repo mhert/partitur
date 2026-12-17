@@ -2,11 +2,14 @@
 
 ## winit
 
-`vendor/winit` is winit 0.30.13 from crates.io with one change, `winit.patch`. The workspace's
-`Cargo.toml` uses it in place of the published crate through `[patch.crates-io]` and keeps it
-out of the workspace (`exclude`), so Partitur's lints, formatting and test gates do not apply to
-it. The copy holds what a build needs: `Cargo.toml`, `build.rs`, `src/`, `LICENSE` and
-`README.md`, without upstream's examples, tests and docs.
+`vendor/winit` is iced's winit fork (`iced-rs/winit`, a winit 0.30.13 with iced's changes) at the
+revision iced asks for, with one change, `winit.patch`. partitur-iced names the fork at that
+revision, and the workspace's `Cargo.toml` uses the copy in place of the fork's `winit` and `dpi`
+through `[patch."https://github.com/iced-rs/winit.git"]` and keeps it out of the workspace
+(`exclude`), so Partitur's lints, formatting and test gates do not apply to it. The copy holds
+what a build needs: `Cargo.toml`, `build.rs`, `src/`, `dpi/`, `LICENSE` and `README.md`, without
+upstream's examples, tests and docs. `dpi/` comes along because the fork's `winit` names it by
+path.
 
 ### Why it is patched
 
@@ -21,16 +24,18 @@ Every changed line is marked with a `// partitur:` comment.
 
 ### Redoing it on a winit upgrade
 
-1. Find the winit version that iced_winit asks for. It must be the version `cargo tree -i winit`
-   shows, so that the tree keeps exactly one winit.
-2. Replace `vendor/winit` with that version from `~/.cargo/registry/src/*/winit-<version>`.
-   Copy only `Cargo.toml`, `build.rs`, `src/`, `LICENSE` and `README.md`.
+1. Find the fork's revision that iced asks for: the `winit` line of iced's own `Cargo.toml`, at
+   the revision of iced in the lock file. Write it into partitur-iced's `winit` dependency, so
+   that the tree keeps exactly one winit.
+2. Replace `vendor/winit` with the fork at that revision, from
+   `~/.cargo/git/checkouts/winit-*/<short-rev>` or GitHub's archive of it. Copy only
+   `Cargo.toml`, `build.rs`, `src/`, `dpi/`, `LICENSE` and `README.md`.
 3. Apply the patch from inside the copy with `patch -p1 < ../winit.patch`, and fix any rejected
    hunks by hand. Search for `partitur:` to check that every change made it.
 4. Write `winit.patch` again from inside `vendor/`, with `P` pointing at the pristine copy:
    `for f in $(diff -rq "$P/src" winit/src | awk '{print $2}' | sed "s|$P/||"); do diff -u --label "a/$f" --label "b/$f" "$P/$f" "winit/$f"; done > winit.patch`.
-5. Run `cargo build -p partitur` and check the lock file: its `winit` entry must have no
-   `source` line.
-6. Run `sh scripts/winit-vendor.test.sh`, which CI runs too. It downloads the pristine crate of
-   the lock file's version, applies `winit.patch` and fails until the result equals `vendor/winit`
-   file for file and the lock file names one winit without a source.
+5. Run `cargo build -p partitur` and check the lock file: its `winit` and `dpi` entries must have
+   no `source` line.
+6. Run `sh scripts/winit-vendor.test.sh`, which CI runs too. It downloads the pristine fork at
+   the revision partitur-iced names, applies `winit.patch` and fails until the result equals
+   `vendor/winit` file for file and the lock file names one winit without a source.

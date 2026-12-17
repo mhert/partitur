@@ -29,8 +29,10 @@ use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use iced::theme::Mode;
+use iced::widget::Widget as _;
 use iced::widget::{Column, markdown};
-use iced::{Pixels, Settings};
+use iced::{Element, Pixels, Settings};
 use iced_test::Simulator;
 use partitur_core::testing::single_claude;
 use partitur_core::{
@@ -351,6 +353,11 @@ fn report(name: &str, samples: Vec<Duration>) {
     println!("{name}: {:.3} ms", median_ms(samples));
 }
 
+/// An answer's markdown as the transcript shows it, in the dark theme.
+fn answer(items: &[markdown::Item]) -> Element<'_, markdown::Uri> {
+    markdown::view(items, style::markdown(), theme::theme(Mode::Dark)).boxed()
+}
+
 fn benchmark() -> Result<(), Box<dyn Error>> {
     let updates = read_fixture()?;
     let profile = if cfg!(debug_assertions) {
@@ -433,16 +440,16 @@ fn benchmark() -> Result<(), Box<dyn Error>> {
                         .iter()
                         .enumerate()
                         .filter_map(|(index, _)| cache.items(&id, index))
-                        .map(|items| markdown::view(items, style::markdown(&theme::DARK)));
-                    Column::<markdown::Uri>::with_children(answers)
+                        .map(answer);
+                    Column::<Element<'_, markdown::Uri>>::with_children(answers)
                 })
             })
             .collect(),
     );
     let settings = Settings {
         fonts: theme::FONTS.into_iter().map(Cow::Borrowed).collect(),
-        default_font: theme::UI,
-        default_text_size: Pixels(theme::TEXT),
+        font: theme::UI,
+        text_size: Pixels(theme::TEXT),
         ..Settings::default()
     };
     report(

@@ -9,6 +9,7 @@
 //! The sheets' own surface and measures live here too: [`sheet_style`], [`WIDTH`],
 //! [`PADDING`], [`GAP`] and [`TITLE_SIZE`].
 
+use iced::widget::Widget as _;
 use iced::widget::{container, mouse_area, opaque, stack};
 use iced::{Alignment, Border, Element, Length, Padding, Theme};
 
@@ -52,7 +53,7 @@ pub(crate) fn modal<'a>(
             .style(backdrop_style),
     )
     .on_press(on_dismiss);
-    stack![page, opaque(backdrop)].into()
+    stack![page, opaque(backdrop)].boxed()
 }
 
 /// The backdrop: the window's colour at [`BACKDROP_STRENGTH`].

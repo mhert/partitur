@@ -34,6 +34,7 @@
 //! parts unless the `include archived` box under the list is checked; then they follow the
 //! live ones, their titles muted and the date they were archived beside them.
 
+use iced::widget::Widget as _;
 use iced::widget::{
     Column, Row, button, checkbox, column, container, operation, space, text, text_input,
 };
@@ -176,7 +177,7 @@ pub enum JumpMessage {
 pub fn view<'a>(
     page: Element<'a, Message>,
     tree: &TreeModel,
-    state: &JumpState,
+    state: &'a JumpState,
     indexed: bool,
 ) -> Element<'a, Message> {
     let query = text_input(PLACEHOLDER, &state.query)
@@ -189,7 +190,9 @@ pub fn view<'a>(
     let listed: Vec<JumpEntry> = model.entries().cloned().collect();
     let highlight = state.position(&listed);
     let content = searches_content(&state.query);
-    let mut list = Column::new().spacing(2).padding(LIST_PADDING);
+    let mut list = Column::<Element<'_, Message>>::new()
+        .spacing(2)
+        .padding(LIST_PADDING);
     // From three characters on, the conversation part speaks for an empty list.
     if listed.is_empty() && !content {
         list = list.push(note("No session matches"));
@@ -215,7 +218,8 @@ pub fn view<'a>(
                         .size(theme::SMALL)
                         .style(style::muted),
                 )
-                .padding(Padding::from([0.0, PART_GAP]).top(8.0).bottom(2.0)),
+                .padding(Padding::from([0.0, PART_GAP]).top(8.0).bottom(2.0))
+                .boxed(),
             );
         }
         if let Some(status) = status {
@@ -247,7 +251,7 @@ pub fn view<'a>(
     .style(style::card);
     sheet::modal(
         page,
-        card.into(),
+        card.boxed(),
         Alignment::Start,
         Padding::ZERO.top(TOP),
         Message::Jump(JumpMessage::Close),
@@ -259,7 +263,7 @@ fn note(words: &str) -> Element<'_, Message> {
     container(text(words).style(style::muted))
         .center_y(ROW_HEIGHT)
         .padding([0.0, PART_GAP])
-        .into()
+        .boxed()
 }
 
 /// Applies `message` to the panel and returns the follow-up work.
@@ -408,7 +412,6 @@ fn query_style(theme: &Theme, _status: text_input::Status) -> text_input::Style 
         // rounded corners.
         background: tokens.panel.scale_alpha(0.0).into(),
         border: Border::default(),
-        icon: tokens.muted,
         placeholder: tokens.muted,
         value: tokens.text,
         selection: tokens.selection,
@@ -427,7 +430,9 @@ fn row<'a>(target: &JumpEntry, highlighted: bool) -> Element<'a, Message> {
         (false, None) => (|tokens| tokens.text_soft, |tokens| tokens.muted),
         (false, Some(_)) => (|tokens| tokens.muted, |tokens| tokens.muted),
     };
-    let mut line = Row::new().spacing(PART_GAP).align_y(Alignment::Center);
+    let mut line = Row::<Element<'_, Message>>::new()
+        .spacing(PART_GAP)
+        .align_y(Alignment::Center);
     if target.unread {
         line = line.push(projects_view::unread_dot(format!(
             "jump-unread-{}",
@@ -443,19 +448,22 @@ fn row<'a>(target: &JumpEntry, highlighted: bool) -> Element<'a, Message> {
         .push(
             text(keep_start(&target.title, TITLE_BUDGET))
                 .font(font)
-                .style(style::ink(title_ink)),
+                .style(style::ink(title_ink))
+                .boxed(),
         )
         .push(
             text(keep_start(&context(target), CONTEXT_BUDGET))
                 .size(theme::SMALL)
-                .style(style::ink(context_ink)),
+                .style(style::ink(context_ink))
+                .boxed(),
         )
-        .push(space::horizontal());
+        .push(space::horizontal().boxed());
     if let Some(mark) = target.archived {
         line = line.push(
             text(format!("archived {}", day_month(mark.at)))
                 .size(theme::SMALL)
-                .style(style::ink(context_ink)),
+                .style(style::ink(context_ink))
+                .boxed(),
         );
     } else {
         line = line.push(badge::session(
@@ -482,9 +490,12 @@ fn row<'a>(target: &JumpEntry, highlighted: bool) -> Element<'a, Message> {
                 .size(theme::SMALL)
                 .wrapping(text::Wrapping::None)
                 .style(style::ink(ink));
-            (column![line, snippet].spacing(2).into(), SNIPPET_ROW_HEIGHT)
+            (
+                column![line, snippet].spacing(2).boxed(),
+                SNIPPET_ROW_HEIGHT,
+            )
         }
-        None => (line.into(), ROW_HEIGHT),
+        None => (line.boxed(), ROW_HEIGHT),
     };
     button(
         container(content)
@@ -496,7 +507,7 @@ fn row<'a>(target: &JumpEntry, highlighted: bool) -> Element<'a, Message> {
     .height(height)
     .style(look)
     .on_press(Message::Jump(JumpMessage::Pick(target.id.clone())))
-    .into()
+    .boxed()
 }
 
 /// Where `target` belongs, as its row tells it: its project and, for a spawned session,
@@ -519,10 +530,11 @@ mod tests {
 
     use std::path::PathBuf;
 
+    use crate::test_support::simulator;
     use iced::Point;
     use iced::keyboard::key;
     use iced::widget::Id;
-    use iced_test::simulator::{self, simulator};
+    use iced_test::simulator as simulate;
     use partitur_core::{
         HitRank, MatchTier, ProjectId, ProjectNode, Scope, SearchEvent, SessionNode, Status,
     };
@@ -720,7 +732,7 @@ mod tests {
 
         let mut ui = simulator(window(&fixture.state));
         let row = ui.find(row_id(&child)).unwrap().bounds();
-        let within = |ui: &mut simulator::Simulator<'_, Message>, label: &'static str| {
+        let within = |ui: &mut simulate::Simulator<'_, Message>, label: &'static str| {
             ui.find(
                 move |candidate: iced_test::selector::Candidate<'_>| match candidate {
                     iced_test::selector::Candidate::Text {
@@ -829,7 +841,7 @@ mod tests {
 
         let mut ui = simulator(window(&fixture.state));
         ui.point_at(Point::new(20.0, 600.0));
-        let _ = ui.simulate(simulator::click());
+        let _ = ui.simulate(simulate::click());
         let messages: Vec<Message> = ui.into_messages().collect();
 
         assert_eq!(messages, [Message::Jump(JumpMessage::Close)]);

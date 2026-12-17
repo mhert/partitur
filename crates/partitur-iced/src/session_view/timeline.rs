@@ -26,6 +26,7 @@
 //! The timeline's rows join the conversation's rows of the transcript, so only those near
 //! the viewport are laid out, like the conversation's.
 
+use iced::widget::Widget as _;
 use std::borrow::Cow;
 use std::path::Path;
 
@@ -161,13 +162,13 @@ pub(super) fn drawn<'a>(
     row: &TranscriptRow,
     state: &'a SessionState,
     widgets: &'a Widgets,
-    answers: &markdown::Settings,
+    answers: &(markdown::Settings, crate::prose::Ink),
     last: bool,
 ) -> Element<'a, Message> {
     let (mark, content) = match (row.key, row.run(model.entries)) {
         (RowKey::Pending, _) => (
             Mark::Ring,
-            now(model).unwrap_or_else(|| Space::new().into()),
+            now(model).unwrap_or_else(|| Space::new().boxed()),
         ),
         (RowKey::ChildPermission(card), _) => (ASKS, child_permission(model, card)),
         (RowKey::Conversation(first) | RowKey::Timeline(first), [entry]) => {
@@ -189,7 +190,7 @@ fn entry<'a>(
     entry: &'a Entry,
     state: &'a SessionState,
     widgets: &'a Widgets,
-    answers: &markdown::Settings,
+    answers: &(markdown::Settings, crate::prose::Ink),
 ) -> (Mark, Element<'a, Message>) {
     let session = &model.id;
     let expanded = || state.expanded.contains(&(session.clone(), index));
@@ -243,7 +244,9 @@ fn timeline_row(mark: Mark, content: Element<'_, Message>, last: bool) -> Elemen
             .height(Length::Fill)
             .style(style::fill(|tokens| tokens.border))
     };
-    let mut gutter = Column::new().width(GUTTER).align_x(iced::Alignment::Center);
+    let mut gutter = Column::<Element<'_, Message>>::new()
+        .width(GUTTER)
+        .align_x(iced::Alignment::Center);
     match mark {
         Mark::Nothing => {}
         Mark::Dot(ink) => gutter = gutter.push(dot(ink, false, DOT_TOP)),
@@ -251,7 +254,7 @@ fn timeline_row(mark: Mark, content: Element<'_, Message>, last: bool) -> Elemen
         Mark::Ring => gutter = gutter.push(dot(|tokens| tokens.running.fg, true, DOT_TOP)),
     }
     if !last {
-        gutter = gutter.push(line());
+        gutter = gutter.push(line().boxed());
     }
     let gap = if last { 0.0 } else { ROW_GAP };
     row![
@@ -261,7 +264,7 @@ fn timeline_row(mark: Mark, content: Element<'_, Message>, last: bool) -> Elemen
             .padding(Padding::ZERO.bottom(gap)),
     ]
     .spacing(GUTTER_GAP)
-    .into()
+    .boxed()
 }
 
 /// A dot of the gutter in the colour `ink` picks from the tokens, `top` below the row's
@@ -289,17 +292,17 @@ fn dot<'a>(ink: Ink, hollow: bool, top: f32) -> Element<'a, Message> {
         });
     container(dot)
         .padding(Padding::ZERO.top(top).bottom(DOT_GAP))
-        .into()
+        .boxed()
 }
 
 /// A sentence set from several pieces, which flow onto further lines like one text.
-fn sentence<'a>() -> Row<'a, Message> {
-    Row::new().spacing(WORD_GAP)
+fn sentence<'a>() -> Row<Element<'a, Message>> {
+    Row::<Element<'_, Message>>::new().spacing(WORD_GAP)
 }
 
 /// Words of a sentence in the colour `ink` picks from the tokens.
 fn words<'a>(words: impl text::IntoFragment<'a>, ink: Ink) -> Element<'a, Message> {
-    text(words).line_height(LINE).style(style::ink(ink)).into()
+    text(words).line_height(LINE).style(style::ink(ink)).boxed()
 }
 
 /// The colour of what a step's sentence says.
@@ -344,11 +347,11 @@ fn spelled(pieces: &[Piece]) -> String {
 /// Adds the `pieces` to `line`: the names in the colour `named` picks from the tokens, the
 /// `and` between them in the colour `said` picks.
 fn push_list(
-    line: Row<'_, Message>,
+    line: Row<Element<'_, Message>>,
     pieces: Vec<Piece>,
     named: Ink,
     said: Ink,
-) -> Row<'_, Message> {
+) -> Row<Element<'_, Message>> {
     pieces.into_iter().fold(line, |line, piece| {
         line.push(match piece {
             Piece::Name(name) => words(name, named),
@@ -374,10 +377,10 @@ pub(super) fn decided<'a>(
             let line = sentence().push(words("You approved the split. Started", SAID));
             push_list(line, list(&names, "."), NAMED, SAID)
                 .wrap()
-                .into()
+                .boxed()
         }
         // Settings decisions have no line yet.
-        Decision::Configured(_) => Space::new().into(),
+        Decision::Configured(_) => Space::new().boxed(),
         Decision::Rejected { note } => {
             let rejected = if model.siblings.is_some() {
                 "You rejected the session."
@@ -388,7 +391,7 @@ pub(super) fn decided<'a>(
             if let Some(note) = note {
                 lines = lines.push(words(note.as_str(), NAMED));
             }
-            lines.into()
+            lines.boxed()
         }
         Decision::Superseded => words(
             if model.siblings.is_some() {
@@ -416,7 +419,7 @@ pub(super) fn child_result<'a>(
     expanded: bool,
 ) -> Element<'a, Message> {
     let note = |note: String| text(note).size(theme::SMALL).style(style::muted);
-    let mut heading = Column::new().spacing(2);
+    let mut heading = Column::<Element<'_, Message>>::new().spacing(2);
     heading = heading.push(match outcome {
         ChildOutcome::Failed(error) => {
             words(format!("{name} failed: {error}"), |tokens| tokens.failed.fg)
@@ -431,12 +434,16 @@ pub(super) fn child_result<'a>(
                 .push(words(name, NAMED))
                 .push(words(said, SAID))
                 .wrap()
-                .into()
+                .boxed()
         }
     });
     match origin {
-        TurnOrigin::User => heading = heading.push(note("turn started by the user".to_owned())),
-        TurnOrigin::Agent => heading = heading.push(note("turn started by the agent".to_owned())),
+        TurnOrigin::User => {
+            heading = heading.push(note("turn started by the user".to_owned()).boxed());
+        }
+        TurnOrigin::Agent => {
+            heading = heading.push(note("turn started by the agent".to_owned()).boxed());
+        }
         TurnOrigin::Orchestrator => {}
     }
     if let ChildOutcome::Ended(reason) = outcome
@@ -444,11 +451,11 @@ pub(super) fn child_result<'a>(
     {
         let word = entries::turn_ended(*reason);
         let word = word.strip_prefix("stopped: ").unwrap_or(word);
-        heading = heading.push(note(format!("turn ended: {word}")));
+        heading = heading.push(note(format!("turn ended: {word}")).boxed());
     }
     column![heading, report(index, answer, expanded)]
         .spacing(8)
-        .into()
+        .boxed()
 }
 
 /// The block with a child's `message`, one text per line. A message beyond the block's
@@ -474,7 +481,7 @@ fn report(index: usize, message: &str, expanded: bool) -> Element<'_, Message> {
             .size(theme::SMALL)
             .line_height(LINE)
             .style(style::soft)
-            .into()
+            .boxed()
     });
     let mut block = row![Column::with_children(lines).spacing(2).width(Length::Fill)];
     if let Some(control) = control {
@@ -484,7 +491,7 @@ fn report(index: usize, message: &str, expanded: bool) -> Element<'_, Message> {
         .padding([8, 12])
         .width(Length::Fill)
         .style(style::event_row)
-        .into()
+        .boxed()
 }
 
 /// How a child's `message` begins when it is more than its block shows: its first
@@ -537,13 +544,16 @@ pub(super) fn child_prompted<'a>(
         };
         line = line
             .push(entries::dot())
-            .push(text(word).line_height(LINE).style(style::muted));
+            .push(text(word).line_height(LINE).style(style::muted).boxed());
     }
     let line = if prompt.trim().is_empty() {
-        line.push(Space::new().width(Length::Fill))
+        line.push(Space::new().width(Length::Fill).boxed())
     } else {
-        line.push(entries::dot())
-            .push(entries::prose(one_line(prompt, PROMPTED_BUDGET)).width(Length::Fill))
+        line.push(entries::dot()).push(
+            entries::prose(one_line(prompt, PROMPTED_BUDGET))
+                .width(Length::Fill)
+                .boxed(),
+        )
     };
     entries::event_row(line.push(entries::control("open", open)), None)
 }
@@ -571,7 +581,7 @@ pub(super) fn title_proposal<'a>(proposal: &TitleProposal) -> Element<'a, Messag
 /// option, which answers the request for the child. Nothing when there is no such request.
 fn child_permission<'a>(model: &SessionViewModel<'_>, card: usize) -> Element<'a, Message> {
     let Some(asked) = model.child_permissions.get(card) else {
-        return Space::new().into();
+        return Space::new().boxed();
     };
     let ChildPermission {
         child,
@@ -622,11 +632,11 @@ fn you<'a>(
     ]
     .spacing(6);
     if attachments.is_empty() {
-        return line.into();
+        return line.boxed();
     }
     column![line, entries::sent_with(attachments, dir, previews)]
         .spacing(PART_GAP)
-        .into()
+        .boxed()
 }
 
 /// What is pending now: the children that run or wait for the orchestrator
@@ -658,7 +668,7 @@ fn now<'a>(model: &SessionViewModel<'_>) -> Option<Element<'a, Message>> {
         line = push_list(line, list(&asking, ""), |tokens| tokens.asks_you.fg, quiet);
         line = line.push(words(asks_you(asking.len()), quiet));
     }
-    Some(line.wrap().into())
+    Some(line.wrap().boxed())
 }
 
 /// The sentence that names the children in `running` as what the orchestrator waits for.

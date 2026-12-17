@@ -29,6 +29,7 @@
 //! tab while the user selects in it, and whose selection is cleared when the first row laid
 //! out shifts.
 
+use iced::widget::Widget as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -113,7 +114,7 @@ pub(super) fn transcript<'a>(
     widgets: &'a Widgets,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
-    let answers = style::markdown(tokens);
+    let answers = (style::markdown(), prose::Ink::of(tokens));
     let all = state.rows.rows(model);
     let shown = shown(model, state, &all);
     let last = all.len().saturating_sub(1);
@@ -150,7 +151,7 @@ pub(super) fn transcript<'a>(
                 .anticipate(f32::INFINITY)
                 .on_show(measure.clone())
                 .on_resize(measure);
-            Element::from(row)
+            row.boxed()
         });
     let column = column![
         Space::new().height(shown.above),
@@ -315,7 +316,7 @@ pub(super) fn entry<'a>(
     entry: &'a Entry,
     state: &'a SessionState,
     widgets: &'a Widgets,
-    answers: &markdown::Settings,
+    answers: &(markdown::Settings, prose::Ink),
 ) -> Element<'a, Message> {
     let session = &model.id;
     let expanded = || state.expanded.contains(&(session.clone(), index));
@@ -334,7 +335,7 @@ pub(super) fn entry<'a>(
             state,
         ))
         .padding([4, 12])
-        .into(),
+        .boxed(),
         Entry::Thought(thought) => excerpt_row("thinking", index, thought, expanded()),
         Entry::ToolCall { .. } => tools(model, index, std::slice::from_ref(entry), state, widgets),
         Entry::Permission { .. } => permission(model, index, entry, expanded()),
@@ -344,7 +345,7 @@ pub(super) fn entry<'a>(
                 .style(style::muted),
         )
         .padding([0, 12])
-        .into(),
+        .boxed(),
         Entry::AgentTurn => separator(AGENT_TURN.into(), false),
         Entry::TurnEnded(reason) => separator(turn_ended(*reason).into(), false),
         Entry::Failed(error) => separator(format!("failed: {error}"), true),
@@ -461,18 +462,23 @@ fn prompt<'a>(
                     ..container::Style::default()
                 }
             })
-            .into(),
+            .boxed(),
         Sender::Partitur => source("Partitur"),
     };
     if message.is_empty() && attachments.is_empty() {
         return container(column![source].align_x(Alignment::End))
             .align_right(Length::Fill)
-            .into();
+            .boxed();
     }
-    let mut content = Column::new().spacing(8).align_x(Alignment::End);
+    let mut content = Column::<Element<'_, Message>>::new()
+        .spacing(8)
+        .align_x(Alignment::End);
     if !message.is_empty() {
-        content =
-            content.push(container(selectable::text(message).line_height(LINE)).id("prompt-text"));
+        content = content.push(
+            container(selectable::text(message).line_height(LINE))
+                .id("prompt-text")
+                .boxed(),
+        );
     }
     if !attachments.is_empty() {
         content = content.push(sent_with(attachments, dir, previews));
@@ -480,7 +486,7 @@ fn prompt<'a>(
     let bubble = container(content)
         .id("prompt-bubble")
         .padding([10, 14])
-        .max_width(BUBBLE_MAX_WIDTH)
+        .width(Length::Fit.max(BUBBLE_MAX_WIDTH))
         .style(|theme: &Theme| {
             let tokens = theme::tokens(theme);
             container::Style {
@@ -493,7 +499,7 @@ fn prompt<'a>(
         });
     container(column![source, bubble].spacing(6).align_x(Alignment::End))
         .align_right(Length::Fill)
-        .into()
+        .boxed()
 }
 
 /// The `attachments` a prompt was sent with, whose files are in `dir` and whose decoded
@@ -508,7 +514,7 @@ pub(super) fn sent_with<'a>(
         .iter()
         .enumerate()
         .map(|(index, attachment)| sent(index, attachment, dir, previews));
-    Row::with_children(shown).spacing(6).wrap().into()
+    Row::with_children(shown).spacing(6).wrap().boxed()
 }
 
 /// One attachment of a sent prompt, in the container `attachment-<index>`. An image whose
@@ -534,7 +540,7 @@ fn sent<'a>(
                 .zip(preview.as_ref())
                 .and_then(|(dir, preview)| previews.get(&dir.join(preview)));
             let content: Element<'a, Message> = match shown {
-                Some(picture) => image(picture.clone()).height(PREVIEW_HEIGHT).into(),
+                Some(picture) => image(picture.clone()).height(PREVIEW_HEIGHT).boxed(),
                 None => super::attachment_chip(
                     text(name.as_str()).size(theme::SMALL),
                     Padding::from([1, 8]),
@@ -544,14 +550,14 @@ fn sent<'a>(
             if let Some(open) = open {
                 open_button = open_button.on_press(open);
             }
-            open_button.into()
+            open_button.boxed()
         }
         SentAttachment::File { name, .. } => super::attachment_chip(
             text(name.as_str()).size(theme::SMALL),
             Padding::from([1, 8]),
         ),
     };
-    container(element).id(id).into()
+    container(element).id(id).boxed()
 }
 
 /// The style of a button around an attachment: no chrome, and the text of the bubble it
@@ -565,16 +571,16 @@ fn chromeless(theme: &Theme, _status: button::Status) -> button::Style {
 
 /// The plain line over a bubble that names the prompt's `sender`.
 fn source(sender: &str) -> Element<'_, Message> {
-    text(sender).size(theme::TINY).style(style::muted).into()
+    text(sender).size(theme::TINY).style(style::muted).boxed()
 }
 
 /// `content` in a bordered card across the transcript.
-pub(super) fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub(super) fn card<'a>(content: impl iced::widget::Widget<Message> + 'a) -> Element<'a, Message> {
     container(content)
         .padding(12)
         .width(Length::Fill)
         .style(style::card)
-        .into()
+        .boxed()
 }
 
 /// The agent's answer as Markdown drawn with the settings `answers`, or as plain text until
@@ -584,13 +590,18 @@ pub(super) fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, 
 pub(super) fn answer<'a>(
     items: Option<&'a [markdown::Item]>,
     answer: &'a str,
-    answers: &markdown::Settings,
+    answers: &(markdown::Settings, prose::Ink),
     state: &'a SessionState,
 ) -> Element<'a, Message> {
     let copied = state.copied.as_ref().map(|(text, _)| text.as_str());
     let shown = match items {
-        Some(items) => markdown::view_with(items, *answers, &Prose::<InAnswer>::copying(copied)),
-        None => selectable::text(answer).line_height(LINE).into(),
+        Some(items) => markdown::view_with(
+            items,
+            answers.0,
+            &Prose::<InAnswer>::copying(answers.1, copied),
+        )
+        .boxed(),
+        None => selectable::text(answer).line_height(LINE).boxed(),
     };
     let copy = prose::copy_button(answer, copy_message, copied == Some(answer));
     hover(
@@ -599,6 +610,7 @@ pub(super) fn answer<'a>(
             .align_right(Length::Fill)
             .align_bottom(Length::Fill),
     )
+    .boxed()
 }
 
 /// The links in an agent's answer, which the Session tab opens.
@@ -695,7 +707,7 @@ pub(super) fn tools<'a>(
         if below.is_empty() {
             return row;
         }
-        return Column::with_children(std::iter::once(row).chain(below)).into();
+        return Column::with_children(std::iter::once(row).chain(below)).boxed();
     }
 
     let lines = calls.iter().enumerate().filter_map(|(offset, call)| {
@@ -703,7 +715,7 @@ pub(super) fn tools<'a>(
         let expanded = state.expanded.contains(&(session.clone(), index));
         let line = tool_call(index, call, expanded)?;
         Some(match widget::below(widgets, session, call) {
-            Some(below) => column![line, below].into(),
+            Some(below) => column![line, below].boxed(),
             None => line,
         })
     });
@@ -715,7 +727,7 @@ pub(super) fn tools<'a>(
             .style(style::ink(|tokens| tokens.muted_strong)),
         control("collapse", toggle)
     ];
-    event_row(line, Some(Column::with_children(lines).spacing(2).into()))
+    event_row(line, Some(Column::with_children(lines).spacing(2).boxed()))
 }
 
 /// `count` tool calls in words: "1 call", "3 calls".
@@ -731,7 +743,9 @@ fn calls_count(count: usize) -> String {
 /// call is always named; further ones as long as they fit [`TOOLS_BUDGET`], and the rest
 /// is counted as `+N more`. Paths are written relative to the session's folder `cwd`.
 fn summary<'a>(calls: &'a [Entry], cwd: &Path) -> Element<'a, Message> {
-    let mut line = Row::new().spacing(PART_GAP).align_y(Alignment::Center);
+    let mut line = Row::<Element<'_, Message>>::new()
+        .spacing(PART_GAP)
+        .align_y(Alignment::Center);
     let mut used = 0_usize;
     let mut named = 0_usize;
     for call in calls {
@@ -759,11 +773,11 @@ fn summary<'a>(calls: &'a [Entry], cwd: &Path) -> Element<'a, Message> {
     }
     let rest = calls.len().saturating_sub(named);
     if rest > 0 {
-        line = line.push(text(format!("+{rest} more")).style(style::muted));
+        line = line.push(text(format!("+{rest} more")).style(style::muted).boxed());
     }
     // In a narrow window the budget is more than the row holds; the calls then flow onto
     // a second line instead of being squeezed.
-    line.wrap().vertical_spacing(2).into()
+    line.wrap().vertical_spacing(2).boxed()
 }
 
 /// The title a tool call titled `title` is shown with: `Drawing` for one that carries an SVG
@@ -817,7 +831,7 @@ impl Mention {
 
     /// Adds the call to `line`: the verb, then the target. A call that `failed` leads in
     /// the colour of failures.
-    fn push_onto(self, line: Row<'_, Message>, failed: bool) -> Row<'_, Message> {
+    fn push_onto(self, line: Row<Element<'_, Message>>, failed: bool) -> Row<Element<'_, Message>> {
         let target = text(self.target).line_height(LINE);
         let Some(verb) = self.verb else {
             let ink: Ink = if failed {
@@ -825,7 +839,7 @@ impl Mention {
             } else {
                 |tokens| tokens.text
             };
-            return line.push(target.style(style::ink(ink)));
+            return line.push(target.style(style::ink(ink)).boxed());
         };
         let ink: Ink = if failed {
             |tokens| tokens.failed.fg
@@ -837,8 +851,8 @@ impl Mention {
         } else {
             target
         };
-        line.push(text(verb).line_height(LINE).style(style::ink(ink)))
-            .push(target.style(style::ink(|tokens| tokens.text)))
+        line.push(text(verb).line_height(LINE).style(style::ink(ink)).boxed())
+            .push(target.style(style::ink(|tokens| tokens.text)).boxed())
     }
 }
 
@@ -899,11 +913,12 @@ fn tool_call(index: usize, call: &Entry, expanded: bool) -> Option<Element<'_, M
         badge::chip(kind_word(*kind)),
         text(title).width(Length::Fill)
     ]
-    .push(open)
+    .push(open.boxed())
     .push(
         text(status_word(*status))
             .size(theme::SMALL)
-            .style(style::ink(status_ink(failed))),
+            .style(style::ink(status_ink(failed)))
+            .boxed(),
     )
     .spacing(8)
     .align_y(Alignment::Center);
@@ -913,14 +928,14 @@ fn tool_call(index: usize, call: &Entry, expanded: bool) -> Option<Element<'_, M
         .style(style::row_button)
         .on_press(Message::Session(SessionMessage::ToggleEntry(index)));
     if !expanded {
-        return Some(header.into());
+        return Some(header.boxed());
     }
 
     let output = content.iter().map(tool_content);
     let files = locations.iter().map(|location| path(location).into());
     let body = Column::with_children(output.chain(files)).spacing(6);
     let details = container(body).padding(Padding::ZERO.left(DETAILS_INDENT).bottom(6));
-    Some(column![header, details].spacing(4).into())
+    Some(column![header, details].spacing(4).boxed())
 }
 
 /// The style of a chip that is a button, such as a drawing's `Open`: no chrome of its own and
@@ -941,20 +956,22 @@ fn tool_content(content: &ToolContent) -> Element<'_, Message> {
             old,
             new,
         } => {
-            let mut diff = Column::new().spacing(4).push(path(file));
+            let mut diff = Column::<Element<'_, Message>>::new()
+                .spacing(4)
+                .push(path(file).boxed());
             if let Some(old) = old {
                 diff = diff.push(code(old, |tokens| tokens.diff_del));
             }
-            diff.push(code(new, |tokens| tokens.diff_add)).into()
+            diff.push(code(new, |tokens| tokens.diff_add)).boxed()
         }
         ToolContent::Patch { paths, text } => {
             let files = paths.iter().map(|file| path(file).into());
             Column::with_children(files)
                 .spacing(4)
                 .push(patch(text))
-                .into()
+                .boxed()
         }
-        ToolContent::Terminal(output) if output.is_empty() => space().into(),
+        ToolContent::Terminal(output) if output.is_empty() => space().boxed(),
         ToolContent::Terminal(output) => code(output, |tokens| tokens.track),
     }
 }
@@ -989,9 +1006,9 @@ fn patch(source: &str) -> Element<'_, Message> {
             Some(ink) => shown.style(style::ink(ink)),
             None => shown.style(style::muted),
         }
-        .into()
+        .boxed()
     });
-    framed(Column::with_children(lines).into(), |tokens| tokens.track)
+    framed(Column::with_children(lines).boxed(), |tokens| tokens.track)
 }
 
 /// `source` in a monospaced block tinted with the colour `tint` picks from the tokens.
@@ -1015,7 +1032,7 @@ fn framed(content: Element<'_, Message>, tint: Ink) -> Element<'_, Message> {
             border: Border::default().rounded(style::ROW_RADIUS),
             ..container::Style::default()
         })
-        .into()
+        .boxed()
 }
 
 /// A permission request: what asks, then a button per option, or the outcome once it is
@@ -1039,7 +1056,7 @@ fn permission<'a>(
         ..
     } = entry
     else {
-        return space::horizontal().into();
+        return space::horizontal().boxed();
     };
     let (id, kind, answer) = (*id, *kind, answer.as_ref());
     let checking = model.resolving_permissions.contains(&id);
@@ -1074,7 +1091,7 @@ fn permission<'a>(
         Some(chosen) => text(settled(options, chosen.as_ref()))
             .size(theme::SMALL)
             .style(style::muted)
-            .into(),
+            .boxed(),
     };
     card(column![heading, whole, outcome].spacing(10))
 }
@@ -1094,23 +1111,23 @@ pub(super) fn option_buttons<'a>(
             PermissionKind::AllowOnce | PermissionKind::AllowAlways => choice
                 .on_press_maybe((!checking).then(|| answer(option.id.clone())))
                 .style(style::primary_button)
-                .into(),
+                .boxed(),
             PermissionKind::RejectOnce | PermissionKind::RejectAlways => choice
                 .on_press(answer(option.id.clone()))
                 .style(style::outlined_button)
-                .into(),
+                .boxed(),
         }
     });
     let note = checking.then(|| {
         text(CHECKING_PATHS)
             .size(theme::SMALL)
             .style(style::dim)
-            .into()
+            .boxed()
     });
     Row::with_children(buttons.chain(note))
         .spacing(8)
         .align_y(Alignment::Center)
-        .into()
+        .boxed()
 }
 
 /// What a permission card says while Partitur resolves the paths its request names.
@@ -1142,29 +1159,29 @@ fn separator<'a>(label: String, failed: bool) -> Element<'a, Message> {
     ]
     .spacing(8)
     .align_y(Alignment::Center)
-    .into()
+    .boxed()
 }
 
 /// An event row: `line` on a bordered panel, with `details`, when there are any, below it.
 pub(super) fn event_row<'a>(
-    line: Row<'a, Message>,
+    line: Row<Element<'a, Message>>,
     details: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let line = line.spacing(PART_GAP).align_y(Alignment::Center);
     let content = match details {
-        Some(details) => column![line, details].spacing(8).into(),
-        None => Element::from(line),
+        Some(details) => column![line, details].spacing(8).boxed(),
+        None => line.boxed(),
     };
     panel(content)
 }
 
 /// `content` on the bordered panel of an event row, with its padding, across the transcript.
-pub(super) fn panel<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub(super) fn panel<'a>(content: impl iced::widget::Widget<Message> + 'a) -> Element<'a, Message> {
     container(content)
         .padding([8, 12])
         .width(Length::Fill)
         .style(style::event_row)
-        .into()
+        .boxed()
 }
 
 /// The word an event row starts with, which says what kind of event it is.
@@ -1173,12 +1190,12 @@ pub(super) fn label<'a>(kind: impl text::IntoFragment<'a>) -> Element<'a, Messag
         .line_height(LINE)
         .width(LABEL_WIDTH)
         .style(style::muted)
-        .into()
+        .boxed()
 }
 
 /// The dot that parts two pieces of an event row.
 pub(super) fn dot<'a>() -> Element<'a, Message> {
-    text("·").line_height(LINE).style(style::dim).into()
+    text("·").line_height(LINE).style(style::dim).boxed()
 }
 
 /// The text button at the right end of an event row, which sends `on_press`.
@@ -1187,7 +1204,7 @@ pub(super) fn control(word: &str, on_press: Message) -> Element<'_, Message> {
         .padding(0)
         .style(style::link_button)
         .on_press(on_press)
-        .into()
+        .boxed()
 }
 
 /// The colour of a status word: muted, or the colour of failures when something `failed`.
@@ -1245,8 +1262,8 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use crate::test_support::simulator;
     use iced::widget::Id;
-    use iced_test::simulator;
     use tempfile::TempDir;
 
     use iced::widget::image::Handle;

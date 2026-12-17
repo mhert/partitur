@@ -5,8 +5,8 @@
     clippy::indexing_slicing
 )]
 
+use crate::test_support::simulator;
 use iced::widget::Id;
-use iced_test::simulator;
 use partitur_core::{
     AgentUpdate, BackendEvent, ConfigCategory, ConfigChoice, ConfigId, ConfigOption, ConfigOutcome,
     ConfigValueId, Decision, Entry, OrchestratorTool, ProposalId, ProposedSettings, ReviewMode,

@@ -6,6 +6,7 @@
 //! event and writes the list at once; the boxes are disabled while the core does not let
 //! `notify` be edited.
 
+use iced::widget::Widget as _;
 use std::rc::Rc;
 
 use iced::widget::{Id, Space, checkbox, column, container, row, text};
@@ -82,7 +83,7 @@ pub(super) fn view(dialog: &SettingsDialog) -> Element<'_, Message> {
         ),
     ]
     .spacing(8)
-    .into()
+    .boxed()
 }
 
 /// The grid of the events, with the boxes of `events` checked; a click on a box sends
@@ -101,7 +102,7 @@ pub(super) fn grid<'a>(
         // The id sits on the box alone, so a click on it lands on the box.
         container(container(toggle).id(box_id(event)))
             .width(COLUMN_WIDTH)
-            .into()
+            .boxed()
     };
     let head = |label: &'static str| {
         text(label)
@@ -120,19 +121,20 @@ pub(super) fn grid<'a>(
             row![
                 text(label).size(theme::SMALL).width(LABEL_WIDTH),
                 cell(session),
-                child.map_or_else(|| Space::new().width(COLUMN_WIDTH).into(), cell),
+                child.map_or_else(|| Space::new().width(COLUMN_WIDTH).boxed(), cell),
             ]
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .boxed(),
         );
     }
-    grid.into()
+    grid.boxed()
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use iced_test::simulator;
+    use crate::test_support::simulator;
     use partitur_core::ConfigEdit;
 
     use super::*;
