@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use super::{project_fallback, project_model_blocks};
+use super::{project_fallback, project_model_blocks, settings_demand};
 use crate::app::ids::Ids;
 use crate::app::probes::{ModelDemand, Probes, Wanted};
 use crate::app::settings::Settings;
@@ -477,4 +477,28 @@ fn without_a_page_every_configured_backend_has_a_block() {
         )),
         vec![work(), private()]
     );
+}
+
+#[test]
+fn a_read_page_wants_its_backends_while_its_project_is_open_and_nothing_once_it_is_closed() {
+    let mut project = shop();
+    let settings = settings_with(&[]);
+    let editor = opened(&project, &settings, ProjectValues::default());
+    let probes = Probes::new();
+    let wants = |backend: BackendId, project: &Project| ModelDemand {
+        backend,
+        project: project.id.clone(),
+        repository: repository("api"),
+        model: None,
+    };
+
+    let open = settings_demand(&editor, &settings, &[project.clone()], &probes, NOW);
+    assert_eq!(
+        open,
+        vec![wants(work(), &project), wants(private(), &project)]
+    );
+
+    project.closed = true;
+    let closed = settings_demand(&editor, &settings, &[project], &probes, NOW);
+    assert_eq!(closed, Vec::new());
 }

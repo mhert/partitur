@@ -2490,6 +2490,45 @@ fn deleting_a_session_with_an_undecided_settings_proposal_leaves_nothing() {
 }
 
 #[test]
+fn a_settings_card_of_an_orchestrator_in_a_closed_project_wants_nothing() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(Some("work"), None, None))]);
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+    family
+        .fixture
+        .app
+        .sync_settings_rows(&parent, &id, &rows)
+        .unwrap();
+    assert_eq!(family.fixture.app.settings_card_demand().len(), 1);
+
+    family
+        .fixture
+        .app
+        .close_project(family.project.clone())
+        .unwrap();
+
+    assert_eq!(family.fixture.app.settings_card_demand(), Vec::new());
+}
+
+#[test]
+fn deleting_an_orchestrator_with_a_shown_settings_card_leaves_nothing() {
+    let mut family = with_options();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    let id = propose(&mut family, vec![(&child, wish(Some("work"), None, None))]);
+    let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
+    family
+        .fixture
+        .app
+        .sync_settings_rows(&parent, &id, &rows)
+        .unwrap();
+
+    family.fixture.app.delete(parent.clone(), &[]).unwrap();
+
+    assert!(!family.fixture.app.holds_anything_for(&parent));
+}
+
+#[test]
 fn syncing_the_rows_of_a_proposal_that_is_not_undecided_is_refused() {
     let mut family = with_options();
     let (parent, child) = (family.parent.clone(), family.child.clone());

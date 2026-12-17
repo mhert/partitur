@@ -53,16 +53,12 @@ impl App {
     /// What the rows of the settings cards want, as
     /// [`SettingsCards::demand`](crate::app::settings_cards::SettingsCards::demand) describes:
     /// the selected session's cards first, a card counting while its proposal is an undecided
-    /// settings proposal of its orchestrator and the orchestrator exists.
+    /// settings proposal of its orchestrator and the orchestrator exists in an open project.
     pub(in crate::app) fn settings_card_demand(&self) -> Vec<ModelDemand> {
         self.settings_cards.demand(
             self.sessions.current(),
             &|orchestrator, proposal| self.undecided.has_settings(orchestrator, proposal),
-            &|orchestrator| {
-                self.session(orchestrator)
-                    .ok()
-                    .map(|session| session.project.clone())
-            },
+            &|orchestrator| self.sessions.open_project_of(orchestrator).cloned(),
             &|backend| self.is_configured(backend),
         )
     }

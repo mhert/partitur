@@ -980,6 +980,7 @@ impl App {
             || self.workspaces.reads_for(session)
             || self.is_draft(session)
             || self.prompt_drafts.holds(session)
+            || self.settings_cards.holds(session)
             || self.sessions.current() == Some(session)
             || self
                 .folders

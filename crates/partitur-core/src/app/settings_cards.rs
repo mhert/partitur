@@ -2,9 +2,10 @@
 //! they want from the probes.
 //!
 //! A card's rows are the ones it [showed](SettingsCards::shown) last; they go when the proposal
-//! is [decided](SettingsCards::decided). A card whose orchestrator was deleted stays here, and
-//! [`demand`](SettingsCards::demand) leaves it out, as it does a card whose proposal is no
-//! longer undecided. Kept in memory only.
+//! is [decided](SettingsCards::decided) and when its orchestrator is
+//! [forgotten](SettingsCards::forget) as it is deleted. [`demand`](SettingsCards::demand)
+//! leaves out a card whose proposal is no longer undecided and one whose orchestrator is gone
+//! or in a closed project. Kept in memory only.
 
 use std::collections::HashMap;
 
@@ -49,13 +50,24 @@ impl SettingsCards {
         self.cards.remove(proposal);
     }
 
+    /// Whether a card of the orchestrator `session` is here.
+    #[cfg(test)]
+    pub(super) fn holds(&self, session: &SessionId) -> bool {
+        self.cards.values().any(|card| card.session == *session)
+    }
+
+    /// The orchestrator `orchestrator` is deleted: its cards go.
+    pub(super) fn forget(&mut self, orchestrator: &SessionId) {
+        self.cards.retain(|_, card| card.session != *orchestrator);
+    }
+
     /// What the rows of the cards want: one [`ModelDemand`] per row, with the row's backend,
     /// repository and model and the project of the card's orchestrator. A card counts when
     /// `open` answers that its proposal is still an undecided settings proposal of its
     /// orchestrator and then `project_of` gives the orchestrator's project, `None` for one that
-    /// does not exist. The cards of the `selected` session come first, then by
-    /// orchestrator and proposal as text; a row on a backend that is not `configured` wants
-    /// nothing.
+    /// does not exist or whose project is closed. The cards of the `selected` session come
+    /// first, then by orchestrator and proposal as text; a row on a backend that is not
+    /// `configured` wants nothing.
     pub(super) fn demand(
         &self,
         selected: Option<&SessionId>,

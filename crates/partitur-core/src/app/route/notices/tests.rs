@@ -460,6 +460,55 @@ fn a_delegated_child_does_not_notify_for_its_wait_while_its_turn_runs() {
     );
 }
 
+/// A child of a family whose project switches on just the child's question and gate events,
+/// in a running turn with a question and a gate open, then held at `WaitingForYou` by a
+/// permission request of the turn; the notifier has seen the first sync.
+fn child_held_by_a_permission() -> (Family, RecordingNotifier) {
+    let mut family = family_on(notify_store(&["child_question", "child_gate"]));
+    let notifier = watched(&mut family.fixture);
+    family.fixture.app.sync_notifications();
+    orchestrate(&mut family.fixture, &family.child);
+    ask_merge_or_pr(&mut family.fixture, &family.child);
+    call_report(&mut family.fixture, &family.child, build_plan_gate()).unwrap();
+    family.fixture.app.sync_notifications();
+    send(&mut family.fixture, &family.child, read_request());
+    assert_eq!(
+        family.fixture.app.session(&family.child).unwrap().status,
+        Status::WaitingForYou
+    );
+    (family, notifier)
+}
+
+#[test]
+fn a_delegated_child_with_a_permission_request_does_not_notify_for_its_question_while_its_turn_runs()
+ {
+    let (mut family, notifier) = child_held_by_a_permission();
+
+    family.fixture.app.sync_notifications();
+
+    assert_eq!(bodies(&notifier), Vec::<String>::new());
+}
+
+#[test]
+fn a_childs_question_notifies_once_the_turn_ends_while_its_permission_request_still_waits() {
+    let (mut family, notifier) = child_held_by_a_permission();
+    family.fixture.app.sync_notifications();
+
+    end_with(&mut family.fixture, &family.child, "Waiting");
+    assert_eq!(
+        family.fixture.app.session(&family.child).unwrap().status,
+        Status::WaitingForYou
+    );
+    assert!(!family.fixture.app.waits_for_orchestrator(&family.child));
+    family.fixture.app.sync_notifications();
+
+    let place = name_of(&family.fixture, &family.project);
+    assert_eq!(
+        bodies(&notifier),
+        [format!("{place} · api — has a question")]
+    );
+}
+
 #[test]
 fn a_childs_permission_opens_the_orchestrator() {
     let Family {
@@ -1087,8 +1136,8 @@ fn a_child_notifies_for_exactly_the_child_form_its_setting_names() {
             },
         ),
         // A permission request that waits keeps the wait with the user, so the question
-        // counts although the child has an orchestrator.
-        // This route also shows it notifying while the child's turn still runs, kept on purpose.
+        // counts although the child has an orchestrator, once the turn ended and the request
+        // outlasted it.
         (
             "child_question",
             "has a question",
@@ -1096,15 +1145,16 @@ fn a_child_notifies_for_exactly_the_child_form_its_setting_names() {
                 orchestrate(fixture, child);
                 ask_merge_or_pr(fixture, child);
                 send(fixture, child, read_request());
+                end_with(fixture, child, "Waiting");
                 assert!(!fixture.app.waits_for_orchestrator(child));
                 child.clone()
             },
         ),
-        // This route also shows it notifying while the child's turn still runs, kept on purpose.
         ("child_gate", "waits at a gate", |fixture, _, _, child| {
             orchestrate(fixture, child);
             call_report(fixture, child, build_plan_gate()).unwrap();
             send(fixture, child, read_request());
+            end_with(fixture, child, "The plan is written");
             assert!(!fixture.app.waits_for_orchestrator(child));
             child.clone()
         }),
@@ -1340,13 +1390,16 @@ fn only_a_childs_permission_notice_opens_its_orchestrator() {
         fixture.app.sync_notifications();
         orchestrate(&mut fixture, &child);
         match setup {
+            // The permission request outlasts the turn, so the wait stays the user's.
             0 => {
                 ask_merge_or_pr(&mut fixture, &child);
                 send(&mut fixture, &child, read_request());
+                end_with(&mut fixture, &child, "Waiting");
             }
             1 => {
                 call_report(&mut fixture, &child, build_plan_gate()).unwrap();
                 send(&mut fixture, &child, read_request());
+                end_with(&mut fixture, &child, "The plan is written");
             }
             2 => fixture
                 .app

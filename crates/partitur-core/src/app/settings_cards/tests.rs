@@ -101,6 +101,21 @@ fn a_decided_card_goes() {
 }
 
 #[test]
+fn forgetting_an_orchestrator_drops_its_cards_and_leaves_the_others() {
+    let mut cards = SettingsCards::default();
+    let web = row("web", "b", None);
+    cards.shown(proposal(1), session(1), vec![row("api", "a", None)]);
+    cards.shown(proposal(2), session(1), vec![row("api", "b", None)]);
+    cards.shown(proposal(3), session(2), vec![web.clone()]);
+
+    cards.forget(&session(1));
+
+    assert!(!cards.holds(&session(1)));
+    assert!(cards.holds(&session(2)));
+    assert_eq!(demand_of(&cards, None), vec![wants(&web, &project(1))]);
+}
+
+#[test]
 fn deciding_an_unknown_proposal_changes_nothing() {
     let mut cards = SettingsCards::default();
     let api = row("api", "a", None);

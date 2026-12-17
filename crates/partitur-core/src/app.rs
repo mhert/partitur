@@ -1073,9 +1073,9 @@ impl App {
     /// prompts waiting for it, a pending model change, its unanswered option changes and its
     /// background tasks), its transcript with its load and what waited for it, its context and
     /// the read of it on its way, its undecided proposals of children and of settings, its
-    /// permission requests with the status it returns to once they are answered, and its
-    /// unanswered backend requests. The `read_session` calls waiting for a load of the session
-    /// stay: they are refused when their load arrives.
+    /// permission requests with the status it returns to once they are answered, its
+    /// unanswered backend requests and the cards of its settings proposals. The `read_session`
+    /// calls waiting for a load of the session stay: they are refused when their load arrives.
     ///
     /// The tool calls that waited for its transcript are answered that the session was deleted.
     fn forget_session(&mut self, session: &SessionId) {
@@ -1088,6 +1088,7 @@ impl App {
         self.undecided.forget(session);
         self.permissions.forget(session);
         self.requests.forget(session);
+        self.settings_cards.forget(session);
     }
 
     /// Sends the prompts the user sent to `session` while its transcript loaded or its

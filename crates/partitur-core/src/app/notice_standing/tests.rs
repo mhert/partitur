@@ -270,6 +270,8 @@ fn a_disabled_event_is_skipped_for_the_next_enabled_one() {
     let mut world = World::new();
     let session = world.add("all", Status::WaitingForYou);
     world.ask_permission(&session, "Edit a.rs");
+    // The request outlasted its turn, so the question and the gate count.
+    world.permissions.outlast(&session, Status::Done);
     world.ask_question(&session);
     world.reach_gate(&session);
     world.propose(&session);
@@ -314,6 +316,43 @@ fn a_question_and_a_gate_count_only_while_the_session_waits_for_you() {
 
     assert_eq!(world.reason(&asked), Some(NotifyEvent::Question));
     assert_eq!(world.reason(&gated), Some(NotifyEvent::Gate));
+}
+
+#[test]
+fn a_question_or_gate_is_no_reason_while_a_permission_request_of_the_turn_waits() {
+    let mut world = World::new();
+    let asked = world.add("asked", Status::WaitingForYou);
+    world.ask_question(&asked);
+    world.ask_permission(&asked, "Edit a.rs");
+    let gated = world.add("gated", Status::WaitingForYou);
+    world.reach_gate(&gated);
+    world.ask_permission(&gated, "Edit b.rs");
+    let (_, child) = world.family(Status::WaitingForYou);
+    world.ask_question(&child);
+    world.reach_gate(&child);
+    world.ask_permission(&child, "Edit c.rs");
+    let project = world.project.id.clone();
+    world.notify(
+        &project,
+        &[
+            NotifyEvent::Question,
+            NotifyEvent::Gate,
+            NotifyEvent::ChildQuestion,
+            NotifyEvent::ChildGate,
+        ],
+    );
+
+    assert_eq!(world.reason(&asked), None);
+    assert_eq!(world.reason(&gated), None);
+    assert_eq!(world.reason(&child), None);
+
+    // The requests outlast the end of the turn: the question and the gate count again.
+    for session in [&asked, &gated, &child] {
+        world.permissions.outlast(session, Status::Done);
+    }
+    assert_eq!(world.reason(&asked), Some(NotifyEvent::Question));
+    assert_eq!(world.reason(&gated), Some(NotifyEvent::Gate));
+    assert_eq!(world.reason(&child), Some(NotifyEvent::ChildQuestion));
 }
 
 #[test]
