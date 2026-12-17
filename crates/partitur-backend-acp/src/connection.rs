@@ -175,7 +175,7 @@ pub(crate) struct FollowUp {
 ///
 /// A state update reports the number of items its background list names, when that changed,
 /// before what the state itself means: the `idle` that ends a turn while background work
-/// still runs never shows the session done without it.
+/// still runs never shows the session idle without it.
 ///
 /// The gate stays locked while the event is sent, so updates keep the agent's order.
 ///

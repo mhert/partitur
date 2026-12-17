@@ -146,8 +146,8 @@ fn idle<'a, Message: 'a>() -> Element<'a, Message> {
 }
 
 /// A pill with `label` that is only outlined: no surface, a one-pixel border and muted
-/// letters. It is as high as every other pill: it has the same padding above and below, and
-/// its border, drawn inside, takes a pixel of the padding at its sides.
+/// letters. It is as high as a filled pill: it has the same pixel of padding above and below,
+/// and its border is drawn over the padding, taking no room of its own.
 pub fn outlined<'a, Message: 'a>(label: impl text::IntoFragment<'a>) -> Element<'a, Message> {
     container(
         text(label)

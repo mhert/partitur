@@ -3510,6 +3510,71 @@ fn a_permission_after_the_turn_returns_the_session_to_its_status() {
     fixture.app.submit_prompt("again").unwrap();
 }
 
+/// A session of a project of its own that never ran a turn, idle, with the plan gate open
+/// when `gated`.
+fn idle_session_at_gate(fixture: &mut Fixture, dir: &Path, gated: bool) -> SessionId {
+    let project = fixture.open(dir);
+    let session = created_session(fixture, &project, Scope::Project, Vec::new());
+    if gated {
+        fixture
+            .app
+            .record_workflow(
+                &session,
+                crate::workflow::WorkflowEvent::from(
+                    crate::SuperpowersV7Event::RequestPlanApproval {
+                        path: "plan.md".into(),
+                        tasks: Vec::new(),
+                        checkpoints: Vec::new(),
+                    },
+                ),
+            )
+            .unwrap();
+    }
+    assert_eq!(status(&fixture.app), Status::Idle);
+    session
+}
+
+#[test]
+fn a_late_permission_of_an_idle_session_with_a_gate_open_returns_it_to_waiting_for_you() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let session = idle_session_at_gate(&mut fixture, dir.path(), true);
+
+    send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
+    assert_eq!(status(&fixture.app), Status::WaitingForYou);
+    fixture
+        .app
+        .answer_permission(
+            session.clone(),
+            PermissionId(1),
+            Some(PermissionOptionId::new("allow")),
+        )
+        .unwrap();
+
+    // The remembered `Idle` is read again: the open gate still waits for you.
+    assert_eq!(status(&fixture.app), Status::WaitingForYou);
+}
+
+#[test]
+fn a_late_permission_of_an_idle_session_with_nothing_open_returns_it_to_idle() {
+    let dir = project_dir(&[]);
+    let mut fixture = fixture();
+    let session = idle_session_at_gate(&mut fixture, dir.path(), false);
+
+    send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
+    assert_eq!(status(&fixture.app), Status::WaitingForYou);
+    fixture
+        .app
+        .answer_permission(
+            session.clone(),
+            PermissionId(1),
+            Some(PermissionOptionId::new("allow")),
+        )
+        .unwrap();
+
+    assert_eq!(status(&fixture.app), Status::Idle);
+}
+
 #[test]
 fn a_permission_after_a_failed_turn_returns_the_session_to_failed() {
     let dir = project_dir(&[]);

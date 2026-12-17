@@ -7,10 +7,11 @@
 //! project, repository and parent's title, whatever their case; an empty query lists every
 //! session. Live sessions come before archived ones, then sessions waiting for the user, then
 //! running ones and idle ones whose background tasks run, then failed and interrupted ones,
-//! and idle ones and those waiting for their orchestrator last. Among sessions that stand alike a title match comes first, then
-//! one elsewhere in one piece, then a scattered one, and equally good ones keep the tree's
-//! order. The list holds at most [`JumpModel::ROWS`] entries, cut after the ranking. An entry
-//! carries whether its session is unread, which does not change its place.
+//! and idle ones and those waiting for their orchestrator last. Among sessions that stand
+//! alike a title match comes first, then one elsewhere in one piece, then a scattered one, and
+//! equally good ones keep the tree's order. The list holds at most [`JumpModel::ROWS`]
+//! entries, cut after the ranking. An entry carries whether its session is unread, which does
+//! not change its place.
 //!
 //! [`SearchModel::build`] adds what the sessions' conversations hold to that list: its `titles`
 //! part is the [`JumpModel`]'s entries, each carrying the snippet of its own hit, and its

@@ -290,9 +290,12 @@ impl<'a> Standing<'a> {
     /// [`Idle`](Status::Idle) or [`WaitingForYou`](Status::WaitingForYou) becomes
     /// [`WaitingForYou`](Status::WaitingForYou) while the session
     /// [waits for you](Self::waits_for_you), else [`Idle`](Status::Idle); any other status
-    /// stays as it is, and only then is nothing asked of the session. Its callers pass only the
-    /// status a turn ended with, or the one a request that outlasted its turn returns to, so
-    /// a session that never ran a turn does not come here.
+    /// stays as it is, and only then is nothing asked of the session. Its callers pass the
+    /// status a turn ended with, and the status a session returns to once its late permission
+    /// requests are answered: the one its turn ended with when they outlasted it, or the one it
+    /// had when a request arrived outside a turn. That can be an `Idle` of a session that never
+    /// ran a turn, so such a session with a proposal, gate, question or review open returns to
+    /// `WaitingForYou` once the request is answered.
     ///
     /// # Errors
     ///

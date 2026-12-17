@@ -24,10 +24,9 @@ command key.
   the same. Type to filter the sessions of all open projects by title, move with the arrow
   keys, `Enter` opens the highlighted session, `Escape` closes the panel. Sessions waiting for
   you come first, then running ones, then failed and interrupted ones, and idle ones last,
-  whatever you type;
-  within each, the best match comes first, and at most 8 are listed. Archived sessions are
-  listed only while its `include archived` box is checked, after the live ones, and the box
-  applies to the conversation search below too.
+  whatever you type; within each, the best match comes first, and at most 8 are listed.
+  Archived sessions are listed only while its `include archived` box is checked, after the
+  live ones, and the box applies to the conversation search below too.
   From 3 characters (blanks around the query do not count) the panel also searches the
   conversations and lists up to 6 more sessions under `Found in conversation`, each with a
   one-line snippet of the matching message, in lowercase. A session that is listed by title

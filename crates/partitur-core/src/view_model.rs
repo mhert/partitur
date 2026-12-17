@@ -2736,7 +2736,7 @@ mod tests {
         assert_eq!(ids, [&newer.id, &older.id]);
         assert_eq!(children[0].status, Status::WaitingForYou);
         assert_eq!(children[0].usage, None);
-        // The older child is done, and the session below it still runs.
+        // The older child is idle, and the session below it still runs.
         assert_eq!(children[1].status, Status::Running);
         assert_eq!(children[1].usage, Some((18, 200)));
         assert_eq!(children[1].children[0].id, below.id);

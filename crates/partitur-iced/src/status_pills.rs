@@ -15,8 +15,8 @@ pub(crate) const CHILD_ASKS_YOU: &str = "child asks you";
 
 /// What follows the breadcrumb: the pills (`orchestrator` for an orchestrator, the
 /// session's status, outlined while it is idle, and a mark when a session below it waits for the
-/// user) and, for a session with children, how many of them are finished: done or idle,
-/// with no background task running.
+/// user) and, for a session with children, how many of them are finished: idle, with no
+/// background task running.
 pub(crate) fn trailing<'a>(
     model: &SessionViewModel<'_>,
 ) -> impl Iterator<Item = Element<'a, Message>> {

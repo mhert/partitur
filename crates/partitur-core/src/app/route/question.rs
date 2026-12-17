@@ -9,7 +9,7 @@
 //! lets it go out at once. Closing a child's question drops the
 //! `child waits` prompt still queued for its orchestrator. Which question a session has
 //! open, and whether a session waits for you only for a question or a review, which decides
-//! whether dismissing its question makes it done, are queries of
+//! whether dismissing its question makes it idle, are queries of
 //! [`Standing`](crate::app::Standing).
 
 use crate::app::prompting::user_records;

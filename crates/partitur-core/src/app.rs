@@ -1713,7 +1713,7 @@ impl App {
     /// [`cancel`](Self::cancel) stops the current session's: a running child is cancelled, a
     /// child that waits for the answer to a permission request has the request cancelled
     /// first and then its turn, and a child whose prompt has not gone out yet drops it. A
-    /// child that is idle, done or failed is left alone, and so are the sessions below the
+    /// child that is idle or failed is left alone, and so are the sessions below the
     /// children and `session` itself. Each stopped child reports its turn to `session` as
     /// cancelled.
     ///
@@ -2482,7 +2482,7 @@ impl App {
     /// are held until the session is created.
     ///
     /// An orchestrator whose turn ends while one of its proposals is undecided waits for you
-    /// instead of being done.
+    /// instead of being idle.
     ///
     /// # Errors
     ///

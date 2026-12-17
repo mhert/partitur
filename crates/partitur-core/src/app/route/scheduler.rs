@@ -264,7 +264,7 @@ impl App {
     /// The result is made once the child's transcript is loaded, which holds its final
     /// message, and delivered once the parent's is, so the parent's undecided proposals from
     /// before a restart are known: the turn the result starts then ends waiting for you
-    /// instead of done. Either load runs in the background when it is needed.
+    /// instead of idle. Either load runs in the background when it is needed.
     ///
     /// # Errors
     ///

@@ -1781,7 +1781,7 @@ fn settings_screens() {
     render(&mut fixture.state, "settings-approved");
 }
 
-/// Carries [`split_screens`] on: the child in `backend` reports its API back and is done,
+/// Carries [`split_screens`] on: the child in `backend` reports its API back and is idle,
 /// and the orchestrator says what it does next and prompts the child in `frontend`, which
 /// still runs, before its own turn ends.
 fn carry_on(state: &mut State, backend: &RecordingBackend, orchestrator: &SessionId) {

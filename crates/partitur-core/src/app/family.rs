@@ -5,8 +5,8 @@
 //! archived family as well, in that order; [`restores_anything`] tells that restoring a live
 //! family changes nothing.
 //!
-//! A session is at work by [`at_work`]: running, waiting for you, or done or idle while its
-//! agent runs background tasks. [`members_at_work`] are the members archiving stops, and
+//! A session is at work by [`at_work`]: running, waiting for you, or idle while its agent
+//! runs background tasks. [`members_at_work`] are the members archiving stops, and
 //! [`summary_work`] is what the archive and delete confirmations show of the family;
 //! [`summary`] builds the whole `SessionSummary` of a top-level session from it: the session's
 //! id, title, project name, whether it is an orchestrator, its own background tasks and the

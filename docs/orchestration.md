@@ -157,12 +157,12 @@ is no orchestrator.
     child becomes `idle`. A child without an agent gets the new backend, model and effort
     written onto its record, with the notice `switched to <backend>; the new agent has no
     memory of earlier turns` when it has a transcript, and starts on them. On the same backend
-    an attached agent is asked to switch model and effort,
-    and a child without one records them for its next start. Setting an attached child's
-    model or effort to `agent default` sends nothing to the running agent: it keeps its
-    current value until its agent next starts. A review change is described under
-    [Reviews](sessions.md#reviews): turning reviews off closes an open review as superseded
-    by you and releases the child, whose queued follow-up then goes out.
+    an attached agent is asked to switch model and effort, and a child without one records
+    them for its next start. Setting an attached child's model or effort to `agent default`
+    sends nothing to the running agent: it keeps its current value until its agent next
+    starts. A review change is described under [Reviews](sessions.md#reviews): turning
+    reviews off closes an open review as superseded by you and releases the child, whose
+    queued follow-up then goes out.
   - A child in a turn keeps the approved settings pending, saved with it, until its turn
     ends, whatever way: with the result, at a gate or with a question open, after a failure,
     or when the connection to its agent closes or its agent cannot start. They apply before
@@ -267,11 +267,11 @@ is no orchestrator.
 - Above the transcript a strip sums up the children. A bar splits into one segment per state,
   as wide as its share, over a line that counts them (`51 finished · 1 running`; also
   `waiting`, `interrupted` and `failed`). A child is finished when its status is `idle` and
-  no background task of it runs; the header's `N of M children done` counts the
-  same. Each child still at work gets a card (repository, title, status, context usage) that
-  opens it. The finished ones fold behind `Show finished (N)`, which `Hide finished` undoes;
-  the choice holds per orchestrator until Partitur quits. The cards show at most four lines
-  at once and scroll through the rest, so the transcript keeps its room.
+  no background task of it runs; the header's `N of M children done` counts the same. Each
+  child still at work gets a card (repository, title, status, context usage) that opens it.
+  The finished ones fold behind `Show finished (N)`, which `Hide finished` undoes; the choice
+  holds per orchestrator until Partitur quits. The cards show at most four lines at once and
+  scroll through the rest, so the transcript keeps its room.
 - `Stop children`, under an orchestrator's prompt while a child is in a turn, stops the turn
   of every child, as `Stop` does for one session: a child that waits for a permission answer
   has the request cancelled and its turn stopped. Each stopped child reports its turn to the
