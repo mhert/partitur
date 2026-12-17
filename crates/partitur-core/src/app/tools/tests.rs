@@ -230,31 +230,6 @@ fn only_an_orchestrator_reports_a_run_or_renames_another_session() {
 }
 
 #[test]
-fn renaming_with_the_own_id_is_not_renaming_another_session() {
-    let mut world = World::default();
-    let plain = world.add(Role::Plain, true);
-    let parent = world.orchestrator();
-    let child = world.child_of(&parent);
-    let query = world.query();
-
-    assert_eq!(query.refusal(&plain, &rename(Some(plain.clone()))), None);
-    assert_eq!(query.refusal(&parent, &rename(Some(parent.clone()))), None);
-    // A child may not call rename_session at all; its own id does not change that.
-    assert_eq!(
-        query.refusal(&child, &rename(Some(child.clone()))),
-        query.refusal(&child, &rename(None))
-    );
-    assert_ne!(
-        query.refusal(&child, &rename(Some(child.clone()))),
-        Some(NOT_AN_ORCHESTRATOR)
-    );
-    assert_eq!(
-        query.refusal(&plain, &rename(Some(parent.clone()))),
-        Some(NOT_AN_ORCHESTRATOR)
-    );
-}
-
-#[test]
 fn a_tool_without_a_name_is_taken_from_every_session() {
     let mut world = World::default();
     let plain = world.add(Role::Plain, true);

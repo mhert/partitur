@@ -27,7 +27,6 @@ use super::AppError;
 use super::agents::Agents;
 use super::generated::NO_FINAL_MESSAGE;
 use super::sessions::Sessions;
-use super::titles::child_renamed;
 use super::transcripts::Transcripts;
 use crate::backend::{ChildState, GateDecision, OrchestratorTool};
 use crate::child_settings::ProposedSettings;
@@ -89,8 +88,7 @@ impl<'a> ToolQuery<'a> {
     /// Whether the caller's role may call the tool at all is the tool's
     /// [`access`](crate::tools::ToolName::access); beyond that, only an orchestrator may report
     /// on a whole run or rename another session, and every other report about the workflow is
-    /// taken from every session. A `rename_session` that names the caller itself renames no
-    /// other session ([`child_renamed`]).
+    /// taken from every session.
     pub(super) fn refusal(&self, session: &SessionId, tool: &PartiturTool) -> Option<&'static str> {
         let role = match self.caller_role(session) {
             Ok(role) => role,
@@ -102,8 +100,8 @@ impl<'a> ToolQuery<'a> {
         let orchestrators_only = match tool {
             PartiturTool::Workflow(event) => event.run_level(),
             PartiturTool::Session(SessionTool::Rename {
-                session: target, ..
-            }) => child_renamed(session, target.as_ref()).is_some(),
+                session: Some(_), ..
+            }) => true,
             _ => false,
         };
         (orchestrators_only && role != ToolRole::Orchestrator).then_some(NOT_AN_ORCHESTRATOR)

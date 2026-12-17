@@ -482,6 +482,24 @@ fn parse_reads_every_argument() {
     );
 }
 
+/// `parse` knows the caller's role but not its id, so a `session_id` from a non-orchestrator is
+/// refused whatever session it names, the caller's own included: such a call never reaches the
+/// app's own rule about renaming another session.
+#[test]
+fn rename_session_refuses_a_session_id_from_a_non_orchestrator_own_id_included() {
+    let own = SessionId::new().to_string();
+    for role in [Plain, Child] {
+        assert!(matches!(
+            parse(
+                ToolName::RenameSession,
+                json!({"title": "T", "session_id": own}),
+                role
+            ),
+            Err(ArgumentsError::SessionIdForOrchestrators)
+        ));
+    }
+}
+
 #[test]
 fn parse_keeps_todays_error_texts() {
     let id = SessionId::new().to_string();

@@ -1630,25 +1630,6 @@ fn a_standalone_session_renames_itself() {
 }
 
 #[test]
-fn a_standalone_session_renames_itself_by_its_own_id() {
-    let Family {
-        mut fixture,
-        project,
-        ..
-    } = family();
-    let session = standalone(&mut fixture, &project);
-    let old = fixture.app.session(&session).unwrap().title.clone();
-
-    let answer = call_rename(&mut fixture, &session, Some(&session), "Auth flow");
-
-    assert_eq!(answer, Ok(format!("renamed \"{old}\" to \"Auth flow\"")));
-    assert_eq!(
-        title_of(&fixture.app, &session),
-        ("Auth flow".to_owned(), TitleSource::Chosen)
-    );
-}
-
-#[test]
 fn an_orchestrator_renames_itself() {
     let Family {
         mut fixture,
@@ -3850,21 +3831,17 @@ fn only_an_orchestrator_reports_a_run_or_names_another_session() {
         ..
     } = family();
     let plain = standalone(&mut fixture, &project);
-    let other = standalone(&mut fixture, &project);
     let start_run = || bmad_v6_12::Event::StartRun {
         topic: "Invoices".into(),
         path: bmad_v6_12::RunPath::Epic,
     };
 
     let run = call_report(&mut fixture, &plain, start_run());
-    let another = call_rename(&mut fixture, &plain, Some(&other), "Mine");
     let itself = call_rename(&mut fixture, &plain, Some(&plain), "Mine");
     let unnamed = call_rename(&mut fixture, &plain, None, "Mine");
 
     assert_eq!(run, Err(NOT_ORCHESTRATOR.to_owned()));
-    assert_eq!(another, Err(NOT_ORCHESTRATOR.to_owned()));
-    assert_ne!(title_of(&fixture.app, &other).0, "Mine");
-    assert!(itself.is_ok(), "{itself:?}");
+    assert_eq!(itself, Err(NOT_ORCHESTRATOR.to_owned()));
     assert!(unnamed.is_ok(), "{unnamed:?}");
     assert!(fixture.app.loaded(&plain).entries().is_empty());
 }
