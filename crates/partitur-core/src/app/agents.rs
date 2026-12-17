@@ -29,7 +29,8 @@ struct Agent {
     /// Whether the session's backend session was created or loaded by this process, so
     /// prompts can go to it directly. A backend id restored from the store is not attached.
     attached: bool,
-    /// Prompts waiting for the session to be attached, oldest first.
+    /// Prompts waiting for the agent to take them, oldest first: for the session to be
+    /// attached or for the agent to answer a model change.
     queued: Vec<QueuedPrompt>,
     /// Whether a model change waits for the agent's answer: until the options for the new
     /// model arrive, or the agent rejects the change, the recorded effort is kept as it is and
@@ -91,7 +92,7 @@ impl Agents {
         }
     }
 
-    /// Keeps `prompt` waiting for `session` to be attached, after the ones waiting already.
+    /// Keeps `prompt` waiting for `session`'s agent to take it, after the ones waiting already.
     pub(super) fn queue(&mut self, session: &SessionId, prompt: QueuedPrompt) {
         self.entry(session).queued.push(prompt);
     }
@@ -206,7 +207,8 @@ impl Agents {
         self.is_attached(session) && !self.effort_pending(session)
     }
 
-    /// Whether prompts wait for `session` to be attached.
+    /// Whether prompts wait for `session`'s agent to take them: for the session to be attached
+    /// or for the agent to answer a model change.
     pub(super) fn has_queued(&self, session: &SessionId) -> bool {
         self.by_session
             .get(session)

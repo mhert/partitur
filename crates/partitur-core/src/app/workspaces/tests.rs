@@ -957,6 +957,173 @@ fn a_branch_of_the_same_name_in_another_repository_is_not_held() {
     assert!(shown[0].branch.as_ref().unwrap().used_by.is_empty());
 }
 
+/// What deleting a Worktree session `feat/x` at `wt` with every box checked meets while
+/// `user`, a session of `owner`, works where it does now: what the delete keeps, what the
+/// fresh reading keeps and whom the sheet names in the worktree.
+fn worktree_outcome(
+    wt: &Path,
+    owner: &Project,
+    user: &Session,
+) -> (Vec<Kept>, Vec<String>, Vec<String>) {
+    let project = project();
+    let sessions = holding(&[&project, owner], std::slice::from_ref(user));
+    let (made, made_line) = worktree_line(&project, wt);
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let checked = confirmed(
+        &mut workspaces,
+        &made.id,
+        vec![made_line],
+        answered(wt, 0),
+        &mut ids,
+    );
+    let kept = workspaces
+        .remove(&project.id, checked, &sessions, &never, &mut ids)
+        .kept;
+
+    let asked = removing_worktree(&mut workspaces, &project, wt, &mut ids);
+    let read = workspaces
+        .removal_read(asked.ask.request, answered(wt, 0), &sessions, &mut ids)
+        .unwrap();
+
+    let projects = [project.clone(), owner.clone()];
+    let line = line(&project, &made, std::slice::from_ref(user), &projects).unwrap();
+    let (ask, files) = opened(&mut workspaces, &made.id, vec![line], &mut ids);
+    workspaces.resolved(files.unwrap().request, resolution(wt, None));
+    workspaces.read(ask.request, answered(wt, 0));
+    let used_by = view(&workspaces, &made.id)[0]
+        .worktree
+        .as_ref()
+        .unwrap()
+        .used_by
+        .clone();
+    (kept, read.kept, used_by)
+}
+
+#[test]
+fn a_session_working_below_a_worktree_holds_it() {
+    let wt = PathBuf::from("/wt/feat-x");
+    let below = wt.join("packages").join("app");
+    let other = elsewhere();
+    let in_cwd = in_folder(&other, "outside", &below);
+    let resolved = Session {
+        resolved_cwd: Some(below.clone()),
+        ..in_folder(&other, "outside", Path::new("/link/app"))
+    };
+    for user in [in_cwd, resolved] {
+        let (kept, read, used_by) = worktree_outcome(&wt, &other, &user);
+
+        assert_eq!(
+            kept,
+            vec![Kept {
+                repository: "api".into(),
+                reason: "worktree /wt/feat-x is in use by \"outside\"; \
+                         branch feat/x stays with the worktree /wt/feat-x"
+                    .into(),
+            }],
+            "{user:?}"
+        );
+        assert_eq!(
+            read,
+            [
+                "worktree /wt/feat-x is in use by \"outside\"".to_owned(),
+                "branch feat/x stays with the worktree /wt/feat-x".to_owned(),
+            ],
+            "{user:?}"
+        );
+        assert_eq!(used_by, ["outside"], "{user:?}");
+    }
+}
+
+#[test]
+fn a_sibling_folder_with_the_worktrees_name_or_the_folder_above_it_does_not_hold_it() {
+    let wt = PathBuf::from("/wt/feat-x");
+    let other = elsewhere();
+    for folder in ["/wt/feat-x-2", "/wt/feat-x-2/app", "/wt"] {
+        let in_cwd = in_folder(&other, "outside", Path::new(folder));
+        let resolved = Session {
+            resolved_cwd: Some(PathBuf::from(folder)),
+            ..in_folder(&other, "outside", Path::new("/link/app"))
+        };
+        for user in [in_cwd, resolved] {
+            let (kept, read, used_by) = worktree_outcome(&wt, &other, &user);
+
+            assert!(kept.is_empty(), "{folder}: {kept:?}");
+            assert!(read.is_empty(), "{folder}: {read:?}");
+            assert!(used_by.is_empty(), "{folder}: {used_by:?}");
+        }
+    }
+}
+
+#[test]
+fn a_branch_a_session_of_a_closed_project_or_an_archived_one_works_on_is_kept() {
+    let project = project();
+    // Other projects opened on the same repositories: one closed, one with the session
+    // archived.
+    let closed = Project {
+        id: ProjectId::new(),
+        closed: true,
+        ..project.clone()
+    };
+    let other = Project {
+        id: ProjectId::new(),
+        ..project.clone()
+    };
+    let archived = Session {
+        archived: Some(crate::archive::Archived { at: 5 }),
+        ..session(&other, "foreign", "web", new_branch("feat/w"))
+    };
+    let users = [
+        (
+            closed.clone(),
+            session(&closed, "foreign", "web", new_branch("feat/w")),
+        ),
+        (other, archived),
+    ];
+    let in_web = session(&project, "page", "web", new_branch("feat/w"));
+    for (owner, user) in users {
+        let sessions = holding(&[&owner, &project], std::slice::from_ref(&user));
+        let mut workspaces = Workspaces::default();
+        let mut ids = Ids::new();
+        let lines = vec![line_of(&project, &in_web)];
+        let checked = confirmed(&mut workspaces, &in_web.id, lines, web_answered(), &mut ids);
+
+        let removals = workspaces.remove(&project.id, checked, &sessions, &never, &mut ids);
+
+        assert_eq!(
+            removals.kept,
+            vec![Kept {
+                repository: "web".into(),
+                reason: "branch feat/w is in use by \"foreign\"".into(),
+            }],
+            "{user:?}"
+        );
+        assert!(removals.asks.is_empty());
+
+        let asked = removing_branch(&mut workspaces, &project, &mut ids);
+        let read = workspaces
+            .removal_read(asked.ask.request, web_answered(), &sessions, &mut ids)
+            .unwrap();
+        assert_eq!(
+            read.kept,
+            ["branch feat/w is in use by \"foreign\"".to_owned()],
+            "{user:?}"
+        );
+        assert_eq!(read.run, None);
+
+        let projects = [owner.clone(), project.clone()];
+        let line = line(&project, &in_web, std::slice::from_ref(&user), &projects).unwrap();
+        let (ask, _) = opened(&mut workspaces, &in_web.id, vec![line], &mut ids);
+        workspaces.read(ask.request, web_answered());
+        let shown = view(&workspaces, &in_web.id);
+        assert_eq!(
+            shown[0].branch.as_ref().unwrap().used_by,
+            ["foreign"],
+            "{user:?}"
+        );
+    }
+}
+
 #[test]
 fn a_line_in_a_busy_repository_is_kept() {
     let project = project();

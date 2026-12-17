@@ -87,7 +87,8 @@ impl<'a> ToolQuery<'a> {
     /// is taken up: the caller's own refusal ([`caller_role`](Self::caller_role)) first.
     /// Whether the caller's role may call the tool at all is the tool's
     /// [`access`](crate::tools::ToolName::access); beyond that, only an orchestrator may report
-    /// on a whole run or rename another session, and every other report about the workflow is
+    /// on a whole run or name the session to rename, its own included (the parser refuses a
+    /// `session_id` from any other caller first), and every other report about the workflow is
     /// taken from every session.
     pub(super) fn refusal(&self, session: &SessionId, tool: &PartiturTool) -> Option<&'static str> {
         let role = match self.caller_role(session) {

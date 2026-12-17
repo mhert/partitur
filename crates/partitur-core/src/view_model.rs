@@ -809,8 +809,8 @@ pub struct WorktreeCleanup {
     /// How many uncommitted or untracked entries it has, `None` when git could not tell.
     pub changes: Option<usize>,
     /// The titles of the sessions outside the deleted family, of any project, archived ones and
-    /// those of closed projects included, that work in it, in the order they were added: it
-    /// cannot be removed while there is one.
+    /// those of closed projects included, that work in it or in a folder below it, in the order
+    /// they were added: it cannot be removed while there is one.
     pub used_by: Vec<String>,
 }
 

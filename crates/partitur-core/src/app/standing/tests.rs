@@ -1903,6 +1903,8 @@ fn a_session_waiting_for_you_for_nothing_else_is_done_once_its_question_is_dismi
             "{status:?}"
         );
     }
+    // `Hold::Question` is not reachable through `cancel_question`: the router closes the
+    // question before it asks.
     for hold in HOLDS {
         let mut world = World::default();
         let session = world.add(Status::WaitingForYou);

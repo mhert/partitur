@@ -214,21 +214,29 @@ fn works_on(
             .is_some_and(|at| at.path == repository.path)
 }
 
+/// Whether a session with the `folders` it works in works in the worktree with the folders
+/// `worktree`: one of its folders is one of them or lies below one, compared by whole path
+/// components, so `/wt/feat-x-2` is not below `/wt/feat-x`.
+fn works_in<'a>(folders: impl IntoIterator<Item = &'a PathBuf>, worktree: &[&Path]) -> bool {
+    folders
+        .into_iter()
+        .any(|folder| worktree.iter().any(|at| folder.starts_with(at)))
+}
+
 impl Line {
-    /// The titles of the sessions outside the family that work in the line's worktree,
-    /// compared as it was recorded and in its canonical form, like git's listing of it.
+    /// The titles of the sessions outside the family that work in the line's worktree or in a
+    /// folder below it, compared as it was recorded and in its canonical form, like git's
+    /// listing of it.
     fn worktree_users(&self) -> Vec<String> {
         let Some(recorded) = &self.worktree else {
             return Vec::new();
         };
+        let worktree: Vec<&Path> = std::iter::once(recorded.as_path())
+            .chain(self.canonical.as_deref())
+            .collect();
         self.outsiders
             .iter()
-            .filter(|other| {
-                other
-                    .folders
-                    .iter()
-                    .any(|folder| folder == recorded || self.canonical.as_ref() == Some(folder))
-            })
+            .filter(|other| works_in(&other.folders, &worktree))
             .map(|other| other.title.clone())
             .collect()
     }
@@ -531,13 +539,15 @@ pub(super) fn hold_back(
     held
 }
 
-/// Why the worktree `shown` is kept because one of the `sessions` works in it now, of any
-/// project, open or closed, archived or not; `None` when none does.
+/// Why the worktree `shown` is kept because one of the `sessions` works in it or in a folder
+/// below it now, of any project, open or closed, archived or not; `None` when none does.
 fn worktree_held(sessions: &Sessions, shown: &ShownWorktree) -> Option<String> {
+    let worktree: Vec<&Path> = shown.folders.iter().map(PathBuf::as_path).collect();
     let using = sessions.all().iter().filter(|session| {
-        std::iter::once(&session.cwd)
-            .chain(&session.resolved_cwd)
-            .any(|folder| shown.folders.contains(folder))
+        works_in(
+            std::iter::once(&session.cwd).chain(&session.resolved_cwd),
+            &worktree,
+        )
     });
     let path = shown.path.display();
     in_use_by(using).map(|users| format!("worktree {path} is {users}"))

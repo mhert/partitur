@@ -2574,6 +2574,35 @@ fn a_session_of_another_project_in_the_worktree_holds_it_back() {
 }
 
 #[test]
+fn a_session_of_another_project_below_the_worktree_holds_it_back() {
+    let outside = canonical_tempdir();
+    let wt = outside.path().join("feat-x");
+    let below = wt.join("packages").join("app");
+    fs::create_dir_all(&below).unwrap();
+    let mut id = None;
+    let mut fixture = fixture(|project| {
+        let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
+        id = Some(made.id.clone());
+        vec![made]
+    });
+    let id = id.unwrap();
+    add_branch(&fixture.git, &fixture.api, "feat/x", Some(&wt));
+    fixture.git.set_merged(&fixture.api, "feat/x", true);
+    // A folder inside the worktree opened as a project of its own, with a session in it.
+    let other = fixture.open(&below);
+    fixture.app.new_session(other, Scope::Project).unwrap();
+
+    fixture.app.delete_summary(&id).unwrap();
+    assert!(fixture.settle().is_empty());
+
+    let line = &fixture.app.cleanup(&id)[0];
+    assert_eq!(line.worktree.as_ref().unwrap().used_by, ["untitled"]);
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    assert!(fixture.settle().is_empty());
+    assert!(steps(&fixture.git).is_empty());
+}
+
+#[test]
 fn a_worktree_a_session_of_another_project_took_into_use_after_the_sheet_read_it_is_kept() {
     let held = "worktree /wt/feat-x is in use by \"late\"; \
                 branch feat/x stays with the worktree /wt/feat-x";

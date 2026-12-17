@@ -4,9 +4,9 @@
 //!
 //! A session's reason is the first of these events that its project's `notify` list switches
 //! on: a permission request of it that waits for the user, a question it has open and a gate
-//! it waits at (both only while the session waits for the user, so not while the turn they
-//! came in still runs, also not while a permission request of that turn holds the session
-//! waiting), an undecided proposal of it, and last the event of its status
+//! it waits at (both only while the session waits for the user after the turn they came in has
+//! ended, which a permission request of a running turn does not make it), an undecided
+//! proposal of it, and last the event of its status
 //! (running, done, idle, failed or interrupted; waiting for you has none). A child of an
 //! orchestrator names each by its `child_` form. A child whose question or gate waits for its
 //! orchestrator, not for the user, has no reason for that wait. While a project's settings

@@ -83,9 +83,9 @@ impl<'a> NoticeQuery<'a> {
     /// describes.
     fn reason(&self, session: &Session) -> Option<NotifyEvent> {
         let id = &session.id;
-        // A question or gate counts only once the session waits for the user, not while the
-        // turn it came in still runs, also not when a permission request of that turn holds
-        // the session at `WaitingForYou`, and not when its orchestrator decides it.
+        // A question or gate counts only while the session waits for the user after the turn
+        // it came in has ended, a permission request of a running turn not being enough, and
+        // its orchestrator does not decide it.
         let waits = session.status == Status::WaitingForYou
             && !self.standing.turn_open(id).unwrap_or(true)
             && !self.standing.waits_for_orchestrator(id);

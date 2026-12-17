@@ -4176,7 +4176,7 @@ fn configure_children_refuses_an_empty_list() {
         &parent,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
-    assert_ne!(status(&fixture.app, &parent), Status::WaitingForYou);
+    assert_eq!(status(&fixture.app, &parent), Status::Done);
 }
 
 /// Lets `child` end its turn with a gate at its checkpoint and "Merge or PR?" both open.

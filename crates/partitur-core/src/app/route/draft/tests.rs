@@ -1654,6 +1654,29 @@ fn a_prompt_held_for_a_model_change_is_kept_when_the_agent_is_lost() {
     );
 }
 
+#[test]
+fn a_stop_while_a_prompt_is_held_for_a_model_change_drops_it() {
+    let (_dir, mut fixture, _project, draft, calls) = prompted_while_the_model_changes();
+    assert_eq!(prompts_since(&fixture, calls, &draft), 0);
+
+    fixture.app.cancel().unwrap();
+
+    // As a stop before the prompt went out: nothing is cancelled at the backend, the session
+    // is idle, and the prompt does not go out once the model settles.
+    let cancelled = fixture.backend.calls()[calls..]
+        .iter()
+        .any(|call| matches!(call, Call::Cancel { .. }));
+    assert!(!cancelled);
+    assert_eq!(fixture.app.session(&draft).unwrap().status, Status::Idle);
+    send(
+        &mut fixture,
+        &draft,
+        AgentUpdate::ConfigOptions(agent_options("opus")),
+    );
+    assert_eq!(prompts_since(&fixture, calls, &draft), 0);
+    assert_eq!(fixture.app.session(&draft).unwrap().status, Status::Idle);
+}
+
 /// The options of an agent on `sonnet` whose effort is `low`.
 fn sonnet_on_low() -> Vec<ConfigOption> {
     let mut options = agent_options("sonnet");

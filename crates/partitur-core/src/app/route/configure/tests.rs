@@ -2522,6 +2522,7 @@ fn deleting_an_orchestrator_with_a_shown_settings_card_leaves_nothing() {
         .app
         .sync_settings_rows(&parent, &id, &rows)
         .unwrap();
+    assert!(family.fixture.app.settings_cards.holds(&parent));
 
     family.fixture.app.delete(parent.clone(), &[]).unwrap();
 

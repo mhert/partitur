@@ -1108,7 +1108,8 @@ impl App {
         Ok(())
     }
 
-    /// Whether prompts wait for `session` to be attached.
+    /// Whether prompts wait for `session`'s agent to take them: for the session to be attached
+    /// or for the agent to answer a model change.
     fn has_queued(&self, session: &SessionId) -> bool {
         self.agents.has_queued(session)
     }
@@ -1691,8 +1692,9 @@ impl App {
     ///
     /// A running turn's waiting permission requests are cancelled first (an agent blocked on
     /// one would never end the turn), then the backend cancels the turn and the session stays
-    /// [`Running`](Status::Running) until the turn's end arrives. A prompt still waiting for
-    /// its backend session is dropped instead and the session becomes [`Idle`](Status::Idle).
+    /// [`Running`](Status::Running) until the turn's end arrives. A prompt that has not gone
+    /// out yet, waiting for its backend session or held while a model change is on its way, is
+    /// dropped instead and the session becomes [`Idle`](Status::Idle).
     ///
     /// # Errors
     ///
