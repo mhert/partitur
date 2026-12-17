@@ -51,6 +51,17 @@ impl Folder {
         self.dir.path().join("bin")
     }
 
+    /// Puts a command named `name` into the `bin` folder. Windows finds a bare name only with
+    /// an extension, so there it is a `.cmd` file.
+    fn add_command(&self, name: &str) {
+        let file = if cfg!(windows) {
+            format!("{name}.cmd")
+        } else {
+            name.to_owned()
+        };
+        fs::write(self.bin().join(file), "").unwrap();
+    }
+
     /// A port on the file at `path`, with the `bin` folder as its `PATH` and `reconfigurer`.
     fn port_at(
         &self,
@@ -186,7 +197,7 @@ fn reads_a_missing_file_as_builtin() {
 #[test]
 fn reads_a_file_and_marks_its_unfound_commands() {
     let folder = Folder::new();
-    fs::write(folder.bin().join("agent"), "").unwrap();
+    folder.add_command("agent");
     folder.write(
         "default = \"main\"\n[backends.main]\ncommand = \"agent\"\n\
          [backends.gone]\ncommand = \"gone\"\n",
@@ -520,7 +531,7 @@ fn a_failed_write_is_refused_as_io() {
 #[test]
 fn checks_a_command_on_the_known_path() {
     let folder = Folder::new();
-    fs::write(folder.bin().join("agent"), "").unwrap();
+    folder.add_command("agent");
     let (port, mut events) = folder.port();
 
     assert!(check(&port, &mut events, "agent"));
