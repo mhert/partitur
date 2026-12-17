@@ -349,9 +349,11 @@ impl SettingsDialog {
         NotifyEvent::ALL
             .into_iter()
             .filter(|event| {
-                names
-                    .as_ref()
-                    .is_none_or(|names| names.iter().any(|name| name == event.name()))
+                names.as_ref().is_none_or(|names| {
+                    names
+                        .iter()
+                        .any(|name| name.parse::<NotifyEvent>() == Ok(*event))
+                })
             })
             .collect()
     }

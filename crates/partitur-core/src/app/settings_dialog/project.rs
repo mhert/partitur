@@ -733,7 +733,11 @@ pub(in crate::app) fn default_text(field: SettingField) -> String {
 fn named(names: &[String]) -> Vec<NotifyEvent> {
     NotifyEvent::ALL
         .into_iter()
-        .filter(|event| names.iter().any(|name| name == event.name()))
+        .filter(|event| {
+            names
+                .iter()
+                .any(|name| name.parse::<NotifyEvent>() == Ok(*event))
+        })
         .collect()
 }
 

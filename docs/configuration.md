@@ -562,13 +562,14 @@ whose value is a list of strings:
   - `proposal`: a session has an undecided proposal (an orchestrator's split or a proposed
     session).
   - `running`: a turn starts.
-  - `done`: a turn finished and the user has not looked at it yet.
-  - `idle`: nothing happens (after a look at Done, a stop, and so on).
+  - `idle`: the session's turn ended, or it does nothing for another reason (a stop before
+    the prompt went out, a new agent, and so on).
   - `failed`: the session could not be created or broke down.
   - `interrupted`: Partitur's close left the session in a turn.
 - Each event but `proposal` has a `child_` form (`child_permission`, `child_question`,
-  `child_gate`, `child_running`, `child_done`, `child_idle`, `child_failed`,
-  `child_interrupted`) for the children of an orchestrator.
+  `child_gate`, `child_running`, `child_idle`, `child_failed`, `child_interrupted`) for the
+  children of an orchestrator.
+- `done` and `child_done` from older files are still read as `idle` and `child_idle`.
 
 All of the settings are given the same way:
 
@@ -598,7 +599,7 @@ All of the settings are given the same way:
   [repository.api]
   worktree_path = "{repo_path}/../api-trees/{branch}"
   link_opener = "chromium --new-window"
-  notify = ["done"]
+  notify = ["idle"]
   ```
 
 - The settings dialog edits the project and repository levels: open it with the gear on a

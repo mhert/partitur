@@ -567,13 +567,13 @@ mod tests {
     fn notify_is_a_list_setting() {
         let mut layer = SettingsLayer::default();
         layer
-            .set_list(Level::Project, "notify", &["done".into()])
+            .set_list(Level::Project, "notify", &["idle".into()])
             .unwrap();
         let events = layer.notify().unwrap();
-        assert!(events.contains(NotifyEvent::Done));
+        assert!(events.contains(NotifyEvent::Idle));
         assert!(!events.contains(NotifyEvent::Running));
         assert_eq!(
-            layer.set(Level::Project, "notify", "done"),
+            layer.set(Level::Project, "notify", "idle"),
             Err(SettingError::NotAList("notify".into()))
         );
         assert_eq!(
@@ -655,7 +655,7 @@ mod tests {
             })
         );
         assert_eq!(
-            layer.set(Level::Folder, "notify", "done"),
+            layer.set(Level::Folder, "notify", "idle"),
             Err(SettingError::NotAtLevel {
                 key: "notify".into(),
                 level: Level::Folder
@@ -670,7 +670,7 @@ mod tests {
                 .into_iter()
                 .all(|event| events.contains(event) == (event == wanted))
         };
-        let global = notify_with(&["done"]);
+        let global = notify_with(&["running"]);
         let mut settings = ProjectSettings {
             project: notify_with(&["idle"]),
             ..ProjectSettings::default()
@@ -698,7 +698,7 @@ mod tests {
         let unset = ProjectSettings::default();
         assert!(only(
             &unset.notify(&global, Some(&id("api"))),
-            NotifyEvent::Done
+            NotifyEvent::Running
         ));
         assert_eq!(
             unset.notify(&SettingsLayer::default(), None),

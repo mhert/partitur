@@ -971,7 +971,7 @@ mod tests {
             SettingsMessage::Close,
             SettingsMessage::Page(Page::App(Section::Backends)),
             SettingsMessage::ToggleUpdateCheck,
-            SettingsMessage::Notify(NotifyEvent::Done),
+            SettingsMessage::Notify(NotifyEvent::Idle),
             SettingsMessage::Reload,
         ];
         for message in leave {

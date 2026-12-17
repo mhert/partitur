@@ -833,8 +833,11 @@ fn every_reason_reads_as_its_text() {
     let gate = attached_session(&mut fixture, &project, api());
     let question = attached_session(&mut fixture, &project, api());
     let proposer = attached_session(&mut fixture, &project, api());
-    let done = attached_session(&mut fixture, &project, api());
+    let finished = attached_session(&mut fixture, &project, api());
     let notifier = watched(&mut fixture);
+    // The turn runs when the first sync records the session, so the idle event its end
+    // raises is not what it stood at already.
+    run(&mut fixture, &finished);
     fixture.app.sync_notifications();
 
     // A question or a gate notifies once the turn it came in has ended.
@@ -852,10 +855,9 @@ fn every_reason_reads_as_its_text() {
     ask_merge_or_pr(&mut fixture, &question);
     end_with(&mut fixture, &question, "Merge or PR?");
     propose(&mut fixture, &proposer);
-    run(&mut fixture, &done);
     send(
         &mut fixture,
-        &done,
+        &finished,
         AgentUpdate::TurnEnded(StopReason::EndTurn),
     );
     let idle = attached_session(&mut fixture, &project, api());
@@ -874,7 +876,7 @@ fn every_reason_reads_as_its_text() {
         (gate, "waits at a gate"),
         (question, "has a question"),
         (proposer, "proposes a session"),
-        (done, "finished its turn"),
+        (finished, "is idle"),
         (idle, "is idle"),
     ]
     .into_iter()
@@ -1044,7 +1046,7 @@ fn a_session_notifies_for_exactly_the_event_its_setting_names() {
         &'static str,
         fn(&mut Fixture, &ProjectId) -> SessionId,
     );
-    let cases: [Case; 8] = [
+    let cases: [Case; 7] = [
         (
             "permission",
             "asks permission: Read main.rs",
@@ -1077,12 +1079,6 @@ fn a_session_notifies_for_exactly_the_event_its_setting_names() {
         ("running", "is running", |fixture, project| {
             let session = attached_session(fixture, project, api());
             run(fixture, &session);
-            session
-        }),
-        ("done", "finished its turn", |fixture, project| {
-            let session = attached_session(fixture, project, api());
-            run(fixture, &session);
-            end_with(fixture, &session, "Done");
             session
         }),
         ("idle", "is idle", |fixture, project| {
@@ -1125,7 +1121,7 @@ fn a_child_notifies_for_exactly_the_child_form_its_setting_names() {
         &'static str,
         fn(&mut Fixture, &ProjectId, &SessionId, &SessionId) -> SessionId,
     );
-    let cases: [Case; 7] = [
+    let cases: [Case; 6] = [
         (
             "child_permission",
             "asks permission: Read main.rs",
@@ -1160,10 +1156,6 @@ fn a_child_notifies_for_exactly_the_child_form_its_setting_names() {
         }),
         ("child_running", "is running", |fixture, _, _, child| {
             orchestrate(fixture, child);
-            child.clone()
-        }),
-        ("child_done", "finished its turn", |fixture, _, _, child| {
-            finish(fixture, child, "All done");
             child.clone()
         }),
         ("child_idle", "is idle", |fixture, project, parent, _| {
@@ -1218,8 +1210,8 @@ fn a_child_notifies_for_exactly_the_child_form_its_setting_names() {
 #[test]
 fn a_plain_session_does_not_notify_for_the_child_forms() {
     // The child form of an event is not the session's own: a plain session ignores
-    // `child_failed`, `child_idle` and `child_done`.
-    let mut fixture = fixture_with(notify_store(&["child_failed", "child_idle", "child_done"]));
+    // `child_failed` and `child_idle`.
+    let mut fixture = fixture_with(notify_store(&["child_failed", "child_idle"]));
     let dir = project_dir(&[]);
     let project = fixture.open(dir.path());
     let notifier = watched(&mut fixture);
@@ -1315,9 +1307,7 @@ fn the_first_open_reason_in_the_order_of_the_events_wins() {
 fn a_session_that_waits_with_nothing_open_for_an_enabled_event_notifies_for_nothing() {
     // Only a permission request holds the session, and its event is off; the question, gate
     // and proposal events are on but nothing of them is open, and waiting maps to no event.
-    let mut fixture = fixture_with(notify_store(&[
-        "question", "gate", "proposal", "idle", "done",
-    ]));
+    let mut fixture = fixture_with(notify_store(&["question", "gate", "proposal", "idle"]));
     let (_dir, _project, session) = plain(&mut fixture);
     let notifier = watched(&mut fixture);
     // The turn runs when the first sync records the session, so its idle event is not what

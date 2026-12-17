@@ -23,10 +23,10 @@ fn key(id: &SessionId) -> NoticeKey {
     NoticeKey::Session(id.clone())
 }
 
-/// Notices with `a` done, after the quiet first sync.
+/// Notices with `a` idle, after the quiet first sync.
 fn synced(a: &SessionId) -> SessionNotices {
     let mut notices = SessionNotices::new(HashSet::new());
-    let changes = notices.sync(vec![(a.clone(), seen(NotifyEvent::Done, a, "done"))]);
+    let changes = notices.sync(vec![(a.clone(), seen(NotifyEvent::Idle, a, "idle"))]);
     assert!(changes.is_empty());
     notices
 }
@@ -36,7 +36,7 @@ fn the_first_sync_is_quiet_except_for_sessions_interrupted_at_start() {
     let (a, b) = (SessionId::new(), SessionId::new());
     let mut notices = SessionNotices::new(HashSet::from([b.clone()]));
     let changes = notices.sync(vec![
-        (a.clone(), seen(NotifyEvent::Done, &a, "done")),
+        (a.clone(), seen(NotifyEvent::Idle, &a, "idle")),
         (
             b.clone(),
             seen(NotifyEvent::Interrupted, &b, "was interrupted"),
@@ -100,9 +100,9 @@ fn opening_withdraws_the_session_and_its_children_that_ask_permission() {
     let (p, c1, c2) = (SessionId::new(), SessionId::new(), SessionId::new());
     let mut notices = SessionNotices::new(HashSet::new());
     notices.sync(vec![
-        (p.clone(), seen(NotifyEvent::Done, &p, "done")),
+        (p.clone(), seen(NotifyEvent::Running, &p, "running")),
         (c1.clone(), seen(NotifyEvent::ChildPermission, &c1, "asks")),
-        (c2.clone(), seen(NotifyEvent::ChildDone, &c2, "done")),
+        (c2.clone(), seen(NotifyEvent::ChildIdle, &c2, "idle")),
     ]);
     let standing = seen(NotifyEvent::Idle, &p, "idle");
     assert_eq!(
@@ -119,7 +119,7 @@ fn opening_withdraws_the_session_and_its_children_that_ask_permission() {
 fn loading_before_the_first_sync_notes_nothing() {
     let a = SessionId::new();
     let mut notices = SessionNotices::new(HashSet::new());
-    notices.loaded(&a, Some(seen(NotifyEvent::Done, &a, "done")));
+    notices.loaded(&a, Some(seen(NotifyEvent::Idle, &a, "idle")));
     assert_eq!(notices.known_event(&a), None);
 }
 

@@ -551,8 +551,7 @@ to hear about. Which events notify is the [`notify` setting](configuration.md#se
 every event does. Its heading is the session's title, and its text names the project, the
 repository (left out for a project session) and what happened: `asks permission: Read
 main.rs`, `has a question`, `waits at a gate`, `proposes a split` (an orchestrator) or
-`proposes a session`, `is running`, `finished its turn`, `is idle`, `failed` or `was
-interrupted`.
+`proposes a session`, `is running`, `is idle`, `failed` or `was interrupted`.
 
 - Each session has at most one notification. It names the first of these that holds and is
   switched on: a permission request that waits for you, an open question, an open gate, an

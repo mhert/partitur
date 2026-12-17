@@ -43,11 +43,11 @@ pub const SETTINGS_TEMPLATE: &str = r#"# Settings for this project. They overrid
 # default handler. file_opener cannot be set for a folder.
 #
 # notify lists the events a desktop notification is sent for: permission, question,
-# gate, proposal, running, done, idle, failed and interrupted, and, for the children
-# of an orchestrator, child_permission, child_question, child_gate, child_running,
-# child_done, child_idle, child_failed and child_interrupted. When no section sets it,
-# every event notifies. A list replaces the one of a less specific section, and []
-# turns notifications off. notify cannot be set for a folder.
+# gate, proposal, running, idle, failed and interrupted, and, for the children of an
+# orchestrator, child_permission, child_question, child_gate, child_running, child_idle,
+# child_failed and child_interrupted. When no section sets it, every event notifies. A
+# list replaces the one of a less specific section, and [] turns notifications off.
+# notify cannot be set for a folder.
 #
 # backends and models restrict what an agent may suggest for a proposed session and what its
 # proposal card offers. backends lists backends of config.toml by name; models lists
@@ -325,20 +325,20 @@ mod tests {
 
     #[test]
     fn notify_is_read_as_a_list() {
+        // The former word `done` is still read, as `idle`.
         let s = parse_settings("[project]\nnotify = [\"done\", \"idle\"]\n").unwrap();
         let events = s.project.notify().unwrap();
-        assert!(events.contains(NotifyEvent::Done));
         assert!(events.contains(NotifyEvent::Idle));
         assert!(!events.contains(NotifyEvent::Running));
         let s = parse_settings("[repository.api]\nnotify = []\n").unwrap();
         let api = &s.repositories[&RepositoryId::try_from("api").unwrap()];
-        assert!(!api.layer.notify().unwrap().contains(NotifyEvent::Done));
+        assert!(!api.layer.notify().unwrap().contains(NotifyEvent::Idle));
     }
 
     #[test]
     fn a_notify_that_is_not_a_list_says_where() {
         assert_eq!(
-            parse_settings("[repository.api]\nnotify = \"done\"\n")
+            parse_settings("[repository.api]\nnotify = \"idle\"\n")
                 .unwrap_err()
                 .to_string(),
             "[repository.api] notify must be a list of strings"

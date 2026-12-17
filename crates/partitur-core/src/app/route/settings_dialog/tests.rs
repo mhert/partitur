@@ -354,7 +354,7 @@ fn a_closed_dialog_ignores_every_call() {
         .edit_setting(SettingField::WorktreePath, "x".into());
     dialog.app().commit_setting(SettingField::WorktreePath);
     dialog.app().toggle_update_check();
-    dialog.app().toggle_notify(NotifyEvent::Done);
+    dialog.app().toggle_notify(NotifyEvent::Idle);
     dialog.app().add_backend();
     dialog.app().edit_backend(0, BackendPart::Name, "x".into());
     dialog.app().set_backend_thinking(0, Thinking::Omitted);
@@ -935,7 +935,7 @@ fn a_refused_write_marks_what_it_came_from() {
         Some(&draft("firefox", Some("disk full — not saved")))
     );
 
-    dialog.app().toggle_notify(NotifyEvent::Done);
+    dialog.app().toggle_notify(NotifyEvent::Idle);
     dialog.answer_refused(WriteRefusal::Io("disk full".into()));
 
     assert_eq!(dialog.shown().failure(), Some("disk full — not saved"));
@@ -1439,24 +1439,24 @@ fn projects_naming_a_backend_are_listed() {
 
 #[test]
 fn all_notify_events_remove_the_key() {
-    let all_but_done: Vec<NotifyEvent> = NotifyEvent::ALL
+    let all_but_idle: Vec<NotifyEvent> = NotifyEvent::ALL
         .into_iter()
-        .filter(|event| *event != NotifyEvent::Done)
+        .filter(|event| *event != NotifyEvent::Idle)
         .collect();
     let mut dialog = opened(snapshot(
         1,
         ConfigValues {
-            notify: Some(names(&all_but_done)),
+            notify: Some(names(&all_but_idle)),
             ..values()
         },
     ));
-    assert!(!dialog.shown().notifies(NotifyEvent::Done));
-    assert!(dialog.shown().notifies(NotifyEvent::Idle));
+    assert!(!dialog.shown().notifies(NotifyEvent::Idle));
+    assert!(dialog.shown().notifies(NotifyEvent::Running));
 
-    dialog.app().toggle_notify(NotifyEvent::Done);
+    dialog.app().toggle_notify(NotifyEvent::Idle);
 
     assert_eq!(dialog.written().1, ConfigEdit::Notify(None));
-    assert!(dialog.shown().notifies(NotifyEvent::Done));
+    assert!(dialog.shown().notifies(NotifyEvent::Idle));
 
     // A toggle while the first waits builds on it.
     dialog.app().toggle_notify(NotifyEvent::Permission);
@@ -1472,15 +1472,35 @@ fn all_notify_events_remove_the_key() {
     );
 
     // Unchecking the only event writes an empty list.
-    let mut only_done = opened(snapshot(
+    let mut only_idle = opened(snapshot(
+        1,
+        ConfigValues {
+            notify: Some(vec!["idle".into()]),
+            ..values()
+        },
+    ));
+    only_idle.app().toggle_notify(NotifyEvent::Idle);
+    assert_eq!(only_idle.written().1, ConfigEdit::Notify(Some(Vec::new())));
+}
+
+#[test]
+fn the_former_done_word_is_read_and_written_as_idle() {
+    let mut dialog = opened(snapshot(
         1,
         ConfigValues {
             notify: Some(vec!["done".into()]),
             ..values()
         },
     ));
-    only_done.app().toggle_notify(NotifyEvent::Done);
-    assert_eq!(only_done.written().1, ConfigEdit::Notify(Some(Vec::new())));
+    assert_eq!(dialog.shown().notified(), [NotifyEvent::Idle]);
+
+    dialog.app().toggle_notify(NotifyEvent::Permission);
+
+    let ConfigEdit::Notify(Some(written)) = dialog.written().1 else {
+        panic!("a notify list is written");
+    };
+    assert_eq!(written.iter().filter(|name| *name == "idle").count(), 1);
+    assert!(!written.iter().any(|name| name == "done"));
 }
 
 #[test]
@@ -1506,7 +1526,7 @@ fn a_closed_dialog_finishes_its_writes() {
     let mut dialog = opened(snapshot(1, values()));
     dialog.type_in(SettingField::WorktreePath, "{bad}");
     dialog.app().toggle_update_check();
-    dialog.app().toggle_notify(NotifyEvent::Done);
+    dialog.app().toggle_notify(NotifyEvent::Idle);
 
     dialog.app().close_settings();
 
@@ -1568,7 +1588,7 @@ fn a_closed_dialog_finishes_its_writes() {
 fn a_closed_dialog_drops_what_waits_behind_a_refusal() {
     let mut dialog = opened(snapshot(1, values()));
     dialog.app().toggle_update_check();
-    dialog.app().toggle_notify(NotifyEvent::Done);
+    dialog.app().toggle_notify(NotifyEvent::Idle);
     dialog.app().close_settings();
 
     dialog.answer_refused(WriteRefusal::Conflict);

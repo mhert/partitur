@@ -626,7 +626,7 @@ pub(super) mod tests {
                 })),
                 SettingsMessage::Reload,
                 SettingsMessage::ToggleUpdateCheck,
-                SettingsMessage::Notify(NotifyEvent::Done),
+                SettingsMessage::Notify(NotifyEvent::Idle),
                 SettingsMessage::Project(ProjectMessage::Reload(project.clone())),
                 SettingsMessage::Project(ProjectMessage::Inherit(
                     project.clone(),
@@ -636,7 +636,7 @@ pub(super) mod tests {
                 SettingsMessage::Project(ProjectMessage::Notify(
                     project.clone(),
                     Scope::Project,
-                    NotifyEvent::Done,
+                    NotifyEvent::Idle,
                 )),
                 SettingsMessage::Project(ProjectMessage::Edit(
                     project.clone(),

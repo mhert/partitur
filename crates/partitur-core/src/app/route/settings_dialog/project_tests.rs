@@ -996,7 +996,7 @@ fn choosing_events_writes_the_inherited_set() {
     set_global_layer(pages.app(), {
         let mut layer = SettingsLayer::default();
         layer
-            .set_list(Level::Global, "notify", &names(&["done"]))
+            .set_list(Level::Global, "notify", &names(&["idle"]))
             .unwrap();
         layer
     });
@@ -1004,7 +1004,7 @@ fn choosing_events_writes_the_inherited_set() {
         pages.notify(&Scope::Project),
         NotifyChoice {
             inherited: true,
-            events: vec![NotifyEvent::Done]
+            events: vec![NotifyEvent::Idle]
         }
     );
     assert_eq!(pages.page().notify(&Scope::Project), None);
@@ -1016,7 +1016,7 @@ fn choosing_events_writes_the_inherited_set() {
         [(
             ProjectEdit::Notify {
                 scope: Scope::Project,
-                events: Some(names(&["done"]))
+                events: Some(names(&["idle"]))
             },
             Fingerprint(1)
         )]
@@ -1025,16 +1025,16 @@ fn choosing_events_writes_the_inherited_set() {
         pages.notify(&Scope::Project),
         NotifyChoice {
             inherited: false,
-            events: vec![NotifyEvent::Done]
+            events: vec![NotifyEvent::Idle]
         }
     );
-    assert_eq!(pages.page().notify(&Scope::Project), Some(names(&["done"])));
+    assert_eq!(pages.page().notify(&Scope::Project), Some(names(&["idle"])));
     // A repository inherits what the project chose, its waiting choice included.
     assert_eq!(
         pages.notify(&api()),
         NotifyChoice {
             inherited: true,
-            events: vec![NotifyEvent::Done]
+            events: vec![NotifyEvent::Idle]
         }
     );
     // Choosing again changes nothing.
@@ -1079,16 +1079,16 @@ fn a_repository_inherits_the_projects_events_then_every_event() {
 
 #[test]
 fn every_event_checked_writes_the_full_list_not_none() {
-    let all_but_done: Vec<String> = every_name()
+    let all_but_idle: Vec<String> = every_name()
         .into_iter()
-        .filter(|name| name != "done")
+        .filter(|name| name != "idle")
         .collect();
     let mut pages = opened_on(at_project(LayerValues {
-        notify: Some(all_but_done),
+        notify: Some(all_but_idle),
         ..LayerValues::default()
     }));
 
-    pages.toggle(&Scope::Project, NotifyEvent::Done);
+    pages.toggle(&Scope::Project, NotifyEvent::Idle);
 
     assert_eq!(
         pages.writes(),
@@ -1105,14 +1105,14 @@ fn every_event_checked_writes_the_full_list_not_none() {
 #[test]
 fn no_event_writes_an_empty_list() {
     let mut pages = opened_on(at_project(LayerValues {
-        notify: Some(names(&["done"])),
+        notify: Some(names(&["idle"])),
         ..LayerValues::default()
     }));
     // A toggle while the scope inherits does nothing.
-    pages.toggle(&api(), NotifyEvent::Done);
+    pages.toggle(&api(), NotifyEvent::Idle);
     assert!(pages.writes().is_empty());
 
-    pages.toggle(&Scope::Project, NotifyEvent::Done);
+    pages.toggle(&Scope::Project, NotifyEvent::Idle);
 
     assert_eq!(
         pages.writes(),
@@ -1134,9 +1134,37 @@ fn no_event_writes_an_empty_list() {
 }
 
 #[test]
-fn inheriting_removes_the_key() {
+fn a_sections_former_done_word_is_read_and_written_as_idle() {
     let mut pages = opened_on(at_project(LayerValues {
         notify: Some(names(&["done"])),
+        ..LayerValues::default()
+    }));
+    assert_eq!(
+        pages.notify(&Scope::Project),
+        NotifyChoice {
+            inherited: false,
+            events: vec![NotifyEvent::Idle]
+        }
+    );
+
+    pages.toggle(&Scope::Project, NotifyEvent::Permission);
+
+    assert_eq!(
+        pages.writes(),
+        [(
+            ProjectEdit::Notify {
+                scope: Scope::Project,
+                events: Some(names(&["permission", "idle"]))
+            },
+            Fingerprint(1)
+        )]
+    );
+}
+
+#[test]
+fn inheriting_removes_the_key() {
+    let mut pages = opened_on(at_project(LayerValues {
+        notify: Some(names(&["idle"])),
         ..LayerValues::default()
     }));
 
@@ -1331,7 +1359,7 @@ fn closing_the_dialog_keeps_only_the_pages_with_a_write_in_flight() {
     // Edits to a closed dialog do nothing.
     pages.set(&api(), SettingField::FileOpener, "code");
     pages.choose(&api(), false);
-    pages.toggle(&api(), NotifyEvent::Done);
+    pages.toggle(&api(), NotifyEvent::Idle);
     assert_eq!(pages.writes().len(), 1);
     let reads = pages.reads().len();
     pages.app().reload_project_settings(&project);

@@ -175,13 +175,13 @@ fn the_events_switched_on_come_from_the_repository_then_the_project_then_the_glo
         RepositoryId::try_from("web").unwrap(),
     );
     let repository = RepositorySettings {
-        layer: notify_layer(Level::Repository, &[NotifyEvent::ChildDone]),
+        layer: notify_layer(Level::Repository, &[NotifyEvent::ChildIdle]),
         folders: BTreeMap::new(),
     };
     settings.set_project(
         layered.clone(),
         Ok(ProjectSettings {
-            project: notify_layer(Level::Project, &[NotifyEvent::Done]),
+            project: notify_layer(Level::Project, &[NotifyEvent::Idle]),
             repositories: BTreeMap::from([(api.clone(), repository)]),
         }),
     );
@@ -189,15 +189,15 @@ fn the_events_switched_on_come_from_the_repository_then_the_project_then_the_glo
 
     assert_eq!(
         settings.notify_events(&layered, Some(&api)),
-        events(&[NotifyEvent::ChildDone])
+        events(&[NotifyEvent::ChildIdle])
     );
     assert_eq!(
         settings.notify_events(&layered, Some(&web)),
-        events(&[NotifyEvent::Done])
+        events(&[NotifyEvent::Idle])
     );
     assert_eq!(
         settings.notify_events(&layered, None),
-        events(&[NotifyEvent::Done])
+        events(&[NotifyEvent::Idle])
     );
     assert_eq!(
         settings.notify_events(&bare, Some(&api)),

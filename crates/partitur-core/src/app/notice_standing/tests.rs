@@ -196,7 +196,7 @@ const STATUS_EVENTS: [(Status, Option<(NotifyEvent, NotifyEvent)>); 6] = [
     ),
     (
         Status::Done,
-        Some((NotifyEvent::Done, NotifyEvent::ChildDone)),
+        Some((NotifyEvent::Idle, NotifyEvent::ChildIdle)),
     ),
     (
         Status::Idle,
@@ -218,6 +218,30 @@ fn each_status_maps_to_its_event_as_a_sessions_and_as_a_childs() {
     for (status, events) in STATUS_EVENTS {
         assert_eq!(status_event(status), events, "{status:?}");
     }
+}
+
+#[test]
+fn a_finished_turn_raises_the_idle_event_and_nothing_once_idle_is_off() {
+    let mut world = World::new();
+    let plain = world.add("plain", Status::Running);
+    let (_, child) = world.family(Status::Running);
+    for session in [&plain, &child] {
+        world.change(session, |finished| finished.status = Status::Done);
+    }
+
+    assert_eq!(world.reason(&plain), Some(NotifyEvent::Idle));
+    assert_eq!(world.reason(&child), Some(NotifyEvent::ChildIdle));
+    assert!(world.body(&plain).unwrap().ends_with("is idle"));
+    assert!(world.body(&child).unwrap().ends_with("is idle"));
+
+    let project = world.project.id.clone();
+    let all_but_idle: Vec<NotifyEvent> = NotifyEvent::ALL
+        .into_iter()
+        .filter(|event| !matches!(event, NotifyEvent::Idle | NotifyEvent::ChildIdle))
+        .collect();
+    world.notify(&project, &all_but_idle);
+    assert_eq!(world.reason(&plain), None);
+    assert_eq!(world.reason(&child), None);
 }
 
 #[test]
@@ -430,30 +454,30 @@ fn a_session_ignores_the_child_forms_and_a_child_the_own_forms() {
 fn the_events_switched_on_come_from_the_sessions_project_and_repository() {
     let mut world = World::new();
     let project = world.project.id.clone();
-    let plain = world.add("plain", Status::Done);
-    let (_, child) = world.family(Status::Done);
+    let plain = world.add("plain", Status::Idle);
+    let (_, child) = world.family(Status::Idle);
     let mut repositories = BTreeMap::new();
     repositories.insert(
         api(),
         RepositorySettings {
-            layer: layer(Level::Repository, &[NotifyEvent::ChildDone]),
+            layer: layer(Level::Repository, &[NotifyEvent::ChildIdle]),
             folders: BTreeMap::new(),
         },
     );
     world.settings.set_project(
         project.clone(),
         Ok(ProjectSettings {
-            project: layer(Level::Project, &[NotifyEvent::Done]),
+            project: layer(Level::Project, &[NotifyEvent::Idle]),
             repositories,
         }),
     );
 
-    assert_eq!(world.reason(&plain), Some(NotifyEvent::Done));
-    assert_eq!(world.reason(&child), Some(NotifyEvent::ChildDone));
+    assert_eq!(world.reason(&plain), Some(NotifyEvent::Idle));
+    assert_eq!(world.reason(&child), Some(NotifyEvent::ChildIdle));
 
     world.settings.set_project(project, Err("invalid".into()));
-    assert_eq!(world.reason(&plain), Some(NotifyEvent::Done));
-    assert_eq!(world.reason(&child), Some(NotifyEvent::ChildDone));
+    assert_eq!(world.reason(&plain), Some(NotifyEvent::Idle));
+    assert_eq!(world.reason(&child), Some(NotifyEvent::ChildIdle));
 }
 
 #[test]
@@ -462,11 +486,11 @@ fn a_session_whose_project_settings_were_never_read_switches_on_every_event() {
     let unread = shop("unread");
     world.sessions.add_project(unread.clone());
     let mut session = stored_session(&unread, "unread", 1);
-    session.status = Status::Done;
+    session.status = Status::Idle;
     let id = session.id.clone();
     world.sessions.add(session);
 
-    assert_eq!(world.reason(&id), Some(NotifyEvent::Done));
+    assert_eq!(world.reason(&id), Some(NotifyEvent::Idle));
 }
 
 #[test]
@@ -511,8 +535,6 @@ fn each_reason_reads_as_its_text() {
         (NotifyEvent::Proposal, "proposes a session"),
         (NotifyEvent::Running, "is running"),
         (NotifyEvent::ChildRunning, "is running"),
-        (NotifyEvent::Done, "finished its turn"),
-        (NotifyEvent::ChildDone, "finished its turn"),
         (NotifyEvent::Idle, "is idle"),
         (NotifyEvent::ChildIdle, "is idle"),
         (NotifyEvent::Failed, "failed"),
@@ -602,7 +624,7 @@ fn standings_follow_the_order_of_the_sessions_and_each_names_its_own_project() {
     let mut world = World::new();
     let other = shop("other");
     world.sessions.add_project(other.clone());
-    let first = world.add("first", Status::Done);
+    let first = world.add("first", Status::Idle);
     let mut second = stored_session(&other, "second", 1);
     second.status = Status::Failed;
     let second_id = second.id.clone();
@@ -618,7 +640,7 @@ fn standings_follow_the_order_of_the_sessions_and_each_names_its_own_project() {
     assert_eq!(
         bodies,
         vec![
-            (first, "shop — finished its turn".into()),
+            (first, "shop — is idle".into()),
             (second_id, "other — failed".into()),
             (third, "shop — is idle".into()),
         ]

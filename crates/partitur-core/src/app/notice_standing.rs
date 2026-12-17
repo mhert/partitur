@@ -144,7 +144,6 @@ fn notice_of(
         NotifyEvent::Proposal if session.role.is_orchestrator() => "proposes a split".into(),
         NotifyEvent::Proposal => "proposes a session".into(),
         NotifyEvent::Running | NotifyEvent::ChildRunning => "is running".into(),
-        NotifyEvent::Done | NotifyEvent::ChildDone => "finished its turn".into(),
         NotifyEvent::Idle | NotifyEvent::ChildIdle => "is idle".into(),
         NotifyEvent::Failed | NotifyEvent::ChildFailed => "failed".into(),
         NotifyEvent::Interrupted | NotifyEvent::ChildInterrupted => "was interrupted".into(),
@@ -172,8 +171,7 @@ fn notifying_project<'a>(projects: &'a [Project], session: &Session) -> Option<&
 fn status_event(status: Status) -> Option<(NotifyEvent, NotifyEvent)> {
     match status {
         Status::Running => Some((NotifyEvent::Running, NotifyEvent::ChildRunning)),
-        Status::Done => Some((NotifyEvent::Done, NotifyEvent::ChildDone)),
-        Status::Idle => Some((NotifyEvent::Idle, NotifyEvent::ChildIdle)),
+        Status::Done | Status::Idle => Some((NotifyEvent::Idle, NotifyEvent::ChildIdle)),
         Status::Failed => Some((NotifyEvent::Failed, NotifyEvent::ChildFailed)),
         Status::Interrupted => Some((NotifyEvent::Interrupted, NotifyEvent::ChildInterrupted)),
         Status::WaitingForYou => None,

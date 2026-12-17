@@ -25,7 +25,7 @@ const COLUMN_WIDTH: f32 = 90.0;
 
 /// The rows of the grid: the label, the event of a session and the event of a child, if the
 /// row has one.
-const ROWS: [(&str, NotifyEvent, Option<NotifyEvent>); 9] = [
+const ROWS: [(&str, NotifyEvent, Option<NotifyEvent>); 8] = [
     (
         "Permission request",
         NotifyEvent::Permission,
@@ -47,7 +47,6 @@ const ROWS: [(&str, NotifyEvent, Option<NotifyEvent>); 9] = [
         NotifyEvent::Running,
         Some(NotifyEvent::ChildRunning),
     ),
-    ("Done", NotifyEvent::Done, Some(NotifyEvent::ChildDone)),
     ("Idle", NotifyEvent::Idle, Some(NotifyEvent::ChildIdle)),
     (
         "Failed",
@@ -203,13 +202,13 @@ pub(super) mod tests {
             assert!(drawn_checked(&open, event), "{event:?}");
         }
         // A click unchecks one box and writes every other event.
-        open.send(SettingsMessage::Notify(NotifyEvent::Done));
+        open.send(SettingsMessage::Notify(NotifyEvent::Idle));
         let writes = open.writes();
         let [ConfigEdit::Notify(Some(names))] = writes.as_slice() else {
             unreachable!("a list was written: {writes:?}");
         };
         assert_eq!(names.len(), NotifyEvent::ALL.len() - 1);
-        assert!(!names.contains(&"done".to_owned()));
+        assert!(!names.contains(&"idle".to_owned()));
     }
 
     #[test]
@@ -229,18 +228,18 @@ pub(super) mod tests {
 
     #[test]
     fn a_click_toggles_the_event() {
-        let open = on_notifications(Some(vec!["done".into()]));
+        let open = on_notifications(Some(vec!["idle".into()]));
         for (event, checked) in [
-            (NotifyEvent::Done, true),
-            (NotifyEvent::Idle, false),
-            (NotifyEvent::ChildDone, false),
+            (NotifyEvent::Idle, true),
+            (NotifyEvent::Running, false),
+            (NotifyEvent::ChildIdle, false),
         ] {
             assert_eq!(drawn_checked(&open, event), checked, "{event:?}");
         }
         assert_eq!(
-            click(&open, NotifyEvent::Done),
+            click(&open, NotifyEvent::Idle),
             [Message::Settings(SettingsMessage::Notify(
-                NotifyEvent::Done
+                NotifyEvent::Idle
             ))]
         );
         assert_eq!(
@@ -251,10 +250,13 @@ pub(super) mod tests {
         );
 
         let mut open = open;
-        open.send(SettingsMessage::Notify(NotifyEvent::Idle));
+        open.send(SettingsMessage::Notify(NotifyEvent::Running));
         assert_eq!(
             open.writes(),
-            [ConfigEdit::Notify(Some(vec!["done".into(), "idle".into()]))]
+            [ConfigEdit::Notify(Some(vec![
+                "running".into(),
+                "idle".into()
+            ]))]
         );
     }
 
@@ -262,7 +264,7 @@ pub(super) mod tests {
     fn the_boxes_are_disabled_while_the_file_cannot_be_used() {
         let mut open = opened_with(Err(partitur_core::ConfigFileError::Io("denied".into())));
         open.send(SettingsMessage::Page(Page::App(Section::Notifications)));
-        assert_eq!(click(&open, NotifyEvent::Done), []);
+        assert_eq!(click(&open, NotifyEvent::Idle), []);
     }
 
     #[test]
@@ -272,7 +274,7 @@ pub(super) mod tests {
             partitur_core::SettingField::WorktreePath,
             "../t/{branch}".into(),
         ));
-        open.send(SettingsMessage::Notify(NotifyEvent::Done));
+        open.send(SettingsMessage::Notify(NotifyEvent::Idle));
         assert_eq!(
             open.writes().first(),
             Some(&ConfigEdit::WorktreePath(Some("../t/{branch}".into())))

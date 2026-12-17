@@ -4,7 +4,8 @@
 //! such as a turn finishing or a permission request waiting. Each has a fixed name, the one the
 //! `notify` setting lists, and all but the proposal have a `child_` form for the children of an
 //! orchestrator. [`NotifyEvents`] is the set a `notify` list names; it holds every event until a
-//! setting says otherwise, and an empty list holds none.
+//! setting says otherwise, and an empty list holds none. The former words `done` and `child_done`
+//! are still read, as `idle` and `child_idle`.
 
 use std::collections::BTreeSet;
 use std::str::FromStr;
@@ -24,9 +25,7 @@ pub enum NotifyEvent {
     Proposal,
     /// A session's turn starts.
     Running,
-    /// A session's turn finished and the user has not looked at it yet.
-    Done,
-    /// A session does nothing.
+    /// A session's turn ended, or it does nothing for another reason.
     Idle,
     /// A session could not be created or broke down.
     Failed,
@@ -40,9 +39,7 @@ pub enum NotifyEvent {
     ChildGate,
     /// A child of an orchestrator starts a turn.
     ChildRunning,
-    /// A child of an orchestrator finished a turn.
-    ChildDone,
-    /// A child of an orchestrator does nothing.
+    /// A child of an orchestrator ended a turn, or it does nothing for another reason.
     ChildIdle,
     /// A child of an orchestrator could not be created or broke down.
     ChildFailed,
@@ -52,13 +49,12 @@ pub enum NotifyEvent {
 
 impl NotifyEvent {
     /// Every event, in the order the documentation lists them.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 15] = [
         Self::Permission,
         Self::Question,
         Self::Gate,
         Self::Proposal,
         Self::Running,
-        Self::Done,
         Self::Idle,
         Self::Failed,
         Self::Interrupted,
@@ -66,7 +62,6 @@ impl NotifyEvent {
         Self::ChildQuestion,
         Self::ChildGate,
         Self::ChildRunning,
-        Self::ChildDone,
         Self::ChildIdle,
         Self::ChildFailed,
         Self::ChildInterrupted,
@@ -80,7 +75,6 @@ impl NotifyEvent {
             Self::Gate => "gate",
             Self::Proposal => "proposal",
             Self::Running => "running",
-            Self::Done => "done",
             Self::Idle => "idle",
             Self::Failed => "failed",
             Self::Interrupted => "interrupted",
@@ -88,7 +82,6 @@ impl NotifyEvent {
             Self::ChildQuestion => "child_question",
             Self::ChildGate => "child_gate",
             Self::ChildRunning => "child_running",
-            Self::ChildDone => "child_done",
             Self::ChildIdle => "child_idle",
             Self::ChildFailed => "child_failed",
             Self::ChildInterrupted => "child_interrupted",
@@ -104,13 +97,23 @@ pub enum NotifyEventError {
     Unknown(String),
 }
 
+/// The words older settings files list, with the event each is read as now.
+const FORMER: [(&str, NotifyEvent); 2] = [
+    ("done", NotifyEvent::Idle),
+    ("child_done", NotifyEvent::ChildIdle),
+];
+
 impl FromStr for NotifyEvent {
     type Err = NotifyEventError;
 
+    /// The event named `name`; the former words `done` and `child_done` are still read, as
+    /// [`NotifyEvent::Idle`] and [`NotifyEvent::ChildIdle`].
     fn from_str(name: &str) -> Result<Self, Self::Err> {
-        Self::ALL
+        FORMER
             .into_iter()
-            .find(|event| event.name() == name)
+            .find(|(word, _)| *word == name)
+            .map(|(_, event)| event)
+            .or_else(|| Self::ALL.into_iter().find(|event| event.name() == name))
             .ok_or_else(|| NotifyEventError::Unknown(name.to_owned()))
     }
 }
@@ -177,7 +180,6 @@ mod tests {
                 "gate",
                 "proposal",
                 "running",
-                "done",
                 "idle",
                 "failed",
                 "interrupted",
@@ -185,7 +187,6 @@ mod tests {
                 "child_question",
                 "child_gate",
                 "child_running",
-                "child_done",
                 "child_idle",
                 "child_failed",
                 "child_interrupted",
@@ -206,8 +207,8 @@ mod tests {
     }
 
     #[test]
-    fn the_default_holds_all_seventeen() {
-        assert_eq!(NotifyEvent::ALL.len(), 17);
+    fn the_default_holds_all_fifteen() {
+        assert_eq!(NotifyEvent::ALL.len(), 15);
         let all = NotifyEvents::default();
         for event in NotifyEvent::ALL {
             assert!(all.contains(event), "{event:?}");
@@ -225,17 +226,33 @@ mod tests {
 
     #[test]
     fn a_list_holds_exactly_its_names_and_reports_the_first_unknown() {
-        let events = NotifyEvents::parse(&["done".into(), "child_idle".into()]).unwrap();
+        let events = NotifyEvents::parse(&["idle".into(), "child_idle".into()]).unwrap();
         for event in NotifyEvent::ALL {
             assert_eq!(
                 events.contains(event),
-                matches!(event, NotifyEvent::Done | NotifyEvent::ChildIdle),
+                matches!(event, NotifyEvent::Idle | NotifyEvent::ChildIdle),
                 "{event:?}"
             );
         }
         assert_eq!(
-            NotifyEvents::parse(&["done".into(), "nope".into(), "also".into()]),
+            NotifyEvents::parse(&["idle".into(), "nope".into(), "also".into()]),
             Err(NotifyEventError::Unknown("nope".into()))
         );
+    }
+
+    #[test]
+    fn the_former_words_are_read_as_the_merged_events() {
+        assert_eq!("done".parse(), Ok(NotifyEvent::Idle));
+        assert_eq!("child_done".parse(), Ok(NotifyEvent::ChildIdle));
+        let events =
+            NotifyEvents::parse(&["done".into(), "idle".into(), "child_done".into()]).unwrap();
+        for event in NotifyEvent::ALL {
+            assert_eq!(
+                events.contains(event),
+                matches!(event, NotifyEvent::Idle | NotifyEvent::ChildIdle),
+                "{event:?}"
+            );
+            assert!(!["done", "child_done"].contains(&event.name()), "{event:?}");
+        }
     }
 }
