@@ -16,6 +16,11 @@ fn folder() -> PathBuf {
     PathBuf::from("/instructions/plain")
 }
 
+/// The policy file in [`folder`], as the settings name it, with the platform's separator.
+fn policy_path() -> String {
+    folder().join(POLICY_FILE).to_str().unwrap().to_owned()
+}
+
 fn settings(base: Option<&Value>) -> Value {
     serde_json::from_str(&settings_content(base, &folder())).unwrap()
 }
@@ -58,10 +63,7 @@ fn the_settings_load_the_role_instructions_from_its_folder() {
 #[test]
 fn the_settings_name_the_policy_as_admin_and_disable_yolo() {
     let value = settings(None);
-    assert_eq!(
-        value["adminPolicyPaths"],
-        json!(["/instructions/plain/gemini-policy.toml"])
-    );
+    assert_eq!(value["adminPolicyPaths"], json!([policy_path()]));
     assert!(value.get("policyPaths").is_none());
     assert_eq!(value["security"]["disableYoloMode"], true);
 }
@@ -77,10 +79,7 @@ fn the_platform_settings_stay_beneath_partiturs() {
     let value = settings(Some(&base));
     assert_eq!(value["general"]["x"], 1);
     assert_eq!(value["security"]["disableYoloMode"], true);
-    assert_eq!(
-        value["adminPolicyPaths"],
-        json!(["/a.toml", "/instructions/plain/gemini-policy.toml"])
-    );
+    assert_eq!(value["adminPolicyPaths"], json!(["/a.toml", policy_path()]));
     let names = value["context"]["fileName"].as_array().unwrap();
     assert_eq!(names.iter().filter(|name| **name == "TEAM.md").count(), 1);
     assert!(names.contains(&json!("GEMINI.md")));
