@@ -356,13 +356,19 @@ mod tests {
             t.candidates(&[Path::new("/doc"), Path::new("/w")]),
             [PathBuf::from("/doc/a.rs"), PathBuf::from("/w/a.rs")]
         );
+        // Windows calls a path absolute only with its drive.
+        let absolute = if cfg!(windows) {
+            r"C:\abs\a.rs"
+        } else {
+            "/abs/a.rs"
+        };
         let t = FileTarget {
-            path: "/abs/a.rs".into(),
+            path: absolute.into(),
             line: None,
         };
         assert_eq!(
             t.candidates(&[Path::new("/doc"), Path::new("/w")]),
-            [PathBuf::from("/abs/a.rs")]
+            [PathBuf::from(absolute)]
         );
     }
 

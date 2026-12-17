@@ -1060,9 +1060,11 @@ fn rechecking_takes_in_a_folder_now_known_to_exist() {
 
     draft.recheck(&context(&global, &never, &always));
 
+    // The folder is shown as resolved, with the platform's separator.
+    let folder = "/p/api-wt/feat/x".replace('/', std::path::MAIN_SEPARATOR_STR);
     assert_eq!(
-        branch_view(&draft, &project).blocker.as_deref(),
-        Some("/p/api-wt/feat/x already exists")
+        branch_view(&draft, &project).blocker,
+        Some(format!("{folder} already exists"))
     );
 }
 
