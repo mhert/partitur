@@ -41,17 +41,18 @@ pub(in crate::app) struct Line {
     pub(super) worktree: Option<PathBuf>,
     /// The canonical form of `worktree`, once resolved, `None` when it cannot be resolved.
     pub(super) canonical: Option<PathBuf>,
-    /// The sessions outside the family that may work in `worktree`, in project order.
+    /// The sessions outside the family that may work in `worktree`, in the order they were
+    /// added.
     outsiders: Vec<Outsider>,
     /// The titles of the sessions outside the family that work on `branch` in `repository`,
-    /// in project order.
+    /// in the order they were added.
     branch_users: Vec<String>,
     /// What can be removed, `None` while git has not answered.
     pub(super) offer: Option<Offer>,
 }
 
-/// A session of the project outside the family of a sheet, with the folders it works in:
-/// its `cwd` and the one git resolved it to.
+/// A session outside the family of a sheet, of any project, with the folders it works in: its
+/// `cwd` and the one git resolved it to.
 #[derive(Debug)]
 struct Outsider {
     title: String,
@@ -129,13 +130,15 @@ impl Sheet {
     }
 }
 
-/// The line of `session` in `project`, with the sessions `outsiders` of the project outside
-/// its family that may hold back what it offers; `None` for a session that made neither a
-/// worktree nor a branch, or one whose repository the project no longer has.
+/// The line of `session` in `project`, with the sessions `outsiders` outside its family, of
+/// any project, that may hold back what it offers, `projects` holding the projects they
+/// belong to; `None` for a session that made neither a worktree nor a branch, or one whose
+/// repository the project no longer has.
 pub(in crate::app) fn line(
     project: &Project,
     session: &Session,
     outsiders: &[Session],
+    projects: &[Project],
 ) -> Option<Line> {
     let workspace = &session.workspace;
     let branch = workspace
@@ -153,8 +156,8 @@ pub(in crate::app) fn line(
             outsiders
                 .iter()
                 .filter(|other| {
-                    other.workspace.branch() == Some(name.as_str())
-                        && repository_of(project, other).is_some_and(|at| at.id == repository.id)
+                    let known = projects.iter().find(|known| known.id == other.project);
+                    works_on(known, other, repository, name)
                 })
                 .map(|other| other.title.clone())
                 .collect()
@@ -193,6 +196,22 @@ fn repository_of<'a>(project: &'a Project, session: &Session) -> Option<&'a Repo
             Scope::Repository(id) => repository.id == *id,
             Scope::Project => repository.is_root,
         })
+}
+
+/// Whether `session`, a session of `project`, works on the branch `name` of `repository`: its
+/// workspace names the branch and the repository it works in has the same path, as the
+/// projects record them; `false` when its project is not known (`None`) or no longer has that
+/// repository.
+fn works_on(
+    project: Option<&Project>,
+    session: &Session,
+    repository: &Repository,
+    name: &str,
+) -> bool {
+    session.workspace.branch() == Some(name)
+        && project
+            .and_then(|project| repository_of(project, session))
+            .is_some_and(|at| at.path == repository.path)
 }
 
 impl Line {
@@ -444,8 +463,8 @@ pub(super) fn plan(
         let mut removed = None;
         if let Some(shown) = &member.worktree {
             let changes = change_count(answers.next());
-            let reason = worktree_held(sessions, &removal.project, shown)
-                .or_else(|| worktree_kept(info, shown, changes));
+            let reason =
+                worktree_held(sessions, shown).or_else(|| worktree_kept(info, shown, changes));
             if let Some(reason) = reason {
                 kept.push(reason);
             } else {
@@ -468,7 +487,7 @@ pub(super) fn plan(
                         format!("branch {} stays with the worktree {path}", shown.name)
                     });
             let reason = with_kept_worktree
-                .or_else(|| branch_held(sessions, &removal.project, &removal.repository, shown))
+                .or_else(|| branch_held(sessions, &removal.repository, shown))
                 .or_else(|| branch_kept(info, shown, merged, removed));
             match reason {
                 Some(reason) => kept.push(reason),
@@ -482,17 +501,16 @@ pub(super) fn plan(
     (steps, kept)
 }
 
-/// Takes out of `removing` in `repository` of `project` what one of the `sessions` works in or on
-/// now, the branch of a worktree kept with it, and returns why.
+/// Takes out of `removing` in `repository` what one of the `sessions`, of any project, works in
+/// or on now, the branch of a worktree kept with it, and returns why.
 pub(super) fn hold_back(
     sessions: &Sessions,
-    project: &ProjectId,
     repository: &Repository,
     removing: &mut Removing,
 ) -> Vec<String> {
     let mut held = Vec::new();
     if let Some(shown) = &removing.worktree
-        && let Some(reason) = worktree_held(sessions, project, shown)
+        && let Some(reason) = worktree_held(sessions, shown)
     {
         held.push(reason);
         if let Some(branch) = removing.branch.take() {
@@ -505,7 +523,7 @@ pub(super) fn hold_back(
         removing.worktree = None;
     }
     if let Some(shown) = &removing.branch
-        && let Some(reason) = branch_held(sessions, project, repository, shown)
+        && let Some(reason) = branch_held(sessions, repository, shown)
     {
         held.push(reason);
         removing.branch = None;
@@ -513,14 +531,10 @@ pub(super) fn hold_back(
     held
 }
 
-/// Why the worktree `shown` is kept because one of the `sessions` of `project` works in it now,
-/// `None` when none does.
-fn worktree_held(
-    sessions: &Sessions,
-    project: &ProjectId,
-    shown: &ShownWorktree,
-) -> Option<String> {
-    let using = sessions.of(project).filter(|session| {
+/// Why the worktree `shown` is kept because one of the `sessions` works in it now, of any
+/// project, open or closed, archived or not; `None` when none does.
+fn worktree_held(sessions: &Sessions, shown: &ShownWorktree) -> Option<String> {
+    let using = sessions.all().iter().filter(|session| {
         std::iter::once(&session.cwd)
             .chain(&session.resolved_cwd)
             .any(|folder| shown.folders.contains(folder))
@@ -529,18 +543,21 @@ fn worktree_held(
     in_use_by(using).map(|users| format!("worktree {path} is {users}"))
 }
 
-/// Why the branch `shown` of `repository` is kept because one of the `sessions` of `project`
-/// works on it now, `None` when none does or `sessions` do not know `project` any more.
+/// Why the branch `shown` of `repository` is kept because one of the `sessions` works on it now
+/// in a repository at the same path, of any project, open or closed, archived or not; `None`
+/// when none does. A session whose project `sessions` do not know any more works on nothing.
 fn branch_held(
     sessions: &Sessions,
-    project: &ProjectId,
     repository: &Repository,
     shown: &ShownBranch,
 ) -> Option<String> {
-    let known = sessions.project(project)?;
-    let using = sessions.of(project).filter(|session| {
-        session.workspace.branch() == Some(shown.name.as_str())
-            && repository_of(known, session).is_some_and(|at| at.id == repository.id)
+    let using = sessions.all().iter().filter(|session| {
+        works_on(
+            sessions.project(&session.project),
+            session,
+            repository,
+            &shown.name,
+        )
     });
     in_use_by(using).map(|users| format!("branch {} is {users}", shown.name))
 }

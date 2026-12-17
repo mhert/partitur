@@ -808,9 +808,9 @@ pub struct WorktreeCleanup {
     pub path: PathBuf,
     /// How many uncommitted or untracked entries it has, `None` when git could not tell.
     pub changes: Option<usize>,
-    /// The titles of the sessions of the project outside the deleted family, archived ones
-    /// included, that work in it, in the order the project lists them: it cannot be removed
-    /// while there is one.
+    /// The titles of the sessions outside the deleted family, of any project, archived ones and
+    /// those of closed projects included, that work in it, in the order they were added: it
+    /// cannot be removed while there is one.
     pub used_by: Vec<String>,
 }
 
@@ -831,9 +831,9 @@ pub struct BranchCleanup {
     /// Whether a worktree whose folder is gone, one git considers prunable, still has it
     /// checked out: git refuses to delete it until `git worktree prune` ran.
     pub prunable: bool,
-    /// The titles of the sessions of the project outside the deleted family, archived ones
-    /// included, that work on it in the same repository, in the order the project lists
-    /// them: it cannot be deleted while there is one.
+    /// The titles of the sessions outside the deleted family, of any project, archived ones and
+    /// those of closed projects included, that work on it in a repository at the same path, in
+    /// the order they were added: it cannot be deleted while there is one.
     pub used_by: Vec<String>,
 }
 

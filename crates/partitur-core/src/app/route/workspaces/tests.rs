@@ -2546,7 +2546,7 @@ fn an_event_of_the_wrong_kind_for_a_removal_forgets_it_and_reports_nothing() {
 }
 
 #[test]
-fn a_session_of_another_project_in_the_worktree_does_not_hold_it_back() {
+fn a_session_of_another_project_in_the_worktree_holds_it_back() {
     let outside = canonical_tempdir();
     let wt = outside.path().join("feat-x");
     fs::create_dir_all(&wt).unwrap();
@@ -2558,6 +2558,7 @@ fn a_session_of_another_project_in_the_worktree_does_not_hold_it_back() {
     });
     let id = id.unwrap();
     add_branch(&fixture.git, &fixture.api, "feat/x", Some(&wt));
+    fixture.git.set_merged(&fixture.api, "feat/x", true);
     // The worktree opened as a project of its own, with a session working in it.
     let other = fixture.open(&wt);
     fixture.app.new_session(other, Scope::Project).unwrap();
@@ -2566,5 +2567,88 @@ fn a_session_of_another_project_in_the_worktree_does_not_hold_it_back() {
     assert!(fixture.settle().is_empty());
 
     let line = &fixture.app.cleanup(&id)[0];
-    assert!(line.worktree.as_ref().unwrap().used_by.is_empty());
+    assert_eq!(line.worktree.as_ref().unwrap().used_by, ["untitled"]);
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    assert!(fixture.settle().is_empty());
+    assert!(steps(&fixture.git).is_empty());
+}
+
+#[test]
+fn a_worktree_a_session_of_another_project_took_into_use_after_the_sheet_read_it_is_kept() {
+    let held = "worktree /wt/feat-x is in use by \"late\"; \
+                branch feat/x stays with the worktree /wt/feat-x";
+    let elsewhere = canonical_tempdir();
+    // Of an open project, of a closed one, and archived.
+    for (close, archived) in [(false, false), (true, false), (false, true)] {
+        let (mut fixture, id, wt) = read_worktree_session(0, true);
+        let other = fixture.open(elsewhere.path());
+        let project = fixture.app.project(&other).unwrap().clone();
+        fixture.app.sessions.add(Session {
+            scope: Scope::Project,
+            cwd: wt.clone(),
+            archived: archived.then_some(crate::archive::Archived { at: 5 }),
+            ..session(&project, "late", "api", Workspace::CheckedOut)
+        });
+        if close {
+            fixture.app.close_project(other).unwrap();
+        }
+
+        let deleted = fixture.app.delete(id.clone(), &[both(&id)]);
+
+        assert_eq!(
+            kept(vec![deleted.unwrap_err()]),
+            [held],
+            "{close} {archived}"
+        );
+        assert!(fixture.settle().is_empty());
+        assert!(steps(&fixture.git).is_empty());
+    }
+}
+
+#[test]
+fn a_branch_a_session_of_another_project_works_on_in_the_same_repository_holds_it_back() {
+    let mut id = None;
+    let mut fixture = fixture(|project| {
+        let made = session(project, "page", "api", new_branch("feat/b", "main"));
+        id = Some(made.id.clone());
+        vec![made]
+    });
+    let id = id.unwrap();
+    let api = fixture.api.clone();
+    add_branch(&fixture.git, &api, "feat/b", None);
+    fixture.git.set_merged(&api, "feat/b", true);
+    // The repository opened as a project of its own, and another repository named `api`.
+    let same = fixture.open(&api);
+    let elsewhere = canonical_tempdir();
+    fs::create_dir_all(elsewhere.path().join("api").join(".git")).unwrap();
+    let other = fixture.open(elsewhere.path());
+    for (project, title) in [(&other, "foreign"), (&same, "same")] {
+        let project = fixture.app.project(project).unwrap().clone();
+        let repository = project.repositories[0].clone();
+        fixture.app.sessions.add(Session {
+            scope: if repository.is_root {
+                Scope::Project
+            } else {
+                Scope::Repository(repository.id.clone())
+            },
+            cwd: repository.path.clone(),
+            ..session(
+                &project,
+                title,
+                "api",
+                Workspace::ExistingBranch {
+                    branch: "feat/b".into(),
+                },
+            )
+        });
+    }
+
+    fixture.app.delete_summary(&id).unwrap();
+    assert!(fixture.settle().is_empty());
+
+    let line = &fixture.app.cleanup(&id)[0];
+    assert_eq!(line.branch.as_ref().unwrap().used_by, ["same"]);
+    fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
+    assert!(fixture.settle().is_empty());
+    assert!(steps(&fixture.git).is_empty());
 }

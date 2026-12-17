@@ -10,14 +10,14 @@
 //! [`Sessions::open_project`], [`Sessions::reopen`], [`Sessions::deselect_in`],
 //! [`Sessions::heal_marks`], [`Sessions::recorded`], [`Sessions::parent_of`] and
 //! [`Sessions::parent_title`]) reaches the first entry only and leaves the later copies as
-//! loaded. [`Sessions::all`], [`Sessions::of`], [`Sessions::of_without`], [`Sessions::live`],
-//! [`Sessions::children`], [`Sessions::family`], [`Sessions::pending_settings`] and
-//! [`Sessions::projects`] still list every copy, and [`Sessions::forget`] removes every copy of
-//! an id. [`Sessions::shows_any`] and [`Sessions::is_current`] look up no entry, only the
-//! selected id. No project or session leaves here to be changed: a change
-//! goes through [`Sessions::update_project`] or [`Sessions::update`], the latter naming the
-//! project of the changed session so the caller can save its list. The repository does not
-//! save.
+//! loaded. [`Sessions::all`], [`Sessions::all_without`], [`Sessions::of`],
+//! [`Sessions::of_without`], [`Sessions::live`], [`Sessions::children`], [`Sessions::family`],
+//! [`Sessions::pending_settings`] and [`Sessions::projects`] still list every copy, and
+//! [`Sessions::forget`] removes every copy of an id. [`Sessions::shows_any`] and
+//! [`Sessions::is_current`] look up no entry, only the selected id. No project or session
+//! leaves here to be changed: a change goes through [`Sessions::update_project`] or
+//! [`Sessions::update`], the latter naming the project of the changed session so the caller
+//! can save its list. The repository does not save.
 //!
 //! The sessions deleted in this process, and the warm sessions discarded, stay known as
 //! deleted, so whatever arrives for them late is refused.
@@ -187,6 +187,16 @@ impl Sessions {
     /// The sessions of `project` but those in `left_out`, in the order they were added.
     pub(super) fn of_without(&self, project: &ProjectId, left_out: &[SessionId]) -> Vec<Session> {
         self.of(project)
+            .filter(|kept| !left_out.contains(&kept.id))
+            .cloned()
+            .collect()
+    }
+
+    /// The sessions of every project, open or closed and archived ones included, but those in
+    /// `left_out`, in the order they were added.
+    pub(super) fn all_without(&self, left_out: &[SessionId]) -> Vec<Session> {
+        self.list
+            .iter()
             .filter(|kept| !left_out.contains(&kept.id))
             .cloned()
             .collect()

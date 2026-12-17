@@ -151,13 +151,13 @@ fn closing_stops_the_running_and_waiting_sessions_of_the_project_in_list_order()
     let sessions = holding(&[waiting.clone(), elsewhere, running.clone()]);
 
     assert_eq!(
-        closing_stops(&sessions, &project.id),
+        closing_stops(&sessions, &project.id, none),
         [waiting.id, running.id]
     );
 }
 
 #[test]
-fn closing_stops_no_session_of_another_status() {
+fn closing_stops_no_session_of_another_status_without_background_tasks() {
     let project = a_project();
     for status in [
         Status::Idle,
@@ -168,10 +168,34 @@ fn closing_stops_no_session_of_another_status() {
         let sessions = holding(&[at(plain(&project), status)]);
 
         assert!(
-            closing_stops(&sessions, &project.id).is_empty(),
+            closing_stops(&sessions, &project.id, none).is_empty(),
             "{status:?}"
         );
     }
+}
+
+#[test]
+fn closing_stops_a_done_or_idle_session_whose_background_tasks_run() {
+    let project = a_project();
+    for status in STATUSES {
+        let member = at(plain(&project), status);
+        let sessions = holding(std::slice::from_ref(&member));
+
+        let stopped = closing_stops(&sessions, &project.id, background(&[(&member.id, 1)]));
+
+        assert_eq!(stopped == [member.id], at_work(status, 1), "{status:?}");
+    }
+    let done = at(plain(&project), Status::Done);
+    let idle = at(plain(&project), Status::Idle);
+    let quiet = at(plain(&project), Status::Done);
+    let sessions = holding(&[done.clone(), quiet, idle.clone()]);
+    let stopped = closing_stops(
+        &sessions,
+        &project.id,
+        background(&[(&done.id, 2), (&idle.id, 1)]),
+    );
+
+    assert_eq!(stopped, [done.id, idle.id]);
 }
 
 #[test]

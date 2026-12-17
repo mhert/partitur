@@ -78,7 +78,7 @@ fn new_branch(branch: &str) -> Workspace {
 
 /// The line of `session`, with no session outside its family.
 fn line_of(project: &Project, session: &Session) -> Line {
-    line(project, session, &[]).unwrap()
+    line(project, session, &[], &[]).unwrap()
 }
 
 /// A Worktree session `feat/x` in `api` at `wt`, and its line.
@@ -709,7 +709,8 @@ fn what_a_session_uses_now_is_kept_and_a_kept_worktree_keeps_its_branch() {
     assert!(removals.asks.is_empty());
     assert!(!workspaces.cleaning(&project.id));
 
-    // A project no longer known holds no branch; a session of another project nothing.
+    // A project no longer known holds no branch; a session in a worktree no line removes
+    // holds nothing.
     let lines = vec![line_of(&project, &in_web)];
     let checked = confirmed(&mut workspaces, &made.id, lines, web_answered(), &mut ids);
     let mut elsewhere = in_folder(&project, "four", &wt);
@@ -725,7 +726,7 @@ fn what_a_session_uses_now_is_kept_and_a_kept_worktree_keeps_its_branch() {
 }
 
 #[test]
-fn users_of_another_project_hold_no_branch() {
+fn a_session_whose_project_is_not_known_holds_no_branch() {
     let project = project();
     let in_web = session(&project, "page", "web", new_branch("feat/w"));
     let mut workspaces = Workspaces::default();
@@ -733,7 +734,8 @@ fn users_of_another_project_hold_no_branch() {
     let lines = vec![line_of(&project, &in_web)];
     let checked = confirmed(&mut workspaces, &in_web.id, lines, web_answered(), &mut ids);
     // A session of the removal's project on the branch, but handed in with another project
-    // that has the same repositories: the branch is held by nobody.
+    // that has the same repositories: its own project is not known, so it names no
+    // repository, and the branch is held by nobody.
     let now = [session(&project, "three", "web", new_branch("feat/w"))];
     let other = Project {
         id: ProjectId::new(),
@@ -746,9 +748,123 @@ fn users_of_another_project_hold_no_branch() {
     assert_eq!(removals.asks.len(), 1);
 }
 
+/// A project of its own at `/q`, with the repositories `api` and `web` below its root: the
+/// same names as in [`project`], other repositories.
+fn elsewhere() -> Project {
+    let at_q = |name: &str| Repository {
+        path: PathBuf::from(format!("/q/{name}")),
+        ..repository(name)
+    };
+    Project {
+        id: ProjectId::new(),
+        root: PathBuf::from("/q"),
+        repositories: vec![at_q("api"), at_q("web")],
+        ..project()
+    }
+}
+
+/// The repository of sessions with `projects` and `sessions`, in their order.
+fn holding(projects: &[&Project], sessions: &[Session]) -> Sessions {
+    let mut repository = Sessions::default();
+    for project in projects {
+        repository.add_project((*project).clone());
+    }
+    for session in sessions {
+        repository.add(session.clone());
+    }
+    repository
+}
+
+/// A session of another project, of a closed one and an archived session of another project,
+/// each titled `outside` and working in the folder `folder` in `api`, with their projects.
+fn outside_users(folder: &Path) -> Vec<(Project, Session)> {
+    let other = elsewhere();
+    let closed = Project {
+        closed: true,
+        ..elsewhere()
+    };
+    let archived = Session {
+        archived: Some(crate::archive::Archived { at: 5 }),
+        ..in_folder(&other, "outside", folder)
+    };
+    vec![
+        (other.clone(), in_folder(&other, "outside", folder)),
+        (closed.clone(), in_folder(&closed, "outside", folder)),
+        (other, archived),
+    ]
+}
+
 #[test]
-fn a_removal_finds_its_own_project_among_several() {
+fn a_worktree_a_session_of_another_or_a_closed_project_works_in_is_kept() {
     let project = project();
+    let wt = PathBuf::from("/wt/x");
+    for (owner, user) in outside_users(&wt) {
+        let (made, line) = worktree_line(&project, &wt);
+        let mut workspaces = Workspaces::default();
+        let mut ids = Ids::new();
+        let checked = confirmed(
+            &mut workspaces,
+            &made.id,
+            vec![line],
+            answered(&wt, 0),
+            &mut ids,
+        );
+        let sessions = holding(&[&project, &owner], std::slice::from_ref(&user));
+
+        let removals = workspaces.remove(&project.id, checked, &sessions, &never, &mut ids);
+
+        assert_eq!(
+            removals.kept,
+            vec![Kept {
+                repository: "api".into(),
+                reason: "worktree /wt/x is in use by \"outside\"; \
+                         branch feat/x stays with the worktree /wt/x"
+                    .into(),
+            }],
+            "{user:?}"
+        );
+        assert!(removals.asks.is_empty());
+
+        // The same session arriving before the fresh reading's answer.
+        let asked = removing_worktree(&mut workspaces, &project, &wt, &mut ids);
+        let read = workspaces
+            .removal_read(asked.ask.request, answered(&wt, 0), &sessions, &mut ids)
+            .unwrap();
+        assert_eq!(
+            read.kept,
+            [
+                "worktree /wt/x is in use by \"outside\"".to_owned(),
+                "branch feat/x stays with the worktree /wt/x".to_owned(),
+            ]
+        );
+        assert_eq!(read.run, None);
+    }
+}
+
+#[test]
+fn the_sheet_names_a_session_of_another_or_a_closed_project_in_the_worktree() {
+    let project = project();
+    let wt = PathBuf::from("/wt/x");
+    for (owner, user) in outside_users(&wt) {
+        let made = session(&project, "login", "api", worktree("feat/x", &wt));
+        let projects = [project.clone(), owner];
+        let line = line(&project, &made, std::slice::from_ref(&user), &projects).unwrap();
+        let mut workspaces = Workspaces::default();
+        let mut ids = Ids::new();
+        let (ask, files) = opened(&mut workspaces, &made.id, vec![line], &mut ids);
+        workspaces.resolved(files.unwrap().request, resolution(&wt, None));
+        workspaces.read(ask.request, answered(&wt, 0));
+
+        let shown = view(&workspaces, &made.id);
+
+        assert_eq!(shown[0].worktree.as_ref().unwrap().used_by, ["outside"]);
+    }
+}
+
+#[test]
+fn a_branch_a_session_of_another_project_works_on_in_the_same_repository_is_kept() {
+    let project = project();
+    // Another project opened on the same repositories, listed first.
     let other = Project {
         id: ProjectId::new(),
         ..project.clone()
@@ -758,13 +874,11 @@ fn a_removal_finds_its_own_project_among_several() {
     let mut ids = Ids::new();
     let lines = vec![line_of(&project, &in_web)];
     let checked = confirmed(&mut workspaces, &in_web.id, lines, web_answered(), &mut ids);
-    // Both projects have a session on the branch, the other one listed first: only the
-    // removal's own project counts, and it is found among the projects held.
-    let mut sessions = Sessions::default();
-    sessions.add_project(other.clone());
-    sessions.add_project(project.clone());
-    sessions.add(session(&other, "foreign", "web", new_branch("feat/w")));
-    sessions.add(session(&project, "three", "web", new_branch("feat/w")));
+    let now = [
+        session(&other, "foreign", "web", new_branch("feat/w")),
+        session(&project, "three", "web", new_branch("feat/w")),
+    ];
+    let sessions = holding(&[&other, &project], &now);
 
     let removals = workspaces.remove(&project.id, checked, &sessions, &never, &mut ids);
 
@@ -772,10 +886,75 @@ fn a_removal_finds_its_own_project_among_several() {
         removals.kept,
         vec![Kept {
             repository: "web".into(),
-            reason: "branch feat/w is in use by \"three\"".into(),
+            reason: "branch feat/w is in use by \"foreign\" and 1 more".into(),
         }]
     );
     assert!(removals.asks.is_empty());
+
+    // The session of the other project alone, arriving before the fresh reading's answer.
+    let asked = removing_branch(&mut workspaces, &project, &mut ids);
+    let sessions = holding(&[&other, &project], &now[..1]);
+    let read = workspaces
+        .removal_read(asked.ask.request, web_answered(), &sessions, &mut ids)
+        .unwrap();
+    assert_eq!(
+        read.kept,
+        ["branch feat/w is in use by \"foreign\"".to_owned()]
+    );
+    assert_eq!(read.run, None);
+
+    // The sheet names it too.
+    let line = line(
+        &project,
+        &in_web,
+        &now[..1],
+        &[other.clone(), project.clone()],
+    )
+    .unwrap();
+    let (ask, _) = opened(&mut workspaces, &in_web.id, vec![line], &mut ids);
+    workspaces.read(ask.request, web_answered());
+    let shown = view(&workspaces, &in_web.id);
+    assert_eq!(shown[0].branch.as_ref().unwrap().used_by, ["foreign"]);
+}
+
+#[test]
+fn a_branch_of_the_same_name_in_another_repository_is_not_held() {
+    let project = project();
+    let other = elsewhere();
+    let in_web = session(&project, "page", "web", new_branch("feat/w"));
+    let foreign = [session(&other, "foreign", "web", new_branch("feat/w"))];
+    let sessions = holding(&[&other, &project], &foreign);
+    let mut workspaces = Workspaces::default();
+    let mut ids = Ids::new();
+    let lines = vec![line_of(&project, &in_web)];
+    let checked = confirmed(&mut workspaces, &in_web.id, lines, web_answered(), &mut ids);
+
+    let removals = workspaces.remove(&project.id, checked, &sessions, &never, &mut ids);
+
+    assert!(removals.kept.is_empty(), "{:?}", removals.kept);
+    assert_eq!(removals.asks.len(), 1);
+    let read = workspaces
+        .removal_read(
+            removals.asks[0].ask.request,
+            web_answered(),
+            &sessions,
+            &mut ids,
+        )
+        .unwrap();
+    assert!(read.kept.is_empty(), "{:?}", read.kept);
+    assert!(read.run.is_some());
+
+    let line = line(
+        &project,
+        &in_web,
+        &foreign,
+        &[other.clone(), project.clone()],
+    )
+    .unwrap();
+    let (ask, _) = opened(&mut workspaces, &in_web.id, vec![line], &mut ids);
+    workspaces.read(ask.request, web_answered());
+    let shown = view(&workspaces, &in_web.id);
+    assert!(shown[0].branch.as_ref().unwrap().used_by.is_empty());
 }
 
 #[test]

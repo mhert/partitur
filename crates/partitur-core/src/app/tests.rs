@@ -2027,6 +2027,36 @@ fn closing_a_project_cancels_its_running_sessions() {
 }
 
 #[test]
+fn closing_a_project_stops_the_background_tasks_of_its_done_sessions() {
+    let (_dir, mut fixture, project, unknown) = ended_with_background(1);
+    let done = created_session(&mut fixture, &project, Scope::Project, Vec::new());
+    fixture.app.submit_prompt("go").unwrap();
+    answer_files(&mut fixture);
+    send(&mut fixture, &done, AgentUpdate::RunningBackground(2));
+    send(
+        &mut fixture,
+        &done,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(session_status(&fixture.app, &done), Status::Done);
+    let before = fixture.backend.calls().len();
+    fixture
+        .backend
+        .fail_next_call_with(BackendError::UnknownSession(unknown.clone()));
+
+    fixture.app.close_project(project).unwrap();
+
+    let cancel = |session: &SessionId| Call::Cancel {
+        session: session.clone(),
+    };
+    assert_eq!(
+        fixture.backend.calls()[before..],
+        [cancel(&unknown), cancel(&done)]
+    );
+    assert!(fixture.app.tree().projects.is_empty());
+}
+
+#[test]
 fn a_relative_root_is_stored_canonical() {
     let dir = project_dir(&["api"]);
     let canonical = partitur_process::canonical(dir.path()).unwrap();
@@ -2070,7 +2100,7 @@ fn closing_a_project_stops_no_session_that_is_not_in_a_turn() {
 }
 
 #[test]
-fn closing_a_project_stops_no_done_or_failed_session() {
+fn closing_a_project_stops_no_done_or_failed_session_without_background_tasks() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
     let (project, done) = done_session(&mut fixture, &dir);

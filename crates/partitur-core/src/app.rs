@@ -838,8 +838,9 @@ impl App {
     /// Closes a project: stops its sessions' turns, takes it out of the tree, deselects its
     /// session and saves the project list.
     ///
-    /// Each session that is running or waiting is stopped like [`cancel`](Self::cancel)
-    /// stops the current one; a session the backend no longer knows has no turn to stop.
+    /// Each session that is running or waiting, or whose background tasks still run, is
+    /// stopped like [`cancel`](Self::cancel) stops the current one; a session the backend no
+    /// longer knows has no turn to stop.
     /// The project counts as closed while its turns are stopped, so a child result they
     /// report waits in its orchestrator's queue instead of starting a turn. The project and
     /// its sessions stay saved, and opening the folder again restores them; closing deletes
@@ -853,7 +854,9 @@ impl App {
         if self.sessions.open_project(&project).is_none() {
             return Err(AppError::UnknownProject(project));
         }
-        let turns = closing_stops(&self.sessions, &project);
+        let turns = closing_stops(&self.sessions, &project, |member| {
+            self.background_of(member)
+        });
         self.mark_closed(&project, true);
         for session in turns {
             match self.stop_turn(session) {

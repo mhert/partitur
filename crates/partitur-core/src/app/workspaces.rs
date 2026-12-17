@@ -20,14 +20,16 @@
 //! compared as it was recorded. Only the answers to the latest reading of a sheet fill it.
 //! A reading git refuses leaves every line offering nothing, and resolves nothing.
 //!
-//! What a line offers can be shared with sessions outside the family: every other session of
-//! the project, archived ones included, since restoring them must find their work. A
-//! worktree is in use by those whose folder, or the folder git resolved theirs to, is that
-//! worktree, compared as recorded and in its canonical form; a branch by those whose
-//! workspace names it in the same repository. A session whose folder has the branch checked
-//! out holds it too, through the rules for a checked-out branch of the removal. The sheet
-//! names them, in the order the project lists them, and what is in use is never removed, also
-//! when the user checked it; the rest of the delete goes ahead.
+//! What a line offers can be shared with sessions outside the family: every other session, of
+//! any project, archived ones and those of closed projects included, since restoring or
+//! reopening them must find their work. A worktree is in use by those whose folder, or the
+//! folder git resolved theirs to, is that worktree, compared as recorded and in its canonical
+//! form; a branch by those whose workspace names it in a repository at the same path, as their
+//! projects record it, so a branch of the same name in another repository is another branch.
+//! A session whose folder has the branch checked out holds it too, through the rules for a
+//! checked-out branch of the removal. The sheet names them, in the order they were added, and
+//! what is in use is never removed, also when the user checked it; the rest of the delete goes
+//! ahead.
 //!
 //! Since a session can start using a worktree or branch after the sheet read it, the sessions
 //! left are asked again when the delete queues its removals and again when git has read the
@@ -411,7 +413,7 @@ impl Workspaces {
         let mut kept = Vec::new();
         let mut removals: Vec<Removal> = Vec::new();
         for (repository, mut removing) in confirmed.lines {
-            let held = hold_back(sessions, project, &repository, &mut removing);
+            let held = hold_back(sessions, &repository, &mut removing);
             if !held.is_empty() {
                 kept.push(Kept {
                     repository: repository.name.clone(),

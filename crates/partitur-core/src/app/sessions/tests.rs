@@ -685,6 +685,31 @@ fn the_sessions_of_a_project_without_some_keep_their_order_and_leave_out_other_p
 }
 
 #[test]
+fn all_without_lists_the_sessions_of_every_project_but_those_left_out_in_their_order() {
+    let (project, other) = (a_project(), a_project());
+    let mut closed = a_project();
+    closed.closed = true;
+    let first = plain(&project, "first");
+    let left_out = plain(&project, "left out");
+    let elsewhere = plain(&other, "elsewhere");
+    let mut archived = plain(&other, "archived");
+    archived.archived = Some(Archived { at: 5 });
+    let of_closed = plain(&closed, "of closed");
+    let mut sessions = holding(&[
+        first.clone(),
+        elsewhere.clone(),
+        left_out.clone(),
+        archived.clone(),
+        of_closed.clone(),
+    ]);
+    sessions.add_project(closed);
+
+    let kept = sessions.all_without(std::slice::from_ref(&left_out.id));
+
+    assert_eq!(kept, [first, elsewhere, archived, of_closed]);
+}
+
+#[test]
 fn the_live_sessions_are_those_not_archived_in_their_order() {
     let project = a_project();
     let (first, mut archived, last) = (

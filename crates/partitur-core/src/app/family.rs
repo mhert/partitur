@@ -11,9 +11,8 @@
 //! [`summary`] builds the whole `SessionSummary` of a top-level session from it: the session's
 //! id, title, project name, whether it is an orchestrator, its own background tasks and the
 //! family's work.
-//! The background tasks are handed in by the caller as a closure. Closing a project asks
-//! something else: [`closing_stops`] are the sessions running or waiting for you, by status
-//! alone, so a `Done` session whose background tasks run is not stopped there.
+//! [`closing_stops`] are the sessions of a project at work, which closing it stops. The
+//! background tasks are handed in by the caller as a closure.
 
 use crate::app::AppError;
 use crate::app::sessions::Sessions;
@@ -63,13 +62,17 @@ pub(super) fn restores_anything(session: &Session) -> bool {
     session.archived.is_some()
 }
 
-/// The sessions of `project` whose turns closing it stops, in the order they were added: those
-/// [`Running`](Status::Running) or [`WaitingForYou`](Status::WaitingForYou), by status alone.
-/// Background tasks are not looked at, unlike in [`members_at_work`].
-pub(super) fn closing_stops(sessions: &Sessions, project: &ProjectId) -> Vec<SessionId> {
+/// The sessions of `project` closing it stops, in the order they were added: those [at
+/// work](at_work), as for [`members_at_work`], `background` telling how many background tasks a
+/// session's agent runs.
+pub(super) fn closing_stops(
+    sessions: &Sessions,
+    project: &ProjectId,
+    background: impl Fn(&SessionId) -> usize,
+) -> Vec<SessionId> {
     sessions
         .of(project)
-        .filter(|session| matches!(session.status, Status::Running | Status::WaitingForYou))
+        .filter(|session| at_work(session.status, background(&session.id)))
         .map(|session| session.id.clone())
         .collect()
 }
