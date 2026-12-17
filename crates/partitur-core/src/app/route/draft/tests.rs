@@ -1567,9 +1567,11 @@ fn creating_while_the_model_is_on_its_way_applies_the_effort_with_its_options() 
     assert_eq!(session.effort, Some(value("xhigh")));
 }
 
-#[test]
-fn a_prompt_to_an_attached_agent_goes_out_although_a_model_change_is_on_its_way() {
-    let (_dir, mut fixture, _project, draft) = seeded_opus_answered_on_sonnet();
+/// The draft created while its model change is on its way, its instructions counted as sent so
+/// that only the model change can hold a prompt, and `hi` submitted to it. Returns the fixture,
+/// the session and how many backend calls came before the prompt.
+fn prompted_while_the_model_changes() -> (TempDir, Fixture, ProjectId, SessionId, usize) {
+    let (dir, mut fixture, project, draft) = seeded_opus_answered_on_sonnet();
     fixture.app.create_from_draft().unwrap();
     fixture
         .app
@@ -1581,13 +1583,74 @@ fn a_prompt_to_an_attached_agent_goes_out_although_a_model_change_is_on_its_way(
 
     fixture.app.submit_prompt("hi").unwrap();
 
-    let sent = fixture.backend.calls()[calls..].to_vec();
-    assert!(
-        matches!(
-            sent.as_slice(),
-            [Call::Prompt { session, .. }] if *session == draft
-        ),
-        "{sent:?}"
+    (dir, fixture, project, draft, calls)
+}
+
+/// The prompts `session` was sent since the first `calls` backend calls.
+fn prompts_since(fixture: &Fixture, calls: usize, session: &SessionId) -> usize {
+    fixture.backend.calls()[calls..]
+        .iter()
+        .filter(|call| matches!(call, Call::Prompt { session: to, .. } if to == session))
+        .count()
+}
+
+#[test]
+fn a_prompt_waits_while_a_model_change_is_on_its_way() {
+    let (_dir, mut fixture, _project, draft, calls) = prompted_while_the_model_changes();
+    assert_eq!(prompts_since(&fixture, calls, &draft), 0);
+
+    send(
+        &mut fixture,
+        &draft,
+        AgentUpdate::ConfigOptions(agent_options("opus")),
+    );
+
+    assert_eq!(prompts_since(&fixture, calls, &draft), 1);
+}
+
+#[test]
+fn a_prompt_held_for_a_model_change_goes_out_once_the_change_is_rejected() {
+    let (_dir, mut fixture, _project, draft, calls) = prompted_while_the_model_changes();
+    assert_eq!(prompts_since(&fixture, calls, &draft), 0);
+
+    send(&mut fixture, &draft, rejected("model", "opus"));
+
+    assert_eq!(prompts_since(&fixture, calls, &draft), 1);
+    send(
+        &mut fixture,
+        &draft,
+        AgentUpdate::ConfigOptions(agent_options("sonnet")),
+    );
+    assert_eq!(prompts_since(&fixture, calls, &draft), 1);
+}
+
+#[test]
+fn a_prompt_held_for_a_model_change_is_kept_when_the_agent_is_lost() {
+    let (_dir, mut fixture, _project, draft, calls) = prompted_while_the_model_changes();
+    assert_eq!(prompts_since(&fixture, calls, &draft), 0);
+
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionClosed {
+            session: draft.clone(),
+            error: SessionFailure::AgentExited,
+        })
+        .unwrap();
+
+    // As any queued prompt: it stays in the transcript, and the turn it started fails with
+    // the closed connection; nothing goes out to the lost agent.
+    assert_eq!(prompts_since(&fixture, calls, &draft), 0);
+    assert_eq!(fixture.app.session(&draft).unwrap().status, Status::Failed);
+    let entries = fixture.app.session_view().unwrap().entries.to_vec();
+    assert_eq!(
+        entries,
+        [
+            Entry::User {
+                text: "hi".into(),
+                attachments: Vec::new(),
+            },
+            Entry::Notice("connection to the agent closed: the agent exited".into()),
+        ]
     );
 }
 

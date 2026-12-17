@@ -1640,20 +1640,31 @@ fn each_condition_alone_keeps_a_session_from_waiting_only_for_the_stale_gate() {
 }
 
 #[test]
-fn an_open_review_or_a_proposal_only_the_undecided_component_holds_is_not_asked() {
-    for hold in [Hold::Review, Hold::Proposal] {
-        let mut world = World::default();
-        let session = world.add(Status::WaitingForYou);
-        world.hold(&session, hold);
+fn a_proposal_only_the_undecided_component_holds_is_not_asked_for_a_stale_gate() {
+    let mut world = World::default();
+    let session = world.add(Status::WaitingForYou);
+    world.hold(&session, Hold::Proposal);
 
-        assert!(
-            world
-                .standing()
-                .waits_only_for_stale_gate(&session, false, &quiet())
-                .unwrap(),
-            "{hold:?}"
-        );
-    }
+    assert!(
+        world
+            .standing()
+            .waits_only_for_stale_gate(&session, false, &quiet())
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_stale_gate_does_not_idle_a_session_with_a_review_open() {
+    let mut world = World::default();
+    let session = world.add(Status::WaitingForYou);
+    world.hold(&session, Hold::Review);
+
+    assert!(
+        !world
+            .standing()
+            .waits_only_for_stale_gate(&session, false, &quiet())
+            .unwrap()
+    );
 }
 
 #[test]
@@ -1824,22 +1835,21 @@ fn only_a_session_waiting_for_you_is_idle_after_decision() {
 }
 
 #[test]
-fn a_gate_another_proposal_or_a_permission_request_is_more_than_the_decided_proposals() {
+fn anything_left_open_is_more_than_the_decided_proposals() {
     for hold in HOLDS {
         let mut world = World::default();
         let session = world.add(Status::WaitingForYou);
         world.hold(&session, hold);
 
-        assert_eq!(
-            world.standing().idle_after_decision(&session).unwrap(),
-            matches!(hold, Hold::Question | Hold::Review),
+        assert!(
+            !world.standing().idle_after_decision(&session).unwrap(),
             "{hold:?}"
         );
     }
 }
 
 #[test]
-fn a_session_waiting_for_you_only_for_a_question_or_a_review_is_idle_after_a_decision() {
+fn a_session_waiting_for_you_for_nothing_else_is_idle_after_a_decision() {
     for status in STATUSES {
         let mut world = World::default();
         let session = world.add(status);
@@ -1857,14 +1867,29 @@ fn a_session_waiting_for_you_only_for_a_question_or_a_review_is_idle_after_a_dec
 
         assert_eq!(
             world.standing().status_after_decision(&session).unwrap(),
-            matches!(hold, Hold::Question | Hold::Review).then_some(Status::Idle),
+            None,
             "{hold:?}"
         );
     }
 }
 
 #[test]
-fn a_session_waiting_for_you_only_for_a_question_or_a_review_is_done_once_it_is_dismissed() {
+fn a_session_waiting_for_you_with_a_review_open_keeps_its_status_once_its_question_is_dismissed() {
+    let mut world = World::default();
+    let session = world.add(Status::WaitingForYou);
+    world.hold(&session, Hold::Review);
+
+    assert_eq!(
+        world
+            .standing()
+            .status_after_dismissed_question(&session)
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_session_waiting_for_you_for_nothing_else_is_done_once_its_question_is_dismissed() {
     for status in STATUSES {
         let mut world = World::default();
         let session = world.add(status);
@@ -1888,7 +1913,7 @@ fn a_session_waiting_for_you_only_for_a_question_or_a_review_is_done_once_it_is_
                 .standing()
                 .status_after_dismissed_question(&session)
                 .unwrap(),
-            matches!(hold, Hold::Question | Hold::Review).then_some(Status::Done),
+            None,
             "{hold:?}"
         );
     }

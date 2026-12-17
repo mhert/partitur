@@ -1966,7 +1966,7 @@ fn a_rebuilt_session_with_a_permission_request_waiting_still_waits() {
 }
 
 #[test]
-fn a_rebuilt_session_with_a_review_open_is_idle_all_the_same() {
+fn a_rebuilt_session_with_a_review_open_still_waits() {
     let mut fixture = fixture(&["api", "web"]);
     let session = repository_session(&mut fixture);
     let mut restarted = restarted_after_a_closed_gate(&mut fixture, &session, &[]);
@@ -1974,7 +1974,11 @@ fn a_rebuilt_session_with_a_review_open_is_idle_all_the_same() {
 
     select(&mut restarted, &fixture.store, session.clone());
 
-    assert_eq!(restarted.session(&session).unwrap().status, Status::Idle);
+    assert_eq!(
+        restarted.session(&session).unwrap().status,
+        Status::WaitingForYou
+    );
+    assert!(saved_view(&fixture, &session).unwrap().gate.is_none());
 }
 
 #[test]

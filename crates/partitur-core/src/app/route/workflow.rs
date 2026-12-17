@@ -189,8 +189,8 @@ impl App {
     /// [waited only for the stale gate](crate::app::Standing::waits_only_for_stale_gate): the
     /// rebuilt view has no gate open, the session is
     /// [`WaitingForYou`](crate::Status::WaitingForYou), `transcript` holds no pending proposal
-    /// and no pending settings proposal, no question of it is open and it is not in a turn, so
-    /// no permission request of it waits. An open review is not asked. The status is written
+    /// and no pending settings proposal, no question and no review of it is open and it is not
+    /// in a turn, so no permission request of it waits. The status is written
     /// with the view in one save, its last activity left as it was.
     ///
     /// # Errors

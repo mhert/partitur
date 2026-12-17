@@ -7,9 +7,11 @@
 //! start of a turn, [`prompt_start`].
 //!
 //! The sites keep their own conditions and share only [`held_back`]: the start of a turn also
-//! asks whether the agent is attached, and sending the queued prompts asks nothing else.
-//! Sending after a load asks [`Agents::takes_prompts`](super::agents::Agents::takes_prompts)
-//! first. A model change on its way holds back no prompt at the start of a turn.
+//! asks whether the agent is attached and
+//! [takes prompts](super::agents::Agents::takes_prompts), so a model change on its way holds
+//! the prompt in the queue, and sending the queued prompts asks nothing else. Sending after a
+//! load asks [`Agents::takes_prompts`](super::agents::Agents::takes_prompts) first; the queue
+//! goes out once the agent reports the new model's options or refuses the change.
 //!
 //! What is sent and recorded: the content of a prompt, [`compose_prompt`], what a sent prompt
 //! marks on the session, [`prompt_sent`], what a backend session is opened with, [`setup_of`],
@@ -70,16 +72,18 @@ pub(super) enum PromptStart {
 }
 
 /// What becomes of a prompt at the start of a turn of a session whose agent is `attached`: it
-/// goes out when the agent is attached and the prompts are not [held back](held_back) by
-/// `loading` and `awaits_context`; a model change on its way does not hold it. Otherwise it is
-/// queued, and the backend session is asked for when the agent is not attached. `loading` is
-/// called only for an attached agent, and `awaits_context` only when it is not loading.
+/// goes out when the agent is attached, `takes_prompts` (no model change waits for its answer,
+/// [`Agents::takes_prompts`](super::agents::Agents::takes_prompts)) and the prompts are not
+/// [held back](held_back) by `loading` and `awaits_context`. Otherwise it is queued, and the
+/// backend session is asked for when the agent is not attached. `loading` is called only for
+/// an attached agent that takes prompts, and `awaits_context` only when it is not loading.
 pub(super) fn prompt_start(
     attached: bool,
+    takes_prompts: bool,
     loading: impl FnOnce() -> bool,
     awaits_context: impl FnOnce() -> bool,
 ) -> PromptStart {
-    if attached && !held_back(loading(), awaits_context) {
+    if attached && takes_prompts && !held_back(loading(), awaits_context) {
         PromptStart::Send
     } else {
         PromptStart::Queue {

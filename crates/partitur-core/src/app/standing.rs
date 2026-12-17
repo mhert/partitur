@@ -209,8 +209,9 @@ impl<'a> Standing<'a> {
     /// for. This holds when the view rebuilt from its history has no gate (`rebuilt_has_gate`
     /// is `false`), the session is [`WaitingForYou`](Status::WaitingForYou), `transcript`, its
     /// loaded transcript, holds no pending proposal and no pending settings proposal, no
-    /// question of it is open and it is not [in a turn](Self::in_turn), checked in this order.
-    /// An open review is not asked.
+    /// question and no review of it is open and it is not [in a turn](Self::in_turn), checked
+    /// in this order. The proposals are read from `transcript`, as `Undecided` is filled only
+    /// after the view is refreshed.
     ///
     /// # Errors
     ///
@@ -230,6 +231,7 @@ impl<'a> Standing<'a> {
             && transcript.pending_proposals().next().is_none()
             && transcript.pending_settings_proposals().next().is_none()
             && waiting.question.is_none()
+            && reviews::open_of(waiting).is_none()
             && !self.in_turn(session)?)
     }
 
@@ -321,16 +323,15 @@ impl<'a> Standing<'a> {
     }
 
     /// Whether `session`, whose decided proposal was just taken off the undecided ones, becomes
-    /// idle: it does when it is [`WaitingForYou`](Status::WaitingForYou), and no gate, undecided
-    /// proposal or permission request of it waits. An open question or review does not keep it
-    /// waiting; this is kept behaviour. It is the answer of
-    /// [`waits_only_for_question_or_review`](Self::waits_only_for_question_or_review).
+    /// idle: it does when it [waits for nothing else](Self::waits_for_nothing_else), so it is
+    /// [`WaitingForYou`](Status::WaitingForYou), and no gate, question, review, undecided
+    /// proposal or permission request of it waits.
     ///
     /// # Errors
     ///
     /// Returns [`AppError::UnknownSession`] when no session has this id.
     pub(super) fn idle_after_decision(&self, session: &SessionId) -> Result<bool, AppError> {
-        self.waits_only_for_question_or_review(session)
+        self.waits_for_nothing_else(session)
     }
 
     /// The status `session` takes once its decided proposal was taken off the undecided ones:
@@ -393,9 +394,23 @@ impl<'a> Standing<'a> {
             && !waits.permission)
     }
 
-    /// The status `session` takes once the user dismissed its question: [`Done`](Status::Done)
-    /// when it [waits only for a question or a review](Self::waits_only_for_question_or_review),
-    /// `None` when it keeps the status it has.
+    /// Whether `session`, once what it waited for last was closed, has nothing left to wait
+    /// for: it is [`WaitingForYou`](Status::WaitingForYou), and no gate, question, review,
+    /// undecided proposal or permission request of it waits. A permission request counts here,
+    /// unlike in [`waits_for_you`](Self::waits_for_you), as the session stays at it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when no session has this id.
+    fn waits_for_nothing_else(&self, session: &SessionId) -> Result<bool, AppError> {
+        let waits = self.waits(session);
+        Ok(self.waits_only_for_question_or_review(session)? && !waits.question && !waits.review)
+    }
+
+    /// The status `session` takes once the user dismissed its question (closed before it is
+    /// asked): [`Done`](Status::Done) when it
+    /// [waits for nothing else](Self::waits_for_nothing_else), `None` when it keeps the status
+    /// it has, also while a review of it is open.
     ///
     /// # Errors
     ///
@@ -405,7 +420,7 @@ impl<'a> Standing<'a> {
         session: &SessionId,
     ) -> Result<Option<Status>, AppError> {
         Ok(self
-            .waits_only_for_question_or_review(session)?
+            .waits_for_nothing_else(session)?
             .then_some(Status::Done))
     }
 

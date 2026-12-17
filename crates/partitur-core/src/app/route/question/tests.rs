@@ -1051,7 +1051,7 @@ fn an_answer_the_backend_cannot_take_leaves_question_gate_and_review_open() {
 }
 
 #[test]
-fn cancel_does_not_ask_whether_a_review_is_open() {
+fn cancel_keeps_a_session_with_a_review_open_waiting_for_you() {
     let mut fixture = fixture();
     let session = plain(&mut fixture);
     asked_and_ended(&mut fixture, &session);
@@ -1059,7 +1059,7 @@ fn cancel_does_not_ask_whether_a_review_is_open() {
 
     fixture.app.cancel_question(session.clone()).unwrap();
 
-    assert_eq!(status(&fixture, &session), Status::Done);
+    assert_eq!(status(&fixture, &session), Status::WaitingForYou);
     assert!(review_open(&fixture, &session));
 }
 

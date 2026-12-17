@@ -2390,10 +2390,10 @@ fn status_after_rejecting_while_asked(
 }
 
 #[test]
-fn rejecting_the_last_undecided_proposal_of_children_leaves_the_orchestrator_idle() {
+fn rejecting_the_last_undecided_proposal_of_children_keeps_an_asking_orchestrator_waiting() {
     let (status, waiting) = status_after_rejecting_while_asked(true, false, false);
 
-    assert_eq!(status, Status::Idle);
+    assert_eq!(status, Status::WaitingForYou);
     assert_eq!(waiting, 1);
 }
 
@@ -2406,10 +2406,10 @@ fn rejecting_a_proposal_of_children_beside_an_undecided_settings_proposal_keeps_
 }
 
 #[test]
-fn rejecting_the_last_undecided_settings_proposal_leaves_the_orchestrator_idle() {
+fn rejecting_the_last_undecided_settings_proposal_keeps_an_asking_orchestrator_waiting() {
     let (status, waiting) = status_after_rejecting_while_asked(false, true, true);
 
-    assert_eq!(status, Status::Idle);
+    assert_eq!(status, Status::WaitingForYou);
     assert_eq!(waiting, 1);
 }
 

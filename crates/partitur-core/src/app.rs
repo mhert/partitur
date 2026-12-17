@@ -1612,7 +1612,8 @@ impl App {
     ///
     /// The prompt goes to the attached backend session (with the instructions and an
     /// orchestrator's preamble as [`submit_prompt`](Self::submit_prompt) describes), or waits
-    /// for the backend session to be created or loaded. A prompt that carries the
+    /// for the backend session to be created or loaded, and while a model change waits for the
+    /// agent's answer, for the new model's options or the refusal. A prompt that carries the
     /// instructions also waits for the session's files, which it asks the files port for, so
     /// it takes them as they are now. Each instruction file that cannot be read is reported in
     /// a notice, and the session becomes [`Running`](Status::Running).
@@ -1644,6 +1645,7 @@ impl App {
         }
         let start = prompt_start(
             self.is_attached(id)?,
+            self.agents.takes_prompts(id),
             || self.loading(id),
             || self.awaits_context(id),
         );
@@ -3594,10 +3596,11 @@ impl App {
     }
 
     /// Records `decision` on the orchestrator `session`'s proposal `proposal` and wakes it
-    /// with `wake`. An orchestrator that waited only for its proposals, not at a gate, becomes
-    /// [`Idle`](Status::Idle) first, so the wake goes out now; when older generated prompts
-    /// wait for an orchestrator that is free, the oldest goes out instead and the wake queues
-    /// behind them. The proposal's card is forgotten, and the hold it kept is released.
+    /// with `wake`. An orchestrator that waited only for its proposals, not at a gate, a
+    /// question, a review or a permission request, becomes [`Idle`](Status::Idle) first
+    /// ([`Standing::status_after_decision`]), so the wake goes out now; when older generated
+    /// prompts wait for an orchestrator that is free, the oldest goes out instead and the wake
+    /// queues behind them. The proposal's card is forgotten, and the hold it kept is released.
     ///
     /// # Errors
     ///

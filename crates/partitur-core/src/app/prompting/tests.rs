@@ -69,7 +69,10 @@ fn nothing_holds_the_prompts_back_once_loaded_and_not_awaiting_the_context() {
 
 #[test]
 fn a_prompt_to_an_attached_agent_with_nothing_held_back_goes_out() {
-    assert_eq!(prompt_start(true, || false, || false), PromptStart::Send);
+    assert_eq!(
+        prompt_start(true, true, || false, || false),
+        PromptStart::Send
+    );
 }
 
 #[test]
@@ -77,6 +80,7 @@ fn a_prompt_to_an_agent_not_attached_is_queued_and_opens_the_backend_session_una
     let asked = Cell::new(false);
 
     let start = prompt_start(
+        false,
         false,
         || {
             asked.set(true);
@@ -100,7 +104,7 @@ fn a_prompt_to_an_agent_not_attached_is_queued_and_opens_the_backend_session_una
 #[test]
 fn a_prompt_to_an_attached_agent_whose_transcript_loads_is_queued_without_opening() {
     assert_eq!(
-        prompt_start(true, || true, || false),
+        prompt_start(true, true, || true, || false),
         PromptStart::Queue {
             ask_for_session: false
         }
@@ -110,7 +114,17 @@ fn a_prompt_to_an_attached_agent_whose_transcript_loads_is_queued_without_openin
 #[test]
 fn a_prompt_to_an_attached_agent_awaiting_the_context_is_queued_without_opening() {
     assert_eq!(
-        prompt_start(true, || false, || true),
+        prompt_start(true, true, || false, || true),
+        PromptStart::Queue {
+            ask_for_session: false
+        }
+    );
+}
+
+#[test]
+fn a_prompt_to_an_attached_agent_that_takes_no_prompts_yet_is_queued_without_opening() {
+    assert_eq!(
+        prompt_start(true, false, || false, || false),
         PromptStart::Queue {
             ask_for_session: false
         }

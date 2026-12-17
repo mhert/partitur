@@ -3857,14 +3857,15 @@ fn asking_with_a_review_open() -> Family {
 }
 
 #[test]
-fn dismissing_the_question_of_a_child_with_a_review_open_leaves_it_done_as_it_stands() {
-    // The review is still open, and the child waits for the user at it, but it is done.
+fn dismissing_the_question_of_a_child_with_a_review_open_keeps_it_waiting_for_you() {
+    // The review is still open, and the child waits for the user at it.
     let mut family = asking_with_a_review_open();
     let child = family.child.clone();
 
     family.fixture.app.cancel_question(child.clone()).unwrap();
 
-    assert_eq!(status(&family.fixture.app, &child), Status::Done);
+    assert_eq!(status(&family.fixture.app, &child), Status::WaitingForYou);
+    assert!(family.fixture.app.awaits_review(&child));
     let open = family
         .fixture
         .app
@@ -3935,8 +3936,7 @@ fn a_session_with_an_undecided_proposal_as_well_does_not_await_only_the_review()
 }
 
 #[test]
-fn deciding_the_last_proposal_leaves_the_session_idle_although_a_review_of_it_is_open() {
-    // The review is not looked at: the oversight stays as it is.
+fn deciding_the_last_proposal_keeps_a_session_with_a_review_open_waiting_for_you() {
     let (mut family, proposal) = proposing_with_a_review_open();
     let parent = family.parent.clone();
 
@@ -3946,7 +3946,8 @@ fn deciding_the_last_proposal_leaves_the_session_idle_although_a_review_of_it_is
         .reject_proposal(parent.clone(), proposal, None)
         .unwrap();
 
-    assert_eq!(status(&family.fixture.app, &parent), Status::Idle);
+    assert_eq!(status(&family.fixture.app, &parent), Status::WaitingForYou);
+    assert!(family.fixture.app.awaits_review(&parent));
     assert!(
         family
             .fixture
@@ -3960,6 +3961,40 @@ fn deciding_the_last_proposal_leaves_the_session_idle_although_a_review_of_it_is
             .is_some()
     );
     // The review parks the wake, which waits.
+    assert_eq!(deferred(&family.fixture.app, &parent), 1);
+}
+
+#[test]
+fn deciding_the_last_proposal_keeps_a_session_with_a_question_open_waiting_for_you() {
+    let mut family = family();
+    let parent = family.parent.clone();
+    let proposal =
+        crate::app::test_support::waiting_on_the_card(&mut family.fixture, &parent, two_children());
+    family
+        .fixture
+        .app
+        .change_session(parent.clone(), |asking| {
+            asking.question = Some(crate::ids::QuestionId::new());
+        })
+        .unwrap();
+
+    family
+        .fixture
+        .app
+        .reject_proposal(parent.clone(), proposal, None)
+        .unwrap();
+
+    assert_eq!(status(&family.fixture.app, &parent), Status::WaitingForYou);
+    assert!(
+        family
+            .fixture
+            .app
+            .session(&parent)
+            .unwrap()
+            .question
+            .is_some()
+    );
+    // The question parks the wake, which waits.
     assert_eq!(deferred(&family.fixture.app, &parent), 1);
 }
 
