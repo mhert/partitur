@@ -1656,7 +1656,13 @@ mod tests {
         std::fs::create_dir_all(cwd.join("docs")).unwrap();
         std::fs::write(cwd.join("docs/b.rs"), "").unwrap();
 
-        for (clicked, reported) in [("b.rs", "docs/b.rs"), ("src/x.rs", "src/x.rs")] {
+        // The document's folder is joined with the clicked name, the working folder with the
+        // path as clicked.
+        let in_document = Path::new("docs").join("b.rs");
+        for (clicked, reported) in [
+            ("b.rs", in_document.as_path()),
+            ("src/x.rs", Path::new("src/x.rs")),
+        ] {
             // The click asks the files port which place holds the path; its answer opens it.
             let _task = update(&mut fixture.state, FlowMessage::LinkClicked(clicked.into()));
             let messages = answer_files(&mut fixture.state, &fixture.files);
