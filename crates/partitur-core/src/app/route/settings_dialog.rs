@@ -432,8 +432,8 @@ impl App {
 
     /// Performs each effect of the settings editor, in order: the reads, writes and command
     /// checks on the config port and the project settings port, a file that applies on the
-    /// settings and the update check, and a project's settings on the settings and the notes
-    /// of the proposal tools.
+    /// settings, the notes of the proposal tools and the update check, and a project's settings
+    /// on the settings and the notes of the proposal tools.
     fn perform_config(&mut self, effects: Vec<ConfigEffect>) {
         for effect in effects {
             match effect {
@@ -448,6 +448,7 @@ impl App {
                 }
                 ConfigEffect::Apply(applied) => {
                     let on = self.settings.apply(applied);
+                    self.refresh_tool_notes();
                     self.set_update_check(on);
                 }
                 ConfigEffect::ReadProject { request, project } => {

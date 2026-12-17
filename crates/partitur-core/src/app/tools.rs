@@ -27,6 +27,7 @@ use super::AppError;
 use super::agents::Agents;
 use super::generated::NO_FINAL_MESSAGE;
 use super::sessions::Sessions;
+use super::titles::child_renamed;
 use super::transcripts::Transcripts;
 use crate::backend::{ChildState, GateDecision, OrchestratorTool};
 use crate::child_settings::ProposedSettings;
@@ -88,7 +89,8 @@ impl<'a> ToolQuery<'a> {
     /// Whether the caller's role may call the tool at all is the tool's
     /// [`access`](crate::tools::ToolName::access); beyond that, only an orchestrator may report
     /// on a whole run or rename another session, and every other report about the workflow is
-    /// taken from every session.
+    /// taken from every session. A `rename_session` that names the caller itself renames no
+    /// other session ([`child_renamed`]).
     pub(super) fn refusal(&self, session: &SessionId, tool: &PartiturTool) -> Option<&'static str> {
         let role = match self.caller_role(session) {
             Ok(role) => role,
@@ -100,8 +102,8 @@ impl<'a> ToolQuery<'a> {
         let orchestrators_only = match tool {
             PartiturTool::Workflow(event) => event.run_level(),
             PartiturTool::Session(SessionTool::Rename {
-                session: Some(_), ..
-            }) => true,
+                session: target, ..
+            }) => child_renamed(session, target.as_ref()).is_some(),
             _ => false,
         };
         (orchestrators_only && role != ToolRole::Orchestrator).then_some(NOT_AN_ORCHESTRATOR)
@@ -120,16 +122,20 @@ impl<'a> ToolQuery<'a> {
     }
 
     /// Why a `configure_children` call of the orchestrator `session` is refused for its
-    /// children, or `None` when none is: per child, in the order named, that it is not a
-    /// child of `session` ([`check_child`](Self::check_child)), then that it is archived, then
-    /// that it is named twice. The first child with a refusal decides; a later child's refusal
-    /// is reached only when the earlier ones are clean. What each suggestion is checked against
-    /// is not decided here.
+    /// children, or `None` when none is: [`NO_CHILDREN`] for an empty list, else per child, in
+    /// the order named, that it is not a child of `session`
+    /// ([`check_child`](Self::check_child)), then that it is archived, then that it is named
+    /// twice. The first child with a refusal decides; a later child's refusal is reached only
+    /// when the earlier ones are clean. What each suggestion is checked against is not decided
+    /// here.
     pub(super) fn configure_refusal(
         &self,
         session: &SessionId,
         children: &[ProposedSettings],
     ) -> Option<String> {
+        if children.is_empty() {
+            return Some(NO_CHILDREN.to_owned());
+        }
         let mut named: Vec<&SessionId> = Vec::new();
         for settings in children {
             let child = &settings.child;
@@ -153,10 +159,10 @@ impl<'a> ToolQuery<'a> {
 
     /// The first session whose transcript the answer to `tool`, called by `caller`, reads and
     /// that is not loaded: the child of `get_child_result` when it is the caller's child
-    /// ([`check_child`](Self::check_child)), a child of `list_children` with a question open,
-    /// and the parent `propose_title` delivers to when it exists, whose undecided proposals
-    /// decide how the turn the proposal starts ends. The call waits for that transcript. No
-    /// other tool waits.
+    /// ([`check_child`](Self::check_child)), a child `list_children` lists
+    /// ([`listed_children`](Self::listed_children)) with a question open, and the parent
+    /// `propose_title` delivers to when it exists, whose undecided proposals decide how the
+    /// turn the proposal starts ends. The call waits for that transcript. No other tool waits.
     pub(super) fn unloaded_for(
         &self,
         caller: &SessionId,
@@ -167,11 +173,10 @@ impl<'a> ToolQuery<'a> {
                 .check_child(caller, child)
                 .map_or_else(|_| Vec::new(), |()| vec![child.clone()]),
             PartiturTool::Orchestrator(OrchestratorTool::ListChildren) => self
-                .sessions
-                .all()
-                .iter()
-                .filter(|child| child.role.parent() == Some(caller) && child.question.is_some())
-                .map(|child| child.id.clone())
+                .listed_children(caller)
+                .into_iter()
+                .filter(|(child, _)| child.question.is_some())
+                .map(|(child, _)| child.id.clone())
                 .collect(),
             PartiturTool::Session(SessionTool::ProposeTitle { .. }) => self
                 .sessions
@@ -447,6 +452,9 @@ pub(super) fn children_list(lines: &[String]) -> String {
     }
     format!("children:\n{}", lines.join("\n"))
 }
+
+/// The refusal of a `configure_children` call that names no child.
+const NO_CHILDREN: &str = "configure_children needs at least one child";
 
 /// The refusal of `configure_children` for a `child` that is archived.
 fn archived_child(child: &SessionId) -> String {

@@ -146,9 +146,9 @@
 //! Every field of `App` is a port, a component or `Ids`. `tool_notes` is a port: a map shared
 //! with the tool server's thread, which reads it, and that the app only writes into, whole,
 //! when it is handed over, a session is created, the new-session sheet warms a session up, a
-//! project is added or a project's settings change; a change of the global settings does not
-//! write it. The drawing a tool call asked to show is the component `Drawings`; whether every
-//! session has its search file is state of `Transcripts`.
+//! project is added, or the global settings or a project's settings change. The drawing a
+//! tool call asked to show is the component `Drawings`; whether every session has its search
+//! file is state of `Transcripts`.
 //!
 //! The projects, the sessions of every project, the sessions deleted in this process and the
 //! current session are one component, `Sessions`, a repository. It keeps the projects and the
@@ -3404,8 +3404,7 @@ impl App {
     }
 
     /// Writes the note of every session's proposal tools anew, the new-session sheet's warm
-    /// session included, as [`proposal_options::tool_notes`] tells. A change of the global
-    /// settings does not write them anew; the next write after it does.
+    /// session included, as [`proposal_options::tool_notes`] tells.
     fn refresh_tool_notes(&self) {
         let notes =
             proposal_options::tool_notes(&self.sessions, &self.settings, self.draft_session());

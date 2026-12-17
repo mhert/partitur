@@ -174,10 +174,10 @@ impl App {
     /// children in its transcript and among the undecided proposals, and answers at once
     /// without waiting for the user.
     ///
-    /// The call is refused, and nothing recorded, when a session is not a child of `session`,
-    /// a child is archived or named twice, or a suggestion is not allowed by the project's
-    /// rules; a model is checked against the backend suggested, or else the child's own: the
-    /// one its pending settings name, or the one it runs on
+    /// The call is refused, and nothing recorded, when it names no child, a session is not a
+    /// child of `session`, a child is archived or named twice, or a suggestion is not allowed
+    /// by the project's rules; a model is checked against the backend suggested, or else the
+    /// child's own: the one its pending settings name, or the one it runs on
     /// ([`suggestion_backend`](crate::app::tools::suggestion_backend)).
     ///
     /// # Errors

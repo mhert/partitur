@@ -80,6 +80,13 @@ impl World {
         });
     }
 
+    /// Lets `session` work in the repository `api`.
+    fn in_repository(&mut self, session: &SessionId) {
+        self.sessions.update(session, |working| {
+            working.scope = Scope::Repository(api());
+        });
+    }
+
     /// Makes the transcript of `session` loaded.
     fn load(&mut self, session: &SessionId) {
         self.transcripts.loaded(session, Transcript::default());
@@ -223,6 +230,31 @@ fn only_an_orchestrator_reports_a_run_or_renames_another_session() {
 }
 
 #[test]
+fn renaming_with_the_own_id_is_not_renaming_another_session() {
+    let mut world = World::default();
+    let plain = world.add(Role::Plain, true);
+    let parent = world.orchestrator();
+    let child = world.child_of(&parent);
+    let query = world.query();
+
+    assert_eq!(query.refusal(&plain, &rename(Some(plain.clone()))), None);
+    assert_eq!(query.refusal(&parent, &rename(Some(parent.clone()))), None);
+    // A child may not call rename_session at all; its own id does not change that.
+    assert_eq!(
+        query.refusal(&child, &rename(Some(child.clone()))),
+        query.refusal(&child, &rename(None))
+    );
+    assert_ne!(
+        query.refusal(&child, &rename(Some(child.clone()))),
+        Some(NOT_AN_ORCHESTRATOR)
+    );
+    assert_eq!(
+        query.refusal(&plain, &rename(Some(parent.clone()))),
+        Some(NOT_AN_ORCHESTRATOR)
+    );
+}
+
+#[test]
 fn a_tool_without_a_name_is_taken_from_every_session() {
     let mut world = World::default();
     let plain = world.add(Role::Plain, true);
@@ -310,6 +342,9 @@ fn list_children_waits_for_the_first_child_with_a_question_open() {
     let quiet = world.child_of(&parent);
     let first = world.child_of(&parent);
     let second = world.child_of(&parent);
+    for child in [&quiet, &first, &second] {
+        world.in_repository(child);
+    }
     world.ask(&first);
     world.ask(&second);
 
@@ -325,6 +360,25 @@ fn list_children_waits_for_the_first_child_with_a_question_open() {
     world.load(&second);
     assert_eq!(world.query().unloaded_for(&parent, &list_children()), None);
     assert!(world.transcripts.get(&quiet).is_none());
+}
+
+#[test]
+fn list_children_waits_only_for_a_child_it_lists() {
+    let mut world = World::default();
+    let parent = world.orchestrator();
+    let project_wide = world.child_of(&parent);
+    let in_repository = world.child_of(&parent);
+    world.in_repository(&in_repository);
+    world.ask(&project_wide);
+    world.ask(&in_repository);
+
+    assert_eq!(
+        world.query().unloaded_for(&parent, &list_children()),
+        Some(in_repository.clone())
+    );
+    world.load(&in_repository);
+    assert_eq!(world.query().unloaded_for(&parent, &list_children()), None);
+    assert!(world.transcripts.get(&project_wide).is_none());
 }
 
 #[test]
@@ -955,13 +1009,23 @@ fn a_later_childs_refusal_comes_after_an_earlier_clean_one() {
 }
 
 #[test]
-fn an_empty_list_or_clean_children_are_not_refused() {
+fn an_empty_list_is_refused() {
+    let mut world = World::default();
+    let parent = world.orchestrator();
+
+    assert_eq!(
+        world.query().configure_refusal(&parent, &[]),
+        Some("configure_children needs at least one child".to_owned())
+    );
+}
+
+#[test]
+fn clean_children_are_not_refused() {
     let mut world = World::default();
     let parent = world.orchestrator();
     let first = world.child_of(&parent);
     let second = world.child_of(&parent);
 
-    assert_eq!(world.query().configure_refusal(&parent, &[]), None);
     assert_eq!(
         world
             .query()

@@ -789,6 +789,27 @@ fn a_written_snapshot_updates_global_backends_and_default() {
 }
 
 #[test]
+fn a_changed_global_file_rewrites_the_tool_notes() {
+    let dir = crate::app::test_support::project_dir(&[]);
+    let mut dialog = dialog();
+    let project = dialog.fixture.open(dir.path());
+    let session = dialog.app().new_session(project, Scope::Project).unwrap();
+    dialog.open_on(snapshot(1, values()));
+    let notes = crate::ToolNotes::default();
+    dialog.app().set_tool_notes(notes.clone());
+    let before = notes.note(&session);
+    assert_eq!(before.as_deref(), Some("Backends you may suggest: claude."));
+    dialog.type_in(SettingField::LinkOpener, "firefox");
+
+    dialog.answer_written(snapshot(2, two_backends()));
+
+    assert_eq!(
+        notes.note(&session).as_deref(),
+        Some("Backends you may suggest: claude, work.")
+    );
+}
+
+#[test]
 fn a_conflict_waits_for_reload() {
     let mut dialog = opened(snapshot(1, values()));
     dialog.type_in(SettingField::WorktreePath, "~/wt/{branch}");
