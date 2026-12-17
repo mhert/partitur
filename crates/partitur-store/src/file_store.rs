@@ -775,9 +775,11 @@ mod tests {
 
         let error = write_durably(&path, b"new");
 
-        // The link lookup fails on the file itself, before any folder is made.
+        // On Unix the link lookup fails on the file itself, before any folder is made. Windows
+        // finds nothing there, so making the file into the folder fails.
+        let failing = if cfg!(windows) { &file } else { &path };
         assert!(
-            matches!(&error, Err(StoreError::Io { path: failed, .. }) if *failed == path),
+            matches!(&error, Err(StoreError::Io { path: failed, .. }) if failed == failing),
             "{error:?}"
         );
         assert_eq!(fs::read(&file).unwrap(), b"not a folder");
