@@ -6,8 +6,8 @@ pkgdesc="Drive AI coding agents across your repositories"
 arch=('x86_64')
 url="https://github.com/mhert/partitur"
 license=('MIT' 'BSD-3-Clause')
-# The CEF build MCP App widgets render with; cef-dll-sys 156.7.0 links against exactly this one.
-_cef=156.0.31+ge603d97+chromium-156.0.8078.100
+# The CEF build MCP App widgets render with; cef-dll-sys 158.1.1 links against exactly this one.
+_cef=158.0.7+g8900448+chromium-158.0.8127.108
 # The window's libraries come first; it dlopens them, so nothing finds them by itself. Then the
 # libraries libcef.so links (its NEEDED entries, glibc and libgcc aside), and nodejs, which runs
 # the bundled adapter in /usr/lib/partitur/adapter and must be Node.js 22 or later.
@@ -31,7 +31,7 @@ options=(!debug !lto)
 source=("$pkgname-$pkgver.tar.gz::https://github.com/mhert/partitur/archive/refs/tags/v$pkgver.tar.gz"
         "cef_binary_${_cef}_linux64_minimal.tar.bz2::https://cef-builds.spotifycdn.com/cef_binary_${_cef//+/%2B}_linux64_minimal.tar.bz2")
 sha256sums=('SKIP'
-            'a6c3452c47f344f9f125c71dfc9d8965149bac7c8df1e23ffd80442a28ce1b62')
+            'c3000d1c405d083ecc8607908a1c211a1ea069c208a129de32d1fdf462381085')
 
 # CEF's distribution laid out the way cef-rs's export-cef-dir lays it out, which is what the
 # build's CEF_PATH must name: Release and Resources merged, the build files beside them, and the

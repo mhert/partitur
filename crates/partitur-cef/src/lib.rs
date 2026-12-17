@@ -16,7 +16,7 @@
 //!
 //! On Linux CEF runs in its namespace sandbox unless the helper is told otherwise, and the
 //! helper probes the sandbox before it says hello; see the `engine` module. On Windows CEF runs
-//! without the OS process sandbox, and says so in its log and its hello: cef-rs 156 sandboxes
+//! without the OS process sandbox, and says so in its log and its hello: cef-rs 158 sandboxes
 //! Windows only through CEF's bootstrap executable, which loads the engine as a DLL, and that is
 //! left for later. The widget isolation inside Chromium (origins, the frame sandbox, the request
 //! and navigation rules) holds there all the same.

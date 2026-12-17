@@ -287,12 +287,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: cef-dist
-          key: cef-156.0.31-${{ matrix.tag }}-${{ runner.arch }}
+          key: cef-158.0.7-${{ matrix.tag }}-${{ runner.arch }}
       - name: Fetch the CEF distribution
         if: steps.cef-cache.outputs.cache-hit != 'true'
         run: |
           . "$HOME/.cargo/env"
-          cargo install export-cef-dir --version 156.7.0 --locked
+          cargo install export-cef-dir --version 158.1.1 --locked
           export-cef-dir --force --target x86_64-unknown-linux-gnu "$GITHUB_WORKSPACE/cef-dist"
       - name: Point the build at the CEF distribution
         run: echo "CEF_PATH=$GITHUB_WORKSPACE/cef-dist" >> "$GITHUB_ENV"
@@ -527,11 +527,11 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/cef
-          key: cef-156.0.31-${{ runner.os }}-${{ runner.arch }}
+          key: cef-158.0.7-${{ runner.os }}-${{ runner.arch }}
       - name: Fetch the CEF distribution
         if: steps.cef-cache.outputs.cache-hit != 'true'
         run: |
-          cargo install export-cef-dir --version 156.7.0 --locked
+          cargo install export-cef-dir --version 158.1.1 --locked
           export-cef-dir --force --target x86_64-unknown-linux-gnu "$RUNNER_TEMP/cef"
       - name: Point the build at the CEF distribution
         run: echo "CEF_PATH=$RUNNER_TEMP/cef" >> "$GITHUB_ENV"
@@ -671,12 +671,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/cef
-          key: cef-156.0.31-${{ runner.os }}-${{ runner.arch }}
+          key: cef-158.0.7-${{ runner.os }}-${{ runner.arch }}
       - name: Fetch the CEF distribution
         if: steps.cef-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          cargo install export-cef-dir --version 156.7.0 --locked
+          cargo install export-cef-dir --version 158.1.1 --locked
           export-cef-dir --force "$RUNNER_TEMP/cef"
       - name: Point the build at the CEF distribution
         shell: bash
@@ -797,12 +797,12 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/cef
-          key: cef-156.0.31-${{ runner.os }}-${{ runner.arch }}
+          key: cef-158.0.7-${{ runner.os }}-${{ runner.arch }}
       - name: Fetch the CEF distribution
         if: steps.cef-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          cargo install export-cef-dir --version 156.7.0 --locked
+          cargo install export-cef-dir --version 158.1.1 --locked
           export-cef-dir --force --target x86_64-pc-windows-msvc "$RUNNER_TEMP/cef"
       - name: Point the build at the CEF distribution
         shell: bash
