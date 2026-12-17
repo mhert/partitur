@@ -20,10 +20,9 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc::{TryRecvError, UnboundedReceiver};
 use partitur_core::{Notice, NoticeKey, Notifier, NotifierEvent, SessionId};
 use partitur_notify::linux::DbusNotifier;
-use zbus::blocking::Connection;
-use zbus::blocking::connection::Builder;
+use zbus::connection::Builder;
 use zbus::message::Header;
-use zbus::zvariant::OwnedValue;
+use zbus::{Connection, OwnedVariant, block_on};
 
 const PATH: &str = "/org/freedesktop/Notifications";
 const INTERFACE: &str = "org.freedesktop.Notifications";
@@ -83,7 +82,7 @@ impl Fake {
         summary: String,
         body: String,
         actions: Vec<String>,
-        hints: HashMap<String, OwnedValue>,
+        hints: HashMap<String, OwnedVariant>,
         expire_timeout: i32,
     ) -> zbus::fdo::Result<u32> {
         if self.fail.load(Ordering::SeqCst) {
@@ -194,14 +193,13 @@ impl Bus {
             asked: Arc::clone(&asked),
             next: 0,
         };
-        let service = Builder::address(address.as_str())
-            .expect("the bus address")
-            .name(INTERFACE)
-            .expect("the service name")
-            .serve_at(PATH, fake)
-            .expect("serve the fake")
-            .build()
-            .expect("connect the fake service");
+        let service = block_on(
+            Builder::address(address.as_str())
+                .name(INTERFACE)
+                .serve_at(PATH, fake)
+                .build(),
+        )
+        .expect("connect the fake service");
         Self {
             address,
             calls,
@@ -254,10 +252,12 @@ impl Bus {
         );
     }
 
-    fn emit(&self, member: &str, body: &(impl serde::Serialize + zbus::zvariant::DynamicType)) {
-        self.service
-            .emit_signal(None::<&str>, PATH, INTERFACE, member, body)
-            .expect("emit the signal");
+    fn emit(&self, member: &str, body: &(impl serde::Serialize + zbus::DynamicType)) {
+        block_on(
+            self.service
+                .emit_signal(None::<&str>, PATH, INTERFACE, member, body),
+        )
+        .expect("emit the signal");
     }
 }
 
@@ -579,19 +579,16 @@ fn signals_from_another_sender_are_ignored() {
     notifier.show(notice(&first, "first"));
     notifier.show(notice(&second, "second"));
     bus.settle(&mut notifier, 2);
-    let stranger = Builder::address(bus.address.as_str())
-        .expect("the bus address")
-        .build()
-        .expect("connect a stranger");
-    stranger
-        .emit_signal(
-            None::<&str>,
-            PATH,
-            INTERFACE,
-            "ActionInvoked",
-            &(1_u32, "default"),
-        )
-        .expect("emit the stranger's signal");
+    let stranger =
+        block_on(Builder::address(bus.address.as_str()).build()).expect("connect a stranger");
+    block_on(stranger.emit_signal(
+        None::<&str>,
+        PATH,
+        INTERFACE,
+        "ActionInvoked",
+        &(1_u32, "default"),
+    ))
+    .expect("emit the stranger's signal");
     bus.emit("ActionInvoked", &(2_u32, "default"));
     assert_eq!(next_event(&mut events), clicked(second, None));
 }
@@ -697,11 +694,9 @@ fn dropping_the_notifier_leaves_the_bus() {
     let (mut notifier, _events) = bus.notifier();
     notifier.show(notice(&key(), "first"));
     let name = sender(&bus.wait_for_calls(1)[0]);
-    let daemon = zbus::blocking::fdo::DBusProxy::new(&bus.service).expect("the bus's proxy");
+    let daemon = block_on(zbus::fdo::DBusProxy::new(&bus.service)).expect("the bus's proxy");
     let owned = |name: &str| {
-        daemon
-            .name_has_owner(name.try_into().expect("a bus name"))
-            .expect("ask the bus")
+        block_on(daemon.name_has_owner(name.try_into().expect("a bus name"))).expect("ask the bus")
     };
     assert!(owned(&name));
     drop(notifier);

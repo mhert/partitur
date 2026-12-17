@@ -32,7 +32,7 @@
 //! and no other key reaches the window while it is open.
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use iced::widget::image::Handle;
 use iced::widget::{container, image, responsive, space, stack, svg, text};
@@ -170,8 +170,12 @@ fn prepare(shown: &Shown) -> Result<Prepared, String> {
     match shown {
         Shown::Image(path) => decode(path).map(Prepared::Image),
         Shown::Svg(markup) => {
-            let tree = usvg::Tree::from_data(markup.as_bytes(), &svg_options())
-                .map_err(|error| format!("cannot show the drawing: {error}"))?;
+            let tree = usvg::Tree::from_data(
+                markup.as_bytes(),
+                &usvg::Options::default(),
+                &svg_resolvers(),
+            )
+            .map_err(|error| format!("cannot show the drawing: {error}"))?;
             Ok(Prepared::Svg {
                 markup: tree.to_string(&usvg::WriteOptions::default()).into(),
                 size: Size::new(tree.size().width(), tree.size().height()),
@@ -185,14 +189,15 @@ fn prepare(shown: &Shown) -> Result<Prepared, String> {
 
 /// How an agent's SVG is parsed: with the system's fonts, and with an `<image>` that names
 /// anything but a `data:` URL left out, so that a drawing never makes Partitur read a file.
-fn svg_options() -> usvg::Options<'static> {
-    usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
+fn svg_resolvers() -> usvg::Resolvers<'static> {
+    static FONTS: LazyLock<usvg::FontdbResolver> =
+        LazyLock::new(|| usvg::FontdbResolver::new(fonts));
+    usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
             resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
-            resolve_string: Box::new(|_, _| None),
+            resolve_string: Box::new(|_, _, _| None),
         },
-        fontdb: fonts(),
-        ..usvg::Options::default()
+        font: &*FONTS,
     }
 }
 
@@ -498,7 +503,7 @@ mod tests {
 
     /// `markup` as the viewer shows it, written back from what usvg parsed.
     fn rewritten(markup: &str) -> String {
-        usvg::Tree::from_str(markup, &svg_options())
+        usvg::Tree::from_str(markup, &usvg::Options::default(), &svg_resolvers())
             .unwrap()
             .to_string(&usvg::WriteOptions::default())
     }

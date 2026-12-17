@@ -1,7 +1,8 @@
 //! Notifications over D-Bus, through the desktop's `org.freedesktop.Notifications` service.
 //!
 //! [`DbusNotifier`] queues each command and returns at once. A worker thread, `notify-dbus`,
-//! runs the commands in order on a blocking D-Bus connection it opens at its first command:
+//! runs the commands in order on a D-Bus connection it opens at its first command, each call
+//! driven to its end on the thread with `zbus::block_on`:
 //! showing a notice calls `Notify` as the application `Partitur` with the icon and desktop entry
 //! `mhert.partitur` and one default action, replacing the notification shown for the notice's
 //! key, and withdrawing calls `CloseNotification` for the key's notification, if it has one.
@@ -39,13 +40,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use partitur_core::{Notice, NoticeKey, Notifier, NotifierEvent};
-use zbus::blocking::connection::Builder;
-use zbus::blocking::{Connection, MessageIterator};
+use zbus::connection::Builder;
 use zbus::message::Type;
-use zbus::zvariant::Value;
-use zbus::{MatchRule, Message};
+use zbus::{Connection, MatchRule, Message, MessageStream, Variant, block_on};
 
 use crate::registry::{self, Registry};
 
@@ -192,7 +192,7 @@ fn notify(
         notice.body.clone()
     };
     let actions: &[&str] = &[DEFAULT_ACTION, "Open"];
-    let hints = HashMap::from([("desktop-entry", Value::from(APP_ID))]);
+    let hints = HashMap::from([("desktop-entry", Variant::from(APP_ID))]);
     let body = (
         APP_NAME,
         replaces,
@@ -203,10 +203,10 @@ fn notify(
         hints,
         -1_i32,
     );
-    let id: u32 = connection
-        .call_method(Some(SERVICE), PATH, Some(SERVICE), "Notify", &body)
-        .and_then(|reply| reply.body().deserialize())
-        .map_err(DbusError::Show)?;
+    let id: u32 =
+        block_on(connection.call_method(Some(SERVICE), PATH, Some(SERVICE), "Notify", &body))
+            .and_then(|reply| reply.body().deserialize())
+            .map_err(DbusError::Show)?;
     registry::lock(registry).shown(notice.key, id);
     Ok(())
 }
@@ -214,8 +214,7 @@ fn notify(
 /// Whether the service reads the body as markup: it lists `body-markup` among its
 /// capabilities, or the query failed.
 fn reads_markup(connection: &Connection) -> bool {
-    connection
-        .call_method(Some(SERVICE), PATH, Some(SERVICE), "GetCapabilities", &())
+    block_on(connection.call_method(Some(SERVICE), PATH, Some(SERVICE), "GetCapabilities", &()))
         .and_then(|reply| reply.body().deserialize::<Vec<String>>())
         .map_or(true, |capabilities| {
             capabilities
@@ -240,8 +239,7 @@ fn escaped(text: &str) -> String {
 
 /// Takes away the notification numbered `id`.
 fn close(connection: &Connection, id: u32) -> Result<(), DbusError> {
-    connection
-        .call_method(Some(SERVICE), PATH, Some(SERVICE), "CloseNotification", &id)
+    block_on(connection.call_method(Some(SERVICE), PATH, Some(SERVICE), "CloseNotification", &id))
         .map(drop)
         .map_err(DbusError::Withdraw)
 }
@@ -266,24 +264,23 @@ impl Link {
             Some(address) => Builder::address(address),
             None => Builder::session(),
         };
-        let connection = builder
-            .and_then(|builder| builder.method_timeout(CALL_LIMIT).build())
-            .map_err(DbusError::Connect)?;
+        let connection =
+            block_on(builder.method_timeout(CALL_LIMIT).build()).map_err(DbusError::Connect)?;
         let markup = reads_markup(&connection);
         let rule = MatchRule::builder()
             .msg_type(Type::Signal)
             .sender(SERVICE)
-            .and_then(|rule| rule.interface(SERVICE))
-            .and_then(|rule| rule.path(PATH))
-            .map(zbus::match_rule::Builder::build)
+            .interface(SERVICE)
+            .path(PATH)
+            .build()
             .map_err(DbusError::Connect)?;
-        let messages =
-            MessageIterator::for_match_rule(rule, &connection, None).map_err(DbusError::Connect)?;
+        let messages = block_on(MessageStream::for_match_rule(rule, &connection, None))
+            .map_err(DbusError::Connect)?;
         let registry = Arc::clone(registry);
         let events = events.clone();
         let signals = thread::Builder::new()
             .name("notify-dbus-signals".to_owned())
-            .spawn(move || read_signals(messages, &registry, &events))
+            .spawn(move || block_on(read_signals(messages, &registry, &events)))
             .map_err(DbusError::Spawn)?;
         Ok(Self {
             connection,
@@ -295,19 +292,20 @@ impl Link {
     /// Closes the connection, which ends its signal stream, and waits for the signal thread.
     fn close(self) {
         // A connection that broke already needs no closing.
-        let _ = self.connection.close();
+        let _ = block_on(self.connection.close());
         let _ = self.signals.join();
     }
 }
 
 /// Reads the service's signals until the connection closes.
-fn read_signals(
-    messages: MessageIterator,
+async fn read_signals(
+    messages: MessageStream,
     registry: &Mutex<Registry>,
     events: &UnboundedSender<NotifierEvent>,
 ) {
     let mut tokens = HashMap::new();
-    for message in messages.flatten() {
+    let mut messages = std::pin::pin!(messages.filter_map(|message| async move { message.ok() }));
+    while let Some(message) = messages.next().await {
         if let Some(event) = signal(&message, registry, &mut tokens) {
             let _ = events.unbounded_send(event);
         }

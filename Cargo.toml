@@ -52,9 +52,9 @@ serde_json = "1"
 schemars = { version = "1", default-features = false, features = ["derive", "std"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 semver = "1"
-base64 = "0.22"
+base64 = "0.23"
 url = "2.5.8"
-toml = "0.9"
+toml = "1"
 toml_edit = "0.25"
 directories = "6"
 futures = { version = "0.3", default-features = false }
@@ -67,12 +67,12 @@ agent-client-protocol = { version = "=5.4.0", features = ["process", "unstable_p
 agent-client-protocol-schema = { version = "=1.19.0", default-features = false }
 iced = { version = "0.14", features = ["markdown", "highlighter", "lazy", "image", "svg", "advanced", "tokio"] }
 iced_test = "0.14"
-usvg = "0.45"
-rfd = "0.15"
+usvg = "0.51"
+rfd = "0.18"
 arboard = { version = "3.7", features = ["wayland-data-control"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 open = "5"
-jiff = "0.2"
+jiff = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"

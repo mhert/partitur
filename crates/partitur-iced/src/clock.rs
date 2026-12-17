@@ -19,7 +19,10 @@ pub(crate) fn clock_time_in(seconds: u64, zone: &TimeZone) -> String {
     else {
         return UNKNOWN.to_owned();
     };
-    moment.to_zoned(zone.clone()).strftime("%H:%M").to_string()
+    moment
+        .to_zoned_datetime(zone.clone())
+        .strftime("%H:%M")
+        .to_string()
 }
 
 /// The moment `seconds` after the Unix epoch as `HH:MM` in the user's local time zone.
