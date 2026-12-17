@@ -3877,7 +3877,7 @@ dependencies = [
 
 [[package]]
 name = "partitur"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3908,7 +3908,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-backend-acp"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "agent-client-protocol",
  "agent-client-protocol-schema",
@@ -3927,7 +3927,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-cef"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "cef",
  "futures",
@@ -3946,7 +3946,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-config"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "directories",
  "futures",
@@ -3965,7 +3965,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "base64 0.22.1",
  "jiff",
@@ -3983,7 +3983,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-git"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "futures",
  "partitur-core",
@@ -3994,7 +3994,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-iced"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "arboard",
  "futures",
@@ -4017,7 +4017,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-mcp"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "axum",
  "futures",
@@ -4033,7 +4033,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-notify"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "futures",
  "partitur-core",
@@ -4049,7 +4049,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-notify-mac"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "block2 0.6.2",
  "objc2 0.6.5",
@@ -4060,7 +4060,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-process"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "dunce",
  "tempfile",
@@ -4068,7 +4068,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-store"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "futures",
  "image",
@@ -4087,7 +4087,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-update"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "futures",
  "partitur-core",
@@ -4100,7 +4100,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-widget-engine"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "partitur-cef",
  "partitur-widgets",
@@ -4110,7 +4110,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-widget-host"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "partitur-widget-host",
  "serde_json",
@@ -4119,7 +4119,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-widgets"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "futures",
  "partitur-process",
@@ -4135,7 +4135,7 @@ dependencies = [
 
 [[package]]
 name = "partitur-workflow"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "serde",
  "serde_json",
