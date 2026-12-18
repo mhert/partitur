@@ -73,7 +73,9 @@ pub use backend::{
 };
 pub use child_settings::{ChildSettings, ConfigOutcome, ConfiguredChild, ProposedSettings};
 pub use clock::Clock;
-pub use command_check::{AllowedCommands, CheckModel, passes};
+pub use command_check::{
+    AllowedCommands, CheckFacts, CheckModel, CommandVerdict, check_prompt, passes, read_answer,
+};
 pub use config_file::{
     AppliedConfig, BackendEntry, ConfigEdit, ConfigEvent, ConfigFile, ConfigFileError,
     ConfigProblem, ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, NoConfigFile,

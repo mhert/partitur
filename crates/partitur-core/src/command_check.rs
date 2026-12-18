@@ -5,16 +5,20 @@
 //! The rule of both parts is that doubt refuses. A command the lexer cannot read completely, or
 //! one the table does not know, is not allowed here; it only goes on to a later check or to the
 //! user, so a refusal costs a question while a wrong allowance could change code.
+mod answer;
 mod lex;
 mod pattern;
+mod prompt;
 mod table;
 #[cfg(test)]
 mod tests;
 
+pub use answer::{CommandVerdict, read_answer};
 #[cfg(test)]
 pub(crate) use lex::pattern_words;
 pub(crate) use lex::simple_commands;
 pub use pattern::AllowedCommands;
+pub use prompt::{CheckFacts, check_prompt};
 pub(crate) use table::built_in;
 
 use crate::settings::SettingError;
