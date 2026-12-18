@@ -49,11 +49,26 @@ fn file(args: &[&str]) -> bool {
         .any(|a| short_cluster(a, &['C']) || long_option(a, "compile"))
 }
 
-/// `tree -o` writes its listing to a file.
+/// `tree` has options that write files (`-o`, `-R`, `-H`) or read a list (`--fromfile`), so
+/// only a short list of its display options passes, and the value words of `-L`, `-I`, `-P`.
 fn tree(args: &[&str]) -> bool {
-    !args
-        .iter()
-        .any(|a| short_cluster(a, &['o']) || a.starts_with("--o"))
+    let mut rest = args;
+    while let [word, tail @ ..] = rest {
+        rest = tail;
+        match *word {
+            "-L" | "-I" | "-P" => {
+                let [_value, tail @ ..] = rest else {
+                    return false;
+                };
+                rest = tail;
+            }
+            "-a" | "-d" | "-f" | "-i" | "-s" | "-h" | "-D" | "-C" | "-n" | "--dirsfirst"
+            | "--noreport" | "--gitignore" => {}
+            w if w.starts_with('-') => return false,
+            _ => {}
+        }
+    }
+    true
 }
 
 /// `rg --pre` and `--hostname-bin` run a program.
@@ -79,27 +94,34 @@ fn fd(args: &[&str]) -> bool {
     })
 }
 
-/// `sort -o` writes a file and `--compress-program` runs a program.
+/// `sort -o` writes a file, `--compress-program` runs a program and `-T` chooses where it
+/// writes temporary files.
 fn sort(args: &[&str]) -> bool {
     !args.iter().any(|a| {
-        short_cluster(a, &['o']) || long_option(a, "output") || long_option(a, "compress-program")
+        short_cluster(a, &['o', 'T'])
+            || long_option(a, "output")
+            || long_option(a, "compress-program")
+            || long_option(a, "temporary-directory")
     })
 }
 
 /// `uniq` reads an input file and writes to a second file argument, so one file at most.
 fn uniq(args: &[&str]) -> bool {
-    !args.contains(&"--") && args.iter().filter(|a| !a.starts_with('-')).count() <= 1
+    !args.contains(&"--")
+        && args
+            .iter()
+            .filter(|a| !a.starts_with('-') || **a == "-")
+            .count()
+            <= 1
 }
 
-/// The words of a git command after its leading `--no-pager` and `-C <path>`, with the
-/// subcommand first; any other option before it ends up as an unknown subcommand.
+/// The words of a git command after its leading `--no-pager`, subcommand first. `-C <path>`
+/// is not skipped: it could run a repository planted elsewhere with its configured programs.
 fn git_subcommand<'a>(mut rest: &'a [&'a str]) -> &'a [&'a str] {
-    loop {
-        match rest {
-            ["--no-pager", tail @ ..] | ["-C", _, tail @ ..] => rest = tail,
-            _ => return rest,
-        }
+    while let ["--no-pager", tail @ ..] = rest {
+        rest = tail;
     }
+    rest
 }
 
 fn git(args: &[&str]) -> bool {

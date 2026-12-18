@@ -10,6 +10,8 @@
 //!
 //! The same scanner reads the user's patterns in a mode where `*` is also a word character.
 
+use std::str::Chars;
+
 /// What the scanner counts as a plain word character besides the fixed set.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -41,10 +43,10 @@ fn is_blank(c: char) -> bool {
     c == ' ' || c == '\t'
 }
 
-/// The scanner's state: the characters, the position and the words read so far.
-struct Scanner {
-    chars: Vec<char>,
-    pos: usize,
+/// The scanner's state: the characters still to read and the words read so far. Every step of
+/// the scan takes characters off the front, so it always ends.
+struct Scanner<'a> {
+    chars: Chars<'a>,
     parts: Vec<Vec<String>>,
     current: Vec<String>,
     word: String,
@@ -54,9 +56,16 @@ struct Scanner {
     quoted: bool,
 }
 
-impl Scanner {
-    fn peek(&self, ahead: usize) -> Option<char> {
-        self.chars.get(self.pos + ahead).copied()
+impl Scanner<'_> {
+    /// Takes `prefix` off the front when the rest starts with it.
+    fn eat(&mut self, prefix: &str) -> bool {
+        match self.chars.as_str().strip_prefix(prefix) {
+            Some(rest) => {
+                self.chars = rest.chars();
+                true
+            }
+            None => false,
+        }
     }
 
     fn flush(&mut self) {
@@ -78,18 +87,19 @@ impl Scanner {
         Some(())
     }
 
-    /// True when the character at `pos` ends a word and so may follow a redirection.
+    /// True when the rest is empty or starts with what ends a word, so a redirection may end.
     fn at_boundary(&self) -> bool {
-        self.peek(0)
+        self.chars
+            .as_str()
+            .chars()
+            .next()
             .is_none_or(|c| is_blank(c) || matches!(c, ';' | '|' | '&'))
     }
 
-    /// Reads the quoted string that starts at `pos` and appends it to the word.
+    /// Reads the quoted string whose opening `quote` was just taken and appends it to the word.
     fn quoted_string(&mut self, quote: char) -> Option<()> {
-        let start = self.pos + 1;
-        let mut end = start;
         loop {
-            let c = *self.chars.get(end)?;
+            let c = self.chars.next()?;
             if c == quote {
                 break;
             }
@@ -97,9 +107,7 @@ impl Scanner {
                 return None;
             }
             self.word.push(c);
-            end += 1;
         }
-        self.pos = end + 1;
         self.started = true;
         self.quoted = true;
         Some(())
@@ -107,93 +115,64 @@ impl Scanner {
 
     /// Reads `/dev/null` (after blanks) and the end of the word after it.
     fn dev_null(&mut self) -> Option<()> {
-        while self.peek(0).is_some_and(is_blank) {
-            self.pos += 1;
-        }
-        for expected in "/dev/null".chars() {
-            if self.peek(0)? != expected {
-                return None;
-            }
-            self.pos += 1;
-        }
-        self.at_boundary().then_some(())
+        self.chars = self.chars.as_str().trim_start_matches(is_blank).chars();
+        (self.eat("/dev/null") && self.at_boundary()).then_some(())
     }
 
-    /// Reads a `>` redirection; the `>` is at `pos`.
+    /// Reads a `>` redirection whose `>` was just taken.
     fn redirect(&mut self) -> Option<()> {
-        let fd_two = if self.started {
+        let fd_two = self.started;
+        if fd_two {
             if self.word != "2" || self.quoted {
                 return None;
             }
             self.word.clear();
             self.started = false;
-            true
-        } else {
-            false
-        };
-        self.pos += 1;
-        if fd_two && self.peek(0) == Some('&') {
-            if self.peek(1) != Some('1') {
-                return None;
-            }
-            self.pos += 2;
+        }
+        if fd_two && self.eat("&1") {
             return self.at_boundary().then_some(());
         }
         self.dev_null()
     }
 
-    /// Reads what starts with `&`: `&&` or `&>/dev/null`; a lone `&` is refused.
+    /// Reads what follows an `&`: `&&` or `&>/dev/null`; a lone `&` is refused.
     fn ampersand(&mut self) -> Option<()> {
-        match self.peek(1) {
-            Some('&') => {
-                self.flush();
-                self.pos += 2;
-                self.end_part()
+        if self.eat("&") {
+            self.end_part()
+        } else if self.eat(">") {
+            if self.started {
+                return None;
             }
-            Some('>') => {
-                if self.started {
-                    return None;
-                }
-                self.pos += 2;
-                self.dev_null()
-            }
-            _ => None,
+            self.dev_null()
+        } else {
+            None
         }
     }
 }
 
 fn lex(input: &str, mode: Mode) -> Option<Vec<Vec<String>>> {
     let mut s = Scanner {
-        chars: input.chars().collect(),
-        pos: 0,
+        chars: input.chars(),
         parts: Vec::new(),
         current: Vec::new(),
         word: String::new(),
         started: false,
         quoted: false,
     };
-    while let Some(c) = s.peek(0) {
+    while let Some(c) = s.chars.next() {
         match c {
-            c if is_blank(c) => {
-                s.flush();
-                s.pos += 1;
-            }
+            c if is_blank(c) => s.flush(),
             '\'' | '"' => s.quoted_string(c)?,
             '|' => {
-                s.flush();
-                s.pos += if s.peek(1) == Some('|') { 2 } else { 1 };
+                s.eat("|");
                 s.end_part()?;
             }
-            ';' => {
-                s.pos += 1;
-                s.end_part()?;
-            }
+            ';' => s.end_part()?,
             '&' => s.ampersand()?,
             '>' => s.redirect()?,
             c if is_word_char(c, mode) => {
                 s.word.push(c);
                 s.started = true;
-                s.pos += 1;
             }
             _ => return None,
         }
