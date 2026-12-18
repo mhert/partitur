@@ -94,6 +94,20 @@ fn every_setting_is_written_under_its_key() {
         "worktree_path = \"~/w/{branch}\"\n"
     );
     assert_eq!(
+        edit(
+            "",
+            &ConfigEdit::CommandCheckModel(Some("claude-main/haiku".into()))
+        ),
+        "command_check_model = \"claude-main/haiku\"\n"
+    );
+    assert_eq!(
+        edit(
+            "command_check_model = \"a/b\"\n",
+            &ConfigEdit::CommandCheckModel(None)
+        ),
+        ""
+    );
+    assert_eq!(
         edit("", &ConfigEdit::UpdateCheck(false)),
         "update_check = false\n"
     );

@@ -44,6 +44,7 @@ fn values() -> ConfigValues {
         worktree_path: None,
         link_opener: None,
         file_opener: None,
+        command_check_model: None,
         notify: None,
         update_check: true,
         default: None,

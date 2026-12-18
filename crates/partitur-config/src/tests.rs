@@ -94,6 +94,7 @@ fn config_of(entries: &[(&str, BackendConfig)]) -> Config {
         worktree_path: None,
         link_opener: None,
         file_opener: None,
+        command_check_model: None,
         notify: None,
         allowed_commands: None,
         window_frame: None,
@@ -1765,5 +1766,47 @@ fn a_bad_global_pattern_stops_the_start() {
         &error,
         ConfigError::Setting { path: p, key: "allowed_commands", source: SettingError::CommandPattern(entry) }
             if *p == path && entry == "a; b"
+    ));
+}
+
+#[test]
+fn a_global_check_model_is_read() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        "command_check_model = \"claude-main/haiku\"\n[backends.a]\ncommand=\"x\"",
+    )
+    .unwrap();
+    let config = Config::load(&path).unwrap();
+
+    let layer = global_settings(&config, &path).unwrap();
+
+    let model = layer.command_check_model().unwrap();
+    assert_eq!(
+        (model.backend.as_str(), model.model.as_str()),
+        ("claude-main", "haiku")
+    );
+    let layer = global_settings(&Config::builtin(), Path::new("config.toml")).unwrap();
+    assert_eq!(layer.command_check_model(), None);
+}
+
+#[test]
+fn a_malformed_global_check_model_stops_the_start() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        "command_check_model = \"haiku\"\n[backends.a]\ncommand=\"x\"",
+    )
+    .unwrap();
+    let config = Config::load(&path).unwrap();
+
+    let error = global_settings(&config, &path).unwrap_err();
+
+    assert!(matches!(
+        &error,
+        ConfigError::Setting { path: p, key: "command_check_model", source: SettingError::CheckModel(value) }
+            if *p == path && value == "haiku"
     ));
 }

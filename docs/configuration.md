@@ -486,6 +486,7 @@ error.
 | `link_opener`   | global, project, repository | the system's default handler        |
 | `file_opener`   | global, project, repository | the system's default handler        |
 | `notify`        | global, project, repository | every event                         |
+| `command_check_model` | global, project       | none: you are asked                 |
 | `backends`      | project                     | every backend                       |
 | `models`        | project                     | every model                         |
 
@@ -530,6 +531,11 @@ that adds a worktree for an existing branch; a branch's existing worktree keeps 
   never closed are errors.
 - It is resolved like `link_opener`: repository, then project, then `config.toml`, read when
   Partitur started or the project was first opened.
+
+`command_check_model` names the model that judges the commands of an orchestrator that no list
+allows, written `<backend>/<model>` (for example `claude-main/haiku`). The project's value
+replaces the global one. Unset, you are asked instead. A value that is not `<backend>/<model>`
+is an error. The Settings dialog has a field for it under General and on the project's page.
 
 `backends` lists the backends of `config.toml` (by id or name) that an agent may suggest for a
 proposed session and that the proposal's card offers. It restricts proposals only, not the

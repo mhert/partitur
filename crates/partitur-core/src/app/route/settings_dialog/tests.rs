@@ -22,7 +22,7 @@ use crate::file_opener::FileOpenerError;
 use crate::ids::{BackendId, BackendInfo};
 use crate::notify_event::NotifyEvent;
 use crate::session::Scope;
-use crate::settings::{Level, SettingsLayer};
+use crate::settings::{Level, SettingError, SettingsLayer};
 use crate::store::Store;
 use crate::testing::{ConfigCall, MemoryStore, RecordingUpdates, ScriptedConfigFile};
 use crate::worktree_path::PatternError;
@@ -44,6 +44,7 @@ fn values() -> ConfigValues {
         worktree_path: None,
         link_opener: None,
         file_opener: None,
+        command_check_model: None,
         notify: None,
         update_check: true,
         default: None,
@@ -71,6 +72,7 @@ fn applied(values: &ConfigValues) -> AppliedConfig {
         ("worktree_path", &values.worktree_path),
         ("link_opener", &values.link_opener),
         ("file_opener", &values.file_opener),
+        ("command_check_model", &values.command_check_model),
     ] {
         if let Some(value) = value {
             global.set(Level::Global, key, value).unwrap();
@@ -502,6 +504,83 @@ fn a_file_opener_is_written_and_emptied_like_a_link_opener() {
 
     assert_eq!(dialog.writes().len(), 2);
     assert_eq!(dialog.shown().draft(SettingField::FileOpener), None);
+}
+
+#[test]
+fn a_check_model_is_written_and_emptied_like_a_link_opener() {
+    let mut dialog = opened(snapshot(3, values()));
+
+    dialog.type_in(SettingField::CommandCheckModel, "claude-main/haiku");
+
+    let (_, edit, expected) = dialog.written();
+    assert_eq!(
+        edit,
+        ConfigEdit::CommandCheckModel(Some("claude-main/haiku".into()))
+    );
+    assert_eq!(expected, Fingerprint(3));
+    assert_eq!(dialog.shown().unsaved(), 1);
+
+    let written = ConfigValues {
+        command_check_model: Some("claude-main/haiku".into()),
+        ..values()
+    };
+    dialog.answer_written(snapshot(4, written));
+
+    assert_eq!(dialog.shown().draft(SettingField::CommandCheckModel), None);
+    assert_eq!(dialog.shown().unsaved(), 0);
+    assert_eq!(
+        dialog
+            .fixture
+            .app
+            .settings
+            .global()
+            .layer
+            .command_check_model()
+            .unwrap()
+            .to_string(),
+        "claude-main/haiku"
+    );
+
+    dialog.type_in(SettingField::CommandCheckModel, "  ");
+
+    let (_, edit, expected) = dialog.written();
+    assert_eq!(edit, ConfigEdit::CommandCheckModel(None));
+    assert_eq!(expected, Fingerprint(4));
+    dialog.answer_written(snapshot(5, values()));
+
+    dialog.type_in(SettingField::CommandCheckModel, "  ");
+
+    assert_eq!(dialog.writes().len(), 2);
+    assert_eq!(dialog.shown().draft(SettingField::CommandCheckModel), None);
+}
+
+#[test]
+fn a_malformed_check_model_is_refused_in_the_dialog() {
+    let mut dialog = opened(snapshot(1, values()));
+
+    dialog.type_in(SettingField::CommandCheckModel, "haiku");
+
+    let reason = SettingError::CheckModel("haiku".into()).to_string();
+    assert_eq!(
+        dialog.shown().draft(SettingField::CommandCheckModel),
+        Some(&draft("haiku", Some(&reason)))
+    );
+    assert!(dialog.writes().is_empty());
+    assert_eq!(dialog.shown().unsaved(), 1);
+
+    dialog.type_in(SettingField::CommandCheckModel, "claude-main/");
+
+    assert_eq!(
+        dialog
+            .shown()
+            .draft(SettingField::CommandCheckModel)
+            .and_then(|draft| draft.error.as_deref()),
+        Some("command_check_model \"claude-main/\" must be <backend>/<model>")
+    );
+
+    dialog.type_in(SettingField::CommandCheckModel, "claude-main/haiku");
+
+    assert_eq!(dialog.writes().len(), 1);
 }
 
 #[test]

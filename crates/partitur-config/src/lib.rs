@@ -92,6 +92,14 @@
 //! allowed_commands = ["jira issue move *"]
 //! ```
 //!
+//! A top-level `command_check_model`, `"<backend>/<model>"`, names the model that judges the
+//! commands of an orchestrator that no list allows; a value that is not that makes the file
+//! invalid:
+//!
+//! ```toml
+//! command_check_model = "claude-main/haiku"
+//! ```
+//!
 //! A top-level `window_frame` from an older version is ignored with a warning; the window
 //! always uses Partitur's own frame.
 //!

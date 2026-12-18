@@ -41,6 +41,13 @@ pub fn apply_edit(text: &str, edit: &ConfigEdit) -> Result<String, EditError> {
         ConfigEdit::FileOpener(opener) => {
             set_top(&mut doc, "file_opener", opener.as_deref().map(Value::from));
         }
+        ConfigEdit::CommandCheckModel(model) => {
+            set_top(
+                &mut doc,
+                "command_check_model",
+                model.as_deref().map(Value::from),
+            );
+        }
         ConfigEdit::Notify(events) => {
             set_top(&mut doc, "notify", events.as_deref().map(strings));
         }

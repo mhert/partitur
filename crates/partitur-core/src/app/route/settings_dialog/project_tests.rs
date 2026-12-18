@@ -46,6 +46,7 @@ fn layer_of(level: Level, values: &LayerValues) -> SettingsLayer {
         ("worktree_path", &values.worktree_path),
         ("link_opener", &values.link_opener),
         ("file_opener", &values.file_opener),
+        ("command_check_model", &values.command_check_model),
     ] {
         if let Some(value) = value {
             layer.set(level, key, value).unwrap();
@@ -491,6 +492,60 @@ fn an_emptied_field_removes_the_key() {
             text(Scope::Project, SettingField::LinkOpener, None),
             Fingerprint(1)
         )]
+    );
+}
+
+#[test]
+fn a_project_check_model_is_written_to_the_project_section() {
+    let mut pages = opened_on(ProjectValues::default());
+
+    pages.set(
+        &Scope::Project,
+        SettingField::CommandCheckModel,
+        "claude-main/haiku",
+    );
+
+    assert_eq!(
+        pages.writes(),
+        [(
+            text(
+                Scope::Project,
+                SettingField::CommandCheckModel,
+                Some("claude-main/haiku")
+            ),
+            Fingerprint(1)
+        )]
+    );
+    assert!(pages.editable(&Scope::Project, ProjectKey::CommandCheckModel));
+    assert!(!pages.editable(&api(), ProjectKey::CommandCheckModel));
+    let written = at_project(LayerValues {
+        command_check_model: Some("claude-main/haiku".into()),
+        ..LayerValues::default()
+    });
+    pages.answer_written(snapshot(&pages.project.clone(), 2, written.clone()));
+    assert_eq!(pages.page().values(), Some(&written));
+    assert_eq!(
+        pages
+            .page()
+            .draft(&Scope::Project, SettingField::CommandCheckModel),
+        None
+    );
+    assert_eq!(pages.kept(), Some(Ok(settings_of(&written))));
+}
+
+#[test]
+fn a_malformed_project_check_model_is_refused_in_the_page() {
+    let mut pages = opened_on(ProjectValues::default());
+
+    pages.set(&Scope::Project, SettingField::CommandCheckModel, "haiku");
+
+    assert!(pages.writes().is_empty());
+    assert_eq!(
+        pages
+            .page()
+            .draft(&Scope::Project, SettingField::CommandCheckModel)
+            .and_then(|draft| draft.error.as_deref()),
+        Some("command_check_model \"haiku\" must be <backend>/<model>")
     );
 }
 

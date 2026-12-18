@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
-use crate::command_check::AllowedCommands;
+use crate::command_check::{AllowedCommands, CheckModel};
 use crate::file_opener::{FileOpener, FileOpenerError};
 use crate::ids::RepositoryId;
 use crate::link_opener::{LinkOpener, LinkOpenerError};
@@ -80,6 +80,9 @@ pub enum SettingError {
     /// An entry of `allowed_commands` is not a command pattern.
     #[error("allowed_commands entry \"{0}\" is not a command pattern")]
     CommandPattern(String),
+    /// The value of `command_check_model` is not `<backend>/<model>`.
+    #[error("command_check_model \"{0}\" must be <backend>/<model>")]
+    CheckModel(String),
 }
 
 /// Stores a setting's value in a layer.
@@ -134,7 +137,15 @@ const KEYS: &[(&str, &[Level], Kind)] = &[
         "allowed_commands",
         &[Level::Global, Level::Project],
         Kind::List(|layer, values| {
-            layer.allowed_commands = Some(AllowedCommands::parse(values)?);
+            layer.allowed_commands = Some(Box::new(AllowedCommands::parse(values)?));
+            Ok(())
+        }),
+    ),
+    (
+        "command_check_model",
+        &[Level::Global, Level::Project],
+        Kind::Text(|layer, value| {
+            layer.command_check_model = Some(Box::new(CheckModel::parse(value)?));
             Ok(())
         }),
     ),
@@ -173,7 +184,9 @@ pub struct SettingsLayer {
     notify: Option<NotifyEvents>,
     backends: Option<Vec<String>>,
     models: Option<Vec<String>>,
-    allowed_commands: Option<AllowedCommands>,
+    // Boxed to keep a layer, and what holds one, small.
+    allowed_commands: Option<Box<AllowedCommands>>,
+    command_check_model: Option<Box<CheckModel>>,
 }
 
 impl SettingsLayer {
@@ -253,7 +266,12 @@ impl SettingsLayer {
 
     /// The command patterns an orchestrator may run, if this layer sets any.
     pub fn allowed_commands(&self) -> Option<&AllowedCommands> {
-        self.allowed_commands.as_ref()
+        self.allowed_commands.as_deref()
+    }
+
+    /// The model that judges an orchestrator's commands, if this layer sets one.
+    pub fn command_check_model(&self) -> Option<&CheckModel> {
+        self.command_check_model.as_deref()
     }
 
     /// The backends a proposal may name, as written, if this layer sets any.
@@ -338,6 +356,15 @@ impl ProjectSettings {
             .or_else(|| global.allowed_commands())
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// The model that judges this project's orchestrator commands: the project's when it sets
+    /// one, else `global`'s, else none (the user is asked).
+    pub fn command_check_model(&self, global: &SettingsLayer) -> Option<CheckModel> {
+        self.project
+            .command_check_model()
+            .or_else(|| global.command_check_model())
+            .cloned()
     }
 
     /// The command links are opened with for a session at `repository`'s level, or at the
@@ -482,6 +509,75 @@ mod tests {
             none.allowed_commands(&SettingsLayer::default()),
             AllowedCommands::default()
         );
+    }
+
+    fn check_model_layer(level: Level, value: &str) -> SettingsLayer {
+        let mut layer = SettingsLayer::default();
+        layer.set(level, "command_check_model", value).unwrap();
+        layer
+    }
+
+    #[test]
+    fn a_check_model_is_backend_slash_model() {
+        assert_eq!(
+            CheckModel::parse("claude-main/haiku"),
+            Ok(CheckModel {
+                backend: "claude-main".into(),
+                model: "haiku".into()
+            })
+        );
+        assert_eq!(CheckModel::parse("a/b/c").unwrap().model, "b/c");
+        assert_eq!(CheckModel::parse("a/b").unwrap().to_string(), "a/b");
+        for bad in ["haiku", "/haiku", "claude-main/", ""] {
+            assert_eq!(
+                CheckModel::parse(bad),
+                Err(SettingError::CheckModel(bad.into()))
+            );
+        }
+        assert_eq!(
+            SettingError::CheckModel("x".into()).to_string(),
+            "command_check_model \"x\" must be <backend>/<model>"
+        );
+        let mut layer = SettingsLayer::default();
+        for level in [Level::Global, Level::Project] {
+            assert!(layer.set(level, "command_check_model", "a/b").is_ok());
+        }
+        for level in [Level::Repository, Level::Folder] {
+            assert_eq!(
+                layer.set(level, "command_check_model", "a/b"),
+                Err(SettingError::NotAtLevel {
+                    key: "command_check_model".into(),
+                    level
+                })
+            );
+        }
+        assert_eq!(
+            layer.set(Level::Global, "command_check_model", "x"),
+            Err(SettingError::CheckModel("x".into()))
+        );
+        assert_eq!(
+            layer.set_list(Level::Global, "command_check_model", &[]),
+            Err(SettingError::NotAString("command_check_model".into()))
+        );
+        assert_eq!(SettingsLayer::default().command_check_model(), None);
+        assert_eq!(layer.command_check_model().unwrap().backend, "a");
+    }
+
+    #[test]
+    fn the_project_check_model_replaces_the_global_one() {
+        let global = check_model_layer(Level::Global, "g/m");
+        let project = ProjectSettings {
+            project: check_model_layer(Level::Project, "p/m"),
+            ..ProjectSettings::default()
+        };
+        let none = ProjectSettings::default();
+        let backend = |model: Option<CheckModel>| model.map(|m| m.backend);
+        assert_eq!(
+            backend(project.command_check_model(&global)),
+            Some("p".into())
+        );
+        assert_eq!(backend(none.command_check_model(&global)), Some("g".into()));
+        assert_eq!(none.command_check_model(&SettingsLayer::default()), None);
     }
 
     fn layer_with(pattern: &str) -> SettingsLayer {

@@ -101,6 +101,8 @@ pub enum ConfigEdit {
     LinkOpener(Option<String>),
     /// Sets the file opener command, or removes the key for `None`.
     FileOpener(Option<String>),
+    /// Sets the model that judges an orchestrator's commands, or removes the key for `None`.
+    CommandCheckModel(Option<String>),
     /// Sets the notification events: `None` removes the key, `Some` of an empty list writes
     /// an empty list.
     Notify(Option<Vec<String>>),
@@ -130,6 +132,8 @@ pub struct ConfigValues {
     pub link_opener: Option<String>,
     /// The file opener command, when the file sets one.
     pub file_opener: Option<String>,
+    /// The command check model, `<backend>/<model>`, when the file sets one.
+    pub command_check_model: Option<String>,
     /// The notification events, when the file sets them.
     pub notify: Option<Vec<String>>,
     /// Whether Partitur checks for updates.
@@ -158,7 +162,7 @@ pub struct AppliedConfig {
 /// Where in `config.toml` a [`ConfigProblem`] lies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProblemAt {
-    /// A setting: `"worktree_path"`, `"link_opener"`, `"file_opener"` or `"notify"`.
+    /// A setting: `"worktree_path"`, `"link_opener"`, `"file_opener"`, `"notify"`, `"allowed_commands"` or `"command_check_model"`.
     Setting(&'static str),
     /// The backends: none defined, an unknown default or a missing one.
     Backends,

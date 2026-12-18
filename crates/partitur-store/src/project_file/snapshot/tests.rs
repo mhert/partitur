@@ -41,7 +41,7 @@ fn a_missing_file_falls_back_everywhere() {
 
 #[test]
 fn a_valid_file_gives_values_and_settings() {
-    let text = "[project]\nlink_opener = \"a\"\nbackends = [\"claude\"]\nmodels = [\"claude/opus\"]\n\
+    let text = "[project]\nlink_opener = \"a\"\ncommand_check_model = \"claude/haiku\"\nbackends = [\"claude\"]\nmodels = [\"claude/opus\"]\n\
                 [repository.api]\nnotify = [\"done\"]\nfile_opener = \"code\"\n\
                 worktree_path = \"w\"\n";
 
@@ -49,6 +49,10 @@ fn a_valid_file_gives_values_and_settings() {
 
     assert_eq!(snap.fingerprint, fingerprint(Some(text.as_bytes())));
     assert_eq!(snap.values.project.link_opener.as_deref(), Some("a"));
+    assert_eq!(
+        snap.values.project.command_check_model.as_deref(),
+        Some("claude/haiku")
+    );
     assert_eq!(
         snap.values.project.backends,
         Some(vec!["claude".to_owned()])
@@ -116,6 +120,33 @@ fn backends_in_a_repository_and_unknown_keys_are_file_problems() {
         problem_of("[project]\ncolour = \"red\"\n").at,
         ProjectProblemAt::File
     );
+}
+
+#[test]
+fn a_malformed_check_model_is_a_problem_at_it_and_a_repository_has_none() {
+    let problem = problem_of("[project]\ncommand_check_model = \"haiku\"\n");
+    assert_eq!(
+        problem.at,
+        ProjectProblemAt::Setting {
+            scope: Scope::Project,
+            key: ProjectKey::CommandCheckModel,
+        }
+    );
+    let snap = project_snapshot(
+        &ProjectId::new(),
+        &path(),
+        Some("[repository.api]\ncommand_check_model = \"a/b\"\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        snap.values
+            .repositories
+            .get("api")
+            .unwrap()
+            .command_check_model,
+        None
+    );
+    assert!(snap.applied.is_err());
 }
 
 #[test]

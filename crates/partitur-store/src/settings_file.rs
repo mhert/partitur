@@ -54,6 +54,10 @@ pub const SETTINGS_TEMPLATE: &str = r#"# Settings for this project. They overrid
 # last word matches any remaining words and a * inside a word any run of characters. A
 # list replaces the one of config.toml. It can only be set in [project].
 #
+# command_check_model names the model that judges an orchestrator's commands that no list
+# allows, as "<backend>/<model>"; without one the user is asked. It overrides config.toml's
+# and can only be set in [project].
+#
 # backends and models restrict what an agent may suggest for a proposed session and what its
 # proposal card offers. backends lists backends of config.toml by name; models lists
 # "<backend>/<model>" entries, and a backend named there offers only those models. When
@@ -65,6 +69,7 @@ pub const SETTINGS_TEMPLATE: &str = r#"# Settings for this project. They overrid
 # file_opener = "code -g {path}:{line}"
 # notify = ["permission", "question", "gate", "proposal"]
 # allowed_commands = ["jira issue move *"]
+# command_check_model = "claude-main/haiku"
 # backends = ["claude-work"]
 # models = ["claude-work/opus", "claude-work/sonnet"]
 #

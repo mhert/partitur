@@ -1602,6 +1602,7 @@ mod tests {
             worktree_path: Some("../{name}".into()),
             link_opener: None,
             file_opener: None,
+            command_check_model: None,
             notify: None,
             update_check: false,
             default: None,

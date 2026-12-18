@@ -37,10 +37,11 @@ use crate::theme::Tokens;
 use crate::{style, theme};
 
 /// The text settings a page shows, in their order.
-const FIELDS: [SettingField; 3] = [
+const FIELDS: [SettingField; 4] = [
     SettingField::WorktreePath,
     SettingField::LinkOpener,
     SettingField::FileOpener,
+    SettingField::CommandCheckModel,
 ];
 
 /// An interaction with a project or repository page.
@@ -189,7 +190,10 @@ pub(super) fn view<'a>(
 ) -> Element<'a, Message> {
     let page = dialog.project(&project);
     let mut body = iced::widget::Column::<Element<'_, Message>>::new().spacing(GAP);
-    for field in FIELDS {
+    for field in FIELDS
+        .into_iter()
+        .filter(|field| scope == Scope::Project || ProjectKey::of(*field).at_repository())
+    {
         body = body.push(text_field(
             app,
             page,
@@ -246,6 +250,7 @@ fn text_field<'a>(
             SettingField::WorktreePath => layer.worktree_path.as_deref(),
             SettingField::LinkOpener => layer.link_opener.as_deref(),
             SettingField::FileOpener => layer.file_opener.as_deref(),
+            SettingField::CommandCheckModel => layer.command_check_model.as_deref(),
         });
     let value = draft.map_or_else(|| filed.unwrap_or_default(), |draft| draft.value.as_str());
     let key = ProjectKey::of(field);
@@ -355,7 +360,7 @@ pub(super) mod tests {
         clippy::indexing_slicing
     )]
 
-    use crate::test_support::simulator;
+    use crate::test_support::{simulator, sized_simulator};
     use partitur_core::testing::{ProjectSettingsCall, ScriptedProjectSettingsFile};
     use partitur_core::{
         ConfigFileError, ConfigSnapshot, Fingerprint, LayerValues, ProjectEdit, ProjectProblem,
@@ -514,14 +519,17 @@ pub(super) mod tests {
             scope: Scope,
         ) -> iced_test::Simulator<'_, Message> {
             let state = &self.open.plain.state;
-            simulator(view(
-                &state.app,
-                state.app.settings().unwrap(),
-                self.project.clone(),
-                scope,
-                &state.settings_ui,
-                theme::tokens_for(state.mode),
-            ))
+            sized_simulator(
+                iced::Size::new(1024.0, 1400.0),
+                view(
+                    &state.app,
+                    state.app.settings().unwrap(),
+                    self.project.clone(),
+                    scope,
+                    &state.settings_ui,
+                    theme::tokens_for(state.mode),
+                ),
+            )
         }
     }
 
@@ -616,6 +624,33 @@ pub(super) mod tests {
                 "firefox".into()
             ))]
         );
+    }
+
+    #[test]
+    fn the_check_model_field_is_only_on_the_project_page() {
+        let mut on = holding_in(&["api"], ProjectValues::default());
+        let mut ui = simulator(app_view(&on.open.plain.state));
+        assert!(ui.find("Command check model").is_ok());
+        ui.click(field_id(SettingField::CommandCheckModel)).unwrap();
+        let _ = ui.typewrite("x");
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            [msg(ProjectMessage::Edit(
+                on.project.clone(),
+                Scope::Project,
+                SettingField::CommandCheckModel,
+                "x".into()
+            ))]
+        );
+
+        let project = on.project.clone();
+        on.send(SettingsMessage::Page(Page::Repository(
+            project,
+            RepositoryId::try_from("api").unwrap(),
+        )));
+        let mut ui = simulator(app_view(&on.open.plain.state));
+        assert!(ui.find("Open files and folders with").is_ok());
+        assert!(ui.find("Command check model").is_err());
     }
 
     #[test]

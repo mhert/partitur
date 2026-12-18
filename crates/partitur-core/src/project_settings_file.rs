@@ -70,6 +70,9 @@ pub enum ProjectKey {
     FileOpener,
     /// The notification events, `notify`.
     Notify,
+    /// The model that judges an orchestrator's commands, `command_check_model`; only at the
+    /// project's level, as the global one is set in `config.toml`.
+    CommandCheckModel,
     /// The backends proposals may use, `backends`; only in the project's own section.
     Backends,
     /// The models proposals may use, `models`; only in the project's own section.
@@ -85,6 +88,7 @@ impl ProjectKey {
             Self::LinkOpener => "link_opener",
             Self::FileOpener => "file_opener",
             Self::Notify => "notify",
+            Self::CommandCheckModel => "command_check_model",
             Self::Backends => "backends",
             Self::Models => "models",
         }
@@ -98,6 +102,7 @@ impl ProjectKey {
             Self::LinkOpener,
             Self::FileOpener,
             Self::Notify,
+            Self::CommandCheckModel,
             Self::Backends,
             Self::Models,
         ]
@@ -105,11 +110,14 @@ impl ProjectKey {
         .find(|key| key.name() == name)
     }
 
-    /// Whether a repository's section may set the key; `backends` and `models` belong to the
-    /// project alone.
+    /// Whether a repository's section may set the key; `command_check_model`, `backends` and
+    /// `models` belong to the project alone.
     #[must_use]
     pub fn at_repository(self) -> bool {
-        !matches!(self, Self::Backends | Self::Models)
+        !matches!(
+            self,
+            Self::CommandCheckModel | Self::Backends | Self::Models
+        )
     }
 
     /// The key of a text setting of the dialog.
@@ -119,6 +127,7 @@ impl ProjectKey {
             SettingField::WorktreePath => Self::WorktreePath,
             SettingField::LinkOpener => Self::LinkOpener,
             SettingField::FileOpener => Self::FileOpener,
+            SettingField::CommandCheckModel => Self::CommandCheckModel,
         }
     }
 }
@@ -162,6 +171,8 @@ pub struct LayerValues {
     pub link_opener: Option<String>,
     /// The file opener command.
     pub file_opener: Option<String>,
+    /// The command check model; only the project's section sets it.
+    pub command_check_model: Option<String>,
     /// The notification events.
     pub notify: Option<Vec<String>>,
     /// The backends proposals may use; only the project's section sets it.
@@ -269,11 +280,12 @@ mod tests {
     use super::*;
     use crate::ids::RepositoryId;
 
-    const KEYS: [ProjectKey; 6] = [
+    const KEYS: [ProjectKey; 7] = [
         ProjectKey::WorktreePath,
         ProjectKey::LinkOpener,
         ProjectKey::FileOpener,
         ProjectKey::Notify,
+        ProjectKey::CommandCheckModel,
         ProjectKey::Backends,
         ProjectKey::Models,
     ];
@@ -288,6 +300,12 @@ mod tests {
         assert_eq!(ProjectKey::named("colour"), None);
         assert!(!ProjectKey::Backends.at_repository());
         assert!(!ProjectKey::Models.at_repository());
+        assert!(!ProjectKey::CommandCheckModel.at_repository());
+        assert_eq!(ProjectKey::CommandCheckModel.name(), "command_check_model");
+        assert_eq!(
+            ProjectKey::of(SettingField::CommandCheckModel),
+            ProjectKey::CommandCheckModel
+        );
         assert!(ProjectKey::Notify.at_repository());
         assert!(ProjectKey::WorktreePath.at_repository());
         assert_eq!(

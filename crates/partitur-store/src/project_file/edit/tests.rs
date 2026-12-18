@@ -56,6 +56,22 @@ fn sets_a_project_key_and_keeps_comments() {
 }
 
 #[test]
+fn the_check_model_is_written_to_the_project_section() {
+    assert_eq!(
+        apply_project_edit(
+            "[project]\n",
+            &text(
+                Scope::Project,
+                SettingField::CommandCheckModel,
+                Some("claude-main/haiku")
+            )
+        )
+        .unwrap(),
+        "[project]\ncommand_check_model = \"claude-main/haiku\"\n"
+    );
+}
+
+#[test]
 fn the_first_setting_goes_below_the_template() {
     let out = apply_project_edit(
         SETTINGS_TEMPLATE,

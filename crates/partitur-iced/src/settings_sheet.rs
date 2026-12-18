@@ -370,6 +370,7 @@ fn section_flagged(dialog: &SettingsDialog, section: Section) -> bool {
                 SettingField::WorktreePath,
                 SettingField::LinkOpener,
                 SettingField::FileOpener,
+                SettingField::CommandCheckModel,
             ]
             .into_iter()
             .any(|field| {
@@ -383,7 +384,12 @@ fn section_flagged(dialog: &SettingsDialog, section: Section) -> bool {
                     problem,
                     Some(
                         ProblemAt::File
-                            | ProblemAt::Setting("worktree_path" | "link_opener" | "file_opener")
+                            | ProblemAt::Setting(
+                                "worktree_path"
+                                    | "link_opener"
+                                    | "file_opener"
+                                    | "command_check_model"
+                            )
                     )
                 )
         }
@@ -618,6 +624,13 @@ fn general<'a>(
             ui.generation,
             tokens,
         ),
+        text_setting(
+            dialog,
+            SettingField::CommandCheckModel,
+            "ask me instead",
+            ui.generation,
+            tokens,
+        ),
         container(updates).id(Id::new("settings-update-check")),
     ]
     .spacing(GAP)
@@ -644,6 +657,10 @@ fn described(field: SettingField, falls_back: bool) -> (&'static str, &'static s
             "Open files and folders with",
             "The command a clicked file or folder opens with; {path} and {line} stand for the file and its line (1 if none), and without them the path is appended. Empty uses the system's handler.",
         ),
+        (SettingField::CommandCheckModel, _) => (
+            "Command check model",
+            "The model that judges an orchestrator's commands, as <backend>/<model>; empty asks you instead.",
+        ),
         (SettingField::FileOpener, true) => (
             "Open files and folders with",
             "The command a clicked file or folder opens with; {path} and {line} stand for the file and its line (1 if none), and without them the path is appended.",
@@ -666,6 +683,7 @@ fn text_setting<'a>(
         SettingField::WorktreePath => values.worktree_path.as_deref(),
         SettingField::LinkOpener => values.link_opener.as_deref(),
         SettingField::FileOpener => values.file_opener.as_deref(),
+        SettingField::CommandCheckModel => values.command_check_model.as_deref(),
     });
     let value = draft.map_or_else(|| filed.unwrap_or_default(), |draft| draft.value.as_str());
     let errors = draft
@@ -780,6 +798,7 @@ mod tests {
             worktree_path: None,
             link_opener: None,
             file_opener: None,
+            command_check_model: None,
             notify: None,
             update_check: true,
             default: None,
@@ -1131,6 +1150,34 @@ mod tests {
                 Message::Settings(SettingsMessage::Commit(SettingField::LinkOpener, 0)),
             ]
         );
+    }
+
+    #[test]
+    fn the_general_section_shows_the_check_model_field() {
+        let open = opened();
+        let mut ui = simulator(app_view(&open.plain.state));
+        let file = ui.find("Open files and folders with").unwrap().bounds();
+        let model = ui.find("Command check model").unwrap().bounds();
+        assert!(model.y > file.y);
+        assert!(
+            ui.find("The model that judges an orchestrator's commands, as <backend>/<model>; empty asks you instead.")
+                .is_ok()
+        );
+        ui.click(Id::new("command_check_model")).unwrap();
+        let _ = ui.typewrite("x");
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            [Message::Settings(SettingsMessage::Edit(
+                SettingField::CommandCheckModel,
+                "x".into()
+            ))]
+        );
+    }
+
+    #[test]
+    fn a_problem_in_the_check_model_flags_the_general_section() {
+        let open = opened_with(Ok(broken(ProblemAt::Setting("command_check_model"))));
+        assert!(open.flags(Section::General));
     }
 
     #[test]

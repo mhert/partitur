@@ -716,6 +716,7 @@ pub(in crate::app) fn text_of(layer: Option<&LayerValues>, field: SettingField) 
             SettingField::WorktreePath => layer.worktree_path.as_ref(),
             SettingField::LinkOpener => layer.link_opener.as_ref(),
             SettingField::FileOpener => layer.file_opener.as_ref(),
+            SettingField::CommandCheckModel => layer.command_check_model.as_ref(),
         })
         .cloned()
 }
@@ -726,6 +727,7 @@ pub(in crate::app) fn default_text(field: SettingField) -> String {
         SettingField::WorktreePath => WorktreePattern::default().as_str().to_owned(),
         SettingField::LinkOpener => LinkOpener::default().to_string(),
         SettingField::FileOpener => FileOpener::default().to_string(),
+        SettingField::CommandCheckModel => String::new(),
     }
 }
 

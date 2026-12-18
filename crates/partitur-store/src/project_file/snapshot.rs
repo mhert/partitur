@@ -108,8 +108,8 @@ fn values(doc: &DocumentMut) -> ProjectValues {
     }
 }
 
-/// The values of the section `section`; `rules` tells whether it may set `backends` and
-/// `models`.
+/// The values of the section `section`; `rules` tells whether it may set the keys of the
+/// project alone: `command_check_model`, `backends` and `models`.
 fn layer(section: &dyn toml_edit::TableLike, rules: bool) -> LayerValues {
     let string = |key: &str| section.get(key).and_then(Item::as_str).map(str::to_owned);
     let strings = |key: &str| {
@@ -124,6 +124,11 @@ fn layer(section: &dyn toml_edit::TableLike, rules: bool) -> LayerValues {
         worktree_path: string("worktree_path"),
         link_opener: string("link_opener"),
         file_opener: string("file_opener"),
+        command_check_model: if rules {
+            string("command_check_model")
+        } else {
+            None
+        },
         notify: strings("notify"),
         backends: if rules { strings("backends") } else { None },
         models: if rules { strings("models") } else { None },

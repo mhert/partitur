@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use crate::command_check::AllowedCommands;
+use crate::command_check::{AllowedCommands, CheckModel};
 use crate::config_file::AppliedConfig;
 use crate::ids::{BackendId, BackendInfo, ProjectId, RepositoryId};
 use crate::link_opener::LinkOpener;
@@ -130,6 +130,18 @@ impl Settings {
                 .allowed_commands()
                 .cloned()
                 .unwrap_or_default(),
+        }
+    }
+
+    /// The model that judges the commands of `project`'s orchestrators: the project's when it
+    /// sets one, else the global one, and the global one while the project's settings cannot be
+    /// used or were never read.
+    // Nothing asks for it until the orchestrator's command check exists.
+    #[allow(dead_code)]
+    pub(super) fn command_check_model(&self, project: &ProjectId) -> Option<CheckModel> {
+        match self.project(project) {
+            Some(Ok(settings)) => settings.command_check_model(&self.global.layer),
+            Some(Err(_)) | None => self.global.layer.command_check_model().cloned(),
         }
     }
 

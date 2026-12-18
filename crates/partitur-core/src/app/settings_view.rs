@@ -126,6 +126,7 @@ pub(super) fn project_fallback(
             .map(|pattern| pattern.as_str().to_owned()),
         SettingField::LinkOpener => global.link_opener().map(ToString::to_string),
         SettingField::FileOpener => global.file_opener().map(ToString::to_string),
+        SettingField::CommandCheckModel => global.command_check_model().map(ToString::to_string),
     };
     match configured {
         Some(value) => Fallback {

@@ -290,3 +290,41 @@ fn broken_project_settings_fall_back_to_the_global_commands() {
     assert_eq!(settings.allowed_commands(&broken), expected(&["g *"]));
     assert_eq!(settings.allowed_commands(&unread), expected(&["g *"]));
 }
+
+#[test]
+fn the_check_model_is_the_projects_else_the_global_one() {
+    let layer = |level, value: &str| {
+        let mut layer = SettingsLayer::default();
+        layer.set(level, "command_check_model", value).unwrap();
+        layer
+    };
+    let mut settings = Settings::new(
+        GlobalSettings {
+            layer: layer(Level::Global, "g/m"),
+            ..GlobalSettings::default()
+        },
+        Vec::new(),
+        BackendId::try_from("claude").unwrap(),
+    );
+    let (own, bare, broken, unread) = (
+        ProjectId::new(),
+        ProjectId::new(),
+        ProjectId::new(),
+        ProjectId::new(),
+    );
+    settings.set_project(
+        own.clone(),
+        Ok(ProjectSettings {
+            project: layer(Level::Project, "p/m"),
+            ..ProjectSettings::default()
+        }),
+    );
+    settings.set_project(bare.clone(), Ok(ProjectSettings::default()));
+    settings.set_project(broken.clone(), Err("bad file".into()));
+
+    let backend = |project| settings.command_check_model(project).map(|m| m.backend);
+    assert_eq!(backend(&own), Some("p".into()));
+    assert_eq!(backend(&bare), Some("g".into()));
+    assert_eq!(backend(&broken), Some("g".into()));
+    assert_eq!(backend(&unread), Some("g".into()));
+}

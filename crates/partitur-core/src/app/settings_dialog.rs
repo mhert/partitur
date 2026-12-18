@@ -35,6 +35,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use super::ids::Ids;
+use crate::command_check::CheckModel;
 use crate::config_file::{
     AppliedConfig, BackendEntry, ConfigEdit, ConfigEvent, ConfigFileError, ConfigProblem,
     ConfigRequestId, ConfigSnapshot, ConfigValues, Fingerprint, ProblemAt, WriteRefusal,
@@ -73,6 +74,8 @@ pub enum SettingField {
     LinkOpener,
     /// The command files and folders are opened with, `file_opener`.
     FileOpener,
+    /// The model that judges an orchestrator's commands, `command_check_model`.
+    CommandCheckModel,
 }
 
 impl SettingField {
@@ -83,6 +86,7 @@ impl SettingField {
             Self::WorktreePath => "worktree_path",
             Self::LinkOpener => "link_opener",
             Self::FileOpener => "file_opener",
+            Self::CommandCheckModel => "command_check_model",
         }
     }
 
@@ -92,6 +96,7 @@ impl SettingField {
             Self::WorktreePath => values.worktree_path.as_ref(),
             Self::LinkOpener => values.link_opener.as_ref(),
             Self::FileOpener => values.file_opener.as_ref(),
+            Self::CommandCheckModel => values.command_check_model.as_ref(),
         })
     }
 
@@ -101,6 +106,7 @@ impl SettingField {
             Self::WorktreePath => checked(WorktreePattern::parse(value)),
             Self::LinkOpener => checked(LinkOpener::parse(value)),
             Self::FileOpener => checked(FileOpener::parse(value)),
+            Self::CommandCheckModel => checked(CheckModel::parse(value)),
         }
     }
 
@@ -110,6 +116,7 @@ impl SettingField {
             Self::WorktreePath => ConfigEdit::WorktreePath(value),
             Self::LinkOpener => ConfigEdit::LinkOpener(value),
             Self::FileOpener => ConfigEdit::FileOpener(value),
+            Self::CommandCheckModel => ConfigEdit::CommandCheckModel(value),
         }
     }
 
@@ -119,7 +126,8 @@ impl SettingField {
         match (self, edit) {
             (Self::WorktreePath, ConfigEdit::WorktreePath(written))
             | (Self::LinkOpener, ConfigEdit::LinkOpener(written))
-            | (Self::FileOpener, ConfigEdit::FileOpener(written)) => {
+            | (Self::FileOpener, ConfigEdit::FileOpener(written))
+            | (Self::CommandCheckModel, ConfigEdit::CommandCheckModel(written)) => {
                 Some(written.as_deref() == value)
             }
             _ => None,
@@ -183,6 +191,8 @@ pub struct SettingsDialog {
     link_opener: Option<Draft>,
     /// The file opener typed and not saved.
     file_opener: Option<Draft>,
+    /// The command check model typed and not saved.
+    command_check_model: Option<Draft>,
     /// One row per backend of the file, in its order, then the new ones.
     backends: Vec<BackendDraft>,
     /// The rows of a closed dialog whose command check is out; each is written once its
@@ -208,6 +218,7 @@ impl SettingsDialog {
             worktree_path: None,
             link_opener: None,
             file_opener: None,
+            command_check_model: None,
             backends: Vec::new(),
             checking: Vec::new(),
             writes: WriteQueue::new(),
@@ -251,6 +262,7 @@ impl SettingsDialog {
             SettingField::WorktreePath => self.worktree_path.as_ref(),
             SettingField::LinkOpener => self.link_opener.as_ref(),
             SettingField::FileOpener => self.file_opener.as_ref(),
+            SettingField::CommandCheckModel => self.command_check_model.as_ref(),
         }
     }
 
@@ -282,7 +294,8 @@ impl SettingsDialog {
     pub fn unsaved(&self) -> usize {
         let texts = usize::from(self.worktree_path.is_some())
             + usize::from(self.link_opener.is_some())
-            + usize::from(self.file_opener.is_some());
+            + usize::from(self.file_opener.is_some())
+            + usize::from(self.command_check_model.is_some());
         let rows = self.backends.iter().filter(|row| row.changed()).count();
         let waiting = self
             .writes
@@ -364,6 +377,7 @@ impl SettingsDialog {
             SettingField::WorktreePath => &mut self.worktree_path,
             SettingField::LinkOpener => &mut self.link_opener,
             SettingField::FileOpener => &mut self.file_opener,
+            SettingField::CommandCheckModel => &mut self.command_check_model,
         }
     }
 
@@ -406,6 +420,7 @@ impl SettingsDialog {
             SettingField::WorktreePath,
             SettingField::LinkOpener,
             SettingField::FileOpener,
+            SettingField::CommandCheckModel,
         ] {
             let current = field.current(Some(values)).cloned();
             let slot = self.draft_mut(field);
@@ -457,6 +472,10 @@ impl SettingsDialog {
             }
             ConfigEdit::LinkOpener(_) => self.link_opener.as_mut().map(|draft| &mut draft.error),
             ConfigEdit::FileOpener(_) => self.file_opener.as_mut().map(|draft| &mut draft.error),
+            ConfigEdit::CommandCheckModel(_) => self
+                .command_check_model
+                .as_mut()
+                .map(|draft| &mut draft.error),
             ConfigEdit::PutBackend { id, .. } => self
                 .backends
                 .iter_mut()
@@ -517,6 +536,7 @@ impl SettingsDialog {
         self.worktree_path = None;
         self.link_opener = None;
         self.file_opener = None;
+        self.command_check_model = None;
         let checking = std::mem::take(&mut self.backends)
             .into_iter()
             .filter(BackendDraft::checking);
@@ -823,6 +843,7 @@ impl SettingsEditor {
         effects.extend(self.commit_setting(SettingField::WorktreePath, ids));
         effects.extend(self.commit_setting(SettingField::LinkOpener, ids));
         effects.extend(self.commit_setting(SettingField::FileOpener, ids));
+        effects.extend(self.commit_setting(SettingField::CommandCheckModel, ids));
         for index in 0..rows {
             effects.extend(self.commit_backend(index, ids));
         }
@@ -921,6 +942,7 @@ fn from_draft(edit: &ConfigEdit) -> bool {
         ConfigEdit::WorktreePath(_)
             | ConfigEdit::LinkOpener(_)
             | ConfigEdit::FileOpener(_)
+            | ConfigEdit::CommandCheckModel(_)
             | ConfigEdit::PutBackend { .. }
     )
 }

@@ -585,6 +585,7 @@ fn config_with(fingerprint: u64, ids: &[&str]) -> ConfigSnapshot {
             worktree_path: None,
             link_opener: None,
             file_opener: None,
+            command_check_model: None,
             notify: None,
             update_check: true,
             default: None,

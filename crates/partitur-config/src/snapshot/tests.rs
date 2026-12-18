@@ -44,6 +44,7 @@ fn a_missing_file_is_the_builtin_config() {
     assert_eq!(snap.values.worktree_path, None);
     assert_eq!(snap.values.link_opener, None);
     assert_eq!(snap.values.file_opener, None);
+    assert_eq!(snap.values.command_check_model, None);
     assert_eq!(snap.values.notify, None);
     assert!(snap.values.update_check);
     assert_eq!(snap.values.unresolved, BTreeSet::new());
@@ -66,6 +67,7 @@ fn a_valid_file_applies() {
     let text = "link_opener = \"firefox -P work\"\n\
                 file_opener = \"code -g {path}:{line}\"\n\
                 worktree_path = \"~/wt/{repo}/{branch}\"\n\
+                command_check_model = \"claude-main/haiku\"\n\
                 notify = [\"gate\"]\n\
                 update_check = false\n\
                 [backends.main]\n\
@@ -84,6 +86,10 @@ fn a_valid_file_applies() {
     assert_eq!(
         snap.values.worktree_path.as_deref(),
         Some("~/wt/{repo}/{branch}")
+    );
+    assert_eq!(
+        snap.values.command_check_model.as_deref(),
+        Some("claude-main/haiku")
     );
     assert_eq!(snap.values.notify, Some(vec!["gate".to_owned()]));
     assert!(!snap.values.update_check);
@@ -209,7 +215,7 @@ fn an_unknown_key_is_a_file_problem() {
 
 #[test]
 fn values_of_the_wrong_type_are_left_out() {
-    let text = "default = 3\nworktree_path = 1\nlink_opener = []\nfile_opener = 2\nnotify = [1]\n\
+    let text = "default = 3\nworktree_path = 1\nlink_opener = []\nfile_opener = 2\ncommand_check_model = 5\nnotify = [1]\n\
                 update_check = false\n\
                 [backends.a]\ncommand = \"x\"\nargs = [1]\nenv = { A = 1, B = \"b\" }\n\
                 thinking = \"loud\"\n\
@@ -223,6 +229,7 @@ fn values_of_the_wrong_type_are_left_out() {
     assert_eq!(snap.values.worktree_path, None);
     assert_eq!(snap.values.link_opener, None);
     assert_eq!(snap.values.file_opener, None);
+    assert_eq!(snap.values.command_check_model, None);
     assert_eq!(snap.values.notify, None);
     assert!(!snap.values.update_check);
     assert_eq!(
