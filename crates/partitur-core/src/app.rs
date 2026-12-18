@@ -255,7 +255,7 @@ use crate::archive::Archived;
 use crate::backend::{
     AgentUpdate, ApprovedChild, Backend, BackendError, BackendEvent, ChildOutcome, ConfigCategory,
     ConfigChoice, ConfigOption, Decision, PermissionOption, PromptContent, ProposedChild,
-    SentAttachment, TurnOrigin,
+    SentAttachment, ToolKind, TurnOrigin,
 };
 use crate::child_settings::ProposedSettings;
 use crate::clock::Clock;
@@ -358,8 +358,8 @@ pub use notices::NotifierOutcome;
 use notices::SessionNotices;
 use peers::{Approved, StartSkill, approved_as};
 use permissions::{
-    AfterClose, PermissionCall, Permissions, Verdict, after_close, after_last_answer,
-    allowing_option, own_tool, path_check, verdict,
+    AfterClose, CommandStep, PermissionCall, Permissions, Verdict, after_close, after_last_answer,
+    allowing_option, command_step, own_tool, path_check, verdict,
 };
 use probes::{reported_options, reporting_backend};
 pub use prompting::RESUME_PROMPT;
@@ -3036,6 +3036,7 @@ impl App {
                 options,
                 partitur_tool,
                 locations,
+                command,
                 ..
             } => self.permission_requested(
                 session,
@@ -3045,6 +3046,7 @@ impl App {
                     kind,
                     partitur_tool,
                     locations,
+                    command,
                 },
                 options,
             ),
@@ -3089,6 +3091,17 @@ impl App {
         if let Some(check) = path_check(found, &call, &self.sessions.child_worktrees(session)) {
             self.resolve_paths(session, permission, call, options, check);
             return Ok(());
+        }
+        if orchestrator && call.kind == ToolKind::Execute && !call.partitur_tool {
+            let project = &found.project;
+            let allowed = self.settings.allowed_commands(project);
+            let model = self.settings.command_check_model(project);
+            // The model's check replaces the asking of `Check` once the checker exists.
+            if command_step(&call, &allowed, model) != CommandStep::Passes {
+                self.permissions
+                    .asked(session, permission, options, call.title.clone());
+                return self.set_status(session.clone(), Status::WaitingForYou);
+            }
         }
         let decision = PathDecision::default();
         self.permission_decided(session, permission, &call, options, orchestrator, decision)

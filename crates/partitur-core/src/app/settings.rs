@@ -119,8 +119,6 @@ impl Settings {
     /// The command patterns an orchestrator of `project` may run: the project's list when it
     /// sets one, else the global list, and the global list while the project's settings cannot
     /// be used or were never read.
-    // Nothing asks for it until the orchestrator's command check exists.
-    #[allow(dead_code)]
     pub(super) fn allowed_commands(&self, project: &ProjectId) -> AllowedCommands {
         match self.project(project) {
             Some(Ok(settings)) => settings.allowed_commands(&self.global.layer),
@@ -136,8 +134,6 @@ impl Settings {
     /// The model that judges the commands of `project`'s orchestrators: the project's when it
     /// sets one, else the global one, and the global one while the project's settings cannot be
     /// used or were never read.
-    // Nothing asks for it until the orchestrator's command check exists.
-    #[allow(dead_code)]
     pub(super) fn command_check_model(&self, project: &ProjectId) -> Option<CheckModel> {
         match self.project(project) {
             Some(Ok(settings)) => settings.command_check_model(&self.global.layer),

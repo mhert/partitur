@@ -5971,7 +5971,7 @@ fn changing_permission_requests_are_denied_in_orchestrator_sessions() {
     send(
         &mut fixture,
         &session,
-        permission_for(1, "Run cargo test", ToolKind::Execute, None, &options),
+        permission_for(1, "Remove it", ToolKind::Delete, None, &options),
     );
 
     assert_eq!(
@@ -5985,7 +5985,7 @@ fn changing_permission_requests_are_denied_in_orchestrator_sessions() {
     assert_eq!(
         entries(&fixture.app).last(),
         Some(&Entry::Notice(
-            "denied: an orchestrator session may inspect but never change; delegate \"Run cargo test\" (execute) to a child session".into()
+            "denied: an orchestrator session may inspect but never change; delegate \"Remove it\" (delete) to a child session".into()
         ))
     );
     assert_eq!(status(&fixture.app), Status::Running);
@@ -6052,7 +6052,7 @@ fn a_restrained_request_is_denied_even_with_auto_allow_on() {
     send(
         &mut fixture,
         &session,
-        permission_for(1, "Run cargo test", ToolKind::Execute, None, &options),
+        permission_for(1, "Remove it", ToolKind::Delete, None, &options),
     );
 
     assert_eq!(
@@ -6065,7 +6065,7 @@ fn a_restrained_request_is_denied_even_with_auto_allow_on() {
     );
     assert_eq!(
         entries(&fixture.app).last(),
-        Some(&Entry::Notice(denial_notice("execute", "Run cargo test")))
+        Some(&Entry::Notice(denial_notice("delete", "Remove it")))
     );
 
     send(

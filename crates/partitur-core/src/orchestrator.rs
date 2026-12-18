@@ -33,7 +33,7 @@ const NO_INSTRUCTIONS: &str = "(no AGENTS.md)";
 pub const TOOL_SERVER: &str = "partitur";
 
 /// The preamble from its role statement up to the tool list.
-const PREAMBLE_INTRO: &str = "You are the orchestrator of this project. You may inspect but never change the repositories yourself: edit, delete, move and execute requests are denied in this session, except edits in the workflow folders listed below. Work in the repositories happens through child sessions you propose.";
+const PREAMBLE_INTRO: &str = "You are the orchestrator of this project. You may inspect but never change the repositories yourself: edit, delete and move requests are denied in this session, except edits in the workflow folders listed below, and so is every command that writes inside the repositories, such as tests, builds, formatters or git commands that change files or refs. Other commands, such as reading an issue or listing files, may be run where your agent offers a shell; some agents offer an orchestrator none. Work in the repositories happens through child sessions you propose.";
 
 /// The preamble between the tool list and [`PREAMBLE_CHILD_WAITS`].
 const PREAMBLE_OUTRO: &str = "Each child's final message reaches you as a prompt marked \"child result\". Report to the user whenever you have nothing further to drive.";
@@ -138,8 +138,8 @@ pub(crate) fn restrained(kind: ToolKind) -> Option<&'static str> {
         ToolKind::Edit => Some("edit"),
         ToolKind::Delete => Some("delete"),
         ToolKind::Move => Some("move"),
-        ToolKind::Execute => Some("execute"),
-        ToolKind::Read
+        ToolKind::Execute
+        | ToolKind::Read
         | ToolKind::Search
         | ToolKind::Think
         | ToolKind::Fetch
@@ -437,6 +437,16 @@ fn steps_back_below_missing(path: &Path, facts: Facts<'_>) -> Option<bool> {
 pub(crate) fn denial_notice(kind: &str, title: &str) -> String {
     format!(
         "denied: an orchestrator session may inspect but never change; delegate \"{title}\" ({kind}) to a child session"
+    )
+}
+
+/// The notice that tells the user an orchestrator's command `title` was denied by the model
+/// that judged it, for `reason`.
+// Nothing denies a command by the model until the checker runs.
+#[allow(dead_code)]
+pub(crate) fn command_denial_notice(title: &str, reason: &str) -> String {
+    format!(
+        "denied: an orchestrator session may inspect but never change; delegate \"{title}\" (execute) to a child session ({reason})"
     )
 }
 
@@ -739,7 +749,7 @@ mod tests {
 
         let expected = format!(
             "<orchestrator project=\"{}\" root=\"{}\">
-You are the orchestrator of this project. You may inspect but never change the repositories yourself: edit, delete, move and execute requests are denied in this session, except edits in the workflow folders listed below. Work in the repositories happens through child sessions you propose.
+You are the orchestrator of this project. You may inspect but never change the repositories yourself: edit, delete and move requests are denied in this session, except edits in the workflow folders listed below, and so is every command that writes inside the repositories, such as tests, builds, formatters or git commands that change files or refs. Other commands, such as reading an issue or listing files, may be run where your agent offers a shell; some agents offer an orchestrator none. Work in the repositories happens through child sessions you propose.
 
 Tools (MCP server \"partitur\"):
 - propose_children(children: [{{repository, prompt, title, base?, backend?, model?, effort?, review?, folder?, branch?, branch_name?}}]): proposes one child session per entry. The proposal is shown to the user for approval; end your turn after calling it. You are woken with the started children and their session ids, or with the rejection and the user's note. base suggests the branch a new branch starts from. Settings you leave out follow your own; the user can change every one on the card.
@@ -835,7 +845,6 @@ Repositories:
             (ToolKind::Edit, "edit"),
             (ToolKind::Delete, "delete"),
             (ToolKind::Move, "move"),
-            (ToolKind::Execute, "execute"),
         ] {
             assert_eq!(
                 restrained(kind),
@@ -844,6 +853,7 @@ Repositories:
             );
         }
         for kind in [
+            ToolKind::Execute,
             ToolKind::Read,
             ToolKind::Search,
             ToolKind::Fetch,
@@ -856,6 +866,10 @@ Repositories:
         assert_eq!(
             denial_notice("execute", "Run cargo test"),
             "denied: an orchestrator session may inspect but never change; delegate \"Run cargo test\" (execute) to a child session"
+        );
+        assert_eq!(
+            command_denial_notice("Run cargo test", "it builds"),
+            "denied: an orchestrator session may inspect but never change; delegate \"Run cargo test\" (execute) to a child session (it builds)"
         );
     }
 

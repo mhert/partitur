@@ -782,8 +782,23 @@ pub(crate) fn family() -> Family {
 
 /// [`family`] over `store`, which the project is opened on.
 pub(crate) fn family_on(store: MemoryStore) -> Family {
+    family_in(fixture_with(store))
+}
+
+/// [`family`] with the `global` settings.
+pub(crate) fn family_global(global: GlobalSettings) -> Family {
+    let (backends, default) = single_claude();
+    family_in(fixture_global(
+        MemoryStore::new(),
+        backends,
+        default,
+        global,
+    ))
+}
+
+/// A project of `api` and `web` opened on `fixture`, with its orchestrator and a child.
+fn family_in(mut fixture: Fixture) -> Family {
     let dir = project_dir(&["api", "web"]);
-    let mut fixture = fixture_with(store);
     let project = fixture.open(dir.path());
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     assert!(fixture.app.session(&parent).unwrap().role.is_orchestrator());

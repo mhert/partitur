@@ -28,6 +28,7 @@ use super::files_ask::FilesAsk;
 use super::ids::{FilesOwner, Ids};
 use super::sessions::Sessions;
 use crate::backend::{PermissionKind, PermissionOption, ToolKind};
+use crate::command_check::{AllowedCommands, CheckModel, passes};
 use crate::files::FilesRequestId;
 use crate::ids::{PermissionId, PermissionOptionId, SessionId};
 use crate::orchestrator::{PathCheck, PathDecision, denial_notice, restrained};
@@ -47,6 +48,44 @@ pub(super) struct PermissionCall {
     pub(super) partitur_tool: bool,
     /// The paths the call is about.
     pub(super) locations: Vec<PathBuf>,
+    /// The shell command the call runs, when it is one and the agent sent it.
+    pub(super) command: Option<String>,
+}
+
+/// What happens to an orchestrator's execute request before [`verdict`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum CommandStep {
+    /// The allowlist reads it as not writing: [`verdict`] decides it like a read.
+    Passes,
+    /// The model judges it.
+    Check {
+        /// The command text.
+        command: String,
+        /// The model that judges it.
+        model: CheckModel,
+    },
+    /// The user decides: no command text, or no model.
+    Ask,
+}
+
+/// What happens to the orchestrator's execute request for `call`: it passes when the
+/// `allowed` patterns and the built-in read-only commands read it as not writing, else the
+/// `model` judges it, and the user decides when it has no command text or there is no model.
+pub(super) fn command_step(
+    call: &PermissionCall,
+    allowed: &AllowedCommands,
+    model: Option<CheckModel>,
+) -> CommandStep {
+    let Some(command) = call.command.clone() else {
+        return CommandStep::Ask;
+    };
+    if passes(&command, allowed) {
+        return CommandStep::Passes;
+    }
+    match model {
+        Some(model) => CommandStep::Check { command, model },
+        None => CommandStep::Ask,
+    }
 }
 
 /// A permission request of an orchestrator waiting for the paths it names to be resolved.

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use super::*;
 use crate::app::test_support::{project_at, stored_session};
 use crate::backend::{PermissionKind, ToolKind};
+use crate::command_check::{AllowedCommands, CheckModel};
 use crate::files::FilesQuery;
 use crate::ids::RepositoryId;
 use crate::ids::ToolCallId;
@@ -36,6 +37,7 @@ fn call() -> PermissionCall {
         kind: ToolKind::Read,
         partitur_tool: false,
         locations: vec![PathBuf::from("/work/a.rs")],
+        command: None,
     }
 }
 
@@ -381,6 +383,7 @@ fn call_of(kind: ToolKind, title: &str, partitur_tool: bool) -> PermissionCall {
         kind,
         partitur_tool,
         locations: vec![PathBuf::from("/work/a.rs")],
+        command: None,
     }
 }
 
@@ -495,7 +498,7 @@ fn an_orchestrators_restrained_call_is_denied_with_the_notice() {
 
 #[test]
 fn an_orchestrators_restrained_call_is_denied_also_with_auto_allow() {
-    let call = call_of(ToolKind::Execute, "Run cargo test", false);
+    let call = call_of(ToolKind::Move, "Move it", false);
 
     let verdict = verdict(&call, &options(), true, decision(false, false), true);
 
@@ -503,8 +506,22 @@ fn an_orchestrators_restrained_call_is_denied_also_with_auto_allow() {
         verdict,
         Verdict::Deny {
             option: Some(reject()),
-            notice: denial_notice("execute", "Run cargo test"),
+            notice: denial_notice("move", "Move it"),
         }
+    );
+}
+
+#[test]
+fn an_orchestrators_execute_is_no_longer_denied() {
+    let call = call_of(ToolKind::Execute, "Run cargo test", false);
+
+    assert_eq!(
+        verdict(&call, &options(), true, decision(false, false), true),
+        Verdict::Allow(PermissionOptionId::new("allow"))
+    );
+    assert_eq!(
+        verdict(&call, &options(), true, decision(false, false), false),
+        Verdict::Ask
     );
 }
 
@@ -951,5 +968,43 @@ fn a_lapsed_request_is_recorded_as_answered_with_no_option() {
             id: PermissionId(4),
             option: None,
         }
+    );
+}
+
+/// An execute call that runs `command`.
+fn command_call(command: Option<&str>) -> PermissionCall {
+    PermissionCall {
+        command: command.map(str::to_owned),
+        ..call_of(ToolKind::Execute, "Run it", false)
+    }
+}
+
+#[test]
+fn command_step_follows_the_allowlist_then_the_model() {
+    let allowed = AllowedCommands::default();
+    let model = CheckModel::parse("claude/haiku").unwrap();
+
+    assert_eq!(
+        command_step(&command_call(Some("ls")), &allowed, Some(model.clone())),
+        CommandStep::Passes
+    );
+    assert_eq!(
+        command_step(
+            &command_call(Some("cargo test")),
+            &allowed,
+            Some(model.clone())
+        ),
+        CommandStep::Check {
+            command: "cargo test".into(),
+            model: model.clone(),
+        }
+    );
+    assert_eq!(
+        command_step(&command_call(Some("cargo test")), &allowed, None),
+        CommandStep::Ask
+    );
+    assert_eq!(
+        command_step(&command_call(None), &allowed, Some(model)),
+        CommandStep::Ask
     );
 }

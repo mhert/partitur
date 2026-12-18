@@ -11,13 +11,15 @@ use std::path::PathBuf;
 
 use crate::app::generated::Generated;
 use crate::app::test_support::{
-    Family, Fixture, answer_files, family, prompts, read_request, select, send, status,
+    Family, Fixture, answer_files, family, family_global, orchestrate, prompts, read_request,
+    select, send, status,
 };
 use crate::backend::{AgentUpdate, PermissionKind, PermissionOption, StopReason, ToolKind};
 use crate::files::{FilesError, FilesEvent, FilesQuery};
 use crate::ids::{PermissionId, PermissionOptionId, SessionId};
 use crate::orchestrator::denial_notice;
 use crate::session::{Status, Workspace};
+use crate::settings::{GlobalSettings, Level, SettingsLayer};
 use crate::testing::Call;
 use crate::transcript::Entry;
 
@@ -635,4 +637,104 @@ fn a_session_deleted_while_its_request_is_resolving_holds_nothing() {
     answer_files(fixture);
 
     assert!(!fixture.app.holds_anything_for(&parent));
+}
+
+/// An execute request that runs `command`.
+fn command_request(command: &str) -> AgentUpdate {
+    let AgentUpdate::PermissionRequested {
+        id,
+        tool_call_id,
+        options,
+        name,
+        ..
+    } = read_request()
+    else {
+        unreachable!("read_request is a permission request")
+    };
+    AgentUpdate::PermissionRequested {
+        id,
+        tool_call_id,
+        title: format!("Run {command}"),
+        kind: ToolKind::Execute,
+        options,
+        name,
+        locations: Vec::new(),
+        partitur_tool: false,
+        command: Some(command.into()),
+    }
+}
+
+#[test]
+fn an_orchestrators_allowlisted_command_is_asked() {
+    let (mut family, _) = mid_turn();
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+
+    send(fixture, &parent, command_request("gh issue view 12"));
+
+    assert!(responses(fixture).is_empty());
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+}
+
+#[test]
+fn an_orchestrators_allowlisted_command_is_allowed_with_auto_allow() {
+    let (mut family, _) = mid_turn();
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    fixture.app.set_auto_allow(parent.clone(), true).unwrap();
+
+    send(fixture, &parent, command_request("ls -la"));
+
+    assert_eq!(responses(fixture), [allowed(&parent)]);
+    assert_eq!(status(&fixture.app, &parent), Status::Running);
+}
+
+#[test]
+fn an_orchestrators_unknown_command_is_asked_even_with_auto_allow() {
+    let (mut family, _) = mid_turn();
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    fixture.app.set_auto_allow(parent.clone(), true).unwrap();
+
+    send(fixture, &parent, command_request("cargo test"));
+
+    assert!(responses(fixture).is_empty());
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+}
+
+#[test]
+fn an_unknown_command_with_a_model_is_asked_for_now() {
+    let mut layer = SettingsLayer::default();
+    layer
+        .set(Level::Global, "command_check_model", "claude/haiku")
+        .unwrap();
+    let global = GlobalSettings {
+        layer,
+        ..GlobalSettings::default()
+    };
+    let mut family = family_global(global);
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    fixture.app.submit_prompt("Plan it").unwrap();
+    answer_files(fixture);
+    fixture.app.set_auto_allow(parent.clone(), true).unwrap();
+
+    send(fixture, &parent, command_request("cargo test"));
+
+    assert!(responses(fixture).is_empty());
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+}
+
+#[test]
+fn a_childs_command_is_unchanged() {
+    let (mut family, _) = mid_turn();
+    let child = family.child.clone();
+    let fixture = &mut family.fixture;
+    fixture.app.set_auto_allow(child.clone(), true).unwrap();
+    orchestrate(fixture, &child);
+
+    send(fixture, &child, command_request("cargo test"));
+
+    assert_eq!(responses(fixture), [allowed(&child)]);
 }

@@ -628,12 +628,7 @@ fn a_read_in_a_checked_out_childs_folder_still_asks() {
 
 #[test]
 fn an_edit_in_a_childs_worktree_is_still_denied() {
-    for kind in [
-        ToolKind::Edit,
-        ToolKind::Delete,
-        ToolKind::Move,
-        ToolKind::Execute,
-    ] {
+    for kind in [ToolKind::Edit, ToolKind::Delete, ToolKind::Move] {
         let (_, call) = ask_with_worktree_child(WebWorktree::Nobody, |disk| {
             request_at(kind, &[disk.path("api/src/main.rs")])
         });
