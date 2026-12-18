@@ -259,8 +259,8 @@ is no orchestrator.
   it), what the orchestrator answered, each prompt it sent a child with `send_to_child` (with
   its decision, `approved` or `changes requested`, when it decided a gate, and a link that
   opens the child), each title a child proposed (`<repository> proposes the title
-  "<title>"`, with a link that opens the child), your own prompts (with a preview of each
-  image they were sent with, which opens the picture, and the names of other files) and the
+  "<title>"`, with a link that opens the child), your own prompts (in the same bubble on
+  the right as in any other session, with a preview of each image they were sent with, which opens the picture, and the names of other files) and the
   prompts Partitur wrote, with the orchestrator's thoughts and tool calls in between. Its
   last line names the children it waits for, a child that waits for its decision among
   them, and the ones that ask you.

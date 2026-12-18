@@ -3765,10 +3765,13 @@ fn a_decided_proposal_turns_the_transcript_into_a_timeline() {
     // The answer is Markdown from the cache, as in a conversation.
     assert!(ui.find("Waiting for the **API**.").is_err());
     assert!(state.session.markdown.items(&orchestrator, 4).is_some());
-    // The user's prompt is a line of the timeline, not a bubble.
-    ui.find("You:").unwrap();
-    ui.find("Also write the docs").unwrap();
-    assert_eq!(shown(&mut ui, "you"), 0);
+    // The user's prompt is the conversation's bubble on the right, under `you`.
+    assert!(ui.find("You:").is_err());
+    ui.find(Id::new("prompt-bubble")).unwrap();
+    let prompt = ui.find("Also write the docs").unwrap().bounds();
+    let thinking = ui.find("thinking").unwrap().bounds();
+    assert!(prompt.x > thinking.x + 100.0);
+    assert_eq!(shown(&mut ui, "you"), 1);
 }
 
 #[test]
@@ -3806,7 +3809,7 @@ fn the_timeline_shows_what_a_prompt_was_sent_with() {
     let _task = crate::app::update(state, crate::test_support::first_output(preview));
 
     let mut ui = simulator(view(state));
-    ui.find("You:").unwrap();
+    ui.find(Id::new("prompt-bubble")).unwrap();
     ui.find("notes.txt").unwrap();
     // The image shows its preview, not its name.
     assert!(ui.find("s.png").is_err());

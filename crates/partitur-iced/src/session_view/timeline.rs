@@ -4,8 +4,8 @@
 //! on, and a line that joins the dots: the user's decision on a proposal, a child's result
 //! (the child's message in a block that is cut when it is long, headed by the gate it waits
 //! at or the question it asks when it waits for the orchestrator), the user's own prompt
-//! with what it was sent with (image previews that open the viewer, other files as chips), a
-//! prompt Partitur wrote, and in the orchestrator's colour what the orchestrator said and
+//! in the conversation's bubble on the right, as in any other session, a prompt Partitur
+//! wrote, and in the orchestrator's colour what the orchestrator said and
 //! which child it prompted with what, naming its decision when it approved the child's gate
 //! or asked for changes. What its agent did in between (thoughts, tool calls,
 //! permission requests, notices, the end of a turn) keeps its usual row without a dot,
@@ -28,14 +28,12 @@
 
 use iced::widget::Widget as _;
 use std::borrow::Cow;
-use std::path::Path;
 
 use iced::widget::{Column, Row, Space, column, container, markdown, row, text};
 use iced::{Border, Element, Length, Padding, Theme};
 use partitur_core::{
-    ChildOutcome, ChildPermission, ChildState, ChildWait, Decision, Entry, GateDecision,
-    SentAttachment, SessionId, SessionNode, SessionViewModel, Status, StopReason, TitleProposal,
-    TurnOrigin,
+    ChildOutcome, ChildPermission, ChildState, ChildWait, Decision, Entry, GateDecision, SessionId,
+    SessionNode, SessionViewModel, Status, StopReason, TitleProposal, TurnOrigin,
 };
 
 use super::children::child_name;
@@ -44,7 +42,6 @@ use super::window::RowKey;
 use super::{SessionMessage, SessionState, repository_name};
 use crate::app::Message;
 use crate::ellipsis::keep_start;
-use crate::previews::Previews;
 use crate::selectable;
 use crate::status_pills::in_turn;
 use crate::widgets::Widgets;
@@ -195,15 +192,6 @@ fn entry<'a>(
     let session = &model.id;
     let expanded = || state.expanded.contains(&(session.clone(), index));
     match entry {
-        Entry::User { text, attachments } => (
-            STEP,
-            you(
-                text,
-                attachments,
-                model.attachment_dir.as_deref(),
-                &state.previews,
-            ),
-        ),
         Entry::Agent(answer) => (
             BY_ORCHESTRATOR,
             entries::answer(state.markdown.items(session, index), answer, answers, state),
@@ -216,7 +204,9 @@ fn entry<'a>(
             Mark::FramedDot(|tokens| tokens.orchestrator.fg),
             entries::entry(model, index, entry, state, widgets, answers),
         ),
-        Entry::ChildResult { .. }
+        // The user's prompt is the conversation's bubble, as in any other session.
+        Entry::User { .. }
+        | Entry::ChildResult { .. }
         | Entry::Proposal {
             decision: Some(_), ..
         }
@@ -613,30 +603,6 @@ fn child_permission<'a>(model: &SessionViewModel<'_>, card: usize) -> Element<'a
 fn one_line(words: &str, budget: usize) -> String {
     let line = words.split_whitespace().collect::<Vec<_>>().join(" ");
     keep_start(&line, budget)
-}
-
-/// The user's own prompt: `You:` and what the user wrote, then the `attachments` it was
-/// sent with, drawn as in the conversation's bubble, their files in `dir` and their decoded
-/// previews in `previews`.
-fn you<'a>(
-    message: &'a str,
-    attachments: &'a [SentAttachment],
-    dir: Option<&Path>,
-    previews: &Previews,
-) -> Element<'a, Message> {
-    let line = row![
-        words("You:", |tokens| tokens.muted),
-        selectable::text(message)
-            .line_height(LINE)
-            .width(Length::Fill),
-    ]
-    .spacing(6);
-    if attachments.is_empty() {
-        return line.boxed();
-    }
-    column![line, entries::sent_with(attachments, dir, previews)]
-        .spacing(PART_GAP)
-        .boxed()
 }
 
 /// What is pending now: the children that run or wait for the orchestrator
