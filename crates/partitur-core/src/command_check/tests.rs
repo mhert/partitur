@@ -489,3 +489,74 @@ fn escape_routes_never_pass() {
     assert!(built_in(&parts[0]));
     assert!(!built_in(&parts[1]));
 }
+
+fn allowing(patterns: &[&str]) -> AllowedCommands {
+    let patterns: Vec<String> = patterns.iter().map(|p| (*p).to_owned()).collect();
+    AllowedCommands::parse(&patterns).unwrap()
+}
+
+#[test]
+fn patterns_match_whole_parsed_commands() {
+    let allowed = allowing(&[
+        "jira issue move *",
+        "acli jira workitem transition --key PROJ-*",
+    ]);
+    for command in [
+        "jira issue move PROJ-1 Done",
+        "jira issue move 'PROJ-1' \"Done\"",
+        "acli jira workitem transition --key PROJ-12",
+        "jira issue move PROJ-1 Done | cat",
+        "jira issue move",
+    ] {
+        assert!(passes(command, &allowed), "{command}");
+    }
+    for command in [
+        "jira issue delete PROJ-1",
+        "jira issue move PROJ-1; rm x",
+        "acli jira workitem transition --key OTHER-1",
+        "acli jira workitem transition --key PROJ-1 extra",
+        "acli jira workitem transition --key",
+        "jira issue",
+        "jira issue move $(x)",
+        "",
+    ] {
+        assert!(!passes(command, &allowed), "{command}");
+    }
+    assert!(passes("ls | git log", &AllowedCommands::default()));
+    assert!(!passes("jira issue move x", &AllowedCommands::default()));
+}
+
+#[test]
+fn a_star_inside_a_word_matches_a_run_without_blanks() {
+    let allowed = allowing(&["a*c", "x-*-*-z", "*end"]);
+    for command in ["ac", "abc", "a--c", "x---z", "x-1-2-z", "xend", "-end"] {
+        assert!(passes(command, &allowed), "{command}");
+    }
+    for command in ["ab", "bc", "abcd", "'a b c'", "x-1-z", "xen"] {
+        assert!(!passes(command, &allowed), "{command}");
+    }
+}
+
+#[test]
+fn each_part_of_a_command_needs_its_own_allowance() {
+    let allowed = allowing(&["deploy *"]);
+    assert!(passes("deploy x && ls", &allowed));
+    assert!(passes("ls | deploy x || deploy", &allowed));
+    assert!(!passes("deploy x && other", &allowed));
+}
+
+#[test]
+fn a_bad_pattern_is_an_error() {
+    for pattern in ["", "   ", "a; b", "a * b", "$(x)", "a | b", "*", "a $x"] {
+        assert_eq!(
+            AllowedCommands::parse(&[pattern.to_owned()]),
+            Err(SettingError::CommandPattern(pattern.to_owned())),
+            "{pattern:?}"
+        );
+    }
+    let error = AllowedCommands::parse(&["ok *".into(), "a; b".into()]).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "allowed_commands entry \"a; b\" is not a command pattern"
+    );
+}

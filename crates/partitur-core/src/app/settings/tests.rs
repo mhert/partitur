@@ -245,3 +245,48 @@ fn the_global_link_opener_is_the_layers_else_the_systems_handler() {
     );
     assert_eq!(unset.global_link_opener(), LinkOpener::default());
 }
+
+#[test]
+fn broken_project_settings_fall_back_to_the_global_commands() {
+    let patterns = |list: &[&str]| {
+        let list: Vec<String> = list.iter().map(|p| (*p).to_owned()).collect();
+        let mut layer = SettingsLayer::default();
+        layer
+            .set_list(Level::Project, "allowed_commands", &list)
+            .unwrap();
+        layer
+    };
+    let global = patterns(&["g *"]);
+    let expected = |list: &[&str]| {
+        let list: Vec<String> = list.iter().map(|p| (*p).to_owned()).collect();
+        AllowedCommands::parse(&list).unwrap()
+    };
+    let mut settings = Settings::new(
+        GlobalSettings {
+            layer: global,
+            ..GlobalSettings::default()
+        },
+        Vec::new(),
+        BackendId::try_from("claude").unwrap(),
+    );
+    let (own, bare, broken, unread) = (
+        ProjectId::new(),
+        ProjectId::new(),
+        ProjectId::new(),
+        ProjectId::new(),
+    );
+    settings.set_project(
+        own.clone(),
+        Ok(ProjectSettings {
+            project: patterns(&["p *"]),
+            ..ProjectSettings::default()
+        }),
+    );
+    settings.set_project(bare.clone(), Ok(ProjectSettings::default()));
+    settings.set_project(broken.clone(), Err("bad file".into()));
+
+    assert_eq!(settings.allowed_commands(&own), expected(&["p *"]));
+    assert_eq!(settings.allowed_commands(&bare), expected(&["g *"]));
+    assert_eq!(settings.allowed_commands(&broken), expected(&["g *"]));
+    assert_eq!(settings.allowed_commands(&unread), expected(&["g *"]));
+}

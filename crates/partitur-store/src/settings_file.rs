@@ -2,7 +2,7 @@
 //!
 //! The file has the sections `[project]`, `[repository.<name>]` and
 //! `[repository.<name>.folder."<path>"]`. Every setting value is a string, but the lists of
-//! `notify`, `backends` and `models`, which are lists of strings. Reading reports the first
+//! `notify`, `allowed_commands`, `backends` and `models`, which are lists of strings. Reading reports the first
 //! mistake with the section it is in, so the user can find it in the file, and, for a project or
 //! repository setting, as the section and key it is at.
 //!
@@ -49,6 +49,11 @@ pub const SETTINGS_TEMPLATE: &str = r#"# Settings for this project. They overrid
 # list replaces the one of a less specific section, and [] turns notifications off.
 # notify cannot be set for a folder.
 #
+# allowed_commands lists command patterns an orchestrator may run without asking, besides
+# its built-in read-only commands. Each is one command, matched word by word; a * as the
+# last word matches any remaining words and a * inside a word any run of characters. A
+# list replaces the one of config.toml. It can only be set in [project].
+#
 # backends and models restrict what an agent may suggest for a proposed session and what its
 # proposal card offers. backends lists backends of config.toml by name; models lists
 # "<backend>/<model>" entries, and a backend named there offers only those models. When
@@ -59,6 +64,7 @@ pub const SETTINGS_TEMPLATE: &str = r#"# Settings for this project. They overrid
 # link_opener = "firefox -P work"
 # file_opener = "code -g {path}:{line}"
 # notify = ["permission", "question", "gate", "proposal"]
+# allowed_commands = ["jira issue move *"]
 # backends = ["claude-work"]
 # models = ["claude-work/opus", "claude-work/sonnet"]
 #
@@ -333,6 +339,21 @@ mod tests {
         let s = parse_settings("[repository.api]\nnotify = []\n").unwrap();
         let api = &s.repositories[&RepositoryId::try_from("api").unwrap()];
         assert!(!api.layer.notify().unwrap().contains(NotifyEvent::Idle));
+    }
+
+    #[test]
+    fn allowed_commands_is_read_as_a_list() {
+        let s = parse_settings("[project]\nallowed_commands = [\"jira issue move *\"]\n").unwrap();
+        let allowed = s.project.allowed_commands().unwrap();
+        assert!(partitur_core::passes("jira issue move A-1 Done", allowed));
+        assert!(!partitur_core::passes("jira issue delete A-1", allowed));
+        assert_eq!(
+            parse_settings("[project]\nallowed_commands = [\"a; b\"]\n")
+                .unwrap_err()
+                .to_string(),
+            "[project] allowed_commands entry \"a; b\" is not a command pattern"
+        );
+        assert!(parse_settings("[repository.api]\nallowed_commands = []\n").is_err());
     }
 
     #[test]

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use thiserror::Error;
 
+use crate::command_check::AllowedCommands;
 use crate::file_opener::{FileOpener, FileOpenerError};
 use crate::ids::RepositoryId;
 use crate::link_opener::{LinkOpener, LinkOpenerError};
@@ -76,6 +77,9 @@ pub enum SettingError {
     /// An entry of `models` is not `<backend>/<model>`.
     #[error("models entry \"{0}\" must be <backend>/<model>")]
     ModelEntry(String),
+    /// An entry of `allowed_commands` is not a command pattern.
+    #[error("allowed_commands entry \"{0}\" is not a command pattern")]
+    CommandPattern(String),
 }
 
 /// Stores a setting's value in a layer.
@@ -127,6 +131,14 @@ const KEYS: &[(&str, &[Level], Kind)] = &[
         }),
     ),
     (
+        "allowed_commands",
+        &[Level::Global, Level::Project],
+        Kind::List(|layer, values| {
+            layer.allowed_commands = Some(AllowedCommands::parse(values)?);
+            Ok(())
+        }),
+    ),
+    (
         "backends",
         &[Level::Project],
         Kind::List(|layer, values| {
@@ -161,6 +173,7 @@ pub struct SettingsLayer {
     notify: Option<NotifyEvents>,
     backends: Option<Vec<String>>,
     models: Option<Vec<String>>,
+    allowed_commands: Option<AllowedCommands>,
 }
 
 impl SettingsLayer {
@@ -188,7 +201,9 @@ impl SettingsLayer {
     /// [`SettingError::NotAtLevel`] when the setting is not allowed at `level`,
     /// [`SettingError::NotAString`] for a setting that is a single string, and
     /// [`SettingError::Notify`] when `values` names an event that does not exist, and
-    /// [`SettingError::ModelEntry`] when an entry of `models` is not `<backend>/<model>`.
+    /// [`SettingError::ModelEntry`] when an entry of `models` is not `<backend>/<model>`, and
+    /// [`SettingError::CommandPattern`] when an entry of `allowed_commands` is not a command
+    /// pattern.
     pub fn set_list(
         &mut self,
         level: Level,
@@ -234,6 +249,11 @@ impl SettingsLayer {
     /// The notification events this layer switches on, if it sets any.
     pub fn notify(&self) -> Option<&NotifyEvents> {
         self.notify.as_ref()
+    }
+
+    /// The command patterns an orchestrator may run, if this layer sets any.
+    pub fn allowed_commands(&self) -> Option<&AllowedCommands> {
+        self.allowed_commands.as_ref()
     }
 
     /// The backends a proposal may name, as written, if this layer sets any.
@@ -306,6 +326,16 @@ impl ProjectSettings {
         self.layers(global, repository, "")
             .into_iter()
             .find_map(SettingsLayer::worktree_path)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The command patterns an orchestrator of this project may run: the project's list when it
+    /// sets one, else `global`'s, else none. The lists replace each other and are not merged.
+    pub fn allowed_commands(&self, global: &SettingsLayer) -> AllowedCommands {
+        self.project
+            .allowed_commands()
+            .or_else(|| global.allowed_commands())
             .cloned()
             .unwrap_or_default()
     }
@@ -392,6 +422,67 @@ mod tests {
 
     use super::*;
     use crate::notify_event::NotifyEvent;
+
+    fn commands_layer(level: Level, patterns: &[&str]) -> SettingsLayer {
+        let patterns: Vec<String> = patterns.iter().map(|p| (*p).to_owned()).collect();
+        let mut layer = SettingsLayer::default();
+        layer
+            .set_list(level, "allowed_commands", &patterns)
+            .unwrap();
+        layer
+    }
+
+    #[test]
+    fn allowed_commands_is_a_global_and_project_list() {
+        let mut layer = SettingsLayer::default();
+        let patterns = vec!["jira *".to_owned()];
+        for level in [Level::Global, Level::Project] {
+            assert!(layer.set_list(level, "allowed_commands", &patterns).is_ok());
+        }
+        for level in [Level::Repository, Level::Folder] {
+            assert_eq!(
+                layer.set_list(level, "allowed_commands", &patterns),
+                Err(SettingError::NotAtLevel {
+                    key: "allowed_commands".into(),
+                    level
+                })
+            );
+        }
+        assert_eq!(
+            layer.set(Level::Global, "allowed_commands", "jira *"),
+            Err(SettingError::NotAList("allowed_commands".into()))
+        );
+        assert!(matches!(
+            layer.set_list(Level::Global, "allowed_commands", &["a; b".to_owned()]),
+            Err(SettingError::CommandPattern(_))
+        ));
+        assert_eq!(SettingsLayer::default().allowed_commands(), None);
+        assert!(layer.allowed_commands().is_some());
+    }
+
+    #[test]
+    fn the_project_list_replaces_the_global_one() {
+        let global = commands_layer(Level::Global, &["g *"]);
+        let project = ProjectSettings {
+            project: commands_layer(Level::Project, &["p *"]),
+            ..ProjectSettings::default()
+        };
+        let none = ProjectSettings::default();
+        let expected = |patterns: &[&str]| {
+            let patterns: Vec<String> = patterns.iter().map(|p| (*p).to_owned()).collect();
+            AllowedCommands::parse(&patterns).unwrap()
+        };
+        assert_eq!(project.allowed_commands(&global), expected(&["p *"]));
+        assert_eq!(none.allowed_commands(&global), expected(&["g *"]));
+        assert_eq!(
+            project.allowed_commands(&SettingsLayer::default()),
+            expected(&["p *"])
+        );
+        assert_eq!(
+            none.allowed_commands(&SettingsLayer::default()),
+            AllowedCommands::default()
+        );
+    }
 
     fn layer_with(pattern: &str) -> SettingsLayer {
         let mut layer = SettingsLayer::default();

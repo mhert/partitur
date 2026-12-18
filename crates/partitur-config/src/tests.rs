@@ -95,6 +95,7 @@ fn config_of(entries: &[(&str, BackendConfig)]) -> Config {
         link_opener: None,
         file_opener: None,
         notify: None,
+        allowed_commands: None,
         window_frame: None,
         update_check: None,
         backends: entries
@@ -1725,4 +1726,44 @@ fn a_backend_is_told_its_agent_by_the_configured_command() {
     assert_eq!(agent("claude"), Some(AgentKind::Claude));
     assert_eq!(agent("copilot"), Some(AgentKind::Copilot));
     assert_eq!(agent("wrapped"), None);
+}
+
+#[test]
+fn a_global_allowed_commands_is_read() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        "allowed_commands = [\"jira issue move *\"]\n[backends.a]\ncommand=\"x\"",
+    )
+    .unwrap();
+    let config = Config::load(&path).unwrap();
+
+    let layer = global_settings(&config, &path).unwrap();
+
+    let allowed = layer.allowed_commands().unwrap();
+    assert!(partitur_core::passes("jira issue move X-1 Done", allowed));
+    assert!(!partitur_core::passes("jira issue delete X-1", allowed));
+    let layer = global_settings(&Config::builtin(), Path::new("config.toml")).unwrap();
+    assert_eq!(layer.allowed_commands(), None);
+}
+
+#[test]
+fn a_bad_global_pattern_stops_the_start() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(
+        &path,
+        "allowed_commands = [\"a; b\"]\n[backends.a]\ncommand=\"x\"",
+    )
+    .unwrap();
+    let config = Config::load(&path).unwrap();
+
+    let error = global_settings(&config, &path).unwrap_err();
+
+    assert!(matches!(
+        &error,
+        ConfigError::Setting { path: p, key: "allowed_commands", source: SettingError::CommandPattern(entry) }
+            if *p == path && entry == "a; b"
+    ));
 }

@@ -1,5 +1,5 @@
 //! The global settings layer the configuration file sets: its top-level `worktree_path`,
-//! `link_opener`, `file_opener` and `notify`, each validated as the core's settings layer does;
+//! `link_opener`, `file_opener`, `notify` and `allowed_commands`, each validated as the core's settings layer does;
 //! an invalid value is an error naming the file and the setting.
 
 use std::path::Path;
@@ -8,14 +8,14 @@ use partitur_core::{Level, SettingsLayer};
 
 use super::{Config, ConfigError};
 
-/// The global settings layer `config` sets: its `worktree_path`, `link_opener`, `file_opener` and
-/// `notify`,
+/// The global settings layer `config` sets: its `worktree_path`, `link_opener`, `file_opener`,
+/// `notify` and `allowed_commands`,
 /// each when it has one. `path` is the config file, named in the error.
 ///
 /// # Errors
 ///
 /// Returns [`ConfigError::Setting`] when `worktree_path` is not a valid pattern or
-/// `link_opener` or `file_opener` names no program, `file_opener` has a bad placeholder or `notify` names an event that does not exist.
+/// `link_opener` or `file_opener` names no program, `file_opener` has a bad placeholder `notify` names an event that does not exist or an `allowed_commands` entry is not a command pattern.
 pub fn global_settings(config: &Config, path: &Path) -> Result<SettingsLayer, ConfigError> {
     let mut layer = SettingsLayer::default();
     let keys = [
@@ -34,14 +34,20 @@ pub fn global_settings(config: &Config, path: &Path) -> Result<SettingsLayer, Co
                 })?;
         }
     }
-    if let Some(names) = &config.notify {
-        layer
-            .set_list(Level::Global, "notify", names)
-            .map_err(|source| ConfigError::Setting {
-                path: path.to_path_buf(),
-                key: "notify",
-                source,
-            })?;
+    let lists = [
+        ("notify", &config.notify),
+        ("allowed_commands", &config.allowed_commands),
+    ];
+    for (key, values) in lists {
+        if let Some(values) = values {
+            layer
+                .set_list(Level::Global, key, values)
+                .map_err(|source| ConfigError::Setting {
+                    path: path.to_path_buf(),
+                    key,
+                    source,
+                })?;
+        }
     }
     Ok(layer)
 }

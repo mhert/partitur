@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 
+use crate::command_check::AllowedCommands;
 use crate::config_file::AppliedConfig;
 use crate::ids::{BackendId, BackendInfo, ProjectId, RepositoryId};
 use crate::link_opener::LinkOpener;
@@ -112,6 +113,23 @@ impl Settings {
         match self.project(project) {
             Some(Ok(settings)) => settings.notify(&self.global.layer, repository),
             Some(Err(_)) | None => NotifyEvents::default(),
+        }
+    }
+
+    /// The command patterns an orchestrator of `project` may run: the project's list when it
+    /// sets one, else the global list, and the global list while the project's settings cannot
+    /// be used or were never read.
+    // Nothing asks for it until the orchestrator's command check exists.
+    #[allow(dead_code)]
+    pub(super) fn allowed_commands(&self, project: &ProjectId) -> AllowedCommands {
+        match self.project(project) {
+            Some(Ok(settings)) => settings.allowed_commands(&self.global.layer),
+            Some(Err(_)) | None => self
+                .global
+                .layer
+                .allowed_commands()
+                .cloned()
+                .unwrap_or_default(),
         }
     }
 

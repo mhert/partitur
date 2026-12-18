@@ -84,6 +84,14 @@
 //! notify = ["permission", "question", "gate", "proposal"]
 //! ```
 //!
+//! A top-level `allowed_commands` lists command patterns an orchestrator may run without
+//! asking, besides the built-in read-only commands; `*` as the last word matches any remaining
+//! words, and a pattern that is not exactly one simple command makes the file invalid:
+//!
+//! ```toml
+//! allowed_commands = ["jira issue move *"]
+//! ```
+//!
 //! A top-level `window_frame` from an older version is ignored with a warning; the window
 //! always uses Partitur's own frame.
 //!

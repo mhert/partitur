@@ -5,13 +5,28 @@
 //! The rule of both parts is that doubt refuses. A command the lexer cannot read completely, or
 //! one the table does not know, is not allowed here; it only goes on to a later check or to the
 //! user, so a refusal costs a question while a wrong allowance could change code.
-// Nothing outside the tests calls these until the later stages of the check exist.
-#![cfg_attr(not(test), allow(dead_code, unused_imports))]
-
 mod lex;
+mod pattern;
 mod table;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use lex::{pattern_words, simple_commands};
+#[cfg(test)]
+pub(crate) use lex::pattern_words;
+pub(crate) use lex::simple_commands;
+pub use pattern::AllowedCommands;
 pub(crate) use table::built_in;
+
+#[cfg(test)]
+use crate::settings::SettingError;
+
+/// Whether `command` is read completely by the lexer and every simple command of it is a
+/// built-in read-only command or matches one of the user's `allowed` patterns.
+#[must_use]
+pub fn passes(command: &str, allowed: &AllowedCommands) -> bool {
+    simple_commands(command).is_some_and(|parts| {
+        parts
+            .iter()
+            .all(|words| built_in(words) || allowed.allows(words))
+    })
+}

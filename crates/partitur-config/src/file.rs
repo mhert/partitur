@@ -43,6 +43,10 @@ pub struct Config {
     /// [`global_settings`](super::global_settings).
     #[serde(default)]
     pub notify: Option<Vec<String>>,
+    /// The command patterns an orchestrator may run without asking; see
+    /// [`global_settings`](super::global_settings).
+    #[serde(default)]
+    pub allowed_commands: Option<Vec<String>>,
     /// The removed `window_frame` setting, kept only so a file that still has it loads; its
     /// value is ignored.
     #[serde(default)]
@@ -130,7 +134,7 @@ pub enum ConfigError {
         /// The named default.
         default: BackendId,
     },
-    /// A setting of the file, `worktree_path`, `link_opener`, `file_opener` or `notify`, has an invalid value.
+    /// A setting of the file, `worktree_path`, `link_opener`, `file_opener`, `notify` or `allowed_commands`, has an invalid value.
     #[error("invalid {key} in the config file {}", path.display())]
     Setting {
         /// The file.
@@ -231,6 +235,7 @@ impl Config {
             link_opener: None,
             file_opener: None,
             notify: None,
+            allowed_commands: None,
             window_frame: None,
             update_check: None,
         }
