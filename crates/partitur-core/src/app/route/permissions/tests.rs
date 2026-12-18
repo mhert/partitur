@@ -738,3 +738,38 @@ fn a_childs_command_is_unchanged() {
 
     assert_eq!(responses(fixture), [allowed(&child)]);
 }
+
+#[test]
+fn turning_auto_allow_on_leaves_an_unpassed_command_waiting() {
+    for request in [command_request("cargo test"), {
+        let mut request = command_request("cargo test");
+        if let AgentUpdate::PermissionRequested { command, .. } = &mut request {
+            *command = None;
+        }
+        request
+    }] {
+        let (mut family, _) = mid_turn();
+        let parent = family.parent.clone();
+        let fixture = &mut family.fixture;
+        send(fixture, &parent, request);
+        assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+
+        fixture.app.set_auto_allow(parent.clone(), true).unwrap();
+
+        assert!(responses(fixture).is_empty());
+        assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+    }
+}
+
+#[test]
+fn turning_auto_allow_on_grants_an_allowlisted_command_that_was_asked() {
+    let (mut family, _) = mid_turn();
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    send(fixture, &parent, command_request("ls"));
+    assert!(responses(fixture).is_empty());
+
+    fixture.app.set_auto_allow(parent.clone(), true).unwrap();
+
+    assert_eq!(responses(fixture), [allowed(&parent)]);
+}

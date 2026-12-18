@@ -641,6 +641,15 @@ fn an_edit_in_a_childs_worktree_is_still_denied() {
     }
 }
 
+#[test]
+fn an_execute_naming_a_childs_worktree_is_asked() {
+    let outcome = ask_with_worktree_child(WebWorktree::Nobody, |disk| {
+        request_at(ToolKind::Execute, &[disk.path("api/src/main.rs")])
+    });
+
+    assert!(asks(&outcome), "{outcome:?}");
+}
+
 /// An orchestrator mid-turn, with auto-allow set to `auto_allow`, after it asked to edit the
 /// file `relative` of its working folder: its status and the last call to the backend.
 fn ask_to_edit(auto_allow: bool, relative: &str) -> (Status, Call) {

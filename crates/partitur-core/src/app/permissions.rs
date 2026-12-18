@@ -11,7 +11,10 @@
 //!
 //! What happens to a new request is a rule without state: [`own_tool`] finds the option that
 //! allows a Partitur tool at once, [`path_check`] tells whose paths wait for the files port,
-//! and [`verdict`] decides any other request on the facts the router gathers.
+//! [`command_step`] tells what happens to an orchestrator's command (the allowlist passes it,
+//! the model judges it or the user decides), and [`verdict`] decides any other request on the
+//! facts the router gathers. A command the allowlist did not pass is kept as one only the user
+//! may grant ([`Permissions::asked_of_user`]), which turning auto-allow on leaves waiting.
 //!
 //! [`Permissions`] also keeps the status a session returns to once none of its requests
 //! waits: the one its turn's end gave it, or the one it had when a request arrived outside a
@@ -21,7 +24,7 @@
 //! connection to the agent closed. The two differ when no status is kept. A request that lapses
 //! is recorded as [`lapsed`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::files_ask::FilesAsk;
@@ -142,6 +145,9 @@ pub(super) struct Permissions {
     /// The status a session takes once none of its requests waits, kept only while requests
     /// that outlasted their turn's end or arrived outside a turn may wait.
     after: HashMap<SessionId, Status>,
+    /// The requests of `waiting` that only the user may grant: an orchestrator's command the
+    /// allowlist did not pass. Turning auto-allow on leaves them waiting.
+    user_only: HashSet<(SessionId, PermissionId)>,
 }
 
 impl Permissions {
@@ -167,6 +173,19 @@ impl Permissions {
     ) {
         self.held(session, permission, options);
         self.asked.push((session.clone(), permission, title));
+    }
+
+    /// Like [`asked`](Self::asked), but only the user may grant it: turning auto-allow on
+    /// leaves it waiting.
+    pub(super) fn asked_of_user(
+        &mut self,
+        session: &SessionId,
+        permission: PermissionId,
+        options: Vec<PermissionOption>,
+        title: String,
+    ) {
+        self.asked(session, permission, options, title);
+        self.user_only.insert((session.clone(), permission));
     }
 
     /// Keeps the request `permission` of `session` for `call`, offering `options`, waiting
@@ -225,6 +244,7 @@ impl Permissions {
         let key = (session.clone(), permission);
         self.waiting.remove(&key);
         self.resolving.remove(&key);
+        self.user_only.remove(&key);
         self.asked
             .retain(|(asked, id, _)| (asked, *id) != (session, permission));
     }
@@ -259,7 +279,19 @@ impl Permissions {
         self.asked.retain(|(asked, _, _)| asked != session);
         self.resolving
             .retain(|(resolving, _), _| resolving != session);
+        self.user_only.retain(|(held, _)| held != session);
         self.after.remove(session);
+    }
+
+    /// The waiting requests of `session` that auto-allow may grant, oldest by id, with their
+    /// options: [`of`](Self::of) without those only the user may grant.
+    pub(super) fn grantable_of(
+        &self,
+        session: &SessionId,
+    ) -> Vec<(PermissionId, Vec<PermissionOption>)> {
+        let mut waiting = self.of(session);
+        waiting.retain(|(permission, _)| !self.user_only.contains(&(session.clone(), *permission)));
+        waiting
     }
 
     /// Whether a request of `session` waits for an answer.

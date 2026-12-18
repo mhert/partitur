@@ -1860,7 +1860,8 @@ impl App {
     ///
     /// Enabling it also answers the requests already waiting, by the same rule as new ones:
     /// the first "allow once" option, else the first "allow always" one; a request offering
-    /// neither keeps waiting.
+    /// neither keeps waiting, and so does an orchestrator's command the allowlist did not
+    /// pass.
     ///
     /// # Errors
     ///
@@ -1868,7 +1869,7 @@ impl App {
     /// when an answer cannot be queued.
     pub fn set_auto_allow(&mut self, session: SessionId, enabled: bool) -> Result<(), AppError> {
         if enabled {
-            for (permission, options) in self.permissions.of(&session) {
+            for (permission, options) in self.permissions.grantable_of(&session) {
                 if let Some(option) = allowing_option(&options) {
                     self.answer_permission(session.clone(), permission, Some(option))?;
                 }
@@ -3070,7 +3071,9 @@ impl App {
     /// to it once its requests are answered. A Partitur tool is answered at once with the
     /// option [`own_tool`] finds. An orchestrator's read or edit naming paths waits for the
     /// files port to resolve them first, as [`resolve_paths`](Self::resolve_paths) describes.
-    /// Every other request is decided by [`permission_decided`](Self::permission_decided).
+    /// An orchestrator's command that is no Partitur tool and that [`command_step`] does not
+    /// pass is asked of the user at once, with auto-allow on too, and auto-allow turned on
+    /// later leaves it waiting. Every other request is decided by [`permission_decided`](Self::permission_decided).
     fn permission_requested(
         &mut self,
         session: &SessionId,
@@ -3099,7 +3102,7 @@ impl App {
             // The model's check replaces the asking of `Check` once the checker exists.
             if command_step(&call, &allowed, model) != CommandStep::Passes {
                 self.permissions
-                    .asked(session, permission, options, call.title.clone());
+                    .asked_of_user(session, permission, options, call.title.clone());
                 return self.set_status(session.clone(), Status::WaitingForYou);
             }
         }
@@ -3109,7 +3112,7 @@ impl App {
 
     /// Answers the request `permission` for `call`, offering `options`, once what the call
     /// may do is known as `decision`, as [`verdict`] decides: an `orchestrator`'s read inside
-    /// its children's worktrees is allowed, and its edit, delete, move or execute is denied
+    /// its children's worktrees is allowed, and its edit, delete or move is denied
     /// unless it edits only in its workflow folders; otherwise it is allowed when the session
     /// grants without asking, and waits for the user when not. A denial is answered before its
     /// notice is recorded.

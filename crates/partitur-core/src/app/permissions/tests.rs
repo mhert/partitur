@@ -1008,3 +1008,31 @@ fn command_step_follows_the_allowlist_then_the_model() {
         CommandStep::Ask
     );
 }
+
+#[test]
+fn a_request_only_the_user_may_grant_waits_but_is_not_grantable() {
+    let mut permissions = Permissions::default();
+    let (session, other) = (SessionId::new(), SessionId::new());
+    permissions.asked(&session, PermissionId(1), options(), "Ls".into());
+    permissions.asked_of_user(&session, PermissionId(2), options(), "Make".into());
+    permissions.asked_of_user(&other, PermissionId(2), options(), "Make".into());
+
+    assert_eq!(asked_ids(&permissions).len(), 3);
+    assert_eq!(permissions.of(&session).len(), 2);
+    assert_eq!(
+        permissions.grantable_of(&session),
+        [(PermissionId(1), options())]
+    );
+
+    // Answered, the request is no longer remembered as the user's alone.
+    permissions.answered(&session, PermissionId(2));
+    permissions.asked(&session, PermissionId(2), options(), "Again".into());
+    assert_eq!(permissions.grantable_of(&session).len(), 2);
+
+    // Forgetting a session forgets its marks and only its own.
+    permissions.asked_of_user(&session, PermissionId(3), options(), "Make".into());
+    permissions.forget(&session);
+    permissions.asked(&session, PermissionId(3), options(), "Again".into());
+    assert_eq!(permissions.grantable_of(&session).len(), 1);
+    assert!(permissions.grantable_of(&other).is_empty());
+}
