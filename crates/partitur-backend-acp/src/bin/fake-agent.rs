@@ -360,6 +360,7 @@ impl Fake {
 type Result<T = ()> = std::result::Result<T, agent_client_protocol::Error>;
 
 #[tokio::main]
+#[allow(clippy::too_many_lines)] // the scripted agent's handlers are registered in one place
 async fn main() -> std::result::Result<(), Box<dyn Error>> {
     let name = std::env::args().nth(1).unwrap_or_default();
     let script = Script::parse(&name).ok_or_else(|| format!("unknown script {name:?}"))?;
@@ -397,7 +398,12 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                 }
                 on_new.remember_tools(&request.mcp_servers);
                 if script == Script::RecordsOpening {
-                    record_opening("session/new", request.meta.as_ref());
+                    record_opening(
+                        "session/new",
+                        request.cwd.as_ref(),
+                        request.mcp_servers.len(),
+                        request.meta.as_ref(),
+                    );
                 }
                 let id = SessionId::new(session_id(script));
                 let config = config_options(script, "sonnet", OPENING_EFFORT, OPENING_MODE);
@@ -414,7 +420,12 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
                         cx: ConnectionTo<Client>| {
                 on_resume.remember_tools(&request.mcp_servers);
                 if script == Script::RecordsOpening {
-                    record_opening("session/resume", request.meta.as_ref());
+                    record_opening(
+                        "session/resume",
+                        request.cwd.as_ref(),
+                        request.mcp_servers.len(),
+                        request.meta.as_ref(),
+                    );
                 }
                 resume(&cx, script, &request, responder)
             },
@@ -461,10 +472,24 @@ async fn main() -> std::result::Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Logs the opening `method` and, when its `meta` appends to the system prompt,
-/// `systemPrompt.append` with the appended text as JSON, on one line.
-fn record_opening(method: &str, meta: Option<&serde_json::Map<String, Value>>) {
+/// Logs the opening `method`, then `cwd <folder>`, `mcpServers <count>`, and, when its `meta`
+/// sets `claudeCode.options`, `claudeCode.options <json>` and, when it appends to the system
+/// prompt, `systemPrompt.append` with the appended text as JSON, each on one line.
+fn record_opening(
+    method: &str,
+    cwd: &std::path::Path,
+    servers: usize,
+    meta: Option<&serde_json::Map<String, Value>>,
+) {
     log_method(method);
+    log_method(&format!("cwd {}", cwd.display()));
+    log_method(&format!("mcpServers {servers}"));
+    if let Some(options) = meta.and_then(|meta| meta.get("claudeCode")?.get("options")) {
+        // Sorted by key, whatever order the JSON library keeps.
+        let sorted: std::collections::BTreeMap<_, _> =
+            options.as_object().into_iter().flatten().collect();
+        log_method(&format!("claudeCode.options {}", json!(sorted)));
+    }
     let append = meta.and_then(|meta| {
         let append = meta.get("systemPrompt")?.get("append")?;
         append.as_str()

@@ -27,6 +27,9 @@ const CHILD_CANNOT_START: &str = "a child cannot start sessions; ask your orches
 /// The refusal of `report_workspace` to an orchestrator.
 const NOT_FOR_ORCHESTRATORS: &str = "an orchestrator makes no branches or worktrees";
 
+/// The refusal of every tool to a command checker.
+const NOT_FOR_CHECKERS: &str = "a command checker has no tools";
+
 /// The refusal of `request_review` to an orchestrator, and to a session whose reviews are off.
 pub(crate) const REVIEWS_OFF: &str = "reviews are off for this session";
 
@@ -58,8 +61,9 @@ impl ToolName {
     #[must_use]
     pub fn access(self, role: ToolRole) -> Access {
         use Access::{Offered, Refused};
-        use ToolRole::{Child, Orchestrator, Plain};
+        use ToolRole::{Checker, Child, Orchestrator, Plain};
         match (self, role) {
+            (_, Checker) => Refused(NOT_FOR_CHECKERS),
             (
                 Self::ProposeChildren
                 | Self::SendToChild

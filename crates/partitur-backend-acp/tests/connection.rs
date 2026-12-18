@@ -3393,14 +3393,26 @@ fn the_tool_guard_outlives_a_running_adapter() {
 
 /// What the fake agent playing `records-opening` under the name `name`, or under its own when
 /// `None`, logs when a session with `setup` is created on it, and then when one is loaded on
-/// it.
+/// it, as [`full_opening_log`] has it without the `cwd` and `mcpServers` lines.
 fn opening_log(name: Option<&str>, setup: &SessionSetup) -> Vec<String> {
+    let mut logged = full_opening_log(name, setup);
+    logged.retain(|line| !line.starts_with("cwd ") && !line.starts_with("mcpServers "));
+    logged
+}
+
+/// Every line the fake agent playing `records-opening` under the name `name`, or under its own
+/// when `None`, logs when a session with `setup` is created on it, and then when one is
+/// loaded on it. Its backend has an instructions folder, so that a checker can be opened.
+fn full_opening_log(name: Option<&str>, setup: &SessionSetup) -> Vec<String> {
     let log = method_log();
+    let root = fresh_dir();
     let mut env = vec![(LOG_VAR.to_owned(), log.display().to_string())];
     if let Some(name) = name {
         env.push((AGENT_NAME_VAR.to_owned(), name.to_owned()));
     }
-    let mut fake = Fake::with(only_claude(fake_agent("records-opening", env)));
+    let mut agent = fake_agent("records-opening", env);
+    agent.instructions_dir = Some(root.join("agent-instructions"));
+    let mut fake = Fake::with(only_claude(agent));
     fake.create_with(setup.clone());
     fake.backend
         .load_session(
@@ -3415,6 +3427,8 @@ fn opening_log(name: Option<&str>, setup: &SessionSetup) -> Vec<String> {
     assert!(matches!(fake.next(), BackendEvent::SessionLoaded { .. }));
     let logged = methods(&log);
     let _ = std::fs::remove_file(log);
+    drop(fake);
+    remove_prepared(&root);
     logged
 }
 
@@ -3440,6 +3454,109 @@ fn claudes_adapter_is_opened_with_the_sessions_text() {
         opening_log(None, &setup),
         ["session/new", &append, "session/resume", &append]
     );
+}
+
+fn checker_setup() -> SessionSetup {
+    SessionSetup {
+        role: ToolRole::Checker,
+        instructions: String::new(),
+    }
+}
+
+#[test]
+fn claude_opens_a_checker_with_no_tools_in_an_empty_folder() {
+    let logged = full_opening_log(None, &checker_setup());
+    let options = r#"claudeCode.options {"settingSources":[],"tools":[]}"#;
+    let lines = |method: &str| -> Vec<String> {
+        let start = logged.iter().position(|line| line == method).expect(method);
+        logged[start..]
+            .iter()
+            .take_while(|line| line.as_str() == method || !line.starts_with("session/"))
+            .cloned()
+            .collect()
+    };
+    for method in ["session/new", "session/resume"] {
+        let opening = lines(method);
+        assert!(opening.iter().any(|line| line == options), "{opening:?}");
+        assert!(opening.iter().any(|line| line == "mcpServers 0"));
+        assert!(!opening.iter().any(|line| line.starts_with("systemPrompt")));
+        let folder = opening
+            .iter()
+            .find_map(|line| line.strip_prefix("cwd "))
+            .expect("the folder is logged");
+        assert!(folder.ends_with("/work"), "{folder}");
+        assert_ne!(Path::new(folder), cwd());
+    }
+}
+
+#[test]
+fn a_checkers_folder_goes_with_its_session() {
+    let root = fresh_dir();
+    let dir = root.join("agent-instructions");
+    let mut agent = fake_agent("happy", Vec::new());
+    agent.instructions_dir = Some(dir.clone());
+    let mut fake = Fake::with(only_claude(agent));
+    let session = fake.create_with(checker_setup());
+    let work = session_folder(&dir, &session, 0).join("work");
+    assert!(work.is_dir(), "{work:?}");
+    assert_eq!(std::fs::read_dir(&work).expect("readable").count(), 0);
+    fake.backend
+        .close_session(session.clone())
+        .expect("the close is queued");
+    wait_until_gone(&work);
+    remove_prepared(&root);
+}
+
+#[test]
+fn a_checker_without_a_session_folder_fails() {
+    let mut fake = Fake::start("records-opening");
+    fake.backend
+        .new_session(
+            RequestId(1),
+            SessionId::new(),
+            &claude(),
+            cwd(),
+            checker_setup(),
+        )
+        .expect("the create is queued");
+    assert!(matches!(
+        fake.next(),
+        BackendEvent::RequestFailed {
+            error: SessionFailure::RequestFailed(_),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_generic_agent_refuses_the_checker_role() {
+    let root = fresh_dir();
+    let name = (AGENT_NAME_VAR.to_owned(), "other".to_owned());
+    let mut agent = fake_agent("happy", vec![name]);
+    agent.instructions_dir = Some(root.join("agent-instructions"));
+    let mut fake = Fake::with(only_claude(agent));
+    fake.backend
+        .new_session(
+            RequestId(1),
+            SessionId::new(),
+            &claude(),
+            cwd(),
+            checker_setup(),
+        )
+        .expect("the create is queued");
+    let BackendEvent::RequestFailed {
+        error: SessionFailure::RequestFailed(text),
+        ..
+    } = fake.next()
+    else {
+        panic!("the checker was not refused");
+    };
+    assert!(
+        text.contains("only Claude Code can check commands"),
+        "{text}"
+    );
+    drop(fake);
+    remove_prepared(&root);
 }
 
 /// The line the fake v1 agent's `opencode-` scripts log their `OPENCODE_CONFIG_CONTENT` on.

@@ -407,7 +407,7 @@ fn push_new(list: &mut Vec<String>, item: &str) {
 #[must_use]
 pub(crate) fn policy_content(role: ToolRole) -> String {
     let decision = match role {
-        ToolRole::Orchestrator => "deny",
+        ToolRole::Orchestrator | ToolRole::Checker => "deny",
         ToolRole::Plain | ToolRole::Child => "ask_user",
     };
     let mut policy = String::from(

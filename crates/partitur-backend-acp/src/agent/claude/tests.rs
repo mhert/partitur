@@ -52,6 +52,22 @@ fn session_meta_appends_the_sessions_instructions() {
 }
 
 #[test]
+fn a_checker_session_is_opened_without_tools_or_settings() {
+    let setup = SessionSetup::for_role(partitur_core::ToolRole::Checker);
+    let meta = Claude.session_meta(&setup).unwrap();
+    assert_eq!(
+        serde_json::Value::Object(meta),
+        json!({"claudeCode": {"options": {"tools": [], "settingSources": []}}})
+    );
+}
+
+#[test]
+fn only_claude_checks_commands() {
+    assert!(Claude.checks_commands());
+    assert!(!Generic.checks_commands());
+}
+
+#[test]
 fn generic_sends_no_session_meta() {
     let setup = SessionSetup::for_role(partitur_core::ToolRole::Orchestrator);
     assert!(Generic.session_meta(&setup).is_none());

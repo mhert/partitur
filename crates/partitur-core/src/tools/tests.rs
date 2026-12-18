@@ -639,6 +639,19 @@ fn every_when_line_names_its_tool() {
 }
 
 #[test]
+fn a_checker_is_offered_no_tool() {
+    for name in ToolName::ALL {
+        assert!(
+            matches!(
+                name.access(crate::tool_call::ToolRole::Checker),
+                Access::Refused("a command checker has no tools")
+            ),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
 fn show_html_is_offered_conditionally() {
     assert!(guidance_text(ToolName::ShowHtml).contains("if it is among your tools"));
     assert!(guidance_text(ToolName::ShowSvg).contains("instead of ASCII art"));

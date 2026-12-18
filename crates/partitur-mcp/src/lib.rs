@@ -83,9 +83,10 @@ impl ToolEndpoints for SessionEndpoints {
     /// Where `session` reaches its tools in `role`: the URL `{base}/{session}` for a plain
     /// session, with `/orchestrator` for an orchestrator and `/child` for a child, and the
     /// session's token, which is made on the first call and the same for every role and every
-    /// later call.
+    /// later call. A checker is offered no tool: its endpoint is empty and no token is made.
     fn endpoint(&self, session: &SessionId, role: ToolRole) -> ToolEndpoint {
         let suffix = match role {
+            ToolRole::Checker => return ToolEndpoint::default(),
             ToolRole::Plain => "",
             ToolRole::Orchestrator => "/orchestrator",
             ToolRole::Child => "/child",
@@ -405,6 +406,15 @@ mod tests {
                 .unwrap()
                 .starts_with("HTTP/1.1 200 OK")
         );
+    }
+
+    #[test]
+    fn a_checker_gets_no_endpoint() {
+        let (server, _calls) = ToolServer::start().unwrap();
+        let endpoint = server
+            .endpoints()
+            .endpoint(&SessionId::new(), ToolRole::Checker);
+        assert_eq!(endpoint, ToolEndpoint::default());
     }
 
     #[test]

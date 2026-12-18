@@ -12,6 +12,10 @@
 //!   [`SessionSetup`], to the adapter's own system prompt, `systemPrompt.append`. It must be an
 //!   object with `append`: a plain string would replace the whole prompt. The adapter keeps nothing between processes, so
 //!   every opening request sends it.
+//!   A session in [`ToolRole::Checker`] gets instead `_meta.claudeCode.options` with no built-in
+//!   tools and no setting sources, and no system prompt.
+//! - [`AgentProfile::checks_commands`]: Claude Code is the one agent that can be opened as a
+//!   command checker.
 //! - [`AgentProfile::adapt_update`]: the adapter names a tool call's tool in
 //!   `_meta.claudeCode.toolName` rather than in its `name`, so a tool call update without a
 //!   name takes that one. A name the update carries wins, and every other update passes
@@ -20,7 +24,7 @@
 //!   status with `_meta.claudeCode.kind` set to `mcpServerStatus`.
 
 use agent_client_protocol::v2::schema as two;
-use partitur_core::SessionSetup;
+use partitur_core::{SessionSetup, ToolRole};
 
 use super::{AgentProfile, ProcessStart, TokenPlace};
 
@@ -54,7 +58,19 @@ impl AgentProfile for Claude {
         vec![(THINKING_DISPLAY_VAR.to_owned(), display.to_owned())]
     }
 
+    fn checks_commands(&self) -> bool {
+        true
+    }
+
     fn session_meta(&self, setup: &SessionSetup) -> Option<two::Meta> {
+        if setup.role == ToolRole::Checker {
+            // No built-in tool and no user, project or local settings (hooks, MCP servers,
+            // permission rules): the checker reads untrusted text and can do nothing.
+            return Some(two::Meta::from_iter([(
+                "claudeCode".to_owned(),
+                serde_json::json!({ "options": { "tools": [], "settingSources": [] } }),
+            )]));
+        }
         Some(two::Meta::from_iter([(
             "systemPrompt".to_owned(),
             serde_json::json!({ "append": setup.instructions }),

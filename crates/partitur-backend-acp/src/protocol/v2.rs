@@ -17,6 +17,10 @@
 //! gate, and every notification of a method v2 does not define is forwarded as the v2 update its
 //! profile reads in it, if any ([`crate::agent::AgentProfile::vendor_notification`]).
 //!
+//! A session in [`ToolRole::Checker`] works in the empty `work` folder under its session's
+//! folder, which goes with the session. Without a session folder it is not opened, and its
+//! request fails.
+//!
 //! A turn ends when the agent reports its foreground work idle, not when the prompt is
 //! answered: the agent takes a prompt in at once, and it may also start work of its own, for
 //! example once a background command finishes, so the answer to a prompt reports nothing but
@@ -37,7 +41,7 @@ use agent_client_protocol::v2::schema::{
 };
 use agent_client_protocol::v2::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, Client, ConnectTo, UntypedMessage};
-use partitur_core::{PermissionOptionId, SessionSetup, ToolEndpoint};
+use partitur_core::{PermissionOptionId, SessionSetup, ToolEndpoint, ToolRole};
 use tokio::sync::mpsc;
 
 use crate::agent::{AgentKind, dropped, for_agent, initialize_meta, restart_args, start_args};
@@ -239,6 +243,9 @@ impl Restarts {
     }
 }
 
+/// The name of a command checker's empty working folder inside its session folder.
+const CHECKER_WORK_FOLDER: &str = "work";
+
 /// Runs one session from spawning its adapter until its connection ends, then reports how
 /// it ended and forgets the session, all through `reporter`, the session's current
 /// connection when the runtime opened this one. Its permission requests take their ids from
@@ -285,6 +292,23 @@ pub(crate) async fn run_session(
         Some(folder) => write_connection_folder(folder, &setup).await,
         None => true,
     };
+    // A checker works in an empty folder of its own below the session's folder, which goes
+    // with it. Without the session's folder it is not opened at all.
+    let mut cwd = cwd;
+    if role == ToolRole::Checker {
+        let work = checker_folder(folder.as_deref().filter(|_| written)).await;
+        let Some(work) = work else {
+            if let Some(folder) = folder {
+                remove_connection_folder(folder).await;
+            }
+            let error = agent_client_protocol::Error::internal_error()
+                .data("a command checker needs an empty folder, and none could be made");
+            tracing::info!(%session, "a command checker has no folder to work in");
+            reporter.retire(|live| ending_event(request, session.clone(), live, Err(error)));
+            return;
+        };
+        cwd = work;
+    }
     let instructions: Option<Arc<Path>> = folder.as_deref().filter(|_| written).map(Arc::from);
     let setup = Arc::new(setup);
     let gate: Arc<Mutex<Gate>> = Arc::default();
@@ -366,6 +390,23 @@ async fn write_connection_folder(folder: &Path, setup: &SessionSetup) -> bool {
             tracing::error!(folder = %shown, error = %error, "failed to write the session's instructions");
         })
         .is_ok()
+}
+
+/// Makes the empty `work` folder of a command checker under the connection's `folder`, on a
+/// blocking thread, and returns it; `None` when there is no folder or it could not be made,
+/// which is logged.
+async fn checker_folder(folder: Option<&Path>) -> Option<PathBuf> {
+    let work = folder?.join(CHECKER_WORK_FOLDER);
+    let target = work.clone();
+    tokio::task::spawn_blocking(move || std::fs::create_dir_all(target))
+        .await
+        .unwrap_or_else(|error| Err(std::io::Error::other(error)))
+        .inspect_err(|error| {
+            let shown = work.display();
+            tracing::error!(folder = %shown, error = %error, "failed to make the checker's folder");
+        })
+        .ok()?;
+    Some(work)
 }
 
 /// Removes the connection's `folder` on a blocking thread; a failure is logged.

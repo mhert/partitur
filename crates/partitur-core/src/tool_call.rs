@@ -34,6 +34,8 @@ pub enum ToolRole {
     Orchestrator,
     /// A child session of an orchestrator.
     Child,
+    /// A hidden session that judges a command and is offered no tool at all.
+    Checker,
 }
 
 /// What stands in for a session's token wherever text about its endpoint is shown.

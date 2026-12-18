@@ -11,6 +11,10 @@
 //! and the v1 client of [`v1`] implement it, the v1 one translating its values to and from the
 //! v2 ones this loop reads.
 //!
+//! A session in [`ToolRole::Checker`] is opened with no tool server registered, and only on an
+//! agent whose profile [`AgentProfile::checks_commands`]; any other agent fails the request
+//! with `only Claude Code can check commands`.
+//!
 //! A command is executed without waiting for the agent, so a cancel or a permission answer is
 //! never stuck behind a running turn. A config change reports the options the agent answered
 //! with, or why it refused, once it answers.
@@ -37,7 +41,7 @@ use std::sync::{Arc, Mutex};
 use agent_client_protocol::v2::schema::{
     self, ContentBlock, HttpHeader, McpServer, McpServerHttp, SessionConfigOption,
 };
-use partitur_core::{AgentUpdate, TOOL_SERVER, ToolEndpoint};
+use partitur_core::{AgentUpdate, TOOL_SERVER, ToolEndpoint, ToolRole};
 use tokio::sync::mpsc;
 
 use crate::agent::{AgentProfile, Asking, TokenPlace};
@@ -172,7 +176,12 @@ pub(crate) async fn drive<P: Protocol, R: Answer>(
     args: &[String],
 ) -> Result<Ending, agent_client_protocol::Error> {
     let open = opening.open.clone();
-    let servers = if profile.registers_tools_in_session() {
+    let role = opening.setup.role;
+    if role == ToolRole::Checker && !profile.checks_commands() {
+        return Err(agent_client_protocol::Error::internal_error()
+            .data("only Claude Code can check commands"));
+    }
+    let servers = if role != ToolRole::Checker && profile.registers_tools_in_session() {
         mcp_servers(&opening.tools, profile.token_place())
     } else {
         Vec::new()

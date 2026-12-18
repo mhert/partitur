@@ -928,6 +928,7 @@ impl AcpBackend {
     ///         ToolRole::Plain => "",
     ///         ToolRole::Orchestrator => "/orchestrator",
     ///         ToolRole::Child => "/child",
+    ///         ToolRole::Checker => "/checker",
     ///     };
     ///     ToolEndpoint {
     ///         url: format!("http://127.0.0.1:4000/{session}{suffix}"),

@@ -232,6 +232,12 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
         TokenPlace::Url
     }
 
+    /// Whether the agent can be opened as a command checker: a session with no tools of its own
+    /// and no settings, in an empty folder. Only Claude Code can.
+    fn checks_commands(&self) -> bool {
+        false
+    }
+
     /// The `_meta` of `session/new` and `session/resume` for a session opened with `setup`
     /// (Claude's `systemPrompt.append` with the setup's instructions).
     fn session_meta(&self, _setup: &SessionSetup) -> Option<two::Meta> {
