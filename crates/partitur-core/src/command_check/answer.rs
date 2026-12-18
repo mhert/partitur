@@ -61,9 +61,21 @@ fn reason(value: &Value) -> String {
     value
         .get("reason")
         .and_then(Value::as_str)
+        .map(plain_line)
         .filter(|reason| !reason.is_empty())
         .map_or_else(
             || NO_REASON.to_owned(),
             |reason| reason.chars().take(MAX_REASON_CHARS).collect(),
         )
+}
+
+/// `text` with every control character made a space, runs of whitespace made one space and
+/// both ends trimmed, so a reason is one plain line.
+fn plain_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
