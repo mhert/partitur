@@ -7,7 +7,9 @@
 //! files port to resolve them first: [`Permissions::resolve`] draws the id of that request
 //! from [`Ids`] and returns it with the check's queries as a [`FilesAsk`], and
 //! [`Permissions::resolved`] finds the request again by that id. Until then nothing grants
-//! it: only a rejection or a cancel may answer it.
+//! it: only a rejection or a cancel may answer it. An orchestrator's command a checker judges
+//! waits the same way ([`Permissions::check_command`]) until [`Permissions::checked`] takes it
+//! for the verdict.
 //!
 //! What happens to a new request is a rule without state: [`own_tool`] finds the option that
 //! allows a Partitur tool at once, [`path_check`] tells whose paths wait for the files port,
@@ -148,6 +150,9 @@ pub(super) struct Permissions {
     /// The requests of `waiting` that only the user may grant: an orchestrator's command the
     /// allowlist did not pass. Turning auto-allow on leaves them waiting.
     user_only: HashSet<(SessionId, PermissionId)>,
+    /// The requests of `waiting` whose command a checker judges, with the tool call each is
+    /// asked for; none of them is granted until the verdict.
+    checking: HashMap<(SessionId, PermissionId), PermissionCall>,
 }
 
 impl Permissions {
@@ -238,12 +243,42 @@ impl Permissions {
         })
     }
 
-    /// Takes the request `permission` of `session` off the waiting ones, the resolving ones
-    /// and the ones asked of the user.
+    /// Keeps the request `permission` of `session` for `call`, offering `options`, waiting
+    /// for a checker's verdict on its command.
+    pub(super) fn check_command(
+        &mut self,
+        session: &SessionId,
+        permission: PermissionId,
+        call: PermissionCall,
+        options: Vec<PermissionOption>,
+    ) {
+        let key = (session.clone(), permission);
+        self.waiting.insert(key.clone(), options);
+        self.checking.insert(key, call);
+    }
+
+    /// Takes the request `permission` of `session` that waited for a checker's verdict off
+    /// the waiting and the checking ones, to be decided, with its call and options; `None`
+    /// when it no longer waits for one: it was answered, lapsed or its session forgotten. A
+    /// request being checked always waits too, as one being resolved does.
+    pub(super) fn checked(
+        &mut self,
+        session: &SessionId,
+        permission: PermissionId,
+    ) -> Option<(PermissionCall, Vec<PermissionOption>)> {
+        let key = (session.clone(), permission);
+        let call = self.checking.remove(&key)?;
+        let options = self.waiting.remove(&key)?;
+        Some((call, options))
+    }
+
+    /// Takes the request `permission` of `session` off the waiting ones, the resolving and
+    /// checking ones and the ones asked of the user.
     pub(super) fn answered(&mut self, session: &SessionId, permission: PermissionId) {
         let key = (session.clone(), permission);
         self.waiting.remove(&key);
         self.resolving.remove(&key);
+        self.checking.remove(&key);
         self.user_only.remove(&key);
         self.asked
             .retain(|(asked, id, _)| (asked, *id) != (session, permission));
@@ -279,6 +314,7 @@ impl Permissions {
         self.asked.retain(|(asked, _, _)| asked != session);
         self.resolving
             .retain(|(resolving, _), _| resolving != session);
+        self.checking.retain(|(checking, _), _| checking != session);
         self.user_only.retain(|(held, _)| held != session);
         self.after.remove(session);
     }
@@ -300,7 +336,8 @@ impl Permissions {
     }
 
     /// Whether the request `permission` of `session` may be answered with `option`: it waits,
-    /// and while its paths are being resolved `option` is none or rejects the call.
+    /// and while its paths are being resolved or its command checked `option` is none or
+    /// rejects the call.
     pub(super) fn may_answer(
         &self,
         session: &SessionId,
@@ -311,7 +348,7 @@ impl Permissions {
         let Some(options) = self.waiting.get(&key) else {
             return false;
         };
-        !(self.resolving.contains_key(&key)
+        !((self.resolving.contains_key(&key) || self.checking.contains_key(&key))
             && option.is_some_and(|chosen| !rejects(options, chosen)))
     }
 
@@ -337,6 +374,18 @@ impl Permissions {
             .collect();
         resolving.sort_by_key(|permission| permission.0);
         resolving
+    }
+
+    /// The requests of `session` whose command a checker judges, oldest first by id.
+    pub(super) fn checking_of(&self, session: &SessionId) -> Vec<PermissionId> {
+        let mut checking: Vec<PermissionId> = self
+            .checking
+            .keys()
+            .filter(|(checking, _)| checking == session)
+            .map(|(_, permission)| *permission)
+            .collect();
+        checking.sort_by_key(|permission| permission.0);
+        checking
     }
 
     /// The requests of every session that wait for the user, in the order they arrived; one
@@ -418,6 +467,10 @@ impl Permissions {
                 .resolving
                 .keys()
                 .any(|(resolving, _)| resolving == session)
+            || self
+                .checking
+                .keys()
+                .any(|(checking, _)| checking == session)
             || self.after.contains_key(session)
     }
 }
@@ -591,7 +644,7 @@ pub(super) fn allowing_option(options: &[PermissionOption]) -> Option<Permission
 
 /// The option an orchestrator denies a restrained call with: the first that rejects once,
 /// else the first that rejects always.
-fn rejecting_option(options: &[PermissionOption]) -> Option<PermissionOptionId> {
+pub(super) fn rejecting_option(options: &[PermissionOption]) -> Option<PermissionOptionId> {
     first_option(
         options,
         [PermissionKind::RejectOnce, PermissionKind::RejectAlways],

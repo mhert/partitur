@@ -11,15 +11,13 @@ use std::path::PathBuf;
 
 use crate::app::generated::Generated;
 use crate::app::test_support::{
-    Family, Fixture, answer_files, family, family_global, orchestrate, prompts, read_request,
-    select, send, status,
+    Family, Fixture, answer_files, family, orchestrate, prompts, read_request, select, send, status,
 };
 use crate::backend::{AgentUpdate, PermissionKind, PermissionOption, StopReason, ToolKind};
 use crate::files::{FilesError, FilesEvent, FilesQuery};
 use crate::ids::{PermissionId, PermissionOptionId, SessionId};
 use crate::orchestrator::denial_notice;
 use crate::session::{Status, Workspace};
-use crate::settings::{GlobalSettings, Level, SettingsLayer};
 use crate::testing::Call;
 use crate::transcript::Entry;
 
@@ -694,30 +692,6 @@ fn an_orchestrators_unknown_command_is_asked_even_with_auto_allow() {
     let (mut family, _) = mid_turn();
     let parent = family.parent.clone();
     let fixture = &mut family.fixture;
-    fixture.app.set_auto_allow(parent.clone(), true).unwrap();
-
-    send(fixture, &parent, command_request("cargo test"));
-
-    assert!(responses(fixture).is_empty());
-    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
-}
-
-#[test]
-fn an_unknown_command_with_a_model_is_asked_for_now() {
-    let mut layer = SettingsLayer::default();
-    layer
-        .set(Level::Global, "command_check_model", "claude/haiku")
-        .unwrap();
-    let global = GlobalSettings {
-        layer,
-        ..GlobalSettings::default()
-    };
-    let mut family = family_global(global);
-    let parent = family.parent.clone();
-    let fixture = &mut family.fixture;
-    select(&mut fixture.app, &fixture.store, parent.clone());
-    fixture.app.submit_prompt("Plan it").unwrap();
-    answer_files(fixture);
     fixture.app.set_auto_allow(parent.clone(), true).unwrap();
 
     send(fixture, &parent, command_request("cargo test"));

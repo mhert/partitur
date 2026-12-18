@@ -325,6 +325,7 @@ fn model<'a>(id: &SessionId, transcript: &'a Transcript) -> SessionViewModel<'a>
         workflow: None,
         child_permissions: Vec::new(),
         resolving_permissions: Vec::new(),
+        checking_commands: Vec::new(),
         attachment_dir: None,
         loading: false,
         load_failed: false,

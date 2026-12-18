@@ -1,0 +1,283 @@
+//! Routes the checks of an orchestrator's commands: builds the check of a command the allowlist
+//! did not pass, hands it and the checkers' events to [`Checkers`] with the time, performs the
+//! effects it returns on the backend, and decides the waiting request on the verdict.
+//!
+//! A command to check names the backend and model of the `command_check_model` setting. When no
+//! configured backend has that name, the check is unavailable: the orchestrator is told so and
+//! the request is asked of the user. A command that could break out of the checker's prompt is
+//! asked of the user without a check. Any other command waits, as a request whose paths are
+//! resolved does: nothing grants it until the verdict, but it may be rejected or cancelled, and
+//! a turn's end settles it as any other request. The checker is told the command, the
+//! orchestrator's folder, the folders that must not change (that folder, the project's
+//! repositories and the worktrees of the orchestrator's children) and the workflow folders under
+//! the orchestrator's folder (`docs/superpowers` and `.superpowers`).
+//!
+//! A verdict that the command writes rejects the request and tells the user why in the
+//! orchestrator's transcript. A verdict that it does not write decides it as any request of the
+//! orchestrator: allowed with auto-allow, else asked. An unsure verdict asks it of the user,
+//! and auto-allow turned on later leaves it waiting. A verdict on a request that no longer waits
+//! for one (the user answered it, it lapsed, or the orchestrator was deleted) changes nothing.
+//! The checker's own permission requests are rejected. A checker that is unavailable tells the
+//! orchestrator so while it exists. A create, model switch or prompt the backend refuses fails
+//! the checker; a refused cancel, close or rejection is ignored.
+//!
+//! [`Checkers`]: crate::app::checkers::Checkers
+
+use crate::app::checkers::{
+    CheckRequest, CheckerEffect, no_backend_error, protected_folders, unavailable_notice,
+    workflow_folders,
+};
+use crate::app::permissions::{PermissionCall, rejecting_option};
+use crate::app::{App, AppError};
+use crate::backend::{BackendEvent, PermissionOption, PromptContent, SessionSetup};
+use crate::command_check::{CheckFacts, CheckModel, CommandVerdict, check_prompt};
+use crate::ids::{PermissionId, ProjectId, SessionId};
+use crate::orchestrator::{PathDecision, command_denial_notice};
+use crate::proposal_settings::configured_backend;
+use crate::record::TranscriptRecord;
+use crate::session::Status;
+use crate::tool_call::ToolRole;
+
+impl App {
+    /// Whether a check of a command runs or waits, so the UI ticks often enough for its
+    /// timeout.
+    #[must_use]
+    pub fn checks_pending(&self) -> bool {
+        self.checkers.pending()
+    }
+
+    /// Checks the command `command` of `session`'s request `permission` for `call`, offering
+    /// `options`, with `model`, as [the module](self) describes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the session is gone, and the first error of
+    /// performing the checkers' effects.
+    pub(in crate::app) fn check_command(
+        &mut self,
+        session: &SessionId,
+        permission: PermissionId,
+        call: PermissionCall,
+        options: Vec<PermissionOption>,
+        command: &str,
+        model: &CheckModel,
+    ) -> Result<(), AppError> {
+        let Some(backend) = configured_backend(self.settings.backends(), &model.backend) else {
+            let unavailable = CheckerEffect::Unavailable {
+                orchestrator: session.clone(),
+                error: no_backend_error(&model.backend),
+            };
+            self.perform_checkers(vec![unavailable])?;
+            return self.ask_of_user(session, permission, call, options);
+        };
+        let backend = backend.id.clone();
+        let found = self.session(session)?;
+        let cwd = found.cwd.clone();
+        let protected = protected_folders(
+            &cwd,
+            &self.project(&found.project)?.repositories,
+            &self.sessions.child_worktrees(session),
+        );
+        let workflow = workflow_folders(&cwd);
+        let facts = CheckFacts {
+            command,
+            folder: &cwd,
+            protected: &protected,
+            workflow: &workflow,
+        };
+        let Some(prompt) = check_prompt(&facts) else {
+            return self.ask_of_user(session, permission, call, options);
+        };
+        self.permissions
+            .check_command(session, permission, call, options);
+        let request = CheckRequest {
+            orchestrator: session.clone(),
+            permission,
+            backend,
+            model: model.model.clone(),
+            cwd,
+            prompt,
+        };
+        let now = self.clock.now();
+        let effects = self.checkers.check(request, now, &mut self.ids);
+        self.perform_checkers(effects)
+    }
+
+    /// Asks the user about `session`'s request `permission` for `call`, offering `options`, as
+    /// a request only the user may grant, and the session waits for you.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when the session is gone.
+    pub(in crate::app) fn ask_of_user(
+        &mut self,
+        session: &SessionId,
+        permission: PermissionId,
+        call: PermissionCall,
+        options: Vec<PermissionOption>,
+    ) -> Result<(), AppError> {
+        self.permissions
+            .asked_of_user(session, permission, options, call.title);
+        self.set_status(session.clone(), Status::WaitingForYou)
+    }
+
+    /// Applies `event` of a checker, as [`Checkers`](crate::app::checkers::Checkers)
+    /// describes; the event of a checker closed or dropped changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error of performing the checkers' effects.
+    pub(in crate::app) fn checker_event(&mut self, event: BackendEvent) -> Result<(), AppError> {
+        let now = self.clock.now();
+        let effects = self.checkers.event(event, now);
+        self.perform_checkers(effects)
+    }
+
+    /// Times out the checks that ran too long.
+    pub(in crate::app) fn tick_checks(&mut self) {
+        let now = self.clock.now();
+        let effects = self.checkers.tick(now);
+        // A timed-out check is only asked of the user, which changes no port.
+        let _ = self.perform_checkers(effects);
+    }
+
+    /// Closes the checker of `orchestrator`, if it has one.
+    pub(in crate::app) fn close_checker(&mut self, orchestrator: &SessionId) {
+        let effects = self.checkers.close(orchestrator);
+        // Closing only closes a session, whose refusal is ignored.
+        let _ = self.perform_checkers(effects);
+    }
+
+    /// Closes the checkers of the sessions of `project`.
+    pub(in crate::app) fn close_checkers_of(&mut self, project: &ProjectId) {
+        let sessions: Vec<SessionId> = self
+            .sessions
+            .all()
+            .iter()
+            .filter(|session| &session.project == project)
+            .map(|session| session.id.clone())
+            .collect();
+        for session in sessions {
+            self.close_checker(&session);
+        }
+    }
+
+    /// Performs each effect of the checkers, in order, as [the module](self) describes, and
+    /// hands a refused create, model switch or prompt back to the checkers, performing what
+    /// they return.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error of deciding a request on a verdict; every effect is performed
+    /// regardless.
+    fn perform_checkers(&mut self, effects: Vec<CheckerEffect>) -> Result<(), AppError> {
+        let mut first_error = None;
+        let mut pending = std::collections::VecDeque::from(effects);
+        while let Some(effect) = pending.pop_front() {
+            let queued = match &effect {
+                CheckerEffect::Start {
+                    request,
+                    session,
+                    backend,
+                    cwd,
+                } => self.backend.new_session(
+                    *request,
+                    session.clone(),
+                    backend,
+                    cwd,
+                    SessionSetup {
+                        role: ToolRole::Checker,
+                        instructions: String::new(),
+                    },
+                ),
+                CheckerEffect::SetModel {
+                    session,
+                    option,
+                    value,
+                } => self.backend.set_config(session.clone(), option, value),
+                CheckerEffect::Prompt { session, text } => self
+                    .backend
+                    .prompt(session.clone(), vec![PromptContent::Text(text.clone())]),
+                CheckerEffect::Cancel { session } => {
+                    self.backend.cancel(session.clone()).ok();
+                    Ok(())
+                }
+                CheckerEffect::Close { session } => {
+                    self.backend.close_session(session.clone()).ok();
+                    Ok(())
+                }
+                CheckerEffect::Reject {
+                    session,
+                    permission,
+                    options,
+                } => {
+                    let option = rejecting_option(options);
+                    self.backend
+                        .respond_permission(session.clone(), *permission, option)
+                        .ok();
+                    Ok(())
+                }
+                CheckerEffect::Decided {
+                    orchestrator,
+                    permission,
+                    verdict,
+                } => {
+                    if let Err(error) = self.command_checked(orchestrator, *permission, verdict) {
+                        first_error.get_or_insert(error);
+                    }
+                    Ok(())
+                }
+                CheckerEffect::Unavailable {
+                    orchestrator,
+                    error,
+                } => {
+                    if self.sessions.get(orchestrator).is_some() {
+                        let notice = TranscriptRecord::Notice(unavailable_notice(error));
+                        if let Err(error) = self.apply_update(orchestrator, &notice) {
+                            first_error.get_or_insert(error);
+                        }
+                    }
+                    Ok(())
+                }
+            };
+            if let Err(error) = queued {
+                pending.extend(self.checkers.refused(&effect, error.to_string()));
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    }
+
+    /// Decides `orchestrator`'s request `permission` on `verdict`, as [the module](self)
+    /// describes; a request that no longer waits for a verdict changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`answer_permission`](Self::answer_permission).
+    fn command_checked(
+        &mut self,
+        orchestrator: &SessionId,
+        permission: PermissionId,
+        verdict: &CommandVerdict,
+    ) -> Result<(), AppError> {
+        let Some((call, options)) = self.permissions.checked(orchestrator, permission) else {
+            return Ok(());
+        };
+        match verdict {
+            CommandVerdict::Writes(reason) => {
+                let option = rejecting_option(&options);
+                self.permissions.held(orchestrator, permission, options);
+                self.answer_permission(orchestrator.clone(), permission, option)?;
+                let notice = command_denial_notice(&call.title, reason);
+                self.apply_update(orchestrator, &TranscriptRecord::Notice(notice))
+            }
+            CommandVerdict::NoWrites => {
+                let decision = PathDecision::default();
+                self.permission_decided(orchestrator, permission, &call, options, true, decision)
+            }
+            CommandVerdict::Unsure => self.ask_of_user(orchestrator, permission, call, options),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

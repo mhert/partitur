@@ -1036,3 +1036,92 @@ fn a_request_only_the_user_may_grant_waits_but_is_not_grantable() {
     assert_eq!(permissions.grantable_of(&session).len(), 1);
     assert!(permissions.grantable_of(&other).is_empty());
 }
+
+#[test]
+fn a_command_being_checked_waits_and_may_only_be_rejected_or_cancelled() {
+    let mut permissions = Permissions::default();
+    let session = SessionId::new();
+    permissions.check_command(
+        &session,
+        PermissionId(1),
+        command_call(Some("cargo test")),
+        options(),
+    );
+
+    let (allow, reject) = (
+        PermissionOptionId::new("allow"),
+        PermissionOptionId::new("reject"),
+    );
+    assert!(permissions.any_of(&session));
+    assert!(permissions.holds(&session));
+    assert!(asked_ids(&permissions).is_empty());
+    assert!(!permissions.may_answer(&session, PermissionId(1), Some(&allow)));
+    assert!(permissions.may_answer(&session, PermissionId(1), Some(&reject)));
+    assert!(permissions.may_answer(&session, PermissionId(1), None));
+}
+
+#[test]
+fn a_checked_command_is_given_once_with_its_call_and_options() {
+    let mut permissions = Permissions::default();
+    let (session, other) = (SessionId::new(), SessionId::new());
+    for id in [&session, &other] {
+        permissions.check_command(id, PermissionId(2), command_call(Some("make")), options());
+    }
+    permissions.check_command(
+        &session,
+        PermissionId(1),
+        command_call(Some("ls")),
+        options(),
+    );
+    assert_eq!(
+        permissions.checking_of(&session),
+        [PermissionId(1), PermissionId(2)]
+    );
+
+    let (call, offered) = permissions.checked(&session, PermissionId(2)).unwrap();
+
+    assert_eq!(call.command.as_deref(), Some("make"));
+    assert_eq!(offered, options());
+    assert_eq!(permissions.checking_of(&session), [PermissionId(1)]);
+    assert_eq!(permissions.of(&session).len(), 1);
+    assert!(permissions.checked(&session, PermissionId(2)).is_none());
+    assert_eq!(permissions.checking_of(&other), [PermissionId(2)]);
+}
+
+#[test]
+fn an_answered_or_forgotten_command_is_not_checked_any_more() {
+    let mut permissions = Permissions::default();
+    let (session, other) = (SessionId::new(), SessionId::new());
+    permissions.check_command(
+        &session,
+        PermissionId(1),
+        command_call(Some("a")),
+        options(),
+    );
+    permissions.check_command(
+        &session,
+        PermissionId(2),
+        command_call(Some("b")),
+        options(),
+    );
+    permissions.check_command(&other, PermissionId(1), command_call(Some("c")), options());
+
+    permissions.answered(&session, PermissionId(1));
+    assert!(permissions.checked(&session, PermissionId(1)).is_none());
+    assert_eq!(permissions.checking_of(&session), [PermissionId(2)]);
+
+    permissions.forget(&session);
+    assert!(permissions.checked(&session, PermissionId(2)).is_none());
+    assert!(!permissions.holds(&session));
+    assert_eq!(permissions.checking_of(&other), [PermissionId(1)]);
+}
+
+#[test]
+fn a_request_waiting_without_a_check_is_not_checked() {
+    let mut permissions = Permissions::default();
+    let session = SessionId::new();
+    permissions.held(&session, PermissionId(1), options());
+
+    assert!(permissions.checked(&session, PermissionId(1)).is_none());
+    assert!(permissions.any_of(&session));
+}

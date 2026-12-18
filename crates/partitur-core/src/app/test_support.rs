@@ -86,7 +86,7 @@ impl Drop for Fixture {
 }
 
 /// Fails the test when a session of `app` still has a prompt waiting for its files, a
-/// permission request waiting for its paths, or work waiting behind a load of its transcript,
+/// permission request waiting for its paths or a checker's verdict, or work waiting behind a load of its transcript,
 /// unless the test fails already: the files port and the store answer in the real app, so a
 /// test that ends there fed the agent's events to a prompt that never went out, or checked a
 /// request or a turn nothing decided yet. Every fixture and every [`Guarded`] app checks this
@@ -135,6 +135,21 @@ pub(crate) fn assert_nothing_stranded(app: &App) {
     assert!(
         resolving.is_empty(),
         "permission requests still wait for their paths: {resolving:?}; answer them with answer_files"
+    );
+    let checking: Vec<_> = app
+        .sessions
+        .all()
+        .iter()
+        .flat_map(|session| {
+            app.permissions
+                .checking_of(&session.id)
+                .into_iter()
+                .map(move |permission| (&session.id, permission))
+        })
+        .collect();
+    assert!(
+        checking.is_empty(),
+        "permission requests still wait for a checker's verdict: {checking:?}; let the checker answer"
     );
 }
 

@@ -297,6 +297,7 @@ use crate::workflow::{Decider, GateCloser};
 
 mod agents;
 mod at_load;
+mod checkers;
 mod choices;
 mod configure;
 mod contexts;
@@ -588,7 +589,8 @@ pub struct App {
     /// Backend requests that have not been answered yet.
     requests: Requests,
     /// The permission requests waiting for an answer: those Partitur answers itself, those
-    /// waiting for the user, those whose paths are being resolved, and the status a session
+    /// waiting for the user, those whose paths are being resolved or whose command is being
+    /// checked, and the status a session
     /// returns to once they are answered.
     permissions: Permissions,
     /// The approval cards of undecided proposals: what git answered about their children's
@@ -604,6 +606,9 @@ pub struct App {
     /// backend, outside `sessions` and the store, and the models and efforts the agents
     /// reported while they ran.
     probes: probes::Probes,
+    /// The hidden sessions that judge the commands orchestrators' allowlists did not pass, by
+    /// orchestrator, outside `sessions` and the store.
+    checkers: checkers::Checkers,
     /// The rows each undecided settings proposal's card shows, by proposal, as its card last
     /// reported them, whose model lists the probes fetch.
     settings_cards: settings_cards::SettingsCards,
@@ -763,6 +768,7 @@ impl App {
             draft: Draft::default(),
             workspaces: workspaces::Workspaces::default(),
             probes: probes::Probes::new(),
+            checkers: checkers::Checkers::default(),
             settings_cards: settings_cards::SettingsCards::default(),
             env_cards: env_cards::EnvCards::default(),
             ids: ids::Ids::new(),
@@ -844,7 +850,7 @@ impl App {
     /// The project counts as closed while its turns are stopped, so a child result they
     /// report waits in its orchestrator's queue instead of starting a turn. The project and
     /// its sessions stay saved, and opening the folder again restores them; closing deletes
-    /// nothing.
+    /// nothing. The checkers of its orchestrators are closed.
     ///
     /// # Errors
     ///
@@ -872,6 +878,7 @@ impl App {
             .map_err(AppError::UnknownSession)?;
         self.save_projects();
         self.drop_project_page(&project);
+        self.close_checkers_of(&project);
         self.sync_probes();
         Ok(())
     }
@@ -1077,8 +1084,9 @@ impl App {
     /// background tasks), its transcript with its load and what waited for it, its context and
     /// the read of it on its way, its undecided proposals of children and of settings, its
     /// permission requests with the status it returns to once they are answered, its
-    /// unanswered backend requests and the cards of its settings proposals. The `read_session`
-    /// calls waiting for a load of the session stay: they are refused when their load arrives.
+    /// unanswered backend requests and the cards of its settings proposals, and closes its
+    /// checker. The `read_session` calls waiting for a load of the session stay: they are
+    /// refused when their load arrives.
     ///
     /// The tool calls that waited for its transcript are answered that the session was deleted.
     fn forget_session(&mut self, session: &SessionId) {
@@ -1092,6 +1100,7 @@ impl App {
         self.permissions.forget(session);
         self.requests.forget(session);
         self.settings_cards.forget(session);
+        self.close_checker(session);
     }
 
     /// Sends the prompts the user sent to `session` while its transcript loaded or its
@@ -2103,6 +2112,7 @@ impl App {
                 approval: self.approval_view(&session.id),
                 child_permissions: self.child_permissions(&session.id),
                 resolving_permissions: self.permissions.resolving_of(&session.id),
+                checking_commands: self.permissions.checking_of(&session.id),
                 resumable: self.resumable(&session.id),
                 attachment_dir: self
                     .store
@@ -2474,7 +2484,9 @@ impl App {
     ///
     /// Any event for a session deleted, or a warm session discarded or a probe closed or
     /// forgotten, in this process is ignored. An event of a background agent that fetches
-    /// model lists (a probe) goes to the probe alone and never fails. An event for the warm
+    /// model lists (a probe) goes to the probe alone and never fails. An event of a hidden
+    /// session that judges an orchestrator's commands (a checker) goes to the checkers alone,
+    /// and one of a checker closed or dropped is ignored. An event for the warm
     /// session of the [session being prepared](Self::prepare_session) updates the draft
     /// instead: the answer to its create makes it ready, and sets the wanted model on it where
     /// the agent lists that model but runs another, or makes it failed; a close fails it, new
@@ -2511,6 +2523,9 @@ impl App {
         }
         if self.is_draft(event_session(&event)) {
             return self.draft_event(event);
+        }
+        if self.checkers.is_checker(event_session(&event)) {
+            return self.checker_event(event);
         }
         match event {
             BackendEvent::SessionCreated {
@@ -3072,8 +3087,10 @@ impl App {
     /// option [`own_tool`] finds. An orchestrator's read or edit naming paths waits for the
     /// files port to resolve them first, as [`resolve_paths`](Self::resolve_paths) describes.
     /// An orchestrator's command that is no Partitur tool and that [`command_step`] does not
-    /// pass is asked of the user at once, with auto-allow on too, and auto-allow turned on
-    /// later leaves it waiting. Every other request is decided by [`permission_decided`](Self::permission_decided).
+    /// pass waits for a checker's verdict when a model judges commands, as
+    /// [`check_command`](Self::check_command) describes, and is asked of the user at once
+    /// otherwise, with auto-allow on too; auto-allow turned on later leaves it waiting. Every
+    /// other request is decided by [`permission_decided`](Self::permission_decided).
     fn permission_requested(
         &mut self,
         session: &SessionId,
@@ -3099,11 +3116,13 @@ impl App {
             let project = &found.project;
             let allowed = self.settings.allowed_commands(project);
             let model = self.settings.command_check_model(project);
-            // The model's check replaces the asking of `Check` once the checker exists.
-            if command_step(&call, &allowed, model) != CommandStep::Passes {
-                self.permissions
-                    .asked_of_user(session, permission, options, call.title.clone());
-                return self.set_status(session.clone(), Status::WaitingForYou);
+            match command_step(&call, &allowed, model) {
+                CommandStep::Passes => {}
+                CommandStep::Check { command, model } => {
+                    return self
+                        .check_command(session, permission, call, options, &command, &model);
+                }
+                CommandStep::Ask => return self.ask_of_user(session, permission, call, options),
             }
         }
         let decision = PathDecision::default();

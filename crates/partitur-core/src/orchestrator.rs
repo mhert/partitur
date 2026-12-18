@@ -442,8 +442,6 @@ pub(crate) fn denial_notice(kind: &str, title: &str) -> String {
 
 /// The notice that tells the user an orchestrator's command `title` was denied by the model
 /// that judged it, for `reason`.
-// Nothing denies a command by the model until the checker runs.
-#[allow(dead_code)]
 pub(crate) fn command_denial_notice(title: &str, reason: &str) -> String {
     format!(
         "denied: an orchestrator session may inspect but never change; delegate \"{title}\" (execute) to a child session ({reason})"

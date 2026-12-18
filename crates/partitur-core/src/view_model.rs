@@ -447,6 +447,9 @@ pub struct SessionViewModel<'a> {
     /// The session's permission requests whose paths are still being resolved; until they
     /// are decided, their options that allow cannot be chosen.
     pub resolving_permissions: Vec<PermissionId>,
+    /// The session's permission requests whose command a checker still judges; until the
+    /// verdict, their options that allow cannot be chosen.
+    pub checking_commands: Vec<PermissionId>,
     /// The folder holding the attachments sent in this session, `None` when the store cannot
     /// name it.
     pub attachment_dir: Option<PathBuf>,
@@ -471,6 +474,8 @@ pub(crate) struct SessionViewParts {
     pub(crate) child_permissions: Vec<ChildPermission>,
     /// Its permission requests whose paths are still being resolved.
     pub(crate) resolving_permissions: Vec<PermissionId>,
+    /// Its permission requests whose command a checker still judges.
+    pub(crate) checking_commands: Vec<PermissionId>,
     /// Whether it can be resumed without a typed prompt.
     pub(crate) resumable: bool,
     /// The folder holding its attachments, `None` when the store cannot name it.
@@ -1176,6 +1181,7 @@ impl<'a> SessionViewModel<'a> {
             workflow: WorkflowView::of(session, sessions, project),
             child_permissions: Vec::new(),
             resolving_permissions: Vec::new(),
+            checking_commands: Vec::new(),
             attachment_dir: None,
             loading: false,
             load_failed: false,
@@ -1191,6 +1197,7 @@ impl<'a> SessionViewModel<'a> {
             approval,
             child_permissions,
             resolving_permissions,
+            checking_commands,
             resumable,
             attachment_dir,
         } = parts;
@@ -1199,6 +1206,7 @@ impl<'a> SessionViewModel<'a> {
             approval,
             child_permissions,
             resolving_permissions,
+            checking_commands,
             attachment_dir,
             loading,
             load_failed,
@@ -3367,6 +3375,7 @@ mod tests {
             approval: Some(approval.clone()),
             child_permissions: vec![permission.clone()],
             resolving_permissions: vec![PermissionId(4)],
+            checking_commands: vec![PermissionId(5)],
             resumable: true,
             attachment_dir: Some(PathBuf::from("/store/att")),
         });
@@ -3376,6 +3385,7 @@ mod tests {
         assert_eq!(view.approval, Some(approval));
         assert_eq!(view.child_permissions, [permission]);
         assert_eq!(view.resolving_permissions, [PermissionId(4)]);
+        assert_eq!(view.checking_commands, [PermissionId(5)]);
         assert!(view.resumable);
         assert_eq!(view.attachment_dir, Some(PathBuf::from("/store/att")));
     }
@@ -3401,6 +3411,7 @@ mod tests {
             approval: None,
             child_permissions: Vec::new(),
             resolving_permissions: Vec::new(),
+            checking_commands: Vec::new(),
             resumable: false,
             attachment_dir: None,
         });
@@ -3408,6 +3419,7 @@ mod tests {
         assert!(!view.loading && !view.load_failed && !view.resumable);
         assert_eq!(view.approval, None);
         assert!(view.child_permissions.is_empty() && view.resolving_permissions.is_empty());
+        assert!(view.checking_commands.is_empty());
         assert_eq!(view.attachment_dir, None);
     }
 

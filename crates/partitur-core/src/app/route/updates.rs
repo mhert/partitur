@@ -34,11 +34,13 @@ impl App {
         self.perform_updates(effects);
     }
 
-    /// Starts the check when one is due and none is in flight. The UI calls it on a timer.
+    /// Starts the check for a newer release when one is due and none is in flight, and times
+    /// out the checks of commands that ran too long. The UI calls it on a timer.
     pub fn tick(&mut self) {
         let now = self.clock.now();
         let effects = self.updates.tick(now);
         self.perform_updates(effects);
+        self.tick_checks();
     }
 
     /// Takes up the outcome of a check, as [the module](crate::app::updates) describes.
