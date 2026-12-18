@@ -171,7 +171,10 @@ where
         let state = tree.state.downcast_mut::<State<Link>>();
         let spans = (*self.spans).as_ref();
         tree.size = layout::sized(limits, self.width, Length::Shrink, |limits| {
-            let bounds = limits.max;
+            // Not `limits.max`: inside a scrollable that is only a hint, what is left of the
+            // viewport's height, which runs negative below the first screen and would leave
+            // the paragraph without a line.
+            let bounds = limits.bounds();
             let size = self
                 .size
                 .unwrap_or_else(|| iced::advanced::text::Renderer::text_size(renderer));
@@ -1669,6 +1672,29 @@ mod tests {
 
             let mut ui = ui.rebuild(three("ab and much more text after it"));
             assert_eq!(pixel(&mut ui, probe), selected);
+        }
+
+        #[test]
+        fn text_below_the_first_screen_of_a_scrollable_is_laid_out() {
+            // The window is 300 high and the leaf follows 400 pixels, past the end of the
+            // scrollable's height, which is only a hint for its content. The scrollable
+            // keeps to its end, where the leaf shows once the window has drawn it.
+            let mut ui = Harness::new(area(
+                iced::widget::scrollable(
+                    column![space().height(400), line("below the fold")].width(Length::Fill),
+                )
+                .anchor_bottom()
+                .height(Length::Fill),
+            ));
+            let at = Point::new(0.5, 300.0 - LINE / 2.0);
+            ui.send(
+                at,
+                Event::Window(iced::window::Event::RedrawRequested(
+                    iced::time::Instant::now(),
+                )),
+            );
+            ui.drag(at, Point::new(390.0, at.y));
+            assert_eq!(ui.copy().as_deref(), Some("below the fold"));
         }
 
         #[test]
