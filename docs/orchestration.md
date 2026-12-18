@@ -26,7 +26,9 @@ is no orchestrator.
   children (see below),
   `list_children` lists its children with their title, repository, session id, status and
   where each stands in its workflow, `cancel_child` stops a child's current turn (its result
-  then reaches the orchestrator as a child result marked cancelled) and `get_child_result`
+  then reaches the orchestrator as a child result marked cancelled) and drops every follow-up
+  the orchestrator sent it that has not gone out yet, also of a child that is idle, naming how
+  many it dropped, and `get_child_result`
   returns a child's last final message, its status and where it stands. Calls to these tools
   are allowed without asking.
 - Each session reaches the server on a URL of its role (`/<session>`,
@@ -460,7 +462,12 @@ is no orchestrator.
   queued while the child is mid-turn. A queued follow-up goes out when the child's turn ends
   with nothing open; when it ends at a gate or with a question open, the follow-up waits
   until the gate is decided or the question answered or dismissed, so it never drives the
-  child past what the orchestrator is about to decide.
+  child past what the orchestrator is about to decide. A turn that is stopped (the user's
+  `Stop`, `Stop children` or `cancel_child`) sends no queued follow-up when it ends: they are
+  held. The next `send_to_child` to that child, idle with nothing open, sends the held ones
+  first, oldest first, one turn each, and its own prompt after them, and answers
+  `child <id> held 1 earlier prompt since its turn was cancelled; it goes out now and this one
+  follows it`. To drop the held ones instead, the orchestrator calls `cancel_child` first.
 - The child's transcript records a decision as the orchestrator's:
   `Checkpoint passed by orchestrator at 14:02`, `Document approved by orchestrator at 14:02`,
   `Changes to the plan requested by orchestrator at 14:02` or

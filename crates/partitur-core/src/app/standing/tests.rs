@@ -877,6 +877,57 @@ fn parked_answers_unknown_project_for_a_session_whose_project_is_gone() {
     assert!(!world.standing().may_start_generated(&session).unwrap());
 }
 
+/// A world with an idle session whose turn was stopped and that holds `deferred` prompts.
+fn stopped_holding(deferred: usize) -> (World, SessionId) {
+    let mut world = World::default();
+    let session = world.add(Status::Idle);
+    world.turns.stopped(&session);
+    for n in 0..deferred {
+        world
+            .turns
+            .defer(&session, Generated::FromOrchestrator(format!("prompt {n}")));
+    }
+    (world, session)
+}
+
+#[test]
+fn a_stopped_idle_session_holds_its_deferred_prompts_after_the_stop() {
+    let (world, session) = stopped_holding(2);
+
+    assert_eq!(world.standing().held_after_stop(&session).unwrap(), Some(2));
+}
+
+#[test]
+fn a_stopped_session_with_nothing_deferred_holds_nothing() {
+    let (world, session) = stopped_holding(0);
+
+    assert_eq!(world.standing().held_after_stop(&session).unwrap(), None);
+}
+
+#[test]
+fn deferred_prompts_of_a_session_whose_turn_ended_otherwise_are_not_held_by_a_stop() {
+    let (mut world, session) = stopped_holding(1);
+    world.turns.ended_otherwise(&session);
+
+    assert_eq!(world.standing().held_after_stop(&session).unwrap(), None);
+}
+
+#[test]
+fn a_stopped_session_still_in_its_turn_holds_nothing_after_the_stop() {
+    let (mut world, session) = stopped_holding(1);
+    world.change(&session, |running| running.status = Status::Running);
+
+    assert_eq!(world.standing().held_after_stop(&session).unwrap(), None);
+}
+
+#[test]
+fn a_parked_stopped_session_holds_nothing_after_the_stop() {
+    let (mut world, session) = stopped_holding(1);
+    world.hold(&session, Hold::Review);
+
+    assert_eq!(world.standing().held_after_stop(&session).unwrap(), None);
+}
+
 #[test]
 fn a_generated_prompt_starts_a_turn_of_a_free_session_with_nothing_deferred() {
     let mut world = World::default();

@@ -766,6 +766,41 @@ fn cancel_answers_name_the_child() {
     );
 }
 
+#[test]
+fn a_release_names_how_many_held_prompts_go_out_first() {
+    let child = SessionId::new();
+
+    assert_eq!(
+        released_answer(&child, 1),
+        format!(
+            "child {child} held 1 earlier prompt since its turn was cancelled; it goes out now \
+             and this one follows it"
+        )
+    );
+    assert_eq!(
+        released_answer(&child, 3),
+        format!(
+            "child {child} held 3 earlier prompts since its turn was cancelled; they go out now, \
+             oldest first, and this one follows them"
+        )
+    );
+}
+
+#[test]
+fn a_cancel_answer_names_the_prompts_it_dropped_only_when_there_were_any() {
+    let answer = || "child c is not running (idle)".to_owned();
+
+    assert_eq!(with_dropped(answer(), 0), answer());
+    assert_eq!(
+        with_dropped(answer(), 1),
+        "child c is not running (idle); dropped 1 prompt you sent that had not gone out"
+    );
+    assert_eq!(
+        with_dropped(answer(), 2),
+        "child c is not running (idle); dropped 2 prompts you sent that had not gone out"
+    );
+}
+
 fn waiting_state() -> ChildState {
     ChildState {
         step: Some("execute · task 4/11".into()),

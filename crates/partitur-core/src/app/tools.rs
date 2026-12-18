@@ -370,6 +370,32 @@ pub(super) fn sent_answer(child: &SessionId, sent: bool) -> String {
     }
 }
 
+/// The answer to a `send_to_child` call to a `child` that held `held` earlier prompts since
+/// its turn was cancelled: they go out now, the call's prompt after them.
+pub(super) fn released_answer(child: &SessionId, held: usize) -> String {
+    if held == 1 {
+        format!(
+            "child {child} held 1 earlier prompt since its turn was cancelled; it goes out now \
+             and this one follows it"
+        )
+    } else {
+        format!(
+            "child {child} held {held} earlier prompts since its turn was cancelled; they go out \
+             now, oldest first, and this one follows them"
+        )
+    }
+}
+
+/// `answer` to `cancel_child`, followed by how many of the orchestrator's prompts it
+/// `dropped` when it dropped any.
+pub(super) fn with_dropped(answer: String, dropped: usize) -> String {
+    match dropped {
+        0 => answer,
+        1 => format!("{answer}; dropped 1 prompt you sent that had not gone out"),
+        _ => format!("{answer}; dropped {dropped} prompts you sent that had not gone out"),
+    }
+}
+
 /// The answer to `cancel_child` for a `child` whose turn is stopped.
 pub(super) fn cancel_requested(child: &SessionId) -> String {
     format!("cancel requested for child {child}; its result follows as a child result")

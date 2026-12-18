@@ -1161,6 +1161,147 @@ fn cancel_child_leaves_an_idle_child_alone() {
     assert_eq!(status(&fixture.app, &child), Status::Idle);
 }
 
+/// The family's child, cancelled while a prompt the orchestrator sent waited for its turn to
+/// end: it is idle and that prompt is still held.
+fn cancelled_with_a_held_prompt() -> Family {
+    let mut family = family();
+    let (parent, child) = (family.parent.clone(), family.child.clone());
+    orchestrate(&mut family.fixture, &child);
+    call_send_to_child(&mut family.fixture, &parent, &child, "Use the skill").unwrap();
+    select(
+        &mut family.fixture.app,
+        &family.fixture.store,
+        child.clone(),
+    );
+    family.fixture.app.cancel().unwrap();
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::Cancelled),
+    );
+    assert_eq!(status(&family.fixture.app, &child), Status::Idle);
+    assert_eq!(deferred(&family.fixture.app, &child), 1);
+    family
+}
+
+#[test]
+fn send_to_child_after_a_cancel_sends_the_held_prompts_first() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = cancelled_with_a_held_prompt();
+
+    let answer = call_send_to_child(&mut fixture, &parent, &child, "Start over");
+
+    assert_eq!(
+        answer,
+        Ok(format!(
+            "child {child} held 1 earlier prompt since its turn was cancelled; it goes out now \
+             and this one follows it"
+        ))
+    );
+    assert_eq!(
+        prompts(&fixture.backend, &child),
+        ["Add the endpoint", "Use the skill"]
+    );
+    assert_eq!(status(&fixture.app, &child), Status::Running);
+
+    send(
+        &mut fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+
+    assert_eq!(
+        prompts(&fixture.backend, &child),
+        ["Add the endpoint", "Use the skill", "Start over"]
+    );
+}
+
+#[test]
+fn cancel_child_drops_the_prompts_held_for_an_idle_child() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = cancelled_with_a_held_prompt();
+    let before = fixture.backend.calls().len();
+
+    let answer = call_cancel_child(&mut fixture, &parent, &child);
+
+    assert_eq!(
+        answer,
+        Ok(format!(
+            "child {child} is not running (idle); dropped 1 prompt you sent that had not gone out"
+        ))
+    );
+    assert_eq!(deferred(&fixture.app, &child), 0);
+    assert!(calls_since(&fixture.backend, before).is_empty());
+
+    // Nothing held, the next prompt goes out at once.
+    let next = call_send_to_child(&mut fixture, &parent, &child, "Start over");
+
+    assert_eq!(next, Ok(format!("prompt sent to child {child}")));
+}
+
+#[test]
+fn cancel_child_drops_the_prompts_queued_for_a_running_child() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    orchestrate(&mut fixture, &child);
+    call_send_to_child(&mut fixture, &parent, &child, "Use the skill").unwrap();
+    call_send_to_child(&mut fixture, &parent, &child, "And this").unwrap();
+
+    let answer = call_cancel_child(&mut fixture, &parent, &child);
+
+    assert_eq!(
+        answer,
+        Ok(format!(
+            "cancel requested for child {child}; its result follows as a child result; dropped \
+             2 prompts you sent that had not gone out"
+        ))
+    );
+    assert_eq!(deferred(&fixture.app, &child), 0);
+}
+
+#[test]
+fn cancel_child_keeps_what_a_child_holds_for_its_own_children() {
+    let Family {
+        mut fixture,
+        project,
+        parent,
+        child,
+        ..
+    } = family();
+    let grandchild = attached_child(&mut fixture, &project, &child, "web", "Nested");
+    orchestrate(&mut fixture, &child);
+    orchestrate(&mut fixture, &grandchild);
+    // The grandchild's result waits for the child, whose turn runs.
+    send(
+        &mut fixture,
+        &grandchild,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    assert_eq!(deferred(&fixture.app, &child), 1);
+
+    let answer = call_cancel_child(&mut fixture, &parent, &child);
+
+    assert_eq!(
+        answer,
+        Ok(format!(
+            "cancel requested for child {child}; its result follows as a child result"
+        ))
+    );
+    assert_eq!(deferred(&fixture.app, &child), 1);
+}
+
 #[test]
 fn cancel_child_refuses_strangers() {
     let Family {

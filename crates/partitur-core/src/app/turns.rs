@@ -194,16 +194,19 @@ impl Turns {
             .and_then(|turn| turn.deferred.pop_front())
     }
 
-    /// Drops the prompts deferred for `session` for which `matches` holds; the others keep
-    /// their order.
+    /// Drops the prompts deferred for `session` for which `matches` holds and returns how many
+    /// it dropped; the others keep their order.
     pub(super) fn drop_deferred(
         &mut self,
         session: &SessionId,
         matches: impl Fn(&Generated) -> bool,
-    ) {
-        if let Some(turn) = self.by_session.get_mut(session) {
-            turn.deferred.retain(|generated| !matches(generated));
-        }
+    ) -> usize {
+        let Some(turn) = self.by_session.get_mut(session) else {
+            return 0;
+        };
+        let before = turn.deferred.len();
+        turn.deferred.retain(|generated| !matches(generated));
+        before - turn.deferred.len()
     }
 
     /// Records `line` as the settings that applied when a turn of `session` ended, in place

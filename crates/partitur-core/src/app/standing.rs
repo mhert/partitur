@@ -631,6 +631,24 @@ impl<'a> Standing<'a> {
         Ok(!self.in_turn(session)? && !self.parked(session)? && nothing_deferred)
     }
 
+    /// How many prompts are deferred for `session` that only its stopped turn holds back: its
+    /// latest turn was stopped or ended as cancelled, it is not [in a turn](Self::in_turn) and
+    /// not [parked](Self::parked). `None` when it holds none that way.
+    ///
+    /// # Errors
+    ///
+    /// For a session that was stopped with prompts deferred, returns
+    /// [`AppError::UnknownSession`] when no such session exists and
+    /// [`AppError::UnknownProject`] when its project does not exist.
+    pub(super) fn held_after_stop(&self, session: &SessionId) -> Result<Option<usize>, AppError> {
+        let held = self.turns.deferred(session).count();
+        let holds = held > 0
+            && self.turns.was_stopped(session)
+            && !self.in_turn(session)?
+            && !self.parked(session)?;
+        Ok(holds.then_some(held))
+    }
+
     /// The parent and the repository of `child` when its turn can report to a parent: it has a
     /// parent and a repository scope. `None` for a session without a parent, for a
     /// project-scoped session, which is never a child, and for one that does not exist.

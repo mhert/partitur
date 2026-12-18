@@ -166,7 +166,7 @@ impl ToolName {
             ),
             Self::SendToChild => (
                 "send_to_child(session_id, prompt, decision?)",
-                "sends a follow-up prompt to a child; it is queued while the child is mid-turn unless a gate or question is open. At a gate the child waits at, decision \"approve\" approves it, with the prompt after the approval when given, and \"changes\" asks for the changes the prompt names; a child that asks a question is answered by a prompt without a decision.",
+                "sends a follow-up prompt to a child; it is queued while the child is mid-turn unless a gate or question is open. Prompts still queued when the child's turn was cancelled are held until you or the user prompt it again; then they go out first, oldest first, and this prompt after them (use cancel_child to drop them instead). At a gate the child waits at, decision \"approve\" approves it, with the prompt after the approval when given, and \"changes\" asks for the changes the prompt names; a child that asks a question is answered by a prompt without a decision.",
                 None,
             ),
             Self::ListChildren => (
@@ -176,7 +176,7 @@ impl ToolName {
             ),
             Self::CancelChild => (
                 "cancel_child(session_id)",
-                "stops a child's current turn; its result then reaches you as a child result marked cancelled.",
+                "stops a child's current turn; its result then reaches you as a child result marked cancelled. It also drops every prompt you sent the child that has not gone out yet, whether the child is in a turn or idle, and says how many it dropped: call it before you change course with a child that may still hold stale prompts.",
                 None,
             ),
             Self::GetChildResult => (

@@ -1751,7 +1751,8 @@ impl App {
     /// Partitur deferred for the session stay queued. Until a turn ends otherwise, the drain
     /// when the stopped turn ends, the settling of a permission request that comes later and
     /// the loss of the agent when no turn is open send none of them; other ways to send a
-    /// deferred prompt, such as the user answering a question or reviving the family, still do.
+    /// deferred prompt, such as the user answering a question, reviving the family or the
+    /// orchestrator's next `send_to_child`, still do.
     fn stop_turn(&mut self, id: SessionId) -> Result<(), AppError> {
         self.turns.stopped(&id);
         if !self.agents.take_queued(&id).is_empty() {
@@ -3168,7 +3169,8 @@ impl App {
 
     /// Ends the session's turn with `status`: a child reports `outcome` to its parent, and
     /// the next prompt Partitur deferred for the session goes out. A cancelled turn reports
-    /// too but sends nothing: a stopped session stays quiet until the user prompts it, and
+    /// too but sends nothing: a stopped session stays quiet until the user or its
+    /// orchestrator prompts it, and
     /// its queue moves on when a later turn ends otherwise. A session that would be
     /// [`Idle`](Status::Idle) with an undecided proposal is
     /// [`WaitingForYou`](Status::WaitingForYou) instead: it waits for the decision, but its

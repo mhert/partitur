@@ -8,7 +8,8 @@ use crate::app::generated::Generated;
 use crate::app::splits::checked_children;
 use crate::app::tools::{
     ChildSend, ToolQuery, blank_prompt_refusal, cancel_requested, checked_drawing, child_line,
-    child_result, child_send, children_list, not_running, sent_answer, still_working,
+    child_result, child_send, children_list, not_running, released_answer, sent_answer,
+    still_working, with_dropped,
 };
 use crate::app::transcripts::AfterLoad;
 use crate::app::workflow::Closing;
@@ -258,10 +259,8 @@ impl App {
             || self.in_turn(child),
             || self.standing().wait_reported(child),
         )?;
-        let sent = match decided {
-            ChildSend::Deliver => {
-                self.deliver(child, Generated::FromOrchestrator(prompt.clone()))?
-            }
+        let answer = match decided {
+            ChildSend::Deliver => self.deliver_to_child(child, &prompt)?,
             ChildSend::Refuse(refusal) => return Ok(Err(refusal)),
             ChildSend::Start {
                 text,
@@ -286,7 +285,7 @@ impl App {
                         Decider::Orchestrator,
                     )?;
                 }
-                true
+                sent_answer(child, true)
             }
         };
         let prompted = TranscriptRecord::ChildPrompted {
@@ -295,7 +294,28 @@ impl App {
             decision,
         };
         self.apply_update(session, &prompted)?;
-        Ok(Ok(sent_answer(child, sent)))
+        Ok(Ok(answer))
+    }
+
+    /// Delivers the orchestrator's `prompt` to `child` and returns the answer to the call. A
+    /// child that holds earlier prompts only because its turn was cancelled
+    /// ([`Standing::held_after_stop`](crate::app::Standing::held_after_stop)) takes the
+    /// orchestrator's prompt as a decision to go on, as it would take the user's: the held
+    /// prompts go out now, oldest first, and `prompt` after them. Any other child is
+    /// [delivered](Self::deliver) to as usual.
+    ///
+    /// # Errors
+    ///
+    /// As [`deliver`](Self::deliver).
+    fn deliver_to_child(&mut self, child: &SessionId, prompt: &str) -> Result<String, AppError> {
+        let generated = Generated::FromOrchestrator(prompt.to_owned());
+        if let Some(held) = self.standing().held_after_stop(child)? {
+            self.turns.defer(child, generated);
+            self.deliver_next(child)?;
+            return Ok(released_answer(child, held));
+        }
+        let sent = self.deliver(child, generated)?;
+        Ok(sent_answer(child, sent))
     }
 
     /// [`tools::child_works`] for `child`.
@@ -307,8 +327,10 @@ impl App {
         tools::child_works(|| self.in_turn(child), || self.has_queued(child))
     }
 
-    /// `cancel_child`: stops the current turn of `child` when it is in a turn or has a prompt
-    /// that has not gone out; any other child is reported as not running.
+    /// `cancel_child`: drops every prompt the orchestrator sent `child` that has not gone out
+    /// yet, then stops the current turn of `child` when it is in a turn or has a prompt that
+    /// has not gone out; any other child is reported as not running. The answer names how many
+    /// prompts it dropped. What the child holds for its own children stays.
     ///
     /// # Errors
     ///
@@ -321,11 +343,16 @@ impl App {
         if let Err(refusal) = self.tool_query().check_child(session, child) {
             return Ok(Err(refusal));
         }
-        if self.child_works(child)? {
+        let dropped = self.turns.drop_deferred(child, |generated| {
+            matches!(generated, Generated::FromOrchestrator(_))
+        });
+        let answer = if self.child_works(child)? {
             self.stop_turn(child.clone())?;
-            return Ok(Ok(cancel_requested(child)));
-        }
-        Ok(Ok(not_running(child, self.session(child)?.status)))
+            cancel_requested(child)
+        } else {
+            not_running(child, self.session(child)?.status)
+        };
+        Ok(Ok(with_dropped(answer, dropped)))
     }
 
     /// `get_child_result`: the last final message of `child` with its status and, for a child
