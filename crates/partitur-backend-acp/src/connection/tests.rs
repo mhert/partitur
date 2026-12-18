@@ -994,3 +994,10 @@ fn no_command_without_a_string_command() {
     assert_eq!(command_of(Some(&raw_input_subject(None))), None);
     assert_eq!(command_of(None), None);
 }
+
+#[test]
+fn an_other_subject_names_no_command() {
+    let subject: RequestPermissionSubject =
+        serde_json::from_value(serde_json::json!({"type": "_custom", "x": 1})).unwrap();
+    assert_eq!(command_of(Some(&subject)), None);
+}
