@@ -500,6 +500,9 @@ pub enum AgentUpdate {
         /// the backend flagged these loads as `false`.
         #[serde(default)]
         partitur_tool: bool,
+        /// The shell command the call runs, `None` when it is no command or the agent sent none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
     },
     /// The context window usage changed.
     Usage {

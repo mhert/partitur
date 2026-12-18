@@ -328,13 +328,18 @@ fn closing(session: &SessionId, status: ToolStatus, output: &str) -> Vec<Backend
 
 /// The permission request the `asks` script sends; it is the session's first.
 fn permission_request(session: &SessionId, id: u64) -> BackendEvent {
+    ask(session, id, ToolKind::Read, None)
+}
+
+/// A permission request of the `asks` scripts, naming `command`.
+fn ask(session: &SessionId, id: u64, kind: ToolKind, command: Option<&str>) -> BackendEvent {
     update(
         session,
         AgentUpdate::PermissionRequested {
             id: PermissionId(id),
             tool_call_id: ToolCallId::new("t1"),
             title: "Read README.md".to_owned(),
-            kind: ToolKind::Read,
+            kind,
             options: vec![
                 PermissionOption {
                     id: PermissionOptionId::new("allow-once"),
@@ -350,6 +355,7 @@ fn permission_request(session: &SessionId, id: u64) -> BackendEvent {
             name: None,
             locations: Vec::new(),
             partitur_tool: false,
+            command: command.map(str::to_owned),
         },
     )
 }
@@ -591,6 +597,21 @@ fn prompt_cancelled_before_insertion_ends_turn_cancelled() {
 #[test]
 fn a_permission_request_arrives_and_the_answer_completes_the_tool_call() {
     answer_permission(Some("allow-once"), ToolStatus::Completed, "ok");
+}
+
+#[test]
+fn a_permission_request_carries_its_command() {
+    let mut fake = Fake::start("asks-to-run");
+    let session = fake.create();
+    fake.prompt(&session);
+    let mut expected = opening(&session);
+    expected.push(ask(
+        &session,
+        0,
+        ToolKind::Execute,
+        Some("gh issue view 12"),
+    ));
+    assert_eq!(fake.take(expected.len()), expected);
 }
 
 #[test]
@@ -2116,6 +2137,7 @@ fn answer_v1_permission(answer: Option<&str>, status: ToolStatus, output: &str) 
             name: None,
             locations: Vec::new(),
             partitur_tool: false,
+            command: None,
         },
     );
     let expected = vec![
@@ -2311,6 +2333,7 @@ fn a_subagents_permission_request_keeps_its_calls_kind_and_title() {
             name: None,
             locations: Vec::new(),
             partitur_tool: false,
+            command: None,
         },
     );
     // The subagent's call itself is not shown.
@@ -2361,6 +2384,7 @@ fn an_allowed_subagent_permission_ends_the_turn() {
             name: None,
             locations: Vec::new(),
             partitur_tool: false,
+            command: None,
         },
     );
     // The subagent's call itself is not shown.
@@ -2598,6 +2622,7 @@ fn orchestrate_on_copilot(fake: &mut Fake) -> SessionId {
             name: Some("mcp__partitur__propose_children".to_owned()),
             locations: Vec::new(),
             partitur_tool: true,
+            command: None,
         },
     );
     let expected = vec![update(&session, AgentUpdate::TurnStarted), call, asked];
@@ -3500,6 +3525,7 @@ fn opencode_permission(session: &SessionId) -> BackendEvent {
             name: Some("shell".to_owned()),
             locations: Vec::new(),
             partitur_tool: false,
+            command: None,
         },
     )
 }

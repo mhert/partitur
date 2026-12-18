@@ -2285,6 +2285,7 @@ fn permission_for(
         name: name.map(str::to_owned),
         locations: Vec::new(),
         partitur_tool: false,
+        command: None,
     }
 }
 

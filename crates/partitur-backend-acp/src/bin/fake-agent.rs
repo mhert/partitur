@@ -31,6 +31,8 @@
 //!   the tool call `t1` with the options `allow-once` and `reject`, reporting
 //!   `requires_action` until answered and `running` after. Allowing completes the call with
 //!   `ok`; any other answer fails it with the chosen option's id, or `cancelled`.
+//! - `asks-to-run`: like `asks`, but the tool call is an execute call whose raw input is
+//!   `{"command": "gh issue view 12"}`.
 //! - `load-fails`: `session/resume` answers with an error naming the session.
 //! - `new-needs-auth`: `session/new` answers with an authentication error, like the adapter
 //!   without a login.
@@ -213,6 +215,7 @@ enum Script {
     Modeless,
     Env,
     Asks,
+    AsksToRun,
     LoadFails,
     NewNeedsAuth,
     PromptFails,
@@ -254,6 +257,7 @@ impl Script {
             "modeless" => Some(Self::Modeless),
             "env" => Some(Self::Env),
             "asks" => Some(Self::Asks),
+            "asks-to-run" => Some(Self::AsksToRun),
             "load-fails" => Some(Self::LoadFails),
             "new-needs-auth" => Some(Self::NewNeedsAuth),
             "prompt-fails" => Some(Self::PromptFails),
@@ -613,7 +617,8 @@ fn prompt(
     notify_all(cx, &session, [SessionUpdate::UserMessage(echo), running()])?;
     match fake.script {
         // Waiting for an answer or a cancel would block the dispatch of that very message.
-        Script::Asks => cx.spawn(ask_then_answer(cx.clone(), session)),
+        Script::Asks => cx.spawn(ask_then_answer(cx.clone(), session, false)),
+        Script::AsksToRun => cx.spawn(ask_then_answer(cx.clone(), session, true)),
         Script::Slow => cx.spawn(work_until_cancelled(cx.clone(), fake, session)),
         Script::Orchestrates => cx.spawn(orchestrate(cx.clone(), fake, session)),
         Script::ReportsTools => cx.spawn(report_tools(cx.clone(), fake, session)),
@@ -793,12 +798,17 @@ fn whole_turn(cx: &ConnectionTo<Client>, session: &SessionId) -> Result {
     notify(cx, session, idle(Some(StopReason::EndTurn)))
 }
 
-/// The `asks` turn: asks for permission before the tool call and runs it only if allowed.
-async fn ask_then_answer(cx: ConnectionTo<Client>, session: SessionId) -> Result {
+/// The `asks` and `asks-to-run` turn: asks for permission before the tool call and runs it only
+/// if allowed; `asks-to-run` names a shell command as the call's input.
+async fn ask_then_answer(cx: ConnectionTo<Client>, session: SessionId, command: bool) -> Result {
     notify_all(&cx, &session, opening())?;
-    let call = ToolCallUpdate::new(TOOL_CALL)
-        .title(tool_title())
-        .kind(ToolKind::Read);
+    let call = ToolCallUpdate::new(TOOL_CALL).title(tool_title());
+    let call = if command {
+        call.kind(ToolKind::Execute)
+            .raw_input(serde_json::json!({"command": "gh issue view 12"}))
+    } else {
+        call.kind(ToolKind::Read)
+    };
     let options = vec![
         PermissionOption::new(ALLOW, "Allow", PermissionOptionKind::AllowOnce),
         PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
@@ -1089,6 +1099,7 @@ mod tests {
             ("modeless", Script::Modeless),
             ("env", Script::Env),
             ("asks", Script::Asks),
+            ("asks-to-run", Script::AsksToRun),
             ("load-fails", Script::LoadFails),
             ("new-needs-auth", Script::NewNeedsAuth),
             ("prompt-fails", Script::PromptFails),

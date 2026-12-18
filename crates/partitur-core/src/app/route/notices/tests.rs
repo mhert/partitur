@@ -684,6 +684,7 @@ fn request(id: u64, title: &str) -> AgentUpdate {
             name,
             locations,
             partitur_tool,
+            command: None,
         },
         other => other,
     }

@@ -441,6 +441,7 @@ fn read_the_deploy_notes() -> TranscriptRecord {
         name: None,
         locations: Vec::new(),
         partitur_tool: false,
+        command: None,
     }
 }
 
@@ -1153,6 +1154,7 @@ fn child_turn(folder: &Path) -> Vec<TranscriptRecord> {
             name: None,
             locations: Vec::new(),
             partitur_tool: false,
+            command: None,
         },
         TranscriptRecord::Usage {
             used: 41_260,

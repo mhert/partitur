@@ -124,6 +124,7 @@ impl OnDisk {
                     name: None,
                     locations: vec![path],
                     partitur_tool: false,
+                    command: None,
                 },
             })
             .unwrap();

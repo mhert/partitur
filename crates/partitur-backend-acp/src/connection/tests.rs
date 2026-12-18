@@ -578,6 +578,7 @@ fn a_permission_request_is_reported_and_parked_until_answered() {
                     name: Some("mcp__partitur__propose_children".into()),
                     locations: Vec::new(),
                     partitur_tool: true,
+                    command: None,
                 },
             },
             BackendEvent::Update {
@@ -591,6 +592,7 @@ fn a_permission_request_is_reported_and_parked_until_answered() {
                     name: None,
                     locations: Vec::new(),
                     partitur_tool: false,
+                    command: None,
                 },
             },
         ]
@@ -620,19 +622,23 @@ fn a_permission_request_reports_the_calls_locations() {
     );
     let (session, received, _permissions, _answers) = ask_all(&[read, bare, command]);
 
-    let asked = |id: u64, call: &str, title: &str, locations: Vec<PathBuf>| BackendEvent::Update {
-        session: session.clone(),
-        update: AgentUpdate::PermissionRequested {
-            id: PermissionId(id),
-            tool_call_id: ToolCallId::new(call),
-            title: title.into(),
-            kind: ToolKind::Other,
-            options: Vec::new(),
-            name: None,
-            locations,
-            partitur_tool: false,
-        },
-    };
+    let asked =
+        |id: u64, call: &str, title: &str, locations: Vec<PathBuf>, command: Option<&str>| {
+            BackendEvent::Update {
+                session: session.clone(),
+                update: AgentUpdate::PermissionRequested {
+                    id: PermissionId(id),
+                    tool_call_id: ToolCallId::new(call),
+                    title: title.into(),
+                    kind: ToolKind::Other,
+                    options: Vec::new(),
+                    name: None,
+                    locations,
+                    partitur_tool: false,
+                    command: command.map(str::to_owned),
+                },
+            }
+        };
     assert_eq!(
         received,
         [
@@ -640,10 +646,11 @@ fn a_permission_request_reports_the_calls_locations() {
                 0,
                 "t-1",
                 "Read",
-                vec![PathBuf::from("/wt/a.rs"), PathBuf::from("/wt/b.rs")]
+                vec![PathBuf::from("/wt/a.rs"), PathBuf::from("/wt/b.rs")],
+                None
             ),
-            asked(1, "t-2", "Bare", Vec::new()),
-            asked(2, "", "Run", Vec::new()),
+            asked(1, "t-2", "Bare", Vec::new(), None),
+            asked(2, "", "Run", Vec::new(), Some("ls")),
         ]
     );
 }
@@ -669,7 +676,7 @@ fn a_permission_request_about_no_tool_call_names_the_command_call_if_any() {
     let unnamed = RequestPermissionRequest::new("acp-session", "Something", Vec::new());
     let (session, received, _permissions, _answers) =
         ask_all(&[command(Some("t-3")), command(None), unnamed]);
-    let requested = |id, call: &str, title: &str| BackendEvent::Update {
+    let requested = |id, call: &str, title: &str, command: Option<&str>| BackendEvent::Update {
         session: session.clone(),
         update: AgentUpdate::PermissionRequested {
             id: PermissionId(id),
@@ -680,14 +687,15 @@ fn a_permission_request_about_no_tool_call_names_the_command_call_if_any() {
             name: None,
             locations: Vec::new(),
             partitur_tool: false,
+            command: command.map(str::to_owned),
         },
     };
     assert_eq!(
         received,
         [
-            requested(0, "t-3", "Run rm"),
-            requested(1, "", "Run rm"),
-            requested(2, "", "Something"),
+            requested(0, "t-3", "Run rm", Some("rm -rf target")),
+            requested(1, "", "Run rm", Some("rm -rf target")),
+            requested(2, "", "Something", None),
         ]
     );
 }
@@ -955,4 +963,34 @@ fn a_logged_line_never_holds_the_token() {
     assert_eq!(logged(&tools, header), header.replace("abc123", "<token>"));
     assert_eq!(logged(&tools, url), url.replace("abc123", "<token>"));
     assert_eq!(logged(&tools, "no secret here"), "no secret here");
+}
+
+fn raw_input_subject(raw: Option<serde_json::Value>) -> RequestPermissionSubject {
+    let call = ToolCallUpdate::new("t-1");
+    RequestPermissionSubject::from(match raw {
+        Some(raw) => call.raw_input(raw),
+        None => call,
+    })
+}
+
+#[test]
+fn the_command_is_read_from_the_tool_calls_raw_input() {
+    let subject = raw_input_subject(Some(
+        serde_json::json!({"command": "ls -la", "description": "x"}),
+    ));
+    assert_eq!(command_of(Some(&subject)), Some("ls -la".to_owned()));
+}
+
+#[test]
+fn the_command_subject_names_its_command() {
+    let subject = RequestPermissionSubject::from(CommandPermissionSubject::new("git log", "/work"));
+    assert_eq!(command_of(Some(&subject)), Some("git log".to_owned()));
+}
+
+#[test]
+fn no_command_without_a_string_command() {
+    let number = raw_input_subject(Some(serde_json::json!({"command": 3})));
+    assert_eq!(command_of(Some(&number)), None);
+    assert_eq!(command_of(Some(&raw_input_subject(None))), None);
+    assert_eq!(command_of(None), None);
 }

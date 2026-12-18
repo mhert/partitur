@@ -390,6 +390,7 @@ fn partitur_tools_are_allowed_without_asking_in_every_session() {
                 name: None,
                 locations: Vec::new(),
                 partitur_tool: true,
+                command: None,
             },
         })
         .unwrap();
@@ -1250,6 +1251,7 @@ fn a_gate_waiting_beside_a_permission_request_cannot_be_approved() {
             name: None,
             locations: Vec::new(),
             partitur_tool: false,
+            command: None,
         },
     );
 

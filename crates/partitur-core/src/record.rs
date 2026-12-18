@@ -111,6 +111,9 @@ pub enum TranscriptRecord {
         /// the backend flagged these loads as `false`.
         #[serde(default)]
         partitur_tool: bool,
+        /// The shell command the call runs, `None` when it is no command or the agent sent none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
     },
     /// A permission request was settled.
     PermissionAnswered {
@@ -313,6 +316,7 @@ impl From<AgentUpdate> for TranscriptRecord {
                 name,
                 locations,
                 partitur_tool,
+                command,
             } => Self::PermissionRequested {
                 id,
                 tool_call_id,
@@ -322,6 +326,7 @@ impl From<AgentUpdate> for TranscriptRecord {
                 name,
                 locations,
                 partitur_tool,
+                command,
             },
             AgentUpdate::Usage { used, size } => Self::Usage { used, size },
             AgentUpdate::Title(value) => Self::Title(value),
@@ -352,6 +357,10 @@ impl TryFrom<TranscriptRecord> for AgentUpdate {
     /// # Errors
     ///
     /// Returns `record` itself when only Partitur records it, such as the user's prompt.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one arm per kind of record, each only handing its fields on"
+    )]
     fn try_from(record: TranscriptRecord) -> Result<Self, Self::Error> {
         match record {
             TranscriptRecord::AgentText(value) => Ok(Self::AgentText(value)),
@@ -407,6 +416,7 @@ impl TryFrom<TranscriptRecord> for AgentUpdate {
                 name,
                 locations,
                 partitur_tool,
+                command,
             } => Ok(Self::PermissionRequested {
                 id,
                 tool_call_id,
@@ -416,6 +426,7 @@ impl TryFrom<TranscriptRecord> for AgentUpdate {
                 name,
                 locations,
                 partitur_tool,
+                command,
             }),
             TranscriptRecord::Usage { used, size } => Ok(Self::Usage { used, size }),
             TranscriptRecord::Title(value) => Ok(Self::Title(value)),
@@ -681,6 +692,7 @@ mod tests {
                 name: None,
                 locations: Vec::new(),
                 partitur_tool: false,
+                command: None,
             },
             TranscriptRecord::PermissionRequested {
                 id: PermissionId(4),
@@ -691,6 +703,7 @@ mod tests {
                 name: Some("mcp__partitur__propose_children".into()),
                 locations: Vec::new(),
                 partitur_tool: true,
+                command: None,
             },
             TranscriptRecord::PermissionAnswered {
                 id: PermissionId(3),
@@ -747,6 +760,7 @@ mod tests {
                 name: None,
                 locations: Vec::new(),
                 partitur_tool: false,
+                command: None,
             }
         );
     }
@@ -768,6 +782,7 @@ mod tests {
                 name: Some("mcp__partitur__propose_children".into()),
                 locations: Vec::new(),
                 partitur_tool: false,
+                command: None,
             }
         );
     }
@@ -1042,5 +1057,38 @@ mod tests {
                 event: SuperpowersV7Event::ReachCheckpoint { after_task: 1 }.into(),
             }
         );
+    }
+
+    fn permission_with(command: Option<&str>) -> AgentUpdate {
+        AgentUpdate::PermissionRequested {
+            id: PermissionId(2),
+            tool_call_id: ToolCallId::new("t"),
+            title: String::new(),
+            kind: ToolKind::Read,
+            options: Vec::new(),
+            name: None,
+            locations: Vec::new(),
+            partitur_tool: false,
+            command: command.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_permission_request_keeps_its_command_through_a_round_trip() {
+        let update = permission_with(Some("gh issue view 12"));
+        let record = TranscriptRecord::from(update.clone());
+        assert_eq!(AgentUpdate::try_from(record).unwrap(), update);
+    }
+
+    #[test]
+    fn a_stored_request_without_a_command_reads_as_none() {
+        let line = r#"{"PermissionRequested":{"id":2,"tool_call_id":"t","title":"","kind":"Read","options":[]}}"#;
+        let record: TranscriptRecord = serde_json::from_str(line).unwrap();
+        assert_eq!(
+            AgentUpdate::try_from(record).unwrap(),
+            permission_with(None)
+        );
+        let written = serde_json::to_string(&TranscriptRecord::from(permission_with(None)));
+        assert!(!written.unwrap().contains("\"command\""));
     }
 }

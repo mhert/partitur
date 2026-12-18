@@ -1171,6 +1171,7 @@ fn asks_permission() -> AgentUpdate {
         name: None,
         locations: Vec::new(),
         partitur_tool: false,
+        command: None,
     }
 }
 

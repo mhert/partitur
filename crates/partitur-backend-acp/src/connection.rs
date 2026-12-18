@@ -386,6 +386,7 @@ pub(crate) fn ask_permission<R: Answer>(
         _ => (String::new(), ToolKind::Other, None, Vec::new()),
     };
     let partitur_tool = is_partitur_tool(name.as_deref());
+    let command = command_of(request.subject.as_ref());
     let mut permissions = lock(permissions);
     let id = permissions.open(responder);
     reporter.update(AgentUpdate::PermissionRequested {
@@ -397,7 +398,24 @@ pub(crate) fn ask_permission<R: Answer>(
         name,
         locations,
         partitur_tool,
+        command,
     });
+}
+
+/// The shell command a permission request is about: a tool call's `command` string in its raw
+/// input, or a command subject's own command; `None` for anything else.
+pub(crate) fn command_of(subject: Option<&RequestPermissionSubject>) -> Option<String> {
+    match subject? {
+        RequestPermissionSubject::ToolCall(subject) => subject
+            .tool_call
+            .raw_input
+            .value()?
+            .get("command")?
+            .as_str()
+            .map(str::to_owned),
+        RequestPermissionSubject::Command(command) => Some(command.command.clone()),
+        _ => None,
+    }
 }
 
 /// Whether `name`, a tool's name as the agent reports it, is one of the tools Partitur's own

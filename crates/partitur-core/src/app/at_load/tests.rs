@@ -34,6 +34,7 @@ fn asked(id: u64) -> TranscriptRecord {
         name: None,
         locations: Vec::new(),
         partitur_tool: false,
+        command: None,
     }
 }
 

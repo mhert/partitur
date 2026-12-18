@@ -281,6 +281,7 @@ fn a_child_blocked_on_a_permission_produces_no_result() {
             name: None,
             locations: Vec::new(),
             partitur_tool: false,
+            command: None,
         },
     );
 
@@ -2581,6 +2582,7 @@ fn asking(id: u64, title: &str) -> AgentUpdate {
         name: None,
         locations: Vec::new(),
         partitur_tool: false,
+        command: None,
     }
 }
 

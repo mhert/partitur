@@ -636,6 +636,7 @@ fn asked_in(ids: &[u64], answered: &[u64]) -> Transcript {
             name: None,
             locations: Vec::new(),
             partitur_tool: false,
+            command: None,
         })
         .collect();
     records.extend(

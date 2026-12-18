@@ -42,6 +42,7 @@ fn request_at(kind: ToolKind, locations: &[PathBuf]) -> AgentUpdate {
         name,
         locations: locations.to_vec(),
         partitur_tool: false,
+        command: None,
     }
 }
 
@@ -262,6 +263,7 @@ fn a_failed_resolution_denies_an_edit_and_asks_for_a_read() {
             name: None,
             locations: vec![worktree.join("src/main.rs")],
             partitur_tool: false,
+            command: None,
         },
     );
     unavailable(fixture);
@@ -321,6 +323,7 @@ fn a_rejection_while_resolving_is_sent() {
             name: None,
             locations: vec![worktree.join("src/main.rs")],
             partitur_tool: false,
+            command: None,
         },
     );
 
@@ -541,6 +544,7 @@ fn a_read_in_a_worktree_without_an_allowing_option_is_asked() {
             name,
             locations,
             partitur_tool,
+            command: None,
         },
     );
 

@@ -193,6 +193,7 @@ fn conversation() -> Vec<TranscriptRecord> {
             name: None,
             locations: Vec::new(),
             partitur_tool: false,
+            command: None,
         },
     ]
 }
@@ -673,6 +674,7 @@ fn permission_updates(title: &str, settled: bool) -> Vec<TranscriptRecord> {
         name: None,
         locations: Vec::new(),
         partitur_tool: false,
+        command: None,
     }];
     if settled {
         updates.push(TranscriptRecord::PermissionAnswered {
@@ -4380,6 +4382,7 @@ fn child_edit_request() -> TranscriptRecord {
         name: None,
         locations: vec![PathBuf::from("src/x.rs")],
         partitur_tool: false,
+        command: None,
     }
 }
 
@@ -4830,6 +4833,7 @@ fn a_permission_whose_paths_are_being_checked_cannot_be_allowed_yet() {
             name: None,
             locations: vec![cwd.join("api/main.rs")],
             partitur_tool: false,
+            command: None,
         };
         feed(&mut state, &orchestrator, request);
 

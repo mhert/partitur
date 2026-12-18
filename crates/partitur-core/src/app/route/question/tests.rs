@@ -319,6 +319,7 @@ fn edit_request() -> AgentUpdate {
         name: None,
         locations: Vec::new(),
         partitur_tool: false,
+        command: None,
     }
 }
 

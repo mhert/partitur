@@ -417,6 +417,7 @@ fn request_at(kind: ToolKind, locations: &[PathBuf]) -> AgentUpdate {
         name,
         locations: locations.to_vec(),
         partitur_tool: false,
+        command: None,
     }
 }
 
