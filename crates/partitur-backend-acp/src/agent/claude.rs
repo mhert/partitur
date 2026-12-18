@@ -13,7 +13,8 @@
 //!   object with `append`: a plain string would replace the whole prompt. The adapter keeps nothing between processes, so
 //!   every opening request sends it.
 //!   A session in [`ToolRole::Checker`] gets instead `_meta.claudeCode.options` with no built-in
-//!   tools and no setting sources, and no system prompt.
+//!   tools, no setting sources, strict MCP configuration and the account's claude.ai connector
+//!   servers switched off (`ENABLE_CLAUDEAI_MCP_SERVERS=false`), and no system prompt.
 //! - [`AgentProfile::checks_commands`]: Claude Code is the one agent that can be opened as a
 //!   command checker.
 //! - [`AgentProfile::adapt_update`]: the adapter names a tool call's tool in
@@ -64,11 +65,17 @@ impl AgentProfile for Claude {
 
     fn session_meta(&self, setup: &SessionSetup) -> Option<two::Meta> {
         if setup.role == ToolRole::Checker {
-            // No built-in tool and no user, project or local settings (hooks, MCP servers,
-            // permission rules): the checker reads untrusted text and can do nothing.
+            // No built-in tool, no user, project or local settings, no MCP server beyond the
+            // ones named in the request (strict) and none from the account's claude.ai
+            // connectors: the checker reads untrusted text and can do nothing.
             return Some(two::Meta::from_iter([(
                 "claudeCode".to_owned(),
-                serde_json::json!({ "options": { "tools": [], "settingSources": [] } }),
+                serde_json::json!({ "options": {
+                    "tools": [],
+                    "settingSources": [],
+                    "strictMcpConfig": true,
+                    "env": { "ENABLE_CLAUDEAI_MCP_SERVERS": "false" },
+                } }),
             )]));
         }
         Some(two::Meta::from_iter([(

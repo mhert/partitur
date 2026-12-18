@@ -392,13 +392,13 @@ async fn write_connection_folder(folder: &Path, setup: &SessionSetup) -> bool {
         .is_ok()
 }
 
-/// Makes the empty `work` folder of a command checker under the connection's `folder`, on a
+/// Makes the empty `work` folder (an existing one is a failure, so it is empty) of a command checker under the connection's `folder`, on a
 /// blocking thread, and returns it; `None` when there is no folder or it could not be made,
 /// which is logged.
 async fn checker_folder(folder: Option<&Path>) -> Option<PathBuf> {
     let work = folder?.join(CHECKER_WORK_FOLDER);
     let target = work.clone();
-    tokio::task::spawn_blocking(move || std::fs::create_dir_all(target))
+    tokio::task::spawn_blocking(move || std::fs::create_dir(target))
         .await
         .unwrap_or_else(|error| Err(std::io::Error::other(error)))
         .inspect_err(|error| {

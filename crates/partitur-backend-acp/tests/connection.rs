@@ -3466,7 +3466,7 @@ fn checker_setup() -> SessionSetup {
 #[test]
 fn claude_opens_a_checker_with_no_tools_in_an_empty_folder() {
     let logged = full_opening_log(None, &checker_setup());
-    let options = r#"claudeCode.options {"settingSources":[],"tools":[]}"#;
+    let options = r#"claudeCode.options {"env":{"ENABLE_CLAUDEAI_MCP_SERVERS":"false"},"settingSources":[],"strictMcpConfig":true,"tools":[]}"#;
     let lines = |method: &str| -> Vec<String> {
         let start = logged.iter().position(|line| line == method).expect(method);
         logged[start..]
@@ -3509,7 +3509,8 @@ fn a_checkers_folder_goes_with_its_session() {
 
 #[test]
 fn a_checker_without_a_session_folder_fails() {
-    let mut fake = Fake::start("records-opening");
+    let log = method_log();
+    let mut fake = logging("records-opening", &log);
     fake.backend
         .new_session(
             RequestId(1),
@@ -3519,13 +3520,16 @@ fn a_checker_without_a_session_folder_fails() {
             checker_setup(),
         )
         .expect("the create is queued");
-    assert!(matches!(
-        fake.next(),
-        BackendEvent::RequestFailed {
-            error: SessionFailure::RequestFailed(_),
-            ..
-        }
-    ));
+    let BackendEvent::RequestFailed {
+        error: SessionFailure::RequestFailed(text),
+        ..
+    } = fake.next()
+    else {
+        panic!("the checker was not refused");
+    };
+    assert!(text.contains("needs an empty folder"), "{text}");
+    assert!(!methods(&log).iter().any(|line| line == "session/new"));
+    let _ = std::fs::remove_file(log);
 }
 
 #[test]

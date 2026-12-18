@@ -360,7 +360,10 @@ impl Fake {
 type Result<T = ()> = std::result::Result<T, agent_client_protocol::Error>;
 
 #[tokio::main]
-#[allow(clippy::too_many_lines)] // the scripted agent's handlers are registered in one place
+#[expect(
+    clippy::too_many_lines,
+    reason = "the scripted agent's handlers are registered in one place"
+)]
 async fn main() -> std::result::Result<(), Box<dyn Error>> {
     let name = std::env::args().nth(1).unwrap_or_default();
     let script = Script::parse(&name).ok_or_else(|| format!("unknown script {name:?}"))?;

@@ -57,7 +57,12 @@ fn a_checker_session_is_opened_without_tools_or_settings() {
     let meta = Claude.session_meta(&setup).unwrap();
     assert_eq!(
         serde_json::Value::Object(meta),
-        json!({"claudeCode": {"options": {"tools": [], "settingSources": []}}})
+        json!({"claudeCode": {"options": {
+            "tools": [],
+            "settingSources": [],
+            "strictMcpConfig": true,
+            "env": {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"},
+        }}})
     );
 }
 
