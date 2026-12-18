@@ -8,6 +8,7 @@ mod attachments;
 mod backend;
 mod child_settings;
 mod clock;
+mod command_check;
 pub mod config_file;
 mod configure_draft;
 mod context;

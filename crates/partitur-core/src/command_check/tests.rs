@@ -1,0 +1,465 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::too_many_lines
+)]
+
+use super::*;
+
+fn words(command: &str) -> Vec<String> {
+    command.split(' ').map(str::to_owned).collect()
+}
+
+fn allowed(command: &str) -> bool {
+    built_in(&words(command))
+}
+
+fn parts(command: &str) -> Vec<Vec<String>> {
+    simple_commands(command).unwrap()
+}
+
+#[test]
+fn read_only_commands_split_into_their_parts() {
+    assert_eq!(
+        simple_commands("git log --oneline | head -5 && ls docs; rg -n 'fn main' src 2>/dev/null"),
+        Some(vec![
+            vec!["git", "log", "--oneline"],
+            vec!["head", "-5"],
+            vec!["ls", "docs"],
+            vec!["rg", "-n", "fn main", "src"],
+        ])
+        .map(|v| v
+            .into_iter()
+            .map(|p| p.into_iter().map(str::to_owned).collect())
+            .collect())
+    );
+}
+
+#[test]
+fn the_lexer_refuses_what_it_cannot_read() {
+    for command in [
+        "cat $(ls)",
+        "cat `ls`",
+        "ls > out",
+        "ls >> out",
+        "ls 2>err",
+        "cat < in",
+        "(ls)",
+        "ls &",
+        "ls *.rs",
+        "ls ~",
+        "echo \"$HOME\"",
+        "echo 'a",
+        "ls ;; ls",
+        "A=1 ls",
+        "ls\nrm x",
+        "ls # x",
+        "ls | ",
+        "",
+        "   ",
+        "ls;",
+        "ls ||",
+        "| ls",
+        "&& ls",
+        "ls ? x",
+        "ls [a]",
+        "ls {a,b}",
+        "ls \\x",
+        "ls !x",
+        "echo \"a`b\"",
+        "echo \"a\\b\"",
+        "echo \"a",
+        "echo 'a\nb'",
+        "echo \"a\nb\"",
+        "echo 'a\tb'",
+        "ls é",
+        "ls \r",
+        "'A=1' ls",
+        "ls a>/dev/null",
+        "ls '2'>/dev/null",
+        "ls a2>/dev/null",
+        "ls 1>/dev/null",
+        "ls >&1",
+        "ls 2>&2",
+        "ls 2>&12",
+        "ls 2>&1x",
+        "ls &>>/dev/null",
+        "ls >>/dev/null",
+        "ls >/dev/nullx",
+        "ls >/dev/nul",
+        "ls >/dev/null'x'",
+        "ls >/dev/null>x",
+        "ls a&>/dev/null",
+        "ls &>x",
+        "ls &>",
+        "ls >",
+        "ls 2>",
+        "ls 2>&",
+        "ls &x",
+        "ls |& cat",
+        "ls &> /dev/null x &",
+        "ls 2>/dev/null&x",
+        "ls 2>/dev/null\"x\"",
+        "ls <(x)",
+        "ls <<x",
+    ] {
+        assert_eq!(simple_commands(command), None, "{command:?}");
+    }
+}
+
+#[test]
+fn the_lexer_reads_words_quotes_and_operators() {
+    assert_eq!(parts("ls -la"), vec![words("ls -la")]);
+    assert_eq!(simple_commands("a=b"), None);
+    assert_eq!(
+        parts("ls 'a b'"),
+        vec![vec!["ls".to_owned(), "a b".to_owned()]]
+    );
+}
+
+#[test]
+fn words_may_use_every_plain_character() {
+    assert_eq!(
+        parts("echo AZaz09_./:=,@%+-"),
+        vec![words("echo AZaz09_./:=,@%+-")]
+    );
+    assert_eq!(parts("echo --flag -x"), vec![words("echo --flag -x")]);
+    assert_eq!(parts("echo a\tb"), vec![words("echo a b")]);
+}
+
+#[test]
+fn quotes_join_with_their_neighbours_and_stay_literal() {
+    assert_eq!(
+        parts("echo a'b c'd"),
+        vec![vec!["echo".to_owned(), "ab cd".to_owned()]]
+    );
+    assert_eq!(
+        parts("echo 'a;b|c && $x `y` \\z'"),
+        vec![vec!["echo".to_owned(), "a;b|c && $x `y` \\z".to_owned()]]
+    );
+    assert_eq!(
+        parts("echo \"a;b|c * 'q' ~\""),
+        vec![vec!["echo".to_owned(), "a;b|c * 'q' ~".to_owned()]]
+    );
+    assert_eq!(
+        parts("echo '' \"\" x"),
+        vec![vec![
+            "echo".to_owned(),
+            String::new(),
+            String::new(),
+            "x".to_owned()
+        ]]
+    );
+    assert_eq!(
+        parts("echo '*' \"?\""),
+        vec![vec!["echo".to_owned(), "*".to_owned(), "?".to_owned()]]
+    );
+}
+
+#[test]
+fn operators_split_with_and_without_blanks() {
+    let expected = vec![words("a"), words("b")];
+    for command in [
+        "a|b", "a | b", "a&&b", "a && b", "a||b", "a || b", "a;b", "a ; b",
+    ] {
+        assert_eq!(parts(command), expected, "{command:?}");
+    }
+    assert_eq!(
+        parts("a|b&&c||d;e"),
+        vec![words("a"), words("b"), words("c"), words("d"), words("e")]
+    );
+}
+
+#[test]
+fn redirections_to_dev_null_are_dropped() {
+    let expected = vec![words("ls x")];
+    for command in [
+        "ls x >/dev/null",
+        "ls x > /dev/null",
+        "ls x 2>/dev/null",
+        "ls x 2> /dev/null",
+        "ls x 2>&1",
+        "ls x &>/dev/null",
+        "ls x &> /dev/null",
+        "ls x >\t/dev/null",
+        "ls >/dev/null x",
+        "ls x 2>&1 ",
+        "ls x >/dev/null ",
+    ] {
+        assert_eq!(parts(command), expected, "{command:?}");
+    }
+    assert_eq!(
+        parts("ls x 2>&1 | cat 2>/dev/null; ls y >/dev/null && ls z &>/dev/null || ls w"),
+        vec![
+            words("ls x"),
+            words("cat"),
+            words("ls y"),
+            words("ls z"),
+            words("ls w")
+        ]
+    );
+    assert_eq!(simple_commands("ls x>/dev/null;ls y"), None);
+    assert_eq!(parts("ls 2 >/dev/null"), vec![words("ls 2")]);
+    assert_eq!(parts("ls x 2>&1|cat"), vec![words("ls x"), words("cat")]);
+}
+
+#[test]
+fn a_redirection_alone_is_not_a_command() {
+    assert_eq!(simple_commands(">/dev/null"), None);
+    assert_eq!(simple_commands("ls; 2>&1"), None);
+}
+
+#[test]
+fn only_a_first_word_with_equals_is_an_assignment() {
+    assert_eq!(parts("echo a=b"), vec![words("echo a=b")]);
+    assert_eq!(simple_commands("ls; A=1 rm"), None);
+    assert_eq!(simple_commands("ls | A=1"), None);
+}
+
+#[test]
+fn patterns_may_hold_a_star_but_nothing_else_a_command_may_not() {
+    assert_eq!(
+        pattern_words("jira issue move *"),
+        Some(vec![words("jira issue move *")])
+    );
+    assert_eq!(pattern_words("a* | b"), Some(vec![words("a*"), words("b")]));
+    assert_eq!(pattern_words("jira $x"), None);
+    assert_eq!(pattern_words("jira ?"), None);
+    assert_eq!(simple_commands("jira *"), None);
+}
+
+#[test]
+fn the_built_in_table_allows_reading() {
+    for command in [
+        "ls -la",
+        "cat README.md",
+        "head -5 x",
+        "tail -n 5 x",
+        "wc -l x",
+        "file x",
+        "stat x",
+        "tree -a",
+        "pwd",
+        "realpath x",
+        "basename x",
+        "dirname x",
+        "du -sh .",
+        "df -h",
+        "rg --files",
+        "rg -n foo src",
+        "rg --pre-glob *.x foo",
+        "grep -rn foo .",
+        "find . -name x -type f",
+        "find . -print",
+        "fd foo",
+        "fd -e rs -H",
+        "sort file",
+        "sort -nr file",
+        "sort -u",
+        "uniq",
+        "uniq file",
+        "uniq -c file",
+        "cut -d , -f 1",
+        "tr a b",
+        "jq .name package.json",
+        "column -t",
+        "diff a b",
+        "echo hi",
+        "printf %s hi",
+        "git status",
+        "git log --oneline -5",
+        "git -C api log",
+        "git -C a -C b log",
+        "git --no-pager diff main",
+        "git --no-pager -C a --no-pager show HEAD",
+        "git blame x",
+        "git rev-parse HEAD",
+        "git ls-files",
+        "git ls-tree HEAD",
+        "git cat-file -p HEAD",
+        "git describe",
+        "git shortlog -sn",
+        "git diff --output-indicator-new=+",
+        "git branch",
+        "git branch -a",
+        "git branch -r",
+        "git branch -v",
+        "git branch -vv",
+        "git branch --all --remotes --verbose --show-current",
+        "git branch --no-color --color --no-column --column",
+        "git branch --sort=-committerdate",
+        "git branch --format=%(refname)",
+        "git branch --list main",
+        "git branch --list",
+        "git tag",
+        "git tag -l v*",
+        "git tag --list v*",
+        "git tag -n",
+        "git tag -n5",
+        "git tag -i",
+        "git tag --ignore-case",
+        "git tag --no-color --color --no-column --column",
+        "git tag --sort=-v:refname",
+        "git tag --format=%(refname)",
+        "git remote",
+        "git remote -v",
+        "git remote --verbose",
+        "git worktree list",
+        "git worktree list --porcelain",
+        "git worktree list -v",
+        "git worktree list --verbose",
+        "git worktree list -z",
+        "gh issue view 12",
+        "gh issue list",
+        "gh issue status",
+        "gh pr view 1",
+        "gh pr list --state open",
+        "gh pr status",
+        "gh pr diff 1",
+        "gh pr checks 1",
+        "gh repo view",
+        "gh release view",
+        "gh release list",
+        "gh run view 1",
+        "gh run list",
+        "gh api repos/o/r/issues/1 --jq .title",
+        "gh api repos/o/r/issues/1 -q .title",
+        "gh api repos/o/r --paginate",
+        "gh api -H Accept:x repos/o/r",
+        "gh api -X GET repos/o/r",
+        "gh api --method GET repos/o/r",
+        "gh api repos/o/r --paginate --jq .[] -X GET -H a:b",
+    ] {
+        assert!(allowed(command), "{command}");
+    }
+}
+
+#[test]
+fn escape_routes_never_pass() {
+    for command in [
+        "git -c core.pager=x log",
+        "git --exec-path log",
+        "git --no-pager",
+        "git -C",
+        "git -C x",
+        "git -C x -c a=b log",
+        "git",
+        "git log --output=x",
+        "git log --output x",
+        "git diff --output x",
+        "git diff --out=x",
+        "git diff --o=x",
+        "git diff --ext-diff",
+        "git log --ext x",
+        "git branch new",
+        "git branch -D x",
+        "git branch -d x",
+        "git branch -m x",
+        "git branch -c x",
+        "git branch -a new",
+        "git branch --list -D x",
+        "git branch --contains x",
+        "git branch --",
+        "git tag v1",
+        "git tag -d v1",
+        "git tag -a v1",
+        "git tag -l -d x",
+        "git tag -n x",
+        "git tag -nx",
+        "git tag --",
+        "git checkout main",
+        "git fetch",
+        "git commit -m x",
+        "git stash",
+        "git worktree add x",
+        "git worktree",
+        "git worktree list --x",
+        "git remote add x y",
+        "git remote -v x",
+        "git remote -x",
+        "find . -delete",
+        "find . -exec rm {} ;",
+        "find . -execdir rm {} ;",
+        "find . -ok rm {} ;",
+        "find . -okdir rm {} ;",
+        "find . -fprint x",
+        "find . -fprint0 x",
+        "find . -fprintf x y",
+        "find . -fls x",
+        "fd -x rm",
+        "fd -X rm",
+        "fd -Hx rm",
+        "fd --exec rm",
+        "fd --exec-batch rm",
+        "fd --exe rm",
+        "rg --pre ./x foo",
+        "rg --pre=./x foo",
+        "rg --hostname-bin ./x foo",
+        "rg --hostname-bin=./x foo",
+        "rg --pr x",
+        "sort -o out in",
+        "sort -ro out in",
+        "sort --output out in",
+        "sort --output=out in",
+        "sort --out=out in",
+        "sort --compress-program=x in",
+        "sort --compress-program x in",
+        "uniq a b",
+        "uniq -c a b",
+        "uniq -- a",
+        "tree -o out",
+        "tree -ao out",
+        "tree --output=x",
+        "tree --o",
+        "file -C",
+        "file -mC x",
+        "file --compile",
+        "file --comp",
+        "gh issue edit 1",
+        "gh issue",
+        "gh pr checkout 1",
+        "gh pr merge 1",
+        "gh repo delete",
+        "gh release create",
+        "gh run rerun 1",
+        "gh",
+        "gh api",
+        "gh api -X POST repos/o/r/issues",
+        "gh api -X",
+        "gh api -X GET",
+        "gh api -XGET repos/o/r",
+        "gh api --method=GET repos/o/r",
+        "gh api --method POST repos/o/r",
+        "gh api repos/o/r/issues -f title=x",
+        "gh api repos/o/r/issues -F title=x",
+        "gh api repos/o/r/issues --field a=b",
+        "gh api repos/o/r/issues --raw-field a=b",
+        "gh api --input f repos/o/r",
+        "gh api repos/o/r --jq",
+        "gh api repos/o/r -q",
+        "gh api repos/o/r -H",
+        "gh api repos/o/r -H X-HTTP-Method-Override:DELETE",
+        "gh api repos/o/r -H x-http-method-override:DELETE",
+        "gh api repos/o a/b",
+        "gh api graphql",
+        "gh api --hostname x repos/o/r",
+        "rm x",
+        "cargo test",
+        "npm run build",
+        "./ls",
+        "/bin/ls",
+        "LS",
+        "lsx",
+        "ls2",
+        "",
+    ] {
+        assert!(!allowed(command), "{command}");
+    }
+    assert!(!built_in(&[]));
+    let parts = parts("ls; rm -rf .");
+    assert_eq!(parts[1], words("rm -rf ."));
+    assert!(built_in(&parts[0]));
+    assert!(!built_in(&parts[1]));
+}
