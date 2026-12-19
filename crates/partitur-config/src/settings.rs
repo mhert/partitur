@@ -1,6 +1,7 @@
 //! The global settings layer the configuration file sets: its top-level `worktree_path`,
-//! `link_opener`, `file_opener`, `notify`, `allowed_commands` and `command_check_model`, each validated as the core's settings layer does;
-//! an invalid value is an error naming the file and the setting.
+//! `link_opener`, `file_opener`, `notify`, `allowed_commands` and `command_check_model`, each
+//! validated as the core's settings layer does; an invalid value is an error naming the file and
+//! the setting.
 
 use std::path::Path;
 
@@ -14,8 +15,10 @@ use super::{Config, ConfigError};
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError::Setting`] when `worktree_path` is not a valid pattern or
-/// `link_opener` or `file_opener` names no program, `file_opener` has a bad placeholder, `notify` names an event that does not exist, an `allowed_commands` entry is not a command pattern or `command_check_model` is not `<backend>/<model>`.
+/// Returns [`ConfigError::Setting`] when `worktree_path` is not a valid pattern or `link_opener` or
+/// `file_opener` names no program, `file_opener` has a bad placeholder, `notify` names an event
+/// that does not exist, an `allowed_commands` entry is not a command pattern or
+/// `command_check_model` is not `<backend>/<model>`.
 pub fn global_settings(config: &Config, path: &Path) -> Result<SettingsLayer, ConfigError> {
     let mut layer = SettingsLayer::default();
     let keys = [

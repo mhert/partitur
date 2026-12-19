@@ -5,11 +5,11 @@
 //! A command to check names the backend and model of the `command_check_model` setting. When no
 //! configured backend has that name, or the project's `backends` setting does not allow it, the
 //! check is unavailable: the request is asked of the user, and the orchestrator is told so once
-//! until the error changes, a check goes ahead or it is closed. A command that could break out of the checker's prompt is
-//! asked of the user without a check. Any other command waits, as a request whose paths are
-//! resolved does: nothing grants it until the verdict, but it may be rejected or cancelled, and
-//! a turn's end settles it as any other request. The checker is told the command, the
-//! orchestrator's folder, the folders that must not change (that folder, the project's
+//! until the error changes, a check goes ahead or it is closed. A command that could break out of
+//! the checker's prompt is asked of the user without a check. Any other command waits, as a request
+//! whose paths are resolved does: nothing grants it until the verdict, but it may be rejected or
+//! cancelled, and a turn's end settles it as any other request. The checker is told the command,
+//! the orchestrator's folder, the folders that must not change (that folder, the project's
 //! repositories and the worktrees of the orchestrator's children) and the workflow folders under
 //! the orchestrator's folder (`docs/superpowers` and `.superpowers`).
 //!

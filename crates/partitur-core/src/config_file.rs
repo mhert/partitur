@@ -162,7 +162,8 @@ pub struct AppliedConfig {
 /// Where in `config.toml` a [`ConfigProblem`] lies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProblemAt {
-    /// A setting: `"worktree_path"`, `"link_opener"`, `"file_opener"`, `"notify"`, `"allowed_commands"` or `"command_check_model"`.
+    /// A setting: `"worktree_path"`, `"link_opener"`, `"file_opener"`, `"notify"`,
+    /// `"allowed_commands"` or `"command_check_model"`.
     Setting(&'static str),
     /// The backends: none defined, an unknown default or a missing one.
     Backends,

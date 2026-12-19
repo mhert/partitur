@@ -138,7 +138,8 @@ pub enum ConfigError {
         /// The named default.
         default: BackendId,
     },
-    /// A setting of the file, `worktree_path`, `link_opener`, `file_opener`, `notify`, `allowed_commands` or `command_check_model`, has an invalid value.
+    /// A setting of the file, `worktree_path`, `link_opener`, `file_opener`, `notify`,
+    /// `allowed_commands` or `command_check_model`, has an invalid value.
     #[error("invalid {key} in the config file {}", path.display())]
     Setting {
         /// The file.

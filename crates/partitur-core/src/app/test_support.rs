@@ -85,12 +85,12 @@ impl Drop for Fixture {
     }
 }
 
-/// Fails the test when a session of `app` still has a prompt waiting for its files, a
-/// permission request waiting for its paths or a checker's verdict, or work waiting behind a
-/// load of its transcript, unless the test fails already: the files port and the store answer
-/// in the real app, so a test that ends there fed the agent's events to a prompt that never
-/// went out, or checked a request or a turn nothing decided yet. Every fixture and every [`Guarded`] app checks this
-/// when it ends.
+/// Fails the test when a session of `app` still has a prompt waiting for its files, a permission
+/// request waiting for its paths or a checker's verdict, or work waiting behind a load of its
+/// transcript, unless the test fails already: the files port and the store answer in the real app,
+/// so a test that ends there fed the agent's events to a prompt that never went out, or checked a
+/// request or a turn nothing decided yet. Every fixture and every [`Guarded`] app checks this when
+/// it ends.
 pub(crate) fn assert_nothing_stranded(app: &App) {
     if std::thread::panicking() {
         return;

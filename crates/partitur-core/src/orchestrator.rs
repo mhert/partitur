@@ -130,9 +130,9 @@ fn first_line(text: Option<&str>) -> String {
     .unwrap_or_else(|| NO_INSTRUCTIONS.to_owned())
 }
 
-/// Whether an orchestrator session is denied a tool call of `kind`: an edit, delete or move
-/// is. An execute is not, since a command is decided by its text. A denied kind comes with its lowercase word for the
-/// [`denial_notice`]; `None` means the call is not restrained.
+/// Whether an orchestrator session is denied a tool call of `kind`: an edit, delete or move is. An
+/// execute is not, since a command is decided by its text. A denied kind comes with its lowercase
+/// word for the [`denial_notice`]; `None` means the call is not restrained.
 pub(crate) fn restrained(kind: ToolKind) -> Option<&'static str> {
     match kind {
         ToolKind::Edit => Some("edit"),
