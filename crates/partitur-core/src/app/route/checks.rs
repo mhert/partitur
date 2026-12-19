@@ -3,8 +3,9 @@
 //! effects it returns on the backend, and decides the waiting request on the verdict.
 //!
 //! A command to check names the backend and model of the `command_check_model` setting. When no
-//! configured backend has that name, the check is unavailable: the orchestrator is told so and
-//! the request is asked of the user. A command that could break out of the checker's prompt is
+//! configured backend has that name, or the project's `backends` setting does not allow it, the
+//! check is unavailable: the request is asked of the user, and the orchestrator is told so once
+//! until the error changes, a check goes ahead or it is closed. A command that could break out of the checker's prompt is
 //! asked of the user without a check. Any other command waits, as a request whose paths are
 //! resolved does: nothing grants it until the verdict, but it may be rejected or cancelled, and
 //! a turn's end settles it as any other request. The checker is told the command, the
@@ -18,15 +19,16 @@
 //! and auto-allow turned on later leaves it waiting. A verdict on a request that no longer waits
 //! for one (the user answered it, it lapsed, or the orchestrator was deleted) changes nothing.
 //! The checker's own permission requests are rejected. A checker that is unavailable tells the
-//! orchestrator so while it exists. Closing a project closes its orchestrators' checkers and
-//! asks the user about the requests that waited for their verdicts. A create, model switch or prompt the backend refuses fails
-//! the checker; a refused cancel, close or rejection is ignored.
+//! orchestrator so while it exists. A request settled without its verdict is withdrawn from its
+//! checker's queue. Closing a project closes its orchestrators' checkers and asks the user
+//! about the requests that waited for their verdicts. A create, model switch or prompt the
+//! backend refuses fails the checker; a refused cancel, close or rejection is ignored.
 //!
 //! [`Checkers`]: crate::app::checkers::Checkers
 
 use crate::app::checkers::{
-    CheckRequest, CheckerEffect, no_backend_error, protected_folders, unavailable_notice,
-    workflow_folders,
+    CheckRequest, CheckerEffect, disallowed_backend_error, no_backend_error, protected_folders,
+    unavailable_notice, workflow_folders,
 };
 use crate::app::permissions::{PermissionCall, rejecting_option};
 use crate::app::{App, AppError};
@@ -63,15 +65,22 @@ impl App {
         command: &str,
         model: &CheckModel,
     ) -> Result<(), AppError> {
-        let Some(backend) = configured_backend(self.settings.backends(), &model.backend) else {
-            let unavailable = CheckerEffect::Unavailable {
-                orchestrator: session.clone(),
-                error: no_backend_error(&model.backend),
-            };
-            self.perform_checkers(vec![unavailable])?;
-            return self.ask_of_user(session, permission, call, options);
+        let found = self.session(session)?;
+        let usable = match configured_backend(self.settings.backends(), &model.backend) {
+            None => Err(no_backend_error(&model.backend)),
+            Some(info) if !self.settings.project_allows(&found.project, info) => {
+                Err(disallowed_backend_error(&model.backend))
+            }
+            Some(info) => Ok(info.id.clone()),
         };
-        let backend = backend.id.clone();
+        let backend = match usable {
+            Ok(backend) => backend,
+            Err(error) => {
+                let told = self.checkers.unusable(session, error);
+                self.perform_checkers(told)?;
+                return self.ask_of_user(session, permission, call, options);
+            }
+        };
         let found = self.session(session)?;
         let cwd = found.cwd.clone();
         let protected = protected_folders(
@@ -152,11 +161,13 @@ impl App {
     }
 
     /// Closes the checkers of the sessions of `project` and asks the user about each request
-    /// that waited for a verdict of one, so none of them waits for good.
+    /// that waited for a verdict of one, so none of them waits for good. An error asking one
+    /// leaves the others to be closed and asked all the same.
     ///
     /// # Errors
     ///
-    /// Returns [`AppError::UnknownSession`] when a session is gone.
+    /// Returns the first error of asking a request: [`AppError::UnknownSession`] when its
+    /// session is gone.
     pub(in crate::app) fn close_checkers_of(
         &mut self,
         project: &ProjectId,
@@ -168,15 +179,18 @@ impl App {
             .filter(|session| &session.project == project)
             .map(|session| session.id.clone())
             .collect();
+        let mut outcome = Ok(());
         for session in sessions {
             self.close_checker(&session);
             for permission in self.permissions.checking_of(&session) {
                 if let Some((call, options)) = self.permissions.checked(&session, permission) {
-                    self.ask_of_user(&session, permission, call, options)?;
+                    let asked = self.ask_of_user(&session, permission, call, options);
+                    // The first error is kept, and the other requests are asked all the same.
+                    outcome = outcome.and(asked);
                 }
             }
         }
-        Ok(())
+        outcome
     }
 
     /// Performs each effect of the checkers, in order, as [the module](self) describes, and

@@ -1819,6 +1819,7 @@ impl App {
         self.backend
             .respond_permission(session.clone(), permission, option.clone())?;
         self.permissions.answered(&session, permission);
+        self.checkers.withdraw(&session, permission);
         let answered = TranscriptRecord::PermissionAnswered {
             id: permission,
             option,
@@ -3231,6 +3232,7 @@ impl App {
         self.permissions.turn_started(session);
         for (permission, _) in self.permissions.of(session) {
             self.permissions.answered(session, permission);
+            self.checkers.withdraw(session, permission);
             let lapsed = permissions::lapsed(permission);
             self.apply_update(session, &lapsed)?;
         }

@@ -29,6 +29,14 @@
 //! may still run; the next check starts a new one. Closing an orchestrator closes its checker
 //! and forgets its checks: the orchestrator's requests are settled elsewhere.
 //!
+//! A check that cannot go ahead before any checker, because the setting names a backend that
+//! is not configured or that the project does not allow, tells the orchestrator once
+//! ([`Checkers::unusable`]): the same error is not told again until a check goes ahead or the
+//! orchestrator is closed, so a changed setting is told anew. A check whose request was
+//! settled without its verdict (the user answered it, or its turn ended) is taken off the
+//! queue and never prompted ([`Checkers::withdraw`]); a running one finishes, and its verdict
+//! changes nothing.
+//!
 //! A checker never enters the session list, the store or the tree. Every event of a checker
 //! session goes to the checkers alone; the events of a checker that was closed or dropped are
 //! ignored.
@@ -57,6 +65,11 @@ pub(super) const CHECK_TIMEOUT: u64 = 30;
 /// The error of a check whose `backend` is not configured.
 pub(super) fn no_backend_error(backend: &str) -> String {
     format!("no backend \"{backend}\" is configured")
+}
+
+/// The error of a check whose `backend` the project's `backends` setting does not allow.
+pub(super) fn disallowed_backend_error(backend: &str) -> String {
+    format!("backend \"{backend}\" is not allowed in this project")
 }
 
 /// The notice that tells the user the command check is unavailable for `error`.
@@ -193,6 +206,9 @@ pub(super) struct Checkers {
     by_orchestrator: HashMap<SessionId, Checker>,
     /// The sessions of checkers closed or dropped, whose late events are ignored.
     retired: HashSet<SessionId>,
+    /// The error each orchestrator was last told when a check could not go ahead before any
+    /// checker, until a check goes ahead or the orchestrator is closed.
+    unusable: HashMap<SessionId, String>,
 }
 
 /// One orchestrator's checker.
@@ -331,6 +347,7 @@ impl Checkers {
         ids: &mut Ids,
     ) -> Vec<CheckerEffect> {
         let mut effects = Vec::new();
+        self.unusable.remove(&request.orchestrator);
         let queued = Queued {
             permission: request.permission,
             prompt: request.prompt,
@@ -524,8 +541,38 @@ impl Checkers {
         }
     }
 
-    /// Closes `orchestrator`'s checker and forgets its checks.
+    /// A check of `orchestrator`'s could not go ahead for `error`, before any checker (its
+    /// backend is not configured or not allowed): tells the orchestrator so unless the last
+    /// such error it was told is the same, as the module describes.
+    pub(super) fn unusable(
+        &mut self,
+        orchestrator: &SessionId,
+        error: String,
+    ) -> Vec<CheckerEffect> {
+        if self.unusable.get(orchestrator) == Some(&error) {
+            return Vec::new();
+        }
+        self.unusable.insert(orchestrator.clone(), error.clone());
+        vec![CheckerEffect::Unavailable {
+            orchestrator: orchestrator.clone(),
+            error,
+        }]
+    }
+
+    /// Takes the check of `orchestrator`'s request `permission` off its checker's queue: the
+    /// request was settled without its verdict. A running check is left to finish, and its
+    /// verdict then changes nothing.
+    pub(super) fn withdraw(&mut self, orchestrator: &SessionId, permission: PermissionId) {
+        if let Some(checker) = self.by_orchestrator.get_mut(orchestrator) {
+            checker
+                .queue
+                .retain(|queued| queued.permission != permission);
+        }
+    }
+
+    /// Closes `orchestrator`'s checker and forgets its checks and the error it was last told.
     pub(super) fn close(&mut self, orchestrator: &SessionId) -> Vec<CheckerEffect> {
+        self.unusable.remove(orchestrator);
         let Some(checker) = self.by_orchestrator.remove(orchestrator) else {
             return Vec::new();
         };

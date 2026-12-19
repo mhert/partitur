@@ -747,3 +747,158 @@ fn a_not_writing_verdict_with_only_a_lasting_grant_is_asked() {
     assert!(responses(fixture, &parent).is_empty());
     assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
 }
+
+/// `fixture`'s project settings with the `[project]` key `key` set to `value`.
+fn project_setting(family: &mut Family, key: &str, value: &[&str]) {
+    let mut settings = crate::settings::ProjectSettings::default();
+    let value: Vec<String> = value.iter().map(|item| (*item).to_owned()).collect();
+    if key == "backends" {
+        settings
+            .project
+            .set_list(Level::Project, key, &value)
+            .unwrap();
+    } else {
+        settings
+            .project
+            .set(Level::Project, key, &value[0])
+            .unwrap();
+    }
+    family
+        .fixture
+        .app
+        .settings
+        .set_project(family.project.clone(), Ok(settings));
+}
+
+/// The notices in `session`'s transcript.
+fn notices(fixture: &Fixture, session: &SessionId) -> Vec<String> {
+    fixture
+        .app
+        .transcript(session)
+        .unwrap()
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Notice(notice) => Some(notice.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `command_request(command)` under the request id `id`.
+fn command_request_as(command: &str, id: u64) -> AgentUpdate {
+    let mut request = command_request(command);
+    if let AgentUpdate::PermissionRequested { id: at, .. } = &mut request {
+        *at = PermissionId(id);
+    }
+    request
+}
+
+#[test]
+fn a_check_backend_the_project_does_not_allow_is_asked_with_a_notice() {
+    let mut family = mid_turn("claude/haiku");
+    project_setting(&mut family, "backends", &["work"]);
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    fixture.app.set_auto_allow(parent.clone(), true).unwrap();
+
+    send(fixture, &parent, command_request("cargo test"));
+
+    assert!(checkers(fixture).is_empty());
+    assert!(responses(fixture, &parent).is_empty());
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+    assert_eq!(
+        last_entry(fixture, &parent),
+        Some(Entry::Notice(
+            "command check unavailable: backend \"claude\" is not allowed in this project; commands are asked"
+                .into()
+        ))
+    );
+}
+
+#[test]
+fn a_check_backend_the_project_allows_starts_the_checker() {
+    let mut family = mid_turn("claude/haiku");
+    project_setting(&mut family, "backends", &["Claude"]);
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+
+    let checker = checking(fixture, &parent, "cargo test");
+    reply(fixture, &checker, NO_WRITES);
+
+    assert!(notices(fixture, &parent).is_empty());
+}
+
+#[test]
+fn an_unusable_check_backend_is_told_once_until_the_setting_changes() {
+    let mut family = mid_turn("work/haiku");
+    let parent = family.parent.clone();
+    send(
+        &mut family.fixture,
+        &parent,
+        command_request_as("cargo test", 1),
+    );
+    send(&mut family.fixture, &parent, command_request_as("make", 2));
+    assert_eq!(
+        notices(&family.fixture, &parent),
+        ["command check unavailable: no backend \"work\" is configured; commands are asked"]
+    );
+
+    project_setting(&mut family, "command_check_model", &["other/haiku"]);
+    send(
+        &mut family.fixture,
+        &parent,
+        command_request_as("make lint", 3),
+    );
+    send(
+        &mut family.fixture,
+        &parent,
+        command_request_as("make doc", 4),
+    );
+
+    assert_eq!(notices(&family.fixture, &parent).len(), 2);
+    assert_eq!(
+        notices(&family.fixture, &parent)[1],
+        "command check unavailable: no backend \"other\" is configured; commands are asked"
+    );
+}
+
+#[test]
+fn a_queued_check_the_user_answered_is_never_prompted() {
+    let mut family = mid_turn("claude/haiku");
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    let checker = checking(fixture, &parent, "cargo test");
+    send(fixture, &parent, command_request_as("make lint", 2));
+    send(fixture, &parent, command_request_as("make doc", 3));
+
+    fixture
+        .app
+        .answer_permission(parent.clone(), PermissionId(2), None)
+        .unwrap();
+    reply(fixture, &checker, NO_WRITES);
+
+    let prompts = prompts(&fixture.backend, &checker);
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts[1].contains("make doc"));
+    reply(fixture, &checker, NO_WRITES);
+}
+
+#[test]
+fn a_queued_check_whose_turn_was_stopped_is_never_prompted() {
+    let mut family = mid_turn("claude/haiku");
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    let checker = checking(fixture, &parent, "cargo test");
+    send(fixture, &parent, command_request_as("make lint", 2));
+
+    send(
+        fixture,
+        &parent,
+        AgentUpdate::TurnEnded(StopReason::Cancelled),
+    );
+    reply(fixture, &checker, NO_WRITES);
+
+    assert_eq!(prompts(&fixture.backend, &checker).len(), 1);
+    assert!(!fixture.app.checks_pending());
+}

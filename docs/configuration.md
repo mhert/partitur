@@ -68,11 +68,11 @@ Notifications. Changes apply as you make them and only valid values are written 
 sessions that are already running keep the backend and settings they started with. The file
 stays editable by hand, with comments and formatting kept when the dialog writes to it, and
 the dialog reads it again each time it opens. If the file is broken, the dialog shows why; see
-[Command line](#command-line). An invalid `worktree_path`, `link_opener`, `file_opener`, `command_check_model` or
-`notify`, and a `default` that is missing or names no backend of the file, can be corrected in the dialog.
-Anything else, such as a syntax error, an unknown key, a value of the wrong type or an
-`update_check` or `thinking` value that is not one of the allowed ones, has to be corrected in
-the file by hand; the dialog's Reload then reads it again.
+[Command line](#command-line). An invalid `worktree_path`, `link_opener`, `file_opener`,
+`command_check_model` or `notify`, and a `default` that is missing or names no backend of the
+file, can be corrected in the dialog. Anything else, such as a syntax error, an unknown key, a
+value of the wrong type or an `update_check` or `thinking` value that is not one of the allowed
+ones, has to be corrected in the file by hand; the dialog's Reload then reads it again.
 
 The file names the agent backends and the one new sessions run on. Each session can be
 moved to another backend from the picker next to Model and Effort.
@@ -553,10 +553,11 @@ allow, never deny:
 allows, written `<backend>/<model>` (for example `claude-main/haiku`). Only a backend that
 runs Claude Code can judge; the name of any other makes the check fail and commands are asked.
 The project's value replaces the global one. Unset, you are asked instead. A value that is not
-`<backend>/<model>`, names a backend that is not configured, or at the project level one that
-`backends` does not allow, is an error. The Settings dialog has a field for it under General and
-on the project's page. See [Orchestration](orchestration.md) for how commands are
-checked.
+`<backend>/<model>` is an error. The backend is looked up only when a command is checked: when
+no backend of that name is configured, or the project's `backends` does not allow it, the
+check is unavailable, you are asked, and the orchestrator shows the notice once (again only
+after the setting changes). The Settings dialog has a field for it under General and on the
+project's page. See [Orchestration](orchestration.md) for how commands are checked.
 
 `backends` lists the backends of `config.toml` (by id or name) that an agent may suggest for a
 proposed session and that the proposal's card offers. It restricts proposals only, not the
@@ -614,7 +615,8 @@ All of the settings are given the same way:
 
 - The project and repository levels live in the project's `settings.toml`, in these sections:
   `[project]`, `[repository.<name>]` and `[repository.<name>.folder."<path>"]`. Every value
-  is a string, but the lists of `notify`, `allowed_commands`, `backends` and `models`, which are lists of strings.
+  is a string, but the lists of `notify`, `allowed_commands`, `backends` and `models`, which
+  are lists of strings.
   No setting can be set for a folder yet.
 
   ```toml

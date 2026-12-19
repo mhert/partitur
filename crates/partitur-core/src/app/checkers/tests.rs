@@ -871,3 +871,67 @@ fn a_reply_takes_no_text_once_it_is_too_long_to_read() {
         [decided(&parent, 1, CommandVerdict::Unsure)]
     );
 }
+
+#[test]
+fn a_backend_the_check_cannot_use_is_told_once_until_the_error_changes() {
+    let mut checkers = Checkers::default();
+    let mut ids = Ids::new();
+    let parent = orchestrator();
+    let told = |error: &str| {
+        vec![CheckerEffect::Unavailable {
+            orchestrator: parent.clone(),
+            error: error.into(),
+        }]
+    };
+
+    assert_eq!(checkers.unusable(&parent, "a".into()), told("a"));
+    assert!(checkers.unusable(&parent, "a".into()).is_empty());
+    assert_eq!(checkers.unusable(&parent, "b".into()), told("b"));
+    // Another orchestrator is told on its own.
+    let other = orchestrator();
+    assert_eq!(checkers.unusable(&other, "b".into()).len(), 1);
+    // A check that goes ahead forgets the error, so the next one is told again.
+    checkers.check(request(&parent, 1, "haiku"), 0, &mut ids);
+    assert_eq!(checkers.unusable(&parent, "b".into()), told("b"));
+    // So does closing the orchestrator.
+    checkers.close(&parent);
+    assert_eq!(checkers.unusable(&parent, "b".into()), told("b"));
+}
+
+#[test]
+fn a_withdrawn_queued_check_is_never_prompted() {
+    let mut checkers = Checkers::default();
+    let mut ids = Ids::new();
+    let parent = orchestrator();
+    let session = ready(&mut checkers, &mut ids, &parent);
+    checkers.check(request(&parent, 2, "haiku"), 0, &mut ids);
+    checkers.check(request(&parent, 3, "haiku"), 0, &mut ids);
+
+    checkers.withdraw(&parent, PermissionId(2));
+    // The running check is left to finish.
+    checkers.withdraw(&parent, PermissionId(1));
+    // Of no checker, or of none queued: nothing to withdraw.
+    checkers.withdraw(&orchestrator(), PermissionId(3));
+    checkers.withdraw(&parent, PermissionId(9));
+
+    assert_eq!(
+        answer(&mut checkers, &session, NO_WRITES, 1),
+        [
+            decided(&parent, 1, CommandVerdict::NoWrites),
+            prompt(&session, 3)
+        ]
+    );
+    assert_eq!(
+        answer(&mut checkers, &session, NO_WRITES, 2),
+        [decided(&parent, 3, CommandVerdict::NoWrites)]
+    );
+    assert!(!checkers.pending());
+}
+
+#[test]
+fn the_disallowed_backend_text_names_the_backend() {
+    assert_eq!(
+        disallowed_backend_error("work"),
+        "backend \"work\" is not allowed in this project"
+    );
+}

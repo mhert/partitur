@@ -17,7 +17,7 @@ use crate::config_file::AppliedConfig;
 use crate::ids::{BackendId, BackendInfo, ProjectId, RepositoryId};
 use crate::link_opener::LinkOpener;
 use crate::notify_event::NotifyEvents;
-use crate::proposal_settings::ProposalRules;
+use crate::proposal_settings::{ProposalRules, configured_backend};
 use crate::settings::{GlobalSettings, ProjectSettings};
 
 /// Whether `backends` has one whose id is `backend`; the app loads only when they list the
@@ -139,6 +139,21 @@ impl Settings {
             Some(Ok(settings)) => settings.command_check_model(&self.global.layer),
             Some(Err(_)) | None => self.global.layer.command_check_model().cloned(),
         }
+    }
+
+    /// Whether `project`'s `backends` setting allows `backend`, by its id or its name: always
+    /// when the project sets no list, and while its settings cannot be used or were never read,
+    /// as [`command_check_model`](Self::command_check_model) then falls back to the global
+    /// setting too.
+    pub(super) fn project_allows(&self, project: &ProjectId, backend: &BackendInfo) -> bool {
+        let Some(Ok(settings)) = self.project(project) else {
+            return true;
+        };
+        settings.project.backends().is_none_or(|names| {
+            names.iter().any(|name| {
+                configured_backend(&self.backends, name).is_some_and(|info| info.id == backend.id)
+            })
+        })
     }
 
     /// The backends and models `project` allows a proposal to suggest.
