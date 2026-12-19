@@ -17,8 +17,9 @@
 //!   command, so a `cd` never carries over to the next command, which the allowlist or the
 //!   checker judged for that folder.
 //!   A session in [`ToolRole::Checker`] gets instead `_meta.claudeCode.options` with no built-in
-//!   tools, no setting sources, strict MCP configuration and the account's claude.ai connector
-//!   servers switched off (`ENABLE_CLAUDEAI_MCP_SERVERS=false`), and no system prompt.
+//!   tools, no setting sources, strict MCP configuration, no session file kept
+//!   (`persistSession: false`) and the account's claude.ai connector servers switched off
+//!   (`ENABLE_CLAUDEAI_MCP_SERVERS=false`), and no system prompt.
 //! - [`AgentProfile::checks_commands`]: Claude Code is the one agent that can be opened as a
 //!   command checker.
 //! - [`AgentProfile::full_command_line`]: the `command` of its Bash call is the whole command
@@ -81,13 +82,15 @@ impl AgentProfile for Claude {
         if setup.role == ToolRole::Checker {
             // No built-in tool, no user, project or local settings, no MCP server beyond the
             // ones named in the request (strict) and none from the account's claude.ai
-            // connectors: the checker reads untrusted text and can do nothing.
+            // connectors: the checker reads untrusted text and can do nothing. Claude Code
+            // keeps no session file of it either.
             return Some(two::Meta::from_iter([(
                 "claudeCode".to_owned(),
                 serde_json::json!({ "options": {
                     "tools": [],
                     "settingSources": [],
                     "strictMcpConfig": true,
+                    "persistSession": false,
                     "env": { "ENABLE_CLAUDEAI_MCP_SERVERS": "false" },
                 } }),
             )]));

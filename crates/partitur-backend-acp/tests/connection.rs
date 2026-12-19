@@ -3487,7 +3487,7 @@ fn checker_setup() -> SessionSetup {
 #[test]
 fn claude_opens_a_checker_with_no_tools_in_an_empty_folder() {
     let logged = full_opening_log(None, &checker_setup());
-    let options = r#"claudeCode.options {"env":{"ENABLE_CLAUDEAI_MCP_SERVERS":"false"},"settingSources":[],"strictMcpConfig":true,"tools":[]}"#;
+    let options = r#"claudeCode.options {"env":{"ENABLE_CLAUDEAI_MCP_SERVERS":"false"},"persistSession":false,"settingSources":[],"strictMcpConfig":true,"tools":[]}"#;
     let lines = |method: &str| -> Vec<String> {
         let start = logged.iter().position(|line| line == method).expect(method);
         logged[start..]

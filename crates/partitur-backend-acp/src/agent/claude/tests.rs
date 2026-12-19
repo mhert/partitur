@@ -86,6 +86,7 @@ fn a_checker_session_is_opened_without_tools_or_settings() {
             "tools": [],
             "settingSources": [],
             "strictMcpConfig": true,
+            "persistSession": false,
             "env": {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"},
         }}})
     );
