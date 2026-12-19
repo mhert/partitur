@@ -11,7 +11,11 @@
 //!   `_meta` that appends the session's system-prompt text, the instructions of its
 //!   [`SessionSetup`], to the adapter's own system prompt, `systemPrompt.append`. It must be an
 //!   object with `append`: a plain string would replace the whole prompt. The adapter keeps nothing between processes, so
-//!   every opening request sends it.
+//!   every opening request sends it. An orchestrator's also carries
+//!   `_meta.claudeCode.options.env` with [`MAINTAIN_WORKING_DIR_VAR`] set, which the adapter
+//!   hands to Claude Code's process: its Bash goes back to the session's folder after each
+//!   command, so a `cd` never carries over to the next command, which the allowlist or the
+//!   checker judged for that folder.
 //!   A session in [`ToolRole::Checker`] gets instead `_meta.claudeCode.options` with no built-in
 //!   tools, no setting sources, strict MCP configuration and the account's claude.ai connector
 //!   servers switched off (`ENABLE_CLAUDEAI_MCP_SERVERS=false`), and no system prompt.
@@ -34,6 +38,10 @@ pub(crate) const CLAUDE_ADAPTER_NAME: &str = "@agentclientprotocol/claude-agent-
 
 /// The environment variable that selects how the adapter reports reasoning.
 pub(crate) const THINKING_DISPLAY_VAR: &str = "CLAUDE_CODE_THINKING_DISPLAY";
+
+/// The environment variable that sends Claude Code's Bash back to the session's folder after
+/// every command.
+pub(crate) const MAINTAIN_WORKING_DIR_VAR: &str = "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR";
 
 /// The key of the adapter's own `_meta`.
 const CLAUDE_META: &str = "claudeCode";
@@ -78,10 +86,22 @@ impl AgentProfile for Claude {
                 } }),
             )]));
         }
-        Some(two::Meta::from_iter([(
+        let mut meta = two::Meta::from_iter([(
             "systemPrompt".to_owned(),
             serde_json::json!({ "append": setup.instructions }),
-        )]))
+        )]);
+        if setup.role == ToolRole::Orchestrator {
+            // Claude Code's Bash keeps its folder between commands: a `cd` into a folder the
+            // orchestrator may write would make the next allowlisted `git status` run the
+            // configuration of a repository planted there. Back to its folder after each one.
+            meta.insert(
+                CLAUDE_META.to_owned(),
+                serde_json::json!({ "options": {
+                    "env": { MAINTAIN_WORKING_DIR_VAR: "1" },
+                } }),
+            );
+        }
+        Some(meta)
     }
 
     fn adapt_update(&self, update: two::SessionUpdate) -> two::SessionUpdate {

@@ -52,6 +52,31 @@ fn session_meta_appends_the_sessions_instructions() {
 }
 
 #[test]
+fn an_orchestrators_bash_goes_back_to_its_folder_after_every_command() {
+    let setup = SessionSetup {
+        role: partitur_core::ToolRole::Orchestrator,
+        instructions: "X".into(),
+    };
+    let meta = Claude.session_meta(&setup).unwrap();
+    assert_eq!(
+        serde_json::Value::Object(meta),
+        json!({
+            "systemPrompt": {"append": "X"},
+            "claudeCode": {"options": {
+                "env": {"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"},
+            }},
+        })
+    );
+}
+
+#[test]
+fn a_plain_session_keeps_its_bash_folder() {
+    let setup = SessionSetup::for_role(partitur_core::ToolRole::Plain);
+    let meta = Claude.session_meta(&setup).unwrap();
+    assert!(!meta.contains_key("claudeCode"));
+}
+
+#[test]
 fn a_checker_session_is_opened_without_tools_or_settings() {
     let setup = SessionSetup::for_role(partitur_core::ToolRole::Checker);
     let meta = Claude.session_meta(&setup).unwrap();

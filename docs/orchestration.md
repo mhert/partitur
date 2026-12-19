@@ -344,7 +344,10 @@ is no orchestrator.
   were still judging. An orchestrator's command card never offers to allow always, and neither
   auto-allow nor a check picks such an option: Claude Code would keep it as a rule (`git log`
   for every `git log …`) and later run commands it matches, writing ones among them, without
-  asking Partitur. Each command is granted once.
+  asking Partitur. Each command is granted once. An orchestrator's Claude Code is started with
+  `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR=1`, so its shell goes back to its working folder
+  after every command: a `cd` never carries over into the next command, which is judged as
+  running in that folder.
 
   The checker is locked down so that a fooled model can do nothing. Its session has no tools,
   none of your Claude Code settings (so none of your allow-rules or hooks), no MCP servers

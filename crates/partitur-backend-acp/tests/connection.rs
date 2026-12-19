@@ -3456,6 +3456,27 @@ fn claudes_adapter_is_opened_with_the_sessions_text() {
     );
 }
 
+#[test]
+fn claudes_adapter_keeps_an_orchestrators_bash_in_its_folder() {
+    let setup = SessionSetup {
+        role: ToolRole::Orchestrator,
+        instructions: "plan".to_owned(),
+    };
+    let options = r#"claudeCode.options {"env":{"CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR":"1"}}"#;
+    let append = format!("systemPrompt.append {}", serde_json::json!("plan"));
+    assert_eq!(
+        opening_log(None, &setup),
+        [
+            "session/new",
+            options,
+            &append,
+            "session/resume",
+            options,
+            &append
+        ]
+    );
+}
+
 fn checker_setup() -> SessionSetup {
     SessionSetup {
         role: ToolRole::Checker,
