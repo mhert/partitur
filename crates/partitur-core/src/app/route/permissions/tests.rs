@@ -747,3 +747,111 @@ fn turning_auto_allow_on_grants_an_allowlisted_command_that_was_asked() {
 
     assert_eq!(responses(fixture), [allowed(&parent)]);
 }
+
+/// `request` offering to allow always as `always`, to allow once as `allow` when `once`, and
+/// to reject once as `reject`.
+fn with_lasting_grant(mut request: AgentUpdate, once: bool) -> AgentUpdate {
+    if let AgentUpdate::PermissionRequested { options, .. } = &mut request {
+        let option = |id: &str, kind| PermissionOption {
+            id: PermissionOptionId::new(id),
+            name: id.into(),
+            kind,
+        };
+        *options = vec![option("always", PermissionKind::AllowAlways)];
+        if once {
+            options.push(option("allow", PermissionKind::AllowOnce));
+        }
+        options.push(option("reject", PermissionKind::RejectOnce));
+    }
+    request
+}
+
+/// The ids of the options the permission card last in `session`'s transcript offers.
+fn card_options(fixture: &Fixture, session: &SessionId) -> Vec<String> {
+    let Some(Entry::Permission { options, .. }) = last_entry(fixture, session) else {
+        panic!("the last entry is no permission card");
+    };
+    options
+        .into_iter()
+        .map(|option| option.id.as_str().to_owned())
+        .collect()
+}
+
+#[test]
+fn an_orchestrators_command_card_offers_no_lasting_grant() {
+    let (mut family, _) = mid_turn();
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+
+    send(
+        fixture,
+        &parent,
+        with_lasting_grant(command_request("cargo test"), true),
+    );
+
+    assert_eq!(card_options(fixture, &parent), ["allow", "reject"]);
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+}
+
+#[test]
+fn auto_allow_grants_an_orchestrators_command_only_once() {
+    let (mut family, _) = mid_turn();
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    fixture.app.set_auto_allow(parent.clone(), true).unwrap();
+
+    send(
+        fixture,
+        &parent,
+        with_lasting_grant(command_request("ls"), false),
+    );
+
+    assert!(responses(fixture).is_empty());
+    assert_eq!(card_options(fixture, &parent), ["reject"]);
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+}
+
+#[test]
+fn an_orchestrators_execute_without_a_command_offers_no_lasting_grant() {
+    let (mut family, _) = mid_turn();
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    let mut request = with_lasting_grant(command_request("cargo test"), true);
+    if let AgentUpdate::PermissionRequested { command, .. } = &mut request {
+        *command = None;
+    }
+
+    send(fixture, &parent, request);
+
+    assert_eq!(card_options(fixture, &parent), ["allow", "reject"]);
+}
+
+#[test]
+fn an_orchestrators_partitur_tool_and_a_childs_command_keep_their_lasting_grant() {
+    let (mut family, _) = mid_turn();
+    let parent = family.parent.clone();
+    let child = family.child.clone();
+    let fixture = &mut family.fixture;
+    let mut own = with_lasting_grant(command_request("cargo test"), false);
+    if let AgentUpdate::PermissionRequested { partitur_tool, .. } = &mut own {
+        *partitur_tool = true;
+    }
+
+    send(fixture, &parent, own);
+    orchestrate(fixture, &child);
+    send(
+        fixture,
+        &child,
+        with_lasting_grant(command_request("cargo test"), true),
+    );
+
+    assert_eq!(
+        responses(fixture),
+        [Call::RespondPermission {
+            session: parent.clone(),
+            permission: PermissionId(1),
+            option: Some(PermissionOptionId::new("always")),
+        }]
+    );
+    assert_eq!(card_options(fixture, &child), ["always", "allow", "reject"]);
+}

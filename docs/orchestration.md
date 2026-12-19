@@ -341,7 +341,10 @@ is no orchestrator.
   request without command text) stays asked even when auto-allow is turned on later. A check
   that gives no answer within 30 seconds counts as unsure and is cancelled; the checks of one
   orchestrator run one at a time. Closing the project asks about the commands its checkers
-  were still judging.
+  were still judging. An orchestrator's command card never offers to allow always, and neither
+  auto-allow nor a check picks such an option: Claude Code would keep it as a rule (`git log`
+  for every `git log …`) and later run commands it matches, writing ones among them, without
+  asking Partitur. Each command is granted once.
 
   The checker is locked down so that a fooled model can do nothing. Its session has no tools,
   none of your Claude Code settings (so none of your allow-rules or hooks), no MCP servers

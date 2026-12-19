@@ -697,3 +697,53 @@ fn closing_the_project_asks_a_request_that_arrived_outside_a_turn() {
     reply(fixture, &checker, NO_WRITES);
     assert!(responses(fixture, &parent).is_empty());
 }
+
+#[test]
+fn a_not_writing_verdict_never_grants_for_good() {
+    let mut family = mid_turn("claude/haiku");
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    fixture.app.set_auto_allow(parent.clone(), true).unwrap();
+    let mut request = command_request("cargo test");
+    if let AgentUpdate::PermissionRequested { options, .. } = &mut request {
+        options.insert(
+            0,
+            PermissionOption {
+                id: PermissionOptionId::new("always"),
+                name: "Always".into(),
+                kind: PermissionKind::AllowAlways,
+            },
+        );
+    }
+    send(fixture, &parent, request);
+    let checker = checker(fixture);
+    ready(fixture, &checker);
+
+    reply(fixture, &checker, NO_WRITES);
+
+    assert_eq!(responses(fixture, &parent), [allowed(&parent)]);
+}
+
+#[test]
+fn a_not_writing_verdict_with_only_a_lasting_grant_is_asked() {
+    let mut family = mid_turn("claude/haiku");
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    fixture.app.set_auto_allow(parent.clone(), true).unwrap();
+    let mut request = command_request("cargo test");
+    if let AgentUpdate::PermissionRequested { options, .. } = &mut request {
+        *options = vec![PermissionOption {
+            id: PermissionOptionId::new("always"),
+            name: "Always".into(),
+            kind: PermissionKind::AllowAlways,
+        }];
+    }
+    send(fixture, &parent, request);
+    let checker = checker(fixture);
+    ready(fixture, &checker);
+
+    reply(fixture, &checker, NO_WRITES);
+
+    assert!(responses(fixture, &parent).is_empty());
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+}

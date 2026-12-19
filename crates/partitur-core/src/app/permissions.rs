@@ -16,7 +16,9 @@
 //! [`command_step`] tells what happens to an orchestrator's command (the allowlist passes it,
 //! the model judges it or the user decides), and [`verdict`] decides any other request on the
 //! facts the router gathers. A command the allowlist did not pass is kept as one only the user
-//! may grant ([`Permissions::asked_of_user`]), which turning auto-allow on leaves waiting.
+//! may grant ([`Permissions::asked_of_user`]), which turning auto-allow on leaves waiting. An
+//! orchestrator's execute request offers no option that allows always
+//! ([`drop_lasting_grants`]), so every command it runs is granted one at a time.
 //!
 //! [`Permissions`] also keeps the status a session returns to once none of its requests
 //! waits: the one its turn's end gave it, or the one it had when a request arrived outside a
@@ -32,7 +34,7 @@ use std::path::{Path, PathBuf};
 use super::files_ask::FilesAsk;
 use super::ids::{FilesOwner, Ids};
 use super::sessions::Sessions;
-use crate::backend::{PermissionKind, PermissionOption, ToolKind};
+use crate::backend::{AgentUpdate, PermissionKind, PermissionOption, ToolKind};
 use crate::command_check::{AllowedCommands, CheckModel, passes};
 use crate::files::FilesRequestId;
 use crate::ids::{PermissionId, PermissionOptionId, SessionId};
@@ -631,6 +633,24 @@ pub(super) fn verdict(
         return Verdict::Allow(option);
     }
     Verdict::Ask
+}
+
+/// Takes the options that allow always off `update` when it is an `orchestrator`'s execute
+/// request that is no Partitur tool, so that neither the user, auto-allow nor a checker's
+/// verdict can grant it for good: the agent would remember such a grant as a rule and run
+/// later commands it matches, writing ones among them, without asking Partitur. Any other
+/// update is left as it is.
+pub(super) fn drop_lasting_grants(update: &mut AgentUpdate, orchestrator: bool) {
+    if let AgentUpdate::PermissionRequested {
+        kind: ToolKind::Execute,
+        partitur_tool: false,
+        options,
+        ..
+    } = update
+        && orchestrator
+    {
+        options.retain(|option| option.kind != PermissionKind::AllowAlways);
+    }
 }
 
 /// The option an auto-allowing session answers with: the first that allows once, else the

@@ -360,7 +360,7 @@ use notices::SessionNotices;
 use peers::{Approved, StartSkill, approved_as};
 use permissions::{
     AfterClose, CommandStep, PermissionCall, Permissions, Verdict, after_close, after_last_answer,
-    allowing_option, command_step, own_tool, path_check, verdict,
+    allowing_option, command_step, drop_lasting_grants, own_tool, path_check, verdict,
 };
 use probes::{reported_options, reporting_backend};
 pub use prompting::RESUME_PROMPT;
@@ -2564,6 +2564,8 @@ impl App {
                     self.set_background(&session, count);
                     return Ok(());
                 }
+                let mut update = update;
+                drop_lasting_grants(&mut update, self.session(&session)?.role.is_orchestrator());
                 let record = TranscriptRecord::from(update);
                 self.apply_update(&session, &record)?;
                 self.react(&session, record)
