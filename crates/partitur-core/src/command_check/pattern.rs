@@ -70,7 +70,7 @@ fn glob(pattern: &[char], text: &str) -> bool {
         {
             let to = match *p {
                 '*' if !c.is_whitespace() => at,
-                '*' => continue,
+                // A `*` before whitespace is unequal to it, so it ends below.
                 p if p == c => at + 1,
                 _ => continue,
             };
