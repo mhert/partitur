@@ -641,3 +641,59 @@ fn a_second_command_waits_for_the_first_verdict() {
     assert_eq!(responses(fixture, &parent).len(), 2);
     assert_eq!(checkers(fixture), [checker]);
 }
+
+#[test]
+fn a_checker_that_never_starts_is_given_up() {
+    let mut family = mid_turn("claude/haiku");
+    let parent = family.parent.clone();
+    let fixture = &mut family.fixture;
+    fixture.app.set_auto_allow(parent.clone(), true).unwrap();
+    send(fixture, &parent, command_request("cargo test"));
+    let checker = checker(fixture);
+
+    fixture.clock.advance(CHECK_TIMEOUT);
+    fixture.app.tick();
+
+    let notice = Entry::Notice(
+        "command check unavailable: the checker did not start in time; commands are asked".into(),
+    );
+    let entries = fixture.app.transcript(&parent).unwrap().entries();
+    assert_eq!(entries.iter().filter(|entry| **entry == notice).count(), 1);
+    assert!(closed(&fixture.backend).contains(&checker));
+    assert!(!fixture.app.checks_pending());
+    assert!(checking_commands(fixture).is_empty());
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+    // Asked as a request only the user may grant.
+    fixture.app.set_auto_allow(parent.clone(), true).unwrap();
+    assert!(responses(fixture, &parent).is_empty());
+}
+
+#[test]
+fn closing_the_project_asks_a_request_that_arrived_outside_a_turn() {
+    let mut layer = SettingsLayer::default();
+    layer
+        .set(Level::Global, "command_check_model", "claude/haiku")
+        .unwrap();
+    let global = GlobalSettings {
+        layer,
+        ..GlobalSettings::default()
+    };
+    let mut family = family_global(global);
+    let parent = family.parent.clone();
+    let project = family.project.clone();
+    let fixture = &mut family.fixture;
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    assert_eq!(status(&fixture.app, &parent), Status::Idle);
+    let checker = checking(fixture, &parent, "cargo test");
+    assert_eq!(checking_commands(fixture), [PermissionId(1)]);
+
+    fixture.app.close_project(project).unwrap();
+
+    assert!(closed(&fixture.backend).contains(&checker));
+    assert!(fixture.app.permissions.checking_of(&parent).is_empty());
+    assert!(fixture.app.standing().waits(&parent).permission);
+    assert_eq!(status(&fixture.app, &parent), Status::WaitingForYou);
+    assert!(responses(fixture, &parent).is_empty());
+    reply(fixture, &checker, NO_WRITES);
+    assert!(responses(fixture, &parent).is_empty());
+}

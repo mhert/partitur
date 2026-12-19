@@ -19,7 +19,9 @@
 //! A check that runs [`CHECK_TIMEOUT`] seconds or longer is cancelled and unsure. What the agent
 //! still says in the cancelled turn is ignored, and the next check is prompted once that turn
 //! ended. A checker whose cancelled turn does not end within another [`CHECK_TIMEOUT`] seconds is
-//! taken as failed.
+//! taken as failed, and so is one whose agent does not answer its create within
+//! [`CHECK_TIMEOUT`] seconds. A reply stops taking text once it is longer than [`read_answer`]
+//! reads.
 //!
 //! A checker fails when its create fails, its connection closes, its agent refuses the model,
 //! or the backend refuses its create, its model switch or a prompt. Its failure is reported
@@ -92,6 +94,13 @@ fn model_not_offered(model: &str, backend: &BackendId) -> String {
 
 /// The error of a checker whose cancelled turn did not end.
 const STUCK: &str = "the checker did not stop a check that took too long";
+
+/// The error of a checker whose agent did not answer its create in time.
+const NOT_STARTED: &str = "the checker did not start in time";
+
+/// The length, in bytes, past which a check's reply takes no more text: a reply longer than
+/// [`read_answer`] reads is unsure however it goes on.
+const MAX_REPLY_KEPT: usize = 4096;
 
 /// One command to judge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,8 +204,9 @@ struct Checker {
     backend: BackendId,
     /// The model it runs.
     model: String,
-    /// Whether its agent answered its create and was switched to the model.
-    ready: bool,
+    /// When it counts as failed if its agent has not answered its create by then; `None` once
+    /// the agent answered and was switched to the model.
+    starting: Option<u64>,
     /// What its agent's turn is doing.
     turn: Turn,
     /// The checks that wait their turn, oldest first.
@@ -239,7 +249,7 @@ impl Checker {
     /// Prompts the next queued check at `now` when the checker is ready and no turn runs,
     /// adding the prompt to `effects`.
     fn prompt_next(&mut self, now: u64, effects: &mut Vec<CheckerEffect>) {
-        if !self.ready || !matches!(self.turn, Turn::Idle) {
+        if self.starting.is_some() || !matches!(self.turn, Turn::Idle) {
             return;
         }
         let Some(next) = self.queue.pop_front() else {
@@ -358,7 +368,7 @@ impl Checkers {
                 session,
                 backend: request.backend,
                 model: request.model,
-                ready: false,
+                starting: Some(now.saturating_add(CHECK_TIMEOUT)),
                 turn: Turn::Idle,
                 queue,
             },
@@ -395,7 +405,7 @@ impl Checkers {
                     let error = model_not_offered(&checker.model, &checker.backend);
                     return self.fail(&orchestrator, error, true);
                 };
-                checker.ready = true;
+                checker.starting = None;
                 effects.push(CheckerEffect::SetModel {
                     session,
                     option,
@@ -428,7 +438,9 @@ impl Checkers {
         };
         match update {
             AgentUpdate::AgentText(text) => {
-                if let Turn::Checking { reply, .. } = &mut checker.turn {
+                if let Turn::Checking { reply, .. } = &mut checker.turn
+                    && reply.len() <= MAX_REPLY_KEPT
+                {
                     reply.push_str(&text);
                 }
             }
@@ -454,11 +466,16 @@ impl Checkers {
     }
 
     /// Cancels every check that ran [`CHECK_TIMEOUT`] seconds by `now` as unsure, and fails
-    /// every checker whose cancelled turn did not end in time, as the module describes.
+    /// every checker whose agent did not answer its create or end its cancelled turn in time,
+    /// as the module describes.
     pub(super) fn tick(&mut self, now: u64) -> Vec<CheckerEffect> {
         let mut effects = Vec::new();
         let mut stuck = Vec::new();
         for (orchestrator, checker) in &mut self.by_orchestrator {
+            if checker.starting.is_some_and(|deadline| now >= deadline) {
+                stuck.push((orchestrator.clone(), NOT_STARTED));
+                continue;
+            }
             match &checker.turn {
                 Turn::Checking {
                     permission,
@@ -478,13 +495,13 @@ impl Checkers {
                     };
                 }
                 Turn::Cancelled { deadline } if now >= *deadline => {
-                    stuck.push(orchestrator.clone());
+                    stuck.push((orchestrator.clone(), STUCK));
                 }
                 _ => {}
             }
         }
-        for orchestrator in stuck {
-            effects.extend(self.fail(&orchestrator, STUCK.to_owned(), true));
+        for (orchestrator, error) in stuck {
+            effects.extend(self.fail(&orchestrator, error.to_owned(), true));
         }
         effects
     }

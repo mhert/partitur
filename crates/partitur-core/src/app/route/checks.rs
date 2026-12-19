@@ -18,7 +18,8 @@
 //! and auto-allow turned on later leaves it waiting. A verdict on a request that no longer waits
 //! for one (the user answered it, it lapsed, or the orchestrator was deleted) changes nothing.
 //! The checker's own permission requests are rejected. A checker that is unavailable tells the
-//! orchestrator so while it exists. A create, model switch or prompt the backend refuses fails
+//! orchestrator so while it exists. Closing a project closes its orchestrators' checkers and
+//! asks the user about the requests that waited for their verdicts. A create, model switch or prompt the backend refuses fails
 //! the checker; a refused cancel, close or rejection is ignored.
 //!
 //! [`Checkers`]: crate::app::checkers::Checkers
@@ -137,19 +138,29 @@ impl App {
     pub(in crate::app) fn tick_checks(&mut self) {
         let now = self.clock.now();
         let effects = self.checkers.tick(now);
-        // A timed-out check is only asked of the user, which changes no port.
+        // A tick only cancels, closes and asks: a check that timed out or whose checker failed
+        // is asked of the user, with a notice in its orchestrator, which exists while its
+        // checker does. None of that fails, and `tick` has no way to report it if it did.
         let _ = self.perform_checkers(effects);
     }
 
     /// Closes the checker of `orchestrator`, if it has one.
     pub(in crate::app) fn close_checker(&mut self, orchestrator: &SessionId) {
         let effects = self.checkers.close(orchestrator);
-        // Closing only closes a session, whose refusal is ignored.
+        // `close` returns only the close of the checker's session, whose refusal is ignored.
         let _ = self.perform_checkers(effects);
     }
 
-    /// Closes the checkers of the sessions of `project`.
-    pub(in crate::app) fn close_checkers_of(&mut self, project: &ProjectId) {
+    /// Closes the checkers of the sessions of `project` and asks the user about each request
+    /// that waited for a verdict of one, so none of them waits for good.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AppError::UnknownSession`] when a session is gone.
+    pub(in crate::app) fn close_checkers_of(
+        &mut self,
+        project: &ProjectId,
+    ) -> Result<(), AppError> {
         let sessions: Vec<SessionId> = self
             .sessions
             .all()
@@ -159,7 +170,13 @@ impl App {
             .collect();
         for session in sessions {
             self.close_checker(&session);
+            for permission in self.permissions.checking_of(&session) {
+                if let Some((call, options)) = self.permissions.checked(&session, permission) {
+                    self.ask_of_user(&session, permission, call, options)?;
+                }
+            }
         }
+        Ok(())
     }
 
     /// Performs each effect of the checkers, in order, as [the module](self) describes, and

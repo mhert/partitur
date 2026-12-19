@@ -792,3 +792,82 @@ fn the_folders_are_the_orchestrators_its_repositories_and_its_childrens_worktree
         ]
     );
 }
+
+#[test]
+fn a_checker_that_never_starts_is_given_up() {
+    let mut checkers = Checkers::default();
+    let mut ids = Ids::new();
+    let parent = orchestrator();
+    let session = started(&checkers.check(request(&parent, 1, "haiku"), 0, &mut ids));
+    checkers.check(request(&parent, 2, "haiku"), 10, &mut ids);
+
+    assert!(checkers.tick(CHECK_TIMEOUT - 1).is_empty());
+    let effects = checkers.tick(CHECK_TIMEOUT);
+
+    assert_eq!(
+        effects,
+        [
+            CheckerEffect::Unavailable {
+                orchestrator: parent.clone(),
+                error: "the checker did not start in time".into(),
+            },
+            decided(&parent, 1, CommandVerdict::Unsure),
+            decided(&parent, 2, CommandVerdict::Unsure),
+            CheckerEffect::Close {
+                session: session.clone(),
+            },
+        ]
+    );
+    assert!(!checkers.pending());
+    assert!(
+        checkers
+            .event(created(&session, models(&["haiku"])), 31)
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_checker_that_started_is_not_given_up() {
+    let mut checkers = Checkers::default();
+    let mut ids = Ids::new();
+    let parent = orchestrator();
+    let session = ready(&mut checkers, &mut ids, &parent);
+    answer(&mut checkers, &session, NO_WRITES, 0);
+
+    assert!(checkers.tick(10 * CHECK_TIMEOUT).is_empty());
+    assert_eq!(
+        checkers.check(request(&parent, 2, "haiku"), 0, &mut ids),
+        [prompt(&session, 2)]
+    );
+}
+
+/// The reply gathered so far by `parent`'s running check.
+fn reply_of(checkers: &Checkers, parent: &SessionId) -> String {
+    match &checkers.by_orchestrator[parent].turn {
+        Turn::Checking { reply, .. } => reply.clone(),
+        other => panic!("no check runs: {other:?}"),
+    }
+}
+
+#[test]
+fn a_reply_takes_no_text_once_it_is_too_long_to_read() {
+    let mut checkers = Checkers::default();
+    let mut ids = Ids::new();
+    let parent = orchestrator();
+    let session = ready(&mut checkers, &mut ids, &parent);
+    let text = |text: String| update(&session, AgentUpdate::AgentText(text));
+
+    checkers.event(text("a".repeat(MAX_REPLY_KEPT)), 0);
+    checkers.event(text("b".into()), 0);
+    assert_eq!(reply_of(&checkers, &parent).len(), MAX_REPLY_KEPT + 1);
+    checkers.event(text("c".repeat(10_000)), 0);
+
+    assert_eq!(reply_of(&checkers, &parent).len(), MAX_REPLY_KEPT + 1);
+    assert_eq!(
+        checkers.event(
+            update(&session, AgentUpdate::TurnEnded(StopReason::EndTurn)),
+            0
+        ),
+        [decided(&parent, 1, CommandVerdict::Unsure)]
+    );
+}

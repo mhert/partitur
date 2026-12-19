@@ -590,8 +590,7 @@ pub struct App {
     requests: Requests,
     /// The permission requests waiting for an answer: those Partitur answers itself, those
     /// waiting for the user, those whose paths are being resolved or whose command is being
-    /// checked, and the status a session
-    /// returns to once they are answered.
+    /// checked, and the status a session returns to once they are answered.
     permissions: Permissions,
     /// The approval cards of undecided proposals: what git answered about their children's
     /// repositories, the rows checked last, and the approval in flight or why the last one
@@ -850,7 +849,8 @@ impl App {
     /// The project counts as closed while its turns are stopped, so a child result they
     /// report waits in its orchestrator's queue instead of starting a turn. The project and
     /// its sessions stay saved, and opening the folder again restores them; closing deletes
-    /// nothing. The checkers of its orchestrators are closed.
+    /// nothing. The checkers of its orchestrators are closed, and the requests that waited for
+    /// their verdicts are asked of the user.
     ///
     /// # Errors
     ///
@@ -878,7 +878,7 @@ impl App {
             .map_err(AppError::UnknownSession)?;
         self.save_projects();
         self.drop_project_page(&project);
-        self.close_checkers_of(&project);
+        self.close_checkers_of(&project)?;
         self.sync_probes();
         Ok(())
     }
