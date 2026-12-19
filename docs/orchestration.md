@@ -336,12 +336,13 @@ is no orchestrator.
 
   While the model checks, the request waits unanswered, as a path check does. Its card says
   `checking command…` and its allow buttons cannot be pressed; turning on auto-allow meanwhile
-  grants nothing, though denying it or `Stop` still answer it. Whatever is asked after a check
-  (unsure, a timeout, an unavailable checker, a command that cannot be sent, no model, a
+  grants nothing, though denying it or `Stop` still answer it; a check still waiting its turn is
+  then dropped, and the verdict of a running one changes nothing. Whatever is asked after a
+  check (unsure, a timeout, an unavailable checker, a command that cannot be sent, no model, a
   request without command text) stays asked even when auto-allow is turned on later. A check
   that gives no answer within 30 seconds counts as unsure and is cancelled; the checks of one
-  orchestrator run one at a time. Closing the project asks about the commands its checkers
-  were still judging. An orchestrator's command card never offers to allow always, and neither
+  orchestrator run one at a time. Closing the project asks about the commands its checkers were
+  still judging. An orchestrator's command card never offers to allow always, and neither
   auto-allow nor a check picks such an option: Claude Code would keep it as a rule (`git log`
   for every `git log …`) and later run commands it matches, writing ones among them, without
   asking Partitur. Each command is granted once. An orchestrator's Claude Code is started with
@@ -350,19 +351,23 @@ is no orchestrator.
   running in that folder.
 
   The checker is locked down so that a fooled model can do nothing. Its session has no tools,
-  none of your Claude Code settings (so none of your allow-rules or hooks), no MCP servers
-  and no Partitur tools, runs in an empty folder of its own, is not in the tree, is not
-  stored, closes with its orchestrator and has every permission request it still makes
-  denied. When it does not start within 30 seconds or breaks down, the pending and later
-  checks are asked and a notice shows once in the orchestrator's transcript:
-  `command check unavailable: <error>; commands are asked`. The next unknown command tries to
-  start it again. Without `command_check_model`, no checker starts, and commands the lists do
-  not allow are asked. Calls your own Claude Code allow-rules permit never reach Partitur, so
-  they bypass all of this. Only Claude Code's commands are checked: Partitur trusts only its
-  command text to be the whole command line it runs, and only in the session's working folder.
-  Orchestrators on GitHub Copilot, opencode, Gemini CLI and Antigravity CLI have their shell
-  tool removed as described below; on any other agent the shell stays, and every command it
-  asks about is asked of you, whatever the lists say, even with auto-allow on.
+  none of your Claude Code settings (so none of your allow-rules or hooks), no MCP servers and
+  no Partitur tools, runs in an empty folder of its own, is not in the tree, is not stored
+  (Claude Code keeps no session file of it either), closes with its orchestrator and has every
+  permission request it still makes denied. When it does not start within 30 seconds or breaks
+  down, the pending and later checks are asked and a notice shows once in the orchestrator's
+  transcript: `command check unavailable: <error>; commands are asked`. The next unknown command
+  tries to start it again. When `command_check_model` names a backend that is not configured, or
+  that the project's `backends` does not allow
+  (`backend "<name>" is not allowed in this project`), no checker starts, commands are asked and
+  the notice shows once, again only once the setting names another backend. Without
+  `command_check_model`, no checker starts, and commands the lists do not allow are asked. Calls
+  your own Claude Code allow-rules permit never reach Partitur, so they bypass all of this. Only
+  Claude Code's commands are checked: Partitur trusts only its command text to be the whole
+  command line it runs, and only in the session's working folder. Orchestrators on GitHub
+  Copilot, opencode, Gemini CLI and Antigravity CLI have their shell tool removed as described
+  below; on any other agent the shell stays, and every command it asks about is asked of you,
+  whatever the lists say, even with auto-allow on.
 - An orchestrator on [GitHub Copilot](configuration.md#github-copilot) is also started
   without Copilot's editing and shell tools, so it cannot change anything even where Copilot
   would not ask: once Copilot has said who it is, its process is started once more with
