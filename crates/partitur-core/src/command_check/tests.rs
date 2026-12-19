@@ -539,6 +539,21 @@ fn a_star_inside_a_word_matches_a_run_without_blanks() {
 }
 
 #[test]
+fn a_long_word_against_many_stars_is_matched_at_once() {
+    let allowed = allowing(&["a*a*a*a*a*b", "x*y*z"]);
+    let word = "a".repeat(10_000);
+    let started = std::time::Instant::now();
+
+    assert!(!passes(&word, &allowed));
+    assert!(passes(&format!("{word}b"), &allowed));
+    assert!(passes("xyz", &allowed));
+    assert!(passes("x1y2y3z", &allowed));
+    assert!(!passes("xzy", &allowed));
+
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
+#[test]
 fn each_part_of_a_command_needs_its_own_allowance() {
     let allowed = allowing(&["deploy *"]);
     assert!(passes("deploy x && ls", &allowed));

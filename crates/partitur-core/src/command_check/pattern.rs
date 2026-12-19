@@ -50,27 +50,50 @@ impl Pattern {
 }
 
 /// Whether `text` matches `pattern`, where `*` stands for a run of non-whitespace characters.
+///
+/// It reads `text` once, keeping the positions in `pattern` that the text so far may have
+/// reached, so a long word against many stars takes time in proportion to their product and
+/// never backtracks.
 fn glob(pattern: &[char], text: &str) -> bool {
-    let text: Vec<char> = text.chars().collect();
-    glob_chars(pattern, &text)
+    let mut reached = vec![false; pattern.len() + 1];
+    if let Some(start) = reached.first_mut() {
+        *start = true;
+    }
+    across_stars(pattern, &mut reached);
+    for c in text.chars() {
+        let mut next = vec![false; pattern.len() + 1];
+        for (at, (p, _)) in pattern
+            .iter()
+            .zip(&reached)
+            .enumerate()
+            .filter(|(_, (_, reached))| **reached)
+        {
+            let to = match *p {
+                '*' if !c.is_whitespace() => at,
+                '*' => continue,
+                p if p == c => at + 1,
+                _ => continue,
+            };
+            if let Some(slot) = next.get_mut(to) {
+                *slot = true;
+            }
+        }
+        across_stars(pattern, &mut next);
+        reached = next;
+    }
+    reached.last().copied().unwrap_or(false)
 }
 
-fn glob_chars(pattern: &[char], mut text: &[char]) -> bool {
-    match pattern.split_first() {
-        None => text.is_empty(),
-        Some(('*', rest)) => loop {
-            if glob_chars(rest, text) {
-                return true;
-            }
-            match text.split_first() {
-                Some((c, tail)) if !c.is_whitespace() => text = tail,
-                _ => return false,
-            }
-        },
-        Some((c, rest)) => match text.split_first() {
-            Some((t, tail)) if t == c => glob_chars(rest, tail),
-            _ => false,
-        },
+/// Marks the position after every `*` reached in `reached` as reached too: a `*` may match
+/// no characters at all.
+fn across_stars(pattern: &[char], reached: &mut [bool]) {
+    for (at, p) in pattern.iter().enumerate() {
+        if *p == '*'
+            && reached.get(at).copied().unwrap_or(false)
+            && let Some(after) = reached.get_mut(at + 1)
+        {
+            *after = true;
+        }
     }
 }
 
