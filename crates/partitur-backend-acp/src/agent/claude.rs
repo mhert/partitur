@@ -21,6 +21,8 @@
 //!   servers switched off (`ENABLE_CLAUDEAI_MCP_SERVERS=false`), and no system prompt.
 //! - [`AgentProfile::checks_commands`]: Claude Code is the one agent that can be opened as a
 //!   command checker.
+//! - [`AgentProfile::full_command_line`]: the `command` of its Bash call is the whole command
+//!   line it runs, so Partitur may judge it.
 //! - [`AgentProfile::adapt_update`]: the adapter names a tool call's tool in
 //!   `_meta.claudeCode.toolName` rather than in its `name`, so a tool call update without a
 //!   name takes that one. A name the update carries wins, and every other update passes
@@ -68,6 +70,10 @@ impl AgentProfile for Claude {
     }
 
     fn checks_commands(&self) -> bool {
+        true
+    }
+
+    fn full_command_line(&self) -> bool {
         true
     }
 

@@ -358,8 +358,11 @@ is no orchestrator.
   `command check unavailable: <error>; commands are asked`. The next unknown command tries to
   start it again. Without `command_check_model`, no checker starts, and commands the lists do
   not allow are asked. Calls your own Claude Code allow-rules permit never reach Partitur, so
-  they bypass all of this. Orchestrators on the other agents below keep their shell tool
-  removed, so they have no commands to check.
+  they bypass all of this. Only Claude Code's commands are checked: Partitur trusts only its
+  command text to be the whole command line it runs, and only in the session's working folder.
+  Orchestrators on GitHub Copilot, opencode, Gemini CLI and Antigravity CLI have their shell
+  tool removed as described below; on any other agent the shell stays, and every command it
+  asks about is asked of you, whatever the lists say, even with auto-allow on.
 - An orchestrator on [GitHub Copilot](configuration.md#github-copilot) is also started
   without Copilot's editing and shell tools, so it cannot change anything even where Copilot
   would not ask: once Copilot has said who it is, its process is started once more with

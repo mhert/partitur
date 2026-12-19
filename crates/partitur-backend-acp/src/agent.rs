@@ -238,6 +238,14 @@ pub(crate) trait AgentProfile: Send + Sync + 'static {
         false
     }
 
+    /// Whether the `command` string in a tool call's raw input, or a command subject's
+    /// command, is the whole command line the agent runs, so that Partitur may judge it. An
+    /// agent may run more than that string says (an argument list, a folder of its own), so
+    /// only Claude Code's is trusted, and every other agent's command is asked.
+    fn full_command_line(&self) -> bool {
+        false
+    }
+
     /// The `_meta` of `session/new` and `session/resume` for a session opened with `setup`
     /// (Claude's `systemPrompt.append` with the setup's instructions).
     fn session_meta(&self, _setup: &SessionSetup) -> Option<two::Meta> {

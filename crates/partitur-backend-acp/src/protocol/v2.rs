@@ -131,6 +131,7 @@ impl ConnectTo<Agent> for V2Client {
         } = self;
         let notifications = Arc::clone(&shared);
         let permission_requests = Arc::clone(&shared);
+        let asking = Arc::clone(&opening);
         let vendor = Arc::clone(&shared);
         Client
             .v2()
@@ -157,7 +158,10 @@ impl ConnectTo<Agent> for V2Client {
             .on_receive_request(
                 async move |request: RequestPermissionRequest, responder, _cx| {
                     let shared = &permission_requests;
-                    ask_permission(&shared.permissions, &shared.reporter, &request, responder);
+                    let profile = *lock(&shared.profile);
+                    let (permissions, reporter) = (&shared.permissions, &shared.reporter);
+                    let cwd = &asking.cwd;
+                    ask_permission(permissions, reporter, profile, cwd, &request, responder);
                     Ok(())
                 },
                 agent_client_protocol::on_receive_request!(),

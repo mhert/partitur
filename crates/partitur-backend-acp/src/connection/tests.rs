@@ -517,6 +517,19 @@ fn ask_all(
     Mutex<PendingPermissions<Recorder>>,
     Answers,
 ) {
+    ask_all_as(&Claude, requests)
+}
+
+/// [`ask_all`] for an agent of `profile`, whose session works in [`SESSION_FOLDER`].
+fn ask_all_as(
+    profile: &dyn AgentProfile,
+    requests: &[RequestPermissionRequest],
+) -> (
+    SessionId,
+    Vec<BackendEvent>,
+    Mutex<PendingPermissions<Recorder>>,
+    Answers,
+) {
     let (_connections, reporter, mut inbox) = claimed();
     let permissions = Mutex::new(PendingPermissions::new(PermissionIds::default()));
     let answers = Arc::default();
@@ -524,6 +537,8 @@ fn ask_all(
         ask_permission(
             &permissions,
             &reporter,
+            profile,
+            Path::new(SESSION_FOLDER),
             request,
             Recorder(Arc::clone(&answers)),
         );
@@ -973,31 +988,82 @@ fn raw_input_subject(raw: Option<serde_json::Value>) -> RequestPermissionSubject
     })
 }
 
+/// The folder the sessions of the command tests work in.
+const SESSION_FOLDER: &str = "/work";
+
+/// The command `subject` names for a session of Claude Code in [`SESSION_FOLDER`].
+fn claudes_command(subject: Option<&RequestPermissionSubject>) -> Option<String> {
+    command_of(subject, &Claude, Path::new(SESSION_FOLDER))
+}
+
 #[test]
 fn the_command_is_read_from_the_tool_calls_raw_input() {
     let subject = raw_input_subject(Some(
         serde_json::json!({"command": "ls -la", "description": "x"}),
     ));
-    assert_eq!(command_of(Some(&subject)), Some("ls -la".to_owned()));
+    assert_eq!(claudes_command(Some(&subject)), Some("ls -la".to_owned()));
 }
 
 #[test]
 fn the_command_subject_names_its_command() {
     let subject = RequestPermissionSubject::from(CommandPermissionSubject::new("git log", "/work"));
-    assert_eq!(command_of(Some(&subject)), Some("git log".to_owned()));
+    assert_eq!(claudes_command(Some(&subject)), Some("git log".to_owned()));
+}
+
+#[test]
+fn a_command_subject_in_another_folder_names_no_command() {
+    let subject =
+        RequestPermissionSubject::from(CommandPermissionSubject::new("git log", "/work/docs"));
+    assert_eq!(claudes_command(Some(&subject)), None);
+}
+
+#[test]
+fn an_agent_whose_command_may_not_be_the_whole_line_names_no_command() {
+    let call = raw_input_subject(Some(serde_json::json!({"command": "ls"})));
+    let command = RequestPermissionSubject::from(CommandPermissionSubject::new("ls", "/work"));
+    for subject in [call, command] {
+        assert_eq!(
+            command_of(Some(&subject), &Generic, Path::new(SESSION_FOLDER)),
+            None
+        );
+    }
+    assert!(!Generic.full_command_line());
+    assert!(Claude.full_command_line());
+}
+
+#[test]
+fn a_permission_request_reports_the_command_only_for_claude() {
+    let request = RequestPermissionRequest::new("acp-session", "Run ls", Vec::new()).subject(
+        raw_input_subject(Some(serde_json::json!({"command": "ls"}))),
+    );
+    let command = |profile: &dyn AgentProfile| {
+        let (_, received, _, _) = ask_all_as(profile, std::slice::from_ref(&request));
+        let [
+            BackendEvent::Update {
+                update: AgentUpdate::PermissionRequested { command, .. },
+                ..
+            },
+        ] = received.as_slice()
+        else {
+            panic!("one permission request was expected: {received:?}");
+        };
+        command.clone()
+    };
+    assert_eq!(command(&Claude), Some("ls".to_owned()));
+    assert_eq!(command(&Generic), None);
 }
 
 #[test]
 fn no_command_without_a_string_command() {
     let number = raw_input_subject(Some(serde_json::json!({"command": 3})));
-    assert_eq!(command_of(Some(&number)), None);
-    assert_eq!(command_of(Some(&raw_input_subject(None))), None);
-    assert_eq!(command_of(None), None);
+    assert_eq!(claudes_command(Some(&number)), None);
+    assert_eq!(claudes_command(Some(&raw_input_subject(None))), None);
+    assert_eq!(claudes_command(None), None);
 }
 
 #[test]
 fn an_other_subject_names_no_command() {
     let subject: RequestPermissionSubject =
         serde_json::from_value(serde_json::json!({"type": "_custom", "x": 1})).unwrap();
-    assert_eq!(command_of(Some(&subject)), None);
+    assert_eq!(claudes_command(Some(&subject)), None);
 }

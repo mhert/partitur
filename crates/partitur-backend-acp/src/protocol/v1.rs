@@ -159,6 +159,7 @@ impl ConnectTo<Agent> for V1Client {
         } = self;
         let notifications = Arc::clone(&shared);
         let permission_requests = Arc::clone(&shared);
+        let asking = Arc::clone(&opening);
         let vendor = Arc::clone(&shared);
         let folded: FoldedModes = Arc::default();
         let config: LastConfig = Arc::default();
@@ -214,7 +215,10 @@ impl ConnectTo<Agent> for V1Client {
                 async move |request: one::RequestPermissionRequest, responder: V1Responder, _cx| {
                     let shared = &permission_requests;
                     let request = translate_permission(request, &lock(&asked_calls));
-                    ask_permission(&shared.permissions, &shared.reporter, &request, responder);
+                    let profile = *lock(&shared.profile);
+                    let (permissions, reporter) = (&shared.permissions, &shared.reporter);
+                    let cwd = &asking.cwd;
+                    ask_permission(permissions, reporter, profile, cwd, &request, responder);
                     Ok(())
                 },
                 agent_client_protocol::on_receive_request!(),

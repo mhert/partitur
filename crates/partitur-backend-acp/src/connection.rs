@@ -353,10 +353,14 @@ pub(crate) fn open_gate(
 ///
 /// The request's title is shown. A tool call the request is about gives the call's id, kind
 /// tool name and paths; a command gives the id of the call running it, if any, and kind
-/// [`ToolKind::Other`], as does a request about anything else, which names no call.
+/// [`ToolKind::Other`], as does a request about anything else, which names no call. The
+/// shell command it runs is reported as [`command_of`] reads it for a session of `profile`
+/// working in `cwd`.
 pub(crate) fn ask_permission<R: Answer>(
     permissions: &Mutex<PendingPermissions<R>>,
     reporter: &Reporter,
+    profile: &dyn AgentProfile,
+    cwd: &Path,
     request: &RequestPermissionRequest,
     responder: R,
 ) {
@@ -386,7 +390,7 @@ pub(crate) fn ask_permission<R: Answer>(
         _ => (String::new(), ToolKind::Other, None, Vec::new()),
     };
     let partitur_tool = is_partitur_tool(name.as_deref());
-    let command = command_of(request.subject.as_ref());
+    let command = command_of(request.subject.as_ref(), profile, cwd);
     let mut permissions = lock(permissions);
     let id = permissions.open(responder);
     reporter.update(AgentUpdate::PermissionRequested {
@@ -402,9 +406,19 @@ pub(crate) fn ask_permission<R: Answer>(
     });
 }
 
-/// The shell command a permission request is about: a tool call's `command` string in its raw
-/// input, or a command subject's own command; `None` for anything else.
-pub(crate) fn command_of(subject: Option<&RequestPermissionSubject>) -> Option<String> {
+/// The shell command a permission request of a session working in `cwd` is about, on an agent
+/// of `profile`: a tool call's `command` string in its raw input, or a command subject's own
+/// command when it runs in `cwd`. `None` for anything else, for a command subject in another
+/// folder, and for every request of an agent whose command string may not be the whole
+/// command line it runs ([`AgentProfile::full_command_line`]): such a command is asked.
+pub(crate) fn command_of(
+    subject: Option<&RequestPermissionSubject>,
+    profile: &dyn AgentProfile,
+    cwd: &Path,
+) -> Option<String> {
+    if !profile.full_command_line() {
+        return None;
+    }
     match subject? {
         RequestPermissionSubject::ToolCall(subject) => subject
             .tool_call
@@ -413,7 +427,9 @@ pub(crate) fn command_of(subject: Option<&RequestPermissionSubject>) -> Option<S
             .get("command")?
             .as_str()
             .map(str::to_owned),
-        RequestPermissionSubject::Command(command) => Some(command.command.clone()),
+        RequestPermissionSubject::Command(command) => {
+            (command.cwd.0 == cwd).then(|| command.command.clone())
+        }
         _ => None,
     }
 }
