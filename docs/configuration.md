@@ -68,7 +68,7 @@ Notifications. Changes apply as you make them and only valid values are written 
 sessions that are already running keep the backend and settings they started with. The file
 stays editable by hand, with comments and formatting kept when the dialog writes to it, and
 the dialog reads it again each time it opens. If the file is broken, the dialog shows why; see
-[Command line](#command-line). An invalid `worktree_path`, `link_opener`, `file_opener` or
+[Command line](#command-line). An invalid `worktree_path`, `link_opener`, `file_opener`, `command_check_model` or
 `notify`, and a `default` that is missing or names no backend of the file, can be corrected in the dialog.
 Anything else, such as a syntax error, an unknown key, a value of the wrong type or an
 `update_check` or `thinking` value that is not one of the allowed ones, has to be corrected in
@@ -480,15 +480,16 @@ Some settings can be given at several levels, and the most specific level that s
 repository. A setting is only allowed at the levels listed for it; anywhere else it is an
 error.
 
-| Setting         | Allowed at                  | Default                             |
-| --------------- | --------------------------- | ----------------------------------- |
-| `worktree_path` | global, project, repository | `{repo_path}/../{repo}-wt/{branch}` |
-| `link_opener`   | global, project, repository | the system's default handler        |
-| `file_opener`   | global, project, repository | the system's default handler        |
-| `notify`        | global, project, repository | every event                         |
-| `command_check_model` | global, project       | none: you are asked                 |
-| `backends`      | project                     | every backend                       |
-| `models`        | project                     | every model                         |
+| Setting               | Allowed at                  | Default                             |
+| --------------------- | --------------------------- | ----------------------------------- |
+| `worktree_path`       | global, project, repository | `{repo_path}/../{repo}-wt/{branch}` |
+| `link_opener`         | global, project, repository | the system's default handler        |
+| `file_opener`         | global, project, repository | the system's default handler        |
+| `notify`              | global, project, repository | every event                         |
+| `allowed_commands`    | global, project             | none                                |
+| `command_check_model` | global, project             | none: you are asked                 |
+| `backends`            | project                     | every backend                       |
+| `models`              | project                     | every model                         |
 
 `worktree_path` is the pattern of the folder a new Worktree session or child gets (also one
 that adds a worktree for an existing branch; a branch's existing worktree keeps its folder):
@@ -532,10 +533,30 @@ that adds a worktree for an existing branch; a branch's existing worktree keeps 
 - It is resolved like `link_opener`: repository, then project, then `config.toml`, read when
   Partitur started or the project was first opened.
 
+`allowed_commands` lists command patterns that an [orchestrator](orchestration.md)
+may run without being judged: a command matching one counts as not writing inside the
+repositories. It sits beside Partitur's built-in list of read-only commands and can only
+allow, never deny:
+
+- A pattern is a command written as in a shell, such as `jira issue move *`. It is matched
+  against each simple command of a command line (the parts joined by `|`, `&&`, `||` and
+  `;`), word by word after quoting is removed, so quoting does not matter.
+- A `*` word at the end matches any remaining words, none included. A `*` inside a word
+  matches any characters but whitespace.
+- An entry that is empty, does not parse as one simple command, is a lone `*`, or has a `*`
+  word before its last word, is an error.
+- A more specific level replaces the list, as `notify` does.
+- It has no field in the settings dialog: edit the file by hand. An error in it is shown
+  in the dialog, which can not correct it.
+
 `command_check_model` names the model that judges the commands of an orchestrator that no list
-allows, written `<backend>/<model>` (for example `claude-main/haiku`). The project's value
-replaces the global one. Unset, you are asked instead. A value that is not `<backend>/<model>`
-is an error. The Settings dialog has a field for it under General and on the project's page.
+allows, written `<backend>/<model>` (for example `claude-main/haiku`). Only a backend that
+runs Claude Code can judge; the name of any other makes the check fail and commands are asked.
+The project's value replaces the global one. Unset, you are asked instead. A value that is not
+`<backend>/<model>`, names a backend that is not configured, or at the project level one that
+`backends` does not allow, is an error. The Settings dialog has a field for it under General and
+on the project's page. See [Orchestration](orchestration.md) for how commands are
+checked.
 
 `backends` lists the backends of `config.toml` (by id or name) that an agent may suggest for a
 proposed session and that the proposal's card offers. It restricts proposals only, not the
@@ -587,11 +608,13 @@ All of the settings are given the same way:
   worktree_path = "~/worktrees/{repo}/{branch}"
   link_opener = "firefox -P work"
   notify = ["permission", "question", "gate", "proposal"]
+  allowed_commands = ["jira issue move *", "acli jira workitem transition *"]
+  command_check_model = "claude-main/haiku"
   ```
 
 - The project and repository levels live in the project's `settings.toml`, in these sections:
   `[project]`, `[repository.<name>]` and `[repository.<name>.folder."<path>"]`. Every value
-  is a string, but the lists of `notify`, `backends` and `models`, which are lists of strings.
+  is a string, but the lists of `notify`, `allowed_commands`, `backends` and `models`, which are lists of strings.
   No setting can be set for a folder yet.
 
   ```toml
@@ -599,6 +622,8 @@ All of the settings are given the same way:
   worktree_path = "~/worktrees/{project}/{repo}/{branch}"
   link_opener = "firefox -P work"
   notify = ["permission", "question", "gate", "proposal"]
+  allowed_commands = ["jira issue move *"]
+  command_check_model = "claude-work/haiku"
   backends = ["claude-work"]
   models = ["claude-work/opus", "claude-work/sonnet"]
 

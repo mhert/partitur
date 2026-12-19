@@ -276,8 +276,9 @@ is no orchestrator.
   of every child, as `Stop` does for one session: a child that waits for a permission answer
   has the request cancelled and its turn stopped. Each stopped child reports its turn to the
   orchestrator as cancelled.
-- An orchestrator may inspect but never change the repositories: its edit, delete, move and
-  execute permission requests are denied, with a notice in its transcript. Only its workflow
+- An orchestrator may inspect but never change the repositories: its edit, delete and move
+  permission requests are denied, with a notice in its transcript, and so are its commands
+  that write inside them (see below). Only its workflow
   documents are its own to write: an edit whose files all lie inside `docs/superpowers/`,
   `.superpowers/` or BMAD's output folder of its working folder is asked like any other
   request, or granted when its auto-allow is on. BMAD's output folder is the `output_folder` of
@@ -300,6 +301,59 @@ is no orchestrator.
   denied. Likewise Partitur never sees Copilot's own allow-rules (`--allow-tool`, or an
   `allow_always` answer Copilot keeps for a folder), so it cannot deny a call Copilot never
   asks about. Third-party MCP tools, which report the kind `other`, are not denied either.
+- An orchestrator's commands (execute requests) are denied only when they write inside its
+  working folder, its repositories or its children's worktrees, outside the workflow folders
+  above; effects elsewhere (reading a GitHub issue, moving a Jira ticket) are fine. A command
+  that does not write is asked like a read, or granted when its auto-allow is on. Partitur
+  decides in this order:
+  1. Commands that pass an allowlist are not writing, with no model involved. The command is
+     split into simple commands at `|`, `&&`, `||` and `;`, and each must be allowed. The
+     built-in table knows read-only programs: listing and reading files (`ls`, `cat`, `head`,
+     `tail`, `wc`, `file`, `stat`, `tree`, `pwd`, `realpath`, `du`, `df` and the like), search
+     (`rg`, `grep`, `find`, `fd`), text filters (`sort`, `uniq`, `cut`, `tr`, `jq`, `column`,
+     `diff`, `echo`, `printf`), a read-only part of `git` (`status`, `log`, `show`, `diff`,
+     `blame`, `rev-parse`, `ls-files`, `ls-tree`, `cat-file`, `describe`, `shortlog`, `branch`
+     and `tag` as listings, `remote -v`, `worktree list`) and of `gh` (`issue`, `pr`, `release`
+     and `run` views and lists, `repo view`, and `api` as a plain `GET`). The table refuses the
+     flags that write or run another program (`find -delete` and `-exec`, `sort -o`,
+     `rg --pre`, `fd -x`, `git --output`, `gh api -X POST`), and `git` may be preceded only by
+     `--no-pager`: neither `-c` nor `-C <path>` is allowed, since an orchestrator may write
+     its workflow folders and could plant a repository there. Your own patterns in
+     [`allowed_commands`](configuration.md#settings) add to the table; they can only allow.
+  2. Anything Partitur cannot read completely never passes the allowlist: command
+     substitution, subshells, here-docs, `eval`, `xargs`, `env` or `sudo` prefixes, variable
+     assignments, and output redirections other than to `/dev/null`.
+  3. What the allowlist does not allow goes to the model of
+     [`command_check_model`](configuration.md#settings), in a hidden checker session. It
+     answers `writes` (the request is denied with the notice
+     `denied: an orchestrator session may inspect but never change; delegate "<title>" (execute) to a child session (<reason>)`,
+     the reason being the model's), `no_writes` (not writing) or `unsure`. An unreadable
+     answer, an error, a timeout or no model at all means you are asked.
+  A command that contains `<command` or `</command`, or a control character, is never sent
+  to the model: it is asked. Only a backend that runs Claude Code can check commands; with
+  any other, the checker fails with `only Claude Code can check commands` and commands are
+  asked.
+
+  While the model checks, the request waits unanswered, as a path check does. Its card says
+  `checking command…` and its allow buttons cannot be pressed; turning on auto-allow meanwhile
+  grants nothing, though denying it or `Stop` still answer it. Whatever is asked after a check
+  (unsure, a timeout, an unavailable checker, a command that cannot be sent, no model, a
+  request without command text) stays asked even when auto-allow is turned on later. A check
+  that gives no answer within 30 seconds counts as unsure and is cancelled; the checks of one
+  orchestrator run one at a time. Closing the project asks about the commands its checkers
+  were still judging.
+
+  The checker is locked down so that a fooled model can do nothing. Its session has no tools,
+  none of your Claude Code settings (so none of your allow-rules or hooks), no MCP servers
+  and no Partitur tools, runs in an empty folder of its own, is not in the tree, is not
+  stored, closes with its orchestrator and has every permission request it still makes
+  denied. When it does not start within 30 seconds or breaks down, the pending and later
+  checks are asked and a notice shows once in the orchestrator's transcript:
+  `command check unavailable: <error>; commands are asked`. The next unknown command tries to
+  start it again. Without `command_check_model`, no checker starts, and commands the lists do
+  not allow are asked. Calls your own Claude Code allow-rules permit never reach Partitur, so
+  they bypass all of this. Orchestrators on the other agents below keep their shell tool
+  removed, so they have no commands to check.
 - An orchestrator on [GitHub Copilot](configuration.md#github-copilot) is also started
   without Copilot's editing and shell tools, so it cannot change anything even where Copilot
   would not ask: once Copilot has said who it is, its process is started once more with
