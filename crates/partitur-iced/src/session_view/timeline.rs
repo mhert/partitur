@@ -589,7 +589,7 @@ fn child_permission<'a>(model: &SessionViewModel<'_>, card: usize) -> Element<'a
         entries::control("open", open),
     ]
     .spacing(PART_GAP);
-    let buttons = entries::option_buttons(options, false, |option| {
+    let buttons = entries::option_buttons(options, None, |option| {
         Message::Session(SessionMessage::AnswerChildPermission(
             child.clone(),
             *permission,

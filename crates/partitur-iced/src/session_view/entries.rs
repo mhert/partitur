@@ -1059,7 +1059,13 @@ fn permission<'a>(
         return space::horizontal().boxed();
     };
     let (id, kind, answer) = (*id, *kind, answer.as_ref());
-    let checking = model.resolving_permissions.contains(&id);
+    let checking = if model.checking_commands.contains(&id) {
+        Some(CHECKING_COMMAND)
+    } else if model.resolving_permissions.contains(&id) {
+        Some(CHECKING_PATHS)
+    } else {
+        None
+    };
     let chip = badge::chip(kind_word(kind));
     let toggle = Message::Session(SessionMessage::ToggleEntry(index));
     let excerpt = answer.and_then(|_| beginning(title, EXCERPT_BUDGET));
@@ -1098,18 +1104,19 @@ fn permission<'a>(
 
 /// A button per option of a permission request, each sending what `answer` makes of its
 /// option: filled for an option that allows, outlined for one that rejects. While Partitur is
-/// `checking` the paths the request names, the options that allow take no press, and a muted
-/// note at the end of the row says why; the ones that reject still answer.
+/// `checking` the request (resolving the paths it names or judging its command), the options
+/// that allow take no press, and a muted note at the end of the row, the text `checking`,
+/// says why; the ones that reject still answer.
 pub(super) fn option_buttons<'a>(
     options: &[PermissionOption],
-    checking: bool,
+    checking: Option<&'static str>,
     answer: impl Fn(PermissionOptionId) -> Message,
 ) -> Element<'a, Message> {
     let buttons = options.iter().map(|option| {
         let choice = button(text(option.name.clone())).padding([7, 14]);
         match option.kind {
             PermissionKind::AllowOnce | PermissionKind::AllowAlways => choice
-                .on_press_maybe((!checking).then(|| answer(option.id.clone())))
+                .on_press_maybe(checking.is_none().then(|| answer(option.id.clone())))
                 .style(style::primary_button)
                 .boxed(),
             PermissionKind::RejectOnce | PermissionKind::RejectAlways => choice
@@ -1118,12 +1125,7 @@ pub(super) fn option_buttons<'a>(
                 .boxed(),
         }
     });
-    let note = checking.then(|| {
-        text(CHECKING_PATHS)
-            .size(theme::SMALL)
-            .style(style::dim)
-            .boxed()
-    });
+    let note = checking.map(|note| text(note).size(theme::SMALL).style(style::dim).boxed());
     Row::with_children(buttons.chain(note))
         .spacing(8)
         .align_y(Alignment::Center)
@@ -1132,6 +1134,10 @@ pub(super) fn option_buttons<'a>(
 
 /// What a permission card says while Partitur resolves the paths its request names.
 const CHECKING_PATHS: &str = "checking paths…";
+
+/// What a permission card says while a hidden checker session judges the command its request
+/// names.
+const CHECKING_COMMAND: &str = "checking command…";
 
 /// How a permission request was settled: `answered` and the name of the option chosen
 /// (its id when the request does not name it), or `cancelled`.

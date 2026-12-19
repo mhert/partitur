@@ -147,6 +147,10 @@ pub enum Neighbour {
 /// How often the current time the activity column tells from is brought up to date.
 const TICK: Duration = Duration::from_secs(30);
 
+/// How often the application ticks while a check of an orchestrator's command is pending, so
+/// that a check that takes too long times out within a second of its limit.
+const CHECK_TICK: Duration = Duration::from_secs(1);
+
 /// How often, while a copy button reads `Copied`, the Session tab checks whether that is over.
 const COPY_FADE_TICK: Duration = Duration::from_millis(250);
 
@@ -1136,7 +1140,8 @@ fn covered<'a, 't>(
 /// Shift+Tab selects the tab before; Alt+↑ and Alt+↓ open the session above or below; the
 /// bare keys Tab, the arrows, Enter, Escape, N, A, D, G, F2 and 1 to 6 go to whoever answers
 /// to them), the files dropped on the window, the desktop's changes between light and dark,
-/// the window's changes of its scale factor and of its focus, a tick every 30 seconds and,
+/// the window's changes of its scale factor and of its focus, a tick every 30 seconds (every
+/// second while a check of an orchestrator's command is pending) and,
 /// while a prompt draft is unsaved, a tick every [`DRAFT_TICK`](session_view::DRAFT_TICK)
 /// that saves it once it has been quiet. When the toolbar draws the window's buttons, every
 /// resize of the window asks again whether it is maximized.
@@ -1154,6 +1159,9 @@ pub fn subscription(state: &State) -> Subscription<Message> {
             time::every(session_view::DRAFT_TICK)
                 .map(|now| Message::Session(SessionMessage::DraftTick(now))),
         );
+    }
+    if state.app.checks_pending() {
+        subscriptions.push(time::every(CHECK_TICK).map(|_| Message::Tick));
     }
     if state.chrome.controls {
         subscriptions.push(window::resize_events().map(|_| Message::Resized));

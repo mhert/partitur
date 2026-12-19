@@ -391,6 +391,40 @@ fn orchestrated_with_count(
     backends: (Vec<BackendInfo>, BackendId),
     count: usize,
 ) -> Orchestrated {
+    orchestrated_with_settings(prompt, review, backends, count, GlobalSettings::default())
+}
+
+/// As [`orchestrated`], with `command_check_model` set to `claude/haiku`, so an orchestrator's
+/// command its allowlist does not pass is held for a hidden checker session.
+pub(crate) fn orchestrated_checking_commands() -> Orchestrated {
+    let mut layer = partitur_core::SettingsLayer::default();
+    layer
+        .set(
+            partitur_core::Level::Global,
+            "command_check_model",
+            "claude/haiku",
+        )
+        .unwrap();
+    orchestrated_with_settings(
+        None,
+        ReviewMode::None,
+        single_claude(),
+        1,
+        GlobalSettings {
+            layer,
+            ..GlobalSettings::default()
+        },
+    )
+}
+
+/// As [`orchestrated_with_count`], over the `settings` the application loads with.
+fn orchestrated_with_settings(
+    prompt: Option<&str>,
+    review: ReviewMode,
+    backends: (Vec<BackendInfo>, BackendId),
+    count: usize,
+    settings: GlobalSettings,
+) -> Orchestrated {
     let dir = temp_dir();
     for name in ["api", "web"] {
         std::fs::create_dir_all(dir.path().join(name).join(".git")).unwrap();
@@ -410,7 +444,7 @@ fn orchestrated_with_count(
         Box::new(files.clone()),
         backends,
         default,
-        GlobalSettings::default(),
+        settings,
         Box::new(partitur_core::testing::FixedClock::default()),
     )
     .unwrap();

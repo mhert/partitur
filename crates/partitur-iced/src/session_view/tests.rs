@@ -4875,6 +4875,124 @@ fn a_permission_whose_paths_are_being_checked_cannot_be_allowed_yet() {
 }
 
 #[test]
+fn a_command_being_checked_cannot_be_allowed_yet() {
+    for mode in [iced::theme::Mode::Light, iced::theme::Mode::Dark] {
+        let crate::test_support::Orchestrated {
+            mut state,
+            orchestrator,
+            backend,
+            ..
+        } = crate::test_support::orchestrated_checking_commands();
+        state.mode = mode;
+        state.tab = Tab::Session;
+        let request = TranscriptRecord::PermissionRequested {
+            id: PermissionId(1),
+            tool_call_id: ToolCallId::new("t-9"),
+            title: "Run cargo test".into(),
+            kind: ToolKind::Execute,
+            options: vec![
+                PermissionOption {
+                    id: PermissionOptionId::new("allow"),
+                    name: "Allow once".into(),
+                    kind: PermissionKind::AllowOnce,
+                },
+                PermissionOption {
+                    id: PermissionOptionId::new("reject"),
+                    name: "Reject".into(),
+                    kind: PermissionKind::RejectOnce,
+                },
+            ],
+            name: None,
+            locations: Vec::new(),
+            partitur_tool: false,
+            command: Some("cargo test".into()),
+        };
+        feed(&mut state, &orchestrator, request);
+
+        let mut ui = simulator(view(&state));
+        ui.find("checking command…").unwrap();
+        assert!(ui.find("checking paths…").is_err(), "{mode:?}");
+        ui.click("Allow once").unwrap();
+        let pressed: Vec<Message> = ui.into_messages().collect();
+        assert!(
+            !pressed.iter().any(|message| matches!(
+                message,
+                Message::Session(SessionMessage::AnswerPermission(..))
+            )),
+            "{mode:?}: {pressed:?}"
+        );
+
+        // Rejecting still answers, and settles the check.
+        let mut ui = simulator(view(&state));
+        ui.click("Reject").unwrap();
+        let messages: Vec<Message> = ui.into_messages().collect();
+        apply(&mut state, messages);
+        assert_eq!(
+            backend
+                .calls()
+                .iter()
+                .filter(|call| matches!(
+                    call,
+                    Call::RespondPermission { session, permission, option }
+                        if session == &orchestrator
+                            && *permission == PermissionId(1)
+                            && option == &Some(PermissionOptionId::new("reject"))
+                ))
+                .count(),
+            1,
+            "{mode:?}"
+        );
+        let mut ui = simulator(view(&state));
+        assert!(ui.find("checking command…").is_err(), "{mode:?}");
+    }
+}
+
+#[test]
+fn the_check_tick_runs_only_while_a_check_is_pending() {
+    let crate::test_support::Orchestrated {
+        mut state,
+        orchestrator,
+        ..
+    } = crate::test_support::orchestrated_checking_commands();
+    let idle = crate::app::subscription(&state);
+    assert!(!state.app.checks_pending());
+    feed(
+        &mut state,
+        &orchestrator,
+        TranscriptRecord::PermissionRequested {
+            id: PermissionId(1),
+            tool_call_id: ToolCallId::new("t-9"),
+            title: "Run cargo test".into(),
+            kind: ToolKind::Execute,
+            options: vec![PermissionOption {
+                id: PermissionOptionId::new("reject"),
+                name: "Reject".into(),
+                kind: PermissionKind::RejectOnce,
+            }],
+            name: None,
+            locations: Vec::new(),
+            partitur_tool: false,
+            command: Some("cargo test".into()),
+        },
+    );
+    assert!(state.app.checks_pending());
+    let checking = crate::app::subscription(&state);
+    assert_eq!(
+        iced::advanced::subscription::into_recipes(checking).len(),
+        iced::advanced::subscription::into_recipes(idle).len() + 1
+    );
+    apply(
+        &mut state,
+        vec![session(SessionMessage::AnswerPermission(
+            PermissionId(1),
+            Some(PermissionOptionId::new("reject")),
+        ))],
+    );
+    // The checker's cancelled turn has not ended yet, so the clock still matters: the tick
+    // stops only once core says nothing waits, which its own tests cover.
+}
+
+#[test]
 fn sending_gives_the_prompt_the_focus_again() {
     let mut fixture = fixture(Vec::new());
     apply(
