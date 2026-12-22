@@ -833,7 +833,7 @@ mod tests {
     #[test]
     fn a_click_on_the_backdrop_closes_the_panel_and_one_on_the_card_does_not() {
         let (mut fixture, _other, _dir) = open_panel();
-        apply(&mut fixture.state, [JumpMessage::Query("zq".into())]);
+        apply(&mut fixture.state, [JumpMessage::Query("%%".into())]);
 
         let mut ui = simulator(window(&fixture.state));
         ui.click("No session matches").unwrap();
@@ -892,8 +892,9 @@ mod tests {
     fn a_query_nothing_matches_says_so() {
         let (mut fixture, _other, _dir) = open_panel();
 
-        // Too short to search the conversations, so nothing is pending.
-        apply(&mut fixture.state, [JumpMessage::Query("zq".into())]);
+        // Too short to search the conversations, so nothing is pending, and no title, project
+        // folder (a temporary one, named with letters and digits) or repository holds a `%`.
+        apply(&mut fixture.state, [JumpMessage::Query("%%".into())]);
 
         let mut ui = simulator(window(&fixture.state));
         ui.find("No session matches").unwrap();
