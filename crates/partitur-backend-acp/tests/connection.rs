@@ -3505,7 +3505,7 @@ fn claude_opens_a_checker_with_no_tools_in_an_empty_folder() {
             .iter()
             .find_map(|line| line.strip_prefix("cwd "))
             .expect("the folder is logged");
-        assert!(folder.ends_with("/work"), "{folder}");
+        assert!(Path::new(folder).ends_with("work"), "{folder}");
         assert_ne!(Path::new(folder), cwd());
     }
 }
