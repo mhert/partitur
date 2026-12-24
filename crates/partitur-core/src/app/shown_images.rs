@@ -22,7 +22,7 @@ use super::files_ask::FilesAsk;
 use super::ids::{FilesOwner, Ids};
 use crate::drawing::{KeptImage, ToShow};
 use crate::files::{FilesAnswer, FilesQuery, FilesRequestId};
-use crate::ids::SessionId;
+use crate::ids::{ProjectId, SessionId};
 use crate::session::Session;
 use crate::tool_call::{ToolAnswer, ToolReply};
 
@@ -35,6 +35,8 @@ const NO_ANSWER: &str = "the file system gave no answer";
 /// A `show_image` call waiting for the copy of its picture.
 #[derive(Debug)]
 struct PendingImage {
+    /// The project the session belongs to.
+    project: ProjectId,
     /// The session that called the tool.
     session: SessionId,
     /// The picture file, as an absolute path.
@@ -56,8 +58,11 @@ pub(super) enum ImageEffect {
         answer: ToolAnswer,
     },
     /// Record `image` in the transcript of `session`, show its copy and answer the call
-    /// through `to`; a session deleted meanwhile is told so.
+    /// through `to`; a session deleted meanwhile is told so, and its data, which the copy is
+    /// part of, is deleted again.
     Record {
+        /// The project the session belongs to, or belonged to.
+        project: ProjectId,
         /// The session that showed the picture.
         session: SessionId,
         /// The picture as the transcript keeps it.
@@ -104,6 +109,7 @@ impl ShownImages {
         self.pending.insert(
             request,
             PendingImage {
+                project: session.project.clone(),
                 session: session.id.clone(),
                 path,
                 dir,
@@ -125,6 +131,7 @@ impl ShownImages {
         let refusal = match answers.into_iter().next() {
             Some(Ok(FilesAnswer::ImageKept(copy))) => {
                 return Some(ImageEffect::Record {
+                    project: pending.project,
                     session: pending.session,
                     shown: ToShow::Image(pending.dir.join(&copy)),
                     image: KeptImage {

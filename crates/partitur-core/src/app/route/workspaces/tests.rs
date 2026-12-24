@@ -137,7 +137,7 @@ fn session(project: &Project, title: &str, repository: &str, workspace: Workspac
         pending_settings: None,
         review_note: false,
         unread: false,
-        show_waiting: false,
+        shown_waiting: Vec::new(),
         review: crate::ReviewMode::None,
         review_state: None,
         resolved_cwd: None,

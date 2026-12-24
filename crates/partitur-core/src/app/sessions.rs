@@ -27,9 +27,10 @@
 //! thoughts, other tool calls, plans and notices, and what Partitur records itself, do not
 //! count. The selected session never becomes unread, whichever tab is up. Children and
 //! orchestrators follow the same rule, and the flag is kept on the stored [`Session`], so it
-//! survives a restart. What the agent showed then also waits to be shown, which a mark of its
-//! own on the session keeps ([`Sessions::shown_unseen`]) until the app shows it
-//! ([`Sessions::take_show_waiting`]).
+//! survives a restart. What the agent showed then also waits to be shown: its marks are kept on
+//! the session ([`Sessions::shown_unseen`]) until the app shows the newest
+//! ([`Sessions::shown_at_last`]) or the agent shows something while the session is selected
+//! ([`Sessions::nothing_waits`]).
 //!
 //! Two functions change one session's record, inside [`Sessions::update`], and answer whether
 //! it changed, so the caller saves only then: [`resolve_into`], the folder git resolved the
@@ -40,6 +41,7 @@ use std::path::{Path, PathBuf};
 
 use crate::archive::Archived;
 use crate::child_settings::ChildSettings;
+use crate::drawing::ShownMark;
 use crate::files::ProjectListing;
 use crate::history_marks::HistoryMarks;
 use crate::ids::{ProjectId, SessionId};
@@ -428,24 +430,48 @@ impl Sessions {
         .is_some_and(|(_, changed)| changed)
     }
 
-    /// Notes that `session` showed something the user did not see: it is unread, and what it
-    /// showed waits. Returns the project whose session list has to be saved, `None` when both
-    /// were so already or for an unknown session.
-    pub(super) fn shown_unseen(&mut self, session: &SessionId) -> Option<ProjectId> {
+    /// Notes that `session` showed what `mark` names and the user did not see it: the session is
+    /// unread, and this waits as the newest, whether or not it waited before. Returns the
+    /// project whose session list has to be saved, `None` when all was so already or for an
+    /// unknown session.
+    pub(super) fn shown_unseen(
+        &mut self,
+        session: &SessionId,
+        mark: ShownMark,
+    ) -> Option<ProjectId> {
         self.update(session, |stored| {
-            let known = stored.unread && stored.show_waiting;
+            let known = stored.unread && stored.shown_waiting.last() == Some(&mark);
             stored.unread = true;
-            stored.show_waiting = true;
+            stored.shown_waiting.retain(|waiting| *waiting != mark);
+            stored.shown_waiting.push(mark);
             !known
         })
         .and_then(|(project, changed)| changed.then_some(project))
     }
 
+    /// Notes that the user now sees what `mark` names, which `session` showed: neither it nor
+    /// anything older waits any longer. Returns the project whose session list has to be saved,
+    /// `None` when it did not wait or for an unknown session.
+    pub(super) fn shown_at_last(
+        &mut self,
+        session: &SessionId,
+        mark: &ShownMark,
+    ) -> Option<ProjectId> {
+        self.update(session, |stored| {
+            let waiting = &mut stored.shown_waiting;
+            let seen = waiting.iter().position(|one| one == mark);
+            seen.map(|at| waiting.drain(..=at).count()).is_some()
+        })
+        .and_then(|(project, waited)| waited.then_some(project))
+    }
+
     /// Notes that nothing `session` showed waits any longer. Returns the project whose session
     /// list has to be saved, `None` when nothing waited or for an unknown session.
-    pub(super) fn take_show_waiting(&mut self, session: &SessionId) -> Option<ProjectId> {
-        self.update(session, |stored| std::mem::take(&mut stored.show_waiting))
-            .and_then(|(project, waited)| waited.then_some(project))
+    pub(super) fn nothing_waits(&mut self, session: &SessionId) -> Option<ProjectId> {
+        self.update(session, |stored| {
+            !std::mem::take(&mut stored.shown_waiting).is_empty()
+        })
+        .and_then(|(project, waited)| waited.then_some(project))
     }
 
     /// Holds `sessions` instead of every session held, in their order.

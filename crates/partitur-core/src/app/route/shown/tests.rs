@@ -456,11 +456,15 @@ fn a_session_deleted_meanwhile_is_told_so() {
     fixture.files.add_file("/work/shot.png", "pixels");
     let reply = show_image(&mut fixture, &session, "/work/shot.png");
 
-    fixture.app.delete(session, &[]).unwrap();
+    fixture.app.delete(session.clone(), &[]).unwrap();
+    let deleted = (project, session);
     answer_files(&mut fixture);
 
     assert_eq!(reply.answers(), [Err("the session was deleted".to_owned())]);
     assert_eq!(fixture.app.take_shown(), None);
+    // The copy arrived in the folder after the first deletion, so the folder goes again.
+    let deletions = fixture.store.deletions();
+    assert_eq!(deletions, [deleted.clone(), deleted]);
 }
 
 #[test]
@@ -525,8 +529,8 @@ fn drawn(markup: &str) -> ToShow {
 fn waits(fixture: &Fixture, session: &SessionId) -> bool {
     let held = fixture.app.session(session).unwrap();
     let stored = saved(&fixture.store, &held.project, session);
-    assert_eq!(stored.show_waiting, held.show_waiting);
-    held.show_waiting
+    assert_eq!(stored.shown_waiting, held.shown_waiting);
+    !held.shown_waiting.is_empty()
 }
 
 /// A family whose orchestrator is selected and whose child drew `<svg/>` meanwhile, after a
@@ -679,21 +683,103 @@ fn an_image_finished_after_the_session_was_opened_is_shown_once() {
     assert!(!waits(&fixture, &child));
 }
 
+/// A family whose child drew `<svg id='seen'/>` while the user looked at it; its orchestrator is
+/// selected since.
+fn with_a_seen_drawing() -> Family {
+    let mut family = family();
+    let fixture = &mut family.fixture;
+    select(&mut fixture.app, &fixture.store, family.child.clone());
+    draw(fixture, &family.child, "<svg id='seen'/>");
+    assert_eq!(fixture.app.take_shown(), Some(drawn("<svg id='seen'/>")));
+    select(&mut fixture.app, &fixture.store, family.parent.clone());
+    family
+}
+
 #[test]
-fn a_mark_without_anything_to_show_is_cleared() {
+fn a_drawing_nobody_can_read_reopens_nothing_already_seen() {
+    let Family {
+        mut fixture, child, ..
+    } = with_a_seen_drawing();
+    tool_call(&mut fixture, &child, "not json");
+    show(&mut fixture, &child, drawing(DrawingKind::Svg, "<svg/>")).unwrap();
+
+    select(&mut fixture.app, &fixture.store, child.clone());
+
+    assert_eq!(fixture.app.take_shown(), None);
+}
+
+#[test]
+fn a_drawing_nobody_can_read_leaves_the_one_before_it_to_open() {
     let Family {
         mut fixture,
         parent,
         child,
         ..
-    } = family();
-    select(&mut fixture.app, &fixture.store, parent);
-    tool_call(&mut fixture, &child, "not json");
+    } = with_a_seen_drawing();
+    draw(&mut fixture, &child, "<svg id='unseen'/>");
     show(&mut fixture, &child, drawing(DrawingKind::Svg, "<svg/>")).unwrap();
-    assert!(waits(&fixture, &child));
 
     select(&mut fixture.app, &fixture.store, child.clone());
+    assert_eq!(fixture.app.take_shown(), Some(drawn("<svg id='unseen'/>")));
+
+    select(&mut fixture.app, &fixture.store, parent);
+    select(&mut fixture.app, &fixture.store, child);
+    assert_eq!(fixture.app.take_shown(), None);
+}
+
+#[test]
+fn a_drawing_reported_only_after_its_session_was_opened_opens_then() {
+    let Family {
+        mut fixture, child, ..
+    } = with_a_seen_drawing();
+    show(&mut fixture, &child, drawing(DrawingKind::Svg, "<svg/>")).unwrap();
+    select(&mut fixture.app, &fixture.store, child.clone());
+    assert_eq!(fixture.app.take_shown(), None);
+    assert!(waits(&fixture, &child));
+
+    tool_call(&mut fixture, &child, r#"{"svg":"<svg/>"}"#);
+
+    assert_eq!(fixture.app.take_shown(), Some(drawn("<svg/>")));
+    assert!(!waits(&fixture, &child));
+}
+
+#[test]
+fn a_drawing_made_while_the_history_loads_opens_once() {
+    let Family {
+        mut fixture, child, ..
+    } = with_a_seen_drawing();
+    draw(&mut fixture, &child, "<svg id='unseen'/>");
+    fixture.app.unload(&child);
+    fixture.app.select_session(child.clone()).unwrap();
+
+    draw(&mut fixture, &child, "<svg id='new'/>");
+    assert_eq!(fixture.app.take_shown(), Some(drawn("<svg id='new'/>")));
+    settle_store(&mut fixture);
 
     assert_eq!(fixture.app.take_shown(), None);
     assert!(!waits(&fixture, &child));
+}
+
+#[test]
+fn of_two_calls_reported_out_of_order_the_newer_call_opens() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = with_a_seen_drawing();
+    for markup in ["<svg id='1'/>", "<svg id='2'/>"] {
+        show(&mut fixture, &child, drawing(DrawingKind::Svg, markup)).unwrap();
+    }
+    for markup in ["<svg id='2'/>", "<svg id='1'/>"] {
+        let input = serde_json::json!({ "svg": markup }).to_string();
+        tool_call(&mut fixture, &child, &input);
+    }
+
+    select(&mut fixture.app, &fixture.store, child.clone());
+    assert_eq!(fixture.app.take_shown(), Some(drawn("<svg id='2'/>")));
+
+    select(&mut fixture.app, &fixture.store, parent);
+    select(&mut fixture.app, &fixture.store, child);
+    assert_eq!(fixture.app.take_shown(), None);
 }

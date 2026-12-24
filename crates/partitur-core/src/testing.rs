@@ -411,6 +411,8 @@ struct Memory {
     held: Option<VecDeque<StoreCommand>>,
     /// What the queued commands reported, for [`MemoryStore::take_events`].
     events: Vec<StoreEvent>,
+    /// The sessions whose data was deleted, with their projects, in order.
+    deletions: Vec<(ProjectId, SessionId)>,
 }
 
 /// A [`Store`] that keeps everything in memory.
@@ -450,6 +452,11 @@ impl MemoryStore {
         for command in held.unwrap_or_default() {
             self.carry_out(&command);
         }
+    }
+
+    /// Every deletion of a session's data carried out so far, in order, with its project.
+    pub fn deletions(&self) -> Vec<(ProjectId, SessionId)> {
+        locked(&self.state).deletions.clone()
     }
 
     /// How many queued commands are held.
@@ -756,7 +763,9 @@ impl Store for MemoryStore {
             return Err(simulated_failure(format!("memory/{session}.jsonl")));
         }
         state.drafts.remove(&session);
-        state.updates.remove(&(project, session));
+        let deleted = (project, session);
+        state.updates.remove(&deleted);
+        state.deletions.push(deleted);
         Ok(())
     }
 
@@ -1830,7 +1839,7 @@ mod tests {
             pending_settings: None,
             review_note: false,
             unread: false,
-            show_waiting: false,
+            shown_waiting: Vec::new(),
             review: crate::ReviewMode::None,
             review_state: None,
             resolved_cwd: None,

@@ -8,7 +8,8 @@
 //!
 //! An agent also shows picture files, with `show_image`. Such a file is a [`KeptImage`]: where
 //! it was, and the copy of it in the session's attachment folder that is shown. [`ToShow`] is
-//! either of the two, as the viewer is handed it.
+//! either of the two, as the viewer is handed it, and a [`ShownMark`] names one, so a session can
+//! keep which of them the user has not seen without keeping the thing itself.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -97,6 +98,38 @@ pub enum ToShow {
     Image(PathBuf),
 }
 
+/// Names a [`ToShow`]: equal for the same document or the same kept copy, so what the transcript
+/// holds can be told to be what a tool call showed. A document is named by its kind and a
+/// fingerprint of its markup, a picture by the file name of its copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownMark(String);
+
+impl ToShow {
+    /// The mark that names this, the same in every run and version of Partitur.
+    #[must_use]
+    pub fn mark(&self) -> ShownMark {
+        ShownMark(match self {
+            Self::Drawing(drawing) => format!(
+                "{}:{:016x}",
+                drawing.kind.argument(),
+                fingerprint(&drawing.markup)
+            ),
+            Self::Image(copy) => format!(
+                "image:{}",
+                copy.file_name().unwrap_or_default().to_string_lossy()
+            ),
+        })
+    }
+}
+
+/// The 64-bit FNV-1a hash of `text`. It is written out here because it is stored, and the
+/// standard library's hashes may change from one release to the next.
+fn fingerprint(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 impl Drawing {
     /// The drawing a tool call carries: `title` must name the `show_svg` or `show_html` tool of
     /// Partitur's server, and `raw_input` must be a JSON object whose markup argument is a
@@ -156,6 +189,31 @@ mod tests {
         assert_eq!(
             Drawing::from_call("show_svg", Some(r#"{"svg":"<svg/>"}"#)),
             None
+        );
+    }
+
+    #[test]
+    fn a_mark_names_a_document_by_kind_and_content_and_a_picture_by_its_copy() {
+        let named = |mark: &str| ShownMark(mark.to_owned());
+        let drawing = |kind, markup: &str| {
+            ToShow::Drawing(Drawing {
+                kind,
+                markup: markup.into(),
+            })
+        };
+
+        // The published FNV-1a values of "a" and "foobar".
+        assert_eq!(
+            drawing(DrawingKind::Svg, "a").mark(),
+            named("svg:af63dc4c8601ec8c")
+        );
+        assert_eq!(
+            drawing(DrawingKind::Html, "foobar").mark(),
+            named("html:85944171f73967e8")
+        );
+        assert_eq!(
+            ToShow::Image("/data/attachments/1-shot.png".into()).mark(),
+            named("image:1-shot.png")
         );
     }
 

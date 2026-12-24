@@ -3367,7 +3367,9 @@ impl App {
     /// transcript when that is loaded, without waiting for the store; an unloaded transcript
     /// picks it up from the store when it is loaded, and one that is loading keeps it aside
     /// for after the load, which does not see it. A record the store then fails to write
-    /// stays in the transcript, and the failure arrives as a [`StoreEvent::Failed`].
+    /// stays in the transcript, and the failure arrives as a [`StoreEvent::Failed`]. A tool call
+    /// may be the report of a drawing that waits, which opens then
+    /// ([`show_what_waits`](Self::show_what_waits)).
     ///
     /// # Errors
     ///
@@ -3380,6 +3382,12 @@ impl App {
         let project = self.session(session)?.project.clone();
         self.append(&project, session.clone(), record.clone());
         self.transcripts.record(session, record);
+        if matches!(
+            record,
+            TranscriptRecord::ToolCall { .. } | TranscriptRecord::ToolCallUpdate { .. }
+        ) {
+            self.show_what_waits();
+        }
         Ok(())
     }
 

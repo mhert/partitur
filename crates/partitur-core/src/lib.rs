@@ -83,8 +83,8 @@ pub use config_file::{
 };
 pub use configure_draft::ConfigureDraft;
 pub use drawing::{
-    Drawing, DrawingKind, EMPTY, KEPT, KeptImage, MAX_DRAWING_BYTES, PAGE_POLICY, SHOWN, TOO_LARGE,
-    ToShow,
+    Drawing, DrawingKind, EMPTY, KEPT, KeptImage, MAX_DRAWING_BYTES, PAGE_POLICY, SHOWN, ShownMark,
+    TOO_LARGE, ToShow,
 };
 pub use file_opener::{FileOpener, FileOpenerError};
 pub use files::{

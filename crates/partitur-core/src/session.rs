@@ -36,9 +36,9 @@
 //! none.
 //!
 //! A session also keeps whether an agent message arrived, or its agent showed something, since
-//! the user last showed it, stored as `unread` only while it is true. Whether something its
-//! agent showed still waits for the user to open the session is stored after it, last, as
-//! `show_waiting`, only while it is true too.
+//! the user last showed it, stored as `unread` only while it is true. What its agent showed that
+//! still waits for the user to open the session is stored after it, last, as `shown_waiting`,
+//! only while there is any.
 
 use std::path::{Path, PathBuf};
 
@@ -47,6 +47,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::archive::Archived;
 use crate::child_settings::ChildSettings;
+use crate::drawing::ShownMark;
 use crate::history_marks::HistoryMarks;
 use crate::review::{ReviewMode, ReviewState};
 
@@ -590,9 +591,10 @@ pub struct Session {
     /// Whether an agent message arrived, or the agent showed something, since the user last
     /// showed the session; `false` in sessions saved before it was kept.
     pub unread: bool,
-    /// Whether the agent showed something while the user looked at another session, which
-    /// opens once the user opens this one; `false` in sessions saved before it was kept.
-    pub show_waiting: bool,
+    /// What the agent showed while the user looked at another session, oldest first; the newest
+    /// the transcript holds opens once the user opens this one. Empty in sessions saved before
+    /// it was kept.
+    pub shown_waiting: Vec<ShownMark>,
 }
 
 /// A branch, and maybe a worktree, the session's agent reported it made or switched to, as
@@ -692,7 +694,7 @@ impl Session {
             pending_settings: None,
             review_note: false,
             unread: false,
-            show_waiting: false,
+            shown_waiting: Vec::new(),
             review: choices.review,
             review_state: None,
             resolved_cwd: None,
@@ -761,7 +763,7 @@ pub(crate) struct SessionStart {
 }
 
 /// How a [`Session`] is stored: today's fields in v0.4.0's shape, with `role` and then
-/// `history` added after them, and `unread` and `show_waiting` last.
+/// `history` added after them, and `unread` and `shown_waiting` last.
 ///
 /// Reading takes `role` when it is there, so it wins over `orchestrator` and `parent` should a
 /// hand edit make them disagree; v0.4.0 rewrites a session without `role`, so its own writes
@@ -837,8 +839,8 @@ struct SessionWire {
     review_note: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unread: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    show_waiting: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shown_waiting: Vec<ShownMark>,
 }
 
 impl From<SessionWire> for Session {
@@ -885,7 +887,7 @@ impl From<SessionWire> for Session {
             pending_settings: wire.pending_settings,
             review_note: wire.review_note,
             unread: wire.unread,
-            show_waiting: wire.show_waiting,
+            shown_waiting: wire.shown_waiting,
         }
     }
 }
@@ -929,7 +931,7 @@ impl From<Session> for SessionWire {
             pending_settings: session.pending_settings,
             review_note: session.review_note,
             unread: session.unread,
-            show_waiting: session.show_waiting,
+            shown_waiting: session.shown_waiting,
         }
     }
 }
@@ -1029,6 +1031,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::drawing::ToShow;
     use crate::ids::{BackendId, ProjectId, SessionId};
     use crate::workflow::superpowers_v7::{Event, PLAN};
     use crate::workflow::{self, GateKind, WorkflowEvent};
@@ -1178,19 +1181,19 @@ mod tests {
     #[test]
     fn a_session_with_something_to_show_round_trips() {
         let mut session: Session = serde_json::from_str(V0_4_0_SESSION).unwrap();
-        assert!(!session.show_waiting);
+        assert_eq!(session.shown_waiting, []);
         assert!(
             !serde_json::to_string(&session)
                 .unwrap()
-                .contains("show_waiting")
+                .contains("shown_waiting")
         );
 
         session.unread = true;
-        session.show_waiting = true;
+        session.shown_waiting = vec![ToShow::Image("/a/1-shot.png".into()).mark()];
         let json = serde_json::to_string(&session).unwrap();
 
         assert!(
-            json.ends_with(",\"unread\":true,\"show_waiting\":true}"),
+            json.ends_with(",\"unread\":true,\"shown_waiting\":[\"image:1-shot.png\"]}"),
             "{json}"
         );
         assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
@@ -2017,7 +2020,7 @@ mod tests {
             pending_settings: None,
             review_note: false,
             unread: false,
-            show_waiting: false,
+            shown_waiting: Vec::new(),
             resolved_cwd: None,
             reported: Vec::new(),
             history: None,
@@ -2105,7 +2108,7 @@ mod tests {
                 pending_settings: None,
                 review_note: false,
                 unread: false,
-                show_waiting: false,
+                shown_waiting: Vec::new(),
                 review: ReviewMode::AtEnd,
                 review_state: None,
                 resolved_cwd: None,

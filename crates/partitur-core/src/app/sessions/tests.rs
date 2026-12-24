@@ -3,6 +3,7 @@
 use super::*;
 use crate::app::test_support::{project_dir, stored_session};
 use crate::backend::{StopReason, ToolKind, ToolStatus};
+use crate::drawing::{ShownMark, ToShow};
 use crate::ids::ToolCallId;
 use crate::project::Project;
 use crate::session::Role;
@@ -501,26 +502,64 @@ fn an_answer_leaves_the_selected_session_read() {
     assert!(!unread(&sessions, &shown));
 }
 
+/// The mark of the picture whose copy is `name`.
+fn mark(name: &str) -> ShownMark {
+    ToShow::Image(name.into()).mark()
+}
+
 #[test]
-fn something_shown_unseen_is_saved_once_and_taken_once() {
+fn something_shown_unseen_is_saved_once() {
     let (mut sessions, _, other) = shown_and_other();
     let project = sessions.get(&other).unwrap().project.clone();
     // An unread session gets the mark all the same.
     sessions.agent_recorded(&other, &answer());
 
-    assert_eq!(sessions.shown_unseen(&other), Some(project.clone()));
-    assert!(sessions.get(&other).unwrap().show_waiting);
+    assert_eq!(
+        sessions.shown_unseen(&other, mark("1")),
+        Some(project.clone())
+    );
+    assert_eq!(sessions.get(&other).unwrap().shown_waiting, [mark("1")]);
     assert!(unread(&sessions, &other));
-    assert_eq!(sessions.shown_unseen(&other), None);
+    assert_eq!(sessions.shown_unseen(&other, mark("1")), None);
 
     // A session read meanwhile is unread again.
     sessions.read(&other);
-    assert_eq!(sessions.shown_unseen(&other), Some(project.clone()));
+    assert_eq!(sessions.shown_unseen(&other, mark("1")), Some(project));
     assert!(unread(&sessions, &other));
+}
 
-    assert_eq!(sessions.take_show_waiting(&other), Some(project));
-    assert!(!sessions.get(&other).unwrap().show_waiting);
-    assert_eq!(sessions.take_show_waiting(&other), None);
+#[test]
+fn what_is_shown_again_waits_once_as_the_newest() {
+    let (mut sessions, _, other) = shown_and_other();
+    for name in ["1", "2", "1"] {
+        assert!(sessions.shown_unseen(&other, mark(name)).is_some());
+    }
+
+    assert_eq!(
+        sessions.get(&other).unwrap().shown_waiting,
+        [mark("2"), mark("1")]
+    );
+}
+
+#[test]
+fn what_is_seen_waits_no_longer_nor_does_anything_older() {
+    let (mut sessions, _, other) = shown_and_other();
+    let project = sessions.get(&other).unwrap().project.clone();
+    for name in ["1", "2", "3"] {
+        sessions.shown_unseen(&other, mark(name));
+    }
+
+    assert_eq!(sessions.shown_at_last(&other, &mark("9")), None);
+    assert_eq!(sessions.get(&other).unwrap().shown_waiting.len(), 3);
+    assert_eq!(
+        sessions.shown_at_last(&other, &mark("2")),
+        Some(project.clone())
+    );
+    assert_eq!(sessions.get(&other).unwrap().shown_waiting, [mark("3")]);
+
+    assert_eq!(sessions.nothing_waits(&other), Some(project));
+    assert_eq!(sessions.get(&other).unwrap().shown_waiting, []);
+    assert_eq!(sessions.nothing_waits(&other), None);
 }
 
 #[test]

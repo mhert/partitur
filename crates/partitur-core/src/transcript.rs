@@ -10,7 +10,7 @@ use crate::backend::{
     WidgetSlot,
 };
 use crate::child_settings::ProposedSettings;
-use crate::drawing::{Drawing, KeptImage, ToShow};
+use crate::drawing::{Drawing, KeptImage, ShownMark, ToShow};
 use crate::ids::{
     PermissionId, PermissionOptionId, ProposalId, QuestionId, RepositoryId, ReviewId, SessionId,
     ToolCallId,
@@ -493,14 +493,18 @@ impl Transcript {
         self.workflow.as_ref().map_or(0, |status| status.applied)
     }
 
-    /// What the agent showed the user last, its pictures being kept in the session's
-    /// attachment folder `attachments`; `None` when it showed nothing.
+    /// The newest of the things `waiting` names, which are ordered oldest first, that the
+    /// transcript holds, its pictures being kept in the session's attachment folder
+    /// `attachments`; `None` when it holds none of them.
     #[must_use]
-    pub fn newest_shown(&self, attachments: &Path) -> Option<ToShow> {
-        self.entries
-            .iter()
-            .rev()
-            .find_map(|entry| entry.to_show(attachments))
+    pub fn newest_waiting(&self, waiting: &[ShownMark], attachments: &Path) -> Option<ToShow> {
+        waiting.iter().rev().find_map(|mark| {
+            self.entries
+                .iter()
+                .rev()
+                .filter_map(|entry| entry.to_show(attachments))
+                .find(|shown| shown.mark() == *mark)
+        })
     }
 
     /// A counter that changes with every applied update, so views can tell when to redraw.
@@ -945,9 +949,10 @@ mod tests {
         }
     }
 
-    /// What `records` showed last, their pictures being kept in `/a`.
-    fn newest(records: &[TranscriptRecord]) -> Option<ToShow> {
-        Transcript::from_updates(records).newest_shown(Path::new("/a"))
+    /// The newest of `waiting` that `records` showed, their pictures being kept in `/a`.
+    fn newest(records: &[TranscriptRecord], waiting: &[&ToShow]) -> Option<ToShow> {
+        let waiting: Vec<_> = waiting.iter().map(|shown| shown.mark()).collect();
+        Transcript::from_updates(records).newest_waiting(&waiting, Path::new("/a"))
     }
 
     #[test]
@@ -958,19 +963,28 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_shown_thing_is_found() {
-        let drawing = call_with("mcp__partitur__show_svg", Some(SVG_INPUT));
-        let picture = |n| TranscriptRecord::ImageShown(image(n));
+    fn the_newest_waiting_thing_the_transcript_holds_is_found() {
+        let drawing = ToShow::Drawing(svg("<svg/>"));
+        let picture = |n: u32| ToShow::Image(format!("/a/{n}-shot.png").into());
+        let records = [
+            TranscriptRecord::ImageShown(image(1)),
+            call_with("mcp__partitur__show_svg", Some(SVG_INPUT)),
+            TranscriptRecord::ImageShown(image(2)),
+            agent("done"),
+        ];
 
+        // The order they wait in counts, not the transcript's.
         assert_eq!(
-            newest(&[drawing.clone(), picture(1), picture(2), agent("done")]),
-            Some(ToShow::Image("/a/2-shot.png".into()))
+            newest(&records, &[&picture(2), &drawing]),
+            Some(drawing.clone())
         );
+        // One the transcript does not hold is passed over.
         assert_eq!(
-            newest(&[picture(1), drawing, agent("done")]),
-            Some(ToShow::Drawing(svg("<svg/>")))
+            newest(&records, &[&picture(1), &picture(3)]),
+            Some(picture(1))
         );
-        assert_eq!(newest(&[agent("done"), tool_call("t", "Read")]), None);
+        assert_eq!(newest(&records, &[&picture(3)]), None);
+        assert_eq!(newest(&records, &[]), None);
     }
 
     #[test]
@@ -994,7 +1008,7 @@ mod tests {
 
         let transcript = Transcript::from_updates(&failed);
         assert_eq!(transcript.entries()[0].shown_drawing(), None);
-        assert_eq!(newest(&failed), None);
+        assert_eq!(newest(&failed, &[&ToShow::Drawing(svg("<svg/>"))]), None);
     }
 
     fn permission(id: u64) -> TranscriptRecord {
