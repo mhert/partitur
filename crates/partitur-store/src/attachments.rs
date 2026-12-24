@@ -459,7 +459,8 @@ mod tests {
         );
     }
 
-    /// Opening a named pipe nobody writes to would block for good.
+    /// Opening a named pipe nobody writes to would block for good, so the refusal is awaited
+    /// for a limited time: this test then fails instead of hanging.
     #[cfg(unix)]
     #[test]
     fn a_named_pipe_is_refused_without_waiting_for_it() {
@@ -470,9 +471,15 @@ mod tests {
             .status()
             .unwrap();
         assert!(made.success());
+        let expected = format!("cannot show {}: it is not a file", pipe.display());
+        let dir = tmp.path().to_path_buf();
+        let (answer, answered) = std::sync::mpsc::channel();
+
+        std::thread::spawn(move || answer.send(refusal(&dir, &pipe)));
+
         assert_eq!(
-            refusal(tmp.path(), &pipe),
-            format!("cannot show {}: it is not a file", pipe.display())
+            answered.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(expected)
         );
     }
 
