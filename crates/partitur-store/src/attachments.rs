@@ -49,6 +49,10 @@ const PREVIEW_SIDE: u32 = 240;
 /// The largest picture file an agent may show, in bytes: 50 MB.
 const MAX_SHOWN_BYTES: u64 = 50 * 1024 * 1024;
 
+/// The most pixels a picture an agent shows may have, whatever its format: the viewer holds
+/// each in four bytes, which makes 512 MB.
+const MAX_SHOWN_PIXELS: u64 = 128 * 1024 * 1024;
+
 /// The folder in an attachment folder that pasted images are saved in.
 const PASTED_DIR: &str = "pasted";
 
@@ -183,8 +187,8 @@ fn new_copy(dir: &Path, name: &str) -> io::Result<(String, fs::File)> {
 /// # Errors
 ///
 /// Returns the reason, naming `source`, when it is not a regular file, is larger than
-/// [`MAX_SHOWN_BYTES`], is no PNG, JPEG, GIF or WebP image, cannot be read or decoded, or
-/// when the copy cannot be written. No copy is left then.
+/// [`MAX_SHOWN_BYTES`], is no PNG, JPEG, GIF or WebP image, has more than [`MAX_SHOWN_PIXELS`],
+/// cannot be read or decoded, or when the copy cannot be written. No copy is left then.
 pub(crate) fn keep_image(dir: &Path, source: &Path) -> Result<PathBuf, String> {
     let refused = |reason: &str| format!("cannot show {}: {reason}", source.display());
     let bytes = shown_bytes(source).map_err(|reason| refused(&reason))?;
@@ -235,12 +239,22 @@ fn shown_extension(source: &Path, bytes: &[u8]) -> Result<Option<&'static str>, 
         };
         return Err(format!("it is not a PNG, JPEG, GIF or WebP image{hint}"));
     };
-    // The reader's default limits refuse a picture whose pixels would not fit in memory.
-    ImageReader::with_format(Cursor::new(bytes), format)
-        .decode()
+    let reader = || ImageReader::with_format(Cursor::new(bytes), format);
+    // The size is read first: a few bytes can claim a picture that takes gigabytes to decode.
+    let size = reader()
+        .into_dimensions()
         .map_err(|error| error.to_string())?;
+    if has_too_many_pixels(size) {
+        return Err("it has more than 134 million pixels".to_owned());
+    }
+    reader().decode().map_err(|error| error.to_string())?;
     let named = ImageFormat::from_path(source).ok();
     Ok((named != Some(format)).then_some(extension))
+}
+
+/// Whether a picture of this width and height has more than [`MAX_SHOWN_PIXELS`].
+fn has_too_many_pixels((width, height): (u32, u32)) -> bool {
+    u64::from(width) * u64::from(height) > MAX_SHOWN_PIXELS
 }
 
 /// Whether the file `source` with the content `bytes` is an SVG, by its extension or its
@@ -562,7 +576,34 @@ mod tests {
         bytes.extend([2, 2, 0x4c, 0x01, 0, 0x3b]);
         fs::write(&bomb, bytes).unwrap();
         let refused = refusal(tmp.path(), &bomb);
-        assert!(refused.to_lowercase().contains("limit"), "{refused}");
+        assert!(
+            refused.ends_with("it has more than 134 million pixels"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn the_limit_is_134_million_pixels() {
+        assert!(!has_too_many_pixels((16384, 8192)));
+        assert!(has_too_many_pixels((16385, 8192)));
+        assert!(has_too_many_pixels((u32::MAX, u32::MAX)));
+    }
+
+    /// The viewer needs four bytes for each pixel, also of a picture stored with fewer.
+    #[test]
+    fn a_grey_image_is_measured_by_what_showing_it_takes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let grey = tmp.path().join("grey.png");
+        image::GrayImage::new(16385, 8192).save(&grey).unwrap();
+        assert!(fs::metadata(&grey).unwrap().len() < 1024 * 1024);
+
+        assert_eq!(
+            refusal(tmp.path(), &grey),
+            format!(
+                "cannot show {}: it has more than 134 million pixels",
+                grey.display()
+            )
+        );
     }
 
     #[test]
