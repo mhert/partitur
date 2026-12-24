@@ -501,7 +501,8 @@ impl Follows {
 ///
 /// When the Session tab comes to show a session, by a switch of tab or because another
 /// session was opened, the prompt box takes the focus, unless the session waits for a decision
-/// a bare key makes there (see [`session_view::takes_bare_keys`]).
+/// a bare key makes there (see [`session_view::takes_bare_keys`]). While the viewer covers the
+/// session it does not, and takes it when the viewer closes.
 ///
 /// While the Review tab shows, the review it shows is loaded when the tab opens, when another
 /// session is selected, when a new review can be decided and when the review shown has no load
@@ -564,21 +565,23 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
 }
 
 /// What the window shows, as far as the prompt box's focus goes: the tab, the current session
-/// and, on the Session tab, whether that session's history has loaded (a split waiting for
-/// Enter is known only then).
+/// and, on the Session tab, whether the user can type into its prompt box: its history has
+/// loaded (a split waiting for Enter is known only then) and the viewer does not cover it.
 type OnScreen = (Tab, Option<SessionId>, bool);
 
 /// What `state` shows, as [`OnScreen`] describes; the view of the transcript is built only on
 /// the Session tab.
 fn shown(state: &State) -> OnScreen {
-    let loaded =
-        state.tab == Tab::Session && state.app.session_view().is_some_and(|model| !model.loading);
-    (state.tab, state.app.current_session(), loaded)
+    let open = state.tab == Tab::Session
+        && state.viewer.is_none()
+        && state.app.session_view().is_some_and(|model| !model.loading);
+    (state.tab, state.app.current_session(), open)
 }
 
 /// Whether the prompt box takes the focus after a message that changed what the window shows
 /// from `before` to `after`: when the Session tab comes to show a session, shows another one,
-/// or its session's history has just loaded. Nothing while the history still loads.
+/// or its session's history has just loaded or the viewer over it closed. Nothing while the
+/// history still loads or the viewer is open.
 fn prompt_focus_due(before: &OnScreen, after: &OnScreen) -> bool {
     after.0 == Tab::Session
         && after.1.is_some()
@@ -3438,6 +3441,34 @@ mod tests {
         apply(&mut fixture.state, [notification_of(&child)]);
 
         assert!(shows_svg(&fixture.state, "<svg id='c'/>"));
+    }
+
+    #[test]
+    fn a_popup_that_waited_holds_the_prompts_focus_until_it_closes() {
+        let mut fixture = orchestrated();
+        let (orchestrator, child) = (fixture.orchestrator.clone(), fixture.child.clone());
+        // The popup's own work: a drawing is parsed off the loop.
+        apply(&mut fixture.state, [Message::SelectSession(child.clone())]);
+        apply(
+            &mut fixture.state,
+            [Message::SelectSession(orchestrator.clone())],
+        );
+        let focused = update(&mut fixture.state, Message::SelectSession(child.clone())).units();
+        apply(&mut fixture.state, [Message::SelectSession(orchestrator)]);
+        draw(&mut fixture.state, &child, DrawingKind::Svg, "<svg/>");
+
+        let opened = update(&mut fixture.state, Message::SelectSession(child));
+        assert!(fixture.state.viewer.is_some());
+        assert_eq!(
+            opened.units(),
+            focused,
+            "the drawing's work takes the place of the focus"
+        );
+
+        let idle = update(&mut fixture.state, Message::Tick).units();
+        let closed = update(&mut fixture.state, Message::Key(BareKey::Escape));
+        assert!(fixture.state.viewer.is_none());
+        assert_eq!(closed.units(), idle + 1, "the prompt box gets the focus");
     }
 
     #[test]

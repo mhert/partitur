@@ -449,9 +449,10 @@ ASCII art in its message.
   anywhere on the row shows it again, in an old session and after a restart too. A call that
   failed has no such row; it stays in the `tools` row.
 - Escape or a click beside what is shown closes the viewer, and so does opening another
-  session. Something new while the viewer is open replaces what it shows.
-- A picture is a PNG, JPEG, GIF or WebP file of at most 50 MB in any folder, named by its path,
-  which counts from the session's folder when it is relative. Partitur keeps a copy with the
+  session. Something new while the viewer is open replaces what it shows. Once it closes in the
+  Session tab, the prompt box has the focus.
+- A picture is a PNG, JPEG, GIF or WebP file of at most 50 MB and 134 million pixels in any
+  folder, named by its path, which counts from the session's folder when it is relative. Partitur keeps a copy with the
   session, so the picture still opens after the file changed or is gone; deleting the session
   deletes the copy. A file that is missing, too large or no such picture is refused and the
   agent is told why.
