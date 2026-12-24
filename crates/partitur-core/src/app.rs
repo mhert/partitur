@@ -1316,7 +1316,8 @@ impl App {
     /// the transcript again; selecting the session is one such thing, and queues a new load.
     /// Selecting it withdraws its desktop notification and those of its children's permission
     /// requests, and counts what it notified for as seen. Selecting it counts its agent
-    /// messages as read.
+    /// messages as read. The newest thing its agent showed while another session was selected
+    /// is queued for [`take_shown`](Self::take_shown) then, or once the transcript is loaded.
     ///
     /// # Errors
     ///
@@ -1331,6 +1332,7 @@ impl App {
         self.notices_opened(&session);
         self.sessions.select(Some(session));
         self.sync_probes();
+        self.show_what_waits();
         Ok(())
     }
 

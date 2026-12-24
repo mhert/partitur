@@ -23,10 +23,13 @@
 //! deleted, so whatever arrives for them late is refused.
 //!
 //! A session is unread when an agent message arrived for it while it was not the selected
-//! session, and stays so until it is selected. Only the agent's answer counts; its thoughts,
-//! tool calls, plans and notices, and what Partitur records itself, do not. The selected session
-//! never becomes unread, whichever tab is up. Children and orchestrators follow the same rule,
-//! and the flag is kept on the stored [`Session`], so it survives a restart.
+//! session, or its agent showed something then, and stays so until it is selected. Its
+//! thoughts, other tool calls, plans and notices, and what Partitur records itself, do not
+//! count. The selected session never becomes unread, whichever tab is up. Children and
+//! orchestrators follow the same rule, and the flag is kept on the stored [`Session`], so it
+//! survives a restart. What the agent showed then also waits to be shown, which a mark of its
+//! own on the session keeps ([`Sessions::shown_unseen`]) until the app shows it
+//! ([`Sessions::take_show_waiting`]).
 //!
 //! Two functions change one session's record, inside [`Sessions::update`], and answer whether
 //! it changed, so the caller saves only then: [`resolve_into`], the folder git resolved the
@@ -423,6 +426,26 @@ impl Sessions {
             std::mem::replace(&mut stored.unread, unread) != unread
         })
         .is_some_and(|(_, changed)| changed)
+    }
+
+    /// Notes that `session` showed something the user did not see: it is unread, and what it
+    /// showed waits. Returns the project whose session list has to be saved, `None` when both
+    /// were so already or for an unknown session.
+    pub(super) fn shown_unseen(&mut self, session: &SessionId) -> Option<ProjectId> {
+        self.update(session, |stored| {
+            let known = stored.unread && stored.show_waiting;
+            stored.unread = true;
+            stored.show_waiting = true;
+            !known
+        })
+        .and_then(|(project, changed)| changed.then_some(project))
+    }
+
+    /// Notes that nothing `session` showed waits any longer. Returns the project whose session
+    /// list has to be saved, `None` when nothing waited or for an unknown session.
+    pub(super) fn take_show_waiting(&mut self, session: &SessionId) -> Option<ProjectId> {
+        self.update(session, |stored| std::mem::take(&mut stored.show_waiting))
+            .and_then(|(project, waited)| waited.then_some(project))
     }
 
     /// Holds `sessions` instead of every session held, in their order.

@@ -9,12 +9,16 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::app::test_support::{Family, Fixture, answer_files, attached_session, family, select};
+use crate::app::test_support::{
+    Family, Fixture, answer_files, attached_session, family, fixture_with, saved, select, send,
+    settle_store,
+};
+use crate::backend::{AgentUpdate, ToolKind, ToolStatus};
 use crate::drawing::{Drawing, DrawingKind, KeptImage, MAX_DRAWING_BYTES, ToShow};
 use crate::files::{FilesEvent, FilesQuery, FilesRequestId};
-use crate::ids::SessionId;
+use crate::ids::{SessionId, ToolCallId};
 use crate::session::Scope;
-use crate::testing::RecordingReply;
+use crate::testing::{MemoryStore, RecordingReply};
 use crate::tool_call::{PartiturTool, ToolCall};
 use crate::transcript::Entry;
 
@@ -480,4 +484,216 @@ fn an_answer_nobody_waits_for_changes_nothing() {
 
     assert_eq!(fixture.app.take_shown(), None);
     assert_eq!(images(&fixture, &parent), []);
+}
+
+/// Lets `session` draw `markup` with `show_svg`: the agent reports its tool call, and the call
+/// arrives.
+fn draw(fixture: &mut Fixture, session: &SessionId, markup: &str) {
+    tool_call(
+        fixture,
+        session,
+        &serde_json::json!({ "svg": markup }).to_string(),
+    );
+    show(fixture, session, drawing(DrawingKind::Svg, markup)).unwrap();
+}
+
+/// Reports a `show_svg` call of `session` with `input`.
+fn tool_call(fixture: &mut Fixture, session: &SessionId, input: &str) {
+    send(
+        fixture,
+        session,
+        AgentUpdate::ToolCall {
+            id: ToolCallId::new(input),
+            title: "mcp__partitur__show_svg".into(),
+            kind: ToolKind::Other,
+            status: ToolStatus::Completed,
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: Some(input.into()),
+            call_result: None,
+            widget: None,
+        },
+    );
+}
+
+/// What a session that drew `markup` shows.
+fn drawn(markup: &str) -> ToShow {
+    ToShow::Drawing(drawing(DrawingKind::Svg, markup))
+}
+
+/// Whether something `session` showed waits for the user, which the store agrees on.
+fn waits(fixture: &Fixture, session: &SessionId) -> bool {
+    let held = fixture.app.session(session).unwrap();
+    let stored = saved(&fixture.store, &held.project, session);
+    assert_eq!(stored.show_waiting, held.show_waiting);
+    held.show_waiting
+}
+
+/// A family whose orchestrator is selected and whose child drew `<svg/>` meanwhile, after a
+/// restart: no transcript is loaded.
+fn restarted_with_a_drawing() -> Family {
+    let mut family = family();
+    select(
+        &mut family.fixture.app,
+        &family.fixture.store,
+        family.parent.clone(),
+    );
+    draw(&mut family.fixture, &family.child, "<svg/>");
+    let store: MemoryStore = family.fixture.store.clone();
+    family.fixture = fixture_with(store);
+    assert!(waits(&family.fixture, &family.child));
+    family
+}
+
+#[test]
+fn a_kept_drawing_marks_its_session() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, parent.clone());
+
+    draw(&mut fixture, &child, "<svg/>");
+
+    assert!(waits(&fixture, &child));
+    assert!(!waits(&fixture, &parent));
+    let project = fixture.app.session(&child).unwrap().project.clone();
+    assert!(saved(&fixture.store, &project, &child).unread);
+}
+
+#[test]
+fn opening_the_session_shows_the_newest_once() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, child.clone());
+    select(&mut fixture.app, &fixture.store, parent.clone());
+    fixture.files.add_file("/work/shot.png", "pixels");
+    draw(&mut fixture, &child, "<svg/>");
+    show_image(&mut fixture, &child, "/work/shot.png");
+    answer_files(&mut fixture);
+    let dir = fixture.app.attachment_dir(&child).unwrap();
+
+    select(&mut fixture.app, &fixture.store, child.clone());
+
+    assert_eq!(
+        fixture.app.take_shown(),
+        Some(ToShow::Image(dir.join("1-shot.png")))
+    );
+    assert!(!waits(&fixture, &child));
+
+    select(&mut fixture.app, &fixture.store, parent);
+    select(&mut fixture.app, &fixture.store, child);
+    assert_eq!(fixture.app.take_shown(), None);
+}
+
+#[test]
+fn it_waits_for_the_history_to_load() {
+    let Family {
+        mut fixture, child, ..
+    } = restarted_with_a_drawing();
+
+    fixture.app.select_session(child.clone()).unwrap();
+    assert_eq!(fixture.app.take_shown(), None);
+    assert!(waits(&fixture, &child));
+
+    settle_store(&mut fixture);
+    assert_eq!(fixture.app.take_shown(), Some(drawn("<svg/>")));
+    assert!(!waits(&fixture, &child));
+}
+
+#[test]
+fn leaving_before_the_history_loaded_keeps_the_mark() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = restarted_with_a_drawing();
+
+    fixture.app.select_session(child.clone()).unwrap();
+    fixture.app.select_session(parent).unwrap();
+    settle_store(&mut fixture);
+    assert_eq!(fixture.app.take_shown(), None);
+    assert!(waits(&fixture, &child));
+
+    fixture.app.select_session(child.clone()).unwrap();
+    assert_eq!(fixture.app.take_shown(), Some(drawn("<svg/>")));
+    assert!(!waits(&fixture, &child));
+}
+
+#[test]
+fn a_history_that_cannot_be_read_keeps_the_mark() {
+    let Family {
+        mut fixture, child, ..
+    } = restarted_with_a_drawing();
+
+    fixture.store.set_corrupt_updates_of(child.clone());
+    fixture.app.select_session(child.clone()).unwrap();
+    let errors = crate::testing::apply_store(&mut fixture.app, &fixture.store);
+
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(fixture.app.take_shown(), None);
+    assert!(waits(&fixture, &child));
+}
+
+#[test]
+fn what_was_shown_in_the_open_session_does_not_wait() {
+    let Family {
+        mut fixture,
+        parent,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, parent.clone());
+
+    draw(&mut fixture, &parent, "<svg/>");
+
+    assert!(!waits(&fixture, &parent));
+    assert!(!fixture.app.session(&parent).unwrap().unread);
+}
+
+#[test]
+fn an_image_finished_after_the_session_was_opened_is_shown_once() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, parent);
+    fixture.files.add_file("/work/shot.png", "pixels");
+    let reply = show_image(&mut fixture, &child, "/work/shot.png");
+
+    select(&mut fixture.app, &fixture.store, child.clone());
+    assert_eq!(fixture.app.take_shown(), None);
+    answer_files(&mut fixture);
+
+    assert_eq!(reply.answers(), [Ok("shown to the user".to_owned())]);
+    assert!(fixture.app.take_shown().is_some());
+    assert_eq!(fixture.app.take_shown(), None);
+    assert!(!waits(&fixture, &child));
+}
+
+#[test]
+fn a_mark_without_anything_to_show_is_cleared() {
+    let Family {
+        mut fixture,
+        parent,
+        child,
+        ..
+    } = family();
+    select(&mut fixture.app, &fixture.store, parent);
+    tool_call(&mut fixture, &child, "not json");
+    show(&mut fixture, &child, drawing(DrawingKind::Svg, "<svg/>")).unwrap();
+    assert!(waits(&fixture, &child));
+
+    select(&mut fixture.app, &fixture.store, child.clone());
+
+    assert_eq!(fixture.app.take_shown(), None);
+    assert!(!waits(&fixture, &child));
 }

@@ -3,6 +3,11 @@
 //! copy is asked of the files port. A kept picture is recorded in the transcript here and then
 //! handed to [`Drawings`] too.
 //!
+//! What a session shows while the user looks at another one waits: the session is marked, and
+//! once it is selected and its transcript is loaded, the newest thing it showed goes to
+//! [`Drawings`] and the mark is cleared. The mark is stored, so it survives a restart, a load
+//! that fails and a user who leaves before the transcript arrived.
+//!
 //! [`Drawings`]: crate::app::drawings::Drawings
 //! [`ShownImages`]: crate::app::shown_images::ShownImages
 
@@ -82,10 +87,34 @@ impl App {
     }
 
     /// Hands `shown` of `session` to [`Drawings::show`](crate::app::drawings::Drawings::show),
-    /// told whether the session is the selected one, and returns the answer to its call.
+    /// told whether the session is the selected one, and returns the answer to its call. A
+    /// session that is not is marked, for [`show_what_waits`](Self::show_what_waits).
     fn hand_over(&mut self, session: &SessionId, shown: ToShow) -> String {
         let selected = self.sessions.is_current(session);
+        if !selected && let Some(project) = self.sessions.shown_unseen(session) {
+            self.save_sessions(&project);
+        }
         self.drawings.show(shown, selected).to_owned()
+    }
+
+    /// Queues the newest thing the selected session showed when it waits for the user, and
+    /// clears the session's mark. Does nothing while the transcript is not loaded; its arrival
+    /// calls this again.
+    pub(in crate::app) fn show_what_waits(&mut self) {
+        if let Some(shown) = self.take_what_waits() {
+            self.drawings.show(shown, true);
+        }
+    }
+
+    /// The newest thing the selected session showed, when it waits for the user and the
+    /// transcript is loaded; it waits no longer then, which is saved.
+    fn take_what_waits(&mut self) -> Option<ToShow> {
+        let session = self.sessions.current()?.clone();
+        let dir = self.attachment_dir(&session).ok()?;
+        let newest = self.transcript(&session)?.newest_shown(&dir);
+        let project = self.sessions.take_show_waiting(&session)?;
+        self.save_sessions(&project);
+        newest
     }
 }
 

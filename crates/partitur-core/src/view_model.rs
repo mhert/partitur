@@ -11,8 +11,8 @@
 //! wait for the user are part of the orchestrator's session view, so the user can answer
 //! them there.
 //!
-//! A session node says whether the session is unread: its agent sent a message since the user
-//! last showed the session.
+//! A session node says whether the session is unread: its agent sent a message or showed
+//! something since the user last showed the session.
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
@@ -210,7 +210,8 @@ pub struct SessionNode {
     /// proposal or permission request of it waits as well. Its status is still
     /// `WaitingForYou`.
     pub awaits_review: bool,
-    /// Whether the session's agent sent a message since the user last showed it.
+    /// Whether the session's agent sent a message or showed something since the user last
+    /// showed it.
     pub unread: bool,
 }
 
@@ -1621,6 +1622,7 @@ mod tests {
             pending_settings: None,
             review_note: false,
             unread: false,
+            show_waiting: false,
             review: crate::ReviewMode::None,
             review_state: None,
             resolved_cwd: None,

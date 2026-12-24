@@ -870,6 +870,7 @@ mod tests {
             pending_settings: None,
             review_note: false,
             unread: false,
+            show_waiting: false,
             resolved_cwd: None,
             reported: Vec::new(),
             history: Some(partitur_core::HistoryMarks::default()),

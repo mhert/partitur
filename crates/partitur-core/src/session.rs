@@ -35,8 +35,10 @@
 //! the time aside, is not kept twice, and a session saved before reports were kept loads with
 //! none.
 //!
-//! A session also keeps whether an agent message arrived since the user last showed it, stored
-//! last as `unread` only while it is true.
+//! A session also keeps whether an agent message arrived, or its agent showed something, since
+//! the user last showed it, stored as `unread` only while it is true. Whether something its
+//! agent showed still waits for the user to open the session is stored after it, last, as
+//! `show_waiting`, only while it is true too.
 
 use std::path::{Path, PathBuf};
 
@@ -585,9 +587,12 @@ pub struct Session {
     /// Whether the child's review mode changed since the agent was told; the agent is told
     /// with its next prompt. `false` in sessions saved before it was kept.
     pub review_note: bool,
-    /// Whether an agent message arrived since the user last showed the session; `false` in
-    /// sessions saved before it was kept.
+    /// Whether an agent message arrived, or the agent showed something, since the user last
+    /// showed the session; `false` in sessions saved before it was kept.
     pub unread: bool,
+    /// Whether the agent showed something while the user looked at another session, which
+    /// opens once the user opens this one; `false` in sessions saved before it was kept.
+    pub show_waiting: bool,
 }
 
 /// A branch, and maybe a worktree, the session's agent reported it made or switched to, as
@@ -687,6 +692,7 @@ impl Session {
             pending_settings: None,
             review_note: false,
             unread: false,
+            show_waiting: false,
             review: choices.review,
             review_state: None,
             resolved_cwd: None,
@@ -755,7 +761,7 @@ pub(crate) struct SessionStart {
 }
 
 /// How a [`Session`] is stored: today's fields in v0.4.0's shape, with `role` and then
-/// `history` added after them, and `unread` last.
+/// `history` added after them, and `unread` and `show_waiting` last.
 ///
 /// Reading takes `role` when it is there, so it wins over `orchestrator` and `parent` should a
 /// hand edit make them disagree; v0.4.0 rewrites a session without `role`, so its own writes
@@ -831,6 +837,8 @@ struct SessionWire {
     review_note: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unread: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    show_waiting: bool,
 }
 
 impl From<SessionWire> for Session {
@@ -877,6 +885,7 @@ impl From<SessionWire> for Session {
             pending_settings: wire.pending_settings,
             review_note: wire.review_note,
             unread: wire.unread,
+            show_waiting: wire.show_waiting,
         }
     }
 }
@@ -920,6 +929,7 @@ impl From<Session> for SessionWire {
             pending_settings: session.pending_settings,
             review_note: session.review_note,
             unread: session.unread,
+            show_waiting: session.show_waiting,
         }
     }
 }
@@ -1162,6 +1172,27 @@ mod tests {
         session.unread = true;
         let json = serde_json::to_string(&session).unwrap();
         assert!(json.ends_with(",\"unread\":true}"), "{json}");
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
+    }
+
+    #[test]
+    fn a_session_with_something_to_show_round_trips() {
+        let mut session: Session = serde_json::from_str(V0_4_0_SESSION).unwrap();
+        assert!(!session.show_waiting);
+        assert!(
+            !serde_json::to_string(&session)
+                .unwrap()
+                .contains("show_waiting")
+        );
+
+        session.unread = true;
+        session.show_waiting = true;
+        let json = serde_json::to_string(&session).unwrap();
+
+        assert!(
+            json.ends_with(",\"unread\":true,\"show_waiting\":true}"),
+            "{json}"
+        );
         assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
     }
 
@@ -1986,6 +2017,7 @@ mod tests {
             pending_settings: None,
             review_note: false,
             unread: false,
+            show_waiting: false,
             resolved_cwd: None,
             reported: Vec::new(),
             history: None,
@@ -2073,6 +2105,7 @@ mod tests {
                 pending_settings: None,
                 review_note: false,
                 unread: false,
+                show_waiting: false,
                 review: ReviewMode::AtEnd,
                 review_state: None,
                 resolved_cwd: None,

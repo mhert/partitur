@@ -10865,6 +10865,7 @@ mod inline_rules {
             pending_settings: None,
             review_note: false,
             unread: false,
+            show_waiting: false,
         };
         assert_eq!(fixture.app.session(&id).unwrap(), &expected);
         assert_eq!(saved(&fixture.store, &project, &id), expected);

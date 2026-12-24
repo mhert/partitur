@@ -502,6 +502,28 @@ fn an_answer_leaves_the_selected_session_read() {
 }
 
 #[test]
+fn something_shown_unseen_is_saved_once_and_taken_once() {
+    let (mut sessions, _, other) = shown_and_other();
+    let project = sessions.get(&other).unwrap().project.clone();
+    // An unread session gets the mark all the same.
+    sessions.agent_recorded(&other, &answer());
+
+    assert_eq!(sessions.shown_unseen(&other), Some(project.clone()));
+    assert!(sessions.get(&other).unwrap().show_waiting);
+    assert!(unread(&sessions, &other));
+    assert_eq!(sessions.shown_unseen(&other), None);
+
+    // A session read meanwhile is unread again.
+    sessions.read(&other);
+    assert_eq!(sessions.shown_unseen(&other), Some(project.clone()));
+    assert!(unread(&sessions, &other));
+
+    assert_eq!(sessions.take_show_waiting(&other), Some(project));
+    assert!(!sessions.get(&other).unwrap().show_waiting);
+    assert_eq!(sessions.take_show_waiting(&other), None);
+}
+
+#[test]
 fn no_record_but_an_answer_marks_a_session_unread() {
     let others = [
         TranscriptRecord::UserText("go".into()),

@@ -14,7 +14,8 @@
 //! says so until something needs the transcript again and a new load is queued; it answers
 //! the tool calls that waited with the failure and drops what else waited, as a failed load
 //! always did. A child's report that waited for its transcript reads it as it stood when the
-//! turn ended, without a prompt that went out after it.
+//! turn ended, without a prompt that went out after it. Last, what the session showed while the
+//! user was elsewhere is shown, when it is the selected one.
 //!
 //! [`Transcripts`](crate::app::transcripts::Transcripts) keeps the transcripts, the loads, what
 //! waits for them and the `read_session` calls waiting for a load of their own, and finds what
@@ -138,6 +139,7 @@ impl App {
                 first.get_or_insert(error);
             }
         }
+        self.show_what_waits();
         first.map_or(Ok(()), Err)
     }
 
