@@ -1,7 +1,7 @@
 //! The port Partitur reads the file system through, and the vocabulary it speaks.
 //!
 //! [`Files`] is a command port like [`Git`](crate::Git): [`Files::query`] queues a request of
-//! read-only [`FilesQuery`]s and returns at once. Every query of the request runs, and the
+//! [`FilesQuery`]s, which only read but for two kinds, and returns at once. Every query of the request runs, and the
 //! outcome arrives later as one [`FilesEvent`] naming the same request, with one answer per
 //! query in order, so the core never waits on the disk.
 //!
@@ -12,8 +12,10 @@
 //! not UTF-8 failing with the conversion's message, and a
 //! [`FilesQuery::Resolve`] tells for each path where it resolves to, whether it is a symbolic
 //! link and whether anything is there at all. A [`FilesQuery::Settings`] reads the `settings.toml` of a project from the
-//! data folder; it is the one query that may write, since a project without the file gets the
-//! commented template written there, as the store has always done when it first read them.
+//! data folder; it may write, since a project without the file gets the commented template
+//! written there, as the store has always done when it first read them. A
+//! [`FilesQuery::KeepImage`] copies a picture an agent shows into its session's attachment
+//! folder, so that it can be shown again once the original changed or is gone.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -50,7 +52,7 @@ impl fmt::Display for FilesRequestId {
 
 /// A question about the file system. Every query only reads, but for
 /// [`Settings`](Self::Settings), which writes the commented template for a project that has no
-/// `settings.toml` yet.
+/// `settings.toml` yet, and [`KeepImage`](Self::KeepImage), which writes a copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilesQuery {
     /// What the project folder at this path holds, answered with [`FilesAnswer::Scanned`].
@@ -63,6 +65,16 @@ pub enum FilesQuery {
     /// [`FilesAnswer::Settings`]. A project without the file gets the commented template
     /// written and the defaults.
     Settings(ProjectId),
+    /// A copy of the picture file `source` in the attachment folder `dir`, which is created
+    /// when it is missing, answered with [`FilesAnswer::ImageKept`]. Only a PNG, JPEG, GIF or
+    /// WebP file of at most 50 MB that can be decoded is copied; any other is
+    /// [`FilesError::Image`], and nothing is written.
+    KeepImage {
+        /// The picture to copy.
+        source: PathBuf,
+        /// The session's attachment folder.
+        dir: PathBuf,
+    },
 }
 
 /// The answer to one [`FilesQuery`].
@@ -76,6 +88,8 @@ pub enum FilesAnswer {
     Resolved(Vec<ResolvedPath>),
     /// The settings a [`FilesQuery::Settings`] read.
     Settings(ProjectSettings),
+    /// The name of the copy a [`FilesQuery::KeepImage`] made in the attachment folder.
+    ImageKept(PathBuf),
 }
 
 /// What a project folder holds, as a [`FilesQuery::Scan`] found it.
@@ -148,6 +162,9 @@ pub enum FilesError {
     /// The project's settings could not be read or are invalid; the text says why.
     #[error("{0}")]
     Settings(String),
+    /// A picture could not be kept; the text names it and says why.
+    #[error("{0}")]
+    Image(String),
     /// The port could not run the request.
     #[error("the file system is unavailable: {0}")]
     Unavailable(String),

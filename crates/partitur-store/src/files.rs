@@ -12,7 +12,8 @@
 //! folder holds `.git`, it then lists the folder's child directories, each with the entries it
 //! holds; a child that cannot be inspected is listed as holding nothing. A settings query reads
 //! the project's `settings.toml` through [`FileStore::load_settings`], which writes the
-//! commented template when the file is missing.
+//! commented template when the file is missing. A picture is kept as
+//! [`keep_image`](crate::attachments) describes.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,7 @@ use partitur_core::{
 };
 
 use crate::FileStore;
+use crate::attachments::keep_image;
 
 /// The [`Files`] port, reading the local file system on one thread per request.
 #[derive(Debug, Clone)]
@@ -95,6 +97,9 @@ fn answer(store: &FileStore, query: &FilesQuery) -> Result<FilesAnswer, FilesErr
             .load_settings(project.clone())
             .map(FilesAnswer::Settings)
             .map_err(|error| FilesError::Settings(error.to_string())),
+        FilesQuery::KeepImage { source, dir } => keep_image(dir, source)
+            .map(FilesAnswer::ImageKept)
+            .map_err(FilesError::Image),
     }
 }
 
@@ -225,6 +230,28 @@ mod tests {
             Ok(FilesAnswer::Scanned(listing)) => listing,
             other => panic!("not a listing: {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_picture_is_kept_through_the_port() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("shot.png");
+        image::RgbImage::new(4, 2).save(&source).unwrap();
+        let dir = tmp.path().join("kept");
+        let keep = |source: &Path| FilesQuery::KeepImage {
+            source: source.to_path_buf(),
+            dir: dir.clone(),
+        };
+        let gone = tmp.path().join("gone.png");
+
+        let mut answers = answers(vec![keep(&source), keep(&gone)]);
+
+        assert!(matches!(
+            answers.pop(),
+            Some(Err(FilesError::Image(refused))) if refused.contains("gone.png")
+        ));
+        assert_eq!(answers, [Ok(FilesAnswer::ImageKept("1-shot.png".into()))]);
+        assert!(dir.join("1-shot.png").is_file());
     }
 
     #[test]

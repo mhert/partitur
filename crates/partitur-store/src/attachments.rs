@@ -1,4 +1,4 @@
-//! The files attached to prompts, kept in a session's attachment folder on the disk.
+//! The files attached to prompts and the pictures agents show, kept in a session's attachment folder on the disk.
 //!
 //! [`DiskAttachments`] is the [`Attachments`] port over the folder the store names for a
 //! session ([`StatePaths::attachment_dir`](crate::StatePaths)). Its layout is decided here and
@@ -27,19 +27,27 @@
 //! `pasted`. On Unix that folder is created for the user alone, and a folder there that other
 //! users can reach, or a link in its place, is refused. Discarding a pasted image removes the
 //! folder too once it is empty.
+//!
+//! A picture an agent shows is copied beside the attached images, named like them but with the
+//! extension of the format its content is in, since the viewer picks its decoder by the
+//! extension ([`keep_image`]). It is decoded first, so only a picture that can be shown is
+//! kept, and it gets no preview.
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
-use image::ImageEncoder;
 use image::codecs::png::PngEncoder;
+use image::{ImageEncoder, ImageFormat, ImageReader};
 use partitur_core::{
     AttachmentError, Attachments, PastedImage, Prepared, PromptContent, SentAttachment, image_mime,
 };
 
 /// The longest side of a preview, in pixels.
 const PREVIEW_SIDE: u32 = 240;
+
+/// The largest picture file an agent may show, in bytes: 50 MB.
+const MAX_SHOWN_BYTES: u64 = 50 * 1024 * 1024;
 
 /// The folder in an attachment folder that pasted images are saved in.
 const PASTED_DIR: &str = "pasted";
@@ -168,6 +176,93 @@ fn new_copy(dir: &Path, name: &str) -> io::Result<(String, fs::File)> {
     }
 }
 
+/// Copies the picture `source` an agent shows into the attachment folder `dir`, which is
+/// created when it is missing, and returns the copy's file name: `<n>-<file name>`, with the
+/// extension of the format the content is in when the name has another one.
+///
+/// # Errors
+///
+/// Returns the reason, naming `source`, when it is not a regular file, is larger than
+/// [`MAX_SHOWN_BYTES`], is no PNG, JPEG, GIF or WebP image, cannot be read or decoded, or
+/// when the copy cannot be written. No copy is left then.
+pub(crate) fn keep_image(dir: &Path, source: &Path) -> Result<PathBuf, String> {
+    let refused = |reason: &str| format!("cannot show {}: {reason}", source.display());
+    let bytes = shown_bytes(source).map_err(|reason| refused(&reason))?;
+    let extension = shown_extension(source, &bytes).map_err(|reason| refused(&reason))?;
+    let name = extension.map_or_else(
+        || source.to_path_buf(),
+        |extension| source.with_extension(extension),
+    );
+    let name = name.file_name().unwrap_or_default().to_string_lossy();
+    write_copy(dir, &name, &bytes)
+        .map_err(|error| format!("cannot keep {}: {error}", source.display()))
+}
+
+/// The content of the picture file `source`, or why it is not read: a folder or a pipe is
+/// told apart before it is opened, and never more than the limit and one byte is read.
+fn shown_bytes(source: &Path) -> Result<Vec<u8>, String> {
+    let metadata = fs::metadata(source).map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err("it is not a file".to_owned());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(source)
+        .and_then(|file| file.take(MAX_SHOWN_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > MAX_SHOWN_BYTES {
+        return Err("it is larger than 50 MB".to_owned());
+    }
+    Ok(bytes)
+}
+
+/// The extension the copy of the picture `source` with the content `bytes` needs in place of
+/// its own, `None` when its own names the format of the content; or why it cannot be shown.
+fn shown_extension(source: &Path, bytes: &[u8]) -> Result<Option<&'static str>, String> {
+    let known = image::guess_format(bytes)
+        .ok()
+        .and_then(|format| match format {
+            ImageFormat::Png => Some((format, "png")),
+            ImageFormat::Jpeg => Some((format, "jpg")),
+            ImageFormat::Gif => Some((format, "gif")),
+            ImageFormat::WebP => Some((format, "webp")),
+            _ => None,
+        });
+    let Some((format, extension)) = known else {
+        let hint = if is_svg(source, bytes) {
+            "; show an SVG with show_svg"
+        } else {
+            ""
+        };
+        return Err(format!("it is not a PNG, JPEG, GIF or WebP image{hint}"));
+    };
+    // The reader's default limits refuse a picture whose pixels would not fit in memory.
+    ImageReader::with_format(Cursor::new(bytes), format)
+        .decode()
+        .map_err(|error| error.to_string())?;
+    let named = ImageFormat::from_path(source).ok();
+    Ok((named != Some(format)).then_some(extension))
+}
+
+/// Whether the file `source` with the content `bytes` is an SVG, by its extension or its
+/// first tag.
+fn is_svg(source: &Path, bytes: &[u8]) -> bool {
+    source
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+        || bytes.trim_ascii_start().starts_with(b"<svg")
+}
+
+/// Writes `bytes` as a new copy named after `name` in `dir`, which is created when it is
+/// missing, and returns the copy's file name; a copy that cannot be written whole is removed.
+fn write_copy(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let (copy, mut file) = new_copy(dir, name)?;
+    let written = file.write_all(bytes);
+    let _ = written.is_err().then(|| fs::remove_file(dir.join(&copy)));
+    written?;
+    Ok(PathBuf::from(copy))
+}
+
 /// Saves the preview of `bytes` next to `copy` and returns its file name; none when the
 /// image cannot be decoded or the preview cannot be written.
 ///
@@ -277,6 +372,202 @@ mod tests {
 
     fn files_in(dir: &Path) -> usize {
         fs::read_dir(dir).map_or(0, Iterator::count)
+    }
+
+    /// Saves a small picture at `path`, in the format its extension names.
+    fn picture(path: &Path, shade: u8) {
+        image::RgbImage::from_pixel(4, 2, image::Rgb([shade, 0, 0]))
+            .save(path)
+            .unwrap();
+    }
+
+    /// The reason `source` is refused; nothing may be left in the attachment folder.
+    fn refusal(root: &Path, source: &Path) -> String {
+        let dir = root.join("kept");
+        let refused = keep_image(&dir, source).unwrap_err();
+        assert_eq!(files_in(&dir), 0);
+        refused
+    }
+
+    #[test]
+    fn each_format_is_kept_under_its_name() {
+        for name in ["shot.png", "shot.jpg", "shot.jpeg", "shot.gif", "shot.webp"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let source = tmp.path().join(name);
+            picture(&source, 10);
+            let dir = tmp.path().join("kept");
+
+            let copy = keep_image(&dir, &source).unwrap();
+
+            assert_eq!(copy, PathBuf::from(format!("1-{name}")));
+            assert_eq!(
+                fs::read(dir.join(copy)).unwrap(),
+                fs::read(&source).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn a_copy_gets_the_extension_of_its_real_format() {
+        for (real, extension) in [
+            ("jpg", "jpg"),
+            ("png", "png"),
+            ("gif", "gif"),
+            ("webp", "webp"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let honest = tmp.path().join(format!("honest.{real}"));
+            picture(&honest, 10);
+            let source = tmp.path().join("shot.bmp");
+            fs::rename(&honest, &source).unwrap();
+            let dir = tmp.path().join("kept");
+
+            let copy = keep_image(&dir, &source).unwrap();
+
+            assert_eq!(copy, PathBuf::from(format!("1-shot.{extension}")));
+            // The viewer picks its decoder by the extension.
+            assert!(image::open(dir.join(copy)).is_ok());
+        }
+    }
+
+    #[test]
+    fn the_same_file_kept_twice_gets_two_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("shot.png");
+        let dir = tmp.path().join("kept");
+        picture(&source, 1);
+        let first = fs::read(&source).unwrap();
+        assert_eq!(keep_image(&dir, &source), Ok("1-shot.png".into()));
+        picture(&source, 200);
+        let second = fs::read(&source).unwrap();
+        assert_ne!(first, second);
+
+        assert_eq!(keep_image(&dir, &source), Ok("2-shot.png".into()));
+
+        assert_eq!(fs::read(dir.join("1-shot.png")).unwrap(), first);
+        assert_eq!(fs::read(dir.join("2-shot.png")).unwrap(), second);
+    }
+
+    #[test]
+    fn only_a_regular_file_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("folder.png");
+        fs::create_dir(&folder).unwrap();
+        assert_eq!(
+            refusal(tmp.path(), &folder),
+            format!("cannot show {}: it is not a file", folder.display())
+        );
+    }
+
+    /// Opening a named pipe nobody writes to would block for good.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_refused_without_waiting_for_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = tmp.path().join("pipe.png");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert_eq!(
+            refusal(tmp.path(), &pipe),
+            format!("cannot show {}: it is not a file", pipe.display())
+        );
+    }
+
+    #[test]
+    fn a_missing_file_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("gone.png");
+        let refused = refusal(tmp.path(), &gone);
+        assert!(
+            refused.starts_with(&format!("cannot show {}: ", gone.display())),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_limit_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let large = tmp.path().join("large.png");
+        let file = fs::File::create(&large).unwrap();
+        file.set_len(50 * 1024 * 1024 + 1).unwrap();
+        assert_eq!(
+            refusal(tmp.path(), &large),
+            format!("cannot show {}: it is larger than 50 MB", large.display())
+        );
+        // One byte less is not too large, only no picture.
+        file.set_len(50 * 1024 * 1024).unwrap();
+        assert_eq!(
+            refusal(tmp.path(), &large),
+            format!(
+                "cannot show {}: it is not a PNG, JPEG, GIF or WebP image",
+                large.display()
+            )
+        );
+    }
+
+    #[test]
+    fn another_format_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hint = "; show an SVG with show_svg";
+        for (name, content, hint) in [
+            ("notes.png", "not a picture", ""),
+            ("photo.bmp", "BM and no picture", ""),
+            ("logo.SVG", "<?xml version='1.0'?><svg/>", hint),
+            ("logo.xml", " \n<svg/>", hint),
+        ] {
+            let source = tmp.path().join(name);
+            fs::write(&source, content).unwrap();
+            assert_eq!(
+                refusal(tmp.path(), &source),
+                format!(
+                    "cannot show {}: it is not a PNG, JPEG, GIF or WebP image{hint}",
+                    source.display()
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn a_broken_image_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let broken = tmp.path().join("broken.png");
+        picture(&broken, 10);
+        let bytes = fs::read(&broken).unwrap();
+        fs::write(&broken, &bytes[..40]).unwrap();
+        let refused = refusal(tmp.path(), &broken);
+        assert!(
+            refused.starts_with(&format!("cannot show {}: ", broken.display())),
+            "{refused}"
+        );
+    }
+
+    /// A few bytes can claim a picture whose pixels would take many gigabytes.
+    #[test]
+    fn an_image_that_claims_a_huge_size_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bomb = tmp.path().join("bomb.gif");
+        let mut bytes = b"GIF89a\xff\xff\xff\xff\x80\x00\x00".to_vec();
+        bytes.extend([0, 0, 0, 255, 255, 255]);
+        bytes.extend(b"\x2c\x00\x00\x00\x00\xff\xff\xff\xff\x00");
+        bytes.extend([2, 2, 0x4c, 0x01, 0, 0x3b]);
+        fs::write(&bomb, bytes).unwrap();
+        let refused = refusal(tmp.path(), &bomb);
+        assert!(refused.to_lowercase().contains("limit"), "{refused}");
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_made_is_an_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("shot.png");
+        picture(&source, 10);
+        let refused = keep_image(&source.join("kept"), &source).unwrap_err();
+        assert!(
+            refused.starts_with(&format!("cannot keep {}: ", source.display())),
+            "{refused}"
+        );
     }
 
     #[test]

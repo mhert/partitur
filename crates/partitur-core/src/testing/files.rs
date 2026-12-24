@@ -7,7 +7,8 @@
 //! [`MemoryFiles::answer`], so a test holds a pending state simply by not answering;
 //! [`open_project`] answers at once. The settings a [`FilesQuery::Settings`] asks for come
 //! from the [`MemoryStore`] given to [`MemoryFiles::with_settings_from`], and are the defaults
-//! without one.
+//! without one. A file of the tree counts as a picture, whatever its text: a
+//! [`FilesQuery::KeepImage`] of one answers the name its copy would have, and copies nothing.
 #![expect(
     clippy::disallowed_methods,
     reason = "the on-disk fake reads real temporary folders for tests"
@@ -45,6 +46,8 @@ struct FilesModel {
     tree: BTreeMap<PathBuf, Option<String>>,
     /// Where the settings come from.
     settings: Option<MemoryStore>,
+    /// How many pictures were kept.
+    images: usize,
     /// Every query, recorded when it is queued.
     queries: Vec<FilesQuery>,
     /// The requests queued and not answered yet.
@@ -123,7 +126,7 @@ impl Files for MemoryFiles {
 }
 
 impl FilesModel {
-    fn respond(&self, query: &FilesQuery) -> Result<FilesAnswer, FilesError> {
+    fn respond(&mut self, query: &FilesQuery) -> Result<FilesAnswer, FilesError> {
         match query {
             FilesQuery::Scan(root) => self.scan(root).map(FilesAnswer::Scanned),
             FilesQuery::Read(path) => match self.read(path) {
@@ -137,7 +140,20 @@ impl FilesModel {
                 paths.iter().map(|path| self.resolve(path)).collect(),
             )),
             FilesQuery::Settings(project) => self.settings(project),
+            FilesQuery::KeepImage { source, .. } => self.keep_image(source),
         }
+    }
+
+    fn keep_image(&mut self, source: &Path) -> Result<FilesAnswer, FilesError> {
+        let Some((Some(_), name)) = self.tree.get(source).zip(source.file_name()) else {
+            return Err(FilesError::Image(format!(
+                "cannot show {}: no such file",
+                source.display()
+            )));
+        };
+        self.images += 1;
+        let copy = format!("{}-{}", self.images, name.to_string_lossy());
+        Ok(FilesAnswer::ImageKept(copy.into()))
     }
 
     fn scan(&self, given: &Path) -> Result<ProjectListing, FilesError> {
@@ -371,6 +387,42 @@ mod tests {
         };
         assert_eq!(request, FilesRequestId(1));
         answers
+    }
+
+    #[test]
+    fn an_added_file_is_kept_as_an_image() {
+        let files = MemoryFiles::new();
+        files.add_file("/work/shot.png", "pixels");
+        files.add_folder("/work/folder");
+        let keep = |source: &str| FilesQuery::KeepImage {
+            source: source.into(),
+            dir: "/data/kept".into(),
+        };
+        let refused = |path: &str| {
+            Err(FilesError::Image(format!(
+                "cannot show {path}: no such file"
+            )))
+        };
+
+        let answers = answers(
+            &files,
+            vec![
+                keep("/work/shot.png"),
+                keep("/work/gone.png"),
+                keep("/work/folder"),
+                keep("/work/shot.png"),
+            ],
+        );
+
+        assert_eq!(
+            answers,
+            [
+                Ok(FilesAnswer::ImageKept("1-shot.png".into())),
+                refused("/work/gone.png"),
+                refused("/work/folder"),
+                Ok(FilesAnswer::ImageKept("2-shot.png".into())),
+            ]
+        );
     }
 
     #[test]
