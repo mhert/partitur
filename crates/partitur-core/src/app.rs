@@ -260,7 +260,7 @@ use crate::backend::{
 use crate::child_settings::ProposedSettings;
 use crate::clock::Clock;
 use crate::config_file::{ConfigFile, NoConfigFile};
-use crate::drawing::Drawing;
+use crate::drawing::ToShow;
 use crate::file_opener::FileOpener;
 use crate::files::{Files, FilesError, ProjectListing};
 use crate::git::{Git, GitError};
@@ -333,6 +333,7 @@ mod settings;
 mod settings_cards;
 pub(crate) mod settings_dialog;
 mod settings_view;
+mod shown_images;
 mod splits;
 mod standing;
 #[cfg(test)]
@@ -615,9 +616,11 @@ pub struct App {
     env_cards: env_cards::EnvCards,
     /// Where every request id comes from.
     ids: ids::Ids,
-    /// The drawing the last tool call of the selected session asked to show, until the UI takes
-    /// it.
+    /// The drawing or picture the last tool call of the selected session asked to show, until
+    /// the UI takes it.
     drawings: drawings::Drawings,
+    /// The `show_image` calls waiting for the copy of their picture.
+    shown_images: shown_images::ShownImages,
     /// The port every desktop notification goes to.
     notifier: Box<dyn Notifier>,
     /// The hub that decides which notices reach the notifier and when.
@@ -772,6 +775,7 @@ impl App {
             env_cards: env_cards::EnvCards::default(),
             ids: ids::Ids::new(),
             drawings: drawings::Drawings::default(),
+            shown_images: shown_images::ShownImages::default(),
             notifier: Box::new(NoNotifier),
             notifications: notifications::Notifications::new(),
             notices: SessionNotices::new(interrupted),
@@ -1380,10 +1384,12 @@ impl App {
         }
     }
 
-    /// The drawing the last tool call asked to show, taken once: `show_svg` or `show_html` from
-    /// the selected session queues it, and a newer call replaces one nobody took yet. The UI
-    /// calls this right after [`call_tool`](Self::call_tool) to open its viewer.
-    pub fn take_drawing(&mut self) -> Option<Drawing> {
+    /// What the last tool call asked to show, taken once: `show_svg` or `show_html` from the
+    /// selected session queues its drawing, `show_image` its picture once the copy is kept, and
+    /// a newer one replaces one nobody took yet. The UI calls this after
+    /// [`call_tool`](Self::call_tool) and [`apply_files_event`](Self::apply_files_event) to open
+    /// its viewer.
+    pub fn take_shown(&mut self) -> Option<ToShow> {
         self.drawings.take()
     }
 

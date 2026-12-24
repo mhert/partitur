@@ -1,5 +1,5 @@
-//! The handlers of the tool calls: the dispatch of every call a session makes, `show_svg` and
-//! `show_html`, and the orchestrator's tools. Who may call what and which transcript a call
+//! The handlers of the tool calls: the dispatch of every call a session makes, and the
+//! orchestrator's tools. Who may call what and which transcript a call
 //! waits for are the rules of [`ToolQuery`]; what `send_to_child` does, whether a child works
 //! and the answer texts are pure functions in `tools.rs`, next to the constants. Why a
 //! suggestion of `configure_children` is refused is `ProposalQuery::refused_settings`.
@@ -7,16 +7,15 @@
 use crate::app::generated::Generated;
 use crate::app::splits::checked_children;
 use crate::app::tools::{
-    ChildSend, ToolQuery, blank_prompt_refusal, cancel_requested, checked_drawing, child_line,
-    child_result, child_send, children_list, not_running, released_answer, sent_answer,
-    still_working, with_dropped,
+    ChildSend, ToolQuery, blank_prompt_refusal, cancel_requested, child_line, child_result,
+    child_send, children_list, not_running, released_answer, sent_answer, still_working,
+    with_dropped,
 };
 use crate::app::transcripts::AfterLoad;
 use crate::app::workflow::Closing;
 use crate::app::{App, AppError, tools};
 use crate::backend::{GateDecision, OrchestratorTool, ProposedChild, TurnOrigin};
 use crate::child_settings::ProposedSettings;
-use crate::drawing::Drawing;
 use crate::ids::SessionId;
 use crate::orchestrator::PROPOSAL_RECORDED;
 use crate::question::QuestionOutcome;
@@ -45,7 +44,8 @@ impl App {
     /// reads a transcript that is not loaded ([`ToolQuery::unloaded_for`]) waits for it and is
     /// checked again when taken up. `show_svg` and `show_html` from any session answer `the
     /// drawing is empty` or `the drawing is larger than 2 MB` for a bad drawing, `shown to the
-    /// user` when the session is the selected one and `kept in the session; ...` otherwise. A
+    /// user` when the session is the selected one and `kept in the session; ...` otherwise;
+    /// `show_image` answers the same once its picture is kept. A
     /// call whose handling fails is answered with the failure's text before the failure is
     /// returned, so the caller does not wait for an answer that never comes.
     ///
@@ -69,6 +69,12 @@ impl App {
             (None, PartiturTool::Workflow(event)) => self.workflow_reported(&session, event),
             (None, PartiturTool::AskUser(question)) => self.ask(&session, question),
             (None, PartiturTool::Show(drawing)) => Ok(self.show(&session, drawing)),
+            (None, PartiturTool::ShowImage { path }) => {
+                match self.show_image(&session, &path, &reply).transpose() {
+                    Some(handled) => handled,
+                    None => return Ok(()),
+                }
+            }
             (
                 None,
                 PartiturTool::Session(SessionTool::Rename {
@@ -130,16 +136,6 @@ impl App {
                 Err(error)
             }
         }
-    }
-
-    /// Handles `show_svg` and `show_html`: a blank or oversized drawing is refused
-    /// ([`checked_drawing`]); otherwise it is answered as
-    /// [`Drawings::show`](crate::app::drawings::Drawings::show) answers, told whether `session`
-    /// is the selected one: queued for the UI then, and kept in the transcript only otherwise.
-    fn show(&mut self, session: &SessionId, drawing: Drawing) -> Result<String, String> {
-        checked_drawing(&drawing).map_err(str::to_owned)?;
-        let selected = self.sessions.is_current(session);
-        Ok(self.drawings.show(drawing, selected).to_owned())
     }
 
     /// `propose_children`: records the proposal in the orchestrator's transcript and among the

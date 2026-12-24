@@ -11,9 +11,9 @@ use serde_json::Value;
 use super::ToolName;
 use super::args::{
     AskUserArguments, ChildArguments, ConfigureArguments, ConfigureChildrenArguments,
-    HtmlArguments, ProposeChildrenArguments, ProposeSessionArguments, ReadSessionArguments,
-    RenameArguments, ReportWorkspaceArguments, RequestReviewArguments, SendToChildArguments,
-    SessionArguments, SvgArguments, TitleArguments,
+    HtmlArguments, ImageArguments, ProposeChildrenArguments, ProposeSessionArguments,
+    ReadSessionArguments, RenameArguments, ReportWorkspaceArguments, RequestReviewArguments,
+    SendToChildArguments, SessionArguments, SvgArguments, TitleArguments,
 };
 use crate::backend::{OrchestratorTool, ProposedChild};
 use crate::child_settings::ProposedSettings;
@@ -92,6 +92,10 @@ pub fn parse(
         ToolName::ShowHtml => {
             let HtmlArguments { html } = arguments_of(arguments)?;
             drawing(DrawingKind::Html, html)
+        }
+        ToolName::ShowImage => {
+            let ImageArguments { path } = arguments_of(arguments)?;
+            PartiturTool::ShowImage { path }
         }
         ToolName::AskUser => {
             let AskUserArguments { question, options } = arguments_of(arguments)?;

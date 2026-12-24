@@ -15,7 +15,7 @@
 //! `list_sessions` and `read_session` on every URL and `propose_session` on the plain URL
 //! alone, then a title tool, `rename_session` on the plain and the orchestrator URL, with a
 //! `session_id` only an orchestrator may pass, and `propose_title` on the child URL, then `request_review` and `report_workspace` on the plain and the child URL, and the
-//! `show_svg` and `show_html` drawing tools and the `ask_user` tool last. `show_html` is
+//! `show_svg` and `show_html` drawing tools, `show_image` and the `ask_user` tool last. `show_html` is
 //! listed and served only once the server's [`HtmlOffer`] is enabled, that is, while a widget
 //! engine runs; before that a call of it is an error result, `HTML cannot be shown here`. Only the orchestrator URL also lists and serves
 //! the orchestration tools, before the workflow tools, and the run-level workflow tools. The

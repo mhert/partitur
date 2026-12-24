@@ -228,6 +228,11 @@ pub enum PartiturTool {
     Peers(PeerTool),
     /// A drawing to show the user, which any session may make.
     Show(Drawing),
+    /// A picture file to show the user, which any session may make.
+    ShowImage {
+        /// The file, as the agent wrote its path.
+        path: PathBuf,
+    },
     /// A request for the user to review the commits the session made, answered once the
     /// user decided.
     RequestReview {
@@ -271,6 +276,7 @@ impl PartiturTool {
                 DrawingKind::Svg => ToolName::ShowSvg,
                 DrawingKind::Html => ToolName::ShowHtml,
             },
+            Self::ShowImage { .. } => ToolName::ShowImage,
             Self::RequestReview { .. } => ToolName::RequestReview,
             Self::ReportWorkspace { .. } => ToolName::ReportWorkspace,
         })

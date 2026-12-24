@@ -6,6 +6,8 @@
 //! `rename_session` has two shapes: an orchestrator may name a child with `session_id`, every
 //! other role only gives a title.
 
+use std::path::PathBuf;
+
 use schemars::generate::SchemaSettings;
 use schemars::{JsonSchema, Schema, json_schema};
 use serde::Deserialize;
@@ -195,6 +197,13 @@ pub(super) struct HtmlArguments {
     pub(super) html: String,
 }
 
+/// The arguments of `show_image`; the core and the files port check the file.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub(super) struct ImageArguments {
+    /// The path of the picture file, absolute or relative to your working folder
+    pub(super) path: PathBuf,
+}
+
 /// The arguments of `ask_user`; the core checks the question and the options.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(super) struct AskUserArguments {
@@ -228,6 +237,7 @@ impl ToolName {
             Self::ReportWorkspace => schema::<ReportWorkspaceArguments>(),
             Self::ShowSvg => schema::<SvgArguments>(),
             Self::ShowHtml => schema::<HtmlArguments>(),
+            Self::ShowImage => schema::<ImageArguments>(),
             Self::AskUser => schema::<AskUserArguments>(),
         }
     }

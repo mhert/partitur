@@ -1,33 +1,34 @@
-//! The drawing the last tool call asked to show, until the UI takes it.
+//! The drawing or picture the last tool call asked to show, until the UI takes it.
 //!
-//! A `show_svg` or `show_html` call of the selected session queues its drawing for the UI and
-//! is answered [`SHOWN`]; a newer one replaces one the UI has not taken yet. A call of any other
-//! session queues nothing and is answered [`KEPT`]: its drawing stays in that session's
-//! transcript only. [`Drawings::take`] hands the queued drawing out once. Kept in memory only.
+//! A `show_svg`, `show_html` or `show_image` call of the selected session queues what it shows
+//! for the UI and is answered [`SHOWN`]; a newer one replaces one the UI has not taken yet. A
+//! call of any other session queues nothing and is answered [`KEPT`]: what it shows stays in
+//! that session's transcript only. [`Drawings::take`] hands the queued one out once. Kept in
+//! memory only.
 
-use crate::drawing::{Drawing, KEPT, SHOWN};
+use crate::drawing::{KEPT, SHOWN, ToShow};
 
-/// The drawing queued for the UI, if any.
+/// What is queued for the UI, if anything.
 #[derive(Debug, Default)]
 pub(super) struct Drawings {
-    /// The drawing the UI has not taken yet.
-    queued: Option<Drawing>,
+    /// The drawing or picture the UI has not taken yet.
+    queued: Option<ToShow>,
 }
 
 impl Drawings {
-    /// Shows `drawing`, which a session asked to show, `selected` telling whether that session
+    /// Shows `shown`, which a session asked to show, `selected` telling whether that session
     /// is the selected one: queued, replacing one not taken yet, and answered [`SHOWN`] when it
     /// is; answered [`KEPT`], and nothing queued, when not.
-    pub(super) fn show(&mut self, drawing: Drawing, selected: bool) -> &'static str {
+    pub(super) fn show(&mut self, shown: ToShow, selected: bool) -> &'static str {
         if !selected {
             return KEPT;
         }
-        self.queued = Some(drawing);
+        self.queued = Some(shown);
         SHOWN
     }
 
-    /// The queued drawing, taken once.
-    pub(super) fn take(&mut self) -> Option<Drawing> {
+    /// The queued drawing or picture, taken once.
+    pub(super) fn take(&mut self) -> Option<ToShow> {
         self.queued.take()
     }
 }

@@ -19,6 +19,7 @@ pub(super) mod resume;
 mod review;
 mod scheduler;
 mod settings_dialog;
+mod shown;
 mod split;
 mod titles;
 mod tools;

@@ -736,6 +736,7 @@ async fn a_plain_session_lists_the_bmad_workflow_tools() {
     expected.push("request_review".to_owned());
     expected.push("report_workspace".to_owned());
     expected.push("show_svg".to_owned());
+    expected.push("show_image".to_owned());
     expected.push("ask_user".to_owned());
     assert_eq!(listed, expected);
     for name in [
@@ -764,6 +765,7 @@ async fn an_orchestrator_lists_both_catalogues() {
     expected.extend(peer_names(false));
     expected.push("rename_session".to_owned());
     expected.push("show_svg".to_owned());
+    expected.push("show_image".to_owned());
     expected.push("ask_user".to_owned());
     assert_eq!(listed_names(&answer), expected);
     assert_eq!(listed_names(&answer), names(catalogue()));
@@ -1075,6 +1077,7 @@ async fn a_child_lists_propose_title_and_no_rename() {
     expected.push("request_review".to_owned());
     expected.push("report_workspace".to_owned());
     expected.push("show_svg".to_owned());
+    expected.push("show_image".to_owned());
     expected.push("ask_user".to_owned());
     assert_eq!(listed_names(&answer), expected);
 }
@@ -1823,6 +1826,8 @@ async fn show_html_is_listed_only_once_offered() {
         let before = listed_names(answer);
         assert!(before.iter().any(|name| name == "show_svg"));
         assert!(!before.iter().any(|name| name == "show_html"));
+        // A picture file needs no widget engine.
+        assert!(before.iter().any(|name| name == "show_image"));
     }
 
     harness.html.clone().enable();
@@ -1834,7 +1839,10 @@ async fn show_html_is_listed_only_once_offered() {
     for answer in &urls {
         let after = listed_names(answer);
         let ask = after.iter().position(|name| name == "ask_user").unwrap();
-        assert_eq!(after[ask - 2..=ask], ["show_svg", "show_html", "ask_user"]);
+        assert_eq!(
+            after[ask - 3..=ask],
+            ["show_svg", "show_html", "show_image", "ask_user"]
+        );
         assert_eq!(listed(answer, "show_svg")["inputSchema"], svg_schema("svg"));
         assert_eq!(
             listed(answer, "show_html")["inputSchema"],
@@ -1855,6 +1863,23 @@ async fn show_svg_is_sent_on_as_a_drawing() {
             kind: DrawingKind::Svg,
             markup: "<svg/>".into(),
         })
+    );
+    sent.reply.send(Ok("shown to the user".to_owned()));
+    let answer = spawned.await.unwrap();
+    assert_eq!(answer.json(), tool_result("shown to the user", false));
+}
+
+#[tokio::test]
+async fn show_image_is_sent_on_with_its_path() {
+    let mut harness = harness();
+    let spawned = spawn_plain_post(&harness, call("show_image", &json!({"path": "out/a.png"})));
+
+    let sent = next_call(&mut harness).await.unwrap();
+    assert_eq!(
+        sent.tool,
+        PartiturTool::ShowImage {
+            path: "out/a.png".into()
+        }
     );
     sent.reply.send(Ok("shown to the user".to_owned()));
     let answer = spawned.await.unwrap();

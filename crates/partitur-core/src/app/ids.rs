@@ -26,6 +26,8 @@ pub(super) enum FilesOwner {
     Lookups,
     /// The scan of a folder being opened, or the read of its settings.
     Opening,
+    /// The copy of a picture a `show_image` call asked for.
+    Images,
 }
 
 /// Who asked a git request, and so takes what comes of it.

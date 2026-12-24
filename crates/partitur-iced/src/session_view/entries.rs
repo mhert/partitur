@@ -39,7 +39,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Padding, Pixels, Size, Theme, border};
 use partitur_core::{
     Drawing, DrawingKind, Entry, PermissionKind, PermissionOption, PermissionOptionId,
-    SentAttachment, SessionViewModel, StopReason, ToolContent, ToolKind, ToolStatus,
+    SentAttachment, SessionViewModel, StopReason, ToShow, ToolContent, ToolKind, ToolStatus,
 };
 
 use super::window::{self, Basis, Heights, RowKey, Window};
@@ -908,7 +908,9 @@ fn tool_call(index: usize, call: &Entry, expanded: bool) -> Option<Element<'_, M
         ))
         .padding(0)
         .style(chip_button)
-        .on_press(Message::Show(viewer::shown_for(drawing)))
+        .on_press(Message::Show(viewer::shown_for(&ToShow::Drawing(
+            drawing.clone(),
+        ))))
     });
     let line = row![
         badge::chip(kind_word(*kind)),

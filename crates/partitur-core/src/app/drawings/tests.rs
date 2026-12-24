@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
 use super::*;
-use crate::drawing::DrawingKind;
+use crate::drawing::{Drawing, DrawingKind};
 
 /// An SVG drawing of `markup`.
-fn drawing(markup: &str) -> Drawing {
-    Drawing {
+fn drawing(markup: &str) -> ToShow {
+    ToShow::Drawing(Drawing {
         kind: DrawingKind::Svg,
         markup: Arc::from(markup),
-    }
+    })
 }
 
 #[test]

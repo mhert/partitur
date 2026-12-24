@@ -651,7 +651,16 @@ fn files_event(state: &mut State, event: FilesEvent) -> Task<Message> {
         state.error = Some(error.to_string());
     }
     session_view::refresh_checks(state);
+    // A picture an agent showed is recorded once its copy is kept.
+    session_view::sync_markdown(state);
     lookups::answered(state)
+}
+
+/// Opens the viewer on what an agent's tool call asked to show, if anything waits.
+fn show_queued(state: &mut State) -> Task<Message> {
+    state.app.take_shown().map_or_else(Task::none, |shown| {
+        viewer::show(state, viewer::shown_for(&shown))
+    })
 }
 
 /// Applies what the store's queue reported: a failed write or load shows in the error bar,
@@ -701,15 +710,16 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
             }
             task
         }
-        Message::Files(event) => files_event(state, event),
+        Message::Files(event) => {
+            let task = files_event(state, event);
+            Task::batch([task, show_queued(state)])
+        }
         Message::Tool(call) => {
             if let Err(error) = state.app.call_tool(call) {
                 tracing::warn!(%error, "a tool call could not be handled");
                 state.error = Some(error.to_string());
             }
-            let shown = state.app.take_drawing().map_or_else(Task::none, |drawing| {
-                viewer::show(state, viewer::shown_for(&drawing))
-            });
+            let shown = show_queued(state);
             session_view::sync_markdown(state);
             flow::sync(state);
             shown
@@ -3249,6 +3259,30 @@ mod tests {
         assert!(matches!(
             &fixture.state.viewer,
             Some(Viewer::Loading(Shown::Svg(markup))) if &**markup == svg
+        ));
+    }
+
+    #[test]
+    fn a_shown_image_opens_the_viewer_once_it_is_kept() {
+        let mut fixture = orchestrated();
+        fixture.files.add_file("/work/shot.png", "pixels");
+        let session = fixture.orchestrator.clone();
+        let dir = fixture.state.app.attachment_dir(&session).unwrap();
+        let call = ToolCall {
+            session,
+            tool: PartiturTool::ShowImage {
+                path: "/work/shot.png".into(),
+            },
+            reply: RecordingReply::new(),
+        };
+
+        let _task = update(&mut fixture.state, Message::Tool(call));
+        assert!(fixture.state.viewer.is_none());
+
+        crate::test_support::settle_files(&mut fixture.state, &fixture.files);
+        assert!(matches!(
+            &fixture.state.viewer,
+            Some(Viewer::Loading(Shown::Image(path))) if *path == dir.join("1-shot.png")
         ));
     }
 

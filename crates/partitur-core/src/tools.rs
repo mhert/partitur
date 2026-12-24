@@ -70,6 +70,8 @@ tool_names! {
     ShowSvg,
     /// `show_html`.
     ShowHtml,
+    /// `show_image`.
+    ShowImage,
     /// `ask_user`.
     AskUser,
 }

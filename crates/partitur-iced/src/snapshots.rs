@@ -1558,7 +1558,10 @@ fn drawing_svg() -> (State, TempDir) {
         kind: partitur_core::DrawingKind::Svg,
         markup: svg.into(),
     };
-    let task = crate::viewer::show(&mut state, crate::viewer::shown_for(&drawing));
+    let task = crate::viewer::show(
+        &mut state,
+        crate::viewer::shown_for(&partitur_core::ToShow::Drawing(drawing)),
+    );
     // The drawing is parsed off the update loop; its outcome is fed back here.
     let _task = update(&mut state, first_output(task));
     assert!(matches!(

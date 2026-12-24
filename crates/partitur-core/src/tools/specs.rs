@@ -53,6 +53,7 @@ impl ToolName {
             Self::ReportWorkspace => "report_workspace",
             Self::ShowSvg => "show_svg",
             Self::ShowHtml => "show_html",
+            Self::ShowImage => "show_image",
             Self::AskUser => "ask_user",
         }
     }
@@ -79,6 +80,7 @@ impl ToolName {
                 | Self::ReadSession
                 | Self::ShowSvg
                 | Self::ShowHtml
+                | Self::ShowImage
                 | Self::AskUser,
                 Plain | Orchestrator | Child,
             )
@@ -149,6 +151,9 @@ impl ToolName {
             ),
             Self::ShowHtml => When(
                 "When the user should click through something or see a styled page, write it with show_html if it is among your tools; otherwise draw it with show_svg.",
+            ),
+            Self::ShowImage => When(
+                "When there is a picture file the user should see, such as a screenshot, a rendered image or a plot, show it with show_image instead of only naming its path.",
             ),
             Self::AskUser => When(
                 "When you ask the user to choose between named options, call ask_user with the question and the options instead of writing them out, then end your turn. The user's next prompt is the answer: one option's label, or text of their own.",
@@ -234,6 +239,11 @@ impl ToolName {
             Self::ShowHtml => (
                 "show_html(html)",
                 "shows the user an HTML page you wrote, in a viewer over Partitur's window; pass one complete, self-contained HTML document of at most 2 MB. Inline scripts and styles and data: images and fonts work; nothing loads from the network. Style it for light and dark with the prefers-color-scheme media query, which follows the user's desktop. The call returns at once and nothing comes back from the page.",
+                None,
+            ),
+            Self::ShowImage => (
+                "show_image(path)",
+                "shows the user a picture file, in a viewer over Partitur's window; pass the path of a PNG, JPEG, GIF or WebP file of at most 50 MB, absolute or relative to your working folder. Partitur keeps a copy, so you may change or delete the file afterwards. Nothing comes back from the picture.",
                 None,
             ),
             Self::AskUser => (

@@ -38,7 +38,7 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use iced::widget::image::Handle;
 use iced::widget::{container, image, responsive, space, stack, svg, text};
 use iced::{Alignment, Color, ContentFit, Element, Length, Padding, Size, Task, Theme};
-use partitur_core::{Drawing, DrawingKind};
+use partitur_core::{DrawingKind, ToShow};
 use partitur_widget_host::ViewId;
 
 use crate::app::{BareKey, Message, State};
@@ -62,12 +62,17 @@ pub enum Shown {
     Html(Arc<str>),
 }
 
-/// What the viewer shows for an agent's `drawing`.
-pub(crate) fn shown_for(drawing: &Drawing) -> Shown {
-    let markup = Arc::clone(&drawing.markup);
-    match drawing.kind {
-        DrawingKind::Svg => Shown::Svg(markup),
-        DrawingKind::Html => Shown::Html(markup),
+/// The viewer's content for `shown`, which an agent showed.
+pub(crate) fn shown_for(shown: &ToShow) -> Shown {
+    match shown {
+        ToShow::Drawing(drawing) => {
+            let markup = Arc::clone(&drawing.markup);
+            match drawing.kind {
+                DrawingKind::Svg => Shown::Svg(markup),
+                DrawingKind::Html => Shown::Html(markup),
+            }
+        }
+        ToShow::Image(path) => Shown::Image(path.clone()),
     }
 }
 
@@ -797,9 +802,11 @@ mod tests {
 
     #[test]
     fn a_drawing_is_shown_by_its_kind() {
-        let drawing = |kind, markup: &str| Drawing {
-            kind,
-            markup: markup.into(),
+        let drawing = |kind, markup: &str| {
+            ToShow::Drawing(partitur_core::Drawing {
+                kind,
+                markup: markup.into(),
+            })
         };
         assert_eq!(
             shown_for(&drawing(DrawingKind::Svg, "<svg/>")),
@@ -808,6 +815,10 @@ mod tests {
         assert_eq!(
             shown_for(&drawing(DrawingKind::Html, "<p/>")),
             Shown::Html("<p/>".into())
+        );
+        assert_eq!(
+            shown_for(&ToShow::Image("/kept/1-a.png".into())),
+            Shown::Image("/kept/1-a.png".into())
         );
     }
 

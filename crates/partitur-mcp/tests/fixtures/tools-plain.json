@@ -699,6 +699,22 @@
     "name": "show_svg"
   },
   {
+    "description": "shows the user a picture file, in a viewer over Partitur's window; pass the path of a PNG, JPEG, GIF or WebP file of at most 50 MB, absolute or relative to your working folder. Partitur keeps a copy, so you may change or delete the file afterwards. Nothing comes back from the picture.",
+    "inputSchema": {
+      "properties": {
+        "path": {
+          "description": "The path of the picture file, absolute or relative to your working folder",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "name": "show_image"
+  },
+  {
     "description": "asks the user to choose between 2 to 6 named options; the user picks one or answers in their own words. End your turn after calling it: the answer arrives as your next prompt.",
     "inputSchema": {
       "properties": {

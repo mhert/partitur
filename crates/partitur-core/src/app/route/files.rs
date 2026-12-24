@@ -89,7 +89,8 @@ impl App {
     /// one found again or one new, now in the [`tree`](Self::tree). The answer to the read of
     /// a session's files is kept for its prompts and its Env tab, and the prompts that waited
     /// for it go out. The paths an orchestrator's permission request names decide it once
-    /// resolved. An answer to no request still waiting is dropped.
+    /// resolved. A `show_image` call is answered, and its picture recorded and shown, once the
+    /// copy is kept. An answer to no request still waiting is dropped.
     ///
     /// # Errors
     ///
@@ -121,6 +122,11 @@ impl App {
             }
             FilesOwner::Lookups => self.lookups.answered(request, answers),
             FilesOwner::Opening => return self.opening_answered(request, answers),
+            FilesOwner::Images => {
+                if let Some(effect) = self.shown_images.answered(request, answers) {
+                    self.perform_image(effect);
+                }
+            }
         }
         Ok(None)
     }

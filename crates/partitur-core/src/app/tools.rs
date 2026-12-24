@@ -2,8 +2,8 @@
 //! session that makes it, handled, and answered through its reply. An orchestrator proposes
 //! children, prompts them, lists them, cancels them and reads their last result; a session that
 //! may not use a tool is told why, and nothing changes. Any session may show the user a
-//! drawing with `show_svg` or `show_html`: the app queues it for the UI when the session is the
-//! selected one and answers that it kept it otherwise.
+//! drawing with `show_svg` or `show_html`, or a picture file with `show_image`: the app queues it
+//! for the UI when the session is the selected one and answers that it kept it otherwise.
 //!
 //! The child list and a child's last result name where the child stands in its workflow, as
 //! its child results do. The orchestrator decides for a waiting child with `send_to_child`: a

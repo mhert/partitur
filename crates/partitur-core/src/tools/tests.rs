@@ -46,6 +46,7 @@ fn wire_names_are_unchanged() {
             "report_workspace",
             "show_svg",
             "show_html",
+            "show_image",
             "ask_user",
         ]
     );
@@ -64,6 +65,7 @@ fn each_role_is_offered_its_tools() {
             "report_workspace",
             "show_svg",
             "show_html",
+            "show_image",
             "ask_user"
         ]
     );
@@ -81,6 +83,7 @@ fn each_role_is_offered_its_tools() {
             "rename_session",
             "show_svg",
             "show_html",
+            "show_image",
             "ask_user"
         ]
     );
@@ -94,6 +97,7 @@ fn each_role_is_offered_its_tools() {
             "report_workspace",
             "show_svg",
             "show_html",
+            "show_image",
             "ask_user"
         ]
     );
@@ -251,6 +255,9 @@ fn pinned_schema(name: ToolName, role: ToolRole) -> Value {
         (ToolName::ShowHtml, _) => {
             r#"{"properties":{"html":{"type":"string"}},"required":["html"],"type":"object"}"#
         }
+        (ToolName::ShowImage, _) => {
+            r#"{"properties":{"path":{"description":"The path of the picture file, absolute or relative to your working folder","type":"string"}},"required":["path"],"type":"object"}"#
+        }
         (ToolName::AskUser, _) => {
             r#"{"properties":{"options":{"items":{"properties":{"description":{"description":"A longer explanation of the choice","type":"string"},"label":{"description":"The choice, which is also the answer when picked","type":"string"}},"required":["label"],"type":"object"},"maxItems":6,"minItems":2,"type":"array"},"question":{"type":"string"}},"required":["question","options"],"type":"object"}"#
         }
@@ -320,6 +327,7 @@ fn example(name: ToolName) -> (Value, ToolRole) {
         ),
         ToolName::ShowSvg => (json!({"svg": "<svg/>"}), Plain),
         ToolName::ShowHtml => (json!({"html": "<p/>"}), Plain),
+        ToolName::ShowImage => (json!({"path": "out/a.png"}), Plain),
         ToolName::AskUser => (
             json!({"question": "Q", "options": [{"label": "a"}, {"label": "b"}]}),
             Plain,
@@ -482,6 +490,21 @@ fn parse_reads_every_argument() {
     );
 }
 
+#[test]
+fn show_image_parses_its_path() {
+    for role in [Plain, Orchestrator, Child] {
+        let call = parse(ToolName::ShowImage, json!({"path": "out/a.png"}), role).unwrap();
+        assert_eq!(
+            call,
+            PartiturTool::ShowImage {
+                path: "out/a.png".into()
+            }
+        );
+        assert_eq!(call.name(), Some(ToolName::ShowImage));
+    }
+    assert!(parse(ToolName::ShowImage, json!({}), Plain).is_err());
+}
+
 /// `parse` knows the caller's role but not its id, so a `session_id` from a non-orchestrator is
 /// refused whatever session it names, the caller's own included: such a call never reaches the
 /// app's own rule about renaming another session.
@@ -625,7 +648,7 @@ fn the_block_is_framed() {
     assert!(text.ends_with("\n</partitur-tools>"));
     assert_eq!(
         text.lines().filter(|line| line.starts_with("- ")).count(),
-        8
+        9
     );
 }
 
