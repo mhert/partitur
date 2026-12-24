@@ -61,8 +61,9 @@ Copilot, opencode, Gemini CLI and Antigravity CLI are supported.
   tool call, drawn by an embedded Chromium on the GPU. On macOS they need macOS 13 or newer;
   on an older macOS Partitur runs and widgets fall back to the tool's text.
 - **Agents can draw.** An agent can show you a diagram or a sketch as an SVG, or a whole HTML
-  page, in a viewer over the window that follows your light or dark theme. It stays in the
-  transcript, so you can open it again. HTML pages need the embedded Chromium; SVG works
+  page, in a viewer over the window that follows your light or dark theme, and it can show you
+  a picture file such as a screenshot. All of it stays in the transcript, so you can open it
+  again. HTML pages need the embedded Chromium; SVG works
   everywhere.
 
 <picture>

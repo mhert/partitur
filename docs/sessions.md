@@ -295,7 +295,7 @@ Every session, whatever its role, has two tools to look at the sessions of its o
   `proposed: <title> (<repo>), … · undecided`, `approved`, `rejected` or `superseded`,
   `question: <text>`, `orchestrator: <text>`, `partitur: <text>`,
   `child result · <repo> · <title>: <text>`, `sent to child <id>: <prompt>`,
-  `title proposal: <new> (was <old>)` and `workflow: <event>`, where the event is written as JSON. Thoughts, turn markers, tool
+  `title proposal: <new> (was <old>)`, `shown image: <path>` and `workflow: <event>`, where the event is written as JSON. Thoughts, turn markers, tool
   output and widget content are left out.
 - A session you have not opened since Partitur started is read from its stored history in the
   background, with everything written to it before the call, without loading it into the
@@ -430,20 +430,31 @@ such as a Jira issue card. Partitur shows it in the transcript, right under the 
 
 ## Drawings
 
-An agent can show you something it drew: an SVG (a diagram, a sketch, a chart) or an HTML
-page. It does so with the `show_svg` tool, which every session has, and the `show_html` tool,
-which a session has where widgets run, and goes on without waiting. Nothing comes back from the drawing to the agent.
+An agent can show you something it drew, an SVG (a diagram, a sketch, a chart) or an HTML
+page, or a picture file, such as a screenshot. It does so with the `show_svg` and `show_image`
+tools, which every session has, and the `show_html` tool, which a session has where widgets
+run, and goes on without waiting. Nothing comes back from the drawing or the picture to the
+agent.
 Every agent is told to draw a mockup, diagram, layout or chart with `show_svg` rather than as
 ASCII art in its message.
 
-- The drawing opens over the window, in the viewer that also shows a picture you sent, when
-  the agent is in the session you look at. An agent in another session opens nothing: the
-  drawing is kept in its transcript and waits for you there, and the agent is told so.
-- The call stays in the transcript as a line in the `tools` row, `Drawing` for an SVG and
-  `Page` for an HTML page, with an `Open` button that shows it again. This works in an old
-  session and after a restart too. A click on the line itself still expands its details.
-- Escape or a click beside the drawing closes the viewer. A new drawing while the viewer is
-  open replaces the one it shows.
+- What an agent shows opens over the window, in the viewer that also shows a picture you sent,
+  when the agent is in the session you look at.
+- An agent in another session opens nothing: what it shows waits, the session gets the dot of
+  an [unread session](#unread-sessions), and the agent is told so. It
+  opens when you open that session, also after a restart; when several wait, the newest opens,
+  once. The others are in the transcript.
+- Everything an agent showed has a row of its own in the transcript, `shown` with `Drawing`
+  for an SVG, `Page` for an HTML page or `Image` and the file's path for a picture. A click
+  anywhere on the row shows it again, in an old session and after a restart too. A call that
+  failed has no such row; it stays in the `tools` row.
+- Escape or a click beside what is shown closes the viewer, and so does opening another
+  session. Something new while the viewer is open replaces what it shows.
+- A picture is a PNG, JPEG, GIF or WebP file of at most 50 MB in any folder, named by its path,
+  which counts from the session's folder when it is relative. Partitur keeps a copy with the
+  session, so the picture still opens after the file changed or is gone; deleting the session
+  deletes the copy. A file that is missing, too large or no such picture is refused and the
+  agent is told why.
 - An SVG sits on a white canvas in the light and the dark theme, since a typical drawing has
   dark lines and no background of its own. An SVG with a width and a height of its own is
   shown at that size when it fits inside the viewer, and scaled down otherwise; one without
@@ -601,8 +612,8 @@ The desktop shows the notifications, so what you see depends on it:
 ## Unread sessions
 
 A session gets a dot before its title, in the tree and in the jump panel, when its agent sent
-a message since you last opened it; its title is then a little bolder. Only the agent's
-answers count: tool calls, thoughts, plans and notices don't. Opening the session takes the
+a message or [showed you something](#drawings) since you last opened it; its title is then a
+little bolder. Nothing else counts: other tool calls, thoughts, plans and notices don't. Opening the session takes the
 dot away. The session you have open never gets one, also while the Projects tab shows. The
 same holds for orchestrators and their children: a child that answers while you look at its
 orchestrator gets a dot. The dot survives a restart.

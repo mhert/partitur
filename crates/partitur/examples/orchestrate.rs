@@ -409,6 +409,7 @@ impl Run {
                 format!("ask_user · {} options", question.options.len())
             }
             PartiturTool::Show(drawing) => drawing.kind.tool().to_owned(),
+            PartiturTool::ShowImage { path } => format!("show_image · {}", path.display()),
             PartiturTool::RequestReview { .. } => "request_review".to_owned(),
             PartiturTool::ReportWorkspace { branch, .. } => format!("report_workspace · {branch}"),
             PartiturTool::Session(SessionTool::Rename { title, session }) => match session {

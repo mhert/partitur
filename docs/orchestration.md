@@ -11,9 +11,9 @@ is no orchestrator.
 
 - Partitur gives an orchestrator six tools through its own MCP server `partitur`, which
   serves every session (every session gets the workflow reporting tools of
-  [Workflow reporting](workflows.md), `list_sessions`, `read_session`, `show_svg`, `ask_user`
-  and, once the widget engine runs, `show_html`; plain sessions also get `rename_session`,
-  `propose_session`, `request_review` and `report_workspace`, children get `propose_title` in
+  [Workflow reporting](workflows.md), `list_sessions`, `read_session`, `show_svg`,
+  `show_image`, `ask_user` and, once the widget engine runs, `show_html`; plain sessions also
+  get `rename_session`, `propose_session`, `request_review` and `report_workspace`, children get `propose_title` in
   place of `rename_session` and no `propose_session`, an orchestrator gets `rename_session`
   but neither `request_review` nor `report_workspace`, and the core refuses these six from a
   session that is not an orchestrator):
