@@ -493,6 +493,12 @@ impl Follows {
 /// Session tab takes the place of a disabled Spec or Review tab while a session is selected,
 /// and the Projects tab takes the place of any other.
 ///
+/// The viewer belongs to the session it was opened in: when another session is selected, or
+/// none, it closes. What an agent asked to show opens in it after whatever message made it
+/// ready: the tool call of the selected session, the answer that its picture was kept, the
+/// selection of a session whose agent showed something meanwhile, or the arrival of that
+/// session's history.
+///
 /// When the Session tab comes to show a session, by a switch of tab or because another
 /// session was opened, the prompt box takes the focus, unless the session waits for a decision
 /// a bare key makes there (see [`session_view::takes_bare_keys`]).
@@ -510,6 +516,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     let before_shown = shown(state);
     let reviewed = review_view::Followed::of(state);
     let task = dispatch(state, message);
+    let popup = follow_viewer(state, before_shown.1.as_ref());
     if !tab_enabled(state, state.tab) {
         state.tab =
             if matches!(state.tab, Tab::Spec | Tab::Review) && tab_enabled(state, Tab::Session) {
@@ -553,7 +560,7 @@ pub fn update(state: &mut State, message: Message) -> Task<Message> {
     } else {
         Task::none()
     };
-    Task::batch([task, previews, notices, review, focus])
+    Task::batch([task, popup, previews, notices, review, focus])
 }
 
 /// What the window shows, as far as the prompt box's focus goes: the tab, the current session
@@ -656,8 +663,13 @@ fn files_event(state: &mut State, event: FilesEvent) -> Task<Message> {
     lookups::answered(state)
 }
 
-/// Opens the viewer on what an agent's tool call asked to show, if anything waits.
-fn show_queued(state: &mut State) -> Task<Message> {
+/// Keeps the viewer with the session it belongs to, as [`update`] describes: closes it when
+/// the current session is no longer `before`, and opens it on what an agent asked to show, if
+/// anything waits.
+fn follow_viewer(state: &mut State, before: Option<&SessionId>) -> Task<Message> {
+    if state.app.current_session().as_ref() != before {
+        viewer::close(state);
+    }
     state.app.take_shown().map_or_else(Task::none, |shown| {
         viewer::show(state, viewer::shown_for(&shown))
     })
@@ -710,19 +722,15 @@ fn dispatch(state: &mut State, message: Message) -> Task<Message> {
             }
             task
         }
-        Message::Files(event) => {
-            let task = files_event(state, event);
-            Task::batch([task, show_queued(state)])
-        }
+        Message::Files(event) => files_event(state, event),
         Message::Tool(call) => {
             if let Err(error) = state.app.call_tool(call) {
                 tracing::warn!(%error, "a tool call could not be handled");
                 state.error = Some(error.to_string());
             }
-            let shown = show_queued(state);
             session_view::sync_markdown(state);
             flow::sync(state);
-            shown
+            Task::none()
         }
         Message::SystemTheme(mode) => system_theme(state, mode),
         // A sheet covers the window and keeps the user's attention: no shortcut reaches
@@ -3284,6 +3292,188 @@ mod tests {
             &fixture.state.viewer,
             Some(Viewer::Loading(Shown::Image(path))) if *path == dir.join("1-shot.png")
         ));
+    }
+
+    /// Lets the agent of `session` show a drawing of `kind`: it reports its tool call, and the
+    /// call arrives.
+    fn draw(state: &mut State, session: &SessionId, kind: DrawingKind, markup: &str) {
+        let input = serde_json::json!({ kind.argument(): markup });
+        crate::test_support::feed(
+            state,
+            session,
+            partitur_core::TranscriptRecord::ToolCall {
+                id: partitur_core::ToolCallId::new(markup),
+                title: format!("mcp__partitur__{}", kind.tool()),
+                kind: partitur_core::ToolKind::Other,
+                status: partitur_core::ToolStatus::Completed,
+                content: Vec::new(),
+                locations: Vec::new(),
+                raw_input: Some(input.to_string()),
+                call_result: None,
+                widget: None,
+            },
+        );
+        let call = ToolCall {
+            session: session.clone(),
+            tool: PartiturTool::Show(Drawing {
+                kind,
+                markup: markup.into(),
+            }),
+            reply: RecordingReply::new(),
+        };
+        let _task = update(state, Message::Tool(call));
+    }
+
+    /// Whether the viewer opened on the SVG `markup`.
+    fn shows_svg(state: &State, markup: &str) -> bool {
+        matches!(&state.viewer, Some(Viewer::Loading(Shown::Svg(shown))) if &**shown == markup)
+    }
+
+    /// The click on the desktop notification of `session`.
+    fn notification_of(session: &SessionId) -> Message {
+        Message::Notifier(NotifierEvent::Clicked {
+            key: NoticeKey::Session(session.clone()),
+            token: None,
+        })
+    }
+
+    #[test]
+    fn opening_a_session_opens_what_it_kept() {
+        let mut fixture = orchestrated();
+        let child = fixture.child.clone();
+        draw(&mut fixture.state, &child, DrawingKind::Svg, "<svg/>");
+        assert!(fixture.state.viewer.is_none());
+
+        apply(&mut fixture.state, [Message::SelectSession(child)]);
+
+        assert!(shows_svg(&fixture.state, "<svg/>"));
+    }
+
+    #[test]
+    fn what_a_session_kept_opens_once_its_history_arrived() {
+        let mut fixture = orchestrated();
+        let child = fixture.child.clone();
+        draw(&mut fixture.state, &child, DrawingKind::Svg, "<svg/>");
+        crate::test_support::restart(&mut fixture);
+
+        apply(&mut fixture.state, [Message::SelectSession(child)]);
+        assert!(fixture.state.viewer.is_none());
+
+        crate::test_support::settle_store(&mut fixture.state, &fixture.store);
+        assert!(shows_svg(&fixture.state, "<svg/>"));
+    }
+
+    #[test]
+    fn a_notification_click_opens_what_the_session_kept() {
+        let mut fixture = orchestrated();
+        let child = fixture.child.clone();
+        draw(&mut fixture.state, &child, DrawingKind::Svg, "<svg/>");
+
+        apply(&mut fixture.state, [notification_of(&child)]);
+
+        assert!(shows_svg(&fixture.state, "<svg/>"));
+    }
+
+    #[test]
+    fn a_seen_popup_stays_closed() {
+        let mut fixture = orchestrated();
+        let (orchestrator, child) = (fixture.orchestrator.clone(), fixture.child.clone());
+        draw(&mut fixture.state, &child, DrawingKind::Svg, "<svg/>");
+        apply(
+            &mut fixture.state,
+            [
+                Message::SelectSession(child.clone()),
+                Message::CloseViewer,
+                Message::SelectSession(orchestrator),
+                Message::SelectSession(child),
+            ],
+        );
+
+        assert!(fixture.state.viewer.is_none());
+    }
+
+    #[test]
+    fn selecting_another_session_closes_the_popup() {
+        let mut fixture = orchestrated();
+        let host = partitur_widget_host::testing::RecordingWidgetHost::new();
+        fixture.state.widget_host = Box::new(host.clone());
+        let (orchestrator, child) = (fixture.orchestrator.clone(), fixture.child.clone());
+        draw(
+            &mut fixture.state,
+            &orchestrator,
+            DrawingKind::Html,
+            "<p>hi</p>",
+        );
+        let Some(Viewer::Page(view)) = fixture.state.viewer else {
+            panic!("the page is open");
+        };
+
+        apply(&mut fixture.state, [notification_of(&child)]);
+
+        assert!(fixture.state.viewer.is_none());
+        assert_eq!(
+            host.calls().last(),
+            Some(&partitur_widget_host::testing::WidgetCall::Close { view })
+        );
+    }
+
+    #[test]
+    fn the_other_sessions_popup_takes_its_place() {
+        let mut fixture = orchestrated();
+        let (orchestrator, child) = (fixture.orchestrator.clone(), fixture.child.clone());
+        draw(
+            &mut fixture.state,
+            &child,
+            DrawingKind::Svg,
+            "<svg id='c'/>",
+        );
+        draw(
+            &mut fixture.state,
+            &orchestrator,
+            DrawingKind::Svg,
+            "<svg id='o'/>",
+        );
+        assert!(shows_svg(&fixture.state, "<svg id='o'/>"));
+
+        apply(&mut fixture.state, [notification_of(&child)]);
+
+        assert!(shows_svg(&fixture.state, "<svg id='c'/>"));
+    }
+
+    #[test]
+    fn escape_closes_a_popup_that_waited_and_stops_no_turn() {
+        let mut fixture = orchestrated();
+        let child = fixture.child.clone();
+        draw(&mut fixture.state, &child, DrawingKind::Svg, "<svg/>");
+        apply(&mut fixture.state, [Message::SelectSession(child)]);
+        assert_eq!(fixture.state.tab, Tab::Session);
+        let before = cancels(&fixture.backend);
+
+        apply(&mut fixture.state, [Message::Key(BareKey::Escape)]);
+
+        assert!(fixture.state.viewer.is_none());
+        assert_eq!(cancels(&fixture.backend), before);
+    }
+
+    #[test]
+    fn a_popup_stays_open_while_its_session_goes_on() {
+        let mut fixture = orchestrated();
+        let orchestrator = fixture.orchestrator.clone();
+        draw(
+            &mut fixture.state,
+            &orchestrator,
+            DrawingKind::Svg,
+            "<svg/>",
+        );
+
+        crate::test_support::feed(
+            &mut fixture.state,
+            &orchestrator,
+            partitur_core::TranscriptRecord::AgentText("Have a look.".into()),
+        );
+        apply(&mut fixture.state, [Message::SelectSession(orchestrator)]);
+
+        assert!(shows_svg(&fixture.state, "<svg/>"));
     }
 
     #[test]

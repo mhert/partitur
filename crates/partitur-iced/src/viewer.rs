@@ -28,6 +28,10 @@
 //! again on its HTML once the engine is back; an engine gone for good makes the viewer say
 //! `cannot show the drawing: <reason>`.
 //!
+//! The viewer belongs to the session it was opened in: selecting another one closes it. What an
+//! agent showed while another session was selected opens once the user opens its session; the
+//! application's `update` sees to both.
+//!
 //! Escape or a click beside the content closes the viewer, a click on the content does not,
 //! and no other key reaches the window while it is open.
 
