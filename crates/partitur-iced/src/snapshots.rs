@@ -8,6 +8,8 @@
 //! the card of an orchestrator's proposed settings for its child (undecided, with its row open
 //! and approved),
 //! the viewer over a session whose agent drew an SVG,
+//! the rows of a drawing, a page and a picture an agent showed, in the conversation and in an
+//! orchestrator's timeline,
 //! the search panel (while it searches and with its answer), the delete sheet of an
 //! orchestrator whose children work in worktrees (before and after git has answered), and
 //! archiving (the tree with archived sessions, the archive
@@ -1572,6 +1574,69 @@ fn drawing_svg() -> (State, TempDir) {
     (state, root)
 }
 
+/// Has the agent of `session` read a file, show a drawing, a page and a picture, and read on,
+/// each of which has a row of its own.
+fn show_everything(state: &mut State, session: &SessionId) {
+    let call = |id: &str, title: &str, kind, input: Option<serde_json::Value>| {
+        TranscriptRecord::ToolCall {
+            id: ToolCallId::new(id),
+            title: title.into(),
+            kind,
+            status: ToolStatus::Completed,
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: input.map(|input| input.to_string()),
+            call_result: None,
+            widget: None,
+        }
+    };
+    let cwd = state.app.session_view().unwrap().cwd;
+    for record in [
+        call("read-1", "src/checkout.rs", ToolKind::Read, None),
+        call(
+            "svg-1",
+            "mcp__partitur__show_svg",
+            ToolKind::Other,
+            Some(serde_json::json!({ "svg": "<svg/>" })),
+        ),
+        call(
+            "html-1",
+            "mcp__partitur__show_html",
+            ToolKind::Other,
+            Some(serde_json::json!({ "html": "<p>hi</p>" })),
+        ),
+        call(
+            "image-1",
+            "mcp__partitur__show_image",
+            ToolKind::Other,
+            None,
+        ),
+        TranscriptRecord::ImageShown(partitur_core::KeptImage {
+            path: cwd.join("target/snapshots/checkout-dark.png"),
+            copy: "1-checkout-dark.png".into(),
+        }),
+        call("read-2", "src/gift_card.rs", ToolKind::Read, None),
+        TranscriptRecord::AgentText("Each of them opens again with a click.".into()),
+    ] {
+        report(state, session, record);
+    }
+}
+
+/// Renders the rows of what an agent showed, in the conversation (`shown-rows`) and in the
+/// timeline of an orchestrator whose split was decided (`shown-rows-timeline`).
+fn shown_screens() {
+    let (mut state, _folder) = drawing_svg();
+    state.viewer = None;
+    let session = state.app.current_session().unwrap();
+    show_everything(&mut state, &session);
+    render(&mut state, "shown-rows");
+
+    let mut fixture = crate::test_support::orchestrated();
+    fixture.state.tab = Tab::Session;
+    show_everything(&mut fixture.state, &fixture.orchestrator);
+    render(&mut fixture.state, "shown-rows-timeline");
+}
+
 /// The tool call `id` titled `title`, done, with its widget in `slot`.
 fn widget_call(id: &str, title: &str, slot: WidgetSlot) -> TranscriptRecord {
     TranscriptRecord::ToolCall {
@@ -2263,6 +2328,7 @@ fn every_screen() {
 
     let (mut drawing, _folder) = drawing_svg();
     render(&mut drawing, "drawing-svg");
+    shown_screens();
 
     let (mut widgets, _folder) = widgets();
     render(&mut widgets, "session-widget");

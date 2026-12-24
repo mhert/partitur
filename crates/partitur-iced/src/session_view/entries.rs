@@ -9,12 +9,12 @@
 //! Prompts and tool calls have no copy button. A thought is an event row that shows how it
 //! begins and expands to the whole thought. Consecutive tool calls share one event row that
 //! names what each call does to which file; expanded, it lists the calls, and each call
-//! expands to its output and the files it touches. A call that carries an agent's drawing is
-//! named `Drawing` (an SVG) or `Page` (an HTML page) in the row and in its list, where it has
-//! an `Open` button that shows it in the viewer again. A call's MCP App widget sits right under the call's line, or under
-//! the row while the row is collapsed (see [`widget`](super::widget)). Permission requests
-//! are cards with a button per option; notices are small muted lines; the end of a turn or
-//! a failure is a thin separator that says why. An undecided proposal of children is the
+//! expands to its output and the files it touches. A call that showed the user a drawing, and a
+//! picture the agent showed, have a row of their own, which opens the viewer on them again
+//! (see [`shown_row`](super::shown_row)). A call's MCP App widget sits right under the call's
+//! line, or under the row while the row is collapsed (see [`widget`](super::widget)).
+//! Permission requests are cards with a button per option; notices are small muted lines; the
+//! end of a turn or a failure is a thin separator that says why. An undecided proposal of children is the
 //! split card of [`proposal`](super::proposal), and a question the agent asks is the card of
 //! [`question`](super::question), dimmed once it is closed.
 //!
@@ -38,10 +38,11 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding, Pixels, Size, Theme, border};
 use partitur_core::{
-    Drawing, DrawingKind, Entry, PermissionKind, PermissionOption, PermissionOptionId,
-    SentAttachment, SessionViewModel, StopReason, ToShow, ToolContent, ToolKind, ToolStatus,
+    Entry, PermissionKind, PermissionOption, PermissionOptionId, SentAttachment, SessionViewModel,
+    StopReason, ToolContent, ToolKind, ToolStatus,
 };
 
+use super::shown_row::shown_row;
 use super::window::{self, Basis, Heights, RowKey, Window};
 use super::{
     SessionMessage, SessionState, proposal, question, rows, settings_proposal, timeline, widget,
@@ -53,7 +54,7 @@ use crate::previews::Previews;
 use crate::prose::{self, LinkTarget, Prose};
 use crate::selectable::{self, Text};
 use crate::theme::Tokens;
-use crate::viewer::{self, Shown};
+use crate::viewer::Shown;
 use crate::widgets::Widgets;
 use crate::{badge, style, theme};
 
@@ -290,12 +291,13 @@ pub(super) fn open(run: &[Entry]) -> bool {
 }
 
 /// `entries` in the pieces the transcript draws as one row each: every entry by itself,
-/// except that consecutive tool calls share a row. Each piece comes with the index of its
-/// first entry in the transcript, of which `entries` is the part from `start` on.
+/// except that consecutive tool calls share a row, those that showed the user a drawing left
+/// out. Each piece comes with the index of its first entry in the transcript, of which
+/// `entries` is the part from `start` on.
 pub(super) fn runs(start: usize, entries: &[Entry]) -> impl Iterator<Item = (usize, &[Entry])> {
     let mut first = start;
     entries
-        .chunk_by(|one, next| is_tool_call(one) && is_tool_call(next))
+        .chunk_by(|one, next| shares_a_row(one) && shares_a_row(next))
         .map(move |run| {
             let index = first;
             first = first.saturating_add(run.len());
@@ -303,9 +305,10 @@ pub(super) fn runs(start: usize, entries: &[Entry]) -> impl Iterator<Item = (usi
         })
 }
 
-/// Whether `entry` is a tool call.
-fn is_tool_call(entry: &Entry) -> bool {
-    matches!(entry, Entry::ToolCall { .. })
+/// Whether `entry` is a tool call that shares its row with those next to it: one that showed
+/// the user no drawing.
+fn shares_a_row(entry: &Entry) -> bool {
+    matches!(entry, Entry::ToolCall { .. }) && entry.shown_drawing().is_none()
 }
 
 /// The entry at `index` of the transcript of the session `model`, as the conversation
@@ -337,7 +340,7 @@ pub(super) fn entry<'a>(
         .padding([4, 12])
         .boxed(),
         Entry::Thought(thought) => excerpt_row("thinking", index, thought, expanded()),
-        Entry::ToolCall { .. } => tools(model, index, std::slice::from_ref(entry), state, widgets),
+        Entry::ToolCall { .. } | Entry::ShownImage(_) => done(model, index, entry, state, widgets),
         Entry::Permission { .. } => permission(model, index, entry, expanded()),
         Entry::Notice(notice) => container(
             selectable::text(notice)
@@ -388,7 +391,6 @@ pub(super) fn entry<'a>(
             decision,
         } => timeline::child_prompted(model, child, prompt, *decision),
         Entry::TitleProposal(proposal) => timeline::title_proposal(proposal),
-        Entry::ShownImage(_) => event_row(row![label("shown"), text("Image")], None),
         Entry::Workflow { at, event, row } => workflow_rows::row(*at, event, row.as_ref()),
         Entry::Settings {
             children,
@@ -418,6 +420,19 @@ pub(super) fn entry<'a>(
             None => proposal::read_only(model, children),
         },
     }
+}
+
+/// The row of `entry`, the tool call or the shown picture at `index`: the one of what it showed
+/// the user, or else the one that sums it up.
+fn done<'a>(
+    model: &SessionViewModel<'_>,
+    index: usize,
+    entry: &'a Entry,
+    state: &'a SessionState,
+    widgets: &'a Widgets,
+) -> Element<'a, Message> {
+    shown_row(entry, model.attachment_dir.as_deref(), &model.cwd)
+        .unwrap_or_else(|| tools(model, index, std::slice::from_ref(entry), state, widgets))
 }
 
 /// Who sent a prompt.
@@ -755,13 +770,12 @@ fn summary<'a>(calls: &'a [Entry], cwd: &Path) -> Element<'a, Message> {
             kind,
             status,
             locations,
-            drawing,
             ..
         } = call
         else {
             continue;
         };
-        let mention = Mention::of(shown_title(title, drawing.as_ref()), *kind, locations, cwd);
+        let mention = Mention::of(title, *kind, locations, cwd);
         used = used.saturating_add(mention.cost());
         if named > 0 {
             if used > TOOLS_BUDGET {
@@ -779,16 +793,6 @@ fn summary<'a>(calls: &'a [Entry], cwd: &Path) -> Element<'a, Message> {
     // In a narrow window the budget is more than the row holds; the calls then flow onto
     // a second line instead of being squeezed.
     line.wrap().vertical_spacing(2).boxed()
-}
-
-/// The title a tool call titled `title` is shown with: `Drawing` for one that carries an SVG
-/// `drawing`, `Page` for one that carries an HTML page, and its own title otherwise.
-fn shown_title<'a>(title: &'a str, drawing: Option<&Drawing>) -> &'a str {
-    match drawing.map(|drawing| drawing.kind) {
-        Some(DrawingKind::Svg) => "Drawing",
-        Some(DrawingKind::Html) => "Page",
-        None => title,
-    }
 }
 
 /// One tool call as the `tools` row sums it up, such as `Reading src/main.rs`.
@@ -874,7 +878,7 @@ fn verb(kind: ToolKind) -> Option<&'static str> {
 
 /// `file` as a summary writes it: relative to the session's folder `cwd` when it lies in
 /// it (`.` for the folder itself), as it is otherwise.
-fn relative(file: &Path, cwd: &Path) -> String {
+pub(super) fn relative(file: &Path, cwd: &Path) -> String {
     match file.strip_prefix(cwd) {
         Ok(inside) if inside.as_os_str().is_empty() => ".".to_owned(),
         Ok(inside) => inside.display().to_string(),
@@ -884,8 +888,7 @@ fn relative(file: &Path, cwd: &Path) -> String {
 
 /// A tool call in the list of an expanded `tools` row: its kind, title and status in a
 /// line that shows its output and the files it touches when expanded; `None` for an entry
-/// that is no tool call. A call that carries a drawing is titled `Drawing` (an SVG) or `Page`
-/// (an HTML page) and has an `Open` button before its status that shows it in the viewer.
+/// that is no tool call.
 fn tool_call(index: usize, call: &Entry, expanded: bool) -> Option<Element<'_, Message>> {
     let Entry::ToolCall {
         title,
@@ -893,36 +896,19 @@ fn tool_call(index: usize, call: &Entry, expanded: bool) -> Option<Element<'_, M
         status,
         content,
         locations,
-        drawing,
         ..
     } = call
     else {
         return None;
     };
     let failed = *status == ToolStatus::Failed;
-    let title = shown_title(title, drawing.as_ref());
-    let open = drawing.as_ref().map(|drawing| {
-        button(super::attachment_chip(
-            text("Open").size(theme::SMALL),
-            Padding::from([1, 8]),
-        ))
-        .padding(0)
-        .style(chip_button)
-        .on_press(Message::Show(viewer::shown_for(&ToShow::Drawing(
-            drawing.clone(),
-        ))))
-    });
     let line = row![
         badge::chip(kind_word(*kind)),
-        text(title).width(Length::Fill)
-    ]
-    .push(open.boxed())
-    .push(
+        text(title).width(Length::Fill),
         text(status_word(*status))
             .size(theme::SMALL)
             .style(style::ink(status_ink(failed)))
-            .boxed(),
-    )
+    ]
     .spacing(8)
     .align_y(Alignment::Center);
     let header = button(line)
@@ -939,15 +925,6 @@ fn tool_call(index: usize, call: &Entry, expanded: bool) -> Option<Element<'_, M
     let body = Column::with_children(output.chain(files)).spacing(6);
     let details = container(body).padding(Padding::ZERO.left(DETAILS_INDENT).bottom(6));
     Some(column![header, details].spacing(4).boxed())
-}
-
-/// The style of a chip that is a button, such as a drawing's `Open`: no chrome of its own and
-/// the text colour of the row it sits in.
-fn chip_button(theme: &Theme, _status: button::Status) -> button::Style {
-    button::Style {
-        text_color: theme::tokens(theme).text,
-        ..button::Style::default()
-    }
 }
 
 /// One piece of a tool call's output.
@@ -1507,98 +1484,78 @@ mod tests {
         assert_eq!(beginning, format!("one two {kept}…"));
     }
 
-    /// A completed call titled `title` that carries `drawing`.
-    fn drawing_call(title: &str, drawing: Option<Drawing>) -> Entry {
+    /// A `show_svg` call that ended in `status`, with its drawing.
+    fn drawing_call(status: ToolStatus) -> Entry {
         Entry::ToolCall {
-            id: partitur_core::ToolCallId::new("t-1"),
-            title: title.into(),
+            id: partitur_core::ToolCallId::new("draw"),
+            title: "mcp__partitur__show_svg".into(),
             kind: ToolKind::Other,
+            status,
+            content: Vec::new(),
+            locations: Vec::new(),
+            raw_input: None,
+            call_result: None,
+            widget: None,
+            drawing: Some(partitur_core::Drawing {
+                kind: partitur_core::DrawingKind::Svg,
+                markup: "<svg/>".into(),
+            }),
+        }
+    }
+
+    /// A completed call that read a file.
+    fn read_call() -> Entry {
+        Entry::ToolCall {
+            id: partitur_core::ToolCallId::new("read"),
+            title: "Read".into(),
+            kind: ToolKind::Read,
             status: ToolStatus::Completed,
             content: Vec::new(),
             locations: Vec::new(),
             raw_input: None,
             call_result: None,
             widget: None,
-            drawing,
+            drawing: None,
         }
     }
 
-    #[test]
-    fn a_drawing_line_offers_open() {
-        let svg = "<svg xmlns='http://www.w3.org/2000/svg'/>";
-        let call = drawing_call(
-            "mcp__partitur__show_svg",
-            Some(Drawing {
-                kind: DrawingKind::Svg,
-                markup: svg.into(),
-            }),
-        );
-
-        let mut ui = simulator(tool_call(3, &call, false));
-        ui.find("Drawing").unwrap();
-        assert!(ui.find("mcp__partitur__show_svg").is_err());
-        ui.click("Open").unwrap();
-        let messages: Vec<Message> = ui.into_messages().collect();
-        assert_eq!(messages, [Message::Show(Shown::Svg(svg.into()))]);
-
-        let mut ui = simulator(tool_call(3, &call, false));
-        ui.click("Drawing").unwrap();
-        let messages: Vec<Message> = ui.into_messages().collect();
-        assert_eq!(messages, [Message::Session(SessionMessage::ToggleEntry(3))]);
+    /// The first index and the length of each run of `entries`.
+    fn runs_of(entries: &[Entry]) -> Vec<(usize, usize)> {
+        runs(0, entries)
+            .map(|(first, run)| (first, run.len()))
+            .collect()
     }
 
     #[test]
-    fn a_page_line_is_named_page() {
-        let call = drawing_call(
-            "mcp__partitur__show_html",
-            Some(Drawing {
-                kind: DrawingKind::Html,
-                markup: "<p>hi</p>".into(),
-            }),
-        );
-
-        let mut ui = simulator(tool_call(0, &call, false));
-        ui.find("Page").unwrap();
-        ui.click("Open").unwrap();
-        let messages: Vec<Message> = ui.into_messages().collect();
-        assert_eq!(messages, [Message::Show(Shown::Html("<p>hi</p>".into()))]);
-    }
-
-    #[test]
-    fn the_collapsed_row_names_drawings_by_their_kind() {
-        let drawing = |kind, markup: &str| {
-            Some(Drawing {
-                kind,
-                markup: markup.into(),
-            })
-        };
-        let calls = [
-            drawing_call(
-                "mcp__partitur__show_svg",
-                drawing(DrawingKind::Svg, "<svg/>"),
-            ),
-            drawing_call(
-                "mcp__partitur__show_html",
-                drawing(DrawingKind::Html, "<p/>"),
-            ),
+    fn a_shown_drawing_splits_the_run_of_tool_calls() {
+        let entries = [
+            read_call(),
+            read_call(),
+            drawing_call(ToolStatus::Completed),
+            read_call(),
         ];
 
-        let mut ui = simulator(summary(&calls, Path::new("/work")));
-
-        ui.find("Drawing").unwrap();
-        ui.find("Page").unwrap();
-        assert!(ui.find("mcp__partitur__show_svg").is_err());
-        assert!(ui.find("mcp__partitur__show_html").is_err());
+        assert_eq!(runs_of(&entries), [(0, 2), (2, 1), (3, 1)]);
     }
 
     #[test]
-    fn a_call_without_a_drawing_has_no_open() {
-        let call = drawing_call("mcp__partitur__show_svg", None);
+    fn two_drawings_in_a_row_are_two_rows() {
+        let entries = [
+            drawing_call(ToolStatus::Completed),
+            drawing_call(ToolStatus::Completed),
+        ];
 
-        let mut ui = simulator(tool_call(0, &call, false));
+        assert_eq!(runs_of(&entries), [(0, 1), (1, 1)]);
+    }
+
+    #[test]
+    fn a_failed_drawing_stays_in_the_run() {
+        let entries = [read_call(), drawing_call(ToolStatus::Failed)];
+
+        assert_eq!(runs_of(&entries), [(0, 2)]);
+        let mut ui = simulator(tool_call(1, &entries[1], false));
         ui.find("mcp__partitur__show_svg").unwrap();
         assert!(ui.find("Open").is_err());
-        assert!(ui.find("Drawing").is_err());
     }
 
     #[test]

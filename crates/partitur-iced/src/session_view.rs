@@ -75,6 +75,7 @@ mod recall;
 mod row_cache;
 mod rows;
 mod settings_proposal;
+mod shown_row;
 mod timeline;
 mod widget;
 mod window;

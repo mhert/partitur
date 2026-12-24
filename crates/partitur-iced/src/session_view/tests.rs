@@ -3777,6 +3777,33 @@ fn a_decided_proposal_turns_the_transcript_into_a_timeline() {
 }
 
 #[test]
+fn a_shown_drawing_has_its_row_in_the_timeline_and_the_conversation() {
+    let draw = || TranscriptRecord::ToolCall {
+        id: partitur_core::ToolCallId::new("draw"),
+        title: "mcp__partitur__show_svg".into(),
+        kind: ToolKind::Other,
+        status: ToolStatus::Completed,
+        content: Vec::new(),
+        locations: Vec::new(),
+        raw_input: Some(r#"{"svg":"<svg/>"}"#.into()),
+        call_result: None,
+        widget: None,
+    };
+    let opened = [Message::Show(crate::viewer::Shown::Svg("<svg/>".into()))];
+
+    let mut fixture = orchestrated();
+    fixture.state.tab = Tab::Session;
+    let orchestrator = fixture.orchestrator.clone();
+    report(&mut fixture.state, &orchestrator, draw());
+    assert_eq!(click(&fixture.state, "Drawing"), opened);
+
+    let child = fixture.child.clone();
+    fixture.state.app.select_session(child.clone()).unwrap();
+    report(&mut fixture.state, &child, draw());
+    assert_eq!(click(&fixture.state, "Drawing"), opened);
+}
+
+#[test]
 fn the_timeline_shows_what_a_prompt_was_sent_with() {
     let root = tempfile::tempdir().unwrap();
     let mut fixture = orchestrated();
