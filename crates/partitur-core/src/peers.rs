@@ -222,6 +222,7 @@ pub(crate) fn entry_text(entry: &Entry) -> Option<String> {
             "title proposal: {} (was {})",
             proposal.proposed, proposal.title
         ),
+        Entry::ShownImage(image) => format!("shown image: {}", image.path.display()),
         Entry::Workflow { event, .. } => format!(
             "workflow: {}",
             serde_json::to_string(event).unwrap_or_default()
@@ -326,6 +327,7 @@ mod tests {
         ChildOutcome, ChildState, Decision, PermissionKind, PermissionOption, ProposedChild,
         SentAttachment, StopReason, TitleProposal, ToolKind, ToolStatus, TurnOrigin,
     };
+    use crate::drawing::KeptImage;
     use crate::ids::{PermissionId, PermissionOptionId, ProposalId, ToolCallId};
     use crate::ids::{ProjectId, QuestionId, RepositoryId};
     use crate::question::Question;
@@ -669,6 +671,13 @@ mod tests {
                 by_user: false,
             })),
             "title proposal: Fix login (was Fix)"
+        );
+        assert_eq!(
+            text(&Entry::ShownImage(KeptImage {
+                path: "/work/shot.png".into(),
+                copy: "1-shot.png".into(),
+            })),
+            "shown image: /work/shot.png"
         );
         let workflow = text(&Entry::Workflow {
             at: 1,

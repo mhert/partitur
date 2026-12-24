@@ -2,7 +2,7 @@
 //! entry also carries the drawing its call shows the user, read again whenever the call's title
 //! or input changes.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::backend::{
     ChildOutcome, ChildState, Decision, GateDecision, PermissionOption, ProposedChild,
@@ -10,7 +10,7 @@ use crate::backend::{
     WidgetSlot,
 };
 use crate::child_settings::ProposedSettings;
-use crate::drawing::Drawing;
+use crate::drawing::{Drawing, KeptImage, ToShow};
 use crate::ids::{
     PermissionId, PermissionOptionId, ProposalId, QuestionId, RepositoryId, ReviewId, SessionId,
     ToolCallId,
@@ -148,6 +148,8 @@ pub enum Entry {
     },
     /// A title one of the orchestrator's children proposed for itself.
     TitleProposal(TitleProposal),
+    /// A picture file the agent showed the user.
+    ShownImage(KeptImage),
     /// A step of the session's workflow, or the user's answer to one of its gates.
     Workflow {
         /// When it happened, in seconds since the Unix epoch.
@@ -193,6 +195,29 @@ impl Entry {
         Self::User {
             text: text.into(),
             attachments: Vec::new(),
+        }
+    }
+
+    /// The drawing this tool call showed the user: `None` for a call that carries none or
+    /// failed, and for any other entry.
+    #[must_use]
+    pub fn shown_drawing(&self) -> Option<&Drawing> {
+        match self {
+            Self::ToolCall {
+                drawing, status, ..
+            } if *status != ToolStatus::Failed => drawing.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// What this entry showed the user, ready to be shown again: a drawing, or a picture whose
+    /// copy lies in the session's attachment folder `attachments`; `None` for an entry that
+    /// showed nothing.
+    #[must_use]
+    pub fn to_show(&self, attachments: &Path) -> Option<ToShow> {
+        match self {
+            Self::ShownImage(image) => Some(ToShow::Image(attachments.join(&image.copy))),
+            _ => self.shown_drawing().cloned().map(ToShow::Drawing),
         }
     }
 }
@@ -389,6 +414,9 @@ impl Transcript {
             TranscriptRecord::TitleProposed(title) => {
                 self.entries.push(Entry::TitleProposal(title.clone()));
             }
+            TranscriptRecord::ImageShown(image) => {
+                self.entries.push(Entry::ShownImage(image.clone()));
+            }
             TranscriptRecord::Workflow { at, event } => self.apply_workflow(*at, event),
         }
     }
@@ -463,6 +491,16 @@ impl Transcript {
     /// How many workflow events were applied.
     pub fn workflow_events(&self) -> u64 {
         self.workflow.as_ref().map_or(0, |status| status.applied)
+    }
+
+    /// What the agent showed the user last, its pictures being kept in the session's
+    /// attachment folder `attachments`; `None` when it showed nothing.
+    #[must_use]
+    pub fn newest_shown(&self, attachments: &Path) -> Option<ToShow> {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|entry| entry.to_show(attachments))
     }
 
     /// A counter that changes with every applied update, so views can tell when to redraw.
@@ -898,6 +936,65 @@ mod tests {
                 Some(crate::DrawingKind::Html)
             );
         }
+    }
+
+    fn image(n: u32) -> KeptImage {
+        KeptImage {
+            path: "/work/shot.png".into(),
+            copy: format!("{n}-shot.png").into(),
+        }
+    }
+
+    /// What `records` showed last, their pictures being kept in `/a`.
+    fn newest(records: &[TranscriptRecord]) -> Option<ToShow> {
+        Transcript::from_updates(records).newest_shown(Path::new("/a"))
+    }
+
+    #[test]
+    fn an_image_shown_is_an_entry_of_its_own() {
+        let transcript = Transcript::from_updates(&[TranscriptRecord::ImageShown(image(1))]);
+        assert_eq!(transcript.entries(), [Entry::ShownImage(image(1))]);
+        assert_eq!(transcript.entries()[0].shown_drawing(), None);
+    }
+
+    #[test]
+    fn the_newest_shown_thing_is_found() {
+        let drawing = call_with("mcp__partitur__show_svg", Some(SVG_INPUT));
+        let picture = |n| TranscriptRecord::ImageShown(image(n));
+
+        assert_eq!(
+            newest(&[drawing.clone(), picture(1), picture(2), agent("done")]),
+            Some(ToShow::Image("/a/2-shot.png".into()))
+        );
+        assert_eq!(
+            newest(&[picture(1), drawing, agent("done")]),
+            Some(ToShow::Drawing(svg("<svg/>")))
+        );
+        assert_eq!(newest(&[agent("done"), tool_call("t", "Read")]), None);
+    }
+
+    #[test]
+    fn a_failed_drawing_was_not_shown() {
+        let call = call_with("mcp__partitur__show_svg", Some(SVG_INPUT));
+        for status in [
+            ToolStatus::Pending,
+            ToolStatus::InProgress,
+            ToolStatus::Completed,
+        ] {
+            let transcript =
+                Transcript::from_updates(&[call.clone(), update_with(None, None, Some(status))]);
+            assert_eq!(
+                transcript.entries()[0].shown_drawing(),
+                Some(&svg("<svg/>")),
+                "{status:?}"
+            );
+        }
+
+        let failed = [call, update_with(None, None, Some(ToolStatus::Failed))];
+
+        let transcript = Transcript::from_updates(&failed);
+        assert_eq!(transcript.entries()[0].shown_drawing(), None);
+        assert_eq!(newest(&failed), None);
     }
 
     fn permission(id: u64) -> TranscriptRecord {

@@ -388,6 +388,7 @@ pub(super) fn entry<'a>(
             decision,
         } => timeline::child_prompted(model, child, prompt, *decision),
         Entry::TitleProposal(proposal) => timeline::title_proposal(proposal),
+        Entry::ShownImage(_) => event_row(row![label("shown"), text("Image")], None),
         Entry::Workflow { at, event, row } => workflow_rows::row(*at, event, row.as_ref()),
         Entry::Settings {
             children,

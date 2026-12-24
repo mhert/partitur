@@ -5,8 +5,15 @@
 //! two tools with readable, non-blank input ([`Drawing::from_call`]). The texts the tools answer
 //! with are defined here, so the tool server, the core and the viewer say the same, and so is
 //! the content security policy a page is shown under ([`PAGE_POLICY`]).
+//!
+//! An agent also shows picture files, with `show_image`. Such a file is a [`KeptImage`]: where
+//! it was, and the copy of it in the session's attachment folder that is shown. [`ToShow`] is
+//! either of the two, as the viewer is handed it.
 
+use std::path::PathBuf;
 use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
 
 use crate::orchestrator::TOOL_SERVER;
 
@@ -70,6 +77,24 @@ pub struct Drawing {
     pub kind: DrawingKind,
     /// The document as the agent wrote it.
     pub markup: Arc<str>,
+}
+
+/// A picture file an agent showed, of which the session keeps a copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptImage {
+    /// The file the agent showed, as an absolute path. It may have changed or be gone since.
+    pub path: PathBuf,
+    /// The file name of its copy in the session's attachment folder.
+    pub copy: PathBuf,
+}
+
+/// Something an agent showed, ready for the viewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToShow {
+    /// An SVG document or an HTML page.
+    Drawing(Drawing),
+    /// The picture file at this path, the copy the session keeps.
+    Image(PathBuf),
 }
 
 impl Drawing {

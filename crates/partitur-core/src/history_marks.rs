@@ -113,6 +113,7 @@ fn shown(record: &TranscriptRecord) -> Shown {
         | TranscriptRecord::ChildResult { .. }
         | TranscriptRecord::ChildPrompted { .. }
         | TranscriptRecord::TitleProposed(_)
+        | TranscriptRecord::ImageShown(_)
         | TranscriptRecord::Workflow { .. } => Shown::Conversation,
     }
 }

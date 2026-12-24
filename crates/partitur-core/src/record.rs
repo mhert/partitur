@@ -14,6 +14,7 @@ use crate::backend::{
     TurnOrigin, WidgetSlot,
 };
 use crate::child_settings::ProposedSettings;
+use crate::drawing::KeptImage;
 use crate::ids::{
     ConfigId, ConfigValueId, PermissionId, PermissionOptionId, ProposalId, QuestionId,
     RepositoryId, ReviewId, SessionId, ToolCallId,
@@ -251,6 +252,8 @@ pub enum TranscriptRecord {
     /// A child proposed a new title for itself with `propose_title`, and the proposal was
     /// delivered to its orchestrator; recorded in the orchestrator's transcript.
     TitleProposed(TitleProposal),
+    /// The agent showed the user a picture file with `show_image`, and a copy of it was kept.
+    ImageShown(KeptImage),
     /// The session reported progress in its workflow, or the user answered one of its gates.
     Workflow {
         /// When it happened, in seconds since the Unix epoch.
@@ -461,6 +464,7 @@ impl TryFrom<TranscriptRecord> for AgentUpdate {
             | TranscriptRecord::ChildResult { .. }
             | TranscriptRecord::ChildPrompted { .. }
             | TranscriptRecord::TitleProposed(_)
+            | TranscriptRecord::ImageShown(_)
             | TranscriptRecord::Workflow { .. }) => Err(only_partitur),
         }
     }
@@ -532,6 +536,7 @@ mod tests {
             TranscriptRecord::ChildResult { .. } => "ChildResult",
             TranscriptRecord::ChildPrompted { .. } => "ChildPrompted",
             TranscriptRecord::TitleProposed(_) => "TitleProposed",
+            TranscriptRecord::ImageShown(_) => "ImageShown",
             TranscriptRecord::Workflow { .. } => "Workflow",
         }
     }
@@ -541,8 +546,8 @@ mod tests {
     const FORMAT_3_HISTORY: &str = include_str!("../tests/fixtures/format_3_history.jsonl");
 
     /// How many kinds [`kind`] names: every one of them is in the v0.4.0 fixture or in the
-    /// format 3 and format 4 ones.
-    const KINDS: usize = 31;
+    /// format 3, format 4 and format 5 ones.
+    const KINDS: usize = 32;
 
     /// How many of them the v0.4.0 fixture holds.
     const V0_4_0_KINDS: usize = 27;
@@ -564,15 +569,20 @@ mod tests {
     /// One history line of each kind format 4 added, with the line that decides it.
     const FORMAT_4_HISTORY: &str = include_str!("../tests/fixtures/format_4_history.jsonl");
 
+    /// One history line of each kind format 5 added.
+    const FORMAT_5_HISTORY: &str = include_str!("../tests/fixtures/format_5_history.jsonl");
+
     #[test]
     fn format_3_history_parses() {
         assert_eq!(FORMAT_3_HISTORY.lines().count(), 4);
         assert_eq!(FORMAT_4_HISTORY.lines().count(), 2);
+        assert_eq!(FORMAT_5_HISTORY.lines().count(), 1);
         let mut kinds = std::collections::BTreeSet::new();
         for line in V0_4_0_HISTORY
             .lines()
             .chain(FORMAT_3_HISTORY.lines())
             .chain(FORMAT_4_HISTORY.lines())
+            .chain(FORMAT_5_HISTORY.lines())
         {
             let record: TranscriptRecord = serde_json::from_str(line).unwrap();
             assert_eq!(serde_json::to_string(&record).unwrap(), line);
@@ -581,7 +591,11 @@ mod tests {
             kinds.insert(kind);
         }
         assert_eq!(kinds.len(), KINDS, "{kinds:?}");
-        for line in FORMAT_3_HISTORY.lines().chain(FORMAT_4_HISTORY.lines()) {
+        for line in FORMAT_3_HISTORY
+            .lines()
+            .chain(FORMAT_4_HISTORY.lines())
+            .chain(FORMAT_5_HISTORY.lines())
+        {
             let record: TranscriptRecord = serde_json::from_str(line).unwrap();
             assert_eq!(AgentUpdate::try_from(record.clone()), Err(record), "{line}");
         }
