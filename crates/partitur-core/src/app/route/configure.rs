@@ -16,7 +16,7 @@ use crate::app::configure::{
 use crate::app::probes::ModelDemand;
 use crate::app::undecided::settings_proposal;
 use crate::app::{App, AppError};
-use crate::backend::{ConfigCategory, Decision};
+use crate::backend::{BackendError, ConfigCategory, Decision};
 use crate::child_settings::{ChildSettings, ConfigOutcome, ConfiguredChild};
 use crate::ids::{ConfigValueId, HostId, ProposalId, SessionId};
 use crate::machine_path::Machine;
@@ -262,8 +262,8 @@ impl App {
     /// goes out. A child without pending settings, or still in a turn because a permission
     /// request outlasted its end, is left as it is: its settings apply once the last such
     /// request is answered. Settings that cannot be applied are dropped with a notice, so they
-    /// do not fail every later turn end, but a new backend on a host that is not connected
-    /// waits [for the host](Self::apply_pending_on).
+    /// do not fail every later turn end, but what a host that is not connected would have to
+    /// do for them waits [for the host](Self::apply_pending_on).
     ///
     /// # Errors
     ///
@@ -282,10 +282,10 @@ impl App {
         if self.in_turn(child)? {
             return Ok(false);
         }
-        let superseded = match self.apply_unreleased(child, settings) {
+        let superseded = match self.apply_unreleased(child, settings.clone()) {
             Ok((_, superseded)) => superseded,
             Err(error) => {
-                self.keep_or_drop_pending(child, &error);
+                self.keep_or_drop_pending(child, settings, &error);
                 return Ok(false);
             }
         };
@@ -306,8 +306,8 @@ impl App {
     /// says why ([`not_applied`]). Returns the app so changed.
     pub(in crate::app) fn apply_pending_at_load(mut self) -> Self {
         for (child, settings) in self.sessions.pending_settings() {
-            if let Err(error) = self.apply_now(&child, settings) {
-                self.keep_or_drop_pending(&child, &error);
+            if let Err(error) = self.apply_now(&child, settings.clone()) {
+                self.keep_or_drop_pending(&child, settings, &error);
             }
         }
         self
@@ -336,12 +336,28 @@ impl App {
         }
     }
 
-    /// Settles the pending settings of `child`, which could not be applied for `error`: they
+    /// Settles the pending `settings` of `child`, which could not be applied for `error`: they
     /// stay, with nothing said, while the child's host is not connected, since they apply
-    /// [once it is](Self::apply_pending_on). For any other error they are dropped, with a notice
-    /// in the child's transcript that says why ([`not_applied`]).
-    fn keep_or_drop_pending(&mut self, child: &SessionId, error: &AppError) {
-        if matches!(error, AppError::NotConnected(_)) {
+    /// [once it is](Self::apply_pending_on). When the connection was lost a moment ago and the
+    /// app has not heard of it yet, the backend port is what says so. A switch of the backend it
+    /// refused has [taken the model and effort](crate::app::configure::switched_to) from the
+    /// child's pending settings by then, so `settings` are written there again. For any other
+    /// error they are dropped, with a notice in the child's transcript that says why
+    /// ([`not_applied`]).
+    fn keep_or_drop_pending(
+        &mut self,
+        child: &SessionId,
+        settings: ChildSettings,
+        error: &AppError,
+    ) {
+        if matches!(
+            error,
+            AppError::NotConnected(_) | AppError::Backend(BackendError::NotConnected(_))
+        ) {
+            // A session that vanished has no settings to keep.
+            let _ = self.change_session(child.clone(), |kept| {
+                kept.pending_settings = Some(settings);
+            });
             return;
         }
         let notice = TranscriptRecord::Notice(not_applied(error));

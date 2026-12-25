@@ -626,8 +626,8 @@ pub struct Session {
     /// were kept load with none.
     pub reported: Vec<ReportedWorkspace>,
     /// Settings the user approved while the child was mid-turn; they apply when the turn
-    /// ends, or once the child's host is connected when they name another backend and it is not
-    /// connected then. `None` in sessions saved before it was kept.
+    /// ends, or once the child's host is connected when applying them needs the host and it is
+    /// not connected then. `None` in sessions saved before it was kept.
     pub pending_settings: Option<ChildSettings>,
     /// Whether the child's review mode changed since the agent was told; the agent is told
     /// with its next prompt. `false` in sessions saved before it was kept.

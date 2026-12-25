@@ -26,7 +26,7 @@ use crate::backend::{Decision, OrchestratorTool};
 use crate::child_settings::{ChildSettings, ConfigOutcome};
 use crate::child_settings::{ConfiguredChild, ProposedSettings};
 use crate::clock::Clock as _;
-use crate::host::{HostEvent, HostFacts};
+use crate::host::{HostEvent, HostFacts, NotConnected};
 use crate::ids::ProposalId;
 use crate::ids::{
     BackendInfo, BackendSessionId, ConfigId, ConfigValueId, HostId, PermissionId,
@@ -4818,6 +4818,58 @@ fn settings_approved_in_a_turn_the_lost_host_ended_apply_once_it_is_connected_ag
     assert_eq!(*family.fixture.app.session(&child).unwrap(), moved);
     assert_eq!(records_of(&family, &child), records);
     assert_eq!(family.fixture.backend.calls().len(), calls);
+}
+
+/// Ends the turn of the child of [`remote_family`], whose `approved` settings waited for that,
+/// when the connection to `pc` is gone but the app has not heard of it: the port refuses the
+/// first command.
+fn turn_ends_as_the_host_is_lost(approved: &ChildSettings) -> Family {
+    let mut family = remote_family();
+    let child = family.child.clone();
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::ConfigOptions(agent_options("sonnet")),
+    );
+    approved_mid_turn(&mut family, approved);
+    let lost = NotConnected(HostId::new("pc"));
+    family.fixture.backend.fail_next_call_with(lost.into());
+    send(
+        &mut family.fixture,
+        &child,
+        AgentUpdate::TurnEnded(StopReason::EndTurn),
+    );
+    family
+}
+
+#[test]
+fn settings_the_port_refuses_as_the_host_was_just_lost_apply_once_it_is_connected_again() {
+    // A new backend is refused as its agent is started, a new model as the agent is asked.
+    for backend in ["other", "remote"] {
+        let approved = settings(backend, Some("opus"), Some("low"));
+        let mut family = turn_ends_as_the_host_is_lost(&approved);
+        let child = family.child.clone();
+
+        let waits = family.fixture.app.session(&child).unwrap().clone();
+        assert_eq!(waits.pending_settings, Some(approved), "{backend}");
+        assert_ne!(waits.model, Some(value("opus")), "{backend}");
+        assert_eq!(not_applied_notices(&family.fixture.store, &waits), [""; 0]);
+        assert_eq!(
+            saved(&family.fixture.store, &family.project, &child),
+            waits,
+            "{backend}"
+        );
+
+        lose_pc_with(&mut family, &child);
+        connect_pc(&mut family.fixture.app, &["remote", "other"]);
+
+        let applied = family.fixture.app.session(&child).unwrap();
+        assert_eq!(applied.backend, backend_id(backend));
+        assert_eq!(applied.model, Some(value("opus")), "{backend}");
+        assert_eq!(applied.effort, Some(value("low")), "{backend}");
+        assert_eq!(applied.pending_settings, None, "{backend}");
+        assert_eq!(not_applied_notices(&family.fixture.store, applied), [""; 0]);
+    }
 }
 
 #[test]
