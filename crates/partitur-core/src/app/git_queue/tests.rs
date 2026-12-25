@@ -1,14 +1,15 @@
 use super::*;
+use crate::testing::{at, at_host};
 
 /// The repository at `path`.
-fn repo(path: &str) -> PathBuf {
-    PathBuf::from(path)
+fn repo(path: &str) -> MachinePath {
+    at(path)
 }
 
 /// A step that deletes a branch in `repository`.
-fn delete_in(repository: &Path) -> GitStep {
+fn delete_in(repository: &MachinePath) -> GitStep {
     GitStep::DeleteBranch {
-        repository: repository.to_path_buf(),
+        repository: repository.clone(),
         branch: "feat/x".into(),
     }
 }
@@ -87,4 +88,14 @@ fn the_steps_name_the_repositories_they_change() {
     let changed = GitQueue::changed_by(&[delete_in(&web), delete_in(&api), delete_in(&web)]);
 
     assert_eq!(changed, [web.clone(), api, web]);
+}
+
+#[test]
+fn the_same_repository_on_another_machine_is_not_busy() {
+    let mut queue = GitQueue::default();
+
+    queue.started(GitRequestId(1), vec![at("/w/api")]);
+
+    assert!(queue.is_busy(&at("/w/api")));
+    assert!(!queue.is_busy(&at_host("pc", "/w/api")));
 }

@@ -5,12 +5,15 @@ use crate::archive::Archived;
 use crate::git::{LocalBranch, WorktreeInfo};
 use crate::ids::ProjectId;
 use crate::session::{BranchKind, Folder};
+use crate::testing::at;
 use crate::view_model::ExistingOption;
+use std::path::Path;
+use std::path::PathBuf;
 
 fn api() -> Repository {
     Repository {
         id: RepositoryId::try_from("api").unwrap(),
-        path: PathBuf::from("/p/api"),
+        path: at("/p/api"),
         name: "api".into(),
         instruction_files: Vec::new(),
         is_root: false,
@@ -20,7 +23,7 @@ fn api() -> Repository {
 fn web() -> Repository {
     Repository {
         id: RepositoryId::try_from("web").unwrap(),
-        path: PathBuf::from("/p/web"),
+        path: at("/p/web"),
         name: "web".into(),
         ..api()
     }
@@ -29,7 +32,7 @@ fn web() -> Repository {
 fn project() -> Project {
     Project {
         id: ProjectId::new(),
-        root: PathBuf::from("/p"),
+        root: at("/p"),
         name: "p".into(),
         repositories: vec![api(), web()],
         instruction_files: Vec::new(),
@@ -40,7 +43,7 @@ fn project() -> Project {
 
 fn on(path: &str, head: Head, prunable: bool) -> WorktreeInfo {
     WorktreeInfo {
-        path: PathBuf::from(path),
+        path: at(path),
         head,
         prunable,
     }
@@ -99,14 +102,14 @@ fn branching(choice: BranchChoice) -> Branching {
 struct World {
     sessions: Vec<Session>,
     busy: bool,
-    exists: Vec<PathBuf>,
+    exists: Vec<MachinePath>,
 }
 
 impl World {
     fn refresh(&self, branching: &mut Branching) -> BranchView {
         let global = GlobalSettings::default();
-        let busy = |_: &Path| self.busy;
-        let exists = |folder: &Path| self.exists.iter().any(|known| known == folder);
+        let busy = |_: &MachinePath| self.busy;
+        let exists = |folder: &MachinePath| self.exists.iter().any(|known| known == folder);
         branching.refresh(&Context {
             sessions: &self.sessions,
             global: &global,
@@ -118,7 +121,7 @@ impl World {
 
     fn working_in(mut self, folder: &str, title: &str) -> Self {
         let mut session = crate::app::test_support::stored_session(&project(), title, 1);
-        session.cwd = PathBuf::from(folder);
+        session.cwd = at(folder);
         self.sessions.push(session);
         self
     }
@@ -127,7 +130,7 @@ impl World {
     fn resolved_in(mut self, named: &str, folder: &str, title: &str) -> Self {
         self = self.working_in(named, title);
         if let Some(session) = self.sessions.last_mut() {
-            session.resolved_cwd = Some(PathBuf::from(folder));
+            session.resolved_cwd = Some(at(folder));
         }
         self
     }
@@ -158,7 +161,7 @@ fn planned_of(choice: BranchChoice) -> Result<Option<Planned>, String> {
 fn option(name: &str, worktree: Option<&str>, main: bool, gone: bool) -> ExistingOption {
     ExistingOption {
         name: name.into(),
-        worktree: worktree.map(PathBuf::from),
+        worktree: worktree.map(at),
         main,
         gone,
     }
@@ -305,7 +308,7 @@ fn reusing_a_worktree_plans_nothing_for_git() {
     let planned = planned_of(picked).unwrap().unwrap();
 
     assert_eq!(view.note.as_deref(), Some("uses its existing worktree"));
-    assert_eq!(view.worktree, Some(PathBuf::from("/wt/feat-x")));
+    assert_eq!(view.worktree, Some(at("/wt/feat-x")));
     assert_eq!(view.blocker, None);
     assert_eq!(
         planned,
@@ -313,7 +316,7 @@ fn reusing_a_worktree_plans_nothing_for_git() {
             repository: api(),
             branch: "feat/x".into(),
             make: Make::Reuse {
-                path: PathBuf::from("/wt/feat-x")
+                path: at("/wt/feat-x")
             },
             before: Head::Branch("main".into()),
         }
@@ -323,7 +326,7 @@ fn reusing_a_worktree_plans_nothing_for_git() {
         workspace_of(&planned),
         Workspace::ExistingWorktree {
             branch: "feat/x".into(),
-            path: PathBuf::from("/wt/feat-x"),
+            path: at("/wt/feat-x"),
         }
     );
 }
@@ -333,7 +336,7 @@ fn an_existing_branch_without_worktree_adds_one() {
     let picked = choice(BranchMode::ExistingWorktree, Some("b"));
     let view = view_of(picked.clone());
     let planned = planned_of(picked).unwrap().unwrap();
-    let path = PathBuf::from("/p/api-wt/b");
+    let path = at("/p/api-wt/b");
 
     assert_eq!(view.note.as_deref(), Some("adds a worktree for it"));
     assert_eq!(view.worktree, Some(path.clone()));
@@ -342,7 +345,7 @@ fn an_existing_branch_without_worktree_adds_one() {
     assert_eq!(
         create_steps(&planned),
         [GitStep::CheckoutWorktree {
-            repository: PathBuf::from("/p/api"),
+            repository: at("/p/api"),
             path: path.clone(),
             branch: "b".into(),
         }]
@@ -369,7 +372,7 @@ fn switching_the_main_checkout_to_an_existing_branch() {
     assert_eq!(
         create_steps(&planned),
         [GitStep::RestoreHead {
-            repository: PathBuf::from("/p/api"),
+            repository: at("/p/api"),
             head: Head::Branch("b".into()),
         }]
     );
@@ -503,7 +506,7 @@ fn switching_a_checkout_in_use_is_refused() {
 fn the_main_checkouts_branch_cannot_go_to_a_worktree() {
     let world = World {
         busy: true,
-        exists: vec![PathBuf::from("/p/api-wt/main")],
+        exists: vec![at("/p/api-wt/main")],
         ..World::default()
     };
 
@@ -517,7 +520,7 @@ fn the_main_checkouts_branch_cannot_go_to_a_worktree() {
 fn a_worktree_for_an_existing_branch_needs_a_free_folder() {
     let world = World {
         busy: true,
-        exists: vec![PathBuf::from("/p/api-wt/b")],
+        exists: vec![at("/p/api-wt/b")],
         ..World::default()
     };
 
@@ -771,7 +774,7 @@ fn a_split_child_plans_existing_work() {
         make,
         before: Head::Branch("main".into()),
     };
-    let reuse = PathBuf::from("/wt/feat-x");
+    let reuse = at("/wt/feat-x");
 
     let reused = check_child(&choice(BranchMode::ExistingWorktree, Some("feat/x")));
     let add = check_child(&choice(BranchMode::ExistingWorktree, Some("b")));
@@ -839,14 +842,14 @@ fn an_answer_that_describes_no_repository_fails_it() {
 fn a_checked_out_workspace_has_nothing_to_undo() {
     let main = Head::Branch("main".into());
 
-    assert!(undo_steps(Path::new("/p/api"), &Workspace::CheckedOut, &main).is_empty());
+    assert!(undo_steps(&at("/p/api"), &Workspace::CheckedOut, &main).is_empty());
 }
 
 #[test]
 fn undoing_existing_work_never_deletes_the_branch() {
-    let repository = Path::new("/p/api");
+    let repository = &at("/p/api");
     let before = Head::Detached("abc1234".into());
-    let path = PathBuf::from("/p/api-wt/feat/x");
+    let path = at("/p/api-wt/feat/x");
 
     assert_eq!(
         undo_steps(
@@ -857,7 +860,7 @@ fn undoing_existing_work_never_deletes_the_branch() {
             &before
         ),
         [GitStep::RestoreHead {
-            repository: repository.to_path_buf(),
+            repository: repository.clone(),
             head: before.clone(),
         }]
     );
@@ -871,7 +874,7 @@ fn undoing_existing_work_never_deletes_the_branch() {
             &before
         ),
         [GitStep::RemoveWorktree {
-            repository: repository.to_path_buf(),
+            repository: repository.clone(),
             path: path.clone(),
         }]
     );

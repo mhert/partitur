@@ -6,8 +6,9 @@
     clippy::indexing_slicing
 )]
 
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 use std::fs;
-use std::path::PathBuf;
 
 use tempfile::TempDir;
 
@@ -407,7 +408,7 @@ fn started_ids(approval: Approval) -> Vec<SessionId> {
 
 /// Every create request the backend received: its id, session, working directory and
 /// tool role.
-fn creates(backend: &RecordingBackend) -> Vec<(RequestId, SessionId, PathBuf, ToolRole)> {
+fn creates(backend: &RecordingBackend) -> Vec<(RequestId, SessionId, MachinePath, ToolRole)> {
     backend
         .calls()
         .into_iter()
@@ -533,7 +534,11 @@ fn checked_out_child(
         auto_allow,
         mode: BranchMode::CheckedOut,
         branch: None,
-        cwd: app.working_directory(project, &scope).unwrap(),
+        cwd: app
+            .working_directory(project, &scope)
+            .unwrap()
+            .as_path()
+            .to_path_buf(),
     }
 }
 
@@ -722,7 +727,7 @@ fn two_choices() -> Vec<ChildChoice> {
 fn children_run_on_their_orchestrators_backend() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     fixture
         .app
@@ -755,7 +760,7 @@ fn children_run_on_their_orchestrators_backend() {
 fn children_of_an_orchestrator_on_a_removed_backend_run_on_the_default_without_its_model() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     fixture
         .app
@@ -808,7 +813,7 @@ fn children_of_an_orchestrator_on_a_removed_backend_run_on_the_default_without_i
 fn children_inherit_their_orchestrators_model_and_effort() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture_with(MemoryStore::new());
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     fixture
         .app
@@ -887,7 +892,7 @@ fn children_inherit_their_orchestrators_model_and_effort() {
 fn a_child_whose_inherited_model_is_rejected_still_sends_its_first_prompt() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture_with(MemoryStore::new());
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     fixture
         .app
@@ -1428,7 +1433,7 @@ fn a_child_result_after_a_restart_keeps_an_undecided_card_waiting() {
 fn new_session_still_selects_and_titles_as_before() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture_with(MemoryStore::new());
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
 
     let session = fixture
         .app
@@ -1687,7 +1692,7 @@ fn git_split(names: &[&str]) -> GitSplit {
 fn git_split_on(store: MemoryStore, names: &[&str]) -> GitSplit {
     let dir = project_dir(names);
     let mut fixture = fixture_with(store);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     for repository in fixture.app.project(&project).unwrap().repositories.clone() {
         let info = repo_info(
             &repository.path,
@@ -1710,7 +1715,7 @@ fn git_split_on(store: MemoryStore, names: &[&str]) -> GitSplit {
 
 impl GitSplit {
     /// The folder of the repository `name`.
-    fn path(&self, name: &str) -> PathBuf {
+    fn path(&self, name: &str) -> MachinePath {
         let scope = Scope::Repository(repository(name));
         self.fixture
             .app
@@ -1720,7 +1725,7 @@ impl GitSplit {
 
     /// Where the default pattern puts the worktree of `branch` in the repository `name`, each
     /// `/` of `branch` spelt as the platform's separator.
-    fn worktree(&self, name: &str, branch: &str) -> PathBuf {
+    fn worktree(&self, name: &str, branch: &str) -> MachinePath {
         let tree = self.path(name).parent().unwrap().join(format!("{name}-wt"));
         branch.split('/').fold(tree, |path, part| path.join(part))
     }
@@ -1917,7 +1922,7 @@ fn a_worktree_folder_that_exists_is_refused_once_the_files_port_says_so() {
     let mut split = git_split(&["api", "web"]);
     let children = [worktree_in("api", "feat/x")];
     let folder = split.worktree("api", "feat/x");
-    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(folder.as_path()).unwrap();
     let asked = |split: &GitSplit| {
         split
             .fixture
@@ -1939,7 +1944,7 @@ fn a_worktree_folder_that_exists_is_refused_once_the_files_port_says_so() {
     );
     // Only a change to the card asks again.
     assert_eq!(asked(&split), 1);
-    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::remove_dir_all(folder.as_path()).unwrap();
     assert_eq!(problems(&split.check(&children)), [exists]);
     assert_eq!(asked(&split), 2);
     answer_files(&mut split.fixture);
@@ -2078,7 +2083,7 @@ fn two_children_cannot_share_a_worktree_folder() {
     let checks = split.checked(&[worktree_in("api", "feat/x"), worktree_in("web", "feat/x")]);
 
     let shared = root.join("wt").join("feat").join("x");
-    assert_eq!(checks[1].worktree, Some(shared.clone()));
+    assert_eq!(checks[1].worktree, Some(at(shared.clone())));
     assert_eq!(
         problems(&checks),
         [
@@ -2139,7 +2144,7 @@ fn a_child_whose_repository_cannot_be_read_says_why() {
     split
         .fixture
         .git
-        .fail_next(GitOp::Inspect, &split.path("web"));
+        .fail_next(GitOp::Inspect, split.path("web"));
 
     let checks = split.checked(&[worktree_in("api", "feat/x"), worktree_in("web", "feat/x")]);
 
@@ -2182,7 +2187,7 @@ fn a_reading_git_cannot_queue_fails_its_children() {
 #[test]
 fn a_child_in_an_unknown_repository_or_without_a_main_checkout_is_refused() {
     let mut split = git_split(&["api", "web"]);
-    let mut headless = repo_info(&split.path("web"), "main", &["main"], &[]);
+    let mut headless = repo_info(split.path("web"), "main", &["main"], &[]);
     headless.worktrees.clear();
     split
         .fixture
@@ -2260,10 +2265,10 @@ fn approval_waits_for_git_and_then_starts_the_children() {
         split.worktree("web", "feat/x"),
     );
     for (name, tree) in [("api", &api_tree), ("web", &web_tree)] {
-        let info = split.fixture.git.repository(&split.path(name)).unwrap();
-        assert_eq!(info.checked_out_at("feat/x"), Some(tree.as_path()));
+        let info = split.fixture.git.repository(split.path(name)).unwrap();
+        assert_eq!(info.checked_out_at("feat/x"), Some(tree));
     }
-    let created: Vec<PathBuf> = creates(&split.fixture.backend)
+    let created: Vec<MachinePath> = creates(&split.fixture.backend)
         .split_off(before)
         .into_iter()
         .map(|(_, _, cwd, _)| cwd)
@@ -2284,7 +2289,7 @@ fn approval_waits_for_git_and_then_starts_the_children() {
     let approved = approved(&split.fixture.app, &split.parent, &split.id);
     assert_eq!(approved[1].mode, BranchMode::Worktree);
     assert_eq!(approved[1].branch.as_deref(), Some("feat/x"));
-    assert_eq!(approved[1].cwd, web_tree);
+    assert_eq!(approved[1].cwd, web_tree.as_path());
     let wake = last_prompt(&split.fixture.backend, &split.parent);
     assert!(
         wake.contains(&format!("· worktree feat/x · in {}", web_tree.display())),
@@ -2382,7 +2387,7 @@ fn one_failed_child_undoes_the_others_and_starts_none() {
     split
         .fixture
         .git
-        .fail_next(GitOp::AddWorktree, &split.path("web"));
+        .fail_next(GitOp::AddWorktree, split.path("web"));
     split.approve(&children).unwrap();
     let from = split.fixture.git.calls().len();
 
@@ -2462,7 +2467,7 @@ fn an_approval_refuses_a_worktree_folder_made_after_the_check_even_answered_last
     split.checked(&children);
     answer_files(&mut split.fixture);
     let folder = split.worktree("api", "feat/x");
-    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(folder.as_path()).unwrap();
     // The answer about another folder comes first, and decides nothing.
     let elsewhere = split.worktree("web", "elsewhere");
     split.fixture.app.ask_folder(&elsewhere, true);
@@ -2527,7 +2532,7 @@ fn a_failed_approval_reads_the_repositories_again() {
     split
         .fixture
         .git
-        .fail_next(GitOp::AddWorktree, &split.path("api"));
+        .fail_next(GitOp::AddWorktree, split.path("api"));
     split.approve(&children).unwrap();
     assert!(split.settle().is_empty());
     let from = split.fixture.git.calls().len();
@@ -2568,7 +2573,7 @@ fn the_undo_switches_a_new_branch_checkout_back() {
         split
             .fixture
             .git
-            .fail_next(GitOp::AddWorktree, &split.path("web"));
+            .fail_next(GitOp::AddWorktree, split.path("web"));
         split.approve(&children).unwrap();
 
         assert!(split.settle().is_empty());
@@ -2619,12 +2624,13 @@ fn fetch_runs_once_per_repository_and_remote() {
     assert!(split.settle().is_empty());
 
     let (api, web) = (split.path("api"), split.path("web"));
-    let add = |repository: &PathBuf, name: &str, branch: &str, start: &str| GitCall::AddWorktree {
-        repository: repository.clone(),
-        path: split.worktree(name, branch),
-        branch: branch.into(),
-        start: start.into(),
-    };
+    let add =
+        |repository: &MachinePath, name: &str, branch: &str, start: &str| GitCall::AddWorktree {
+            repository: repository.clone(),
+            path: split.worktree(name, branch),
+            branch: branch.into(),
+            start: start.into(),
+        };
     assert_eq!(
         split.git_since(from),
         [
@@ -2650,7 +2656,7 @@ fn fetch_runs_once_per_repository_and_remote() {
             approved[4].branch.clone(),
             approved[4].cwd.clone()
         ),
-        (BranchMode::CheckedOut, None, api)
+        (BranchMode::CheckedOut, None, api.as_path().to_path_buf())
     );
 }
 
@@ -2676,10 +2682,7 @@ fn a_failed_fetch_makes_nothing_to_undo() {
     child.branch.fetch = true;
     let children = [child];
     split.checked(&children);
-    split
-        .fixture
-        .git
-        .fail_next(GitOp::Fetch, &split.path("api"));
+    split.fixture.git.fail_next(GitOp::Fetch, split.path("api"));
     split.approve(&children).unwrap();
 
     assert!(split.settle().is_empty());
@@ -2831,7 +2834,7 @@ fn an_orchestrator_deleted_while_approving_gets_its_childrens_work_undone() {
     assert!(split.settle().is_empty());
 
     for name in ["api", "web"] {
-        let info = split.fixture.git.repository(&split.path(name)).unwrap();
+        let info = split.fixture.git.repository(split.path(name)).unwrap();
         assert!(!info.has_branch("feat/x"), "{name}");
         assert_eq!(info.worktrees.len(), 1, "{name}");
     }
@@ -2880,7 +2883,7 @@ fn an_orchestrator_archived_while_approving_starts_nothing() {
     split.fixture.app.archive(split.parent.clone()).unwrap();
     assert!(split.settle().is_empty());
 
-    let info = split.fixture.git.repository(&split.path("api")).unwrap();
+    let info = split.fixture.git.repository(split.path("api")).unwrap();
     assert!(!info.has_branch("feat/x"));
     assert!(split.children().is_empty());
     assert!(split.undecided());
@@ -2913,7 +2916,7 @@ fn a_child_that_cannot_start_leaves_the_started_ones_and_undoes_the_rest() {
     );
     assert!(split.settle().is_empty());
     let kept = |name: &str| {
-        let info = split.fixture.git.repository(&split.path(name)).unwrap();
+        let info = split.fixture.git.repository(split.path(name)).unwrap();
         info.has_branch("feat/x")
     };
     assert_eq!(
@@ -2936,11 +2939,11 @@ fn an_undo_that_fails_names_the_repository() {
     split
         .fixture
         .git
-        .fail_next(GitOp::AddWorktree, &split.path("docs"));
+        .fail_next(GitOp::AddWorktree, split.path("docs"));
     split
         .fixture
         .git
-        .fail_next(GitOp::RemoveWorktree, &split.path("api"));
+        .fail_next(GitOp::RemoveWorktree, split.path("api"));
     split.approve(&children).unwrap();
 
     let errors = split.settle();
@@ -2953,7 +2956,7 @@ fn an_undo_that_fails_names_the_repository() {
         error.to_string(),
         "could not undo the branch work in api: git worktree remove failed: simulated failure"
     );
-    let web = split.fixture.git.repository(&split.path("web")).unwrap();
+    let web = split.fixture.git.repository(split.path("web")).unwrap();
     assert!(!web.has_branch("feat/x"));
 }
 
@@ -2970,7 +2973,7 @@ fn an_undo_git_cannot_queue_names_every_repository() {
     split
         .fixture
         .git
-        .fail_next(GitOp::AddWorktree, &split.path("docs"));
+        .fail_next(GitOp::AddWorktree, split.path("docs"));
     split.approve(&children).unwrap();
     for event in split.fixture.git.answer() {
         split.fixture.app.apply_git_event(event).unwrap();
@@ -3010,7 +3013,7 @@ fn an_undo_git_cannot_queue_names_every_repository_in_step_order() {
     split
         .fixture
         .git
-        .fail_next(GitOp::AddWorktree, &split.path("docs"));
+        .fail_next(GitOp::AddWorktree, split.path("docs"));
     split.approve(&children).unwrap();
     for event in split.fixture.git.answer() {
         split.fixture.app.apply_git_event(event).unwrap();
@@ -3070,7 +3073,7 @@ fn the_approval_in_flight_shows_before_a_failed_one() {
     split
         .fixture
         .git
-        .fail_next(GitOp::AddWorktree, &split.path("api"));
+        .fail_next(GitOp::AddWorktree, split.path("api"));
     split.approve(&children).unwrap();
     assert!(split.settle().is_empty());
     let parent = split.parent.clone();
@@ -3110,7 +3113,7 @@ fn the_undo_returns_to_the_head_the_fresh_reading_saw() {
     split
         .fixture
         .git
-        .fail_next(GitOp::AddWorktree, &split.path("web"));
+        .fail_next(GitOp::AddWorktree, split.path("web"));
     split.approve(&children).unwrap();
 
     assert!(split.settle().is_empty());
@@ -3127,7 +3130,7 @@ fn a_reading_waits_while_the_repository_is_busy_and_shows_what_the_undo_left() {
     split
         .fixture
         .git
-        .fail_next(GitOp::AddWorktree, &split.path("web"));
+        .fail_next(GitOp::AddWorktree, split.path("web"));
     split.approve(&children).unwrap();
     for _ in 0..2 {
         for event in split.fixture.git.answer() {
@@ -3158,7 +3161,7 @@ fn a_failed_reading_is_read_again_by_the_next_check() {
     split
         .fixture
         .git
-        .fail_next(GitOp::Inspect, &split.path("web"));
+        .fail_next(GitOp::Inspect, split.path("web"));
     let failed = split.checked(&children);
     assert!(failed[0].problem.is_some());
     let from = split.fixture.git.calls().len();
@@ -3305,7 +3308,7 @@ impl GitSplit {
 
     /// Gives the repository `name` the local branch `branch`, checked out in a worktree of
     /// its own made outside Partitur, and returns that worktree's folder.
-    fn with_worktree(&mut self, name: &str, branch: &str) -> PathBuf {
+    fn with_worktree(&mut self, name: &str, branch: &str) -> MachinePath {
         self.with_branch(name, branch);
         let path = self.path(name);
         let tree = path.parent().unwrap().join("outside").join(branch);
@@ -3374,7 +3377,7 @@ fn a_child_reuses_an_existing_worktree() {
     let approved = approved(&split.fixture.app, &split.parent, &split.id);
     assert_eq!(approved[0].mode, BranchMode::ExistingWorktree);
     assert_eq!(approved[0].branch.as_deref(), Some("feat/x"));
-    assert_eq!(approved[0].cwd, tree);
+    assert_eq!(approved[0].cwd, tree.as_path());
     let wake = last_prompt(&split.fixture.backend, &split.parent);
     assert!(
         wake.contains(&format!(
@@ -3678,7 +3681,7 @@ fn on_two_backends(
     store.set_default_settings(proposal_settings(backends, models));
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture_on(store, work_and_private(), backend_id("claude-work"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     fixture
         .app
@@ -4272,7 +4275,7 @@ fn a_row_the_rules_do_not_allow_the_proposers_backend_for_starts_on_the_first_on
         .collect();
     let dir = project_dir(&["api"]);
     let mut fixture = fixture_on(store, backends, backend_id("claude-work"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = attached_session(&mut fixture, &project, Scope::Project);
 
     let start = fixture
@@ -5220,7 +5223,7 @@ fn the_repositories_stay_busy_through_the_undo_of_a_failed_approval() {
     split
         .fixture
         .git
-        .fail_next(GitOp::AddWorktree, &split.path("web"));
+        .fail_next(GitOp::AddWorktree, split.path("web"));
     let (folders, reading) = pressed(&mut split, &children);
     for event in folders {
         split.fixture.app.apply_files_event(event).unwrap();
@@ -5314,7 +5317,7 @@ fn an_orchestrator_deleted_while_the_run_is_out_undoes_it_starts_nothing_and_lea
     assert!(split.settle().is_empty());
 
     for name in ["api", "web"] {
-        let info = split.fixture.git.repository(&split.path(name)).unwrap();
+        let info = split.fixture.git.repository(split.path(name)).unwrap();
         assert!(!info.has_branch("feat/x"), "{name}");
         assert_eq!(info.worktrees.len(), 1, "{name}");
     }
@@ -5348,7 +5351,7 @@ fn an_orchestrator_archived_while_an_approval_is_out_ends_it_without_a_reason() 
     assert_eq!(split.fixture.git.waiting(), 1);
     split.fixture.app.archive(split.parent.clone()).unwrap();
     assert!(split.settle().is_empty());
-    let info = split.fixture.git.repository(&split.path("api")).unwrap();
+    let info = split.fixture.git.repository(split.path("api")).unwrap();
     assert!(!info.has_branch("feat/x"));
     assert_eq!(split.approval(), None);
     assert!(split.undecided());
@@ -5364,7 +5367,7 @@ fn a_failed_step_undoes_what_was_made_shows_the_error_and_reads_again_leaving_no
     split
         .fixture
         .git
-        .fail_next(GitOp::AddWorktree, &split.path("web"));
+        .fail_next(GitOp::AddWorktree, split.path("web"));
     split.approve(&children).unwrap();
 
     assert!(split.settle().is_empty());
@@ -5380,7 +5383,7 @@ fn a_failed_step_undoes_what_was_made_shows_the_error_and_reads_again_leaving_no
         )
     );
     for name in ["api", "web"] {
-        let info = split.fixture.git.repository(&split.path(name)).unwrap();
+        let info = split.fixture.git.repository(split.path(name)).unwrap();
         assert!(!info.has_branch("feat/x"), "{name}");
         assert_eq!(info.worktrees.len(), 1, "{name}");
     }
@@ -5424,11 +5427,11 @@ fn a_child_that_cannot_start_leaves_the_started_ones_and_no_busy_repository() {
     assert!(split.undecided());
     assert_eq!(split.approval(), None);
     // The started child keeps what git made for it; what git made for the others is undone.
-    let api = split.fixture.git.repository(&split.path("api")).unwrap();
+    let api = split.fixture.git.repository(split.path("api")).unwrap();
     assert!(api.has_branch("feat/x"));
     assert_eq!(api.worktrees.len(), 2);
     for name in ["web", "docs"] {
-        let info = split.fixture.git.repository(&split.path(name)).unwrap();
+        let info = split.fixture.git.repository(split.path(name)).unwrap();
         assert!(!info.has_branch("feat/x"), "{name}");
         assert_eq!(info.worktrees.len(), 1, "{name}");
     }
@@ -5560,7 +5563,7 @@ fn a_run_that_arrives_twice_after_a_failed_approval_changes_nothing() {
     split
         .fixture
         .git
-        .fail_next(GitOp::AddWorktree, &split.path("web"));
+        .fail_next(GitOp::AddWorktree, split.path("web"));
     let (folders, reading) = pressed(&mut split, &children);
     for event in folders {
         split.fixture.app.apply_files_event(event).unwrap();
@@ -5617,7 +5620,7 @@ fn an_undo_that_fails_names_the_repository_of_its_failed_step() {
         split
             .fixture
             .git
-            .fail_next(GitOp::AddWorktree, &split.path("docs"));
+            .fail_next(GitOp::AddWorktree, split.path("docs"));
         split.approve(&children).unwrap();
         for event in split.fixture.git.answer() {
             split.fixture.app.apply_git_event(event).unwrap();

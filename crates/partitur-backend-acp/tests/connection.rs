@@ -3,6 +3,7 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+use partitur_core::testing::at;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -125,7 +126,7 @@ impl Fake {
     fn create_with(&mut self, setup: SessionSetup) -> SessionId {
         let session = SessionId::new();
         self.backend
-            .new_session(RequestId(1), session.clone(), &claude(), cwd(), setup)
+            .new_session(RequestId(1), session.clone(), &claude(), &at(cwd()), setup)
             .expect("the create is queued");
         assert_eq!(
             self.next(),
@@ -153,7 +154,7 @@ impl Fake {
                 request,
                 session.clone(),
                 backend,
-                cwd(),
+                &at(cwd()),
                 SessionSetup::for_role(ToolRole::Plain),
             )
             .expect("the create is queued");
@@ -410,7 +411,7 @@ fn an_open_sent_before_the_backends_resolve_runs_once_they_do() {
             RequestId(1),
             session.clone(),
             &claude(),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
@@ -453,7 +454,7 @@ fn a_session_without_modes_is_reported_without_a_mode_switch_and_with_a_notice()
             RequestId(6),
             session.clone(),
             &claude(),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
@@ -762,7 +763,7 @@ fn resume_replays_and_drops_history() {
             session.clone(),
             &claude(),
             &BackendSessionId::new("fake-1"),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the load is queued");
@@ -792,7 +793,7 @@ fn a_failing_load_reports_request_failed() {
             session.clone(),
             &claude(),
             &BackendSessionId::new("gone"),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the load is queued");
@@ -843,7 +844,7 @@ fn a_dying_agent_reports_request_failed_for_the_create() {
             RequestId(4),
             session.clone(),
             &claude(),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
@@ -875,7 +876,7 @@ fn a_create_refused_for_want_of_a_login_asks_for_one() {
             RequestId(4),
             session.clone(),
             &claude(),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
@@ -954,7 +955,7 @@ fn shutdown_abandons_an_agent_that_never_answers() {
             RequestId(5),
             SessionId::new(),
             &claude(),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
@@ -1035,7 +1036,7 @@ fn a_running_session_keeps_its_adapter_across_a_reconfigure() {
             RequestId(2),
             later.clone(),
             &backend("a"),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
@@ -1064,7 +1065,7 @@ fn a_reconfigure_before_the_deferred_resolution_wins() {
             RequestId(2),
             session.clone(),
             &backend("a"),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
@@ -1102,7 +1103,7 @@ fn an_unknown_backend_id_fails_the_request() {
             RequestId(7),
             session.clone(),
             &missing,
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
@@ -1112,7 +1113,7 @@ fn an_unknown_backend_id_fails_the_request() {
             session.clone(),
             &missing,
             &BackendSessionId::new("fake-1"),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the load is queued");
@@ -1204,7 +1205,7 @@ fn closing_a_session_still_being_opened_drops_its_report() {
             RequestId(1),
             opening.clone(),
             &claude(),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
@@ -1370,7 +1371,7 @@ fn a_loaded_orchestrator_session_registers_the_tools_again() {
             session.clone(),
             &claude(),
             &BackendSessionId::new("fake-1"),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Orchestrator),
         )
         .expect("the load is queued");
@@ -1754,7 +1755,7 @@ fn create_on_copilot_as(fake: &mut Fake, role: ToolRole) -> (SessionId, Vec<Conf
             RequestId(1),
             session.clone(),
             &claude(),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(role),
         )
         .expect("the create is queued");
@@ -1852,7 +1853,7 @@ fn a_v1_session_without_asking_settings_is_reported_with_the_notice() {
             RequestId(1),
             session.clone(),
             &claude(),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
@@ -2040,7 +2041,7 @@ fn a_v1_load_replays_into_a_closed_gate() {
             session.clone(),
             &claude(),
             &BackendSessionId::new("cp-1"),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the load is queued");
@@ -2072,7 +2073,7 @@ fn a_failing_v1_load_reports_request_failed() {
             session.clone(),
             &claude(),
             &BackendSessionId::new("gone"),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the load is queued");
@@ -3256,7 +3257,7 @@ fn real_adapter_round_trip() {
             RequestId(1),
             session.clone(),
             &claude(),
-            &std::env::temp_dir(),
+            &at(std::env::temp_dir()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
@@ -3375,7 +3376,7 @@ fn the_tool_guard_outlives_a_running_adapter() {
             RequestId(1),
             SessionId::new(),
             &claude(),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the create is queued");
@@ -3420,7 +3421,7 @@ fn full_opening_log(name: Option<&str>, setup: &SessionSetup) -> Vec<String> {
             SessionId::new(),
             &claude(),
             &BackendSessionId::new("fake-1"),
-            cwd(),
+            &at(cwd()),
             setup.clone(),
         )
         .expect("the load is queued");
@@ -3537,7 +3538,7 @@ fn a_checker_without_a_session_folder_fails() {
             RequestId(1),
             SessionId::new(),
             &claude(),
-            cwd(),
+            &at(cwd()),
             checker_setup(),
         )
         .expect("the create is queued");
@@ -3565,7 +3566,7 @@ fn a_generic_agent_refuses_the_checker_role() {
             RequestId(1),
             SessionId::new(),
             &claude(),
-            cwd(),
+            &at(cwd()),
             checker_setup(),
         )
         .expect("the create is queued");
@@ -3972,7 +3973,7 @@ fn create_on_google_as(fake: &mut Fake, role: ToolRole) -> (SessionId, Vec<Confi
             RequestId(1),
             session.clone(),
             &claude(),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(role),
         )
         .expect("the create is queued");
@@ -4352,7 +4353,7 @@ fn a_resumed_antigravity_session_gets_no_instructions() {
             session.clone(),
             &claude(),
             &BackendSessionId::new("gm-1"),
-            cwd(),
+            &at(cwd()),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .expect("the load is queued");

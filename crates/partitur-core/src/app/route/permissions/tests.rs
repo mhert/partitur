@@ -6,8 +6,9 @@
     clippy::indexing_slicing
 )]
 
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 use std::fs;
-use std::path::PathBuf;
 
 use crate::app::generated::Generated;
 use crate::app::test_support::{
@@ -22,7 +23,7 @@ use crate::testing::Call;
 use crate::transcript::Entry;
 
 /// A request of `kind` about the files `locations`.
-fn request_at(kind: ToolKind, locations: &[PathBuf]) -> AgentUpdate {
+fn request_at(kind: ToolKind, locations: &[MachinePath]) -> AgentUpdate {
     let AgentUpdate::PermissionRequested {
         id,
         tool_call_id,
@@ -40,7 +41,10 @@ fn request_at(kind: ToolKind, locations: &[PathBuf]) -> AgentUpdate {
         kind,
         options,
         name,
-        locations: locations.to_vec(),
+        locations: locations
+            .iter()
+            .map(|location| location.as_path().to_path_buf())
+            .collect(),
         partitur_tool: false,
         command: None,
     }
@@ -48,7 +52,7 @@ fn request_at(kind: ToolKind, locations: &[PathBuf]) -> AgentUpdate {
 
 /// An orchestrator mid-turn whose child works in the worktree `api-wt` of the project
 /// folder, which holds `api-wt/src/main.rs`.
-fn mid_turn() -> (Family, PathBuf) {
+fn mid_turn() -> (Family, MachinePath) {
     let mut family = family();
     let worktree = family.dir.path().join("api-wt");
     fs::create_dir_all(worktree.join("src")).unwrap();
@@ -62,7 +66,7 @@ fn mid_turn() -> (Family, PathBuf) {
                 branch: "feat/x".into(),
                 base: "main".into(),
                 fetched: false,
-                path: worktree.clone(),
+                path: at(worktree.clone()),
             };
         })
         .unwrap();
@@ -70,10 +74,10 @@ fn mid_turn() -> (Family, PathBuf) {
     select(&mut fixture.app, &fixture.store, family.parent.clone());
     fixture.app.submit_prompt("Plan it").unwrap();
     answer_files(fixture);
-    (family, worktree)
+    (family, at(worktree))
 }
 
-fn cwd(fixture: &Fixture, session: &SessionId) -> PathBuf {
+fn cwd(fixture: &Fixture, session: &SessionId) -> MachinePath {
     fixture.app.session(session).unwrap().cwd.clone()
 }
 
@@ -127,7 +131,7 @@ fn orchestrator_edit_outside_is_denied_after_resolution() {
     assert!(matches!(
         &fixture.files.queries()[..],
         [.., FilesQuery::Resolve(paths), FilesQuery::Read(config)]
-            if paths.contains(&main) && config.ends_with("_bmad/config.toml")
+            if paths.contains(&main) && config.as_path().ends_with("_bmad/config.toml")
     ));
     assert!(responses(fixture).is_empty());
     assert_eq!(status(&fixture.app, &parent), Status::Running);
@@ -202,9 +206,9 @@ fn an_edit_in_a_workflow_folder_counts_bmads_configuration_as_it_is_at_the_reque
     let fixture = &mut family.fixture;
     let cwd = cwd(fixture, &parent);
     // Written after the orchestrator's files were read for its first prompt.
-    fs::create_dir_all(cwd.join("_bmad")).unwrap();
+    fs::create_dir_all(cwd.join("_bmad").as_path()).unwrap();
     fs::write(
-        cwd.join("_bmad/config.toml"),
+        cwd.join("_bmad/config.toml").as_path(),
         "[core]\noutput_folder = \"out\"\n",
     )
     .unwrap();
@@ -261,7 +265,7 @@ fn a_failed_resolution_denies_an_edit_and_asks_for_a_read() {
             kind: ToolKind::Read,
             options,
             name: None,
-            locations: vec![worktree.join("src/main.rs")],
+            locations: vec![worktree.join("src/main.rs").as_path().to_path_buf()],
             partitur_tool: false,
             command: None,
         },
@@ -321,7 +325,7 @@ fn a_rejection_while_resolving_is_sent() {
             kind: ToolKind::Read,
             options,
             name: None,
-            locations: vec![worktree.join("src/main.rs")],
+            locations: vec![worktree.join("src/main.rs").as_path().to_path_buf()],
             partitur_tool: false,
             command: None,
         },
@@ -481,7 +485,7 @@ fn a_read_in_the_orchestrators_own_worktree_is_asked_and_one_in_its_childs_is_no
                 branch: "feat/own".into(),
                 base: "main".into(),
                 fetched: false,
-                path: own.clone(),
+                path: at(own.clone()),
             };
         })
         .unwrap();
@@ -489,7 +493,7 @@ fn a_read_in_the_orchestrators_own_worktree_is_asked_and_one_in_its_childs_is_no
     send(
         fixture,
         &parent,
-        request_at(ToolKind::Read, &[own.join("src/main.rs")]),
+        request_at(ToolKind::Read, &[at(own.join("src/main.rs"))]),
     );
     answer_files(fixture);
 

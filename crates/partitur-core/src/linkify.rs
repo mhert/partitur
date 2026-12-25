@@ -10,6 +10,7 @@
 use std::path::Path;
 
 use crate::link_target::{LinkTarget, classify};
+use crate::machine_path::MachinePath;
 
 /// The characters stripped from the front of a word before it is read as a URL or path.
 const LEADING_PUNCTUATION: [char; 4] = ['(', '[', '"', '\''];
@@ -44,7 +45,7 @@ const TRAILING_PUNCTUATION: [char; 11] = ['.', ',', ';', ':', '!', '?', '"', '\'
 pub fn linkify(
     text: &str,
     complete: bool,
-    home: Option<&Path>,
+    home: Option<&MachinePath>,
     exists: &mut dyn FnMut(&Path) -> Option<bool>,
 ) -> String {
     let mut linker = Linker {
@@ -256,7 +257,7 @@ struct Linker<'a> {
     /// Whether the text is the whole answer.
     complete: bool,
     /// The folder a leading `~` stands for.
-    home: Option<&'a Path>,
+    home: Option<&'a MachinePath>,
     /// Whether a path exists, when that is known.
     exists: &'a mut dyn FnMut(&Path) -> Option<bool>,
     /// The linked text so far.
@@ -544,7 +545,7 @@ mod tests {
     )]
 
     use super::*;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     fn all(text: &str) -> String {
         linkify(text, true, None, &mut |_| Some(true))
@@ -655,10 +656,15 @@ mod tests {
     #[test]
     fn the_existence_check_gets_the_home_folder_expanded() {
         let mut seen = Vec::new();
-        let out = linkify("see ~/x/a.rs", true, Some(Path::new("/home/u")), &mut |p| {
-            seen.push(p.to_path_buf());
-            Some(true)
-        });
+        let out = linkify(
+            "see ~/x/a.rs",
+            true,
+            Some(&crate::testing::at("/home/u")),
+            &mut |p| {
+                seen.push(p.to_path_buf());
+                Some(true)
+            },
+        );
         assert_eq!(seen, [PathBuf::from("/home/u/x/a.rs")]);
         assert_eq!(out, "see [~/x/a.rs](<~/x/a.rs>)");
     }

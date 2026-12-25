@@ -9,11 +9,10 @@
 //! failure. [`is_valid_branch_name`] checks a branch name before any step is queued; git checks
 //! it again when the branch is created.
 
-use std::path::{Path, PathBuf};
-
 use thiserror::Error;
 
 use crate::ids::GitRequestId;
+use crate::machine_path::{MachinePath, WrongMachine};
 
 /// A command port to git, like [`Backend`](crate::Backend): every method queues a request and
 /// returns at once; the outcome arrives later as one [`GitEvent`] naming the same `request`.
@@ -40,17 +39,17 @@ pub trait Git: Send {
 pub enum GitQuery {
     /// The worktrees, local branches and remote branches of the repository at this path,
     /// answered with [`GitAnswer::Repo`].
-    Inspect(PathBuf),
+    Inspect(MachinePath),
     /// Uncommitted and untracked entries in a worktree, answered with [`GitAnswer::Changes`].
-    Changes(PathBuf),
+    Changes(MachinePath),
     /// Uncommitted changes of tracked files in a worktree, untracked files not counted,
     /// answered with [`GitAnswer::Changes`].
-    TrackedChanges(PathBuf),
+    TrackedChanges(MachinePath),
     /// Whether the local branch `branch` is merged into the local branch `base`, answered
     /// with [`GitAnswer::Merged`].
     IsMerged {
         /// The repository both branches live in.
-        repository: PathBuf,
+        repository: MachinePath,
         /// The local branch that may be merged, by its name.
         branch: String,
         /// The local branch it may be merged into, by its name.
@@ -58,14 +57,14 @@ pub enum GitQuery {
     },
     /// The top folder of the worktree this path lies in, as git resolves it (absolute, with
     /// every symlink resolved), answered with [`GitAnswer::Folder`].
-    Toplevel(PathBuf),
+    Toplevel(MachinePath),
     /// The commit `HEAD` names in this worktree, answered with [`GitAnswer::Commit`].
-    Head(PathBuf),
+    Head(MachinePath),
     /// The best common ancestor of the revisions `a` and `b`, answered with
     /// [`GitAnswer::Commit`].
     MergeBase {
         /// The repository or worktree to ask in.
-        folder: PathBuf,
+        folder: MachinePath,
         /// The first revision.
         a: String,
         /// The second revision.
@@ -75,7 +74,7 @@ pub enum GitQuery {
     /// [`GitAnswer::Log`].
     Log {
         /// The repository or worktree to ask in.
-        folder: PathBuf,
+        folder: MachinePath,
         /// The revision the range starts after.
         from: String,
         /// The revision the range ends at.
@@ -85,7 +84,7 @@ pub enum GitQuery {
     /// compares with the empty tree.
     Diff {
         /// The repository or worktree to ask in.
-        folder: PathBuf,
+        folder: MachinePath,
         /// The revision to compare with, or `None` for the empty tree.
         from: Option<String>,
         /// The revision compared.
@@ -104,7 +103,7 @@ pub enum GitAnswer {
     /// The answer to [`GitQuery::IsMerged`].
     Merged(bool),
     /// The answer to [`GitQuery::Toplevel`].
-    Folder(PathBuf),
+    Folder(MachinePath),
     /// The answer to [`GitQuery::Head`] and [`GitQuery::MergeBase`]: a full commit hash.
     Commit(String),
     /// The answer to [`GitQuery::Log`], oldest commit first.
@@ -209,14 +208,14 @@ pub enum GitStep {
     /// Fetches `remote` into the repository.
     Fetch {
         /// The repository to fetch into.
-        repository: PathBuf,
+        repository: MachinePath,
         /// The remote to fetch.
         remote: String,
     },
     /// `git switch --no-track -c <branch> <start>` in the main checkout.
     CreateBranch {
         /// The repository whose main checkout switches.
-        repository: PathBuf,
+        repository: MachinePath,
         /// The new branch.
         branch: String,
         /// The commit or full ref it starts from, such as `refs/heads/main`, so a tag of
@@ -226,9 +225,9 @@ pub enum GitStep {
     /// `git worktree add --no-track -b <branch> <path> <start>`.
     AddWorktree {
         /// The repository the worktree belongs to.
-        repository: PathBuf,
+        repository: MachinePath,
         /// Where the new worktree goes.
-        path: PathBuf,
+        path: MachinePath,
         /// The new branch checked out in it.
         branch: String,
         /// The commit or full ref it starts from, such as `refs/heads/main`, so a tag of
@@ -239,30 +238,30 @@ pub enum GitStep {
     /// A branch only a remote has fails as an invalid reference; it is never created.
     CheckoutWorktree {
         /// The repository the worktree belongs to.
-        repository: PathBuf,
+        repository: MachinePath,
         /// Where the new worktree goes.
-        path: PathBuf,
+        path: MachinePath,
         /// The existing local branch checked out in it.
         branch: String,
     },
     /// Switches the main checkout to `head`: back to where it was, or to an existing branch.
     RestoreHead {
         /// The repository whose main checkout switches.
-        repository: PathBuf,
+        repository: MachinePath,
         /// The branch or commit to switch to.
         head: Head,
     },
     /// Removes a worktree, with `--force`.
     RemoveWorktree {
         /// The repository the worktree belongs to.
-        repository: PathBuf,
+        repository: MachinePath,
         /// The worktree to remove.
-        path: PathBuf,
+        path: MachinePath,
     },
     /// Deletes a local branch, with `-D`.
     DeleteBranch {
         /// The repository the branch lives in.
-        repository: PathBuf,
+        repository: MachinePath,
         /// The branch to delete.
         branch: String,
     },
@@ -270,7 +269,7 @@ pub enum GitStep {
 
 impl GitStep {
     /// The repository this step changes.
-    pub fn repository(&self) -> &Path {
+    pub fn repository(&self) -> &MachinePath {
         match self {
             Self::Fetch { repository, .. }
             | Self::CreateBranch { repository, .. }
@@ -349,6 +348,9 @@ pub enum GitError {
         /// The value that looks like an option.
         value: String,
     },
+    /// Git was not run, because a path is on another machine than the port's git.
+    #[error(transparent)]
+    WrongMachine(#[from] WrongMachine),
     /// Git was not run, because the installed git is older than the commands need.
     #[error("git {found} is too old: Partitur needs git {minimum} or newer")]
     TooOld {
@@ -374,7 +376,7 @@ pub struct RepoInfo {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeInfo {
     /// Where the worktree is.
-    pub path: PathBuf,
+    pub path: MachinePath,
     /// What it has checked out.
     pub head: Head,
     /// Whether git considers it prunable, as when its folder is gone.
@@ -443,13 +445,13 @@ impl RepoInfo {
     }
 
     /// The worktree (other than a prunable one) that has `branch` checked out.
-    pub fn checked_out_at(&self, branch: &str) -> Option<&Path> {
+    pub fn checked_out_at(&self, branch: &str) -> Option<&MachinePath> {
         self.worktrees
             .iter()
             .find(|worktree| {
                 !worktree.prunable && matches!(&worktree.head, Head::Branch(name) if name == branch)
             })
-            .map(|worktree| worktree.path.as_path())
+            .map(|worktree| &worktree.path)
     }
 }
 
@@ -492,6 +494,7 @@ mod tests {
     )]
 
     use super::*;
+    use crate::testing::at;
 
     fn branch(name: &str, upstream: Option<&str>) -> LocalBranch {
         LocalBranch {
@@ -502,7 +505,7 @@ mod tests {
 
     fn worktree(path: &str, branch: &str, prunable: bool) -> WorktreeInfo {
         WorktreeInfo {
-            path: PathBuf::from(path),
+            path: at(path),
             head: Head::Branch(branch.into()),
             prunable,
         }
@@ -578,8 +581,8 @@ mod tests {
         };
 
         assert_eq!(info.checked_out_at("x"), None);
-        assert_eq!(info.checked_out_at("y"), Some(Path::new("/wt/y")));
-        assert_eq!(info.checked_out_at("main"), Some(Path::new("/r")));
+        assert_eq!(info.checked_out_at("y"), Some(&at("/wt/y")));
+        assert_eq!(info.checked_out_at("main"), Some(&at("/r")));
         assert_eq!(info.checked_out_at("none"), None);
     }
 
@@ -626,44 +629,45 @@ mod tests {
     fn a_step_names_its_repository() {
         let steps = [
             GitStep::Fetch {
-                repository: "/1".into(),
+                repository: at("/1"),
                 remote: "origin".into(),
             },
             GitStep::CreateBranch {
-                repository: "/2".into(),
+                repository: at("/2"),
                 branch: "b".into(),
                 start: "main".into(),
             },
             GitStep::AddWorktree {
-                repository: "/3".into(),
-                path: "/wt".into(),
+                repository: at("/3"),
+                path: at("/wt"),
                 branch: "b".into(),
                 start: "main".into(),
             },
             GitStep::CheckoutWorktree {
-                repository: "/4".into(),
-                path: "/wt".into(),
+                repository: at("/4"),
+                path: at("/wt"),
                 branch: "b".into(),
             },
             GitStep::RestoreHead {
-                repository: "/5".into(),
+                repository: at("/5"),
                 head: Head::Branch("main".into()),
             },
             GitStep::RemoveWorktree {
-                repository: "/6".into(),
-                path: "/wt".into(),
+                repository: at("/6"),
+                path: at("/wt"),
             },
             GitStep::DeleteBranch {
-                repository: "/7".into(),
+                repository: at("/7"),
                 branch: "b".into(),
             },
         ];
 
-        let repositories: Vec<&Path> = steps.iter().map(GitStep::repository).collect();
+        let repositories: Vec<MachinePath> =
+            steps.iter().map(|step| step.repository().clone()).collect();
 
         assert_eq!(
             repositories,
-            ["/1", "/2", "/3", "/4", "/5", "/6", "/7"].map(Path::new)
+            ["/1", "/2", "/3", "/4", "/5", "/6", "/7"].map(at)
         );
     }
 

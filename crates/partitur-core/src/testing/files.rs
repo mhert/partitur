@@ -14,18 +14,18 @@
     reason = "the on-disk fake reads real temporary folders for tests"
 )]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::{MemoryStore, locked};
+use super::{MemoryStore, TestPath, locked};
 use crate::app::{App, AppError};
 use crate::files::{
     Files, FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId, FolderListing,
     ProjectListing, ResolvedPath, SCAN_ENTRIES,
 };
 use crate::ids::ProjectId;
+use crate::machine_path::MachinePath;
 use crate::settings::ProjectSettings;
 use crate::store::Store as _;
 
@@ -43,7 +43,7 @@ struct FilesModel {
     /// Whether the answers come from the real file system rather than `tree`.
     on_disk: bool,
     /// Every folder and file, by path; a folder is `None`, a file its text.
-    tree: BTreeMap<PathBuf, Option<String>>,
+    tree: HashMap<MachinePath, Option<String>>,
     /// Where the settings come from.
     settings: Option<MemoryStore>,
     /// How many pictures were kept.
@@ -76,17 +76,18 @@ impl MemoryFiles {
     }
 
     /// Adds the folder at `path` to the in-memory tree, with every folder above it.
-    pub fn add_folder(&self, path: impl Into<PathBuf>) {
-        let path = path.into();
+    pub fn add_folder(&self, path: impl TestPath) {
         let mut state = locked(&self.state);
-        for folder in path.ancestors() {
-            state.tree.entry(folder.to_path_buf()).or_insert(None);
+        let mut folder = Some(path.on_its_machine());
+        while let Some(path) = folder {
+            folder = path.parent();
+            state.tree.entry(path).or_insert(None);
         }
     }
 
     /// Adds the text file at `path` to the in-memory tree, with every folder above it.
-    pub fn add_file(&self, path: impl Into<PathBuf>, text: impl Into<String>) {
-        let path = path.into();
+    pub fn add_file(&self, path: impl TestPath, text: impl Into<String>) {
+        let path = path.on_its_machine();
         if let Some(parent) = path.parent() {
             self.add_folder(parent);
         }
@@ -144,7 +145,7 @@ impl FilesModel {
         }
     }
 
-    fn keep_image(&mut self, source: &Path) -> Result<FilesAnswer, FilesError> {
+    fn keep_image(&mut self, source: &MachinePath) -> Result<FilesAnswer, FilesError> {
         let Some((Some(_), name)) = self.tree.get(source).zip(source.file_name()) else {
             return Err(FilesError::Image(format!(
                 "cannot show {}: no such file",
@@ -156,10 +157,8 @@ impl FilesModel {
         Ok(FilesAnswer::ImageKept(copy.into()))
     }
 
-    fn scan(&self, given: &Path) -> Result<ProjectListing, FilesError> {
-        let not_a_directory = |path: &Path| FilesError::NotADirectory {
-            path: path.to_path_buf(),
-        };
+    fn scan(&self, given: &MachinePath) -> Result<ProjectListing, FilesError> {
+        let not_a_directory = |path: &MachinePath| FilesError::NotADirectory { path: path.clone() };
         let root = self
             .canonical(given)
             .ok_or_else(|| not_a_directory(given))?;
@@ -200,7 +199,7 @@ impl FilesModel {
             .map_err(|error| FilesError::Settings(error.to_string()))
     }
 
-    fn entries(&self, folder: &Path) -> io::Result<Vec<String>> {
+    fn entries(&self, folder: &MachinePath) -> io::Result<Vec<String>> {
         let mut found = Vec::new();
         for name in SCAN_ENTRIES {
             if self.exists(&folder.join(name))? {
@@ -210,46 +209,50 @@ impl FilesModel {
         Ok(found)
     }
 
-    fn canonical(&self, path: &Path) -> Option<PathBuf> {
+    fn canonical(&self, path: &MachinePath) -> Option<MachinePath> {
         if self.on_disk {
-            partitur_process::canonical(path).ok()
+            partitur_process::canonical(path.as_path())
+                .ok()
+                .map(|canonical| path.beside(canonical))
         } else {
-            self.tree.contains_key(path).then(|| path.to_path_buf())
+            self.tree.contains_key(path).then(|| path.clone())
         }
     }
 
-    fn is_dir(&self, path: &Path) -> bool {
+    fn is_dir(&self, path: &MachinePath) -> bool {
         if self.on_disk {
-            path.is_dir()
+            path.as_path().is_dir()
         } else {
             matches!(self.tree.get(path), Some(None))
         }
     }
 
-    fn exists(&self, path: &Path) -> io::Result<bool> {
+    fn exists(&self, path: &MachinePath) -> io::Result<bool> {
         if self.on_disk {
-            path.try_exists()
+            path.as_path().try_exists()
         } else {
             Ok(self.tree.contains_key(path))
         }
     }
 
-    fn children(&self, folder: &Path) -> io::Result<Vec<PathBuf>> {
+    fn children(&self, folder: &MachinePath) -> io::Result<Vec<MachinePath>> {
         if self.on_disk {
-            std::fs::read_dir(folder)?
-                .map(|entry| entry.map(|entry| entry.path()))
+            std::fs::read_dir(folder.as_path())?
+                .map(|entry| entry.map(|entry| folder.beside(entry.path())))
                 .collect()
         } else {
-            Ok(self
+            let mut children: Vec<MachinePath> = self
                 .tree
                 .keys()
-                .filter(|path| path.parent() == Some(folder))
+                .filter(|path| path.parent().as_ref() == Some(folder))
                 .cloned()
-                .collect())
+                .collect();
+            children.sort_by(|a, b| a.as_path().cmp(b.as_path()));
+            Ok(children)
         }
     }
 
-    fn read(&self, path: &Path) -> io::Result<String> {
+    fn read(&self, path: &MachinePath) -> io::Result<String> {
         if self.on_disk {
             read_text(path)
         } else {
@@ -261,9 +264,9 @@ impl FilesModel {
         }
     }
 
-    fn resolve(&self, path: &Path) -> ResolvedPath {
+    fn resolve(&self, path: &MachinePath) -> ResolvedPath {
         let (is_symlink, present) = if self.on_disk {
-            let meta = path.symlink_metadata();
+            let meta = path.as_path().symlink_metadata();
             (
                 meta.as_ref().is_ok_and(std::fs::Metadata::is_symlink),
                 meta.is_ok(),
@@ -272,7 +275,7 @@ impl FilesModel {
             (false, self.tree.contains_key(path))
         };
         ResolvedPath {
-            given: path.to_path_buf(),
+            given: path.clone(),
             canonical: self.canonical(path),
             is_symlink,
             present,
@@ -282,14 +285,14 @@ impl FilesModel {
 
 /// The text of the file at `path`, read as the files port's adapter reads it: a file that is
 /// not UTF-8 fails with the conversion's own message.
-fn read_text(path: &Path) -> io::Result<String> {
-    String::from_utf8(std::fs::read(path)?)
+fn read_text(path: &MachinePath) -> io::Result<String> {
+    String::from_utf8(std::fs::read(path.as_path())?)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-fn io_error(path: &Path, error: &io::Error) -> FilesError {
+fn io_error(path: &MachinePath, error: &io::Error) -> FilesError {
     FilesError::Io {
-        path: path.to_path_buf(),
+        path: path.clone(),
         message: error.to_string(),
     }
 }
@@ -325,9 +328,9 @@ pub fn apply_files(app: &mut App, files: &MemoryFiles) -> Vec<AppError> {
 pub fn open_project(
     app: &mut App,
     files: &MemoryFiles,
-    root: &Path,
+    root: impl TestPath,
 ) -> Result<ProjectId, AppError> {
-    app.open_project(root);
+    app.open_project(&root.on_its_machine());
     let mut opened = None;
     loop {
         let events = files.answer();
@@ -355,7 +358,7 @@ pub fn open_project(
 /// When `root` cannot be scanned.
 #[cfg(test)]
 #[allow(clippy::expect_used)]
-pub(crate) fn discovered(root: &Path) -> crate::project::Project {
+pub(crate) fn discovered(root: &MachinePath) -> crate::project::Project {
     let model = FilesModel {
         on_disk: true,
         ..FilesModel::default()
@@ -373,6 +376,7 @@ mod tests {
     )]
 
     use super::*;
+    use crate::testing::at;
 
     fn answers(
         files: &MemoryFiles,
@@ -395,7 +399,7 @@ mod tests {
         files.add_file("/work/shot.png", "pixels");
         files.add_folder("/work/folder");
         let keep = |source: &str| FilesQuery::KeepImage {
-            source: source.into(),
+            source: at(source),
             dir: "/data/kept".into(),
         };
         let refused = |path: &str| {
@@ -433,27 +437,27 @@ mod tests {
         files.add_file("/work/notes.txt", "x");
         files.add_folder("/work/docs");
 
-        let answers = answers(&files, vec![FilesQuery::Scan("/work".into())]);
+        let answers = answers(&files, vec![FilesQuery::Scan(at("/work"))]);
 
         let Ok(FilesAnswer::Scanned(listing)) = &answers[0] else {
             panic!("a listing: {answers:?}");
         };
-        assert_eq!(listing.root, Path::new("/work"));
+        assert_eq!(listing.root, at("/work"));
         assert!(listing.entries.is_empty());
         assert_eq!(
             listing.children,
             [
                 FolderListing {
-                    path: "/work/api".into(),
+                    path: at("/work/api"),
                     entries: vec![".git".into(), "AGENTS.md".into()],
                 },
                 FolderListing {
-                    path: "/work/docs".into(),
+                    path: at("/work/docs"),
                     entries: vec![],
                 },
             ]
         );
-        assert_eq!(files.queries(), [FilesQuery::Scan("/work".into())]);
+        assert_eq!(files.queries(), [FilesQuery::Scan(at("/work"))]);
     }
 
     #[test]
@@ -462,7 +466,7 @@ mod tests {
         files.add_folder("/work/.git");
         files.add_folder("/work/nested/.git");
 
-        let answers = answers(&files, vec![FilesQuery::Scan("/work".into())]);
+        let answers = answers(&files, vec![FilesQuery::Scan(at("/work"))]);
 
         let Ok(FilesAnswer::Scanned(listing)) = &answers[0] else {
             panic!("a listing: {answers:?}");
@@ -479,8 +483,8 @@ mod tests {
         let answers = answers(
             &files,
             vec![
-                FilesQuery::Scan("/missing".into()),
-                FilesQuery::Scan("/work/file".into()),
+                FilesQuery::Scan(at("/missing")),
+                FilesQuery::Scan(at("/work/file")),
             ],
         );
 
@@ -488,10 +492,10 @@ mod tests {
             answers,
             [
                 Err(FilesError::NotADirectory {
-                    path: "/missing".into()
+                    path: at("/missing")
                 }),
                 Err(FilesError::NotADirectory {
-                    path: "/work/file".into()
+                    path: at("/work/file")
                 }),
             ]
         );
@@ -505,10 +509,10 @@ mod tests {
         let answers = answers(
             &files,
             vec![
-                FilesQuery::Read("/work/AGENTS.md".into()),
-                FilesQuery::Read("/work/CLAUDE.md".into()),
-                FilesQuery::Read("/work".into()),
-                FilesQuery::Resolve(vec!["/work".into(), "/gone".into()]),
+                FilesQuery::Read(at("/work/AGENTS.md")),
+                FilesQuery::Read(at("/work/CLAUDE.md")),
+                FilesQuery::Read(at("/work")),
+                FilesQuery::Resolve(vec![at("/work"), at("/gone")]),
             ],
         );
 
@@ -519,13 +523,13 @@ mod tests {
             answers[3],
             Ok(FilesAnswer::Resolved(vec![
                 ResolvedPath {
-                    given: "/work".into(),
-                    canonical: Some("/work".into()),
+                    given: at("/work"),
+                    canonical: Some(at("/work")),
                     is_symlink: false,
                     present: true,
                 },
                 ResolvedPath {
-                    given: "/gone".into(),
+                    given: at("/gone"),
                     canonical: None,
                     is_symlink: false,
                     present: false,
@@ -543,13 +547,13 @@ mod tests {
         let files = MemoryFiles::new();
         files.add_folder(&link);
 
-        let answers = answers(&files, vec![FilesQuery::Resolve(vec![link.clone()])]);
+        let answers = answers(&files, vec![FilesQuery::Resolve(vec![at(link.clone())])]);
 
         assert_eq!(
             answers,
             [Ok(FilesAnswer::Resolved(vec![ResolvedPath {
-                given: link.clone(),
-                canonical: Some(link),
+                given: at(link.clone()),
+                canonical: Some(at(link)),
                 is_symlink: false,
                 present: true,
             }]))]
@@ -596,11 +600,11 @@ mod tests {
             Box::new(crate::testing::FixedClock::default()),
         )
         .unwrap();
-        app.open_project(Path::new("/work/shop"));
+        app.open_project(&at("/work/shop"));
         // Answered, but never applied: the folder stays being opened.
         assert_eq!(files.answer().len(), 1);
 
-        let error = open_project(&mut app, &files, Path::new("/work/shop")).unwrap_err();
+        let error = open_project(&mut app, &files, at("/work/shop")).unwrap_err();
 
         assert_eq!(
             error.to_string(),
@@ -624,18 +628,18 @@ mod tests {
         let answers = answers(
             &files,
             vec![
-                FilesQuery::Scan(root.clone()),
-                FilesQuery::Read(root.join("CLAUDE.md")),
-                FilesQuery::Read(root.join("AGENTS.md")),
-                FilesQuery::Read(root.join("api")),
+                FilesQuery::Scan(at(root.clone())),
+                FilesQuery::Read(at(root.join("CLAUDE.md"))),
+                FilesQuery::Read(at(root.join("AGENTS.md"))),
+                FilesQuery::Read(at(root.join("api"))),
                 FilesQuery::Resolve(vec![
-                    root.join("link"),
-                    root.join("dangling"),
-                    root.join("missing"),
+                    at(root.join("link")),
+                    at(root.join("dangling")),
+                    at(root.join("missing")),
                 ]),
-                FilesQuery::Scan(root.join("missing")),
-                FilesQuery::Scan(root.join("loose")),
-                FilesQuery::Scan(root.join("api")),
+                FilesQuery::Scan(at(root.join("missing"))),
+                FilesQuery::Scan(at(root.join("loose"))),
+                FilesQuery::Scan(at(root.join("api"))),
             ],
         );
 
@@ -644,7 +648,7 @@ mod tests {
         };
         assert_eq!(listing.entries, ["CLAUDE.md"]);
         assert!(listing.children.contains(&FolderListing {
-            path: root.join("api"),
+            path: at(root.join("api")),
             entries: vec![".git".into()],
         }));
         assert_eq!(answers[1], Ok(FilesAnswer::Read(Some("rules".into()))));
@@ -655,19 +659,19 @@ mod tests {
             answers[4],
             Ok(FilesAnswer::Resolved(vec![
                 ResolvedPath {
-                    given: root.join("link"),
-                    canonical: Some(root.join("api")),
+                    given: at(root.join("link")),
+                    canonical: Some(at(root.join("api"))),
                     is_symlink: true,
                     present: true,
                 },
                 ResolvedPath {
-                    given: root.join("dangling"),
+                    given: at(root.join("dangling")),
                     canonical: None,
                     is_symlink: true,
                     present: true,
                 },
                 ResolvedPath {
-                    given: root.join("missing"),
+                    given: at(root.join("missing")),
                     canonical: None,
                     is_symlink: false,
                     present: false,

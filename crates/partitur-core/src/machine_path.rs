@@ -170,9 +170,20 @@ impl MachinePath {
         self.path.file_name()
     }
 
+    /// Whether the path is empty, as what follows a folder in itself is.
+    pub fn is_empty(&self) -> bool {
+        self.path.as_os_str().is_empty()
+    }
+
     /// Whether the path is `base` or lies in it, on the same machine.
     pub fn starts_with(&self, base: &Self) -> bool {
         self.machine == base.machine && self.path.starts_with(&base.path)
+    }
+
+    /// What follows this folder in `path`, a path on the same machine as a program there wrote
+    /// it, such as an agent; `None` when it does not lie in this folder.
+    pub fn below<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        path.strip_prefix(&self.path).ok()
     }
 
     /// What follows `base` in the path, `None` when the path does not lie in `base` or is on
@@ -193,10 +204,6 @@ impl MachinePath {
 
     /// The plain path, for the core's own rules about paths, which touch no file. A path they
     /// make from it is put back on this machine with [`beside`](Self::beside).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the stored projects and sessions take it up next")
-    )]
     pub(crate) fn as_path(&self) -> &Path {
         &self.path
     }
@@ -213,10 +220,6 @@ impl MachinePath {
 /// How a [`MachinePath`] is kept, for `#[serde(with = "stored")]`: as its plain text, which is
 /// read back as a path on this computer. Like `PathBuf`'s own form, it is an error for a path
 /// that is not UTF-8, which is never written changed.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the stored projects and sessions take it up next")
-)]
 pub(crate) mod stored {
     use std::path::PathBuf;
 
@@ -330,6 +333,24 @@ mod tests {
     fn joining_keeps_the_machine() {
         assert_eq!(at_host("pc", "/w").join("a"), at_host("pc", "/w/a"));
         assert_eq!(at_host("pc", "/w").join("/b"), at_host("pc", "/b"));
+    }
+
+    #[test]
+    fn what_is_below_a_folder_is_read_from_a_path_written_on_its_machine() {
+        let folder = at_host("pc", "/w");
+
+        assert_eq!(folder.below(Path::new("/w/a/b")), Some(Path::new("a/b")));
+        assert_eq!(folder.below(Path::new("/w")), Some(Path::new("")));
+        assert_eq!(folder.below(Path::new("/other")), None);
+        assert_eq!(folder.below(Path::new("a")), None);
+    }
+
+    #[test]
+    fn only_what_follows_a_folder_in_itself_is_empty() {
+        let folder = at("/w");
+
+        assert!(folder.strip_prefix(&folder).unwrap().is_empty());
+        assert!(!folder.is_empty());
     }
 
     #[test]

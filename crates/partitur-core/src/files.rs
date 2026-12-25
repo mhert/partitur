@@ -23,6 +23,7 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 use crate::ids::ProjectId;
+use crate::machine_path::{MachinePath, WrongMachine};
 use crate::settings::ProjectSettings;
 
 /// The entries a [`FilesQuery::Scan`] looks for in the project folder and in each child
@@ -56,11 +57,11 @@ impl fmt::Display for FilesRequestId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilesQuery {
     /// What the project folder at this path holds, answered with [`FilesAnswer::Scanned`].
-    Scan(PathBuf),
+    Scan(MachinePath),
     /// The whole text file at this path, answered with [`FilesAnswer::Read`].
-    Read(PathBuf),
+    Read(MachinePath),
     /// Where each of these paths resolves to, answered with [`FilesAnswer::Resolved`].
-    Resolve(Vec<PathBuf>),
+    Resolve(Vec<MachinePath>),
     /// The settings of this project from its `settings.toml`, answered with
     /// [`FilesAnswer::Settings`]. A project without the file gets the commented template
     /// written and the defaults.
@@ -71,7 +72,7 @@ pub enum FilesQuery {
     /// [`FilesError::Image`], and nothing is written.
     KeepImage {
         /// The picture to copy.
-        source: PathBuf,
+        source: MachinePath,
         /// The session's attachment folder.
         dir: PathBuf,
     },
@@ -96,7 +97,7 @@ pub enum FilesAnswer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectListing {
     /// The folder's canonical path.
-    pub root: PathBuf,
+    pub root: MachinePath,
     /// Which of the [`SCAN_ENTRIES`] the folder holds, in that order.
     pub entries: Vec<String>,
     /// Every child folder, in no particular order, hidden ones included; none when the
@@ -109,7 +110,7 @@ pub struct ProjectListing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderListing {
     /// The child's path: the listing's root joined with its name.
-    pub path: PathBuf,
+    pub path: MachinePath,
     /// Which of the [`SCAN_ENTRIES`] it holds, in that order.
     pub entries: Vec<String>,
 }
@@ -118,10 +119,10 @@ pub struct FolderListing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedPath {
     /// The path as it was asked about.
-    pub given: PathBuf,
+    pub given: MachinePath,
     /// Its canonical form, with every symbolic link resolved; `None` when it cannot be
     /// resolved, as when it does not exist.
-    pub canonical: Option<PathBuf>,
+    pub canonical: Option<MachinePath>,
     /// Whether the path itself is a symbolic link.
     pub is_symlink: bool,
     /// Whether anything is at the path itself, without following a symbolic link there: a
@@ -149,16 +150,19 @@ pub enum FilesError {
     #[error("{} is not a directory", path.display())]
     NotADirectory {
         /// The path that was expected to be a directory.
-        path: PathBuf,
+        path: MachinePath,
     },
     /// Reading the file system failed.
     #[error("cannot read {}: {message}", path.display())]
     Io {
         /// The path being read.
-        path: PathBuf,
+        path: MachinePath,
         /// What the operating system reported.
         message: String,
     },
+    /// A path of the query is on another machine than the port reads.
+    #[error(transparent)]
+    WrongMachine(#[from] WrongMachine),
     /// The project's settings could not be read or are invalid; the text says why.
     #[error("{0}")]
     Settings(String),
@@ -180,6 +184,7 @@ mod tests {
     )]
 
     use super::*;
+    use crate::testing::at;
 
     #[test]
     fn a_request_is_named_after_its_number() {
@@ -188,7 +193,7 @@ mod tests {
 
     #[test]
     fn errors_read_as_the_project_errors_did() {
-        let path = PathBuf::from("/work");
+        let path = at("/work");
         assert_eq!(
             FilesError::NotADirectory { path: path.clone() }.to_string(),
             "/work is not a directory"

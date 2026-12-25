@@ -6,8 +6,9 @@
     clippy::indexing_slicing
 )]
 
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 use std::fs;
-use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
@@ -35,8 +36,8 @@ struct Fixture {
     project: ProjectId,
     /// The project folder, kept so it outlives the test.
     _dir: TempDir,
-    api: PathBuf,
-    web: PathBuf,
+    api: MachinePath,
+    web: MachinePath,
 }
 
 impl Fixture {
@@ -49,7 +50,7 @@ impl Fixture {
     }
 
     /// Opens `root` as another project and answers its scan at once.
-    fn open(&mut self, root: &std::path::Path) -> ProjectId {
+    fn open(&mut self, root: &MachinePath) -> ProjectId {
         crate::testing::open_project(&mut self.app, &self.files, root).unwrap()
     }
 }
@@ -62,7 +63,7 @@ fn fixture(make: impl FnOnce(&Project) -> Vec<Session>) -> Fixture {
     for name in ["api", "web"] {
         fs::create_dir_all(dir.path().join(name).join(".git")).unwrap();
     }
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let store = MemoryStore::new();
     store.save_projects(std::slice::from_ref(&project)).unwrap();
     store
@@ -99,8 +100,8 @@ fn fixture(make: impl FnOnce(&Project) -> Vec<Session>) -> Fixture {
         files,
         project: project.id,
         _dir: dir,
-        api,
-        web,
+        api: at(api),
+        web: at(web),
     }
 }
 
@@ -156,12 +157,12 @@ fn orchestrator(project: &Project) -> Session {
     }
 }
 
-fn worktree(branch: &str, base: &str, path: &Path) -> Workspace {
+fn worktree(branch: &str, base: &str, path: &MachinePath) -> Workspace {
     Workspace::Worktree {
         branch: branch.into(),
         base: base.into(),
         fetched: false,
-        path: path.to_path_buf(),
+        path: path.clone(),
     }
 }
 
@@ -174,15 +175,15 @@ fn new_branch(branch: &str, base: &str) -> Workspace {
 }
 
 /// Changes the repository at `path` in git's model with `change`.
-fn change(git: &MemoryGit, path: &Path, change: impl FnOnce(&mut RepoInfo)) {
+fn change(git: &MemoryGit, path: &MachinePath, change: impl FnOnce(&mut RepoInfo)) {
     let mut info = git.repository(path).unwrap();
     change(&mut info);
-    git.add_repository(path.to_path_buf(), info);
+    git.add_repository(path.clone(), info);
 }
 
 /// Gives the repository at `path` the branch `branch`, checked out in a worktree at
 /// `worktree` when there is one.
-fn add_branch(git: &MemoryGit, path: &Path, branch: &str, worktree: Option<&Path>) {
+fn add_branch(git: &MemoryGit, path: &MachinePath, branch: &str, worktree: Option<&MachinePath>) {
     change(git, path, |info| {
         info.branches.push(LocalBranch {
             name: branch.into(),
@@ -190,7 +191,7 @@ fn add_branch(git: &MemoryGit, path: &Path, branch: &str, worktree: Option<&Path
         });
         if let Some(worktree) = worktree {
             info.worktrees.push(WorktreeInfo {
-                path: worktree.to_path_buf(),
+                path: worktree.clone(),
                 head: Head::Branch(branch.into()),
                 prunable: false,
             });
@@ -211,16 +212,16 @@ fn steps(git: &MemoryGit) -> Vec<GitCall> {
         .collect()
 }
 
-fn remove_worktree(repository: &Path, path: &Path) -> GitCall {
+fn remove_worktree(repository: &MachinePath, path: &MachinePath) -> GitCall {
     GitCall::RemoveWorktree {
-        repository: repository.to_path_buf(),
-        path: path.to_path_buf(),
+        repository: repository.clone(),
+        path: path.clone(),
     }
 }
 
-fn delete_branch(repository: &Path, branch: &str) -> GitCall {
+fn delete_branch(repository: &MachinePath, branch: &str) -> GitCall {
     GitCall::DeleteBranch {
-        repository: repository.to_path_buf(),
+        repository: repository.clone(),
         branch: branch.into(),
     }
 }
@@ -239,8 +240,8 @@ fn cleaning(app: &App) -> bool {
 
 /// A fixture with one Worktree session `feat/x` from `main` in `api`, its worktree at
 /// `/wt/feat-x`; the sheet's reading has answered with `changes` and `merged`.
-fn read_worktree_session(changes: usize, merged: bool) -> (Fixture, SessionId, PathBuf) {
-    let wt = PathBuf::from("/wt/feat-x");
+fn read_worktree_session(changes: usize, merged: bool) -> (Fixture, SessionId, MachinePath) {
+    let wt = at("/wt/feat-x");
     let mut id = None;
     let mut fixture = fixture(|project| {
         let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
@@ -258,7 +259,7 @@ fn read_worktree_session(changes: usize, merged: bool) -> (Fixture, SessionId, P
 
 #[test]
 fn the_delete_summary_reads_in_the_background() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let mut id = None;
     let mut fixture = fixture(|project| {
         let made = session(project, "login", "api", worktree("feat/x", "dev", &wt));
@@ -379,7 +380,7 @@ fn a_new_branch_session_offers_a_branch_that_cannot_go_while_checked_out() {
 
 #[test]
 fn a_checked_out_session_and_a_removed_branch_offer_nothing() {
-    let wt = PathBuf::from("/wt/gone");
+    let wt = at("/wt/gone");
     let (mut plain, mut removed) = (None, None);
     let mut fixture = fixture(|project| {
         let checked_out = session(project, "plain", "api", Workspace::CheckedOut);
@@ -412,7 +413,7 @@ fn reused_work_gets_no_line() {
         },
         Workspace::ExistingWorktree {
             branch: "feat/x".into(),
-            path: PathBuf::from("/wt/x"),
+            path: at("/wt/x"),
         },
     ];
     for workspace in workspaces {
@@ -434,7 +435,7 @@ fn reused_work_gets_no_line() {
 
 #[test]
 fn a_worktree_on_an_existing_branch_offers_only_the_worktree() {
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let mut id = None;
     let mut fixture = fixture(|project| {
         let made = session(
@@ -489,7 +490,7 @@ fn a_worktree_on_an_existing_branch_offers_only_the_worktree() {
 
 #[test]
 fn a_worktree_another_session_uses_is_held_back() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let mut id = None;
     let mut fixture = fixture(|project| {
         let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
@@ -503,8 +504,8 @@ fn a_worktree_another_session_uses_is_held_back() {
             ..session(project, "C", "api", Workspace::CheckedOut)
         };
         let elsewhere = Session {
-            cwd: PathBuf::from("/wt/other"),
-            resolved_cwd: Some(PathBuf::from("/wt/other")),
+            cwd: at("/wt/other"),
+            resolved_cwd: Some(at("/wt/other")),
             ..session(project, "D", "api", Workspace::CheckedOut)
         };
         id = Some(made.id.clone());
@@ -549,7 +550,7 @@ fn a_branch_another_session_works_on_is_held_back() {
                 "api",
                 Workspace::ExistingWorktree {
                     branch: "feat/b".into(),
-                    path: PathBuf::from("/wt/e"),
+                    path: at("/wt/e"),
                 },
             )
         };
@@ -575,7 +576,7 @@ fn a_branch_another_session_works_on_is_held_back() {
 
 #[test]
 fn a_held_back_removal_is_not_run_even_if_checked() {
-    let (wt_a, wt_c) = (PathBuf::from("/wt/a"), PathBuf::from("/wt/c"));
+    let (wt_a, wt_c) = (at("/wt/a"), at("/wt/c"));
     let mut top = None;
     let mut children = Vec::new();
     let mut fixture = fixture(|project| {
@@ -638,7 +639,7 @@ fn a_held_back_removal_is_not_run_even_if_checked() {
 
 #[test]
 fn a_failed_reading_offers_what_it_can() {
-    let (api_wt, web_wt) = (PathBuf::from("/wt/api"), PathBuf::from("/wt/web"));
+    let (api_wt, web_wt) = (at("/wt/api"), at("/wt/web"));
     let (mut in_api, mut in_web) = (None, None);
     let mut fixture = fixture(|project| {
         let api = session(project, "api", "api", worktree("feat/a", "main", &api_wt));
@@ -713,7 +714,7 @@ fn a_refused_summary_reading_drew_its_request_id() {
 
 #[test]
 fn an_orchestrator_lists_one_line_per_child() {
-    let (wt_a, wt_c) = (PathBuf::from("/wt/a"), PathBuf::from("/wt/c"));
+    let (wt_a, wt_c) = (at("/wt/a"), at("/wt/c"));
     let mut top = None;
     let mut children = Vec::new();
     let mut fixture = fixture(|project| {
@@ -766,7 +767,7 @@ fn an_orchestrator_lists_one_line_per_child() {
 fn a_project_session_in_a_repository_root_has_a_line() {
     let dir = TempDir::new().unwrap();
     fs::create_dir_all(dir.path().join(".git")).unwrap();
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let made = Session {
         scope: Scope::Project,
         ..session(&project, "root", "api", new_branch("feat/r", "main"))
@@ -816,19 +817,19 @@ fn a_worktree_under_a_symlinked_folder_is_still_found() {
             project,
             "login",
             "api",
-            worktree("feat/x", "main", &recorded),
+            worktree("feat/x", "main", &at(&recorded)),
         );
         id = Some(made.id.clone());
         vec![made]
     });
     let id = id.unwrap();
-    add_branch(&fixture.git, &fixture.api, "feat/x", Some(&listed));
+    add_branch(&fixture.git, &fixture.api, "feat/x", Some(&at(&listed)));
 
     fixture.app.delete_summary(&id).unwrap();
     fixture.settle();
 
     let line = &fixture.app.cleanup(&id)[0];
-    assert_eq!(line.worktree.as_ref().unwrap().path, listed);
+    assert_eq!(line.worktree.as_ref().unwrap().path, at(&listed));
     assert!(line.branch.as_ref().unwrap().in_own_worktree);
     assert_eq!(line.branch.as_ref().unwrap().checked_out, None);
 
@@ -838,7 +839,7 @@ fn a_worktree_under_a_symlinked_folder_is_still_found() {
     assert_eq!(
         steps(&fixture.git),
         [
-            remove_worktree(&fixture.api, &listed),
+            remove_worktree(&fixture.api, &at(&listed)),
             delete_branch(&fixture.api, "feat/x"),
         ]
     );
@@ -861,17 +862,17 @@ fn a_session_in_the_real_folder_of_a_worktree_uses_it() {
             project,
             "login",
             "api",
-            worktree("feat/x", "main", &recorded),
+            worktree("feat/x", "main", &at(&recorded)),
         );
         let user = Session {
-            cwd: listed.clone(),
+            cwd: at(listed.clone()),
             ..session(project, "B", "api", Workspace::CheckedOut)
         };
         id = Some(made.id.clone());
         vec![made, user]
     });
     let id = id.unwrap();
-    add_branch(&fixture.git, &fixture.api, "feat/x", Some(&listed));
+    add_branch(&fixture.git, &fixture.api, "feat/x", Some(&at(&listed)));
 
     fixture.app.delete_summary(&id).unwrap();
     fixture.settle();
@@ -882,8 +883,8 @@ fn a_session_in_the_real_folder_of_a_worktree_uses_it() {
 
 /// A Worktree session in `api` at `/wt/feat-x`, its delete sheet asked for, with the folder
 /// git lists the worktree at.
-fn worktree_sheet(listed: &Path) -> (Fixture, SessionId) {
-    let wt = PathBuf::from("/wt/feat-x");
+fn worktree_sheet(listed: &MachinePath) -> (Fixture, SessionId) {
+    let wt = at("/wt/feat-x");
     let mut id = None;
     let mut fixture = fixture(|project| {
         let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
@@ -898,7 +899,7 @@ fn worktree_sheet(listed: &Path) -> (Fixture, SessionId) {
 
 #[test]
 fn a_line_waits_for_git_and_for_its_worktree_to_be_resolved() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let (mut fixture, id) = worktree_sheet(&wt);
     assert_eq!(
         fixture.files.queries().last(),
@@ -923,7 +924,7 @@ fn a_line_waits_for_git_and_for_its_worktree_to_be_resolved() {
 
 #[test]
 fn a_worktree_that_cannot_be_resolved_is_compared_as_recorded() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let (mut fixture, id) = worktree_sheet(&wt);
     assert!(settle(&mut fixture.app, &fixture.git).is_empty());
 
@@ -941,7 +942,7 @@ fn a_worktree_that_cannot_be_resolved_is_compared_as_recorded() {
 
 #[test]
 fn a_prunable_or_main_worktree_is_not_offered() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let mut ids = Vec::new();
     let mut fixture = fixture(|project| {
         let pruned = session(project, "pruned", "api", worktree("feat/x", "main", &wt));
@@ -994,7 +995,7 @@ fn a_prunable_or_main_worktree_is_not_offered() {
 
 #[test]
 fn an_answer_for_an_older_summary_is_ignored() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let mut id = None;
     let mut fixture = fixture(|project| {
         let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
@@ -1176,7 +1177,7 @@ fn a_removal_git_cannot_queue_is_reported() {
 /// git's model.
 fn delete_after(
     changes: usize,
-    then: impl FnOnce(&Fixture, &Path),
+    then: impl FnOnce(&Fixture, &MachinePath),
 ) -> (Vec<String>, Vec<GitCall>, Fixture) {
     let (mut fixture, id, wt) = read_worktree_session(changes, true);
     then(&fixture, &wt);
@@ -1198,7 +1199,7 @@ fn delete_after(
 
 #[test]
 fn what_changed_after_the_sheet_read_it_is_kept() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let stays = "branch feat/x stays with the worktree /wt/feat-x";
 
     let (kept, steps, _) = delete_after(0, |fixture, wt| fixture.git.set_changes(wt, 2));
@@ -1292,7 +1293,7 @@ fn what_changed_after_the_sheet_read_it_is_kept() {
     let (kept, steps, fixture) = delete_after(0, |fixture, _| {
         change(&fixture.git, &fixture.api, |info| {
             info.worktrees.push(WorktreeInfo {
-                path: PathBuf::from("/wt/elsewhere"),
+                path: at("/wt/elsewhere"),
                 head: Head::Branch("feat/x".into()),
                 prunable: false,
             });
@@ -1304,7 +1305,7 @@ fn what_changed_after_the_sheet_read_it_is_kept() {
 
 #[test]
 fn a_worktree_whose_count_git_could_not_tell_is_removed_by_force() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let mut id = None;
     let mut fixture = fixture(|project| {
         let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
@@ -1340,7 +1341,7 @@ fn a_worktree_whose_count_git_could_not_tell_is_removed_by_force() {
 
 #[test]
 fn a_worktree_branch_alone_is_not_deleted_while_the_worktree_is_listed() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let mut id = None;
     let mut fixture = fixture(|project| {
         let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
@@ -1459,11 +1460,7 @@ fn a_fresh_reading_git_does_not_describe_is_kept() {
 
 #[test]
 fn two_children_in_one_repository_are_removed_by_one_request() {
-    let (wt_a, wt_b, wt_c) = (
-        PathBuf::from("/wt/a"),
-        PathBuf::from("/wt/b"),
-        PathBuf::from("/wt/c"),
-    );
+    let (wt_a, wt_b, wt_c) = (at("/wt/a"), at("/wt/b"), at("/wt/c"));
     let mut top = None;
     let mut children = Vec::new();
     let mut fixture = fixture(|project| {
@@ -1521,7 +1518,7 @@ fn two_children_in_one_repository_are_removed_by_one_request() {
 
 #[test]
 fn a_busy_repository_offers_no_boxes_and_removes_nothing() {
-    let (first_wt, second_wt) = (PathBuf::from("/wt/one"), PathBuf::from("/wt/two"));
+    let (first_wt, second_wt) = (at("/wt/one"), at("/wt/two"));
     let (mut first, mut second) = (None, None);
     let mut fixture = fixture(|project| {
         let one = session(
@@ -1563,12 +1560,12 @@ fn a_busy_repository_offers_no_boxes_and_removes_nothing() {
     let info = fixture.git.repository(&api).unwrap();
     assert!(info.has_branch("feat/two"));
     assert!(!info.has_branch("feat/one"));
-    assert_eq!(info.checked_out_at("feat/two"), Some(second_wt.as_path()));
+    assert_eq!(info.checked_out_at("feat/two"), Some(&second_wt));
 }
 
 #[test]
 fn deleting_while_the_summary_loads_removes_nothing() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let mut id = None;
     let mut fixture = fixture(|project| {
         let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
@@ -1611,7 +1608,7 @@ fn deleting_without_cleanup_touches_no_git() {
 
 #[test]
 fn deleting_without_a_summary_touches_no_git() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let mut id = None;
     let mut fixture = fixture(|project| {
         let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
@@ -1627,7 +1624,7 @@ fn deleting_without_a_summary_touches_no_git() {
 
 #[test]
 fn a_reading_for_a_deleted_sheet_is_ignored() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let mut id = None;
     let mut fixture = fixture(|project| {
         let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
@@ -1658,7 +1655,7 @@ fn the_archive_summary_offers_no_cleanup() {
 fn cleaning_is_per_project() {
     let (mut fixture, id, _) = read_worktree_session(0, true);
     let other = TempDir::new().unwrap();
-    let other_project = fixture.open(other.path());
+    let other_project = fixture.open(&at(other.path()));
 
     fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
 
@@ -1682,7 +1679,7 @@ fn cleaning_is_per_project() {
 
 #[test]
 fn an_answer_of_another_kind_tells_nothing() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let mut id = None;
     let mut fixture = fixture(|project| {
         let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
@@ -1714,7 +1711,7 @@ fn an_answer_of_another_kind_tells_nothing() {
 
 #[test]
 fn a_worktree_with_another_branch_when_read_is_still_removed() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let mut id = None;
     let mut fixture = fixture(|project| {
         let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
@@ -1744,10 +1741,16 @@ fn a_worktree_with_another_branch_when_read_is_still_removed() {
 
 /// A session of the fixture's project titled `title` in `repository`, working in
 /// `workspace` in `cwd`, added in memory as creating it would.
-fn arrive(fixture: &mut Fixture, title: &str, repository: &str, cwd: &Path, workspace: Workspace) {
+fn arrive(
+    fixture: &mut Fixture,
+    title: &str,
+    repository: &str,
+    cwd: &MachinePath,
+    workspace: Workspace,
+) {
     let project = fixture.app.project(&fixture.project).unwrap().clone();
     let late = Session {
-        cwd: cwd.to_path_buf(),
+        cwd: cwd.clone(),
         ..session(&project, title, repository, workspace)
     };
     fixture.app.sessions.add(late);
@@ -1771,9 +1774,9 @@ fn kept(errors: Vec<AppError>) -> Vec<String> {
 fn a_worktree_taken_into_use_after_the_sheet_read_it_is_kept() {
     let held = "worktree /wt/feat-x is in use by \"late\"; \
                 branch feat/x stays with the worktree /wt/feat-x";
-    let reused = |wt: &Path| Workspace::ExistingWorktree {
+    let reused = |wt: &MachinePath| Workspace::ExistingWorktree {
         branch: "feat/x".into(),
-        path: wt.to_path_buf(),
+        path: wt.clone(),
     };
 
     // Between the sheet's reading and the delete.
@@ -1818,7 +1821,7 @@ fn a_branch_taken_into_use_after_the_sheet_read_it_is_kept() {
         });
         let id = id.unwrap();
         add_branch(&fixture.git, &fixture.api.clone(), "feat/x", None);
-        fixture.git.set_merged(&fixture.api.clone(), "feat/x", true);
+        fixture.git.set_merged(fixture.api.clone(), "feat/x", true);
         fixture.app.delete_summary(&id).unwrap();
         assert!(fixture.settle().is_empty());
         (fixture, id)
@@ -1876,7 +1879,7 @@ struct Family {
     top: SessionId,
     in_api: SessionId,
     in_web: SessionId,
-    web_wt: PathBuf,
+    web_wt: MachinePath,
 }
 
 impl Family {
@@ -1887,7 +1890,7 @@ impl Family {
 }
 
 fn family() -> Family {
-    let (api_wt, web_wt) = (PathBuf::from("/wt/api"), PathBuf::from("/wt/web"));
+    let (api_wt, web_wt) = (at("/wt/api"), at("/wt/web"));
     let (mut top, mut in_api, mut in_web) = (None, None, None);
     let mut fixture = fixture(|project| {
         let parent = orchestrator(project);
@@ -2010,9 +2013,7 @@ fn a_refused_run_is_reported_and_leaves_no_owner() {
 
     // With something kept as well, the error says so and ends in what was not removed.
     let (mut fixture, id, _) = read_worktree_session(0, true);
-    fixture
-        .git
-        .set_merged(&fixture.api.clone(), "feat/x", false);
+    fixture.git.set_merged(fixture.api.clone(), "feat/x", false);
     fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
     let reading = fixture.git.answer();
     fixture.git.refuse_next_request();
@@ -2065,7 +2066,7 @@ fn a_failed_run_in_one_repository_lets_the_others_finish() {
 fn cleaning_and_the_busy_repository_last_until_the_removal_has_answered() {
     // A reading git cannot describe: kept, and then nothing is left.
     let (mut fixture, id, _) = read_worktree_session(0, true);
-    fixture.git.fail_next(GitOp::Inspect, &fixture.api.clone());
+    fixture.git.fail_next(GitOp::Inspect, fixture.api.clone());
     fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
     assert!(cleaning(&fixture.app));
     assert!(fixture.app.git_queue.is_busy(&fixture.api));
@@ -2097,7 +2098,7 @@ fn cleaning_and_the_busy_repository_last_until_the_removal_has_answered() {
     let (mut fixture, id, _) = read_worktree_session(0, true);
     fixture
         .git
-        .fail_next(GitOp::RemoveWorktree, &fixture.api.clone());
+        .fail_next(GitOp::RemoveWorktree, fixture.api.clone());
     fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
     let reading = fixture.git.answer();
     assert!(applied(&mut fixture, reading).is_empty());
@@ -2148,7 +2149,7 @@ fn cleaning_lasts_while_any_removal_is_out() {
 fn the_late_answers_of_an_earlier_reading_change_nothing_and_leave_no_owner() {
     // Each order of the four answers of two readings of one sheet.
     for order in [[0, 1, 2, 3], [2, 3, 0, 1], [2, 1, 0, 3], [0, 3, 2, 1]] {
-        let wt = PathBuf::from("/wt/feat-x");
+        let wt = at("/wt/feat-x");
         let mut id = None;
         let mut fixture = fixture(|project| {
             let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
@@ -2199,7 +2200,7 @@ fn the_late_answers_of_an_earlier_reading_change_nothing_and_leave_no_owner() {
 
 #[test]
 fn the_git_answer_waits_for_the_resolution_of_its_own_reading_only() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let (mut fixture, id) = worktree_sheet(&wt);
     let older_files = fixture.files.answer();
     fixture.app.delete_summary(&id).unwrap();
@@ -2223,7 +2224,7 @@ fn the_git_answer_waits_for_the_resolution_of_its_own_reading_only() {
 
 #[test]
 fn two_sheets_take_their_own_resolution() {
-    let (api_wt, web_wt) = (PathBuf::from("/wt/api"), PathBuf::from("/wt/web"));
+    let (api_wt, web_wt) = (at("/wt/api"), at("/wt/web"));
     let (mut in_api, mut in_web) = (None, None);
     let mut fixture = fixture(|project| {
         let api = session(project, "api", "api", worktree("feat/a", "main", &api_wt));
@@ -2278,7 +2279,7 @@ fn two_sheets_take_their_own_resolution() {
 #[test]
 fn a_worktree_that_cannot_be_resolved_is_not_found_under_its_canonical_form() {
     // Git lists the real path; the session recorded another spelling of it.
-    let listed = PathBuf::from("/real/feat-x");
+    let listed = at("/real/feat-x");
     for git_first in [true, false] {
         let (mut fixture, id) = worktree_sheet(&listed);
         if git_first {
@@ -2295,7 +2296,7 @@ fn a_worktree_that_cannot_be_resolved_is_not_found_under_its_canonical_form() {
         assert!(!line.loading, "{git_first}");
         assert_eq!(line.worktree, None, "{git_first}");
         let branch = line.branch.as_ref().unwrap();
-        assert_eq!(branch.checked_out.as_deref(), Some(listed.as_path()));
+        assert_eq!(branch.checked_out.as_ref(), Some(&listed));
         assert!(!branch.in_own_worktree);
 
         fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
@@ -2307,7 +2308,7 @@ fn a_worktree_that_cannot_be_resolved_is_not_found_under_its_canonical_form() {
 
 #[test]
 fn deleting_while_the_sheet_loads_leaves_no_owner_when_the_answers_arrive() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let (mut fixture, id) = worktree_sheet(&wt);
 
     fixture.app.delete(id.clone(), &[both(&id)]).unwrap();
@@ -2332,7 +2333,7 @@ fn deleting_while_the_sheet_loads_leaves_no_owner_when_the_answers_arrive() {
 
 #[test]
 fn deleting_while_git_has_answered_and_the_resolution_is_pending_removes_nothing() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let (mut fixture, id) = worktree_sheet(&wt);
     // Git has answered, so the sheet holds its answers; the files port has not.
     let reading = fixture.git.answer();
@@ -2358,7 +2359,7 @@ fn deleting_while_git_has_answered_and_the_resolution_is_pending_removes_nothing
 
 #[test]
 fn a_resolution_that_failed_first_still_finds_the_worktree_listed_as_recorded() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let (mut fixture, id) = worktree_sheet(&wt);
     fail_resolving(&mut fixture);
     assert!(fixture.app.cleanup(&id)[0].loading);
@@ -2373,9 +2374,9 @@ fn a_resolution_that_failed_first_still_finds_the_worktree_listed_as_recorded() 
 
 #[test]
 fn what_is_kept_leaves_no_owner_no_busy_repository_and_no_cleaning() {
-    let reused = |wt: &Path| Workspace::ExistingWorktree {
+    let reused = |wt: &MachinePath| Workspace::ExistingWorktree {
         branch: "feat/x".into(),
-        path: wt.to_path_buf(),
+        path: wt.clone(),
     };
 
     // A worktree taken into use before the delete.
@@ -2511,7 +2512,7 @@ fn an_event_of_the_wrong_kind_for_an_undo_forgets_it_and_reports_nothing() {
         .unwrap();
     let made = Workspace::WorktreeOnExisting {
         branch: "feat/x".into(),
-        path: PathBuf::from("/wt/api"),
+        path: at("/wt/api"),
     };
     fixture
         .app
@@ -2553,15 +2554,20 @@ fn a_session_of_another_project_in_the_worktree_holds_it_back() {
     fs::create_dir_all(&wt).unwrap();
     let mut id = None;
     let mut fixture = fixture(|project| {
-        let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
+        let made = session(
+            project,
+            "login",
+            "api",
+            worktree("feat/x", "main", &at(&wt)),
+        );
         id = Some(made.id.clone());
         vec![made]
     });
     let id = id.unwrap();
-    add_branch(&fixture.git, &fixture.api, "feat/x", Some(&wt));
+    add_branch(&fixture.git, &fixture.api, "feat/x", Some(&at(&wt)));
     fixture.git.set_merged(&fixture.api, "feat/x", true);
     // The worktree opened as a project of its own, with a session working in it.
-    let other = fixture.open(&wt);
+    let other = fixture.open(&at(&wt));
     fixture.app.new_session(other, Scope::Project).unwrap();
 
     fixture.app.delete_summary(&id).unwrap();
@@ -2582,15 +2588,20 @@ fn a_session_of_another_project_below_the_worktree_holds_it_back() {
     fs::create_dir_all(&below).unwrap();
     let mut id = None;
     let mut fixture = fixture(|project| {
-        let made = session(project, "login", "api", worktree("feat/x", "main", &wt));
+        let made = session(
+            project,
+            "login",
+            "api",
+            worktree("feat/x", "main", &at(&wt)),
+        );
         id = Some(made.id.clone());
         vec![made]
     });
     let id = id.unwrap();
-    add_branch(&fixture.git, &fixture.api, "feat/x", Some(&wt));
+    add_branch(&fixture.git, &fixture.api, "feat/x", Some(&at(&wt)));
     fixture.git.set_merged(&fixture.api, "feat/x", true);
     // A folder inside the worktree opened as a project of its own, with a session in it.
-    let other = fixture.open(&below);
+    let other = fixture.open(&at(&below));
     fixture.app.new_session(other, Scope::Project).unwrap();
 
     fixture.app.delete_summary(&id).unwrap();
@@ -2611,7 +2622,7 @@ fn a_worktree_a_session_of_another_project_took_into_use_after_the_sheet_read_it
     // Of an open project, of a closed one, and archived.
     for (close, archived) in [(false, false), (true, false), (false, true)] {
         let (mut fixture, id, wt) = read_worktree_session(0, true);
-        let other = fixture.open(elsewhere.path());
+        let other = fixture.open(&at(elsewhere.path()));
         let project = fixture.app.project(&other).unwrap().clone();
         fixture.app.sessions.add(Session {
             scope: Scope::Project,
@@ -2651,7 +2662,7 @@ fn a_branch_a_session_of_another_project_works_on_in_the_same_repository_holds_i
     let same = fixture.open(&api);
     let elsewhere = canonical_tempdir();
     fs::create_dir_all(elsewhere.path().join("api").join(".git")).unwrap();
-    let other = fixture.open(elsewhere.path());
+    let other = fixture.open(&at(elsewhere.path()));
     for (project, title) in [(&other, "foreign"), (&same, "same")] {
         let project = fixture.app.project(project).unwrap().clone();
         let repository = project.repositories[0].clone();

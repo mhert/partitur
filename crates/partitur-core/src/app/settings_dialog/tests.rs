@@ -5,6 +5,7 @@
     clippy::indexing_slicing
 )]
 
+use crate::testing::at;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -395,7 +396,7 @@ fn an_answer_nobody_waits_for_does_nothing() {
 
 /// A project named `name` with the one repository `api`, open unless `closed`.
 fn project(name: &str, closed: bool) -> Project {
-    let root = PathBuf::from(format!("/work/{name}"));
+    let root = at(format!("/work/{name}"));
     Project {
         id: ProjectId::new(),
         repositories: vec![Repository {

@@ -272,6 +272,7 @@ use crate::ids::{
 };
 use crate::instructions::SkippedInstruction;
 use crate::link_opener::LinkOpener;
+use crate::machine_path::MachinePath;
 use crate::notifier::{NoNotifier, Notifier};
 use crate::orchestrator::{PathDecision, role_of};
 use crate::project::Project;
@@ -1485,7 +1486,7 @@ impl App {
     ///     global,
     ///     Box::new(partitur_core::testing::FixedClock::default()),
     /// )?;
-    /// let project = open_project(&mut app, &files, "/work/shop".as_ref())?;
+    /// let project = open_project(&mut app, &files, "/work/shop")?;
     /// let session = app.new_session(project, Scope::Project)?;
     /// let calls = backend.calls();
     /// let (request, _, _) = calls.first().and_then(Call::as_new_session).ok_or("no create")?;
@@ -2052,7 +2053,7 @@ impl App {
     ///     global,
     ///     Box::new(partitur_core::testing::FixedClock::default()),
     /// )?;
-    /// let project = open_project(&mut app, &files, "/work/shop".as_ref())?;
+    /// let project = open_project(&mut app, &files, "/work/shop")?;
     /// let session = app.new_session(project, Scope::Project)?;
     ///
     /// app.switch_backend(session, work.clone())?;
@@ -2169,7 +2170,7 @@ impl App {
     /// files the Env tab's Git card counts as outside it, kept also while the session is
     /// archived or after a restart, so no path is resolved on the caller's thread. A session
     /// that is gone saves nothing.
-    fn keep_folder(&mut self, session: &SessionId, top: PathBuf) {
+    fn keep_folder(&mut self, session: &SessionId, top: MachinePath) {
         let resolved = self
             .sessions
             .update(session, |found| sessions::resolve_into(found, top));
@@ -2765,7 +2766,11 @@ impl App {
     }
 
     /// [`Project::folder_of`] of `project`.
-    fn working_directory(&self, project: &ProjectId, scope: &Scope) -> Result<PathBuf, AppError> {
+    fn working_directory(
+        &self,
+        project: &ProjectId,
+        scope: &Scope,
+    ) -> Result<MachinePath, AppError> {
         self.project(project)?
             .folder_of(scope)
             .map_err(AppError::UnknownRepository)
@@ -3651,7 +3656,7 @@ impl App {
                 auto_allow: child.auto_allow,
                 mode: workspace.mode(),
                 branch: workspace.branch().map(str::to_owned),
-                cwd,
+                cwd: cwd.as_path().to_path_buf(),
             });
         }
         Ok((start, approved))

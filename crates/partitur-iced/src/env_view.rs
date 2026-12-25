@@ -17,13 +17,12 @@
 //! restores it.
 
 use iced::widget::Widget as _;
-use std::path::{Path, PathBuf};
 
 use iced::widget::{Column, Row, Space, Text, button, column, container, row, scrollable, stack};
 use iced::{Alignment, Border, Element, Length, Padding, Pixels, Task, Theme};
 use partitur_core::{
     EnvViewModel, GitCardView, InstructionFileView, InstructionScope, LinkOpener, LiveGit,
-    SessionId, Workspace, head_label,
+    MachinePath, SessionId, Workspace, head_label,
 };
 use partitur_process::ProcessEnv;
 
@@ -81,7 +80,7 @@ const USAGE_BAR: &str = "context-usage";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvMessage {
     /// The user clicked an instruction file: it opens in the desktop's default application.
-    Open(PathBuf),
+    Open(MachinePath),
 }
 
 /// The Env tab for the selected `session`, whose environment is `model`, with the flow rail
@@ -97,7 +96,7 @@ pub fn view<'a>(
     approvable: bool,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
-    let home = std::env::home_dir();
+    let home = home_path::home();
     let remark = [
         Text::new("·").size(theme::SMALL).style(style::dim).boxed(),
         Text::new("what shaped this session")
@@ -107,11 +106,11 @@ pub fn view<'a>(
     ];
     let cards = column![side_by_side(
         instructions(model),
-        backend(model, home.as_deref())
+        backend(model, home.as_ref())
     ),]
     .spacing(CARD_GAP);
     let cards = match &model.git {
-        Some(card) => cards.push(git_card(card, &model.cwd, home.as_deref())),
+        Some(card) => cards.push(git_card(card, &model.cwd, home.as_ref())),
         None => cards,
     }
     .push(context(model.usage));
@@ -275,9 +274,11 @@ fn state<'a>(words: impl iced::widget::text::IntoFragment<'a>) -> Text<'a> {
 
 /// How the interface names the file at `path`: its folder and its name, which tells the
 /// project's file from a repository's without the whole path.
-fn file_label(path: &Path) -> String {
-    let folder = path.parent().and_then(Path::file_name);
+fn file_label(path: &MachinePath) -> String {
+    let folder = path.parent();
     folder
+        .as_ref()
+        .and_then(MachinePath::file_name)
         .into_iter()
         .chain(path.file_name())
         .map(|part| part.to_string_lossy())
@@ -295,7 +296,7 @@ fn brief_beginning(brief: &str) -> String {
 /// The `Backend` card: the backend's id and command, the folder the session runs in with
 /// the `home` directory shortened, the model and the reasoning effort, then the line of the
 /// settings an approved proposal keeps pending until the session's turn ends, if any.
-fn backend<'a>(model: &EnvViewModel, home: Option<&Path>) -> Column<Element<'a, Message>> {
+fn backend<'a>(model: &EnvViewModel, home: Option<&MachinePath>) -> Column<Element<'a, Message>> {
     let command: Element<'a, Message> = match &model.command {
         Some(command) => mono(keep_start(command, PATH_BUDGET))
             .style(style::soft)
@@ -327,8 +328,12 @@ fn backend<'a>(model: &EnvViewModel, home: Option<&Path>) -> Column<Element<'a, 
 /// and the branch it was made on (or first seen on), what git read of its `folder` now, and
 /// a warning line for a changed branch and for files touched outside the folder. Paths are
 /// written with the `home` directory shortened.
-fn git_card<'a>(git: &GitCardView, folder: &Path, home: Option<&Path>) -> Element<'a, Message> {
-    let path = |path: &Path| keep_end(&home_path::abbreviated(path, home), PATH_BUDGET);
+fn git_card<'a>(
+    git: &GitCardView,
+    folder: &MachinePath,
+    home: Option<&MachinePath>,
+) -> Element<'a, Message> {
+    let path = |path: &MachinePath| keep_end(&home_path::abbreviated(path, home), PATH_BUDGET);
     let workspace = match &git.workspace {
         Workspace::CheckedOut => "checked out".to_owned(),
         Workspace::NewBranch { .. } => "new branch".to_owned(),
@@ -488,6 +493,7 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use partitur_core::testing::at;
     use std::fs;
 
     use crate::test_support::simulator;
@@ -613,7 +619,7 @@ mod tests {
             model: None,
             effort: None,
             pending: None,
-            cwd: PathBuf::from("/work"),
+            cwd: at("/work"),
             usage: None,
             orchestrator_brief: None,
             archived: None,
@@ -685,11 +691,11 @@ mod tests {
     #[test]
     fn a_file_is_named_by_its_folder_and_its_name() {
         assert_eq!(
-            file_label(Path::new("/home/me/shop-app/backend/AGENTS.md")),
+            file_label(&at("/home/me/shop-app/backend/AGENTS.md")),
             "backend/AGENTS.md"
         );
-        assert_eq!(file_label(Path::new("/AGENTS.md")), "AGENTS.md");
-        assert_eq!(file_label(Path::new("AGENTS.md")), "AGENTS.md");
+        assert_eq!(file_label(&at("/AGENTS.md")), "AGENTS.md");
+        assert_eq!(file_label(&at("AGENTS.md")), "AGENTS.md");
     }
 
     #[test]
@@ -723,7 +729,7 @@ mod tests {
         ui.click("api/AGENTS.md").unwrap();
         let messages: Vec<Message> = ui.into_messages().collect();
 
-        assert_eq!(messages, [Message::Env(EnvMessage::Open(path))]);
+        assert_eq!(messages, [Message::Env(EnvMessage::Open(at(path)))]);
     }
 
     #[test]
@@ -733,7 +739,7 @@ mod tests {
         let env = ProcessEnv::ready(Vec::new());
 
         // The opener starts only once the task runs, off the update loop.
-        let task = super::update(&env, EnvMessage::Open(path));
+        let task = super::update(&env, EnvMessage::Open(at(path)));
 
         assert!(task.units() > 0);
     }
@@ -806,8 +812,8 @@ mod tests {
     fn the_backend_card_names_the_backend_its_command_and_the_folder() {
         let dir = project_dir(b"global rules");
         let state = repository_session(&dir);
-        let home = std::env::home_dir();
-        let folder = home_path::abbreviated(&dir.path().join("api"), home.as_deref());
+        let home = home_path::home();
+        let folder = home_path::abbreviated(&at(dir.path().join("api")), home.as_ref());
 
         let mut ui = simulator(view(&state));
 
@@ -869,16 +875,16 @@ mod tests {
     #[test]
     fn the_folder_is_written_from_the_home_directory_and_keeps_its_end() {
         let mut model = bare_model();
-        model.cwd = PathBuf::from("/home/me/shop");
-        let near: Element<'_, Message> = backend(&model, Some(Path::new("/home/me"))).boxed();
+        model.cwd = at("/home/me/shop");
+        let near: Element<'_, Message> = backend(&model, Some(&at("/home/me"))).boxed();
         let mut ui = simulator(near);
         ui.find(format!("~{}shop", std::path::MAIN_SEPARATOR).as_str())
             .unwrap();
         drop(ui);
 
-        model.cwd = PathBuf::from(format!("/home/me/{}/shop", "d".repeat(PATH_BUDGET)));
+        model.cwd = at(format!("/home/me/{}/shop", "d".repeat(PATH_BUDGET)));
         model.command = Some(format!("agent {}", "x".repeat(PATH_BUDGET)));
-        let far: Element<'_, Message> = backend(&model, Some(Path::new("/home/me"))).boxed();
+        let far: Element<'_, Message> = backend(&model, Some(&at("/home/me"))).boxed();
         let mut ui = simulator(far);
         let kept = "d".repeat(PATH_BUDGET - "/shop".len());
         ui.find(format!("…{kept}/shop").as_str()).unwrap();
@@ -995,7 +1001,7 @@ mod tests {
                 branch: "feat/x".into(),
                 base: "main".into(),
                 fetched: true,
-                path: PathBuf::from("/home/me/api-feat-x"),
+                path: at("/home/me/api-feat-x"),
             },
             expected: Some("feat/x".into()),
             expected_seen: false,
@@ -1006,11 +1012,7 @@ mod tests {
 
     /// The card drawn for a session in `/home/me/api-feat-x`, the home folder `/home/me`.
     fn drawn(card: &GitCardView) -> Element<'static, Message> {
-        git_card(
-            card,
-            Path::new("/home/me/api-feat-x"),
-            Some(Path::new("/home/me")),
-        )
+        git_card(card, &at("/home/me/api-feat-x"), Some(&at("/home/me")))
     }
 
     fn feat_x_read() -> LiveGit {
@@ -1058,7 +1060,7 @@ mod tests {
 
     #[test]
     fn the_git_card_names_existing_branches_and_worktrees() {
-        let worktree = PathBuf::from("/home/me/api-feat-x");
+        let worktree = at("/home/me/api-feat-x");
         let shown = format!("~{}api-feat-x", std::path::MAIN_SEPARATOR);
         let mut card = worktree_card(feat_x_read());
 
@@ -1141,7 +1143,7 @@ mod tests {
     #[test]
     fn the_git_card_warns_about_files_outside_the_folder() {
         let mut card = worktree_card(feat_x_read());
-        card.outside = vec![Path::new("/home/me").join("web").join("a.rs")];
+        card.outside = vec![at("/home/me").join("web").join("a.rs")];
         let mut ui = simulator(drawn(&card));
         ui.find(
             format!(
@@ -1153,7 +1155,7 @@ mod tests {
         .unwrap();
         drop(ui);
 
-        card.outside.push(PathBuf::from("/srv/b.rs"));
+        card.outside.push(at("/srv/b.rs"));
         let mut ui = simulator(drawn(&card));
         ui.find(
             format!(

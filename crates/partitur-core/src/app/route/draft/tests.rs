@@ -6,8 +6,9 @@
     clippy::indexing_slicing
 )]
 
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 use std::fs;
-use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
@@ -103,7 +104,7 @@ fn open_project(repositories: &[&str]) -> (TempDir, Fixture, ProjectId) {
 fn open_project_on(store: MemoryStore, repositories: &[&str]) -> (TempDir, Fixture, ProjectId) {
     let dir = project_dir(repositories);
     let mut fixture = fixture_with(store);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     (dir, fixture, project)
 }
 
@@ -126,7 +127,7 @@ fn preparing_starts_a_warm_session_outside_the_tree_and_the_store() {
         .prepare_session(project.clone(), Scope::Project)
         .unwrap();
 
-    let root = partitur_process::canonical(dir.path()).unwrap();
+    let root = at(partitur_process::canonical(dir.path()).unwrap());
     assert!(matches!(
         fixture.backend.calls().last(),
         Some(Call::NewSession { backend, cwd, role: ToolRole::Plain, .. })
@@ -175,7 +176,7 @@ fn a_project_draft_with_two_repositories_is_an_orchestrator() {
         .prepare_session(project, Scope::Repository(api))
         .unwrap();
 
-    let cwd: PathBuf = partitur_process::canonical(dir.path()).unwrap().join("api");
+    let cwd: MachinePath = at(partitur_process::canonical(dir.path()).unwrap().join("api"));
     assert!(matches!(
         fixture.backend.calls().last(),
         Some(Call::NewSession { cwd: called, role: ToolRole::Plain, .. }) if *called == cwd
@@ -206,9 +207,9 @@ fn preparing_rejects_unknown_projects_and_repositories() {
 #[test]
 fn the_newest_session_of_the_project_seeds_the_draft() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let other_dir = project_dir(&[]);
-    let other = discovered(other_dir.path());
+    let other = discovered(&at(other_dir.path()));
     let older = stored_on(&project, "a", 1);
     let mut newest = stored_on(&project, "b", 2);
     newest.archived = Some(Archived { at: 3 });
@@ -257,7 +258,7 @@ fn the_newest_session_of_the_project_seeds_the_draft() {
 #[test]
 fn a_seed_on_a_removed_backend_warms_the_default_without_its_model() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut seed = stored_on(&project, "zzz", 1);
     seed.model = Some(value("opus"));
     seed.effort = Some(value("high"));
@@ -283,7 +284,7 @@ fn a_seed_on_a_removed_backend_warms_the_default_without_its_model() {
 #[test]
 fn the_agents_answer_fills_the_choices() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut seed = stored_on(&project, "claude", 1);
     seed.model = Some(value("opus"));
     let (backends, _) = single_claude();
@@ -574,7 +575,7 @@ fn picking_an_effort_or_auto_allow_only_records_it() {
 #[test]
 fn changing_the_backend_warms_a_fresh_session() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut seed = stored_on(&project, "a", 1);
     seed.model = Some(value("opus"));
     let mut fixture = stored_fixture(&project, &[seed], backends_a_and_b(), "a");
@@ -619,7 +620,7 @@ fn changing_the_backend_warms_a_fresh_session() {
 fn a_backend_change_that_cannot_close_the_warm_session_changes_nothing() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     fixture
         .app
         .prepare_session(project, Scope::Project)
@@ -640,7 +641,7 @@ fn a_backend_change_that_cannot_close_the_warm_session_changes_nothing() {
 fn a_late_answer_from_the_previous_backend_is_ignored() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     fixture
         .app
         .prepare_session(project, Scope::Project)
@@ -680,7 +681,7 @@ fn a_multi_repo_draft_offers_the_orchestrator_each_repo_then_a_plain_project_ses
     let dir = project_dir(&["web", "api"]);
     fs::write(dir.path().join("web").join("CLAUDE.md"), "").unwrap();
     let mut fixture = fixture_with(MemoryStore::new());
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
 
     fixture
         .app
@@ -722,7 +723,7 @@ fn a_root_repo_draft_offers_the_project_then_the_orchestrator() {
         .prepare_session(project, Scope::Project)
         .unwrap();
 
-    let root = partitur_process::canonical(dir.path()).unwrap();
+    let root = at(partitur_process::canonical(dir.path()).unwrap());
     let name = root.file_name().unwrap().to_string_lossy().into_owned();
     assert_eq!(
         scope_labels(&fixture),
@@ -787,7 +788,7 @@ fn a_folder_without_repositories_offers_no_orchestrator() {
 #[test]
 fn picking_the_orchestrator_restarts_the_warm_session_as_one() {
     let (dir, mut fixture, project) = open_project(&["."]);
-    let root = partitur_process::canonical(dir.path()).unwrap();
+    let root = at(partitur_process::canonical(dir.path()).unwrap());
     fixture.git.add_repository(root.clone(), api_info(&root));
     fixture
         .app
@@ -822,7 +823,7 @@ fn picking_the_orchestrator_restarts_the_warm_session_as_one() {
 #[test]
 fn a_root_repo_orchestrator_offers_its_children_no_new_branch() {
     let (dir, mut fixture, project) = open_project(&["."]);
-    let root = partitur_process::canonical(dir.path()).unwrap();
+    let root = at(partitur_process::canonical(dir.path()).unwrap());
     fixture.git.add_repository(root.clone(), api_info(&root));
     fixture
         .app
@@ -878,7 +879,7 @@ fn a_session_created_from_the_plain_project_pick_in_a_multi_repo_project_is_plai
     assert_eq!(session.scope, Scope::Project);
     assert_eq!(
         session.cwd,
-        partitur_process::canonical(dir.path()).unwrap()
+        at(partitur_process::canonical(dir.path()).unwrap())
     );
 }
 
@@ -912,7 +913,7 @@ fn a_repo_entry_names_the_instruction_files_it_has() {
     fs::write(api.join("AGENTS.md"), "").unwrap();
     fs::write(api.join("CLAUDE.md"), "").unwrap();
     let mut fixture = fixture_with(MemoryStore::new());
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
 
     fixture
         .app
@@ -1012,7 +1013,7 @@ fn switching_back_to_the_project_makes_the_draft_an_orchestrator_again() {
 
     fixture.app.draft_scope(Scope::Project, true).unwrap();
 
-    let root = partitur_process::canonical(dir.path()).unwrap();
+    let root = at(partitur_process::canonical(dir.path()).unwrap());
     assert!(matches!(
         fixture.backend.calls().last(),
         Some(Call::NewSession { cwd, role: ToolRole::Orchestrator, .. }) if *cwd == root
@@ -1093,7 +1094,7 @@ fn discarding_closes_the_warm_session_and_leaves_nothing() {
 fn warm_with_options() -> (TempDir, Fixture, SessionId) {
     let dir = project_dir(&["."]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     fixture
         .app
         .prepare_session(project, Scope::Project)
@@ -1309,7 +1310,7 @@ fn a_title_held_by_the_draft_names_the_created_session() {
 #[test]
 fn creating_before_the_answer_applies_the_choices_when_it_arrives() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let (backends, _) = single_claude();
     let mut fixture = stored_fixture(
         &project,
@@ -1405,7 +1406,7 @@ fn a_session_created_before_the_answer_fails_when_the_warm_up_fails() {
 #[test]
 fn creating_before_the_answer_drops_a_seed_the_agent_does_not_offer() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let (backends, _) = single_claude();
     let mut fixture = stored_fixture(
         &project,
@@ -1464,7 +1465,7 @@ fn set(session: &SessionId, option: &str, to: &str) -> Call {
 /// `xhigh`.
 fn seeded_opus_answered_on_sonnet() -> (TempDir, Fixture, ProjectId, SessionId) {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let (backends, _) = single_claude();
     let seed = seeded(&project, "opus", "xhigh");
     let mut fixture = stored_fixture(&project, &[seed], backends, "claude");
@@ -1511,7 +1512,7 @@ fn a_seeded_model_is_set_on_the_warm_session_when_the_agent_answers() {
 #[test]
 fn the_wanted_model_is_still_set_when_the_agent_answers_during_a_create() {
     let dir = project_dir(&["api"]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let (backends, _) = single_claude();
     let seed = seeded(&project, "opus", "xhigh");
     let mut fixture = stored_fixture(&project, &[seed], backends, "claude");
@@ -1804,7 +1805,7 @@ fn a_model_change_rejected_after_create_falls_back_to_the_agents_model() {
 #[test]
 fn a_seeded_model_the_agent_runs_already_or_does_not_list_is_not_set() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let (backends, _) = single_claude();
     for seed in ["sonnet", "gone"] {
         let seed = seeded(&project, seed, "high");
@@ -1825,7 +1826,7 @@ fn a_seeded_model_the_agent_runs_already_or_does_not_list_is_not_set() {
 fn a_seeded_model_that_cannot_be_set_is_sent_again_on_create() {
     let (_dir, mut fixture, project) = {
         let dir = project_dir(&[]);
-        let project = discovered(dir.path());
+        let project = discovered(&at(dir.path()));
         let (backends, _) = single_claude();
         let seed = seeded(&project, "opus", "xhigh");
         let fixture = stored_fixture(&project, &[seed], backends, "claude");
@@ -1971,25 +1972,25 @@ fn api_id() -> RepositoryId {
 
 /// The folder `name` in the project at `dir`, as the project records it. A `/` in `name`
 /// separates components, so the path is spelt with the platform's separator.
-fn repo_path(dir: &TempDir, name: &str) -> PathBuf {
-    nested(&partitur_process::canonical(dir.path()).unwrap(), name)
+fn repo_path(dir: &TempDir, name: &str) -> MachinePath {
+    nested(&at(partitur_process::canonical(dir.path()).unwrap()), name)
 }
 
 /// `base` joined with each `/`-separated component of `relative` in turn.
-fn nested(base: &Path, relative: &str) -> PathBuf {
+fn nested(base: &MachinePath, relative: &str) -> MachinePath {
     relative
         .split('/')
-        .fold(base.to_path_buf(), |path, part| path.join(part))
+        .fold(base.clone(), |path, part| path.join(part))
 }
 
 /// What git says about `api`: `main` checked out, `main` and `dev`, and `origin/main`.
-fn api_info(path: &Path) -> RepoInfo {
+fn api_info(path: &MachinePath) -> RepoInfo {
     repo_info(path, "main", &["main", "dev"], &["origin/main"])
 }
 
 /// A project with the repository `api`, which git knows as [`api_info`] says, and the sheet
 /// opened for an `api` session; git has not answered yet.
-fn api_draft() -> (TempDir, Fixture, PathBuf) {
+fn api_draft() -> (TempDir, Fixture, MachinePath) {
     let (dir, mut fixture, project) = open_project(&["api"]);
     let api = repo_path(&dir, "api");
     fixture.git.add_repository(api.clone(), api_info(&api));
@@ -2001,7 +2002,7 @@ fn api_draft() -> (TempDir, Fixture, PathBuf) {
 }
 
 /// [`api_draft`] with git's answer applied.
-fn settled_api_draft() -> (TempDir, Fixture, PathBuf) {
+fn settled_api_draft() -> (TempDir, Fixture, MachinePath) {
     let (dir, mut fixture, api) = api_draft();
     assert!(settle(&mut fixture.app, &fixture.git).is_empty());
     (dir, fixture, api)
@@ -2120,7 +2121,7 @@ fn an_answer_for_a_closed_sheet_without_a_new_one_is_ignored() {
 /// The stored project with the repository `api`, its folder, and a stored session in it
 /// working in `workspace`, created at `created_at`.
 fn stored_api(dir: &TempDir, workspace: Workspace, created_at: u64) -> (Project, Session) {
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut session = stored_on(&project, "claude", created_at);
     session.workspace = workspace;
     (project, session)
@@ -2131,13 +2132,13 @@ fn worktree(fetched: bool) -> Workspace {
         branch: "old".into(),
         base: "main".into(),
         fetched,
-        path: PathBuf::from("/elsewhere/old"),
+        path: at("/elsewhere/old"),
     }
 }
 
 /// A fixture over the stored `project` with `sessions`, whose git knows `api` as
 /// [`api_info`] says, with the sheet opened for an `api` session.
-fn stored_api_draft(project: &Project, sessions: &[Session]) -> (Fixture, PathBuf) {
+fn stored_api_draft(project: &Project, sessions: &[Session]) -> (Fixture, MachinePath) {
     let (backends, default) = single_claude();
     let mut fixture = stored_fixture(project, sessions, backends, default.as_str());
     let api = project.repositories[0].path.clone();
@@ -2178,17 +2179,17 @@ fn a_seeded_worktree_mode_falls_back_when_the_repository_cannot_be_read() {
 
 /// Queues a changing git request in `repository` from elsewhere, which keeps it busy until
 /// git answers: the undo of a worktree made there for an existing branch.
-fn keep_busy(fixture: &mut Fixture, repository: &Path) {
+fn keep_busy(fixture: &mut Fixture, repository: &MachinePath) {
     let elsewhere = Repository {
         id: RepositoryId::try_from("api").unwrap(),
-        path: repository.to_path_buf(),
+        path: repository.clone(),
         name: "api".into(),
         instruction_files: Vec::new(),
         is_root: false,
     };
     let made = Workspace::WorktreeOnExisting {
         branch: "elsewhere".into(),
-        path: PathBuf::from("/elsewhere"),
+        path: at("/elsewhere"),
     };
     fixture
         .app
@@ -2246,11 +2247,11 @@ fn a_busy_repository_blocks_worktree_and_new_branch() {
 fn orchestrator_draft(api: RepoInfo, web: RepoInfo, root: bool) -> (TempDir, Fixture) {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture_with(MemoryStore::new());
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     if root {
         // Discovery stops at a root repository, so the root is added by hand, as a project
         // whose root and children are all repositories.
-        let path = partitur_process::canonical(dir.path()).unwrap();
+        let path = at(partitur_process::canonical(dir.path()).unwrap());
         let name = path.file_name().unwrap().to_str().unwrap().to_owned();
         let first_project = fixture.app.sessions.projects()[0].id.clone();
         fixture
@@ -2279,7 +2280,7 @@ fn orchestrator_draft(api: RepoInfo, web: RepoInfo, root: bool) -> (TempDir, Fix
 }
 
 fn info(current: &str, branches: &[&str], remote: &[&str]) -> RepoInfo {
-    repo_info(Path::new("/unused"), current, branches, remote)
+    repo_info(at("/unused"), current, branches, remote)
 }
 
 #[test]
@@ -2384,7 +2385,7 @@ fn layer(pattern: &str, level: Level) -> SettingsLayer {
 #[test]
 fn the_worktree_line_resolves_the_pattern_of_the_most_specific_layer() {
     let dir = project_dir(&["api"]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let store = store_with(&project, &[]);
     // Absolute on every platform: a bare `/r` has no drive on Windows.
     let root = dir.path().display();
@@ -2413,7 +2414,7 @@ fn the_worktree_line_resolves_the_pattern_of_the_most_specific_layer() {
 
     assert_eq!(
         branch(&fixture).worktree,
-        Some(nested(dir.path(), "r/api/feat/x"))
+        Some(nested(&at(dir.path()), "r/api/feat/x"))
     );
 
     let (plain_dir, mut plain, _api) = settled_api_draft();
@@ -2428,12 +2429,12 @@ fn the_worktree_line_resolves_the_pattern_of_the_most_specific_layer() {
 #[test]
 fn the_global_layer_and_home_folder_apply_without_project_settings() {
     let dir = project_dir(&["api"]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     // Absolute on every platform: a bare `/home/me` has no drive on Windows.
     let home = dir.path().join("home").join("me");
     let global = GlobalSettings {
         layer: layer("~/wt/{project}/{repo}/{branch}", Level::Global),
-        home: Some(home.clone()),
+        home: Some(at(home.clone())),
         ..GlobalSettings::default()
     };
     let (backends, default) = single_claude();
@@ -2445,15 +2446,15 @@ fn the_global_layer_and_home_folder_apply_without_project_settings() {
     fixture.app.draft_mode(BranchMode::Worktree).unwrap();
     fixture.app.draft_branch("feat/x".into()).unwrap();
 
-    let expected = nested(&home.join("wt").join(&project.name), "api/feat/x");
+    let expected = nested(&at(home.join("wt").join(&project.name)), "api/feat/x");
     assert_eq!(branch(&fixture).worktree, Some(expected));
 }
 
 /// A sheet for an `api` session in Worktree mode on `feat/x`, read by git, whose project
 /// puts worktrees at `pattern` and whose global settings know `home`.
-fn draft_with_pattern(pattern: &str, home: Option<PathBuf>) -> (TempDir, Fixture, PathBuf) {
+fn draft_with_pattern(pattern: &str, home: Option<MachinePath>) -> (TempDir, Fixture, MachinePath) {
     let dir = project_dir(&["api"]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let store = store_with(&project, &[]);
     let settings = ProjectSettings {
         project: layer(pattern, Level::Project),
@@ -2481,10 +2482,10 @@ fn draft_with_pattern(pattern: &str, home: Option<PathBuf>) -> (TempDir, Fixture
 #[test]
 fn a_relative_pattern_puts_the_worktree_beside_the_repository_for_git_and_partitur() {
     let (_dir, mut fixture, api) = draft_with_pattern("../trees/{branch}", None);
-    let path = nested(api.parent().unwrap(), "trees/feat/x");
+    let path = nested(&api.parent().unwrap(), "trees/feat/x");
 
     assert_eq!(branch(&fixture).worktree, Some(path.clone()));
-    fs::create_dir_all(&path).unwrap();
+    fs::create_dir_all(path.as_path()).unwrap();
     fixture.app.draft_branch("feat/y".into()).unwrap();
     fixture.app.draft_branch("feat/x".into()).unwrap();
     // Whether the folder exists is answered in the background.
@@ -2493,7 +2494,7 @@ fn a_relative_pattern_puts_the_worktree_beside_the_repository_for_git_and_partit
         blocker(&fixture),
         Some(format!("{} already exists", path.display()))
     );
-    fs::remove_dir_all(&path).unwrap();
+    fs::remove_dir_all(path.as_path()).unwrap();
     fixture.app.draft_branch("feat/x".into()).unwrap();
     answer_files(&mut fixture);
     let from = fixture.git.calls().len();
@@ -2530,7 +2531,7 @@ fn each_reason_blocks_create_with_its_text() {
     let (dir, mut fixture, _api) = settled_api_draft();
     fixture.app.draft_mode(BranchMode::Worktree).unwrap();
     let existing = repo_path(&dir, "api-wt/feat/y");
-    fs::create_dir_all(&existing).unwrap();
+    fs::create_dir_all(existing.as_path()).unwrap();
     let cases = [
         ("", Some("enter a branch name".to_owned())),
         (
@@ -2617,7 +2618,7 @@ fn a_name_with_surrounding_spaces_is_trimmed() {
 #[test]
 fn new_branch_is_refused_while_another_live_session_works_in_the_checkout() {
     let dir = project_dir(&["api"]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let api = project.repositories[0].path.clone();
     let mut login = stored_on(&project, "claude", 1);
     login.title = "Fix login".into();
@@ -2890,7 +2891,7 @@ fn an_orchestrator_whose_repository_cannot_be_read_has_no_bases() {
     );
     fixture
         .git
-        .fail_next(GitOp::Inspect, &repo_path(&dir, "web"));
+        .fail_next(GitOp::Inspect, repo_path(&dir, "web"));
 
     settle(&mut fixture.app, &fixture.git);
 
@@ -2940,8 +2941,8 @@ fn the_root_repository_of_a_project_session_is_its_target() {
     let dir = project_dir(&[]);
     fs::create_dir_all(dir.path().join(".git")).unwrap();
     let mut fixture = fixture_with(MemoryStore::new());
-    let project = fixture.open(dir.path());
-    let root = partitur_process::canonical(dir.path()).unwrap();
+    let project = fixture.open(&at(dir.path()));
+    let root = at(partitur_process::canonical(dir.path()).unwrap());
     fixture.git.add_repository(root.clone(), api_info(&root));
 
     fixture
@@ -3062,7 +3063,7 @@ fn an_answer_for_a_closed_orchestrator_sheet_is_ignored() {
 const BUSY: &str = "api is busy with another branch change";
 
 /// [`settled_api_draft`] in `mode`, naming the new branch `feat/x`.
-fn api_draft_in(mode: BranchMode) -> (TempDir, Fixture, PathBuf) {
+fn api_draft_in(mode: BranchMode) -> (TempDir, Fixture, MachinePath) {
     let (dir, mut fixture, api) = settled_api_draft();
     fixture.app.draft_mode(mode).unwrap();
     fixture.app.draft_branch("feat/x".into()).unwrap();
@@ -3112,14 +3113,14 @@ fn the_session_is_being_created(result: Result<(), AppError>) -> bool {
     matches!(result, Err(AppError::Workspace(text)) if text == "the session is being created")
 }
 
-fn worktree_steps(api: &Path, path: &Path) -> [GitCall; 2] {
+fn worktree_steps(api: &MachinePath, path: &MachinePath) -> [GitCall; 2] {
     [
         GitCall::RemoveWorktree {
-            repository: api.to_path_buf(),
-            path: path.to_path_buf(),
+            repository: api.clone(),
+            path: path.clone(),
         },
         GitCall::DeleteBranch {
-            repository: api.to_path_buf(),
+            repository: api.clone(),
             branch: "feat/x".into(),
         },
     ]
@@ -3184,7 +3185,7 @@ fn the_worktree_session_starts_there_once_git_reports_back() {
     );
     let (request, fresh, cwd) = start.as_new_session().unwrap();
     assert_ne!(fresh, &warm);
-    assert_eq!(cwd, path);
+    assert_eq!(cwd, &path);
     let fresh = fresh.clone();
     assert!(!fixture.app.holds_anything_for(&warm));
     assert_eq!(fixture.app.current_session(), Some(fresh.clone()));
@@ -3540,7 +3541,7 @@ fn a_backend_error_starting_the_worktree_session_is_reported() {
     );
     let calls = fixture.backend.calls();
     let (_, fresh, cwd) = calls.last().unwrap().as_new_session().unwrap();
-    assert_eq!(cwd, repo_path(&dir, "api-wt/feat/x"));
+    assert_eq!(cwd, &repo_path(&dir, "api-wt/feat/x"));
     assert_eq!(fixture.app.current_session().as_ref(), Some(fresh));
     assert_eq!(fixture.app.draft(), None);
 }
@@ -3579,7 +3580,7 @@ fn create_checks_the_blockers_again_when_pressed() {
     answer_files(&mut fixture);
     assert!(can_create(&fixture));
     let path = repo_path(&dir, "api-wt/feat/x");
-    fs::create_dir_all(&path).unwrap();
+    fs::create_dir_all(path.as_path()).unwrap();
 
     // Create asks about the folder again when pressed, and decides on that answer, even when
     // the fresh reading of the repository arrives first and the answer about another folder
@@ -3988,13 +3989,13 @@ fn cancelling_while_the_repository_is_read_again_queues_nothing() {
 // Creating on existing branches and worktrees.
 
 /// The worktree `feat-x` is checked out in, outside the project.
-fn feat_x_worktree() -> PathBuf {
-    PathBuf::from("/wt/feat-x")
+fn feat_x_worktree() -> MachinePath {
+    at("/wt/feat-x")
 }
 
 /// What git says about `api`: `head` in the main checkout, the branches `main`, `b` and
 /// `feat-x`, and `feat-x` checked out in [`feat_x_worktree`].
-fn existing_info(api: &Path, head: Head) -> RepoInfo {
+fn existing_info(api: &MachinePath, head: Head) -> RepoInfo {
     let mut info = repo_info(api, "main", &["main", "b", "feat-x"], &["origin/main"]);
     info.worktrees[0].head = head;
     info.worktrees.push(WorktreeInfo {
@@ -4007,7 +4008,7 @@ fn existing_info(api: &Path, head: Head) -> RepoInfo {
 
 /// The sheet opened for an `api` session whose repository git knows as [`existing_info`]
 /// says with `head`, git's answer applied.
-fn existing_draft(head: Head) -> (TempDir, Fixture, PathBuf) {
+fn existing_draft(head: Head) -> (TempDir, Fixture, MachinePath) {
     let (dir, mut fixture, project) = open_project(&["api"]);
     let api = repo_path(&dir, "api");
     fixture
@@ -4022,7 +4023,7 @@ fn existing_draft(head: Head) -> (TempDir, Fixture, PathBuf) {
 }
 
 /// [`existing_draft`] on `main`, switching the main checkout to the existing branch `b`.
-fn switch_to_b_draft() -> (TempDir, Fixture, PathBuf) {
+fn switch_to_b_draft() -> (TempDir, Fixture, MachinePath) {
     let (dir, mut fixture, api) = existing_draft(Head::Branch("main".into()));
     fixture.app.draft_kind(BranchKind::Existing).unwrap();
     fixture.app.draft_existing("b".into()).unwrap();
@@ -4030,10 +4031,10 @@ fn switch_to_b_draft() -> (TempDir, Fixture, PathBuf) {
 }
 
 /// The session the last `new_session` call started, with its folder.
-fn started(fixture: &Fixture) -> (SessionId, PathBuf) {
+fn started(fixture: &Fixture) -> (SessionId, MachinePath) {
     let calls = fixture.backend.calls();
     let (_, session, cwd) = calls.last().unwrap().as_new_session().unwrap();
-    (session.clone(), cwd.to_path_buf())
+    (session.clone(), cwd.clone())
 }
 
 #[test]
@@ -4365,7 +4366,7 @@ fn switching_only_the_orchestrator_flag_keeps_the_picked_branch() {
 
 /// [`existing_draft`] on `main`, adding a new worktree for the existing branch `b`; with the
 /// worktree's folder.
-fn worktree_for_b_draft() -> (TempDir, Fixture, PathBuf, PathBuf) {
+fn worktree_for_b_draft() -> (TempDir, Fixture, MachinePath, MachinePath) {
     let (dir, mut fixture, api) = existing_draft(Head::Branch("main".into()));
     fixture.app.draft_folder(Folder::Worktree).unwrap();
     fixture.app.draft_kind(BranchKind::Existing).unwrap();
@@ -4376,16 +4377,16 @@ fn worktree_for_b_draft() -> (TempDir, Fixture, PathBuf, PathBuf) {
 
 /// The git calls of making the worktree `path` for `b` in `api` and of undoing it, which
 /// leaves the branch alone.
-fn worktree_for_b_and_undo(api: &Path, path: &Path) -> [GitCall; 2] {
+fn worktree_for_b_and_undo(api: &MachinePath, path: &MachinePath) -> [GitCall; 2] {
     [
         GitCall::CheckoutWorktree {
-            repository: api.to_path_buf(),
-            path: path.to_path_buf(),
+            repository: api.clone(),
+            path: path.clone(),
             branch: "b".into(),
         },
         GitCall::RemoveWorktree {
-            repository: api.to_path_buf(),
-            path: path.to_path_buf(),
+            repository: api.clone(),
+            path: path.clone(),
         },
     ]
 }
@@ -4434,7 +4435,7 @@ fn a_warm_up_that_failed_meanwhile_removes_only_the_worktree_on_an_existing_bran
 #[test]
 fn a_folder_that_is_no_repository_shows_no_review() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let older = stored_on(&project, "a", 1);
     let mut newest = stored_on(&project, "a", 2);
     newest.review = ReviewMode::EachUnit;
@@ -4456,7 +4457,7 @@ fn a_folder_that_is_no_repository_shows_no_review() {
 #[test]
 fn the_review_mode_of_the_newest_session_shows_where_review_is_offered() {
     let dir = project_dir(&["."]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let root = project.repositories[0].path.clone();
     let older = stored_on(&project, "a", 1);
     let mut newest = stored_on(&project, "a", 2);
@@ -4529,7 +4530,7 @@ fn review_is_not_offered_outside_a_repository() {
 #[test]
 fn shared_checkout_is_noted() {
     let (_dir, mut fixture, api) = existing_draft(Head::Branch("main".into()));
-    let shared = Some(api.display().to_string());
+    let shared = Some(api);
     assert_eq!(
         fixture.app.draft().unwrap().branch.mode,
         BranchMode::CheckedOut
@@ -4545,7 +4546,7 @@ fn shared_checkout_is_noted() {
     assert_eq!(branch(&fixture).mode, BranchMode::ExistingWorktree);
     assert_eq!(
         fixture.app.draft().unwrap().review_shares,
-        Some(feat_x_worktree().display().to_string())
+        Some(feat_x_worktree())
     );
 
     // An existing branch that has no worktree yet gets a new one, which nobody shares.
@@ -4697,7 +4698,7 @@ fn a_fresh_worktree_session_from_the_sheet_has_its_projects_note() {
 // What a refusal or a cancel leaves behind: no owner of a git request, no busy repository.
 
 /// Nothing is waiting for git's answer, no request has an owner and `repository` is not busy.
-fn left_nothing(fixture: &Fixture, repository: &Path) -> bool {
+fn left_nothing(fixture: &Fixture, repository: &MachinePath) -> bool {
     fixture.git.waiting() == 0
         && fixture.app.ids.owns_no_git()
         && !fixture.app.git_queue.is_busy(repository)
@@ -4725,10 +4726,10 @@ fn worktrees_added(fixture: &Fixture) -> usize {
 
 /// A project with the repositories `api` and `web`, the sheet opened for `api` and git's
 /// answer applied, on the backends `a` and `b`.
-fn api_and_web_draft() -> (TempDir, Fixture, PathBuf) {
+fn api_and_web_draft() -> (TempDir, Fixture, MachinePath) {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     for name in ["api", "web"] {
         let path = repo_path(&dir, name);
         fixture.git.add_repository(path.clone(), api_info(&path));
@@ -4943,7 +4944,7 @@ fn cancelling_while_a_run_fails_undoes_nothing_and_leaves_no_owner() {
 /// Cancels the Create of an `api` worktree session at `stage`, opens a new sheet, lets the
 /// old Create's answers arrive first and returns the fixture once everything has answered.
 /// `fail` makes git's run fail.
-fn cancelled_and_reopened(stage: &str, fail: bool) -> (TempDir, Fixture, PathBuf) {
+fn cancelled_and_reopened(stage: &str, fail: bool) -> (TempDir, Fixture, MachinePath) {
     let (dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
     if fail {
         fixture.git.fail_next(GitOp::AddWorktree, &api);
@@ -5019,7 +5020,7 @@ fn a_new_sheet_is_not_touched_by_the_failed_run_of_an_old_create() {
 /// Presses Create on an `api` worktree sheet and lets the folder answer and the fresh reading
 /// arrive, the folder first when `folder_first`; returns the fixture with the git work
 /// queued.
-fn created_with_the_answers(folder_first: bool) -> (TempDir, Fixture, PathBuf) {
+fn created_with_the_answers(folder_first: bool) -> (TempDir, Fixture, MachinePath) {
     let (dir, mut fixture, api) = api_draft_in(BranchMode::Worktree);
     let before = readings(&fixture);
     assert_eq!(fixture.app.create_from_draft().unwrap(), Created::Pending);

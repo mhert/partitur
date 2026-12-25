@@ -5,8 +5,6 @@
     clippy::indexing_slicing
 )]
 
-use std::path::{Path, PathBuf};
-
 use super::*;
 use crate::app::ids::FilesOwner;
 use crate::app::test_support::backend_id;
@@ -16,6 +14,7 @@ use crate::proposal_settings::{Picked, Suggested};
 use crate::record::TranscriptRecord;
 use crate::review::ReviewMode;
 use crate::settings::{GlobalSettings, ProjectSettings};
+use crate::testing::at;
 use crate::testing::repo_info;
 use crate::transcript::Transcript;
 use crate::view_model::{ApprovalView, ChildCheck};
@@ -23,7 +22,7 @@ use crate::view_model::{ApprovalView, ChildCheck};
 fn repository(name: &str) -> Repository {
     Repository {
         id: RepositoryId::try_from(name).unwrap(),
-        path: PathBuf::from(format!("/p/{name}")),
+        path: at(format!("/p/{name}")),
         name: name.into(),
         instruction_files: Vec::new(),
         is_root: false,
@@ -34,7 +33,7 @@ fn repository(name: &str) -> Repository {
 fn project() -> Project {
     Project {
         id: ProjectId::new(),
-        root: PathBuf::from("/p"),
+        root: at("/p"),
         name: "p".into(),
         repositories: vec![repository("api"), repository("web"), repository("docs")],
         instruction_files: Vec::new(),
@@ -43,8 +42,8 @@ fn project() -> Project {
     }
 }
 
-fn path(name: &str) -> PathBuf {
-    PathBuf::from(format!("/p/{name}"))
+fn path(name: &str) -> MachinePath {
+    at(format!("/p/{name}"))
 }
 
 /// A child in `name` working in `mode` on the backend `a`.
@@ -69,12 +68,12 @@ fn child(name: &str, mode: BranchMode) -> ChildChoice {
 }
 
 /// Never: no repository is busy, no folder exists.
-fn never(_: &Path) -> bool {
+fn never(_: &MachinePath) -> bool {
     false
 }
 
 /// Always: every repository is busy.
-fn always(_: &Path) -> bool {
+fn always(_: &MachinePath) -> bool {
     true
 }
 
@@ -88,7 +87,7 @@ fn inspects(names: &[&str]) -> Vec<GitQuery> {
 
 /// What git answers for `name`: `main` checked out, with the branch `main`.
 fn read(name: &str) -> GitAnswer {
-    GitAnswer::Repo(repo_info(&path(name), "main", &["main"], &[]))
+    GitAnswer::Repo(repo_info(path(name), "main", &["main"], &[]))
 }
 
 fn refused() -> GitError {
@@ -151,7 +150,7 @@ impl Card {
         &mut self,
         children: &[ChildChoice],
         retry: bool,
-        busy: &dyn Fn(&Path) -> bool,
+        busy: &dyn Fn(&MachinePath) -> bool,
     ) -> Option<GitAsk> {
         self.splits.unread(
             &self.session,
@@ -242,7 +241,7 @@ fn a_busy_repository_is_not_read_until_it_is_free() {
         child("api", BranchMode::NewBranch),
         child("web", BranchMode::NewBranch),
     ];
-    let api_busy = |repository: &Path| repository == path("api");
+    let api_busy = |repository: &MachinePath| *repository == path("api");
 
     let ask = card.unread_with(&children, true, &api_busy).unwrap();
     assert_eq!(ask.queries, inspects(&["web"]));
@@ -675,7 +674,7 @@ fn on_branch(name: &str, mode: BranchMode, branch: &str) -> ChildChoice {
 /// `origin/main` and `origin/dev` on the remote.
 fn read_on(name: &str, head: &str) -> GitAnswer {
     GitAnswer::Repo(repo_info(
-        &path(name),
+        path(name),
         head,
         &["main", "dev"],
         &["origin/main", "origin/dev"],
@@ -881,7 +880,7 @@ fn an_approval_reads_each_repository_once_in_child_order_and_names_the_new_workt
         child("docs", BranchMode::CheckedOut),
     ];
     card.read(&children);
-    let shown: Vec<PathBuf> = card
+    let shown: Vec<MachinePath> = card
         .checked(&children)
         .into_iter()
         .filter_map(|child| child.check.worktree)

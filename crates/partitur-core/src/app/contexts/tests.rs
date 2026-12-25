@@ -3,11 +3,12 @@
 use super::*;
 use crate::files::{FilesAnswer, FilesQuery};
 use crate::instructions::InstructionScope;
+use crate::testing::at;
 
 /// The root `AGENTS.md` of `/work`, read for the instructions.
-fn reads() -> Vec<(PathBuf, Wanted)> {
+fn reads() -> Vec<(MachinePath, Wanted)> {
     vec![(
-        PathBuf::from("/work/AGENTS.md"),
+        at("/work/AGENTS.md"),
         Wanted::Instructions(InstructionScope::Global),
     )]
 }
@@ -31,10 +32,7 @@ fn a_read_draws_one_files_id_and_asks_for_its_files() {
     let ask = contexts.read(&session, reads(), &mut ids);
 
     assert_eq!(ask.request, FilesRequestId(1));
-    assert_eq!(
-        ask.queries,
-        [FilesQuery::Read(PathBuf::from("/work/AGENTS.md"))]
-    );
+    assert_eq!(ask.queries, [FilesQuery::Read(at("/work/AGENTS.md"))]);
     assert_eq!(ids.files_owner(ask.request), Some(FilesOwner::Context));
     assert!(contexts.reading(&session));
 }

@@ -5,6 +5,8 @@
     clippy::indexing_slicing
 )]
 
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 use std::sync::Arc;
 
 use crate::app::reviews::{REVIEWS_OFF_NOTE, review_instructions};
@@ -66,7 +68,7 @@ fn family_on(store: MemoryStore) -> Family {
         .collect();
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture_on(store, backends, backend_id("claude"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
     Family {
@@ -2117,7 +2119,7 @@ fn a_model_picked_by_hand_leaves_pending_settings_for_another_backend_alone() {
 
 /// The sessions and backends of the `new_session` calls that started no session of the app,
 /// each with its folder and role: the probes.
-fn probe_creates(family: &Family) -> Vec<(SessionId, String, std::path::PathBuf, ToolRole)> {
+fn probe_creates(family: &Family) -> Vec<(SessionId, String, MachinePath, ToolRole)> {
     family
         .fixture
         .backend
@@ -2170,7 +2172,7 @@ fn a_settings_cards_rows_want_their_model_lists_until_the_proposal_is_decided() 
     assert_eq!(probes.len(), 1);
     let (probe, backend, cwd, role) = &probes[0];
     assert_eq!(backend, "work");
-    assert!(cwd.ends_with("api"), "{cwd:?}");
+    assert!(cwd.as_path().ends_with("api"), "{cwd:?}");
     assert_eq!(*role, ToolRole::Plain);
 
     family
@@ -3835,7 +3837,7 @@ fn a_row_of_a_child_of_the_whole_project_needs_a_repository_at_the_root() {
         }],
         backend_id("claude"),
     );
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     fixture
         .app
@@ -3891,7 +3893,7 @@ fn rows_on(
 }
 
 /// The folder each probe the backend was told to create works in, in order.
-fn probe_folders(family: &Family) -> Vec<std::path::PathBuf> {
+fn probe_folders(family: &Family) -> Vec<MachinePath> {
     probe_creates(family)
         .into_iter()
         .map(|(_, _, cwd, _)| cwd)
@@ -3923,7 +3925,7 @@ fn folder_of_the_probe_the_cards_start(
     family: &mut Family,
     cards: &[(&SessionId, &ProposalId, Vec<crate::SettingsChoice>)],
     shown: Option<&SessionId>,
-) -> std::path::PathBuf {
+) -> MachinePath {
     let now = family.fixture.clock.now();
     family
         .fixture
@@ -3985,16 +3987,10 @@ fn the_cards_of_the_shown_session_want_their_model_lists_first() {
         let folder =
             folder_of_the_probe_the_cards_start(&mut family, &cards, Some(&sessions[shown]));
 
-        let root = family.dir.path().to_path_buf();
-        orders.push(folder.strip_prefix(&root).unwrap().to_path_buf());
+        let root = at(family.dir.path());
+        orders.push(folder.strip_prefix(&root).unwrap().clone());
     }
-    assert_eq!(
-        orders,
-        [
-            std::path::PathBuf::from("api"),
-            std::path::PathBuf::from("web")
-        ]
-    );
+    assert_eq!(orders, [at("api"), at("web")]);
 }
 
 #[test]
@@ -4023,7 +4019,7 @@ fn the_cards_of_sessions_nobody_shows_want_their_model_lists_by_orchestrator() {
 
     let folder = folder_of_the_probe_the_cards_start(&mut family, &cards, None);
 
-    assert_eq!(folder, family.dir.path().join(first_by_id));
+    assert_eq!(folder, at(family.dir.path().join(first_by_id)));
 }
 
 #[test]
@@ -4057,7 +4053,7 @@ fn the_cards_of_one_orchestrator_want_their_model_lists_by_proposal() {
 
     let folder = folder_of_the_probe_the_cards_start(&mut family, &cards, Some(&parent));
 
-    assert_eq!(folder, family.dir.path().join(first_by_id));
+    assert_eq!(folder, at(family.dir.path().join(first_by_id)));
 }
 
 #[test]
@@ -4086,7 +4082,7 @@ fn the_rows_of_a_card_want_their_model_lists_in_the_order_the_card_reports_them(
             folder_of_the_probe_the_cards_start(&mut family, &[(&parent, &id, rows)], None);
 
         let expected = if reversed { "web" } else { "api" };
-        assert_eq!(folder, family.dir.path().join(expected));
+        assert_eq!(folder, at(family.dir.path().join(expected)));
     }
 }
 
@@ -4118,7 +4114,7 @@ fn a_settings_card_row_on_a_backend_that_is_not_configured_wants_nothing() {
     let probes = probe_creates(&family);
     assert_eq!(probes.len(), 1);
     assert_eq!(probes[0].1, "work");
-    assert!(probes[0].2.ends_with("web"), "{:?}", probes[0].2);
+    assert!(probes[0].2.as_path().ends_with("web"), "{:?}", probes[0].2);
 }
 
 #[test]
@@ -4224,7 +4220,7 @@ fn a_card_whose_proposal_is_no_longer_undecided_wants_nothing() {
 fn the_rows_of_a_card_want_the_folder_of_their_orchestrators_project() {
     let mut family = with_options();
     let other_dir = project_dir(&["api", "web"]);
-    let other = family.fixture.open(other_dir.path());
+    let other = family.fixture.open(&at(other_dir.path()));
     let orchestrator = attached_session(&mut family.fixture, &other, Scope::Project);
     let child = attached_child(
         &mut family.fixture,
@@ -4255,7 +4251,7 @@ fn the_rows_of_a_card_want_the_folder_of_their_orchestrators_project() {
         .sync_settings_rows(&orchestrator, &id, &rows)
         .unwrap();
 
-    assert_eq!(probe_folders(&family), [other_dir.path().join("web")]);
+    assert_eq!(probe_folders(&family), [at(other_dir.path().join("web"))]);
 }
 
 #[test]
@@ -4307,7 +4303,7 @@ fn the_cards_of_sessions_nobody_shows_are_ordered_by_orchestrator_before_proposa
         let folder = folder_of_the_probe_the_cards_start(&mut family, &cards, None);
 
         let wanted = if by_orchestrator { "api" } else { "web" };
-        assert_eq!(folder, family.dir.path().join(wanted));
+        assert_eq!(folder, at(family.dir.path().join(wanted)));
         return;
     }
     panic!("the ids never disagreed in 64 tries");
@@ -4331,7 +4327,7 @@ fn rows_refused_while_the_transcript_is_not_loaded_leave_no_card_behind() {
             continue;
         }
         let rows = family.fixture.app.settings_start(&parent, &id).unwrap();
-        let root = family.dir.path().to_path_buf();
+        let root = at(family.dir.path());
         let (mut restarted, _dir) = restarted(family);
 
         // The restarted app has not loaded the orchestrator's transcript yet.
@@ -4597,7 +4593,7 @@ impl crate::StoreQueue for AppendLog {
 #[test]
 fn pending_settings_apply_at_load_in_the_order_of_the_session_list() {
     let dir = project_dir(&[]);
-    let project = crate::testing::discovered(dir.path());
+    let project = crate::testing::discovered(&at(dir.path()));
     let gone = ChildSettings {
         backend: backend_id("gone"),
         model: None,

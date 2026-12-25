@@ -313,6 +313,7 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use crate::testing::at;
     use std::path::PathBuf;
 
     use super::*;
@@ -362,7 +363,7 @@ mod tests {
             .map(|(name, sessions)| ProjectNode {
                 id: ProjectId::new(),
                 name: name.into(),
-                root: PathBuf::from("/work").join(name),
+                root: at(PathBuf::from("/work").join(name)),
                 instruction_files: Vec::new(),
                 sessions,
                 archived: Vec::new(),

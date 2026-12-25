@@ -15,8 +15,9 @@
     clippy::indexing_slicing
 )]
 
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 use std::fs;
-use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
@@ -155,7 +156,7 @@ pub(crate) fn assert_nothing_stranded(app: &App) {
 
 impl Fixture {
     /// Opens `root` as a project and answers its scan and settings at once; the project's id.
-    pub(crate) fn open(&mut self, root: &Path) -> ProjectId {
+    pub(crate) fn open(&mut self, root: &MachinePath) -> ProjectId {
         crate::testing::open_project(&mut self.app, &self.files, root).unwrap()
     }
 }
@@ -369,7 +370,7 @@ impl crate::store::Store for Unmarked {
         &self,
         project: ProjectId,
         session: SessionId,
-    ) -> Result<PathBuf, crate::store::StoreError> {
+    ) -> Result<std::path::PathBuf, crate::store::StoreError> {
         self.0.attachment_dir(project, session)
     }
 
@@ -483,7 +484,7 @@ pub(crate) fn project_dir(repositories: &[&str]) -> TempDir {
 pub(crate) fn project_at(root: &str, name: &str) -> Project {
     Project {
         id: ProjectId::new(),
-        root: PathBuf::from(root),
+        root: at(root),
         name: name.into(),
         repositories: Vec::new(),
         instruction_files: Vec::new(),
@@ -599,10 +600,12 @@ pub(crate) fn saved(store: &MemoryStore, project: &ProjectId, session: &SessionI
 
 /// The request, session and folder of the last `new_session` call; a probe's close may
 /// come after it.
-pub(crate) fn new_session_request(backend: &RecordingBackend) -> (RequestId, SessionId, PathBuf) {
+pub(crate) fn new_session_request(
+    backend: &RecordingBackend,
+) -> (RequestId, SessionId, MachinePath) {
     let calls = backend.calls();
     let (request, session, cwd) = calls.iter().rev().find_map(Call::as_new_session).unwrap();
-    (request, session.clone(), cwd.to_path_buf())
+    (request, session.clone(), cwd.clone())
 }
 
 /// Creates a session in `scope` and attaches it, as though its instructions were already
@@ -815,7 +818,7 @@ pub(crate) fn family_global(global: GlobalSettings) -> Family {
 /// A project of `api` and `web` opened on `fixture`, with its orchestrator and a child.
 fn family_in(mut fixture: Fixture) -> Family {
     let dir = project_dir(&["api", "web"]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     assert!(fixture.app.session(&parent).unwrap().role.is_orchestrator());
     let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
@@ -1409,11 +1412,11 @@ pub(crate) fn disk_chain(
 }
 
 /// The preamble of an orchestrator of `project` working in `cwd`, from the disk as it is now.
-pub(crate) fn disk_preamble(project: &Project, cwd: &Path) -> String {
+pub(crate) fn disk_preamble(project: &Project, cwd: &MachinePath) -> String {
     let mut session = stored_session(project, "orchestrator", 0);
     session.role = crate::session::Role::Orchestrator;
     session.scope = Scope::Project;
-    session.cwd = cwd.to_path_buf();
+    session.cwd = cwd.clone();
     crate::orchestrator::preamble(project, &disk_context(project, &session))
 }
 
@@ -1448,7 +1451,7 @@ pub(crate) fn reviewed(
 }
 
 /// The folder `session` of the app of `fixture` works in.
-pub(crate) fn folder(fixture: &Fixture, session: &SessionId) -> PathBuf {
+pub(crate) fn folder(fixture: &Fixture, session: &SessionId) -> MachinePath {
     fixture.app.session(session).unwrap().cwd.clone()
 }
 
@@ -1562,7 +1565,7 @@ pub(crate) fn logging_family_with(
         clock,
     };
     let dir = project_dir(&["api", "web"]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     assert!(fixture.app.session(&parent).unwrap().role.is_orchestrator());
     let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");

@@ -24,6 +24,7 @@ base64.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+partitur-core = { workspace = true, features = ["testing"] }
 # Serves the tools orchestrator sessions call in the connection tests.
 partitur-mcp.workspace = true
 # Parses the policy files the tests read back.

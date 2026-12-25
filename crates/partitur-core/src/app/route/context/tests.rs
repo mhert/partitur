@@ -6,6 +6,8 @@
     clippy::indexing_slicing
 )]
 
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 use std::fs;
 
 use tempfile::TempDir;
@@ -34,7 +36,7 @@ fn attached(rules: &str) -> Attached {
     let dir = project_dir(&["api"]);
     fs::write(dir.path().join("AGENTS.md"), rules).unwrap();
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let api = Scope::Repository(RepositoryId::try_from("api").unwrap());
     let session = fixture.app.new_session(project.clone(), api).unwrap();
     let (request, _, _) = crate::app::test_support::new_session_request(&fixture.backend);
@@ -57,7 +59,7 @@ fn attached(rules: &str) -> Attached {
 }
 
 /// The paths of the instruction files the Env tab shows.
-fn shown_files(fixture: &Fixture) -> Vec<std::path::PathBuf> {
+fn shown_files(fixture: &Fixture) -> Vec<MachinePath> {
     fixture
         .app
         .env_view()
@@ -76,8 +78,8 @@ fn attaching_reads_the_sessions_files() {
     assert_eq!(
         queries[queries.len() - 2..],
         [
-            FilesQuery::Read(attached.dir.path().join("AGENTS.md")),
-            FilesQuery::Read(attached.dir.path().join("api/AGENTS.md")),
+            FilesQuery::Read(at(attached.dir.path().join("AGENTS.md"))),
+            FilesQuery::Read(at(attached.dir.path().join("api/AGENTS.md"))),
         ]
     );
     assert_eq!(attached.fixture.files.waiting(), 1);
@@ -87,7 +89,7 @@ fn attaching_reads_the_sessions_files() {
 
     assert_eq!(
         shown_files(&attached.fixture),
-        [attached.dir.path().join("AGENTS.md")]
+        [at(attached.dir.path().join("AGENTS.md"))]
     );
     let view = attached.fixture.app.env_view().unwrap();
     assert_eq!(view.instruction_files[0].scope, InstructionScope::Global);
@@ -121,8 +123,8 @@ fn showing_env_tab_refreshes_instructions() {
     assert_eq!(
         shown_files(&attached.fixture),
         [
-            attached.dir.path().join("AGENTS.md"),
-            attached.dir.path().join("api/AGENTS.md")
+            at(attached.dir.path().join("AGENTS.md")),
+            at(attached.dir.path().join("api/AGENTS.md"))
         ]
     );
 }
@@ -222,7 +224,7 @@ fn a_later_prompt_waits_for_nothing() {
 fn a_prompt_queued_before_the_session_attaches_is_read_for_once() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture.app.new_session(project, Scope::Project).unwrap();
     let (request, _, _) = crate::app::test_support::new_session_request(&fixture.backend);
     fixture.app.submit_prompt("go").unwrap();
@@ -357,8 +359,8 @@ fn a_superseded_answer_arriving_after_the_newer_one_changes_nothing() {
     assert_eq!(
         shown_files(&attached.fixture),
         [
-            attached.dir.path().join("AGENTS.md"),
-            attached.dir.path().join("api/AGENTS.md")
+            at(attached.dir.path().join("AGENTS.md")),
+            at(attached.dir.path().join("api/AGENTS.md"))
         ]
     );
     assert_eq!(
@@ -418,7 +420,7 @@ fn a_prompt_that_does_not_carry_the_instructions_goes_out_while_a_read_is_on_its
 fn a_read_arriving_before_the_session_attaches_sends_nothing_and_the_attach_reads_again() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture
         .app
         .new_session(project.clone(), Scope::Project)
@@ -456,7 +458,7 @@ fn a_read_arriving_before_the_session_attaches_sends_nothing_and_the_attach_read
 fn a_read_arriving_while_a_model_change_waits_keeps_the_prompt_queued() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture.app.new_session(project, Scope::Project).unwrap();
     let (request, _, _) = crate::app::test_support::new_session_request(&fixture.backend);
     fixture

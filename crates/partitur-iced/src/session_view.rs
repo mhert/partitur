@@ -109,8 +109,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Element, Length, Padding, Pixels, Task, Theme};
 use partitur_core::{
-    App, AppError, BackendId, ChoiceView, ConfigValueId, Entry, FilesQuery, PermissionId,
-    PermissionOptionId, Prepared, ProposalId, QuestionId, RepositoryId, SessionId,
+    App, AppError, BackendId, ChoiceView, ConfigValueId, Entry, FilesQuery, MachinePath,
+    PermissionId, PermissionOptionId, Prepared, ProposalId, QuestionId, RepositoryId, SessionId,
     SessionViewModel,
 };
 
@@ -859,13 +859,13 @@ fn toggle(expanded: &mut HashSet<(SessionId, usize)>, entry: (SessionId, usize))
 /// the view only reads parsed Markdown and existing drafts.
 pub(crate) fn sync_markdown(state: &mut State) {
     if let Some(model) = state.app.session_view() {
-        state.session.markdown.sync(&model, state.home.as_deref());
+        state.session.markdown.sync(&model, state.home.as_ref());
     }
     proposal::sync_drafts(state);
 }
 
 /// A path as an answer wrote it, with the places to look for it.
-pub(crate) type PathCheck = (PathBuf, Vec<PathBuf>);
+pub(crate) type PathCheck = (PathBuf, Vec<MachinePath>);
 
 /// Asks the files port, once per session, whether the paths the answers named since the
 /// last call exist; [`paths_checked`] takes the answer.
@@ -900,7 +900,7 @@ pub(crate) fn paths_checked(
     state: &mut State,
     session: &SessionId,
     checks: Vec<PathCheck>,
-    found: Option<&[PathBuf]>,
+    found: Option<&[MachinePath]>,
 ) {
     let Some(found) = found else {
         return;
@@ -1190,7 +1190,7 @@ pub(crate) fn laid_out_entries(
 /// session's `link_opener`, a file or folder, a relative one taken from the session's working
 /// folder, with its `file_opener`; without a current session or opener the error bar says why.
 fn open_link(state: &mut State, uri: &str) -> Task<Message> {
-    let bases: Vec<PathBuf> = state
+    let bases: Vec<MachinePath> = state
         .app
         .session_view()
         .map(|model| model.cwd.clone())

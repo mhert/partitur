@@ -26,13 +26,12 @@
 //! looked for in the document's folder before the working folder.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use iced::Task;
 use iced::widget::markdown;
 use partitur_core::{
-    FilesAnswer, FilesAnswers, FilesError, FilesQuery, LinkOpener, ReportedDoc, SessionId,
-    SessionViewModel, WorkflowView, linkify,
+    FilesAnswer, FilesAnswers, FilesError, FilesQuery, LinkOpener, MachinePath, ReportedDoc,
+    SessionId, SessionViewModel, WorkflowView, linkify,
 };
 
 use crate::app::{self, Message, State, Tab};
@@ -57,10 +56,10 @@ impl Parsed {
     /// links. Nothing here looks at the disk: `found` is what the files port found.
     pub(crate) fn new(
         text: String,
-        path: &Path,
-        bases: &[PathBuf],
-        home: Option<&Path>,
-        found: &[PathBuf],
+        path: &MachinePath,
+        bases: &[MachinePath],
+        home: Option<&MachinePath>,
+        found: &[MachinePath],
     ) -> Self {
         let title = document_title(&text, path);
         let linked = linkify(&without_title(&text), true, home, &mut |candidate| {
@@ -114,7 +113,7 @@ pub enum FlowMessage {
         /// The key of the document it is.
         doc: String,
         /// Where it was read from.
-        path: PathBuf,
+        path: MachinePath,
         /// The revision it was read for.
         rev: u32,
         /// It parsed, or why it could not be read.
@@ -139,7 +138,7 @@ pub struct FlowState {
 #[derive(Debug)]
 struct Loaded {
     /// Where it is read from.
-    path: PathBuf,
+    path: MachinePath,
     /// The revision it is read for.
     rev: u32,
     /// How far reading it has come.
@@ -200,7 +199,7 @@ impl FlowState {
     }
 
     /// Marks the document keyed `doc` of `session` as being read from `path` for `rev`.
-    fn start(&mut self, session: SessionId, doc: String, path: PathBuf, rev: u32) {
+    fn start(&mut self, session: SessionId, doc: String, path: MachinePath, rev: u32) {
         let loaded = Loaded {
             path,
             rev,
@@ -214,14 +213,14 @@ impl FlowState {
     fn finish(
         &mut self,
         key: &(SessionId, String),
-        path: &Path,
+        path: &MachinePath,
         rev: u32,
         result: Result<Parsed, ReadFailure>,
     ) {
         let Some(loaded) = self.documents.get_mut(key) else {
             return;
         };
-        if loaded.path != path || loaded.rev != rev {
+        if loaded.path != *path || loaded.rev != rev {
             return;
         }
         loaded.state = match result {
@@ -276,7 +275,7 @@ pub fn update(state: &mut State, message: FlowMessage) -> Task<Message> {
 
 /// Where a relative path clicked in the shown document is looked for: the document's own
 /// folder first, then the session's working folder.
-fn link_bases(state: &State) -> Vec<PathBuf> {
+fn link_bases(state: &State) -> Vec<MachinePath> {
     let Some(model) = state.app.session_view() else {
         return Vec::new();
     };
@@ -292,12 +291,8 @@ fn link_bases(state: &State) -> Vec<PathBuf> {
 }
 
 /// Where a relative path in the document at `path` is looked for: its folder, then `cwd`.
-fn document_bases(path: &Path, cwd: &Path) -> Vec<PathBuf> {
-    path.parent()
-        .map(Path::to_path_buf)
-        .into_iter()
-        .chain([cwd.to_path_buf()])
-        .collect()
+fn document_bases(path: &MachinePath, cwd: &MachinePath) -> Vec<MachinePath> {
+    path.parent().into_iter().chain([cwd.clone()]).collect()
 }
 
 /// Asks the files port, for the current session, for every document it reported whose path
@@ -347,13 +342,13 @@ pub(crate) fn sync(state: &mut State) {
 
 /// Where the session `model` keeps the `reported` document: its path taken relative to the
 /// session's working folder, unless it is absolute.
-pub(crate) fn absolute(model: &SessionViewModel<'_>, reported: &ReportedDoc) -> PathBuf {
+pub(crate) fn absolute(model: &SessionViewModel<'_>, reported: &ReportedDoc) -> MachinePath {
     model.cwd.join(&reported.path)
 }
 
 /// The title of the document with the text `text` at `path`: its first `# ` heading, or
 /// else its file name.
-pub(crate) fn document_title(text: &str, path: &Path) -> String {
+pub(crate) fn document_title(text: &str, path: &MachinePath) -> String {
     heading(text).map_or_else(
         || {
             path.file_name().map_or_else(
@@ -399,11 +394,11 @@ fn without_title(text: &str) -> String {
 pub(crate) struct Reading {
     session: SessionId,
     doc: String,
-    path: PathBuf,
+    path: MachinePath,
     rev: u32,
     /// Where a relative path in the document is looked for, in order.
-    bases: Vec<PathBuf>,
-    home: Option<PathBuf>,
+    bases: Vec<MachinePath>,
+    home: Option<MachinePath>,
 }
 
 impl Reading {
@@ -445,7 +440,7 @@ pub(crate) fn text_read(
 /// Goes on with the `text` read for `reading`: asks which of the paths it names exist, or
 /// parses it right away when it names none.
 fn read_text(state: &mut State, reading: Reading, text: String) -> Task<Message> {
-    let places = named_places(&text, &reading.bases, reading.home.as_deref());
+    let places = named_places(&text, &reading.bases, reading.home.as_ref());
     if places.is_empty() {
         return parse(reading, text, Vec::new());
     }
@@ -458,7 +453,7 @@ fn read_text(state: &mut State, reading: Reading, text: String) -> Task<Message>
 }
 
 /// Every place a path named in `text` may be at: each path under each of `bases`.
-fn named_places(text: &str, bases: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
+fn named_places(text: &str, bases: &[MachinePath], home: Option<&MachinePath>) -> Vec<MachinePath> {
     let mut places = Vec::new();
     let _ = linkify(&without_title(text), true, home, &mut |candidate| {
         places.extend(bases.iter().map(|base| base.join(candidate)));
@@ -469,7 +464,7 @@ fn named_places(text: &str, bases: &[PathBuf], home: Option<&Path>) -> Vec<PathB
 
 /// Parses `text`, read for `reading`, on a thread of its own, with the paths among `found`
 /// as links; the document arrives as [`FlowMessage::Read`].
-pub(crate) fn parse(reading: Reading, text: String, found: Vec<PathBuf>) -> Task<Message> {
+pub(crate) fn parse(reading: Reading, text: String, found: Vec<MachinePath>) -> Task<Message> {
     let (path, bases, home) = (
         reading.path.clone(),
         reading.bases.clone(),
@@ -477,7 +472,7 @@ pub(crate) fn parse(reading: Reading, text: String, found: Vec<PathBuf>) -> Task
     );
     Task::perform(
         off_loop("document-parser", move || {
-            Parsed::new(text, &path, &bases, home.as_deref(), &found)
+            Parsed::new(text, &path, &bases, home.as_ref(), &found)
         }),
         move |parsed| {
             reading
@@ -630,6 +625,9 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use partitur_core::testing::at;
+    use partitur_core::testing::on_disk;
+    use std::path::Path;
     use std::path::PathBuf;
 
     use crate::test_support::simulator;
@@ -1273,7 +1271,7 @@ mod tests {
 
     /// The cache entry of the current session's document `doc`: its path, its revision and
     /// whether it is still being read.
-    fn entry(state: &State, doc: &str) -> (PathBuf, u32, bool) {
+    fn entry(state: &State, doc: &str) -> (MachinePath, u32, bool) {
         let session = state.app.current_session().unwrap();
         let loaded = &state.flow.documents[&(session, doc.to_owned())];
         let loading = matches!(loaded.state, DocumentState::Loading);
@@ -1294,7 +1292,7 @@ mod tests {
     }
 
     /// The files the port was asked to read, over every request.
-    fn reads(fixture: &Plain) -> Vec<PathBuf> {
+    fn reads(fixture: &Plain) -> Vec<MachinePath> {
         fixture
             .files
             .queries()
@@ -1351,7 +1349,7 @@ mod tests {
         let mut fixture = plain();
         let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
         // A folder is there but is no text to read.
-        std::fs::create_dir_all(cwd.join("docs/design.md")).unwrap();
+        std::fs::create_dir_all(on_disk(&cwd).join("docs/design.md")).unwrap();
         report_design(&mut fixture, "docs/design.md");
 
         let _messages = answer_files(&mut fixture.state, &fixture.files);
@@ -1384,7 +1382,7 @@ mod tests {
 
     #[test]
     fn paths_in_a_document_are_linked_against_its_folder_then_the_working_folder() {
-        let cwd = PathBuf::from("/work");
+        let cwd = at("/work");
         let file = cwd.join("docs/a.md");
         let bases = [cwd.join("docs"), cwd.clone()];
         // What the files port found; the parser itself never looks.
@@ -1408,8 +1406,8 @@ mod tests {
     fn a_document_is_read_through_the_files_port_and_parsed_on_a_thread_of_its_own() {
         let mut fixture = plain();
         let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
-        std::fs::create_dir_all(cwd.join("docs")).unwrap();
-        std::fs::write(cwd.join("docs/design.md"), "# Design\nBody").unwrap();
+        std::fs::create_dir_all(on_disk(&cwd).join("docs")).unwrap();
+        std::fs::write(on_disk(&cwd).join("docs/design.md"), "# Design\nBody").unwrap();
         report_design(&mut fixture, "docs/design.md");
 
         let messages = answer_files(&mut fixture.state, &fixture.files);
@@ -1433,12 +1431,12 @@ mod tests {
     fn the_paths_a_document_names_become_links_once_the_files_port_found_them() {
         let mut fixture = plain();
         let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
-        std::fs::create_dir_all(cwd.join("docs")).unwrap();
-        std::fs::create_dir_all(cwd.join("src")).unwrap();
-        std::fs::write(cwd.join("docs/b.rs"), "").unwrap();
-        std::fs::write(cwd.join("src/c.rs"), "").unwrap();
+        std::fs::create_dir_all(on_disk(&cwd).join("docs")).unwrap();
+        std::fs::create_dir_all(on_disk(&cwd).join("src")).unwrap();
+        std::fs::write(on_disk(&cwd).join("docs/b.rs"), "").unwrap();
+        std::fs::write(on_disk(&cwd).join("src/c.rs"), "").unwrap();
         std::fs::write(
-            cwd.join("docs/design.md"),
+            on_disk(&cwd).join("docs/design.md"),
             "# T\n\n`b.rs` `src/c.rs` `nope.rs`",
         )
         .unwrap();
@@ -1447,7 +1445,7 @@ mod tests {
         // The text arrives first; which of its paths exist is the port's next answer.
         let read = answer_files(&mut fixture.state, &fixture.files);
         assert!(read.is_empty(), "{read:?}");
-        let asked: Vec<PathBuf> = fixture
+        let asked: Vec<MachinePath> = fixture
             .files
             .queries()
             .into_iter()
@@ -1488,7 +1486,7 @@ mod tests {
             },
         );
 
-        assert_eq!(entry(&fixture.state, "design").0, elsewhere);
+        assert_eq!(entry(&fixture.state, "design").0, at(elsewhere));
     }
 
     #[test]
@@ -1514,11 +1512,11 @@ mod tests {
         let elsewhere = Message::Flow(FlowMessage::Read {
             session,
             doc,
-            path: PathBuf::from("/elsewhere.md"),
+            path: at("/elsewhere.md"),
             rev,
             result: Ok(Parsed::new(
                 "# Elsewhere\n".into(),
-                Path::new("/elsewhere.md"),
+                &at("/elsewhere.md"),
                 &[],
                 None,
                 &[],
@@ -1543,15 +1541,9 @@ mod tests {
             FlowMessage::Read {
                 session: session.clone(),
                 doc: "plan".into(),
-                path: PathBuf::from("/p.md"),
+                path: at("/p.md"),
                 rev: 1,
-                result: Ok(Parsed::new(
-                    "# P\n".into(),
-                    Path::new("/p.md"),
-                    &[],
-                    None,
-                    &[],
-                )),
+                result: Ok(Parsed::new("# P\n".into(), &at("/p.md"), &[], None, &[])),
             },
         );
 
@@ -1595,9 +1587,12 @@ mod tests {
     fn a_document_is_titled_by_its_first_heading() {
         let path = Path::new("/work/plans/p.md");
 
-        assert_eq!(document_title("Intro\n# The plan \nBody", path), "The plan");
-        assert_eq!(document_title("## Sub\nBody", path), "p.md");
-        assert_eq!(document_title("", Path::new("/")), "/");
+        assert_eq!(
+            document_title("Intro\n# The plan \nBody", &at(path)),
+            "The plan"
+        );
+        assert_eq!(document_title("## Sub\nBody", &at(path)), "p.md");
+        assert_eq!(document_title("", &at("/")), "/");
         assert_eq!(without_title("Intro\n# The plan\nBody"), "Intro\nBody");
         assert_eq!(without_title("# The plan"), "");
         assert_eq!(without_title("Body"), "Body");
@@ -1654,8 +1649,8 @@ mod tests {
             },
         );
         let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
-        std::fs::create_dir_all(cwd.join("docs")).unwrap();
-        std::fs::write(cwd.join("docs/b.rs"), "").unwrap();
+        std::fs::create_dir_all(on_disk(&cwd).join("docs")).unwrap();
+        std::fs::write(on_disk(&cwd).join("docs/b.rs"), "").unwrap();
 
         // The document's folder is joined with the clicked name, the working folder with the
         // path as clicked.
@@ -1691,8 +1686,8 @@ mod tests {
     #[test]
     fn a_document_is_looked_for_paths_in_its_folder_then_the_working_folder() {
         assert_eq!(
-            document_bases(Path::new("/w/docs/a.md"), Path::new("/w")),
-            [PathBuf::from("/w/docs"), PathBuf::from("/w")]
+            document_bases(&at("/w/docs/a.md"), &at("/w")),
+            [at("/w/docs"), at("/w")]
         );
     }
 

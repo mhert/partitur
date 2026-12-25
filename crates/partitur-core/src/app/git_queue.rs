@@ -12,11 +12,11 @@
 //! asked about when pressed. It ends when it is released, like a request that finished.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use super::ids::{GitOwner, Ids};
 use crate::git::GitStep;
 use crate::ids::GitRequestId;
+use crate::machine_path::MachinePath;
 
 #[cfg(test)]
 mod tests;
@@ -25,7 +25,7 @@ mod tests;
 #[derive(Debug)]
 struct InFlight {
     /// The repositories the request changes, or holds.
-    repositories: Vec<PathBuf>,
+    repositories: Vec<MachinePath>,
     /// Whether no git request stands behind it.
     #[cfg_attr(not(test), expect(dead_code, reason = "only the tests list the holds"))]
     hold: bool,
@@ -37,19 +37,19 @@ pub(super) struct GitQueue {
     /// Every request started and not finished yet.
     in_flight: HashMap<GitRequestId, InFlight>,
     /// How many requests in flight change each repository.
-    busy: HashMap<PathBuf, usize>,
+    busy: HashMap<MachinePath, usize>,
 }
 
 impl GitQueue {
     /// Records that `request` was queued at the git port and keeps `repositories` busy until it
     /// has [finished](Self::finished).
-    pub(super) fn started(&mut self, request: GitRequestId, repositories: Vec<PathBuf>) {
+    pub(super) fn started(&mut self, request: GitRequestId, repositories: Vec<MachinePath>) {
         self.track(request, repositories, false);
     }
 
     /// Keeps `repositories` busy, as the request it returns, until it has
     /// [finished](Self::finished); no git request is queued. The id is drawn from `ids`.
-    pub(super) fn hold(&mut self, repositories: Vec<PathBuf>, ids: &mut Ids) -> GitRequestId {
+    pub(super) fn hold(&mut self, repositories: Vec<MachinePath>, ids: &mut Ids) -> GitRequestId {
         let request = ids.git(GitOwner::Hold);
         self.track(request, repositories, true);
         request
@@ -57,7 +57,7 @@ impl GitQueue {
 
     /// Ends `request` and frees its repositories; returns the repositories this request was the
     /// last to keep busy, `None` for a request this queue does not know.
-    pub(super) fn finished(&mut self, request: GitRequestId) -> Option<Vec<PathBuf>> {
+    pub(super) fn finished(&mut self, request: GitRequestId) -> Option<Vec<MachinePath>> {
         let in_flight = self.in_flight.remove(&request)?;
         let mut freed = Vec::new();
         for repository in in_flight.repositories {
@@ -76,16 +76,13 @@ impl GitQueue {
     }
 
     /// Whether a request in flight changes `repository`.
-    pub(super) fn is_busy(&self, repository: &Path) -> bool {
+    pub(super) fn is_busy(&self, repository: &MachinePath) -> bool {
         self.busy.contains_key(repository)
     }
 
     /// The repository each of `steps` changes, in step order.
-    pub(super) fn changed_by(steps: &[GitStep]) -> Vec<PathBuf> {
-        steps
-            .iter()
-            .map(|step| step.repository().to_path_buf())
-            .collect()
+    pub(super) fn changed_by(steps: &[GitStep]) -> Vec<MachinePath> {
+        steps.iter().map(|step| step.repository().clone()).collect()
     }
 
     /// Whether no request, and no hold, is in flight.
@@ -105,7 +102,7 @@ impl GitQueue {
 
     /// Records `request` as keeping `repositories` busy until it finishes; `hold` says whether
     /// no git request stands behind it.
-    fn track(&mut self, request: GitRequestId, repositories: Vec<PathBuf>, hold: bool) {
+    fn track(&mut self, request: GitRequestId, repositories: Vec<MachinePath>, hold: bool) {
         for repository in &repositories {
             *self.busy.entry(repository.clone()).or_default() += 1;
         }

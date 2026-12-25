@@ -25,11 +25,10 @@
 
 use iced::widget::Widget as _;
 use std::fmt;
-use std::path::Path;
 
 use iced::widget::{Id, button, checkbox, combo_box, container, pick_list, row, text, text_input};
 use iced::{Border, Element, Theme};
-use partitur_core::{BranchKind, BranchMode, ExistingOption, Folder};
+use partitur_core::{BranchKind, BranchMode, ExistingOption, Folder, MachinePath};
 
 use crate::app::Message;
 use crate::controls::picker_border;
@@ -146,7 +145,7 @@ pub(crate) struct ExistingLabel {
 
 impl ExistingLabel {
     /// The entry for `option`, its worktree's folder written from `home` with `~`.
-    fn of(option: &ExistingOption, home: Option<&Path>) -> Self {
+    fn of(option: &ExistingOption, home: Option<&MachinePath>) -> Self {
         let mark = match &option.worktree {
             Some(path) => Some(home_path::abbreviated(path, home)),
             None if option.main => Some("checked out".to_owned()),
@@ -183,7 +182,7 @@ pub(crate) struct ExistingPick {
 impl ExistingPick {
     /// Lists `options`, their worktrees written from `home` with `~`; the state, and what is
     /// typed in it, is kept when the branches are the ones it lists already.
-    pub(crate) fn sync(&mut self, options: &[ExistingOption], home: Option<&Path>) {
+    pub(crate) fn sync(&mut self, options: &[ExistingOption], home: Option<&MachinePath>) {
         if self.options == options {
             return;
         }

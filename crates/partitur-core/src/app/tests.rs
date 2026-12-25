@@ -6,8 +6,8 @@
     clippy::indexing_slicing
 )]
 
+use crate::testing::at;
 use std::fs;
-use std::path::Path;
 
 use tempfile::TempDir;
 
@@ -72,7 +72,7 @@ fn session_status(app: &App, id: &SessionId) -> Status {
 #[test]
 fn load_marks_sessions_left_in_a_turn_as_interrupted() {
     let dir = project_dir(&["api"]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut running = stored_session(&project, "running", 1);
     running.status = Status::Running;
     let mut waiting = stored_session(&project, "waiting", 2);
@@ -156,7 +156,7 @@ fn load_marks_sessions_left_in_a_turn_as_interrupted() {
 #[test]
 fn an_interrupted_session_is_noted_once_across_restarts() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut running = stored_session(&project, "running", 1);
     running.status = Status::Running;
     let store = MemoryStore::new();
@@ -180,7 +180,7 @@ fn an_interrupted_session_is_noted_once_across_restarts() {
 #[test]
 fn a_load_that_finds_nothing_left_in_a_turn_saves_nothing() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut finished = stored_session(&project, "finished", 1);
     finished.status = Status::Idle;
     let store = MemoryStore::new();
@@ -200,7 +200,7 @@ fn a_load_that_finds_nothing_left_in_a_turn_saves_nothing() {
 #[test]
 fn a_load_fails_when_a_waiting_session_without_marks_has_unreadable_records() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut waiting = stored_session(&project, "waiting", 1);
     waiting.status = Status::WaitingForYou;
     let mut marked = stored_session(&project, "marked", 2);
@@ -237,7 +237,7 @@ fn a_load_fails_when_a_waiting_session_without_marks_has_unreadable_records() {
 #[test]
 fn a_waiting_session_without_marks_is_left_in_a_turn_by_its_stored_records() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut asked = stored_session(&project, "asked", 1);
     asked.status = Status::WaitingForYou;
     let mut answered = stored_session(&project, "answered", 2);
@@ -278,7 +278,7 @@ fn a_waiting_session_without_marks_is_left_in_a_turn_by_its_stored_records() {
 #[test]
 fn a_load_that_cannot_note_the_interruption_saves_nothing() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut running = stored_session(&project, "running", 1);
     running.status = Status::Running;
     let store = store_with(&project, &[running.clone()]);
@@ -305,7 +305,7 @@ fn a_load_that_cannot_note_the_interruption_saves_nothing() {
 fn prompting_an_interrupted_session_resumes_it() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -358,7 +358,7 @@ fn resume_sends_the_resume_prompt_to_an_interrupted_session() {
     assert_eq!(RESUME_PROMPT, "Continue where you left off.");
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -381,7 +381,7 @@ fn resume_sends_the_resume_prompt_to_an_interrupted_session() {
 #[test]
 fn resume_leaves_a_session_that_is_not_interrupted_alone() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let idle = stored_session(&project, "idle", 1);
     let failed = stored_session(&project, "failed", 2);
     let mut fixture = loaded(&[(project, vec![idle.clone(), failed.clone()])]);
@@ -402,7 +402,7 @@ fn resume_leaves_a_session_that_is_not_interrupted_alone() {
 #[test]
 fn resume_leaves_an_interrupted_session_that_waits_for_an_answer_alone() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut asking = left_running(&project, "asking", 1);
     asking.question = Some(crate::ids::QuestionId::new());
     let plain = left_running(&project, "plain", 2);
@@ -437,14 +437,14 @@ fn resume_of_an_unknown_session_is_an_error() {
 #[test]
 fn resume_all_resumes_every_live_interrupted_session_of_open_projects() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let first = left_running(&project, "first", 1);
     let second = left_running(&project, "second", 2);
     let idle = stored_session(&project, "idle", 3);
     let mut archived = left_running(&project, "archived", 4);
     archived.archived = Some(Archived { at: 10 });
     let other = project_dir(&[]);
-    let mut shut = discovered(other.path());
+    let mut shut = discovered(&at(other.path()));
     shut.closed = true;
     let in_shut = left_running(&shut, "in shut", 5);
     let mut fixture = loaded(&[
@@ -478,7 +478,7 @@ fn resume_all_resumes_every_live_interrupted_session_of_open_projects() {
 #[test]
 fn resume_all_goes_on_past_a_session_it_cannot_resume() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut gone = left_running(&project, "gone", 1);
     gone.backend = backend_id("gone");
     let kept = left_running(&project, "kept", 2);
@@ -507,7 +507,7 @@ fn loaded_sessions(backend: &RecordingBackend) -> Vec<SessionId> {
 #[test]
 fn resume_leaves_an_interrupted_session_at_a_gate_or_with_a_review_open_alone() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut gated = left_running(&project, "gated", 1);
     gated.workflow = crate::workflow::apply(
         None,
@@ -576,7 +576,7 @@ fn resume_leaves_an_interrupted_orchestrator_with_an_undecided_proposal_alone() 
 #[test]
 fn resume_answers_the_unknown_session_and_then_the_refusal_of_the_first_failed_check() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut archived = left_running(&project, "archived", 1);
     archived.archived = Some(Archived { at: 10 });
     let mut gone = left_running(&project, "gone", 2);
@@ -615,7 +615,7 @@ fn resume_answers_the_unknown_session_and_then_the_refusal_of_the_first_failed_c
 #[test]
 fn resume_all_resumes_in_the_apps_order_and_returns_the_first_error() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut first_gone = left_running(&project, "first gone", 1);
     first_gone.backend = backend_id("gone-first");
     let first_kept = left_running(&project, "first kept", 2);
@@ -683,8 +683,8 @@ fn load_rejects_an_empty_backend_list_and_an_unknown_default() {
 fn sessions_without_a_backend_get_the_default_on_load_and_are_saved_once() {
     let dir = project_dir(&[]);
     let other_dir = project_dir(&[]);
-    let project = discovered(dir.path());
-    let other = discovered(other_dir.path());
+    let project = discovered(&at(dir.path()));
+    let other = discovered(&at(other_dir.path()));
     let mut json = serde_json::to_value(stored_session(&project, "old", 1)).unwrap();
     json.as_object_mut().unwrap().remove("backend");
     let old: Session = serde_json::from_value(json).unwrap();
@@ -724,10 +724,10 @@ fn sessions_without_a_backend_get_the_default_on_load_and_are_saved_once() {
 fn opening_a_project_twice_returns_the_same_id_after_a_rescan() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let first = fixture.open(dir.path());
+    let first = fixture.open(&at(dir.path()));
     fs::create_dir_all(dir.path().join("api/.git")).unwrap();
 
-    let second = fixture.open(&dir.path().join("."));
+    let second = fixture.open(&at(dir.path().join(".")));
 
     assert_eq!(first, second);
     let tree = fixture.app.tree();
@@ -746,8 +746,8 @@ fn opening_projects_keeps_open_order_and_saves_them() {
     let second_dir = project_dir(&[]);
     let mut fixture = fixture();
 
-    let first = fixture.open(first_dir.path());
-    let second = fixture.open(second_dir.path());
+    let first = fixture.open(&at(first_dir.path()));
+    let second = fixture.open(&at(second_dir.path()));
 
     assert_ne!(first, second);
     let ids: Vec<_> = fixture
@@ -773,11 +773,8 @@ fn opening_something_that_is_not_a_directory_fails() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
 
-    let result = crate::testing::open_project(
-        &mut fixture.app,
-        &fixture.files,
-        &dir.path().join("missing"),
-    );
+    let result =
+        crate::testing::open_project(&mut fixture.app, &fixture.files, dir.path().join("missing"));
 
     assert!(matches!(
         result,
@@ -805,7 +802,7 @@ fn in_memory() -> Fixture {
 fn opening_a_project_is_pending_until_scanned() {
     let mut fixture = in_memory();
 
-    fixture.app.open_project(Path::new("/work/shop"));
+    fixture.app.open_project(&at("/work/shop"));
 
     let tree = fixture.app.tree();
     assert!(tree.projects.is_empty());
@@ -813,14 +810,14 @@ fn opening_a_project_is_pending_until_scanned() {
         tree.opening,
         [OpeningNode {
             name: "shop".into(),
-            folder: "/work/shop".into(),
+            folder: at("/work/shop"),
         }]
     );
     assert!(fixture.store.load_projects().unwrap().is_empty());
     assert_eq!(
         fixture.files.queries(),
         [
-            FilesQuery::Scan("/work/shop".into()),
+            FilesQuery::Scan(at("/work/shop")),
             FilesQuery::Resolve(Vec::new()),
         ]
     );
@@ -858,7 +855,7 @@ fn opening_a_project_is_pending_until_scanned() {
 fn scan_failure_reports_the_error() {
     let mut fixture = in_memory();
 
-    fixture.app.open_project(Path::new("/work/gone"));
+    fixture.app.open_project(&at("/work/gone"));
     let errors = crate::testing::apply_files(&mut fixture.app, &fixture.files);
 
     assert_eq!(errors.len(), 1);
@@ -875,8 +872,7 @@ fn settings_that_cannot_be_read_still_open_the_project() {
     fixture.store.fail_next_settings_load();
 
     let project =
-        crate::testing::open_project(&mut fixture.app, &fixture.files, Path::new("/work/shop"))
-            .unwrap();
+        crate::testing::open_project(&mut fixture.app, &fixture.files, at("/work/shop")).unwrap();
 
     assert!(
         fixture
@@ -893,8 +889,8 @@ fn settings_that_cannot_be_read_still_open_the_project() {
 fn picking_a_folder_again_while_it_opens_asks_nothing_more() {
     let mut fixture = in_memory();
 
-    fixture.app.open_project(Path::new("/work/shop"));
-    fixture.app.open_project(Path::new("/work/shop"));
+    fixture.app.open_project(&at("/work/shop"));
+    fixture.app.open_project(&at("/work/shop"));
 
     assert_eq!(fixture.files.waiting(), 1);
     assert_eq!(fixture.app.tree().opening.len(), 1);
@@ -908,8 +904,8 @@ fn two_spellings_of_one_folder_make_one_project() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
 
-    fixture.app.open_project(dir.path());
-    fixture.app.open_project(&dir.path().join("api/.."));
+    fixture.app.open_project(&at(dir.path()));
+    fixture.app.open_project(&at(dir.path().join("api/..")));
     assert_eq!(fixture.app.tree().opening.len(), 2);
     // Both scans arrive before either project has its settings.
     assert!(crate::testing::apply_files(&mut fixture.app, &fixture.files).is_empty());
@@ -921,7 +917,7 @@ fn two_spellings_of_one_folder_make_one_project() {
     assert_eq!(fixture.store.settings_loads(), 1);
 
     // A third spelling, once the project is there, finds it.
-    let again = fixture.open(&dir.path().join("api/../api/.."));
+    let again = fixture.open(&at(dir.path().join("api/../api/..")));
     assert_eq!(again, tree.projects[0].id);
     assert_eq!(fixture.app.tree().projects.len(), 1);
 }
@@ -929,13 +925,13 @@ fn two_spellings_of_one_folder_make_one_project() {
 #[test]
 fn a_known_project_is_found_by_its_resolved_folder() {
     let dir = project_dir(&["api"]);
-    let mut project = discovered(dir.path());
+    let mut project = discovered(&at(dir.path()));
     // As stored before roots were canonical.
-    project.root = dir.path().join("api/..");
+    project.root = at(dir.path().join("api/.."));
     let store = store_with(&project, &[]);
     let mut fixture = fixture_with(store);
 
-    let reopened = fixture.open(dir.path());
+    let reopened = fixture.open(&at(dir.path()));
 
     assert_eq!(reopened, project.id);
     assert_eq!(fixture.store.load_projects().unwrap().len(), 1);
@@ -945,7 +941,7 @@ fn a_known_project_is_found_by_its_resolved_folder() {
 #[test]
 fn reopening_a_project_whose_folder_is_gone_reports_it_and_keeps_the_project() {
     let dir = project_dir(&["api"]);
-    let root = dir.path().to_path_buf();
+    let root = at(dir.path());
     let mut fixture = fixture();
     let project = fixture.open(&root);
     fixture.app.close_project(project.clone()).unwrap();
@@ -968,7 +964,7 @@ fn reopening_a_project_whose_folder_is_gone_reports_it_and_keeps_the_project() {
 fn a_folder_without_a_name_opens_under_its_path() {
     let mut fixture = in_memory();
 
-    fixture.app.open_project(Path::new("/"));
+    fixture.app.open_project(&at("/"));
 
     assert_eq!(fixture.app.tree().opening[0].name, "/");
 }
@@ -990,7 +986,7 @@ fn an_answer_that_arrives_twice_is_dropped_the_second_time() {
     let mut fixture = in_memory();
     fixture
         .app
-        .ask_files(vec![FilesQuery::Resolve(vec!["/work".into()])]);
+        .ask_files(vec![FilesQuery::Resolve(vec![at("/work")])]);
     let events = fixture.files.answer();
     assert_eq!(events.len(), 1);
     let event = events.into_iter().next().unwrap();
@@ -1008,7 +1004,7 @@ fn an_answer_to_a_superseded_context_read_is_dropped() {
     let dir = project_dir(&["api"]);
     fs::write(dir.path().join("AGENTS.md"), "rules").unwrap();
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let api = Scope::Repository(RepositoryId::try_from("api").unwrap());
     let session = fixture.app.new_session(project, api).unwrap();
     let (request, _, _) = new_session_request(&fixture.backend);
@@ -1046,7 +1042,7 @@ fn an_answer_to_a_superseded_context_read_is_dropped() {
 fn answers_that_answer_nothing_end_the_opening() {
     let mut fixture = in_memory();
 
-    fixture.app.open_project(Path::new("/work/shop"));
+    fixture.app.open_project(&at("/work/shop"));
     let unanswered = fixture.app.apply_files_event(FilesEvent::Answered {
         request: FilesRequestId(1),
         answers: Vec::new(),
@@ -1060,9 +1056,9 @@ fn answers_that_answer_nothing_end_the_opening() {
 
     // A scan without the resolved folders still opens the project, and settings answered
     // with something else are kept as an error.
-    fixture.app.open_project(Path::new("/work/shop"));
+    fixture.app.open_project(&at("/work/shop"));
     let listing = ProjectListing {
-        root: "/work/shop".into(),
+        root: at("/work/shop"),
         entries: Vec::new(),
         children: Vec::new(),
     };
@@ -1093,7 +1089,7 @@ fn answers_that_answer_nothing_end_the_opening() {
 fn a_new_project_session_runs_in_the_root_and_a_repository_session_in_the_repository() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let repository = RepositoryId::try_from("api").unwrap();
 
     let in_project = fixture
@@ -1107,22 +1103,22 @@ fn a_new_project_session_runs_in_the_root_and_a_repository_session_in_the_reposi
         .unwrap();
     let (_, _, repository_cwd) = new_session_request(&fixture.backend);
 
-    assert_eq!(project_cwd, dir.path());
-    assert_eq!(repository_cwd, dir.path().join("api"));
+    assert_eq!(project_cwd, at(dir.path()));
+    assert_eq!(repository_cwd, at(dir.path().join("api")));
     let stored = fixture.app.sessions.all().to_vec();
     let project_session = stored.iter().find(|s| s.id == in_project).unwrap();
     let repository_session = stored.iter().find(|s| s.id == in_repository).unwrap();
     assert_eq!(project_session.scope, Scope::Project);
-    assert_eq!(project_session.cwd, dir.path());
+    assert_eq!(project_session.cwd, at(dir.path()));
     assert_eq!(repository_session.scope, Scope::Repository(repository));
-    assert_eq!(repository_session.cwd, dir.path().join("api"));
+    assert_eq!(repository_session.cwd, at(dir.path().join("api")));
 }
 
 #[test]
 fn new_session_asks_the_backend_for_a_session_and_becomes_current() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
 
     let first = fixture
         .app
@@ -1136,7 +1132,7 @@ fn new_session_asks_the_backend_for_a_session_and_becomes_current() {
     let (second_request, _, _) = new_session_request(&fixture.backend);
 
     assert_eq!(requested, first);
-    assert_eq!(cwd, dir.path());
+    assert_eq!(cwd, at(dir.path()));
     assert_ne!(first_request, second_request);
     assert_eq!(fixture.backend.calls().len(), 2);
     assert_eq!(fixture.app.current_session(), Some(second.clone()));
@@ -1161,7 +1157,7 @@ fn new_session_asks_the_backend_for_a_session_and_becomes_current() {
 fn new_sessions_run_on_the_default_backend() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("b"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
 
     let session = fixture
         .app
@@ -1175,7 +1171,7 @@ fn new_sessions_run_on_the_default_backend() {
             request,
             session: session.clone(),
             backend: backend_id("b"),
-            cwd: partitur_process::canonical(dir.path()).unwrap(),
+            cwd: at(partitur_process::canonical(dir.path()).unwrap()),
             role: ToolRole::Plain,
         }]
     );
@@ -1189,7 +1185,7 @@ fn new_sessions_run_on_the_default_backend() {
 fn new_session_rejects_unknown_projects_and_repositories() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let unknown_project = ProjectId::new();
     let unknown_repository = RepositoryId::try_from("ghost").unwrap();
 
@@ -1212,7 +1208,7 @@ fn new_session_rejects_unknown_projects_and_repositories() {
 fn a_backend_that_cannot_queue_the_create_leaves_no_session_behind() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let before = fixture
         .app
         .new_session(project.clone(), Scope::Project)
@@ -1235,7 +1231,7 @@ fn a_backend_that_cannot_queue_the_create_leaves_no_session_behind() {
 fn session_created_records_the_backend_id_and_config_options() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture
         .app
         .new_session(project.clone(), Scope::Project)
@@ -1269,7 +1265,7 @@ fn session_created_records_the_backend_id_and_config_options() {
 fn session_loaded_remembers_the_config_options_and_clears_the_pending_request() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture.app.new_session(project, Scope::Project).unwrap();
     let backend_session = BackendSessionId::new("kept");
     fixture
@@ -1346,7 +1342,7 @@ fn events_for_unknown_sessions_are_rejected() {
 fn a_failed_create_marks_the_session_failed_with_a_notice() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture
         .app
         .new_session(project.clone(), Scope::Project)
@@ -1385,7 +1381,7 @@ fn a_failed_create_marks_the_session_failed_with_a_notice() {
 fn updates_are_persisted_and_applied_to_a_loaded_transcript() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     fixture
@@ -1413,7 +1409,7 @@ fn updates_are_persisted_and_applied_to_a_loaded_transcript() {
 fn streamed_text_does_not_wait_for_the_store() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_with(MemoryStore::held());
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.store.release();
 
@@ -1444,7 +1440,7 @@ fn streamed_text_does_not_wait_for_the_store() {
 fn a_failed_write_still_shows_and_is_reported_as_a_store_error() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.store.fail_next_append();
 
@@ -1514,7 +1510,7 @@ fn a_shared_store_failure_keeps_its_text_and_a_load_is_no_error() {
 fn an_agent_title_names_an_untitled_session() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let saves = fixture.store.session_saves(&project);
 
@@ -1548,7 +1544,7 @@ fn an_agent_title_names_an_untitled_session() {
 fn an_agent_title_never_replaces_a_given_title() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture
         .app
@@ -1580,7 +1576,7 @@ fn an_agent_title_never_replaces_a_given_title() {
 fn an_agent_title_for_a_deleted_session_is_ignored() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.delete(session.clone(), &[]).unwrap();
 
@@ -1596,7 +1592,7 @@ fn an_agent_title_for_a_deleted_session_is_ignored() {
 #[test]
 fn updates_for_a_session_not_yet_opened_are_only_persisted() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let stored = stored_session(&project, "old", 1);
     let store = MemoryStore::new();
     store.save_projects(std::slice::from_ref(&project)).unwrap();
@@ -1627,7 +1623,7 @@ fn updates_for_a_session_not_yet_opened_are_only_persisted() {
 fn a_permission_left_unanswered_by_a_quit_is_cancelled_when_its_transcript_loads() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -1662,7 +1658,7 @@ fn a_permission_left_unanswered_by_a_quit_is_cancelled_when_its_transcript_loads
 fn every_permission_left_unanswered_by_a_quit_is_cancelled_when_its_transcript_loads() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -1691,7 +1687,7 @@ fn every_permission_left_unanswered_by_a_quit_is_cancelled_when_its_transcript_l
 #[test]
 fn a_permission_a_session_still_waits_on_stays_open_when_its_transcript_loads() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let stored = stored_session(&project, "old", 1);
     let store = MemoryStore::new();
     store.save_projects(std::slice::from_ref(&project)).unwrap();
@@ -1722,8 +1718,8 @@ fn a_permission_a_session_still_waits_on_stays_open_when_its_transcript_loads() 
 fn the_tree_lists_sessions_newest_first_under_their_project() {
     let dir = project_dir(&["api", "web"]);
     let other_dir = project_dir(&[]);
-    let project = discovered(dir.path());
-    let other = discovered(other_dir.path());
+    let project = discovered(&at(dir.path()));
+    let other = discovered(&at(other_dir.path()));
     let oldest = stored_session(&project, "oldest", 10);
     let newest = stored_session(&project, "newest", 30);
     let middle = stored_session(&project, "middle", 20);
@@ -1770,7 +1766,7 @@ fn the_tree_flags_instruction_files_and_nests_children_under_their_parent() {
     let dir = project_dir(&["api"]);
     fs::write(dir.path().join("AGENTS.md"), "rules").unwrap();
     fs::write(dir.path().join("api/AGENTS.md"), "rules").unwrap();
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let parent = stored_session(&project, "parent", 10);
     let mut older_child = stored_session(&project, "older child", 11);
     older_child.role = Role::Child {
@@ -1806,7 +1802,7 @@ fn the_tree_flags_instruction_files_and_nests_children_under_their_parent() {
 fn a_session_of_a_vanished_repository_is_labelled_with_the_repository_id() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     fixture
         .app
         .new_session(
@@ -1815,7 +1811,7 @@ fn a_session_of_a_vanished_repository_is_labelled_with_the_repository_id() {
         )
         .unwrap();
     fs::remove_dir_all(dir.path().join("api/.git")).unwrap();
-    fixture.open(dir.path());
+    fixture.open(&at(dir.path()));
 
     let tree = fixture.app.tree();
 
@@ -1826,7 +1822,7 @@ fn a_session_of_a_vanished_repository_is_labelled_with_the_repository_id() {
 #[test]
 fn selecting_a_session_loads_its_transcript_once() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let first = stored_session(&project, "first", 1);
     let second = stored_session(&project, "second", 2);
     let store = MemoryStore::new();
@@ -1856,7 +1852,7 @@ fn selecting_a_session_loads_its_transcript_once() {
 #[test]
 fn selecting_an_unknown_session_is_refused_and_a_corrupt_log_is_reported_once_loaded() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let good = stored_session(&project, "good", 1);
     let bad = stored_session(&project, "bad", 2);
     let store = MemoryStore::new();
@@ -1890,8 +1886,8 @@ fn closing_a_project_hides_it_but_keeps_the_others() {
     let dir = project_dir(&[]);
     let other_dir = project_dir(&[]);
     let mut fixture = fixture();
-    let closed = fixture.open(dir.path());
-    let kept = fixture.open(other_dir.path());
+    let closed = fixture.open(&at(dir.path()));
+    let kept = fixture.open(&at(other_dir.path()));
     let closed_session = fixture
         .app
         .new_session(closed.clone(), Scope::Project)
@@ -1932,7 +1928,7 @@ fn closing_a_project_hides_it_but_keeps_the_others() {
 fn closing_a_project_keeps_its_sessions_and_reopening_restores_them() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     send(
@@ -1943,7 +1939,7 @@ fn closing_a_project_keeps_its_sessions_and_reopening_restores_them() {
     fixture.app.close_project(project.clone()).unwrap();
     fs::create_dir_all(dir.path().join("api/.git")).unwrap();
 
-    let reopened = fixture.open(&dir.path().join("."));
+    let reopened = fixture.open(&at(dir.path().join(".")));
 
     assert_eq!(reopened, project);
     let tree = fixture.app.tree();
@@ -1956,7 +1952,7 @@ fn closing_a_project_keeps_its_sessions_and_reopening_restores_them() {
     let mut restarted = fixture_with(fixture.store.clone());
     assert!(restarted.app.tree().projects.is_empty());
 
-    let reopened = restarted.open(dir.path());
+    let reopened = restarted.open(&at(dir.path()));
 
     assert_eq!(reopened, project);
     let tree = restarted.app.tree();
@@ -1973,8 +1969,8 @@ fn closing_a_project_cancels_its_running_sessions() {
     let dir = project_dir(&[]);
     let other_dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
-    let other = fixture.open(other_dir.path());
+    let project = fixture.open(&at(dir.path()));
+    let other = fixture.open(&at(other_dir.path()));
     let options = [("allow", PermissionKind::AllowOnce)];
     let running = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("run").unwrap();
@@ -2062,10 +2058,10 @@ fn closing_a_project_stops_the_background_tasks_of_its_idle_sessions() {
 #[test]
 fn a_relative_root_is_stored_canonical() {
     let dir = project_dir(&["api"]);
-    let canonical = partitur_process::canonical(dir.path()).unwrap();
+    let canonical = at(partitur_process::canonical(dir.path()).unwrap());
     let mut fixture = fixture();
 
-    let project = fixture.open(&dir.path().join("api").join(".."));
+    let project = fixture.open(&at(dir.path().join("api").join("..")));
 
     let saved = fixture.store.load_projects().unwrap();
     assert_eq!(saved[0].id, project);
@@ -2077,7 +2073,7 @@ fn a_relative_root_is_stored_canonical() {
 #[test]
 fn closing_a_project_stops_no_session_that_is_not_in_a_turn() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let stored: Vec<Session> = [Status::Idle, Status::Interrupted, Status::Running]
         .into_iter()
         .enumerate()
@@ -2126,8 +2122,8 @@ fn closing_a_project_keeps_the_current_session_of_another_project() {
     let dir = project_dir(&[]);
     let other_dir = project_dir(&[]);
     let mut fixture = fixture();
-    let closed = fixture.open(dir.path());
-    let kept = fixture.open(other_dir.path());
+    let closed = fixture.open(&at(dir.path()));
+    let kept = fixture.open(&at(other_dir.path()));
     fixture
         .app
         .new_session(closed.clone(), Scope::Project)
@@ -2315,10 +2311,10 @@ fn the_first_prompt_injects_instructions_and_keeps_the_title() {
     fs::write(dir.path().join("AGENTS.md"), [0xff, 0xfe]).unwrap();
     fs::write(dir.path().join("api/AGENTS.md"), "api rules").unwrap();
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let api = RepositoryId::try_from("api").unwrap();
     let session = created_session(&mut fixture, &project, Scope::Repository(api), Vec::new());
-    let discovered = discovered(dir.path());
+    let discovered = discovered(&at(dir.path()));
     let chain = disk_chain(&discovered, discovered.repositories.first());
     assert_eq!(chain.files.len(), 1);
     let skipped = &chain.skipped[0];
@@ -2365,7 +2361,7 @@ fn the_first_prompt_injects_instructions_and_keeps_the_title() {
 fn the_first_prompt_records_prompt_and_skill_and_leaves_the_title() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     fixture
@@ -2399,7 +2395,7 @@ fn stored_marks(fixture: &Fixture, project: &ProjectId, session: &SessionId) -> 
 fn has_history_is_set_by_first_record() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     assert_eq!(
         stored_marks(&fixture, &project, &session),
@@ -2436,7 +2432,7 @@ fn has_history_is_set_by_first_record() {
 fn has_history_reads_no_records() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let talked = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     send(&mut fixture, &talked, AgentUpdate::AgentText("hi".into()));
     let noted = created_session(&mut fixture, &project, Scope::Project, Vec::new());
@@ -2470,7 +2466,7 @@ fn left_in_turn_on(store: &dyn Store, session: &Session) -> Result<bool, StoreEr
 fn left_in_turn_follows_open_permission_requests() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let options = [("allow", PermissionKind::AllowOnce)];
     fixture.app.submit_prompt("go").unwrap();
@@ -2507,7 +2503,7 @@ fn left_in_turn_follows_open_permission_requests() {
 #[test]
 fn a_waiting_session_without_marks_is_read_at_start() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut waiting = stored_session(&project, "waiting", 1);
     waiting.status = Status::WaitingForYou;
     let store = store_with(&project, std::slice::from_ref(&waiting));
@@ -2528,7 +2524,7 @@ fn a_waiting_session_without_marks_is_read_at_start() {
 #[test]
 fn the_interrupted_notice_is_marked() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut running = stored_session(&project, "running", 1);
     running.status = Status::Running;
     running.history = Some(HistoryMarks::default());
@@ -2544,7 +2540,7 @@ fn the_interrupted_notice_is_marked() {
 #[test]
 fn a_lapsed_permission_is_marked_answered() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let asked = TranscriptRecord::from(permission(1, &[("allow", PermissionKind::AllowOnce)]));
     let mut old = stored_session(&project, "old", 1);
     old.status = Status::Interrupted;
@@ -2573,7 +2569,7 @@ fn a_lapsed_permission_is_marked_answered() {
 #[test]
 fn a_loaded_history_heals_marks_it_outgrew() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut stale = stored_session(&project, "stale", 1);
     stale.history = Some(HistoryMarks::default());
     let mut right = stored_session(&project, "right", 2);
@@ -2607,7 +2603,7 @@ fn a_loaded_history_heals_marks_it_outgrew() {
 #[test]
 fn a_session_with_history_never_takes_a_later_prompt_as_its_first() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let old = stored_session(&project, "old", 1);
     let store = store_with(&project, std::slice::from_ref(&old));
     store
@@ -2632,7 +2628,7 @@ fn a_session_with_history_never_takes_a_later_prompt_as_its_first() {
 fn an_attachment_only_first_prompt_leaves_the_first_prompt_empty() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     fixture
@@ -2657,7 +2653,7 @@ fn an_attachment_only_first_prompt_leaves_the_first_prompt_empty() {
 fn a_notice_before_the_first_prompt_does_not_make_it_a_later_one() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     send(
         &mut fixture,
@@ -2678,7 +2674,7 @@ fn later_prompts_are_sent_without_instructions() {
     let dir = project_dir(&[]);
     fs::write(dir.path().join("AGENTS.md"), "rules").unwrap();
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     fixture.app.submit_prompt("one").unwrap();
@@ -2707,7 +2703,7 @@ fn later_prompts_are_sent_without_instructions() {
 #[test]
 fn a_restored_session_is_loaded_on_its_own_backend() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.backend = backend_id("b");
     let mut fixture = fixture_on(
@@ -2759,7 +2755,7 @@ fn a_restored_session_is_loaded_on_its_own_backend() {
 #[test]
 fn a_load_the_backend_cannot_queue_leaves_the_stored_session_unchanged() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let old = stored_session(&project, "old", 1);
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
     select(&mut fixture.app, &fixture.store, old.id.clone());
@@ -2785,7 +2781,7 @@ fn a_load_the_backend_cannot_queue_leaves_the_stored_session_unchanged() {
 fn a_prompt_on_a_stored_session_loads_it_first_and_sends_after_loaded() {
     let dir = project_dir(&[]);
     fs::write(dir.path().join("AGENTS.md"), "rules").unwrap();
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.instructions_injected = true;
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
@@ -2833,7 +2829,7 @@ fn a_prompt_on_a_stored_session_loads_it_first_and_sends_after_loaded() {
 fn a_failed_load_falls_back_to_a_new_session_and_sends_the_queued_prompt() {
     let dir = project_dir(&[]);
     fs::write(dir.path().join("AGENTS.md"), "rules").unwrap();
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.instructions_injected = true;
     let store = store_with(&project, std::slice::from_ref(&old));
@@ -2915,7 +2911,7 @@ fn a_failed_load_falls_back_to_a_new_session_and_sends_the_queued_prompt() {
 fn a_failed_create_drops_the_queued_prompt_and_a_retry_creates_again() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture.app.new_session(project, Scope::Project).unwrap();
     let (request, _, _) = new_session_request(&fixture.backend);
     fixture.app.submit_prompt("lost").unwrap();
@@ -2954,7 +2950,7 @@ fn a_failed_create_drops_the_queued_prompt_and_a_retry_creates_again() {
 fn an_empty_prompt_is_a_no_op() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     fixture.app.submit_prompt("").unwrap();
@@ -2990,7 +2986,7 @@ fn prompting_or_cancelling_without_a_selected_session_fails() {
 fn a_permission_request_sets_waiting_and_an_answer_sets_running() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let options = [
         ("allow", PermissionKind::AllowOnce),
@@ -3061,7 +3057,7 @@ fn a_permission_request_sets_waiting_and_an_answer_sets_running() {
 fn the_session_view_lists_the_repositories_and_the_orchestrator_flag() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     let view = fixture.app.session_view().unwrap();
@@ -3077,7 +3073,7 @@ fn the_session_view_leaves_out_a_root_repository_and_flags_no_orchestrator() {
     let dir = project_dir(&[]);
     fs::create_dir_all(dir.path().join(".git")).unwrap();
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     let view = fixture.app.session_view().unwrap();
@@ -3090,7 +3086,7 @@ fn the_session_view_leaves_out_a_root_repository_and_flags_no_orchestrator() {
 fn the_session_view_shows_an_orchestrators_child_defaults() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let orchestrator = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     assert_eq!(fixture.app.session_view().unwrap().child_defaults, None);
     let defaults = BranchChoice {
@@ -3117,7 +3113,7 @@ fn the_session_view_shows_an_orchestrators_child_defaults() {
 fn an_answer_nothing_waits_for_is_ignored() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    fixture.open(dir.path());
+    fixture.open(&at(dir.path()));
     let before = fixture.app.tree();
 
     let answered = fixture.app.apply_git_event(GitEvent::Answered {
@@ -3151,7 +3147,7 @@ fn settling_feeds_every_waiting_answer_to_the_app() {
 fn the_session_view_knows_when_a_child_waits() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let api = RepositoryId::try_from("api").unwrap();
     let child = created_session(&mut fixture, &project, Scope::Repository(api), Vec::new());
@@ -3184,7 +3180,7 @@ fn the_session_view_knows_when_a_child_waits() {
 fn auto_allow_answers_with_allow_once_without_waiting() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.set_auto_allow(session.clone(), true).unwrap();
     assert!(fixture.app.session_view().unwrap().auto_allow);
@@ -3260,7 +3256,7 @@ fn auto_allow_answers_with_allow_once_without_waiting() {
 fn a_late_permission_answer_is_ignored() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let options = [("allow", PermissionKind::AllowOnce)];
     let allow = || Some(PermissionOptionId::new("allow"));
@@ -3321,7 +3317,7 @@ fn a_late_permission_answer_is_ignored() {
 
 /// A session of an open project, prompted with `go` and its first answer from the files port
 /// in.
-fn prompted_session(fixture: &mut Fixture, dir: &Path) -> SessionId {
+fn prompted_session(fixture: &mut Fixture, dir: &MachinePath) -> SessionId {
     let project = fixture.open(dir);
     let session = created_session(fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
@@ -3343,7 +3339,7 @@ const ALLOW_ONCE: [(&str, PermissionKind); 1] = [("allow", PermissionKind::Allow
 fn a_permission_still_waiting_when_the_turn_ends_stays_open() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = prompted_session(&mut fixture, dir.path());
+    let session = prompted_session(&mut fixture, &at(dir.path()));
     send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
     let calls = fixture.backend.calls().len();
 
@@ -3394,7 +3390,7 @@ fn a_permission_still_waiting_when_the_turn_ends_stays_open() {
 fn a_permission_waiting_at_a_cancelled_turn_end_is_cancelled_with_the_agent() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = prompted_session(&mut fixture, dir.path());
+    let session = prompted_session(&mut fixture, &at(dir.path()));
     send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
     send(&mut fixture, &session, permission(2, &ALLOW_ONCE));
     let calls = fixture.backend.calls().len();
@@ -3423,7 +3419,7 @@ fn a_permission_waiting_at_a_cancelled_turn_end_is_cancelled_with_the_agent() {
 fn a_cancel_the_backend_refuses_at_a_cancelled_turn_end_lapses() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = prompted_session(&mut fixture, dir.path());
+    let session = prompted_session(&mut fixture, &at(dir.path()));
     send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
     send(&mut fixture, &session, permission(2, &ALLOW_ONCE));
     fixture.backend.fail_next_call();
@@ -3447,7 +3443,7 @@ fn a_cancel_the_backend_refuses_at_a_cancelled_turn_end_lapses() {
 fn a_permission_waiting_when_the_turn_fails_lapses() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = prompted_session(&mut fixture, dir.path());
+    let session = prompted_session(&mut fixture, &at(dir.path()));
     send(&mut fixture, &session, permission(3, &ALLOW_ONCE));
     let calls = fixture.backend.calls().len();
 
@@ -3481,7 +3477,7 @@ fn a_permission_waiting_when_the_turn_fails_lapses() {
 fn a_permission_after_the_turn_returns_the_session_to_its_status() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = prompted_session(&mut fixture, dir.path());
+    let session = prompted_session(&mut fixture, &at(dir.path()));
     send(
         &mut fixture,
         &session,
@@ -3513,7 +3509,7 @@ fn a_permission_after_the_turn_returns_the_session_to_its_status() {
 
 /// A session of a project of its own that never ran a turn, idle, with the plan gate open
 /// when `gated`.
-fn idle_session_at_gate(fixture: &mut Fixture, dir: &Path, gated: bool) -> SessionId {
+fn idle_session_at_gate(fixture: &mut Fixture, dir: &MachinePath, gated: bool) -> SessionId {
     let project = fixture.open(dir);
     let session = created_session(fixture, &project, Scope::Project, Vec::new());
     if gated {
@@ -3539,7 +3535,7 @@ fn idle_session_at_gate(fixture: &mut Fixture, dir: &Path, gated: bool) -> Sessi
 fn a_late_permission_of_an_idle_session_with_a_gate_open_returns_it_to_waiting_for_you() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = idle_session_at_gate(&mut fixture, dir.path(), true);
+    let session = idle_session_at_gate(&mut fixture, &at(dir.path()), true);
 
     send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
     assert_eq!(status(&fixture.app), Status::WaitingForYou);
@@ -3560,7 +3556,7 @@ fn a_late_permission_of_an_idle_session_with_a_gate_open_returns_it_to_waiting_f
 fn a_late_permission_of_an_idle_session_with_nothing_open_returns_it_to_idle() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = idle_session_at_gate(&mut fixture, dir.path(), false);
+    let session = idle_session_at_gate(&mut fixture, &at(dir.path()), false);
 
     send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
     assert_eq!(status(&fixture.app), Status::WaitingForYou);
@@ -3580,7 +3576,7 @@ fn a_late_permission_of_an_idle_session_with_nothing_open_returns_it_to_idle() {
 fn a_permission_after_a_failed_turn_returns_the_session_to_failed() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = prompted_session(&mut fixture, dir.path());
+    let session = prompted_session(&mut fixture, &at(dir.path()));
     send(
         &mut fixture,
         &session,
@@ -3607,7 +3603,7 @@ fn a_permission_after_a_failed_turn_returns_the_session_to_failed() {
 fn a_permission_answered_at_once_after_the_turn_leaves_the_status_alone() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = prompted_session(&mut fixture, dir.path());
+    let session = prompted_session(&mut fixture, &at(dir.path()));
     send(
         &mut fixture,
         &session,
@@ -3628,7 +3624,7 @@ fn a_permission_answered_at_once_after_the_turn_leaves_the_status_alone() {
 fn stop_cancels_a_late_permission_and_leaves_the_session_idle() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = prompted_session(&mut fixture, dir.path());
+    let session = prompted_session(&mut fixture, &at(dir.path()));
     send(
         &mut fixture,
         &session,
@@ -3649,7 +3645,7 @@ fn stop_cancels_a_late_permission_and_leaves_the_session_idle() {
 fn a_prompt_while_a_turn_runs_is_refused() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let options = [("allow", PermissionKind::AllowOnce)];
     fixture.app.submit_prompt("go").unwrap();
@@ -3706,7 +3702,7 @@ fn a_prompt_while_a_turn_runs_is_refused() {
 fn turn_ended_sets_idle_and_failed_sets_failed() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -3746,7 +3742,7 @@ fn turn_ended_sets_idle_and_failed_sets_failed() {
 fn cancel_asks_the_backend_and_the_turn_end_settles_the_status() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -3771,7 +3767,7 @@ fn cancel_asks_the_backend_and_the_turn_end_settles_the_status() {
 #[test]
 fn cancelling_a_queued_prompt_drops_it() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let old = stored_session(&project, "old", 1);
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
     select(&mut fixture.app, &fixture.store, old.id.clone());
@@ -3800,7 +3796,7 @@ fn cancelling_a_queued_prompt_drops_it() {
 fn set_model_sends_the_model_config_option() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let models = [("fast", "Fast"), ("opus", "Opus")];
     let efforts = [("low", "Low"), ("high", "High")];
     let session = created_session(
@@ -3892,7 +3888,7 @@ fn set_model_sends_the_model_config_option() {
 #[test]
 fn the_session_view_borrows_entries_and_carries_choices() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let parent = stored_session(&project, "parent", 1);
     let mut child = stored_session(&project, "child", 2);
     child.role = Role::Child {
@@ -3979,7 +3975,7 @@ fn the_env_view_lists_injected_and_skipped_instruction_files() {
     fs::write(dir.path().join("AGENTS.md"), "global rules").unwrap();
     fs::write(dir.path().join("api/AGENTS.md"), [0xff, 0xfe]).unwrap();
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     assert!(fixture.app.env_view().is_none());
     let models = [("fast", "Fast")];
     created_session(
@@ -3988,20 +3984,20 @@ fn the_env_view_lists_injected_and_skipped_instruction_files() {
         Scope::Repository(RepositoryId::try_from("api").unwrap()),
         vec![option("model", ConfigCategory::Model, "fast", &models)],
     );
-    let discovered = discovered(dir.path());
+    let discovered = discovered(&at(dir.path()));
     let reason = disk_chain(&discovered, discovered.repositories.first()).skipped[0]
         .reason
         .clone();
     let files = |injected| {
         vec![
             InstructionFileView {
-                path: dir.path().join("AGENTS.md"),
+                path: at(dir.path().join("AGENTS.md")),
                 scope: InstructionScope::Global,
                 injected,
                 skipped_reason: None,
             },
             InstructionFileView {
-                path: dir.path().join("api/AGENTS.md"),
+                path: at(dir.path().join("api/AGENTS.md")),
                 scope: InstructionScope::Repository,
                 injected: false,
                 skipped_reason: Some(reason.clone()),
@@ -4022,7 +4018,7 @@ fn the_env_view_lists_injected_and_skipped_instruction_files() {
     assert_eq!(after.breadcrumb, [discovered.name.as_str(), "untitled"]);
     assert_eq!(after.backend, "claude");
     assert_eq!(after.command.as_deref(), Some("claude-agent-acp"));
-    assert_eq!(after.cwd, dir.path().join("api"));
+    assert_eq!(after.cwd, at(dir.path().join("api")));
     assert_eq!(after.model.as_deref(), Some("Fast"));
     assert_eq!(after.effort, None);
 }
@@ -4030,7 +4026,7 @@ fn the_env_view_lists_injected_and_skipped_instruction_files() {
 #[test]
 fn an_update_the_store_rejects_still_shows_and_is_reported() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let old = stored_session(&project, "old", 1);
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
     select(&mut fixture.app, &fixture.store, old.id.clone());
@@ -4062,8 +4058,8 @@ fn closing_a_project_drops_its_waiting_permissions_but_keeps_the_others() {
     let dir = project_dir(&[]);
     let other_dir = project_dir(&[]);
     let mut fixture = fixture();
-    let closed = fixture.open(dir.path());
-    let kept = fixture.open(other_dir.path());
+    let closed = fixture.open(&at(dir.path()));
+    let kept = fixture.open(&at(other_dir.path()));
     let options = [("allow", PermissionKind::AllowOnce)];
     let closed_session = created_session(&mut fixture, &closed, Scope::Project, Vec::new());
     send(&mut fixture, &closed_session, permission(1, &options));
@@ -4097,7 +4093,7 @@ fn closing_a_project_drops_its_waiting_permissions_but_keeps_the_others() {
 fn cancel_answers_waiting_permissions_before_cancelling_the_turn() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let options = [("allow", PermissionKind::AllowOnce)];
     fixture.app.submit_prompt("go").unwrap();
@@ -4138,7 +4134,7 @@ fn cancel_answers_waiting_permissions_before_cancelling_the_turn() {
 #[test]
 fn no_second_load_goes_out_while_the_first_is_unanswered() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let old = stored_session(&project, "old", 1);
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
     select(&mut fixture.app, &fixture.store, old.id.clone());
@@ -4189,7 +4185,7 @@ fn no_second_load_goes_out_while_the_first_is_unanswered() {
 fn a_create_answered_once_is_not_applied_again_by_a_duplicate_answer() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture.app.new_session(project, Scope::Project).unwrap();
     let (request, _, _) = new_session_request(&fixture.backend);
     fixture.app.submit_prompt("go").unwrap();
@@ -4232,7 +4228,7 @@ fn a_create_answered_once_is_not_applied_again_by_a_duplicate_answer() {
 #[test]
 fn a_load_answered_once_is_not_applied_again_by_a_duplicate_answer() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let old = stored_session(&project, "old", 1);
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
     select(&mut fixture.app, &fixture.store, old.id.clone());
@@ -4273,7 +4269,7 @@ fn a_load_answered_once_is_not_applied_again_by_a_duplicate_answer() {
 #[test]
 fn an_answered_load_does_not_block_the_next_load() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let old = stored_session(&project, "old", 1);
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
     select(&mut fixture.app, &fixture.store, old.id.clone());
@@ -4312,7 +4308,7 @@ fn an_answered_load_does_not_block_the_next_load() {
 fn a_status_remembered_before_a_cancelled_end_is_forgotten() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = prompted_session(&mut fixture, dir.path());
+    let session = prompted_session(&mut fixture, &at(dir.path()));
     send(
         &mut fixture,
         &session,
@@ -4343,7 +4339,7 @@ fn a_status_remembered_before_a_cancelled_end_is_forgotten() {
 fn a_status_remembered_before_a_backend_switch_is_forgotten() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -4390,7 +4386,7 @@ fn a_status_remembered_before_a_backend_switch_is_forgotten() {
 #[test]
 fn updates_for_a_session_this_process_never_opened_are_dropped() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut stored = stored_session(&project, "old", 1);
     stored.status = Status::Idle;
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&stored)));
@@ -4428,7 +4424,7 @@ fn updates_for_a_session_this_process_never_opened_are_dropped() {
 #[test]
 fn a_restored_model_is_reapplied_after_the_load_when_the_backend_differs() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.model = Some(ConfigValueId::new("opus"));
     old.effort = Some(ConfigValueId::new("high"));
@@ -4479,7 +4475,7 @@ fn a_restored_model_is_reapplied_after_the_load_when_the_backend_differs() {
 #[test]
 fn a_restored_model_the_backend_does_not_offer_is_left_alone() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.model = Some(ConfigValueId::new("opus"));
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
@@ -4511,7 +4507,7 @@ fn a_restored_model_the_backend_does_not_offer_is_left_alone() {
 /// agent that starts on `sonnet`.
 fn resumed_on_sonnet(model: &str, effort: &str) -> (TempDir, Fixture, ProjectId, SessionId) {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.model = Some(ConfigValueId::new(model));
     old.effort = Some(ConfigValueId::new(effort));
@@ -4583,7 +4579,7 @@ fn a_resumed_effort_waits_for_the_options_of_the_model_it_switches_to() {
 #[test]
 fn a_prompt_sent_while_loading_waits_for_a_model_change_on_its_way() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.model = Some(ConfigValueId::new("opus"));
     old.effort = Some(ConfigValueId::new("xhigh"));
@@ -4919,7 +4915,7 @@ fn the_first_option_of_a_category_gives_the_recorded_value() {
 #[test]
 fn a_recorded_value_the_agent_does_not_list_is_replaced_by_its_current_one() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.model = Some(ConfigValueId::new("opus"));
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
@@ -4956,7 +4952,7 @@ fn a_recorded_value_the_agent_does_not_list_is_replaced_by_its_current_one() {
 fn enabling_auto_allow_answers_requests_already_waiting() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -5021,7 +5017,7 @@ fn enabling_auto_allow_answers_requests_already_waiting() {
 fn session_created_saves_the_backend_id_even_when_sending_the_queued_prompt_fails() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture
         .app
         .new_session(project.clone(), Scope::Project)
@@ -5052,7 +5048,7 @@ fn session_created_saves_the_backend_id_even_when_sending_the_queued_prompt_fail
 fn a_closed_connection_fails_the_turn_and_the_next_prompt_reloads_the_session() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let (_, _, cwd) = new_session_request(&fixture.backend);
     fixture.app.submit_prompt("go").unwrap();
@@ -5132,7 +5128,7 @@ fn a_closed_connection_fails_the_turn_and_the_next_prompt_reloads_the_session() 
 fn a_closed_connection_leaves_a_finished_session_alone_but_reloads_it() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -5179,7 +5175,7 @@ fn fixture_a_and_b(project: &Project, sessions: &[Session]) -> Fixture {
 #[test]
 fn switching_a_session_without_entries_creates_on_the_new_backend_without_a_notice() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.backend = backend_id("a");
     old.backend_session = None;
@@ -5228,7 +5224,7 @@ fn switching_a_session_without_entries_creates_on_the_new_backend_without_a_noti
 #[test]
 fn switching_a_session_with_entries_notices_that_the_new_agent_forgets_them() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.backend = backend_id("a");
     let store = store_with(&project, std::slice::from_ref(&old));
@@ -5276,7 +5272,7 @@ fn switching_a_session_with_entries_notices_that_the_new_agent_forgets_them() {
 #[test]
 fn a_switch_whose_new_agent_cannot_be_asked_for_leaves_the_session_idle_on_the_new_backend() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.backend = backend_id("a");
     let store = store_with(&project, std::slice::from_ref(&old));
@@ -5302,7 +5298,7 @@ fn a_switch_whose_new_agent_cannot_be_asked_for_leaves_the_session_idle_on_the_n
 #[test]
 fn a_switch_whose_history_could_not_be_read_at_start_changes_nothing() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.backend = backend_id("a");
     let store = store_with(&project, std::slice::from_ref(&old));
@@ -5326,7 +5322,7 @@ fn a_switch_whose_history_could_not_be_read_at_start_changes_nothing() {
 fn a_switch_whose_create_cannot_be_queued_is_kept_and_the_next_prompt_creates_again() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.backend.fail_next_call();
 
@@ -5354,7 +5350,7 @@ fn a_switch_whose_create_cannot_be_queued_is_kept_and_the_next_prompt_creates_ag
 #[test]
 fn switching_to_an_unconfigured_backend_or_an_unknown_session_is_refused() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.history = Some(crate::HistoryMarks::default());
     let mut fixture = fixture_a_and_b(&project, std::slice::from_ref(&old));
@@ -5379,7 +5375,7 @@ fn switching_to_an_unconfigured_backend_or_an_unknown_session_is_refused() {
 fn switching_is_refused_while_running_or_waiting() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -5409,7 +5405,7 @@ fn switching_is_refused_while_running_or_waiting() {
 fn switching_to_the_same_backend_is_a_no_op() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let before = saved(&fixture.store, &project, &session);
 
@@ -5437,7 +5433,7 @@ fn switching_an_attached_session_detaches_and_creates_on_the_new_backend_at_once
     let dir = project_dir(&[]);
     fs::write(dir.path().join("AGENTS.md"), "rules").unwrap();
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let (_, _, cwd) = new_session_request(&fixture.backend);
     fixture.app.submit_prompt("one").unwrap();
@@ -5493,7 +5489,7 @@ fn switching_an_attached_session_detaches_and_creates_on_the_new_backend_at_once
     // The new agent is attached, so the prompt goes straight to it, with the instructions.
     fixture.app.submit_prompt("two").unwrap();
     answer_files(&mut fixture);
-    let discovered = discovered(dir.path());
+    let discovered = discovered(&at(dir.path()));
     let chain = disk_chain(&discovered, None);
     assert_eq!(
         last_call(&fixture.backend),
@@ -5505,7 +5501,7 @@ fn switching_an_attached_session_detaches_and_creates_on_the_new_backend_at_once
 fn a_late_creation_from_the_old_backend_delivers_no_prompt_after_a_switch() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture
         .app
         .new_session(project.clone(), Scope::Project)
@@ -5567,7 +5563,7 @@ fn a_late_creation_from_the_old_backend_delivers_no_prompt_after_a_switch() {
 fn switching_closes_waiting_permissions() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     send(
         &mut fixture,
@@ -5620,7 +5616,7 @@ fn switching_closes_waiting_permissions() {
 #[test]
 fn prompting_a_session_on_a_removed_backend_is_an_error() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.backend = backend_id("gone");
     let mut fixture = fixture_a_and_b(&project, std::slice::from_ref(&old));
@@ -5640,7 +5636,7 @@ fn prompting_a_session_on_a_removed_backend_is_an_error() {
 fn late_events_for_a_forgotten_request_are_ignored() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let before = saved(&fixture.store, &project, &session);
     let forgotten = RequestId(99);
@@ -5682,7 +5678,7 @@ fn late_events_for_a_forgotten_request_are_ignored() {
 #[test]
 fn the_view_models_carry_backends_and_command() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut on_a = stored_session(&project, "on a", 1);
     on_a.backend = backend_id("a");
     let mut on_gone = stored_session(&project, "on gone", 2);
@@ -5718,7 +5714,7 @@ fn the_view_models_carry_backends_and_command() {
 fn switching_forgets_the_old_backends_options() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let models = [("fast", "Fast"), ("opus", "Opus")];
     let efforts = [("low", "Low"), ("high", "High")];
     let config = || {
@@ -5793,7 +5789,7 @@ fn switching_forgets_the_old_backends_options() {
 fn events_from_a_detached_backend_are_ignored() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture
         .app
@@ -5839,7 +5835,7 @@ fn events_from_a_detached_backend_are_ignored() {
 fn a_session_being_created_still_receives_its_creation() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture
         .app
         .new_session(project.clone(), Scope::Project)
@@ -5874,8 +5870,8 @@ fn a_project_session_in_a_two_repository_project_is_an_orchestrator() {
     let two = project_dir(&["api", "web"]);
     let one = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(two.path());
-    let single = fixture.open(one.path());
+    let project = fixture.open(&at(two.path()));
+    let single = fixture.open(&at(one.path()));
 
     let orchestrator = fixture
         .app
@@ -5929,7 +5925,7 @@ fn the_first_orchestrator_prompt_carries_the_preamble_after_the_global_instructi
     fs::write(dir.path().join("AGENTS.md"), "global rules").unwrap();
     fs::write(dir.path().join("api/AGENTS.md"), "Keep the API compatible.").unwrap();
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let opened = fixture.app.project(&project).unwrap().clone();
     let chain = disk_chain(&opened, None);
@@ -5959,7 +5955,7 @@ fn the_first_orchestrator_prompt_carries_the_preamble_after_the_global_instructi
 fn changing_permission_requests_are_denied_in_orchestrator_sessions() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let options = [
         ("allow", PermissionKind::AllowOnce),
@@ -6002,7 +5998,7 @@ fn changing_permission_requests_are_denied_in_orchestrator_sessions() {
 #[test]
 fn plain_project_session_in_multi_repo_project_stays_plain() {
     let dir = project_dir(&["api", "web"]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     assert_eq!(project.repositories.len(), 2);
     let stored = stored_session(&project, "imported", 1);
     assert_eq!(stored.scope, Scope::Project);
@@ -6039,7 +6035,7 @@ fn plain_project_session_in_multi_repo_project_stays_plain() {
 fn a_restrained_request_is_denied_even_with_auto_allow_on() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.set_auto_allow(session.clone(), true).unwrap();
     let options = [
@@ -6089,7 +6085,7 @@ fn a_restrained_request_is_denied_even_with_auto_allow_on() {
 fn a_restrained_request_without_a_reject_option_is_cancelled() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -6120,7 +6116,7 @@ fn a_restrained_request_without_a_reject_option_is_cancelled() {
 fn partitur_tool_calls_are_allowed_without_asking() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     assert!(!fixture.app.session(&session).unwrap().auto_allow);
     fixture.app.submit_prompt("go").unwrap();
@@ -6156,7 +6152,7 @@ fn partitur_tool_calls_are_allowed_without_asking() {
 fn a_partitur_tool_call_without_an_allowing_option_is_asked() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -6187,7 +6183,7 @@ fn a_partitur_tool_call_without_an_allowing_option_is_asked() {
 fn a_partitur_named_request_without_the_flag_is_restrained() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -6225,7 +6221,7 @@ fn a_partitur_named_request_without_the_flag_is_restrained() {
 fn repository_sessions_are_not_restrained() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let api = RepositoryId::try_from("api").unwrap();
     let session = created_session(&mut fixture, &project, Scope::Repository(api), Vec::new());
     fixture.app.submit_prompt("go").unwrap();
@@ -6255,7 +6251,7 @@ fn repository_sessions_are_not_restrained() {
 fn agent_turn_makes_an_idle_session_running() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -6284,7 +6280,7 @@ fn agent_turn_makes_an_idle_session_running() {
 fn turn_started_during_a_prompted_turn_records_nothing() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -6311,7 +6307,7 @@ fn turn_started_during_a_prompted_turn_records_nothing() {
 fn user_prompt_during_agent_turn_is_refused() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -6331,7 +6327,7 @@ fn user_prompt_during_agent_turn_is_refused() {
 fn a_status_change_stamps_last_activity() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let created = fixture.clock.now();
     fixture.clock.advance(5_000);
@@ -6352,7 +6348,7 @@ fn archived(app: &App, id: &SessionId) -> Option<Archived> {
 
 /// An open project with a session that finished a turn.
 fn finished_session(fixture: &mut Fixture, dir: &TempDir) -> (ProjectId, SessionId) {
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(fixture);
@@ -6395,7 +6391,7 @@ fn creating_a_session_stamps_it_with_the_clocks_time() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
     fixture.clock.set(777);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
 
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
@@ -6422,7 +6418,7 @@ fn the_live_sessions_leave_out_the_archived_ones() {
 fn archiving_a_running_session_stops_its_turn() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -6449,7 +6445,7 @@ fn archiving_a_running_session_stops_its_turn() {
 fn deleting_a_session_with_a_request_that_came_outside_a_turn_leaves_nothing() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = prompted_session(&mut fixture, dir.path());
+    let session = prompted_session(&mut fixture, &at(dir.path()));
     send(
         &mut fixture,
         &session,
@@ -6467,7 +6463,7 @@ fn deleting_a_session_with_a_request_that_came_outside_a_turn_leaves_nothing() {
 fn deleting_a_session_with_a_request_that_outlasted_its_turn_leaves_nothing() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = prompted_session(&mut fixture, dir.path());
+    let session = prompted_session(&mut fixture, &at(dir.path()));
     send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
     send(
         &mut fixture,
@@ -6485,7 +6481,7 @@ fn deleting_a_session_with_a_request_that_outlasted_its_turn_leaves_nothing() {
 fn deleting_a_session_with_a_request_in_its_turn_leaves_nothing() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let session = prompted_session(&mut fixture, dir.path());
+    let session = prompted_session(&mut fixture, &at(dir.path()));
     send(&mut fixture, &session, permission(1, &ALLOW_ONCE));
 
     fixture.app.delete(session.clone(), &[]).unwrap();
@@ -6497,7 +6493,7 @@ fn deleting_a_session_with_a_request_in_its_turn_leaves_nothing() {
 fn deleting_a_session_whose_backend_session_is_being_created_leaves_nothing() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture.app.new_session(project, Scope::Project).unwrap();
     fixture.app.submit_prompt("go").unwrap();
     let (request, _, _) = new_session_request(&fixture.backend);
@@ -6521,7 +6517,7 @@ fn deleting_a_session_whose_backend_session_is_being_created_leaves_nothing() {
 fn archiving_a_session_that_waits_for_a_permission_answers_it_first() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -6551,7 +6547,7 @@ fn archiving_a_session_that_waits_for_a_permission_answers_it_first() {
 fn a_failed_stop_leaves_the_family_live() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -6573,7 +6569,7 @@ fn a_failed_stop_leaves_the_family_live() {
 fn an_unknown_backend_session_does_not_block_archiving() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
 
@@ -6632,7 +6628,7 @@ fn archiving_or_restoring_an_unknown_session_fails() {
 fn restoring_brings_back_the_previous_status() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -6725,7 +6721,7 @@ fn the_archive_summary_of_an_idle_session() {
 fn the_archive_summary_tells_when_a_waiting_session_is_stopped() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -6776,9 +6772,9 @@ fn deleting_a_session_removes_it_and_its_transcript_and_closes_it() {
     let dir = project_dir(&[]);
     let elsewhere = project_dir(&[]);
     let mut fixture = fixture();
-    let other_project = fixture.open(elsewhere.path());
+    let other_project = fixture.open(&at(elsewhere.path()));
     let unrelated = created_session(&mut fixture, &other_project, Scope::Project, Vec::new());
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let kept = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let (_, session) = finished_session(&mut fixture, &dir);
     assert!(
@@ -6938,7 +6934,7 @@ fn the_close_error_is_returned_and_the_delete_error_reported_later() {
 fn a_running_session_is_closed_and_its_late_events_are_ignored() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     send(
@@ -6992,7 +6988,7 @@ fn a_running_session_is_closed_and_its_late_events_are_ignored() {
 fn a_session_deleted_while_being_created_ignores_its_creation() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture.app.new_session(project, Scope::Project).unwrap();
     fixture.app.submit_prompt("go").unwrap();
     let (request, _, _) = new_session_request(&fixture.backend);
@@ -7023,7 +7019,7 @@ fn a_session_deleted_while_being_created_ignores_its_creation() {
 fn deleting_a_session_leaves_what_others_wait_for() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let waiting = created_session(&mut fixture, &project, Scope::Project, vec![model_option()]);
     fixture.app.submit_prompt("go").unwrap();
     send(
@@ -7182,9 +7178,9 @@ impl Crowd {
     fn new() -> Self {
         let (dir, other_dir) = (project_dir(&["api", "web"]), project_dir(&["api", "web"]));
         let mut fixture = fixture();
-        let elsewhere = fixture.open(other_dir.path());
+        let elsewhere = fixture.open(&at(other_dir.path()));
         plain_titled(&mut fixture, &elsewhere, "other");
-        let project = fixture.open(dir.path());
+        let project = fixture.open(&at(dir.path()));
         let mut sessions = Vec::new();
         let a = orchestrator_titled(&mut fixture, &project, "A");
         sessions.push(("a1", child_titled(&mut fixture, &project, &a, "a1")));
@@ -7498,7 +7494,7 @@ impl Tangle {
     fn new() -> Self {
         let dir = project_dir(&["api", "web"]);
         let mut fixture = fixture();
-        let project = fixture.open(dir.path());
+        let project = fixture.open(&at(dir.path()));
         let mut sessions = Vec::new();
         let a = orchestrator_titled(&mut fixture, &project, "A");
         sessions.push(("p1", plain_titled(&mut fixture, &project, "p1")));
@@ -7676,7 +7672,7 @@ fn closing_a_project_deselects_only_a_current_session_of_that_project() {
     assert_eq!(app.current_session(), Some(other.clone()));
 
     // The current session of the closed project goes, and reopening does not bring it back.
-    let root = crowd.dirs.0.path().to_path_buf();
+    let root = at(crowd.dirs.0.path());
     crowd.fixture.open(&root);
     let app = &mut crowd.fixture.app;
     app.select_session(crowd.sessions[0].1.clone()).unwrap();
@@ -7752,7 +7748,10 @@ fn what_a_deleted_family_still_sends_is_refused_however_much_happens_after() {
 fn projects_are_saved_in_the_order_they_were_opened_whatever_is_closed_reopened_or_toggled() {
     let dirs = [project_dir(&[]), project_dir(&[]), project_dir(&[])];
     let mut fixture = fixture_with(MemoryStore::held());
-    let ids: Vec<ProjectId> = dirs.iter().map(|dir| fixture.open(dir.path())).collect();
+    let ids: Vec<ProjectId> = dirs
+        .iter()
+        .map(|dir| fixture.open(&at(dir.path())))
+        .collect();
     let stored = |fixture: &Fixture| -> Vec<ProjectId> {
         fixture
             .store
@@ -7785,7 +7784,7 @@ fn projects_are_saved_in_the_order_they_were_opened_whatever_is_closed_reopened_
     assert_eq!(stored(&fixture), ids);
     assert_eq!(fixture.store.load_projects().unwrap()[2].fold, Fold::Folded);
 
-    fixture.open(dirs[1].path());
+    fixture.open(&at(dirs[1].path()));
     assert_eq!(fixture.store.held_commands(), 1);
     assert_eq!(stored(&fixture), ids);
     assert_eq!(shown(&fixture), ids);
@@ -7793,7 +7792,7 @@ fn projects_are_saved_in_the_order_they_were_opened_whatever_is_closed_reopened_
 
     // A project opened afterwards stands last, and every earlier one is still found.
     let late = project_dir(&[]);
-    let added = fixture.open(late.path());
+    let added = fixture.open(&at(late.path()));
     let mut all = ids.clone();
     all.push(added);
     assert_eq!(stored(&fixture), all);
@@ -7861,7 +7860,7 @@ fn a_reading_saves_the_folder_and_the_first_branch_only_when_they_changed() {
     let dir = project_dir(&["api"]);
     let root = dir.path();
     let mut fixture = fixture();
-    let project = fixture.open(root);
+    let project = fixture.open(&at(root));
     let session = created_session(
         &mut fixture,
         &project,
@@ -7870,7 +7869,7 @@ fn a_reading_saves_the_folder_and_the_first_branch_only_when_they_changed() {
     );
     fixture
         .git
-        .add_repository(root.join("api"), api_repo(root, on("dev"), None));
+        .add_repository(root.join("api"), api_repo(&at(root), on("dev"), None));
     let saves = fixture.store.session_saves(&project);
 
     // The first reading remembers the branch: one save, with it in.
@@ -7886,7 +7885,7 @@ fn a_reading_saves_the_folder_and_the_first_branch_only_when_they_changed() {
     answer_git(&mut fixture);
     fixture
         .git
-        .add_repository(root.join("api"), api_repo(root, on("main"), None));
+        .add_repository(root.join("api"), api_repo(&at(root), on("main"), None));
     fixture.app.check_env_git();
     answer_git(&mut fixture);
     assert_eq!(fixture.store.session_saves(&project), saves + 1);
@@ -7895,12 +7894,12 @@ fn a_reading_saves_the_folder_and_the_first_branch_only_when_they_changed() {
 
     // A folder git resolves to another spelling is saved once, then not again.
     let alias = root.join("api-alias");
-    fixture.git.set_toplevel(&root.join("api"), &alias);
+    fixture.git.set_toplevel(root.join("api"), &alias);
     fixture.app.check_env_git();
     answer_git(&mut fixture);
     assert_eq!(fixture.store.session_saves(&project), saves + 2);
     let kept = saved(&fixture.store, &project, &session);
-    assert_eq!(kept.resolved_cwd, Some(alias));
+    assert_eq!(kept.resolved_cwd, Some(at(alias)));
     fixture.app.check_env_git();
     answer_git(&mut fixture);
     assert_eq!(fixture.store.session_saves(&project), saves + 2);
@@ -7919,20 +7918,18 @@ fn a_folder_and_a_branch_save_nothing_for_a_session_that_is_gone_or_works_elsewh
     assert_eq!(saved(&fixture.store, &project, &id).seen_branch, None);
 
     // A session that is gone changes and saves nothing, in no project.
-    fixture
-        .app
-        .keep_folder(&SessionId::new(), PathBuf::from("/elsewhere"));
+    fixture.app.keep_folder(&SessionId::new(), at("/elsewhere"));
     fixture.app.remember_branch(&SessionId::new(), "dev".into());
     assert_eq!(fixture.store.session_saves(&project), saves);
 
     // A folder is saved once with the session, and the same one again is not saved.
-    fixture.app.keep_folder(&id, PathBuf::from("/elsewhere"));
+    fixture.app.keep_folder(&id, at("/elsewhere"));
     assert_eq!(fixture.store.session_saves(&project), saves + 1);
     assert_eq!(
         saved(&fixture.store, &project, &id).resolved_cwd,
-        Some(PathBuf::from("/elsewhere"))
+        Some(at("/elsewhere"))
     );
-    fixture.app.keep_folder(&id, PathBuf::from("/elsewhere"));
+    fixture.app.keep_folder(&id, at("/elsewhere"));
     assert_eq!(fixture.store.session_saves(&project), saves + 1);
 }
 
@@ -7951,7 +7948,10 @@ fn stored_family_list(project: &Project, names: [&str; 5], first: u64) -> Vec<Se
 #[test]
 fn sessions_loaded_at_the_start_keep_their_order_and_are_found_after_a_delete() {
     let (dir, other_dir) = (project_dir(&[]), project_dir(&[]));
-    let (first, second) = (discovered(dir.path()), discovered(other_dir.path()));
+    let (first, second) = (
+        discovered(&at(dir.path())),
+        discovered(&at(other_dir.path())),
+    );
     let mine = stored_family_list(&first, ["a", "b", "b1", "c", "d"], 1);
     let theirs = stored_family_list(&second, ["w", "x", "x1", "y", "z"], 11);
     let store = MemoryStore::new();
@@ -8058,7 +8058,7 @@ fn sessions_loaded_at_the_start_keep_their_order_and_are_found_after_a_delete() 
 #[test]
 fn a_session_resumed_on_another_model_saves_once_with_the_value_it_ends_up_on() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.model = Some(ConfigValueId::new("opus"));
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
@@ -8095,7 +8095,7 @@ fn a_session_resumed_on_another_model_saves_once_with_the_value_it_ends_up_on() 
 fn the_first_prompt_of_a_session_marks_the_instructions_as_sent_and_saves_with_the_turn() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     assert!(!fixture.app.session(&session).unwrap().instructions_injected);
     let saves = fixture.store.session_saves(&project);
@@ -8132,7 +8132,7 @@ fn the_delete_summary_tells_about_live_and_archived_sessions() {
 fn the_delete_summary_tells_when_a_running_session_is_stopped() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -8212,8 +8212,8 @@ fn a_session_opens_links_with_the_opener_of_its_scope() {
 #[test]
 fn each_project_keeps_the_settings_read_for_it() {
     let (first_dir, second_dir) = (project_dir(&[]), project_dir(&[]));
-    let first = discovered(first_dir.path());
-    let second = discovered(second_dir.path());
+    let first = discovered(&at(first_dir.path()));
+    let second = discovered(&at(second_dir.path()));
     let store = MemoryStore::new();
     store
         .save_projects(&[first.clone(), second.clone()])
@@ -8246,7 +8246,7 @@ fn a_link_opener_needs_a_known_session_and_readable_settings() {
     let store = MemoryStore::new();
     store.fail_next_settings_load();
     let mut fixture = fixture_with(store);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture.app.new_session(project, Scope::Project).unwrap();
 
     // The unreadable file is reported on every click, not only the first.
@@ -8285,7 +8285,7 @@ fn a_session_opens_files_with_the_file_opener_of_its_scope() {
     let store = MemoryStore::new();
     store.set_default_settings(settings);
     let mut fixture = fixture_with(store);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let in_project = fixture
         .app
         .new_session(project.clone(), Scope::Project)
@@ -8312,7 +8312,7 @@ fn a_file_opener_needs_readable_settings() {
     let store = MemoryStore::new();
     store.fail_next_settings_load();
     let mut fixture = fixture_with(store);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture.app.new_session(project, Scope::Project).unwrap();
 
     let error = fixture.app.file_opener(&session).unwrap_err();
@@ -8323,16 +8323,16 @@ fn a_file_opener_needs_readable_settings() {
 #[test]
 fn a_project_reads_its_settings_when_loaded_or_first_opened_and_never_again() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let store = store_with(&project, &[]);
     let mut fixture = fixture_with(store.clone());
     assert_eq!(store.settings_loads(), 1);
     let other = project_dir(&[]);
 
-    let opened = fixture.open(other.path());
+    let opened = fixture.open(&at(other.path()));
     fixture.app.close_project(opened).unwrap();
-    fixture.open(other.path());
-    fixture.open(dir.path());
+    fixture.open(&at(other.path()));
+    fixture.open(&at(dir.path()));
 
     assert_eq!(store.settings_loads(), 2);
 }
@@ -8345,7 +8345,7 @@ fn reloaded(fixture: &Fixture) -> crate::app::test_support::Guarded {
 fn toggling_a_project_collapses_it_and_is_saved() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
 
     fixture.app.toggle_project(project.clone()).unwrap();
     assert_eq!(reloaded(&fixture).tree().projects[0].fold, Fold::Folded);
@@ -8368,7 +8368,7 @@ fn toggling_an_unknown_project_fails() {
 fn toggling_children_expands_an_orchestrator_and_is_saved() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture
         .app
@@ -8398,7 +8398,7 @@ fn toggling_the_children_of_an_unknown_session_fails() {
 fn renaming_fixes_the_title() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     fixture
@@ -8422,7 +8422,7 @@ fn renaming_fixes_the_title() {
 fn a_blank_rename_keeps_the_title() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let before = fixture.app.session(&session).unwrap().title.clone();
     let saves = fixture.store.session_saves(&project);
@@ -8452,7 +8452,7 @@ fn renaming_an_unknown_session_fails() {
 fn ended_with_background(background: usize) -> (TempDir, Fixture, ProjectId, SessionId) {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -8534,7 +8534,7 @@ fn a_failed_turn_hides_the_background_tasks_until_the_next_turn_ends() {
 fn switching_the_backend_forgets_the_background_tasks() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     send(&mut fixture, &session, AgentUpdate::RunningBackground(2));
@@ -8681,7 +8681,7 @@ fn prepared_shot() -> Prepared {
 fn a_prepared_prompt_sends_its_content_and_records_its_attachments() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     fixture
@@ -8728,7 +8728,7 @@ fn a_prepared_prompt_keeps_its_attachments_with_its_text_before_a_skipped_instru
     let dir = project_dir(&[]);
     fs::write(dir.path().join("AGENTS.md"), [0xff, 0xfe]).unwrap();
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     fixture
@@ -8756,7 +8756,7 @@ fn a_prepared_prompt_keeps_its_attachments_with_its_text_before_a_skipped_instru
 fn a_prepared_prompt_goes_to_the_named_session_not_the_current_one() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let first = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let second = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     assert_eq!(fixture.app.current_session(), Some(second.clone()));
@@ -8788,7 +8788,7 @@ fn a_prepared_prompt_goes_to_the_named_session_not_the_current_one() {
 fn a_prepared_prompt_for_a_session_in_a_turn_is_refused_and_records_nothing() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -8817,7 +8817,7 @@ fn a_prepared_prompt_for_a_session_in_a_turn_is_refused_and_records_nothing() {
 fn a_prepared_prompt_without_attachments_records_only_its_text() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     fixture
@@ -8850,7 +8850,7 @@ fn a_prepared_prompt_without_attachments_records_only_its_text() {
 fn an_empty_prepared_prompt_is_ignored() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let calls = fixture.backend.calls();
 
@@ -8869,7 +8869,7 @@ fn an_empty_prepared_prompt_is_ignored() {
 fn a_prepared_prompt_with_only_attachments_is_sent() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     fixture
@@ -8894,7 +8894,7 @@ fn a_prepared_prompt_with_only_attachments_is_sent() {
 fn the_view_model_names_the_attachment_folder() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
 
     assert_eq!(
@@ -8920,10 +8920,12 @@ fn an_unknown_sessions_attachment_folder_is_an_error() {
 /// A fixture with a project whose repository `api` holds a new, current, created session
 /// with the workspace `make` returns for the project folder, the folder, and the session's id.
 /// A worktree session runs in its worktree.
-fn repository_session_with(make: impl FnOnce(&Path) -> Workspace) -> (Fixture, TempDir, SessionId) {
+fn repository_session_with(
+    make: impl FnOnce(&MachinePath) -> Workspace,
+) -> (Fixture, TempDir, SessionId) {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let repository = RepositoryId::try_from("api").unwrap();
     let id = created_session(
         &mut fixture,
@@ -8931,7 +8933,7 @@ fn repository_session_with(make: impl FnOnce(&Path) -> Workspace) -> (Fixture, T
         Scope::Repository(repository),
         Vec::new(),
     );
-    let workspace = make(dir.path());
+    let workspace = make(&at(dir.path()));
     fixture
         .app
         .sessions
@@ -8951,7 +8953,7 @@ fn env_view_of_a_repository_session_has_a_git_card_with_its_saved_setup() {
         branch: "feat/x".into(),
         base: "main".into(),
         fetched: true,
-        path: PathBuf::from("/elsewhere/api-feat-x"),
+        path: at("/elsewhere/api-feat-x"),
     };
     let (fixture, _dir, _) = repository_session_with(|_| workspace.clone());
 
@@ -8985,7 +8987,7 @@ fn env_view_of_a_checked_out_session_expects_the_branch_it_first_saw() {
 fn env_view_of_a_project_session_has_no_git_card() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     fixture.app.new_session(project, Scope::Project).unwrap();
 
     assert_eq!(fixture.app.env_view().unwrap().git, None);
@@ -8996,9 +8998,9 @@ fn a_project_session_in_a_repository_folder_reads_that_repository() {
     let dir = project_dir(&[]);
     fs::create_dir_all(dir.path().join(".git")).unwrap();
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     created_session(&mut fixture, &project, Scope::Project, Vec::new());
-    let root = dir.path().to_path_buf();
+    let root = at(dir.path());
     let worktree = WorktreeInfo {
         path: root.clone(),
         head: on("main"),
@@ -9029,7 +9031,7 @@ fn a_project_session_in_a_repository_folder_reads_that_repository() {
 }
 
 /// The worktree `api-feat-x` in the project folder `root`, on the new branch `feat/x`.
-fn feat_x_worktree(root: &Path) -> Workspace {
+fn feat_x_worktree(root: &MachinePath) -> Workspace {
     Workspace::Worktree {
         branch: "feat/x".into(),
         base: "main".into(),
@@ -9040,7 +9042,7 @@ fn feat_x_worktree(root: &Path) -> Workspace {
 
 /// What `Inspect` answers for `root/api`: the main checkout with `main` and, when given, the
 /// worktree `root/api-feat-x` with `worktree`.
-fn api_repo(root: &Path, main: Head, worktree: Option<Head>) -> RepoInfo {
+fn api_repo(root: &MachinePath, main: Head, worktree: Option<Head>) -> RepoInfo {
     let mut worktrees = vec![WorktreeInfo {
         path: root.join("api"),
         head: main,
@@ -9077,10 +9079,11 @@ fn on(name: &str) -> Head {
 fn checked_worktree(head: Head) -> (Fixture, TempDir) {
     let (mut fixture, dir, _) = repository_session_with(feat_x_worktree);
     let root = dir.path();
-    fixture
-        .git
-        .add_repository(root.join("api"), api_repo(root, on("main"), Some(head)));
-    fixture.git.set_changes(&root.join("api-feat-x"), 2);
+    fixture.git.add_repository(
+        root.join("api"),
+        api_repo(&at(root), on("main"), Some(head)),
+    );
+    fixture.git.set_changes(root.join("api-feat-x"), 2);
     fixture.app.set_env_open(true);
     answer_git(&mut fixture);
     (fixture, dir)
@@ -9092,9 +9095,9 @@ fn opening_env_checks_the_sessions_branch_and_changes() {
     let root = dir.path();
     fixture.git.add_repository(
         root.join("api"),
-        api_repo(root, on("main"), Some(on("feat/x"))),
+        api_repo(&at(root), on("main"), Some(on("feat/x"))),
     );
-    fixture.git.set_changes(&root.join("api-feat-x"), 2);
+    fixture.git.set_changes(root.join("api-feat-x"), 2);
 
     fixture.app.set_env_open(true);
     assert_eq!(git_card(&fixture).live, crate::LiveGit::Checking);
@@ -9132,7 +9135,7 @@ fn a_checked_out_session_remembers_the_first_branch_it_saw() {
     let root = dir.path();
     fixture
         .git
-        .add_repository(root.join("api"), api_repo(root, on("dev"), None));
+        .add_repository(root.join("api"), api_repo(&at(root), on("dev"), None));
     fixture.app.set_env_open(true);
     answer_git(&mut fixture);
 
@@ -9147,7 +9150,7 @@ fn a_checked_out_session_remembers_the_first_branch_it_saw() {
 
     fixture
         .git
-        .add_repository(root.join("api"), api_repo(root, on("main"), None));
+        .add_repository(root.join("api"), api_repo(&at(root), on("main"), None));
     fixture.app.check_env_git();
     answer_git(&mut fixture);
     let card = git_card(&fixture);
@@ -9161,7 +9164,7 @@ fn a_missing_worktree_fails_the_check_with_a_reason() {
     let root = dir.path();
     fixture
         .git
-        .add_repository(root.join("api"), api_repo(root, on("main"), None));
+        .add_repository(root.join("api"), api_repo(&at(root), on("main"), None));
     fixture.app.set_env_open(true);
     answer_git(&mut fixture);
 
@@ -9175,7 +9178,7 @@ fn a_missing_worktree_fails_the_check_with_a_reason() {
 fn a_prunable_worktree_is_not_where_the_session_works() {
     let (mut fixture, dir, _) = repository_session_with(feat_x_worktree);
     let root = dir.path();
-    let mut repo = api_repo(root, on("main"), Some(on("feat/x")));
+    let mut repo = api_repo(&at(root), on("main"), Some(on("feat/x")));
     repo.worktrees[1].prunable = true;
     fixture.git.add_repository(root.join("api"), repo);
     fixture.app.set_env_open(true);
@@ -9190,9 +9193,9 @@ fn a_failed_query_is_shown() {
     let root = dir.path();
     fixture.git.add_repository(
         root.join("api"),
-        api_repo(root, on("main"), Some(on("feat/x"))),
+        api_repo(&at(root), on("main"), Some(on("feat/x"))),
     );
-    fixture.git.fail_next(GitOp::Inspect, &root.join("api"));
+    fixture.git.fail_next(GitOp::Inspect, root.join("api"));
     fixture.app.set_env_open(true);
     answer_git(&mut fixture);
 
@@ -9205,11 +9208,11 @@ fn a_failed_changes_query_is_shown() {
     let root = dir.path();
     fixture.git.add_repository(
         root.join("api"),
-        api_repo(root, on("main"), Some(on("feat/x"))),
+        api_repo(&at(root), on("main"), Some(on("feat/x"))),
     );
     fixture
         .git
-        .fail_next(GitOp::Changes, &root.join("api-feat-x"));
+        .fail_next(GitOp::Changes, root.join("api-feat-x"));
     fixture.app.set_env_open(true);
     answer_git(&mut fixture);
 
@@ -9271,7 +9274,7 @@ fn restoring_the_shown_session_checks_it_again() {
     let root = dir.path();
     fixture.git.add_repository(
         root.join("api"),
-        api_repo(root, on("main"), Some(on("feat/x"))),
+        api_repo(&at(root), on("main"), Some(on("feat/x"))),
     );
     fixture.app.archive(id.clone()).unwrap();
     select(&mut fixture.app, &fixture.store, id.clone());
@@ -9294,7 +9297,7 @@ fn restoring_a_session_outside_the_shown_family_does_not_check_the_shown_one() {
     let root = dir.path();
     fixture.git.add_repository(
         root.join("api"),
-        api_repo(root, on("main"), Some(on("feat/x"))),
+        api_repo(&at(root), on("main"), Some(on("feat/x"))),
     );
     let project = fixture.app.session(&shown).unwrap().project.clone();
     let other = created_session(&mut fixture, &project, Scope::Project, Vec::new());
@@ -9346,11 +9349,11 @@ fn a_folder_reached_through_a_symlink_is_found_as_git_resolves_it() {
     let root = dir.path();
     fixture.git.add_repository(
         root.join("api"),
-        api_repo(root, on("main"), Some(on("feat/x"))),
+        api_repo(&at(root), on("main"), Some(on("feat/x"))),
     );
     fixture
         .git
-        .set_toplevel(&root.join("link-feat-x"), &root.join("api-feat-x"));
+        .set_toplevel(root.join("link-feat-x"), root.join("api-feat-x"));
     send(
         &mut fixture,
         &id,
@@ -9385,7 +9388,7 @@ fn a_folder_reached_through_a_symlink_is_found_as_git_resolves_it() {
     let project = fixture.app.sessions.all()[0].project.clone();
     let saved = fixture.store.load_sessions(project).unwrap();
     let saved = saved.iter().find(|s| s.id == id).unwrap();
-    assert_eq!(saved.resolved_cwd, Some(root.join("api-feat-x")));
+    assert_eq!(saved.resolved_cwd, Some(at(root.join("api-feat-x"))));
     answer_git(&mut fixture);
     fixture.app.archive(id.clone()).unwrap();
     select(&mut fixture.app, &fixture.store, id);
@@ -9415,9 +9418,7 @@ fn a_resolved_folder_of_a_session_that_is_gone_is_dropped() {
     let (mut fixture, _dir) = checked_worktree(on("feat/x"));
     let sessions = fixture.app.sessions.all().to_vec();
 
-    fixture
-        .app
-        .keep_folder(&SessionId::new(), PathBuf::from("/elsewhere"));
+    fixture.app.keep_folder(&SessionId::new(), at("/elsewhere"));
 
     assert_eq!(fixture.app.sessions.all(), sessions);
 }
@@ -9436,11 +9437,11 @@ fn a_failed_toplevel_query_is_shown() {
     let root = dir.path();
     fixture.git.add_repository(
         root.join("api"),
-        api_repo(root, on("main"), Some(on("feat/x"))),
+        api_repo(&at(root), on("main"), Some(on("feat/x"))),
     );
     fixture
         .git
-        .fail_next(GitOp::Toplevel, &root.join("api-feat-x"));
+        .fail_next(GitOp::Toplevel, root.join("api-feat-x"));
     fixture.app.set_env_open(true);
     answer_git(&mut fixture);
 
@@ -9453,7 +9454,7 @@ fn an_answer_for_a_session_no_longer_shown_does_not_reach_the_new_one() {
     let root = dir.path();
     fixture.git.add_repository(
         root.join("api"),
-        api_repo(root, on("main"), Some(on("feat/x"))),
+        api_repo(&at(root), on("main"), Some(on("feat/x"))),
     );
     fixture.app.set_env_open(true);
     let project = fixture.app.sessions.all()[0].project.clone();
@@ -9476,7 +9477,7 @@ fn a_later_check_supersedes_an_earlier_one() {
     let root = dir.path();
     fixture.git.add_repository(
         root.join("api"),
-        api_repo(root, on("main"), Some(on("feat/x"))),
+        api_repo(&at(root), on("main"), Some(on("feat/x"))),
     );
     fixture.app.set_env_open(true);
     fixture.app.check_env_git();
@@ -9600,7 +9601,7 @@ fn a_session_whose_repository_left_the_project_is_not_checked() {
 fn a_project_session_is_not_checked() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     fixture.app.new_session(project, Scope::Project).unwrap();
 
     fixture.app.set_env_open(true);
@@ -9626,7 +9627,7 @@ fn assert_git_failed(fixture: &Fixture) {
 
 /// Nothing waits at git, nothing is in flight in the git queue, no git request has an owner and
 /// the repository `api` under `root` is not busy.
-fn env_left_nothing(fixture: &Fixture, root: &Path) -> bool {
+fn env_left_nothing(fixture: &Fixture, root: &MachinePath) -> bool {
     fixture.git.waiting() == 0
         && fixture.app.git_queue.is_idle()
         && fixture.app.ids.owns_no_git()
@@ -9645,11 +9646,11 @@ fn a_refused_reading_shows_failed_returns_nothing_and_leaves_no_owner() {
         panic!("the refused reading is not shown");
     };
     assert_eq!(reason, "git is unavailable: memory git refused the request");
-    assert!(env_left_nothing(&fixture, root));
+    assert!(env_left_nothing(&fixture, &at(root)));
     // The answer nobody asked for changes nothing: the card keeps what it shows.
     answer_git(&mut fixture);
     assert!(matches!(git_card(&fixture).live, crate::LiveGit::Failed(_)));
-    assert!(env_left_nothing(&fixture, root));
+    assert!(env_left_nothing(&fixture, &at(root)));
 
     // A refusal on the way back in: restoring the shown session returns nothing either.
     let (mut fixture, dir, id) = repository_session_with(feat_x_worktree);
@@ -9661,7 +9662,7 @@ fn a_refused_reading_shows_failed_returns_nothing_and_leaves_no_owner() {
     fixture.app.restore(id).unwrap();
 
     assert!(matches!(git_card(&fixture).live, crate::LiveGit::Failed(_)));
-    assert!(env_left_nothing(&fixture, dir.path()));
+    assert!(env_left_nothing(&fixture, &at(dir.path())));
 }
 
 #[test]
@@ -9670,16 +9671,16 @@ fn a_failed_reading_is_shown_and_leaves_no_owner() {
     let root = dir.path();
     fixture.git.add_repository(
         root.join("api"),
-        api_repo(root, on("main"), Some(on("feat/x"))),
+        api_repo(&at(root), on("main"), Some(on("feat/x"))),
     );
-    fixture.git.fail_next(GitOp::Inspect, &root.join("api"));
+    fixture.git.fail_next(GitOp::Inspect, root.join("api"));
 
     fixture.app.set_env_open(true);
-    assert!(!env_left_nothing(&fixture, root));
+    assert!(!env_left_nothing(&fixture, &at(root)));
     answer_git(&mut fixture);
 
     assert_git_failed(&fixture);
-    assert!(env_left_nothing(&fixture, root));
+    assert!(env_left_nothing(&fixture, &at(root)));
 
     // The next reading starts over and is taken.
     fixture.app.check_env_git();
@@ -9688,7 +9689,7 @@ fn a_failed_reading_is_shown_and_leaves_no_owner() {
         git_card(&fixture).live,
         crate::LiveGit::Read { .. }
     ));
-    assert!(env_left_nothing(&fixture, root));
+    assert!(env_left_nothing(&fixture, &at(root)));
 }
 
 #[test]
@@ -9698,12 +9699,12 @@ fn a_superseded_reading_changes_nothing_whichever_answer_comes_first() {
     let root = dir.path();
     fixture
         .git
-        .add_repository(root.join("api"), api_repo(root, on("dev"), None));
+        .add_repository(root.join("api"), api_repo(&at(root), on("dev"), None));
     let project = fixture.app.sessions.all()[0].project.clone();
-    fixture.git.set_changes(&root.join("api"), 2);
+    fixture.git.set_changes(root.join("api"), 2);
     fixture.app.set_env_open(true);
     let earlier = fixture.git.answer();
-    fixture.git.set_changes(&root.join("api"), 7);
+    fixture.git.set_changes(root.join("api"), 7);
     fixture.app.check_env_git();
     let later = fixture.git.answer();
     let read = |uncommitted| crate::LiveGit::Read {
@@ -9735,7 +9736,7 @@ fn a_superseded_reading_changes_nothing_whichever_answer_comes_first() {
     assert_eq!(git_card(&fixture).live, read(7));
     assert_eq!(fixture.store.session_saves(&project), saves);
     assert_eq!(fixture.app.session(&id).unwrap().seen_branch, None);
-    assert!(env_left_nothing(&fixture, root));
+    assert!(env_left_nothing(&fixture, &at(root)));
 }
 
 #[test]
@@ -9744,7 +9745,7 @@ fn a_reading_a_refused_one_superseded_changes_nothing() {
     let root = dir.path();
     fixture.git.add_repository(
         root.join("api"),
-        api_repo(root, on("main"), Some(on("feat/x"))),
+        api_repo(&at(root), on("main"), Some(on("feat/x"))),
     );
     fixture.app.set_env_open(true);
     let earlier = fixture.git.answer();
@@ -9757,7 +9758,7 @@ fn a_reading_a_refused_one_superseded_changes_nothing() {
     }
 
     assert!(matches!(git_card(&fixture).live, crate::LiveGit::Failed(_)));
-    assert!(env_left_nothing(&fixture, root));
+    assert!(env_left_nothing(&fixture, &at(root)));
 }
 
 #[test]
@@ -9767,7 +9768,7 @@ fn a_reading_for_a_session_deleted_meanwhile_changes_nothing() {
     let root = dir.path();
     fixture
         .git
-        .add_repository(root.join("api"), api_repo(root, on("dev"), None));
+        .add_repository(root.join("api"), api_repo(&at(root), on("dev"), None));
     let project = fixture.app.sessions.all()[0].project.clone();
     fixture.app.set_env_open(true);
     assert_eq!(fixture.git.waiting(), 1);
@@ -9783,7 +9784,7 @@ fn a_reading_for_a_session_deleted_meanwhile_changes_nothing() {
     assert!(fixture.app.sessions.all().is_empty());
     assert!(!fixture.app.holds_anything_for(&id));
     assert_eq!(fixture.app.current_session(), None);
-    assert!(env_left_nothing(&fixture, root));
+    assert!(env_left_nothing(&fixture, &at(root)));
     // A reading of a deleted session is not made again either.
     fixture.app.check_env_git();
     assert_eq!(fixture.git.waiting(), 0);
@@ -9793,13 +9794,13 @@ fn a_reading_for_a_session_deleted_meanwhile_changes_nothing() {
 fn the_card_and_the_delete_sheet_of_one_session_do_not_disturb_each_other() {
     let (mut fixture, dir, id) = repository_session_with(feat_x_worktree);
     let root = dir.path();
-    let mut info = api_repo(root, on("main"), Some(on("feat/x")));
+    let mut info = api_repo(&at(root), on("main"), Some(on("feat/x")));
     info.branches.push(crate::git::LocalBranch {
         name: "feat/x".into(),
         upstream_remote: None,
     });
     fixture.git.add_repository(root.join("api"), info);
-    fixture.git.set_changes(&root.join("api-feat-x"), 2);
+    fixture.git.set_changes(root.join("api-feat-x"), 2);
     fixture.app.set_env_open(true);
     answer_git(&mut fixture);
     let read = git_card(&fixture).live;
@@ -9818,7 +9819,7 @@ fn the_card_and_the_delete_sheet_of_one_session_do_not_disturb_each_other() {
     let line = &fixture.app.cleanup(&id)[0];
     assert!(!line.loading);
     assert_eq!(line.worktree.as_ref().unwrap().changes, Some(2));
-    assert!(env_left_nothing(&fixture, root));
+    assert!(env_left_nothing(&fixture, &at(root)));
 
     // Reading the card again leaves a filled sheet alone.
     fixture.app.check_env_git();
@@ -9830,7 +9831,7 @@ fn the_card_and_the_delete_sheet_of_one_session_do_not_disturb_each_other() {
     assert!(fixture.app.cleanup(&id).is_empty());
     assert!(!git_card_exists(&fixture));
     assert!(!fixture.app.holds_anything_for(&id));
-    assert!(env_left_nothing(&fixture, root));
+    assert!(env_left_nothing(&fixture, &at(root)));
 }
 
 #[test]
@@ -9843,8 +9844,8 @@ fn an_accepted_reading_waits_at_git_and_keeps_no_repository_busy() {
     assert_eq!(git_card(&fixture).live, crate::LiveGit::Checking);
     assert_eq!(fixture.git.waiting(), 1);
     assert!(!fixture.app.ids.owns_no_git());
-    assert!(!fixture.app.git_queue.is_busy(&root.join("api")));
-    assert!(!fixture.app.git_queue.is_busy(&root.join("api-feat-x")));
+    assert!(!fixture.app.git_queue.is_busy(&at(root.join("api"))));
+    assert!(!fixture.app.git_queue.is_busy(&at(root.join("api-feat-x"))));
 }
 
 #[test]
@@ -9853,7 +9854,7 @@ fn an_event_of_the_wrong_kind_for_a_reading_forgets_it_and_keeps_the_card() {
     let root = dir.path();
     fixture.git.add_repository(
         root.join("api"),
-        api_repo(root, on("main"), Some(on("feat/x"))),
+        api_repo(&at(root), on("main"), Some(on("feat/x"))),
     );
     fixture.app.set_env_open(true);
     let reading = fixture.git.answer();
@@ -9869,7 +9870,7 @@ fn an_event_of_the_wrong_kind_for_a_reading_forgets_it_and_keeps_the_card() {
     fixture.app.apply_git_event(ran).unwrap();
 
     assert_eq!(git_card(&fixture).live, crate::LiveGit::Checking);
-    assert!(env_left_nothing(&fixture, root));
+    assert!(env_left_nothing(&fixture, &at(root)));
     // The reading's own answer, arriving after all, changes nothing either.
     for event in reading {
         fixture.app.apply_git_event(event).unwrap();
@@ -9878,7 +9879,7 @@ fn an_event_of_the_wrong_kind_for_a_reading_forgets_it_and_keeps_the_card() {
     // Deleting the session takes the card away.
     fixture.app.delete(id.clone(), &[]).unwrap();
     assert!(!fixture.app.holds_anything_for(&id));
-    assert!(env_left_nothing(&fixture, root));
+    assert!(env_left_nothing(&fixture, &at(root)));
 }
 
 /// Whether the shown session still has an Env view with a git card.
@@ -9891,7 +9892,7 @@ fn git_card_exists(fixture: &Fixture) -> bool {
 
 /// Gives the app's global settings the temporary folders `temp_dirs`, keeping the rest of its
 /// settings and every project's.
-fn with_temp_dirs(fixture: &mut Fixture, temp_dirs: Vec<PathBuf>) {
+fn with_temp_dirs(fixture: &mut Fixture, temp_dirs: Vec<MachinePath>) {
     let kept = &fixture.app.settings;
     let global = GlobalSettings {
         temp_dirs,
@@ -9913,7 +9914,7 @@ fn with_temp_dirs(fixture: &mut Fixture, temp_dirs: Vec<PathBuf>) {
 #[test]
 fn the_git_card_counts_only_files_outside_the_folder_and_its_usual_places() {
     let (mut fixture, dir, id) = repository_session_with(|_| Workspace::CheckedOut);
-    with_temp_dirs(&mut fixture, vec![std::env::temp_dir()]);
+    with_temp_dirs(&mut fixture, vec![at(std::env::temp_dir())]);
     let scratch = std::env::temp_dir().join("scratch.txt");
     for (n, path) in [
         dir.path().join("api").join("a.rs"),
@@ -9940,17 +9941,14 @@ fn the_git_card_counts_only_files_outside_the_folder_and_its_usual_places() {
         );
     }
 
-    assert_eq!(
-        git_card(&fixture).outside,
-        [PathBuf::from("/srv/elsewhere/b.rs")]
-    );
+    assert_eq!(git_card(&fixture).outside, [at("/srv/elsewhere/b.rs")]);
 }
 
 #[test]
 fn a_record_reaches_the_store_and_the_loaded_transcript() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     let record = TranscriptRecord::UserText("seeded".into());
 
@@ -9991,7 +9989,7 @@ fn search_indexed_turns_true_with_its_store_event() {
 fn live_config_options_fill_the_cache() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let claude = backend_id("claude");
     assert!(fixture.app.cached_models(&claude).is_none());
 
@@ -10040,7 +10038,7 @@ fn live_config_options_fill_the_cache() {
 fn a_loaded_session_fills_the_cache() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture.app.new_session(project, Scope::Project).unwrap();
     fixture
         .app
@@ -10071,7 +10069,7 @@ fn a_loaded_session_fills_the_cache() {
 fn the_sheets_warm_session_fills_the_cache() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     fixture
         .app
         .prepare_session(project, Scope::Project)
@@ -10096,7 +10094,7 @@ fn the_sheets_warm_session_fills_the_cache() {
 fn replayed_history_does_not_fill_the_cache() {
     let dir = project_dir(&[]);
     let store = MemoryStore::new();
-    let project = crate::testing::discovered(dir.path());
+    let project = crate::testing::discovered(&at(dir.path()));
     let old = stored_session(&project, "old", 1);
     {
         use crate::store::Store as _;
@@ -10126,9 +10124,9 @@ fn replayed_history_does_not_fill_the_cache() {
 fn tool_notes_carry_each_sessions_project_rules() {
     let (first_dir, second_dir, broken_dir) =
         (project_dir(&[]), project_dir(&[]), project_dir(&[]));
-    let first = discovered(first_dir.path());
-    let second = discovered(second_dir.path());
-    let broken = discovered(broken_dir.path());
+    let first = discovered(&at(first_dir.path()));
+    let second = discovered(&at(second_dir.path()));
+    let broken = discovered(&at(broken_dir.path()));
     let store = MemoryStore::new();
     store
         .save_projects(&[first.clone(), second.clone(), broken.clone()])
@@ -10237,7 +10235,7 @@ fn a_child_is_opened_with_its_orchestrators_block() {
 fn a_plain_session_is_opened_with_its_roles_instructions() {
     let mut fixture = fixture();
     let dir = project_dir(&[]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
 
     let session = fixture.app.new_session(project, Scope::Project).unwrap();
 
@@ -10253,7 +10251,7 @@ fn a_plain_session_is_opened_with_its_roles_instructions() {
 #[test]
 fn a_reloaded_child_gets_its_orchestrators_current_title() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut parent = stored_session(&project, "Plan", 1);
     parent.role = Role::Orchestrator;
     parent.backend = backend_id("a");
@@ -10284,7 +10282,7 @@ fn a_reloaded_child_gets_its_orchestrators_current_title() {
 #[test]
 fn a_child_without_its_parent_still_gets_the_block() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let parent = SessionId::new();
     let mut child = stored_session(&project, "child", 2);
     child.role = Role::Child {
@@ -10367,7 +10365,7 @@ fn attached_with_a_model_change_on_its_way(old: &Session, project: &Project) -> 
 #[test]
 fn prompts_that_waited_for_the_history_go_out_oldest_first() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let old = stored_with_instructions(&project, None, None);
     let store = MemoryStore::held();
     store.save_projects(std::slice::from_ref(&project)).unwrap();
@@ -10405,7 +10403,7 @@ fn prompts_that_waited_for_the_history_go_out_oldest_first() {
 #[test]
 fn a_prompt_waits_on_attach_for_the_model_change_that_goes_out() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let old = stored_with_instructions(&project, Some("opus"), Some("xhigh"));
     let mut fixture = attached_with_a_model_change_on_its_way(&old, &project);
 
@@ -10430,7 +10428,7 @@ fn a_prompt_waits_on_attach_for_the_model_change_that_goes_out() {
 #[test]
 fn a_model_change_left_on_its_way_by_a_closed_connection_does_not_hold_the_next_attach() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let old = stored_with_instructions(&project, Some("opus"), Some("xhigh"));
     let mut fixture = attached_with_a_model_change_on_its_way(&old, &project);
     fixture
@@ -10460,7 +10458,7 @@ fn a_model_change_left_on_its_way_by_a_closed_connection_does_not_hold_the_next_
 #[test]
 fn the_effort_the_new_model_reports_is_recorded_when_none_was_recorded() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let old = stored_with_instructions(&project, Some("opus"), None);
     let mut fixture = attached_with_a_model_change_on_its_way(&old, &project);
     assert_eq!(
@@ -10486,7 +10484,7 @@ fn the_effort_the_new_model_reports_is_recorded_when_none_was_recorded() {
 fn done_with_options() -> (TempDir, Fixture, ProjectId, SessionId) {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(
         &mut fixture,
         &project,
@@ -10576,7 +10574,7 @@ fn a_failed_create_keeps_the_options_the_session_offers() {
 #[test]
 fn a_session_the_agent_never_reported_options_for_answers_no_such_config() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let old = stored_session(&project, "old", 1);
     let mut fixture = fixture_with(store_with(&project, std::slice::from_ref(&old)));
     select(&mut fixture.app, &fixture.store, old.id.clone());
@@ -10629,7 +10627,7 @@ fn a_change_the_backend_cannot_queue_leaves_the_option_and_what_the_agent_report
 fn deleting_a_session_forgets_what_it_kept_of_its_agent() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(
         &mut fixture,
         &project,
@@ -10670,7 +10668,7 @@ fn deleting_a_session_forgets_what_it_kept_of_its_agent() {
 fn deleting_a_session_drops_the_prompt_waiting_for_its_agent() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = fixture
         .app
         .new_session(project.clone(), Scope::Project)
@@ -10697,7 +10695,7 @@ fn deleting_a_session_drops_the_prompt_waiting_for_its_agent() {
 fn a_backend_switch_drops_the_prompt_waiting_for_the_old_agent() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     // The prompt waits for the files of its context to be read; the turn ends meanwhile.
     fixture.app.submit_prompt("dropped").unwrap();
@@ -10733,7 +10731,7 @@ fn a_backend_switch_drops_the_prompt_waiting_for_the_old_agent() {
 fn a_backend_switch_zeroes_the_background_count_of_a_session_with_nothing_waiting() {
     let dir = project_dir(&[]);
     let mut fixture = fixture_on(MemoryStore::new(), backends_a_and_b(), backend_id("a"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
     fixture.app.submit_prompt("go").unwrap();
     answer_files(&mut fixture);
@@ -10823,7 +10821,7 @@ mod inline_rules {
         let dir = project_dir(&["api"]);
         let mut fixture = fixture();
         fixture.clock.set(777);
-        let project = fixture.open(dir.path());
+        let project = fixture.open(&at(dir.path()));
 
         let id = fixture
             .app
@@ -10834,7 +10832,7 @@ mod inline_rules {
             id: id.clone(),
             project: project.clone(),
             scope: Scope::Project,
-            cwd: dir.path().to_path_buf(),
+            cwd: at(dir.path()),
             title: "untitled".into(),
             backend_session: None,
             backend: fixture.app.settings.default_backend().clone(),
@@ -10876,8 +10874,8 @@ mod inline_rules {
         let one = project_dir(&["api"]);
         let two = project_dir(&["api", "web"]);
         let mut fixture = fixture();
-        let single = fixture.open(one.path());
-        let double = fixture.open(two.path());
+        let single = fixture.open(&at(one.path()));
+        let double = fixture.open(&at(two.path()));
 
         let alone = fixture.app.new_session(single, Scope::Project).unwrap();
         let orchestrator = fixture
@@ -10899,7 +10897,7 @@ mod inline_rules {
     fn a_session_that_cannot_take_a_prompt_names_the_first_reason() {
         let dir = project_dir(&[]);
         let mut fixture = fixture();
-        let project = fixture.open(dir.path());
+        let project = fixture.open(&at(dir.path()));
         let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
         fixture.app.submit_prompt("go").unwrap();
         answer_files(&mut fixture);
@@ -10912,7 +10910,7 @@ mod inline_rules {
 
         // Archived, on a backend that is no longer configured, and not attached.
         let dir = project_dir(&[]);
-        let project = discovered(dir.path());
+        let project = discovered(&at(dir.path()));
         let mut old = stored_session(&project, "old", 1);
         old.backend = backend_id("gone");
         old.archived = Some(Archived { at: 10 });
@@ -10932,7 +10930,7 @@ mod inline_rules {
     #[test]
     fn switching_names_an_unknown_backend_before_a_turn_or_a_change_of_nothing() {
         let dir = project_dir(&[]);
-        let project = discovered(dir.path());
+        let project = discovered(&at(dir.path()));
         let mut gone = stored_session(&project, "gone", 1);
         gone.backend = backend_id("gone");
         let mut fixture = fixture_on(
@@ -10940,7 +10938,7 @@ mod inline_rules {
             backends_a_and_b(),
             backend_id("a"),
         );
-        let running = fixture.open(dir.path());
+        let running = fixture.open(&at(dir.path()));
         let session = created_session(&mut fixture, &running, Scope::Project, Vec::new());
         fixture.app.submit_prompt("go").unwrap();
         answer_files(&mut fixture);
@@ -11061,7 +11059,7 @@ mod inline_rules {
         for mode in [ReviewMode::None, ReviewMode::EachUnit, ReviewMode::AtEnd] {
             let dir = project_dir(&[]);
             let mut fixture = fixture();
-            let project = fixture.open(dir.path());
+            let project = fixture.open(&at(dir.path()));
             let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
             submit_and_end(&mut fixture, &session, "one");
             fixture
@@ -11103,7 +11101,7 @@ mod inline_rules {
     fn a_prompt_with_only_attachments_sends_nothing_but_them_once_instructions_are_given() {
         let dir = project_dir(&[]);
         let mut fixture = fixture();
-        let project = fixture.open(dir.path());
+        let project = fixture.open(&at(dir.path()));
         let session = created_session(&mut fixture, &project, Scope::Project, Vec::new());
         submit_and_end(&mut fixture, &session, "one");
 
@@ -11130,12 +11128,12 @@ mod inline_rules {
             .app
             .sessions
             .update(&id, |session| {
-                session.resolved_cwd = Some(PathBuf::from("/real/api"));
+                session.resolved_cwd = Some(at("/real/api"));
             })
             .unwrap();
         let kept = &fixture.app.settings;
         let global = GlobalSettings {
-            home: Some(PathBuf::from("/home/u")),
+            home: Some(at("/home/u")),
             ..kept.global().clone()
         };
         let mut settings = settings::Settings::new(
@@ -11152,11 +11150,11 @@ mod inline_rules {
         let attachments = fixture.app.attachment_dir(&id).unwrap();
         for (n, path) in [
             cwd.join("a.rs"),
-            PathBuf::from("/real/api/b.rs"),
-            attachments.join("shot.png"),
-            PathBuf::from("/home/u/.cache/c"),
-            PathBuf::from("/home/u/visible/d"),
-            PathBuf::from("/srv/elsewhere/e"),
+            at("/real/api/b.rs"),
+            at(attachments.join("shot.png")),
+            at("/home/u/.cache/c"),
+            at("/home/u/visible/d"),
+            at("/srv/elsewhere/e"),
         ]
         .into_iter()
         .enumerate()
@@ -11170,7 +11168,7 @@ mod inline_rules {
                     kind: ToolKind::Read,
                     status: crate::backend::ToolStatus::Completed,
                     content: Vec::new(),
-                    locations: vec![path],
+                    locations: vec![path.as_path().to_path_buf()],
                     raw_input: None,
                     call_result: None,
                     widget: None,
@@ -11180,10 +11178,7 @@ mod inline_rules {
 
         assert_eq!(
             git_card(&fixture).outside,
-            [
-                PathBuf::from("/home/u/visible/d"),
-                PathBuf::from("/srv/elsewhere/e")
-            ]
+            [at("/home/u/visible/d"), at("/srv/elsewhere/e")]
         );
     }
 }
@@ -11198,7 +11193,7 @@ mod route_rules {
     #[test]
     fn a_failed_load_starts_afresh_on_the_same_backend_with_the_same_model_and_effort() {
         let dir = project_dir(&[]);
-        let project = discovered(dir.path());
+        let project = discovered(&at(dir.path()));
         let mut old = stored_session(&project, "old", 1);
         old.backend = backend_id("b");
         old.model = Some(ConfigValueId::new("opus"));

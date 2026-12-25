@@ -1,32 +1,35 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::path::{Path, PathBuf};
-
 use super::*;
 use crate::git::{GitQuery, WorktreeInfo};
 use crate::ids::SessionId;
+use crate::testing::at;
 
 /// The repository the sessions of these tests work in.
-fn repository() -> PathBuf {
-    PathBuf::from("/p/api")
+fn repository() -> MachinePath {
+    at("/p/api")
 }
 
 /// The folder the sessions of these tests work in, as they record it.
-fn folder() -> PathBuf {
-    PathBuf::from("/p/api-feat-x")
+fn folder() -> MachinePath {
+    at("/p/api-feat-x")
 }
 
 /// The folder git resolves [`folder`] to.
-fn top() -> PathBuf {
-    PathBuf::from("/real/api-feat-x")
+fn top() -> MachinePath {
+    at("/real/api-feat-x")
 }
 
 /// The answers of a reading that finds the worktree at `listed`, which has `head` and two
 /// uncommitted entries, git resolving the folder to `resolved`.
-fn answers(listed: &Path, head: Head, resolved: &Path) -> Vec<Result<GitAnswer, GitError>> {
+fn answers(
+    listed: &MachinePath,
+    head: Head,
+    resolved: &MachinePath,
+) -> Vec<Result<GitAnswer, GitError>> {
     let info = RepoInfo {
         worktrees: vec![WorktreeInfo {
-            path: listed.to_path_buf(),
+            path: listed.clone(),
             head,
             prunable: false,
         }],
@@ -36,7 +39,7 @@ fn answers(listed: &Path, head: Head, resolved: &Path) -> Vec<Result<GitAnswer, 
     vec![
         Ok(GitAnswer::Repo(info)),
         Ok(GitAnswer::Changes(2)),
-        Ok(GitAnswer::Folder(resolved.to_path_buf())),
+        Ok(GitAnswer::Folder(resolved.clone())),
     ]
 }
 
@@ -150,7 +153,7 @@ fn a_folder_git_does_not_list_fails_with_its_path() {
     let mut ids = Ids::new();
     let (mut cards, session, ask) = checked(&mut ids);
 
-    let elsewhere = PathBuf::from("/p/api-other");
+    let elsewhere = at("/p/api-other");
     let read = cards.read(ask.request, answers(&elsewhere, on("feat/x"), &top()));
 
     assert_eq!(
@@ -274,17 +277,14 @@ fn an_answer_of_another_kind_fails_the_reading() {
         LiveGit::Failed("git gave an unexpected answer".into())
     );
     let unexpected = LiveGit::Failed("git gave an unexpected answer".into());
-    assert_eq!(
-        reading(Path::new("/p"), Vec::new()),
-        (unexpected.clone(), None)
-    );
+    assert_eq!(reading(&at("/p"), Vec::new()), (unexpected.clone(), None));
     let repo = Ok(GitAnswer::Repo(RepoInfo {
         worktrees: Vec::new(),
         branches: Vec::new(),
         remote_branches: Vec::new(),
     }));
     assert_eq!(
-        reading(Path::new("/p"), vec![repo, Ok(GitAnswer::Changes(0))]),
+        reading(&at("/p"), vec![repo, Ok(GitAnswer::Changes(0))]),
         (unexpected, None)
     );
 }
@@ -295,13 +295,13 @@ fn showing(mut session: crate::session::Session) -> Sessions {
     let mut project = crate::app::test_support::project_at("/work/shop", "shop");
     project.repositories.push(crate::project::Repository {
         id: crate::app::test_support::repository("shop"),
-        path: PathBuf::from("/work/shop"),
+        path: at("/work/shop"),
         name: "shop".into(),
         instruction_files: Vec::new(),
         is_root: true,
     });
     session.project = project.id.clone();
-    session.cwd = PathBuf::from("/work/shop");
+    session.cwd = at("/work/shop");
     let mut sessions = Sessions::default();
     sessions.add_project(project);
     sessions.select(Some(session.id.clone()));
@@ -322,7 +322,7 @@ fn the_card_reads_the_shown_live_session_in_its_repository() {
 
     assert_eq!(
         target(&showing(session)),
-        Some((id, PathBuf::from("/work/shop"), PathBuf::from("/work/shop")))
+        Some((id, at("/work/shop"), at("/work/shop")))
     );
 }
 

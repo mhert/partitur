@@ -57,15 +57,14 @@
 //! when git fails the sheet says why and Create can be pressed again.
 
 use iced::widget::Widget as _;
-use std::path::Path;
 
 use iced::widget::{
     Column, Id, button, checkbox, column, container, operation, row, space, text, text_input,
 };
 use iced::{Alignment, Element, Padding, Task};
 use partitur_core::{
-    BackendId, BranchKind, ChoiceView, ConfigValueId, DraftChoice, DraftView, Folder, ProjectId,
-    ReviewMode, Scope, ScopeChoice, Warmup,
+    BackendId, BranchKind, ChoiceView, ConfigValueId, DraftChoice, DraftView, Folder, MachinePath,
+    ProjectId, ReviewMode, Scope, ScopeChoice, Warmup,
 };
 
 use crate::app::{BareKey, Message, State, report};
@@ -222,7 +221,7 @@ pub(crate) fn sync(state: &mut State) {
         .draft()
         .map(|draft| draft.branch.existing_options)
         .unwrap_or_default();
-    state.existing_pick.sync(&options, state.home.as_deref());
+    state.existing_pick.sync(&options, state.home.as_ref());
 }
 
 /// Shows the session just created on the Session tab and returns the task that focuses its
@@ -267,7 +266,7 @@ pub fn view<'a>(
     page: Element<'a, Message>,
     draft: &DraftView,
     pick: &'a ExistingPick,
-    home: Option<&Path>,
+    home: Option<&MachinePath>,
     error: Option<&str>,
     tokens: &Tokens,
 ) -> Element<'a, Message> {
@@ -532,7 +531,11 @@ fn review_id(mode: ReviewMode) -> Id {
 /// every segment disabled where the folder is no git repository and while the session is being
 /// created, and under it, when the session works in a folder other sessions use too, that its
 /// folder (written with `~` under `home`) is shared.
-fn review_row<'a>(draft: &DraftView, editable: bool, home: Option<&Path>) -> Element<'a, Message> {
+fn review_row<'a>(
+    draft: &DraftView,
+    editable: bool,
+    home: Option<&MachinePath>,
+) -> Element<'a, Message> {
     let segments = review_segments(draft.review_offered);
     let on_pick = (editable && draft.review_offered)
         .then_some(|mode| Message::NewSession(NewSessionMessage::Review(mode)));
@@ -549,7 +552,7 @@ fn review_row<'a>(draft: &DraftView, editable: bool, home: Option<&Path>) -> Ele
         control = control.push(
             text(format!(
                 "shares {} with other sessions: their commits and edits count too",
-                home_path::abbreviated(Path::new(folder), home)
+                home_path::abbreviated(folder, home)
             ))
             .size(theme::SMALL)
             .style(style::muted)
@@ -581,7 +584,7 @@ fn kind_id(kind: BranchKind) -> Id {
 fn branch_and_worktree<'a>(
     draft: &DraftView,
     pick: &'a ExistingPick,
-    home: Option<&Path>,
+    home: Option<&MachinePath>,
 ) -> Element<'a, Message> {
     let branch = &draft.branch;
     let editable = !draft.creating;

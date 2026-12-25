@@ -6,6 +6,7 @@
     clippy::indexing_slicing
 )]
 
+use crate::testing::at;
 use std::sync::Arc;
 
 use tempfile::TempDir;
@@ -78,7 +79,7 @@ fn call(fixture: &mut Fixture, caller: &SessionId, tool: PeerTool) -> Result<Str
 fn list_sessions_lists_live_newest_first_then_archived() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let old = attached(&mut fixture, &project, api(), 1);
     let middle = attached(&mut fixture, &project, api(), 2);
     let new = attached(&mut fixture, &project, api(), 3);
@@ -112,7 +113,7 @@ fn list_sessions_lists_live_newest_first_then_archived() {
 fn list_sessions_is_offered_to_every_role() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let orchestrator = attached(&mut fixture, &project, Scope::Project, 1);
     assert!(
         fixture
@@ -143,8 +144,8 @@ fn list_sessions_covers_only_the_callers_project() {
     let one = project_dir(&["api"]);
     let other = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(one.path());
-    let elsewhere = fixture.open(other.path());
+    let project = fixture.open(&at(one.path()));
+    let elsewhere = fixture.open(&at(other.path()));
     let mine = attached(&mut fixture, &project, api(), 1);
     let foreign = attached(&mut fixture, &elsewhere, api(), 2);
 
@@ -158,7 +159,7 @@ fn list_sessions_covers_only_the_callers_project() {
 fn propose_session_is_refused_for_an_orchestrator_and_a_child() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let orchestrator = attached(&mut fixture, &project, Scope::Project, 1);
     let child = attached(&mut fixture, &project, api(), 2);
     fixture
@@ -191,7 +192,7 @@ fn propose_session_is_refused_for_an_orchestrator_and_a_child() {
 fn list_sessions_shows_the_step_and_the_gate_a_session_waits_at() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let asker = attached(&mut fixture, &project, api(), 1);
     let waiting = attached(&mut fixture, &project, api(), 2);
     let reply = RecordingReply::new();
@@ -266,7 +267,7 @@ struct Proposer {
 fn proposer() -> Proposer {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = attached(&mut fixture, &project, api(), 1);
     fixture
         .app
@@ -351,7 +352,7 @@ fn a_plain_session_proposes_a_sibling() {
 fn propose_session_records_the_suggestions() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let caller = attached(&mut fixture, &project, api(), 1);
 
     let answer = call(
@@ -381,7 +382,7 @@ fn restricted(backends: Option<&[&str]>, models: Option<&[&str]>) -> (TempDir, F
     store.set_default_settings(proposal_settings(backends, models));
     let dir = project_dir(&["api"]);
     let mut fixture = fixture_on(store, work_and_private(), backend_id("claude-work"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let caller = attached(&mut fixture, &project, api(), 1);
     (dir, fixture, caller)
 }
@@ -556,7 +557,7 @@ fn with_unusable_rules_any_suggestion_is_recorded() {
 fn a_proposed_sibling_keeps_its_base_and_a_cleaned_title() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let caller = attached(&mut fixture, &project, api(), 1);
 
     let answer = call(
@@ -581,7 +582,7 @@ fn a_proposed_sibling_keeps_its_base_and_a_cleaned_title() {
 fn a_sibling_without_repository_goes_to_the_callers_repository() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let web = Scope::Repository(RepositoryId::try_from("web").unwrap());
     let caller = attached(&mut fixture, &project, web, 1);
 
@@ -601,7 +602,7 @@ fn a_sibling_without_repository_goes_to_the_callers_repository() {
 fn a_sibling_without_repository_in_a_folder_repository_goes_there() {
     let dir = project_dir(&[""]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let caller = attached(&mut fixture, &project, Scope::Project, 1);
     assert!(!fixture.app.session(&caller).unwrap().role.is_orchestrator());
     let root = fixture.app.project(&project).unwrap().repositories[0]
@@ -619,7 +620,7 @@ fn a_sibling_without_repository_in_a_folder_repository_goes_there() {
 fn a_sibling_without_repository_in_a_folder_without_one_is_refused() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let caller = attached(&mut fixture, &project, Scope::Project, 1);
 
     let answer = call(&mut fixture, &caller, propose_session(None, "t", "Do it"));
@@ -635,7 +636,7 @@ fn a_sibling_without_repository_in_a_folder_without_one_is_refused() {
 fn propose_session_refuses_an_unknown_repository_and_a_blank_prompt() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let caller = attached(&mut fixture, &project, api(), 1);
 
     assert_eq!(
@@ -781,7 +782,13 @@ fn approving_a_sibling_wakes_the_proposer_with_session_started() {
         auto_allow: false,
         mode: BranchMode::CheckedOut,
         branch: None,
-        cwd: app.session(&sibling).unwrap().cwd.clone(),
+        cwd: app
+            .session(&sibling)
+            .unwrap()
+            .cwd
+            .clone()
+            .as_path()
+            .to_path_buf(),
     };
     let wake = session_started_prompt(&started);
     assert_eq!(
@@ -918,7 +925,7 @@ fn reading() -> Reading {
 fn reading_over(store: MemoryStore) -> Reading {
     let mut fixture = fixture_with(store.clone());
     let dir = project_dir(&["api"]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let caller = attached(&mut fixture, &project, api(), 1);
     let target = attached(&mut fixture, &project, api(), 2);
     fixture
@@ -1153,7 +1160,7 @@ fn a_transcript_load_leaves_the_read_of_the_session_under_way_alone() {
 fn a_read_of_another_project_is_refused() {
     let mut reading = reading();
     let other_dir = project_dir(&["api"]);
-    let other_project = reading.fixture.open(other_dir.path());
+    let other_project = reading.fixture.open(&at(other_dir.path()));
     let other = attached(&mut reading.fixture, &other_project, api(), 3);
     let unknown = SessionId::new();
     assert_ne!(other_project, reading.project);
@@ -1275,7 +1282,7 @@ fn a_proposed_session_can_reuse_a_worktree() {
 fn list_sessions_lists_archived_sessions_newest_first_and_ties_in_the_apps_order() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let first_tie = attached(&mut fixture, &project, api(), 5);
     let second_tie = attached(&mut fixture, &project, api(), 5);
     let old_archived = attached(&mut fixture, &project, api(), 1);
@@ -1308,7 +1315,7 @@ fn list_sessions_lists_archived_sessions_newest_first_and_ties_in_the_apps_order
 fn list_sessions_names_a_question_before_the_gate_it_waits_at() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let asker = attached(&mut fixture, &project, api(), 1);
     let waiting = attached(&mut fixture, &project, api(), 2);
     let reply = RecordingReply::new();
@@ -1458,7 +1465,7 @@ fn a_failed_read_of_a_session_deleted_meanwhile_is_refused_not_failed() {
 fn propose_session_prefers_the_repository_it_is_given_to_the_callers() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let web = Scope::Repository(RepositoryId::try_from("web").unwrap());
     let caller = attached(&mut fixture, &project, web, 1);
 
@@ -1480,10 +1487,10 @@ fn propose_session_prefers_the_repository_it_is_given_to_the_callers() {
 fn propose_session_refuses_a_blank_prompt_before_it_looks_at_anything_else() {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let caller = attached(&mut fixture, &project, api(), 1);
     let bare = project_dir(&[]);
-    let bare_project = fixture.open(bare.path());
+    let bare_project = fixture.open(&at(bare.path()));
     let without_repository = attached(&mut fixture, &bare_project, Scope::Project, 2);
 
     let unknown_repository = call(
@@ -1512,7 +1519,7 @@ fn propose_session_refuses_a_blank_prompt_before_it_looks_at_anything_else() {
 fn propose_session_refuses_a_blank_prompt_even_when_the_callers_project_is_gone() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let caller = attached(&mut fixture, &project, api(), 1);
     fixture.app.sessions.replace_projects(Vec::new());
     let reply = RecordingReply::new();
@@ -1566,7 +1573,7 @@ fn propose_session_checks_the_repository_before_the_projects_rules() {
 fn propose_session_of_a_repository_it_is_given_is_checked_without_a_fallback() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let caller = attached(&mut fixture, &project, Scope::Project, 1);
 
     let answer = call(
@@ -1587,7 +1594,7 @@ fn a_project_wide_session_that_is_no_orchestrator_proposes_in_the_first_reposito
 {
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let caller = attached(&mut fixture, &project, Scope::Project, 1);
     fixture
         .app
@@ -1599,7 +1606,7 @@ fn a_project_wide_session_that_is_no_orchestrator_proposes_in_the_first_reposito
             0,
             crate::project::Repository {
                 id: RepositoryId::try_from("root").unwrap(),
-                path,
+                path: at(path),
                 name: "root".into(),
                 instruction_files: Vec::new(),
                 is_root: true,

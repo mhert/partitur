@@ -31,9 +31,9 @@ use iced::theme::Mode;
 use iced::widget::{column, image, operation};
 use iced::{Element, Event, Subscription, Task, event, keyboard, system, time, window};
 use partitur_core::{
-    App, AppError, Attachments, BackendEvent, ConfigEvent, FilesEvent, GitEvent, NoAttachments,
-    NoSearch, NotifierEvent, ProjectSettingsEvent, Search, SearchEvent, SessionId, StoreEvent,
-    ToolCall, TreeModel, UpdatesEvent,
+    App, AppError, Attachments, BackendEvent, ConfigEvent, FilesEvent, GitEvent, MachinePath,
+    NoAttachments, NoSearch, NotifierEvent, ProjectSettingsEvent, Search, SearchEvent, SessionId,
+    StoreEvent, ToolCall, TreeModel, UpdatesEvent,
 };
 use partitur_process::ProcessEnv;
 use partitur_widget_host::{NoWidgetHost, ViewId, WidgetHost, WidgetHostEvent};
@@ -52,7 +52,9 @@ use crate::settings_sheet::{self, SettingsMessage, SettingsUi};
 use crate::spec_view::state::{self as flow, FlowMessage, FlowState};
 use crate::viewer::{self, Prepared, Shown, Viewer};
 use crate::widgets::{self, WidgetViewMessage, Widgets};
-use crate::{bridge, layout, notices, previews, spec_view, theme, thumbnails, toolbar, updates};
+use crate::{
+    bridge, home_path, layout, notices, previews, spec_view, theme, thumbnails, toolbar, updates,
+};
 
 /// The views the toolbar switches between.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,7 +273,7 @@ pub struct State {
     /// sheet after every message.
     pub(crate) existing_pick: ExistingPick,
     /// The user's home folder, read once at the start, which paths are written from with `~`.
-    pub(crate) home: Option<PathBuf>,
+    pub(crate) home: Option<MachinePath>,
     pub(crate) projects: ProjectsState,
     pub(crate) session: SessionState,
     /// The documents of the sessions' workflows, read in the background, and which one the
@@ -354,7 +356,7 @@ pub fn boot(
         error,
         sheet_error: None,
         existing_pick: ExistingPick::default(),
-        home: std::env::home_dir(),
+        home: home_path::home(),
         session: SessionState::default(),
         flow: FlowState::default(),
         review: ReviewState::default(),
@@ -1132,7 +1134,7 @@ fn covered<'a, 't>(
             page,
             &draft,
             &state.existing_pick,
-            state.home.as_deref(),
+            state.home.as_ref(),
             state.sheet_error.as_deref(),
             theme::tokens_for(state.mode),
         );

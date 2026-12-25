@@ -34,6 +34,7 @@
     clippy::indexing_slicing
 )]
 
+use partitur_core::testing::on_disk;
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -533,7 +534,7 @@ fn child_session() -> (State, TempDir) {
     );
 
     let folder = state.app.session_view().unwrap().cwd.clone();
-    for update in child_turn(&folder) {
+    for update in child_turn(on_disk(&folder)) {
         report(&mut state, &child, update);
     }
     assert_eq!(state.error, None);
@@ -1612,7 +1613,7 @@ fn show_everything(state: &mut State, session: &SessionId) {
             None,
         ),
         TranscriptRecord::ImageShown(partitur_core::KeptImage {
-            path: cwd.join("target/snapshots/checkout-dark.png"),
+            path: on_disk(&cwd).join("target/snapshots/checkout-dark.png"),
             copy: "1-checkout-dark.png".into(),
         }),
         call("read-2", "src/gift_card.rs", ToolKind::Read, None),

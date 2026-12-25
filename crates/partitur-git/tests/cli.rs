@@ -7,6 +7,8 @@
 
 #![allow(clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
+use partitur_core::Machine;
+use partitur_core::testing::{at, at_host};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -216,14 +218,14 @@ impl Fixture {
     }
 
     fn inspect(&mut self, repository: &Path) -> RepoInfo {
-        match self.ask_one(GitQuery::Inspect(repository.to_path_buf())) {
+        match self.ask_one(GitQuery::Inspect(at(repository.to_path_buf()))) {
             Ok(GitAnswer::Repo(info)) => info,
             other => panic!("expected a repository, got {other:?}"),
         }
     }
 
     fn changes(&mut self, worktree: &Path) -> usize {
-        match self.ask_one(GitQuery::Changes(worktree.to_path_buf())) {
+        match self.ask_one(GitQuery::Changes(at(worktree.to_path_buf()))) {
             Ok(GitAnswer::Changes(count)) => count,
             other => panic!("expected a change count, got {other:?}"),
         }
@@ -239,7 +241,7 @@ impl Fixture {
 
     fn slow_fetch(&self) -> GitStep {
         GitStep::Fetch {
-            repository: self.api.clone(),
+            repository: at(self.api.clone()),
             remote: "slow".into(),
         }
     }
@@ -247,8 +249,8 @@ impl Fixture {
 
 fn add_worktree(repository: &Path, path: &Path, branch: &str) -> GitStep {
     GitStep::AddWorktree {
-        repository: repository.to_path_buf(),
-        path: path.to_path_buf(),
+        repository: at(repository.to_path_buf()),
+        path: at(path.to_path_buf()),
         branch: branch.into(),
         start: "main".into(),
     }
@@ -256,7 +258,7 @@ fn add_worktree(repository: &Path, path: &Path, branch: &str) -> GitStep {
 
 fn delete_branch(repository: &Path, branch: &str) -> GitStep {
     GitStep::DeleteBranch {
-        repository: repository.to_path_buf(),
+        repository: at(repository.to_path_buf()),
         branch: branch.into(),
     }
 }
@@ -285,7 +287,7 @@ fn a_request_waits_for_a_pending_env() {
     let request = next_request();
     fixture
         .cli
-        .query(request, vec![GitQuery::Inspect(fixture.api.clone())])
+        .query(request, vec![GitQuery::Inspect(at(fixture.api.clone()))])
         .expect("the query is queued");
 
     std::thread::sleep(Duration::from_millis(200));
@@ -327,9 +329,9 @@ fn every_query_is_answered_even_after_one_fails() {
         &fixture.cli,
         &mut fixture.events,
         vec![
-            GitQuery::Inspect(fixture.api.clone()),
-            GitQuery::Inspect(nowhere),
-            GitQuery::Changes(fixture.api.clone()),
+            GitQuery::Inspect(at(fixture.api.clone())),
+            GitQuery::Inspect(at(nowhere)),
+            GitQuery::Changes(at(fixture.api.clone())),
         ],
     );
 
@@ -337,6 +339,54 @@ fn every_query_is_answered_even_after_one_fails() {
     assert!(matches!(answers[0], Ok(GitAnswer::Repo(_))));
     assert_failed(&answers[1], "worktree list");
     assert_eq!(answers[2], Ok(GitAnswer::Changes(0)));
+}
+
+#[test]
+fn another_machines_path_is_refused() {
+    let mut fixture = fixture();
+    let api = fixture.api.clone();
+    let elsewhere = at_host("pc", &api);
+
+    let answers = ask(
+        &fixture.cli,
+        &mut fixture.events,
+        vec![GitQuery::Head(elsewhere.clone()), GitQuery::Head(at(&api))],
+    );
+
+    assert_eq!(
+        answers,
+        [
+            Err(GitError::WrongMachine(
+                elsewhere.on(&Machine::Local).expect_err("another machine")
+            )),
+            Ok(GitAnswer::Commit(git(&api, &["rev-parse", "HEAD"]))),
+        ]
+    );
+}
+
+#[test]
+fn steps_that_name_another_machine_change_nothing() {
+    let mut fixture = fixture();
+    let api = fixture.api.clone();
+    let elsewhere = at_host("pc", fixture.root.join("wt-x"));
+
+    let ran = fixture.apply(vec![
+        create_branch(&api, "early"),
+        GitStep::AddWorktree {
+            repository: at(&api),
+            path: elsewhere.clone(),
+            branch: "x".into(),
+            start: "main".into(),
+        },
+    ]);
+
+    let refused =
+        GitError::WrongMachine(elsewhere.on(&Machine::Local).expect_err("another machine"));
+    assert_eq!(ran, (0, Err(refused)));
+    assert!(!fixture.inspect(&api).has_branch("early"));
+    // The repository is free for the next request.
+    fixture.apply_ok(create_branch(&api, "later"));
+    assert!(fixture.inspect(&api).has_branch("later"));
 }
 
 #[test]
@@ -369,7 +419,7 @@ fn a_slow_fetch_does_not_hold_up_another_request() {
         .expect("the fetch is queued");
     fixture
         .cli
-        .query(quick, vec![GitQuery::Inspect(fixture.api.clone())])
+        .query(quick, vec![GitQuery::Inspect(at(fixture.api.clone()))])
         .expect("the query is queued");
 
     let first = next_event(&mut fixture.events);
@@ -428,7 +478,7 @@ fn checkout_log(log: &Path) -> Vec<String> {
 #[cfg(unix)]
 fn create_branch(repository: &Path, branch: &str) -> GitStep {
     GitStep::CreateBranch {
-        repository: repository.to_path_buf(),
+        repository: at(repository.to_path_buf()),
         branch: branch.into(),
         start: "main".into(),
     }
@@ -507,7 +557,7 @@ fn query_does_not_wait_for_a_running_step() {
     }
     fixture
         .cli
-        .query(quick, vec![GitQuery::Inspect(api.clone())])
+        .query(quick, vec![GitQuery::Inspect(at(api.clone()))])
         .expect("the query is queued");
 
     let first = next_event(&mut fixture.events);
@@ -536,7 +586,7 @@ fn an_outcome_nobody_receives_any_more_is_no_error() {
     drop(events);
 
     assert_eq!(
-        cli.query(next_request(), vec![GitQuery::Inspect(api)]),
+        cli.query(next_request(), vec![GitQuery::Inspect(at(api))]),
         Ok(())
     );
 }
@@ -551,7 +601,7 @@ fn inspect_lists_the_checkout_branches_upstreams_and_remote_branches() {
     let info = fixture.inspect(&api);
 
     assert_eq!(info.worktrees.len(), 1);
-    assert_eq!(info.worktrees[0].path, api);
+    assert_eq!(info.worktrees[0].path, at(api));
     assert_eq!(info.worktrees[0].head, Head::Branch("main".into()));
     assert!(!info.worktrees[0].prunable);
     assert_eq!(
@@ -584,13 +634,13 @@ fn a_repository_named_by_the_environment_does_not_redirect_a_request() {
     };
 
     fixture.apply_ok(GitStep::CreateBranch {
-        repository: api.clone(),
+        repository: at(api.clone()),
         branch: "feat/x".into(),
         start: "main".into(),
     });
 
     let info = fixture.inspect(&api);
-    assert_eq!(info.worktrees[0].path, api);
+    assert_eq!(info.worktrees[0].path, at(api));
     assert_eq!(info.current_branch(), Some("feat/x"));
     assert_eq!(git(&elsewhere, &["branch", "--list", "feat/x"]), "");
 }
@@ -602,7 +652,7 @@ fn a_folder_that_is_no_repository_fails_inspect() {
     fs::create_dir(&nowhere).expect("a plain folder");
 
     assert_failed(
-        &fixture.ask_one(GitQuery::Inspect(nowhere)),
+        &fixture.ask_one(GitQuery::Inspect(at(nowhere))),
         "worktree list",
     );
 }
@@ -613,7 +663,7 @@ fn a_new_branch_switches_the_checkout_and_does_not_track() {
     let api = fixture.api.clone();
 
     fixture.apply_ok(GitStep::CreateBranch {
-        repository: api.clone(),
+        repository: at(api.clone()),
         branch: "feat/x".into(),
         start: "origin/main".into(),
     });
@@ -637,7 +687,7 @@ fn creating_a_branch_that_exists_fails() {
     let api = fixture.api.clone();
 
     let (done, result) = fixture.apply(vec![GitStep::CreateBranch {
-        repository: api,
+        repository: at(api),
         branch: "main".into(),
         start: "origin/main".into(),
     }]);
@@ -653,7 +703,7 @@ fn uncommitted_changes_carry_over_to_a_new_branch() {
     fs::write(api.join("README"), "changed").expect("modify a file");
 
     fixture.apply_ok(GitStep::CreateBranch {
-        repository: api.clone(),
+        repository: at(api.clone()),
         branch: "feat/x".into(),
         start: "main".into(),
     });
@@ -671,7 +721,7 @@ fn tracked_changes_leave_untracked_files_out() {
     let mut fixture = fixture();
     let api = fixture.api.clone();
     let tracked =
-        |fixture: &mut Fixture| match fixture.ask_one(GitQuery::TrackedChanges(api.clone())) {
+        |fixture: &mut Fixture| match fixture.ask_one(GitQuery::TrackedChanges(at(api.clone()))) {
             Ok(GitAnswer::Changes(count)) => count,
             other => panic!("expected a change count, got {other:?}"),
         };
@@ -695,9 +745,9 @@ fn a_worktree_is_added_listed_counted_and_removed_by_force() {
 
     let info = fixture.inspect(&api);
     assert_eq!(info.worktrees.len(), 2);
-    assert_eq!(info.worktrees[1].path, worktree);
+    assert_eq!(info.worktrees[1].path, at(&worktree));
     assert_eq!(info.worktrees[1].head, Head::Branch("feat/x".into()));
-    assert_eq!(info.checked_out_at("feat/x"), Some(worktree.as_path()));
+    assert_eq!(info.checked_out_at("feat/x"), Some(&at(&worktree)));
     assert!(info.branches.contains(&LocalBranch {
         name: "feat/x".into(),
         upstream_remote: None,
@@ -710,8 +760,8 @@ fn a_worktree_is_added_listed_counted_and_removed_by_force() {
     assert_eq!(fixture.changes(&worktree), 3);
 
     fixture.apply_ok(GitStep::RemoveWorktree {
-        repository: api.clone(),
-        path: worktree.clone(),
+        repository: at(api.clone()),
+        path: at(worktree.clone()),
     });
 
     assert!(!worktree.exists());
@@ -724,8 +774,8 @@ fn the_main_worktree_cannot_be_removed() {
     let api = fixture.api.clone();
 
     let (done, result) = fixture.apply(vec![GitStep::RemoveWorktree {
-        repository: api.clone(),
-        path: api,
+        repository: at(api.clone()),
+        path: at(api),
     }]);
 
     assert_eq!(done, 0);
@@ -740,8 +790,8 @@ fn checkout_worktree_checks_out_an_existing_branch() {
     let worktree = fixture.root.join("wt-x");
 
     fixture.apply_ok(GitStep::CheckoutWorktree {
-        repository: api.clone(),
-        path: worktree.clone(),
+        repository: at(api.clone()),
+        path: at(worktree.clone()),
         branch: "feat/x".into(),
     });
 
@@ -750,7 +800,8 @@ fn checkout_worktree_checks_out_an_existing_branch() {
     assert!(
         info.worktrees
             .iter()
-            .any(|listed| listed.path == worktree && listed.head == Head::Branch("feat/x".into()))
+            .any(|listed| listed.path == at(&worktree)
+                && listed.head == Head::Branch("feat/x".into()))
     );
     assert_eq!(info.current_branch(), Some("main"));
 }
@@ -761,8 +812,8 @@ fn checkout_worktree_fails_for_a_branch_in_use() {
     let api = fixture.api.clone();
 
     let (done, result) = fixture.apply(vec![GitStep::CheckoutWorktree {
-        repository: api.clone(),
-        path: fixture.root.join("wt-main"),
+        repository: at(api.clone()),
+        path: at(fixture.root.join("wt-main")),
         branch: "main".into(),
     }]);
 
@@ -776,8 +827,8 @@ fn checkout_worktree_fails_for_a_missing_branch() {
     let mut fixture = fixture();
 
     let (done, result) = fixture.apply(vec![GitStep::CheckoutWorktree {
-        repository: fixture.api.clone(),
-        path: fixture.root.join("wt-gone"),
+        repository: at(fixture.api.clone()),
+        path: at(fixture.root.join("wt-gone")),
         branch: "gone".into(),
     }]);
 
@@ -801,8 +852,8 @@ fn checkout_worktree_never_creates_a_branch_from_its_remote_namesake() {
     let worktree = fixture.root.join("wt-y");
 
     let (done, result) = fixture.apply(vec![GitStep::CheckoutWorktree {
-        repository: api.clone(),
-        path: worktree.clone(),
+        repository: at(api.clone()),
+        path: at(worktree.clone()),
         branch: "feat/y".into(),
     }]);
 
@@ -824,13 +875,13 @@ fn restore_head_returns_to_a_branch_and_to_a_detached_commit() {
     let api = fixture.api.clone();
     let commit = git(&api, &["rev-parse", "HEAD"]);
     fixture.apply_ok(GitStep::CreateBranch {
-        repository: api.clone(),
+        repository: at(api.clone()),
         branch: "feat/x".into(),
         start: "main".into(),
     });
 
     fixture.apply_ok(GitStep::RestoreHead {
-        repository: api.clone(),
+        repository: at(api.clone()),
         head: Head::Branch("main".into()),
     });
     assert_eq!(
@@ -839,13 +890,13 @@ fn restore_head_returns_to_a_branch_and_to_a_detached_commit() {
     );
 
     fixture.apply_ok(GitStep::RestoreHead {
-        repository: api.clone(),
+        repository: at(api.clone()),
         head: Head::Detached(commit.clone()),
     });
     assert_eq!(fixture.inspect(&api).head(), Some(&Head::Detached(commit)));
 
     let (done, result) = fixture.apply(vec![GitStep::RestoreHead {
-        repository: api,
+        repository: at(api),
         head: Head::Branch("gone".into()),
     }]);
     assert_eq!(done, 0);
@@ -866,7 +917,7 @@ fn restore_head_never_creates_a_branch_from_its_remote_namesake() {
     );
 
     let (done, result) = fixture.apply(vec![GitStep::RestoreHead {
-        repository: api.clone(),
+        repository: at(api.clone()),
         head: Head::Branch("topic".into()),
     }]);
 
@@ -882,12 +933,12 @@ fn delete_branch_forces_an_unmerged_branch_and_is_merged_tells() {
     let mut fixture = fixture();
     let api = fixture.api.clone();
     let is_merged = |branch: &str| GitQuery::IsMerged {
-        repository: api.clone(),
+        repository: at(api.clone()),
         branch: branch.into(),
         base: "main".into(),
     };
     fixture.apply_ok(GitStep::CreateBranch {
-        repository: api.clone(),
+        repository: at(api.clone()),
         branch: "feat/x".into(),
         start: "main".into(),
     });
@@ -897,7 +948,7 @@ fn delete_branch_forces_an_unmerged_branch_and_is_merged_tells() {
     );
     commit(&api, "feature", "feature work");
     fixture.apply_ok(GitStep::RestoreHead {
-        repository: api.clone(),
+        repository: at(api.clone()),
         head: Head::Branch("main".into()),
     });
 
@@ -925,8 +976,8 @@ fn a_tag_named_like_a_branch_never_stands_in_for_it() {
     let worktree = fixture.root.join("wt-x");
 
     fixture.apply_ok(GitStep::AddWorktree {
-        repository: api.clone(),
-        path: worktree.clone(),
+        repository: at(api.clone()),
+        path: at(worktree.clone()),
         branch: "feat/x".into(),
         start: "refs/heads/main".into(),
     });
@@ -934,7 +985,7 @@ fn a_tag_named_like_a_branch_never_stands_in_for_it() {
     assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), tip);
     assert_eq!(
         fixture.ask_one(GitQuery::IsMerged {
-            repository: api,
+            repository: at(api),
             branch: "feat/x".into(),
             base: "main".into(),
         }),
@@ -957,7 +1008,7 @@ fn fetch_updates_the_remote_branch_and_leaves_main_alone() {
     let pushed = git(&other, &["rev-parse", "main"]);
 
     fixture.apply_ok(GitStep::Fetch {
-        repository: api.clone(),
+        repository: at(api.clone()),
         remote: "origin".into(),
     });
 
@@ -965,7 +1016,7 @@ fn fetch_updates_the_remote_branch_and_leaves_main_alone() {
     assert_eq!(git(&api, &["rev-parse", "main"]), before);
 
     let (done, result) = fixture.apply(vec![GitStep::Fetch {
-        repository: api,
+        repository: at(api),
         remote: "nowhere".into(),
     }]);
     assert_eq!(done, 0);
@@ -1010,12 +1061,12 @@ fn toplevel_names_the_worktree_folder_as_git_resolves_it() {
         &fixture.cli,
         &mut fixture.events,
         vec![
-            GitQuery::Toplevel(link.join("sub")),
-            GitQuery::Toplevel(fixture.root.join("missing")),
+            GitQuery::Toplevel(at(link.join("sub"))),
+            GitQuery::Toplevel(at(fixture.root.join("missing"))),
         ],
     );
 
-    assert_eq!(answers[0], Ok(GitAnswer::Folder(fixture.api.clone())));
+    assert_eq!(answers[0], Ok(GitAnswer::Folder(at(fixture.api.clone()))));
     assert!(
         matches!(&answers[1], Err(GitError::Failed { command, .. }) if command == "rev-parse"),
         "expected rev-parse to fail, got {:?}",
@@ -1041,7 +1092,7 @@ fn a_query_past_the_read_limit_is_stopped() {
     let api = fixture.api.clone();
     let started = Instant::now();
 
-    let answer = fixture.ask_one(GitQuery::Changes(api));
+    let answer = fixture.ask_one(GitQuery::Changes(at(api)));
 
     assert_eq!(
         answer,
@@ -1088,7 +1139,7 @@ fn head_answers_the_commit() {
     let (_, second) = two_commits(&fixture);
 
     assert_eq!(
-        fixture.ask_one(GitQuery::Head(fixture.api.clone())),
+        fixture.ask_one(GitQuery::Head(at(fixture.api.clone()))),
         Ok(GitAnswer::Commit(second))
     );
 }
@@ -1100,7 +1151,7 @@ fn merge_base_of_a_commit_and_its_child_is_the_commit() {
 
     assert_eq!(
         fixture.ask_one(GitQuery::MergeBase {
-            folder: fixture.api.clone(),
+            folder: at(fixture.api.clone()),
             a: first.clone(),
             b: second,
         }),
@@ -1116,7 +1167,7 @@ fn log_lists_the_range_oldest_first() {
     let third = git(&fixture.api, &["rev-parse", "HEAD"]);
 
     let answer = fixture.ask_one(GitQuery::Log {
-        folder: fixture.api.clone(),
+        folder: at(fixture.api.clone()),
         from: first,
         to: "HEAD".into(),
     });
@@ -1137,7 +1188,7 @@ fn diff_between_two_commits_lists_the_file() {
     let (first, second) = two_commits(&fixture);
 
     let answer = fixture.ask_one(GitQuery::Diff {
-        folder: fixture.api.clone(),
+        folder: at(fixture.api.clone()),
         from: Some(first),
         to: second,
     });
@@ -1157,7 +1208,7 @@ fn diff_from_none_is_against_the_empty_tree() {
     let (first, _) = two_commits(&fixture);
 
     let answer = fixture.ask_one(GitQuery::Diff {
-        folder: fixture.api.clone(),
+        folder: at(fixture.api.clone()),
         from: None,
         to: first,
     });
@@ -1176,7 +1227,7 @@ fn head_of_a_folder_that_is_no_repository_fails() {
     let nowhere = fixture.root.join("nowhere");
     fs::create_dir(&nowhere).expect("a plain folder");
 
-    assert_failed(&fixture.ask_one(GitQuery::Head(nowhere)), "rev-parse");
+    assert_failed(&fixture.ask_one(GitQuery::Head(at(nowhere))), "rev-parse");
 }
 
 #[test]
@@ -1189,7 +1240,7 @@ fn diff_ignores_the_users_prefix_and_quoting_settings() {
     let second = git(&fixture.api, &["rev-parse", "HEAD"]);
 
     let answer = fixture.ask_one(GitQuery::Diff {
-        folder: fixture.api.clone(),
+        folder: at(fixture.api.clone()),
         from: Some(first),
         to: second,
     });
@@ -1225,12 +1276,12 @@ fn a_diff_and_a_log_read_the_same_whatever_the_repository_configures() {
     let second = git(&fixture.api, &["rev-parse", "HEAD"]);
     let read = |fixture: &mut Fixture| {
         let diff = fixture.ask_one(GitQuery::Diff {
-            folder: fixture.api.clone(),
+            folder: at(fixture.api.clone()),
             from: Some(first.clone()),
             to: second.clone(),
         });
         let log = fixture.ask_one(GitQuery::Log {
-            folder: fixture.api.clone(),
+            folder: at(fixture.api.clone()),
             from: first.clone(),
             to: second.clone(),
         });

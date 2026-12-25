@@ -5,7 +5,7 @@
     clippy::indexing_slicing
 )]
 
-use std::path::PathBuf;
+use crate::testing::at;
 use std::sync::Arc;
 
 use super::*;
@@ -26,7 +26,7 @@ const FOLDER: &str = "/work/shop/api";
 fn session(open: Option<&OpenReview>, approved: &str) -> Session {
     let project = Project {
         id: ProjectId::new(),
-        root: PathBuf::from("/work/shop"),
+        root: at("/work/shop"),
         name: "shop".into(),
         repositories: Vec::new(),
         instruction_files: Vec::new(),
@@ -34,7 +34,7 @@ fn session(open: Option<&OpenReview>, approved: &str) -> Session {
         fold: Fold::Open,
     };
     Session {
-        cwd: PathBuf::from(FOLDER),
+        cwd: at(FOLDER),
         review: ReviewMode::EachUnit,
         review_state: Some(ReviewState {
             open: open.cloned(),
@@ -61,7 +61,7 @@ fn review(from: &str, to: &str) -> OpenReview {
 /// The query for the commits of `from` to `to` in [`FOLDER`].
 fn log(from: &str, to: &str) -> GitQuery {
     GitQuery::Log {
-        folder: PathBuf::from(FOLDER),
+        folder: at(FOLDER),
         from: from.into(),
         to: to.into(),
     }
@@ -70,7 +70,7 @@ fn log(from: &str, to: &str) -> GitQuery {
 /// The query for the diff of `from` to `to` in [`FOLDER`].
 fn diff_query(from: Option<&str>, to: &str) -> GitQuery {
     GitQuery::Diff {
-        folder: PathBuf::from(FOLDER),
+        folder: at(FOLDER),
         from: from.map(str::to_owned),
         to: to.into(),
     }

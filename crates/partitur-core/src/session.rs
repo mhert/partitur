@@ -40,8 +40,6 @@
 //! still waits for the user to open the session is stored after it, last, as `shown_waiting`,
 //! only while there is any.
 
-use std::path::{Path, PathBuf};
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +47,7 @@ use crate::archive::Archived;
 use crate::child_settings::ChildSettings;
 use crate::drawing::ShownMark;
 use crate::history_marks::HistoryMarks;
+use crate::machine_path::{MachinePath, stored};
 use crate::review::{ReviewMode, ReviewState};
 
 use crate::ids::{
@@ -312,7 +311,8 @@ pub enum Workspace {
         /// Whether it started from the fetched remote base.
         fetched: bool,
         /// Where the worktree is.
-        path: PathBuf,
+        #[serde(with = "stored")]
+        path: MachinePath,
     },
     /// An existing branch the repository's main checkout switched to; nothing was created.
     ExistingBranch {
@@ -325,7 +325,8 @@ pub enum Workspace {
         /// The existing branch checked out in it.
         branch: String,
         /// Where the worktree is.
-        path: PathBuf,
+        #[serde(with = "stored")]
+        path: MachinePath,
     },
     /// The worktree an existing branch was already checked out in, which is the session's
     /// folder; nothing was created.
@@ -333,7 +334,8 @@ pub enum Workspace {
         /// The branch checked out in it.
         branch: String,
         /// Where the worktree is.
-        path: PathBuf,
+        #[serde(with = "stored")]
+        path: MachinePath,
     },
 }
 
@@ -375,7 +377,7 @@ impl Workspace {
     }
 
     /// The worktree the session created, `None` when it created none.
-    pub fn made_worktree(&self) -> Option<&Path> {
+    pub fn made_worktree(&self) -> Option<&MachinePath> {
         match self {
             Self::Worktree { path, .. } | Self::WorktreeOnExisting { path, .. } => Some(path),
             Self::CheckedOut
@@ -386,7 +388,7 @@ impl Workspace {
     }
 
     /// The worktree the session runs in, made by it or not; `None` in the main checkout.
-    pub fn worktree(&self) -> Option<&Path> {
+    pub fn worktree(&self) -> Option<&MachinePath> {
         match self {
             Self::Worktree { path, .. }
             | Self::WorktreeOnExisting { path, .. }
@@ -403,10 +405,10 @@ impl Workspace {
     /// Returns the error of `checked_out` when it is read and fails.
     pub(crate) fn folder<E>(
         &self,
-        checked_out: impl FnOnce() -> Result<PathBuf, E>,
-    ) -> Result<PathBuf, E> {
+        checked_out: impl FnOnce() -> Result<MachinePath, E>,
+    ) -> Result<MachinePath, E> {
         match self.worktree() {
-            Some(path) => Ok(path.to_path_buf()),
+            Some(path) => Ok(path.clone()),
             None => checked_out(),
         }
     }
@@ -500,7 +502,7 @@ pub struct Session {
     /// What the session works on.
     pub scope: Scope,
     /// The folder the agent runs in.
-    pub cwd: PathBuf,
+    pub cwd: MachinePath,
     /// Display title: `untitled` until the agent titles the session, or the title the user
     /// or an orchestrator gave it or an agent renamed it to.
     pub title: String,
@@ -572,7 +574,7 @@ pub struct Session {
     /// when that differs from `cwd`; the Git card counts both as the session's folder, also
     /// while it is archived or before git is read after a restart. `None` while no reading
     /// found another one.
-    pub resolved_cwd: Option<PathBuf>,
+    pub resolved_cwd: Option<MachinePath>,
     /// What the session's history holds, kept so that it is known without reading the
     /// history. `None` for a session saved without it, by v0.4.0 or before it was kept; the
     /// store fills it in from the history when it loads the session, and leaves it `None`
@@ -606,7 +608,8 @@ pub struct ReportedWorkspace {
     /// The branch made or switched to.
     pub branch: String,
     /// The worktree the agent added, as git resolves its path; `None` when it reported none.
-    pub worktree: Option<PathBuf>,
+    #[serde(default, with = "stored::option")]
+    pub worktree: Option<MachinePath>,
     /// When it was reported, in seconds since the Unix epoch.
     pub at: u64,
 }
@@ -749,7 +752,7 @@ pub(crate) struct SessionStart {
     /// What it works on.
     pub(crate) scope: Scope,
     /// The folder its agent runs in.
-    pub(crate) cwd: PathBuf,
+    pub(crate) cwd: MachinePath,
     /// Its title.
     pub(crate) title: String,
     /// Plain, an orchestrator or a child.
@@ -779,7 +782,8 @@ struct SessionWire {
     id: SessionId,
     project: ProjectId,
     scope: Scope,
-    cwd: PathBuf,
+    #[serde(with = "stored")]
+    cwd: MachinePath,
     title: String,
     backend_session: Option<BackendSessionId>,
     #[serde(default = "BackendId::unset")]
@@ -821,8 +825,12 @@ struct SessionWire {
     wait_reported: Option<WaitMark>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     seen_branch: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    resolved_cwd: Option<PathBuf>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "stored::option"
+    )]
+    resolved_cwd: Option<MachinePath>,
     #[serde(default)]
     role: Option<Role>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1028,11 +1036,10 @@ mod tests {
         clippy::indexing_slicing
     )]
 
-    use std::path::PathBuf;
-
     use super::*;
     use crate::drawing::ToShow;
     use crate::ids::{BackendId, ProjectId, SessionId};
+    use crate::testing::at;
     use crate::workflow::superpowers_v7::{Event, PLAN};
     use crate::workflow::{self, GateKind, WorkflowEvent};
 
@@ -1144,9 +1151,46 @@ mod tests {
         ReportedWorkspace {
             repository: RepositoryId::try_from(repository).unwrap(),
             branch: "feat/x".into(),
-            worktree: worktree.map(PathBuf::from),
+            worktree: worktree.map(MachinePath::local),
             at,
         }
+    }
+
+    /// A session in a worktree as Partitur stored it before its paths named a machine.
+    const STORED_SESSION: &str = r#"{"id":"6f1c1d8e-2b4a-4c3e-9f5d-1a2b3c4d5e6f","project":"0d9e8f7a-6b5c-4d3e-8f2a-1b0c9d8e7f6a","scope":"Project","cwd":"/w/shop-wt/x","title":"t","backend_session":null,"backend":"claude","model":null,"effort":null,"status":"Idle","parent":null,"auto_allow":false,"instructions_injected":false,"created_at":1,"orchestrator":false,"archived":null,"workspace":{"Worktree":{"branch":"x","base":"main","fetched":true,"path":"/w/shop-wt/x"}},"child_defaults":null,"first_prompt":"","skill":null,"title_source":"Derived","last_activity":0,"children":"Folded","resolved_cwd":"/data/shop-wt/x","role":"Plain","reported":[{"repository":"api","branch":"feat/x","worktree":"/w/api-wt/y","at":7},{"repository":"web","branch":"feat/x","worktree":null,"at":8}]}"#;
+
+    #[test]
+    fn a_stored_session_keeps_its_bytes() {
+        let session: Session = serde_json::from_str(STORED_SESSION).unwrap();
+
+        assert_eq!(session.cwd, at("/w/shop-wt/x"));
+        assert_eq!(session.resolved_cwd, Some(at("/data/shop-wt/x")));
+        assert_eq!(session.workspace.worktree(), Some(&at("/w/shop-wt/x")));
+        assert_eq!(session.reported[0].worktree, Some(at("/w/api-wt/y")));
+        assert_eq!(session.reported[1].worktree, None);
+        assert_eq!(serde_json::to_string(&session).unwrap(), STORED_SESSION);
+    }
+
+    #[test]
+    fn the_stored_worktree_choices_keep_their_bytes() {
+        for stored in [
+            r#"{"WorktreeOnExisting":{"branch":"x","path":"/w/x"}}"#,
+            r#"{"ExistingWorktree":{"branch":"x","path":"/w/x"}}"#,
+        ] {
+            let workspace: Workspace = serde_json::from_str(stored).unwrap();
+
+            assert_eq!(workspace.worktree(), Some(&at("/w/x")), "{stored}");
+            assert_eq!(serde_json::to_string(&workspace).unwrap(), stored);
+        }
+    }
+
+    #[test]
+    fn a_stored_report_without_a_worktree_field_loads_without_one() {
+        let stored = r#"{"repository":"api","branch":"feat/x","at":7}"#;
+
+        let reported: ReportedWorkspace = serde_json::from_str(stored).unwrap();
+
+        assert_eq!(reported, report("api", None, 7));
     }
 
     #[test]
@@ -1502,7 +1546,7 @@ mod tests {
         id: SessionId,
         project: ProjectId,
         scope: Scope,
-        cwd: PathBuf,
+        cwd: std::path::PathBuf,
         title: String,
         backend_session: Option<BackendSessionId>,
         #[serde(default = "BackendId::unset")]
@@ -1545,7 +1589,7 @@ mod tests {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seen_branch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        resolved_cwd: Option<PathBuf>,
+        resolved_cwd: Option<std::path::PathBuf>,
     }
 
     #[test]
@@ -1686,7 +1730,7 @@ mod tests {
             branch: "feat/x".into(),
             base: "main".into(),
             fetched: true,
-            path: PathBuf::from("/work/api-wt/feat/x"),
+            path: at("/work/api-wt/feat/x"),
         };
         let defaults = Some(BranchChoice {
             mode: BranchMode::NewBranch,
@@ -1713,7 +1757,7 @@ mod tests {
             branch: "feat/y".into(),
             base: "main".into(),
             fetched: true,
-            path: PathBuf::from("/wt"),
+            path: at("/wt"),
         };
 
         assert_eq!(Workspace::CheckedOut.mode(), BranchMode::CheckedOut);
@@ -1769,7 +1813,7 @@ mod tests {
                 branch: "x".into(),
                 base: "main".into(),
                 fetched: false,
-                path: PathBuf::from("/wt/x"),
+                path: at("/wt/x"),
             }
         );
 
@@ -1783,7 +1827,7 @@ mod tests {
         let new_branch = child(r#","mode":"NewBranch","branch":"feat/x","cwd":"/p/api""#);
         assert_eq!(new_branch.mode, BranchMode::NewBranch);
         assert_eq!(new_branch.branch.as_deref(), Some("feat/x"));
-        assert_eq!(new_branch.cwd, PathBuf::from("/p/api"));
+        assert_eq!(new_branch.cwd, std::path::Path::new("/p/api"));
         assert_eq!(child("").mode, BranchMode::CheckedOut);
     }
 
@@ -1805,11 +1849,11 @@ mod tests {
             },
             Workspace::WorktreeOnExisting {
                 branch: "feat/x".into(),
-                path: PathBuf::from("/wt/x"),
+                path: at("/wt/x"),
             },
             Workspace::ExistingWorktree {
                 branch: "feat/x".into(),
-                path: PathBuf::from("/wt/x"),
+                path: at("/wt/x"),
             },
         ] {
             let json = serde_json::to_string(&workspace).unwrap();
@@ -1925,15 +1969,15 @@ mod tests {
 
     #[test]
     fn workspaces_say_what_they_made() {
-        let path = PathBuf::from("/wt/x");
+        let path = at("/wt/x");
         let on_existing = Workspace::WorktreeOnExisting {
             branch: "feat/x".into(),
             path: path.clone(),
         };
-        assert_eq!(on_existing.made_worktree(), Some(path.as_path()));
+        assert_eq!(on_existing.made_worktree(), Some(&path));
         assert_eq!(on_existing.made_branch(), None);
         assert_eq!(on_existing.branch(), Some("feat/x"));
-        assert_eq!(on_existing.worktree(), Some(path.as_path()));
+        assert_eq!(on_existing.worktree(), Some(&path));
         assert_eq!(on_existing.mode(), BranchMode::ExistingWorktree);
         assert_eq!(on_existing.base(), None);
         assert_eq!(on_existing.fetched(), None);
@@ -1945,7 +1989,7 @@ mod tests {
         assert_eq!(reused.made_worktree(), None);
         assert_eq!(reused.made_branch(), None);
         assert_eq!(reused.branch(), Some("feat/x"));
-        assert_eq!(reused.worktree(), Some(path.as_path()));
+        assert_eq!(reused.worktree(), Some(&path));
         assert_eq!(reused.mode(), BranchMode::ExistingWorktree);
         assert_eq!(reused.base(), None);
         assert_eq!(reused.fetched(), None);
@@ -1967,9 +2011,9 @@ mod tests {
             fetched: true,
             path: path.clone(),
         };
-        assert_eq!(worktree.made_worktree(), Some(path.as_path()));
+        assert_eq!(worktree.made_worktree(), Some(&path));
         assert_eq!(worktree.made_branch(), Some("feat/y"));
-        assert_eq!(worktree.worktree(), Some(path.as_path()));
+        assert_eq!(worktree.worktree(), Some(&path));
 
         let new_branch = Workspace::NewBranch {
             branch: "feat/z".into(),
@@ -1994,7 +2038,7 @@ mod tests {
             id: SessionId::new(),
             project: ProjectId::new(),
             scope: Scope::Project,
-            cwd: PathBuf::from("/work"),
+            cwd: at("/work"),
             title: "t".into(),
             backend_session: None,
             backend: BackendId::trusted("claude"),
@@ -2053,7 +2097,7 @@ mod tests {
             id: SessionId::new(),
             project: ProjectId::new(),
             scope: Scope::Repository(RepositoryId::try_from("api").unwrap()),
-            cwd: PathBuf::from("/work/api"),
+            cwd: at("/work/api"),
             title: "API endpoint".into(),
             role: Role::Child {
                 parent: parent.clone(),
@@ -2080,7 +2124,7 @@ mod tests {
                 id: start.id,
                 project: start.project,
                 scope: start.scope,
-                cwd: PathBuf::from("/work/api"),
+                cwd: at("/work/api"),
                 title: "API endpoint".into(),
                 backend_session: None,
                 backend: BackendId::trusted("codex"),
@@ -2122,13 +2166,13 @@ mod tests {
     fn a_session_in_a_worktree_works_there_and_reads_no_other_folder() {
         let worktree = Workspace::ExistingWorktree {
             branch: "feat/x".into(),
-            path: PathBuf::from("/work/api-x"),
+            path: at("/work/api-x"),
         };
 
-        let folder: Result<PathBuf, &str> =
+        let folder: Result<MachinePath, &str> =
             worktree.folder(|| panic!("the checked-out folder is not read"));
 
-        assert_eq!(folder, Ok(PathBuf::from("/work/api-x")));
+        assert_eq!(folder, Ok(at("/work/api-x")));
     }
 
     #[test]
@@ -2140,11 +2184,11 @@ mod tests {
         };
 
         assert_eq!(
-            branch.folder(|| Ok::<_, &str>(PathBuf::from("/work/api"))),
-            Ok(PathBuf::from("/work/api"))
+            branch.folder(|| Ok::<_, &str>(at("/work/api"))),
+            Ok(at("/work/api"))
         );
         assert_eq!(
-            Workspace::CheckedOut.folder(|| Err::<PathBuf, _>("unknown repository")),
+            Workspace::CheckedOut.folder(|| Err::<MachinePath, _>("unknown repository")),
             Err("unknown repository")
         );
     }

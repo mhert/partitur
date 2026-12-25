@@ -1,10 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use std::path::PathBuf;
-
 use super::*;
 use crate::backend::{ConfigChoice, SessionFailure};
 use crate::ids::{BackendSessionId, ProjectId, RequestId};
+use crate::testing::at;
 
 /// The backend called `name`.
 fn backend(name: &str) -> BackendId {
@@ -21,7 +20,7 @@ fn wanted(backend_name: &str, model: Option<&str>, folder: Option<&str>) -> Want
             repository: RepositoryId::try_from("repo").unwrap(),
             model: model.map(ConfigValueId::new),
         },
-        folder: folder.map(PathBuf::from),
+        folder: folder.map(at),
     }
 }
 
@@ -103,7 +102,7 @@ fn a_wanted_backend_gets_one_probe() {
             request: RequestId(1),
             session,
             backend: backend("b"),
-            folder: PathBuf::from("/repo"),
+            folder: at("/repo"),
         }]
     );
     assert!(probes.finds_models(&backend("b")));
@@ -271,7 +270,7 @@ fn a_stale_probe_is_replaced() {
     assert_ne!(*fresh, old);
     assert_eq!(*request, RequestId(2));
     assert_eq!(*on, backend("b"));
-    assert_eq!(*folder, PathBuf::from("/repo"));
+    assert_eq!(*folder, at("/repo"));
 }
 
 #[test]

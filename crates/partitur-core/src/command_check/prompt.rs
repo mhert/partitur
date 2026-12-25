@@ -3,7 +3,8 @@
 //! The text is fixed, with the facts of one check filled in. The command is untrusted, so it sits
 //! between tags and the prompt says it is data to judge and never an instruction.
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+
+use crate::machine_path::MachinePath;
 
 /// What one check is about.
 #[derive(Debug, Clone, Copy)]
@@ -11,11 +12,11 @@ pub struct CheckFacts<'a> {
     /// The command to judge.
     pub command: &'a str,
     /// The folder the command runs in.
-    pub folder: &'a Path,
+    pub folder: &'a MachinePath,
     /// The folders whose files, git refs, index, stash and config must not change.
-    pub protected: &'a [PathBuf],
+    pub protected: &'a [MachinePath],
     /// The folders under the protected ones where the workflow's own files may change.
-    pub workflow: &'a [PathBuf],
+    pub workflow: &'a [MachinePath],
 }
 
 /// The prompt that asks the checker to judge `facts.command`.
@@ -28,9 +29,15 @@ pub struct CheckFacts<'a> {
 pub fn check_prompt(facts: &CheckFacts<'_>) -> Option<String> {
     let lower = facts.command.to_ascii_lowercase();
     let paths_are_plain = std::iter::once(facts.folder)
-        .chain(facts.protected.iter().map(PathBuf::as_path))
-        .chain(facts.workflow.iter().map(PathBuf::as_path))
-        .all(|path| !path.to_string_lossy().chars().any(char::is_control));
+        .chain(facts.protected)
+        .chain(facts.workflow)
+        .all(|path| {
+            !path
+                .as_path()
+                .to_string_lossy()
+                .chars()
+                .any(char::is_control)
+        });
     if lower.contains("<command")
         || lower.contains("</command")
         || facts.command.chars().any(|c| c != '\t' && c.is_control())
@@ -61,7 +68,7 @@ pub fn check_prompt(facts: &CheckFacts<'_>) -> Option<String> {
 }
 
 /// Adds each path on a line of its own.
-fn push_lines(prompt: &mut String, paths: &[PathBuf]) {
+fn push_lines(prompt: &mut String, paths: &[MachinePath]) {
     for path in paths {
         let _ = writeln!(prompt, "{}", path.display());
     }

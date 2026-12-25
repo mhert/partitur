@@ -37,7 +37,6 @@
 //! session's folder to, and [`remember_into`], the first branch it saw.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 
 use crate::archive::Archived;
 use crate::child_settings::ChildSettings;
@@ -45,6 +44,7 @@ use crate::drawing::ShownMark;
 use crate::files::ProjectListing;
 use crate::history_marks::HistoryMarks;
 use crate::ids::{ProjectId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::project::{Project, rescan};
 use crate::record::TranscriptRecord;
 use crate::session::{Session, Workspace};
@@ -226,7 +226,7 @@ impl Sessions {
 
     /// The worktrees of the sessions whose parent is `parent`, in the order they were added; a
     /// child that works in no worktree of its own has none.
-    pub(super) fn child_worktrees(&self, parent: &SessionId) -> Vec<&Path> {
+    pub(super) fn child_worktrees(&self, parent: &SessionId) -> Vec<&MachinePath> {
         self.children(parent)
             .filter_map(|child| child.workspace.worktree())
             .collect()
@@ -489,7 +489,7 @@ impl Sessions {
 
 /// Records `top` as the folder `session` resolves to, unless it is the session's own folder,
 /// which leaves none recorded; returns whether that changed what was recorded.
-pub(super) fn resolve_into(session: &mut Session, top: PathBuf) -> bool {
+pub(super) fn resolve_into(session: &mut Session, top: MachinePath) -> bool {
     let resolved = (top != session.cwd).then_some(top);
     let changed = session.resolved_cwd != resolved;
     session.resolved_cwd = resolved;

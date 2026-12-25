@@ -1,7 +1,7 @@
 //! Opening a folder as a project, in the background.
 //!
 //! Opening a folder asks the files port to scan it and to resolve the folder of every project
-//! already known, and returns at once. Until the project is ready the tree shows the folder as
+//! already known on the same machine, and returns at once. Until the project is ready the tree shows the folder as
 //! opening, by its name. A folder picked again while it is being opened asks nothing more.
 //!
 //! When the scan arrives, a project whose folder is the scanned one, as stored or as resolved,
@@ -16,8 +16,6 @@
 //! returns what the opening found: a known project to reopen with the scan, or a new project to
 //! add with its settings; the router changes the project list and saves it.
 
-use std::path::{Path, PathBuf};
-
 use super::FilesAnswers;
 use super::files_ask::FilesAsk;
 use super::ids::{FilesOwner, Ids};
@@ -25,6 +23,7 @@ use crate::files::{
     FilesAnswer, FilesError, FilesQuery, FilesRequestId, ProjectListing, ResolvedPath,
 };
 use crate::ids::ProjectId;
+use crate::machine_path::MachinePath;
 use crate::project::{Project, discover_project_as, display_name};
 use crate::settings::ProjectSettings;
 use crate::view_model::OpeningNode;
@@ -35,7 +34,7 @@ struct Opening {
     /// The request in flight.
     request: FilesRequestId,
     /// The folder as it was picked.
-    folder: PathBuf,
+    folder: MachinePath,
     /// What the request asked for.
     stage: Stage,
 }
@@ -43,7 +42,8 @@ struct Opening {
 /// What the request of an [`Opening`] asked for.
 #[derive(Debug)]
 enum Stage {
-    /// The folder is being scanned, and the folders of these projects resolved, in order.
+    /// The folder is being scanned, and the folders of these projects, the known ones of its
+    /// machine, resolved, in order.
     Scanning { known: Vec<ProjectId> },
     /// The new project was found and its settings are being read.
     Reading { project: Project },
@@ -87,35 +87,32 @@ pub(super) struct Openings {
 
 impl Openings {
     /// Starts opening the folder `root` as a project, `projects` being the ones known. Returns
-    /// the request that scans the folder and resolves the folder of each project, under the
-    /// next files id drawn for the openings, or `None`, drawing no id, when the folder is
+    /// the request that scans the folder and resolves the folder of each project on the same
+    /// machine, under the next files id drawn for the openings, or `None`, drawing no id, when the folder is
     /// being opened already.
     pub(super) fn open(
         &mut self,
-        root: &Path,
+        root: &MachinePath,
         projects: &[Project],
         ids: &mut Ids,
     ) -> Option<FilesAsk> {
-        if self.openings.iter().any(|opening| opening.folder == root) {
+        if self.openings.iter().any(|opening| opening.folder == *root) {
             return None;
         }
-        let known = projects.iter().map(|project| project.id.clone()).collect();
-        let roots = projects
+        let (known, roots) = projects
             .iter()
-            .map(|project| project.root.clone())
-            .collect();
+            .filter(|project| project.root.machine() == root.machine())
+            .map(|project| (project.id.clone(), project.root.clone()))
+            .unzip();
         let request = ids.files(FilesOwner::Opening);
         self.openings.push(Opening {
             request,
-            folder: root.to_path_buf(),
+            folder: root.clone(),
             stage: Stage::Scanning { known },
         });
         Some(FilesAsk {
             request,
-            queries: vec![
-                FilesQuery::Scan(root.to_path_buf()),
-                FilesQuery::Resolve(roots),
-            ],
+            queries: vec![FilesQuery::Scan(root.clone()), FilesQuery::Resolve(roots)],
         })
     }
 
@@ -182,7 +179,7 @@ impl Openings {
     /// settings of the new one.
     fn scanned(
         &mut self,
-        folder: PathBuf,
+        folder: MachinePath,
         known: &[ProjectId],
         resolved: &[ResolvedPath],
         listing: ProjectListing,

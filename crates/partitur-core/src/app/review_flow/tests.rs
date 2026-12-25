@@ -6,7 +6,7 @@
     clippy::indexing_slicing
 )]
 
-use std::path::PathBuf;
+use crate::testing::at;
 use std::sync::Arc;
 
 use super::*;
@@ -29,7 +29,7 @@ const FOLDER: &str = "/work/shop/api";
 fn session(mode: ReviewMode, start: Option<&str>) -> Session {
     let project = Project {
         id: ProjectId::new(),
-        root: PathBuf::from("/work/shop"),
+        root: at("/work/shop"),
         name: "shop".into(),
         repositories: Vec::new(),
         instruction_files: Vec::new(),
@@ -37,7 +37,7 @@ fn session(mode: ReviewMode, start: Option<&str>) -> Session {
         fold: Fold::Open,
     };
     Session {
-        cwd: PathBuf::from(FOLDER),
+        cwd: at(FOLDER),
         review: mode,
         review_state: start.map(|sha| ReviewState::started(sha.to_owned())),
         ..stored_session(&project, "reviewed", 1)
@@ -72,7 +72,7 @@ fn no_merge_base() -> Result<GitAnswer, GitError> {
 /// The query for the merge base of `start` with the head of [`FOLDER`].
 fn merge_base_with(start: &str) -> GitQuery {
     GitQuery::MergeBase {
-        folder: PathBuf::from(FOLDER),
+        folder: at(FOLDER),
         a: start.to_owned(),
         b: "HEAD".to_owned(),
     }
@@ -159,7 +159,7 @@ mod start {
             ask,
             Some(GitAsk {
                 request: GitRequestId(1),
-                queries: vec![GitQuery::Head(PathBuf::from(FOLDER))],
+                queries: vec![GitQuery::Head(at(FOLDER))],
             })
         );
         assert_eq!(ids.git_owner(GitRequestId(1)), Some(GitOwner::StartCommit));
@@ -286,7 +286,7 @@ mod request {
         let Requested::Ask(ask) = requested else {
             panic!("expected a request to git");
         };
-        let folder = PathBuf::from(FOLDER);
+        let folder = at(FOLDER);
         assert_eq!(
             ask,
             GitAsk {

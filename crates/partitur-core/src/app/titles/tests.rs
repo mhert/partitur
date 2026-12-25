@@ -2,12 +2,13 @@
 
 use super::*;
 use crate::app::test_support::{project_dir, stored_session};
+use crate::testing::at;
 use crate::testing::discovered;
 
 /// A child titled "Auth" whose title came from `source`.
 fn child(source: TitleSource) -> Session {
     let dir = project_dir(&[]);
-    let mut child = stored_session(&discovered(dir.path()), "Auth", 1);
+    let mut child = stored_session(&discovered(&at(dir.path())), "Auth", 1);
     child.title_source = source;
     child
 }

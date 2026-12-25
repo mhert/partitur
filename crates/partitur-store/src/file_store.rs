@@ -108,16 +108,14 @@ impl FileStore {
     /// # Examples
     ///
     /// ```
-    /// use std::path::PathBuf;
-    ///
-    /// use partitur_core::{Project, ProjectId, Store};
+    /// use partitur_core::{MachinePath, Project, ProjectId, Store};
     /// use partitur_store::{FileStore, StatePaths};
     ///
     /// let dir = tempfile::tempdir()?;
     /// let store = FileStore::new(StatePaths::under(dir.path()));
     /// let project = Project {
     ///     id: ProjectId::new(),
-    ///     root: PathBuf::from("/work/shop"),
+    ///     root: MachinePath::local("/work/shop"),
     ///     name: "shop".into(),
     ///     repositories: Vec::new(),
     ///     instruction_files: Vec::new(),
@@ -688,6 +686,7 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use partitur_core::testing::at;
     use std::fs;
     use std::path::Path;
 
@@ -824,11 +823,11 @@ mod tests {
     fn project(name: &str) -> Project {
         Project {
             id: ProjectId::new(),
-            root: PathBuf::from("/work").join(name),
+            root: at(PathBuf::from("/work").join(name)),
             name: name.into(),
             repositories: vec![partitur_core::Repository {
                 id: partitur_core::RepositoryId::try_from("api").unwrap(),
-                path: PathBuf::from("/work/api"),
+                path: at("/work/api"),
                 name: "api".into(),
                 instruction_files: vec!["AGENTS.md".into(), "CLAUDE.md".into()],
                 is_root: false,
@@ -844,7 +843,7 @@ mod tests {
             id: SessionId::new(),
             project: project.clone(),
             scope: Scope::Project,
-            cwd: PathBuf::from("/work"),
+            cwd: at("/work"),
             title: title.into(),
             backend_session: None,
             backend: BackendId::try_from("claude").unwrap(),
@@ -1176,7 +1175,7 @@ mod tests {
         assert_eq!(projects.len(), 1);
         let project = projects.first().unwrap();
         assert_eq!(project.name, "shop");
-        assert_eq!(project.root, PathBuf::from("/work/shop"));
+        assert_eq!(project.root, at("/work/shop"));
         assert_eq!(project.repositories.len(), 1);
         assert_eq!(project.instruction_files, ["AGENTS.md", "CLAUDE.md"]);
         assert_eq!(
@@ -1198,7 +1197,7 @@ mod tests {
         assert_eq!(read.len(), 2);
         for (read, saved) in read.iter().zip(&projects) {
             assert_eq!(read.id, saved.id.to_string());
-            assert_eq!(read.root, saved.root);
+            assert_eq!(at(&read.root), saved.root);
             assert_eq!(read.name, saved.name);
             assert_eq!(read.repositories.len(), saved.repositories.len());
             assert!(read.has_global_instructions && read.has_global_claude_md);

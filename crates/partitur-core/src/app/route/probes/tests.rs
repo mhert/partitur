@@ -6,8 +6,8 @@
     clippy::indexing_slicing
 )]
 
-use std::path::PathBuf;
-
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 use tempfile::TempDir;
 
 use crate::app::AppError;
@@ -43,7 +43,7 @@ fn proposer(models: Option<&[&str]>) -> (TempDir, Fixture, SessionId) {
         command: "agent-claude-main".into(),
     }];
     let mut fixture = fixture_on(store, backends, backend_id("claude-main"));
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = attached_session(&mut fixture, &project, Scope::Project);
     (dir, fixture, session)
 }
@@ -100,7 +100,7 @@ fn rows(
 }
 
 /// The `new_session` calls the backend received: session, backend, folder and role.
-fn creates(fixture: &Fixture) -> Vec<(RequestId, SessionId, String, PathBuf, ToolRole)> {
+fn creates(fixture: &Fixture) -> Vec<(RequestId, SessionId, String, MachinePath, ToolRole)> {
     fixture
         .backend
         .calls()
@@ -257,7 +257,7 @@ fn one_probe_per_backend() {
     assert_eq!(started.len(), 1);
     let (_, _, backend, cwd, role) = &started[0];
     assert_eq!(backend, "claude-main");
-    assert_eq!(*cwd, dir.path().join("api"));
+    assert_eq!(*cwd, at(dir.path().join("api")));
     assert_eq!(*role, ToolRole::Plain);
 }
 
@@ -717,7 +717,7 @@ fn a_want_whose_folder_is_unknown_starts_no_probe() {
 
     rows(&mut fixture, &session, &[("nowhere", None), ("web", None)]).unwrap();
     let (.., cwd, _) = creates(&fixture).pop().unwrap();
-    assert!(cwd.ends_with("web"));
+    assert!(cwd.as_path().ends_with("web"));
 }
 
 #[test]
@@ -961,7 +961,7 @@ fn a_probes_answer_asks_at_once() {
 /// Two proposers whose cards check a row in `api` and one in `web` while the cache knows
 /// the lists, shown in the order `shown`; once the lists expire, the folder of the one probe
 /// that starts.
-fn folder_after_showing(shown: [usize; 2]) -> (TempDir, PathBuf) {
+fn folder_after_showing(shown: [usize; 2]) -> (TempDir, MachinePath) {
     let (dir, mut fixture, first) = proposer(None);
     let project = fixture.app.session(&first).unwrap().project.clone();
     let second = attached_session(&mut fixture, &project, Scope::Project);
@@ -988,10 +988,10 @@ fn folder_after_showing(shown: [usize; 2]) -> (TempDir, PathBuf) {
 #[test]
 fn the_shown_sessions_rows_pick_the_folder() {
     let (dir, cwd) = folder_after_showing([1, 0]);
-    assert_eq!(cwd, dir.path().join("api"));
+    assert_eq!(cwd, at(dir.path().join("api")));
 
     let (dir, cwd) = folder_after_showing([0, 1]);
-    assert_eq!(cwd, dir.path().join("web"));
+    assert_eq!(cwd, at(dir.path().join("web")));
 }
 
 #[test]
@@ -1042,7 +1042,7 @@ fn the_shown_sessions_older_proposal_picks_the_folder() {
 
     let started = creates(&fixture).split_off(before);
     assert_eq!(started.len(), 1);
-    assert_eq!(started[0].3, api);
+    assert_eq!(started[0].3, at(api));
 }
 
 /// A proposer with two undecided proposals, `older` in `api` and `newer` in `web`, whose cards
@@ -1093,7 +1093,7 @@ fn proposer_with_two_cards() -> (TempDir, Fixture, SessionId, SessionId) {
 
 /// The folder of the one probe that starts when `other`, an unrelated session of the project,
 /// sends an event and the probes are synced.
-fn folder_of_the_probe_started_by(fixture: &mut Fixture, other: &SessionId) -> PathBuf {
+fn folder_of_the_probe_started_by(fixture: &mut Fixture, other: &SessionId) -> MachinePath {
     fixture.clock.advance(CACHE_TTL + 1);
     let before = creates(fixture).len();
     send(fixture, other, AgentUpdate::Notice("anything".into()));
@@ -1108,7 +1108,7 @@ fn the_shown_sessions_proposals_are_ordered_as_its_loaded_transcript_has_them() 
 
     let folder = folder_of_the_probe_started_by(&mut fixture, &other);
 
-    assert_eq!(folder, dir.path().join("api"));
+    assert_eq!(folder, at(dir.path().join("api")));
 }
 
 #[test]
@@ -1120,7 +1120,7 @@ fn while_the_shown_transcript_loads_its_proposals_are_ordered_by_their_ids() {
 
     let folder = folder_of_the_probe_started_by(&mut fixture, &other);
 
-    assert_eq!(folder, dir.path().join("web"));
+    assert_eq!(folder, at(dir.path().join("web")));
     let errors = crate::testing::apply_store(&mut fixture.app, &fixture.store);
     assert!(errors.is_empty(), "{errors:?}");
 }
@@ -1137,5 +1137,5 @@ fn after_a_failed_load_the_shown_sessions_proposals_are_ordered_by_their_ids() {
 
     let folder = folder_of_the_probe_started_by(&mut fixture, &other);
 
-    assert_eq!(folder, dir.path().join("web"));
+    assert_eq!(folder, at(dir.path().join("web")));
 }

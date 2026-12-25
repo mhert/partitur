@@ -12,6 +12,7 @@
     clippy::indexing_slicing
 )]
 
+use partitur_core::testing::at;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -76,7 +77,7 @@ impl OnDisk {
     }
 
     fn open(&mut self, root: &Path) -> ProjectId {
-        self.app.open_project(root);
+        self.app.open_project(&at(root));
         let mut project = None;
         self.until(|_, opened| {
             project = project.take().or(opened);

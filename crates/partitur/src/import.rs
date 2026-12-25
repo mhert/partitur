@@ -411,6 +411,7 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use partitur_core::testing::at;
     use partitur_core::{RepositoryId, Scope};
 
     use super::git::tests::init_repo;
@@ -638,7 +639,7 @@ mod tests {
         let store = setup.store();
         let projects = store.load_projects().unwrap();
         assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].root, repo);
+        assert_eq!(projects[0].root, at(repo));
         let sessions = store.load_sessions(projects[0].id.clone()).unwrap();
         assert_eq!(sessions.len(), 1);
         let session = &sessions[0];

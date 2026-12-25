@@ -13,13 +13,14 @@ use crate::backend::{AgentUpdate, ToolKind, ToolStatus};
 use crate::ids::{ProjectId, SessionId, ToolCallId};
 use crate::session::Scope;
 use crate::testing::MemoryStore;
+use crate::testing::at;
 
 /// An open project with two attached sessions, `a` and `b`, and `a` selected.
 fn two_sessions(
     mut fixture: Fixture,
 ) -> (tempfile::TempDir, Fixture, ProjectId, SessionId, SessionId) {
     let dir = project_dir(&["api"]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let a = attached_session(&mut fixture, &project, Scope::Project);
     let b = attached_session(&mut fixture, &project, Scope::Project);
     select(&mut fixture.app, &fixture.store, a.clone());

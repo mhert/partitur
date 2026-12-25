@@ -5,6 +5,7 @@
     clippy::indexing_slicing
 )]
 
+use partitur_core::testing::at;
 use std::fs;
 
 use crate::test_support::simulator;
@@ -345,7 +346,7 @@ fn picking_a_repo_makes_a_repository_session() {
 
     let calls = fixture.backend.calls();
     let (_, session, cwd) = calls.last().and_then(Call::as_new_session).unwrap();
-    assert_eq!(cwd, api(&fixture));
+    assert_eq!(cwd, &at(api(&fixture)));
     assert_eq!(fixture.state.app.current_session().as_ref(), Some(session));
     assert_eq!(
         fixture.state.app.tree().projects[0].sessions[0].scope_label,
@@ -462,7 +463,7 @@ fn a_folder_around_one_repo_can_pick_it() {
 
     let calls = fixture.backend.calls();
     let (_, _, cwd) = calls.last().and_then(Call::as_new_session).unwrap();
-    assert_eq!(cwd, api(&fixture));
+    assert_eq!(cwd, &at(api(&fixture)));
     assert_eq!(
         fixture.state.app.tree().projects[0].sessions[0].scope_label,
         "api"
@@ -722,7 +723,7 @@ fn worktree_mode_shows_name_base_fetch_and_the_resolved_path() {
         .join("api-wt")
         .join("feat")
         .join("x");
-    let path = home_path::abbreviated(&worktree, std::env::home_dir().as_deref());
+    let path = home_path::abbreviated(&at(&worktree), home_path::home().as_ref());
     let mut ui = simulator(app_view(&fixture.state));
     for label in [
         "name",
@@ -957,7 +958,7 @@ fn the_sheet_stays_disabled_while_creating() {
 #[test]
 fn a_git_failure_on_create_shows_in_the_sheet() {
     let mut fixture = worktree_sheet();
-    fixture.git.fail_next(GitOp::AddWorktree, &api(&fixture));
+    fixture.git.fail_next(GitOp::AddWorktree, api(&fixture));
 
     send(&mut fixture.state, sheet(NewSessionMessage::Create));
     // The press asks whether the worktree's folder exists; the files port answers first.
@@ -1484,7 +1485,7 @@ fn existing_fixture() -> Fixture {
     let path = api(&fixture);
     let mut info = repo_info(&path, "main", &["dev", "feat/x", "main"], &["origin/main"]);
     info.worktrees.push(WorktreeInfo {
-        path: existing_worktree(),
+        path: at(existing_worktree()),
         head: Head::Branch("feat/x".into()),
         prunable: false,
     });
@@ -1544,7 +1545,7 @@ fn picking_worktree_then_existing_shows_the_picker() {
         .labels()
         .map(ToString::to_string)
         .collect();
-    let folder = home_path::abbreviated(&existing_worktree(), std::env::home_dir().as_deref());
+    let folder = home_path::abbreviated(&at(existing_worktree()), home_path::home().as_ref());
     assert_eq!(
         labels,
         [
@@ -1690,7 +1691,7 @@ fn picking_an_existing_branch_with_a_worktree_shows_its_folder() {
         send(&mut fixture.state, message);
     }
 
-    let folder = home_path::abbreviated(&existing_worktree(), std::env::home_dir().as_deref());
+    let folder = home_path::abbreviated(&at(existing_worktree()), home_path::home().as_ref());
     assert!(folder.starts_with('~'), "{folder}");
     let mut ui = simulator(app_view(&fixture.state));
     assert_eq!(shown(&mut ui, "worktree at"), 1);
@@ -1803,7 +1804,7 @@ fn review_row_shows_the_shared_checkout_note() {
     let folder = api(&fixture);
     let note = format!(
         "shares {} with other sessions: their commits and edits count too",
-        crate::home_path::abbreviated(&folder, std::env::home_dir().as_deref())
+        home_path::abbreviated(&at(&folder), home_path::home().as_ref())
     );
     assert_eq!(count(&fixture.state, &note), 1);
 

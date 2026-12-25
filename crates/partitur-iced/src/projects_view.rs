@@ -66,7 +66,6 @@
 
 use iced::widget::Widget as _;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 
 use iced::widget::text::Wrapping;
 use iced::widget::{
@@ -75,8 +74,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Length, Padding, Task};
 use partitur_core::{
-    Cleanup, Fold, OpeningNode, ProjectId, ProjectNode, Scope, SessionId, SessionNode, Status,
-    StepCell, TreeModel, age_label, day_month,
+    Cleanup, Fold, MachinePath, OpeningNode, ProjectId, ProjectNode, Scope, SessionId, SessionNode,
+    Status, StepCell, TreeModel, age_label, day_month,
 };
 
 use crate::app::{self, Message, Neighbour, State, Tab, report};
@@ -245,7 +244,7 @@ pub enum ProjectsMessage {
     /// The user asked to open a project folder; the folder dialog opens.
     OpenFolder,
     /// The folder dialog closed: with the chosen folder, or `None` when it was cancelled.
-    FolderPicked(Option<PathBuf>),
+    FolderPicked(Option<MachinePath>),
     /// The user asked for a new session in a project, for the given scope: the new-session
     /// sheet opens.
     NewSession(ProjectId, Scope),
@@ -307,7 +306,7 @@ pub enum ProjectsMessage {
 /// The element owns what it shows, so it does not borrow `tree`, which the caller builds
 /// afresh for every frame.
 pub fn view<'a>(tree: &TreeModel, state: &'a ProjectsState, now: u64) -> Element<'a, Message> {
-    let home = std::env::home_dir();
+    let home = home_path::home();
     let mut content = Column::<Element<'_, Message>>::new()
         .spacing(PROJECT_GAP)
         .width(Length::Fill.max(CONTENT_WIDTH));
@@ -319,10 +318,10 @@ pub fn view<'a>(tree: &TreeModel, state: &'a ProjectsState, now: u64) -> Element
         );
     }
     for project in &tree.projects {
-        content = content.push(project_section(project, state, home.as_deref(), now));
+        content = content.push(project_section(project, state, home.as_ref(), now));
     }
     for opening in &tree.opening {
-        content = content.push(opening_header(opening, home.as_deref()));
+        content = content.push(opening_header(opening, home.as_ref()));
     }
     content = content.push(open_folder_row());
     // The rows' backgrounds span the frame and every row pads its content by `BLEED`, so the
@@ -528,10 +527,10 @@ fn dispatch(state: &mut State, message: ProjectsMessage) -> Task<Message> {
     Task::none()
 }
 
-/// Lets the user pick a folder in the desktop's folder dialog; `None` when it is cancelled.
-async fn pick_folder() -> Option<PathBuf> {
+/// Lets the user pick a folder of this computer in the desktop's folder dialog; `None` when it is cancelled.
+async fn pick_folder() -> Option<MachinePath> {
     let folder = rfd::AsyncFileDialog::new().pick_folder().await?;
-    Some(folder.path().to_path_buf())
+    Some(MachinePath::local(folder.path()))
 }
 
 /// Switches to the Session tab for the session that just became current, and moves the
@@ -851,7 +850,7 @@ fn step_dot(step: &StepCell, status: Status) -> Ink {
 fn project_section<'a>(
     project: &ProjectNode,
     state: &'a ProjectsState,
-    home: Option<&Path>,
+    home: Option<&MachinePath>,
     now: u64,
 ) -> Element<'a, Message> {
     let hovered = state.hovered_project.as_ref() == Some(&project.id);
@@ -886,7 +885,7 @@ fn project_section<'a>(
 fn project_header<'a>(
     project: &ProjectNode,
     hovered: bool,
-    home: Option<&Path>,
+    home: Option<&MachinePath>,
 ) -> Element<'a, Message> {
     let folder = keep_end(&home_path::abbreviated(&project.root, home), PATH_BUDGET);
     let mut facts = row![
@@ -978,7 +977,7 @@ fn project_header<'a>(
 /// The header of a folder being opened as a project, found by `opening-<folder>`: in a
 /// project header's place, its name and its folder followed by a dim `scanning…`, with
 /// nothing to fold or close yet.
-fn opening_header<'a>(opening: &OpeningNode, home: Option<&Path>) -> Element<'a, Message> {
+fn opening_header<'a>(opening: &OpeningNode, home: Option<&MachinePath>) -> Element<'a, Message> {
     let folder = keep_end(&home_path::abbreviated(&opening.folder, home), PATH_BUDGET);
     let facts = row![
         text(opening.name.clone()).font(theme::UI_SEMIBOLD),

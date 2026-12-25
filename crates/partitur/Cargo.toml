@@ -43,6 +43,7 @@ win32job = "2.1.0"
 winresource = "0.1.34"
 
 [dev-dependencies]
+partitur-core = { workspace = true, features = ["testing"] }
 futures = { workspace = true, features = ["std", "executor"] }
 serde_json.workspace = true
 

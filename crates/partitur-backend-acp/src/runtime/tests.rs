@@ -6,6 +6,8 @@
 )]
 
 use futures::StreamExt;
+use partitur_core::Machine;
+use partitur_core::testing::{at, at_host};
 use partitur_core::{SessionFailure, ToolRole};
 
 use super::*;
@@ -169,7 +171,7 @@ fn commands_after_shutdown_return_unavailable() {
         RequestId(1),
         session.clone(),
         &claude(),
-        cwd,
+        &at(cwd),
         SessionSetup::for_role(ToolRole::Plain),
     ));
     assert_unavailable(&backend.load_session(
@@ -177,7 +179,7 @@ fn commands_after_shutdown_return_unavailable() {
         session.clone(),
         &claude(),
         &BackendSessionId::new("b"),
-        cwd,
+        &at(cwd),
         SessionSetup::for_role(ToolRole::Plain),
     ));
     assert_unavailable(&backend.prompt(session.clone(), vec![PromptContent::Text("hi".into())]));
@@ -237,7 +239,7 @@ fn an_agent_that_cannot_start_fails_the_request() {
             RequestId(1),
             created.clone(),
             &claude(),
-            Path::new("/work"),
+            &at("/work"),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .unwrap();
@@ -247,7 +249,7 @@ fn an_agent_that_cannot_start_fails_the_request() {
             loaded.clone(),
             &claude(),
             &BackendSessionId::new("b-1"),
-            Path::new("/work"),
+            &at("/work"),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .unwrap();
@@ -270,6 +272,49 @@ fn an_agent_that_cannot_start_fails_the_request() {
     assert_eq!(
         backend.prompt(created.clone(), Vec::new()),
         Err(BackendError::UnknownSession(created))
+    );
+    backend.shutdown();
+    assert_eq!(next_event(&mut events), None);
+}
+
+#[test]
+fn a_session_on_another_machine_is_refused() {
+    let (backend, mut events) = AcpBackend::start_deferred(
+        claude_not_on_path,
+        |_: &SessionId, _: ToolRole| ToolEndpoint::default(),
+        (),
+    )
+    .unwrap();
+    let elsewhere = at_host("pc", "/work");
+    let refused = Err(BackendError::WrongMachine(
+        elsewhere.on(&Machine::Local).unwrap_err(),
+    ));
+
+    let created = backend.new_session(
+        RequestId(1),
+        SessionId::new(),
+        &claude(),
+        &elsewhere,
+        SessionSetup::for_role(ToolRole::Plain),
+    );
+    let loaded = backend.load_session(
+        RequestId(2),
+        SessionId::new(),
+        &claude(),
+        &BackendSessionId::new("b-1"),
+        &elsewhere,
+        SessionSetup::for_role(ToolRole::Plain),
+    );
+
+    assert_eq!(created, refused);
+    assert_eq!(loaded, refused);
+    // Neither reached the runtime, which goes on opening the sessions of this computer: the
+    // first event is the local session's.
+    let local = SessionId::new();
+    create(&backend, 3, &local);
+    assert_eq!(
+        next_event(&mut events),
+        Some(failed(3, &local, NOT_ON_PATH))
     );
     backend.shutdown();
     assert_eq!(next_event(&mut events), None);
@@ -1103,7 +1148,7 @@ fn every_session_is_opened_with_the_url_the_lookup_gives_for_its_role() {
             RequestId(1),
             orchestrator.clone(),
             &claude(),
-            cwd,
+            &at(cwd),
             SessionSetup::for_role(ToolRole::Orchestrator),
         )
         .unwrap();
@@ -1114,7 +1159,7 @@ fn every_session_is_opened_with_the_url_the_lookup_gives_for_its_role() {
             plain.clone(),
             &claude(),
             &BackendSessionId::new("b"),
-            cwd,
+            &at(cwd),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .unwrap();
@@ -1124,7 +1169,7 @@ fn every_session_is_opened_with_the_url_the_lookup_gives_for_its_role() {
             RequestId(3),
             child.clone(),
             &claude(),
-            cwd,
+            &at(cwd),
             SessionSetup::for_role(ToolRole::Child),
         )
         .unwrap();
@@ -1172,7 +1217,7 @@ fn create(backend: &AcpBackend, request: u64, session: &SessionId) {
             RequestId(request),
             session.clone(),
             &claude(),
-            Path::new("/work"),
+            &at("/work"),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .unwrap();
@@ -1572,7 +1617,7 @@ fn closing_a_session_forgets_its_token_before_the_close_is_queued() {
             RequestId(1),
             session.clone(),
             &claude(),
-            Path::new("/work"),
+            &at("/work"),
             SessionSetup::for_role(ToolRole::Plain),
         )
         .unwrap();

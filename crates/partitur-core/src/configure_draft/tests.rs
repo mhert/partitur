@@ -17,6 +17,7 @@ use crate::proposal_settings::{Picked, Suggested};
 use crate::review::ReviewMode;
 use crate::session::Scope;
 use crate::testing::MemoryStore;
+use crate::testing::at;
 
 /// An app on `claude-work` and `copilot-private` with an orchestrator and an attached child
 /// of it in `api` on `claude-work`, whose agent reported the models `sonnet` and `opus`, and
@@ -28,7 +29,7 @@ fn with_child() -> (tempfile::TempDir, Fixture, SessionId) {
         work_and_private(),
         backend_id("claude-work"),
     );
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
     let choices = |ids: &[&str]| {

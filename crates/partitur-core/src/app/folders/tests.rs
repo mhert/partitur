@@ -1,23 +1,23 @@
+use crate::testing::at;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::files::ResolvedPath;
 
 /// The answers of a resolve that found `path`.
-fn found(path: &Path) -> Vec<Result<FilesAnswer, FilesError>> {
+fn found(path: &MachinePath) -> Vec<Result<FilesAnswer, FilesError>> {
     vec![Ok(FilesAnswer::Resolved(vec![ResolvedPath {
-        given: path.to_path_buf(),
-        canonical: Some(path.to_path_buf()),
+        given: path.clone(),
+        canonical: Some(path.clone()),
         is_symlink: false,
         present: true,
     }]))]
 }
 
 /// The answers of a resolve that found nothing at `path`.
-fn missing(path: &Path) -> Vec<Result<FilesAnswer, FilesError>> {
+fn missing(path: &MachinePath) -> Vec<Result<FilesAnswer, FilesError>> {
     vec![Ok(FilesAnswer::Resolved(vec![ResolvedPath {
-        given: path.to_path_buf(),
+        given: path.clone(),
         canonical: None,
         is_symlink: false,
         present: false,
@@ -28,15 +28,15 @@ fn missing(path: &Path) -> Vec<Result<FilesAnswer, FilesError>> {
 fn a_folder_is_asked_about_once_at_a_time() {
     let mut folders = Folders::default();
     let mut ids = Ids::new();
-    let path = Path::new("/wt/feat-x");
-    folders.show(Owner::Draft, vec![path.to_path_buf()]);
+    let path = &at("/wt/feat-x");
+    folders.show(Owner::Draft, vec![path.clone()]);
 
     let ask = folders.ask(path, true, &mut ids);
     assert_eq!(
         ask,
         Some(FilesAsk {
             request: FilesRequestId(1),
-            queries: vec![FilesQuery::Resolve(vec![path.to_path_buf()])],
+            queries: vec![FilesQuery::Resolve(vec![path.clone()])],
         })
     );
     assert_eq!(
@@ -55,7 +55,7 @@ fn a_folder_is_asked_about_once_at_a_time() {
 fn asking_now_asks_even_while_an_answer_is_on_its_way() {
     let mut folders = Folders::default();
     let mut ids = Ids::new();
-    let path = Path::new("/wt/feat-x");
+    let path = &at("/wt/feat-x");
 
     let first = folders.ask(path, true, &mut ids).map(|ask| ask.request);
     let now = folders.ask_now(path, &mut ids);
@@ -65,7 +65,7 @@ fn asking_now_asks_even_while_an_answer_is_on_its_way() {
         now,
         FilesAsk {
             request: FilesRequestId(2),
-            queries: vec![FilesQuery::Resolve(vec![path.to_path_buf()])],
+            queries: vec![FilesQuery::Resolve(vec![path.clone()])],
         }
     );
     assert_eq!(
@@ -78,8 +78,8 @@ fn asking_now_asks_even_while_an_answer_is_on_its_way() {
 fn an_answer_says_whether_the_folder_exists() {
     let mut folders = Folders::default();
     let mut ids = Ids::new();
-    let (made, gone) = (Path::new("/wt/made"), Path::new("/wt/gone"));
-    folders.show(Owner::Draft, vec![made.to_path_buf(), gone.to_path_buf()]);
+    let (made, gone) = (&at("/wt/made"), &at("/wt/gone"));
+    folders.show(Owner::Draft, vec![made.clone(), gone.clone()]);
     let asked_made = folders.ask_now(made, &mut ids).request;
     let asked_gone = folders.ask_now(gone, &mut ids).request;
 
@@ -97,8 +97,8 @@ fn an_answer_says_whether_the_folder_exists() {
 fn an_older_answer_arriving_last_does_not_undo_a_newer_one() {
     let mut folders = Folders::default();
     let mut ids = Ids::new();
-    let path = Path::new("/wt/feat-x");
-    folders.show(Owner::Draft, vec![path.to_path_buf()]);
+    let path = &at("/wt/feat-x");
+    folders.show(Owner::Draft, vec![path.clone()]);
     let older = folders.ask_now(path, &mut ids).request;
     let newer = folders.ask_now(path, &mut ids).request;
 
@@ -112,7 +112,7 @@ fn an_older_answer_arriving_last_does_not_undo_a_newer_one() {
 fn answers_about_folders_nothing_shows_are_forgotten() {
     let mut folders = Folders::default();
     let mut ids = Ids::new();
-    let (shown, unshown) = (PathBuf::from("/wt/shown"), PathBuf::from("/wt/unshown"));
+    let (shown, unshown) = (at("/wt/shown"), at("/wt/unshown"));
     folders.show(Owner::Draft, vec![shown.clone()]);
     let asked_shown = folders.ask_now(&shown, &mut ids).request;
     let asked_unshown = folders.ask_now(&unshown, &mut ids).request;
@@ -133,15 +133,9 @@ fn answers_about_folders_nothing_shows_are_forgotten() {
 fn the_proposals_that_show_folders_are_listed() {
     let mut folders = Folders::default();
     let (first, second) = (ProposalId::new(), ProposalId::new());
-    folders.show(Owner::Draft, vec![PathBuf::from("/wt/draft")]);
-    folders.show(
-        Owner::Proposal(first.clone()),
-        vec![PathBuf::from("/wt/first")],
-    );
-    folders.show(
-        Owner::Proposal(second.clone()),
-        vec![PathBuf::from("/wt/second")],
-    );
+    folders.show(Owner::Draft, vec![at("/wt/draft")]);
+    folders.show(Owner::Proposal(first.clone()), vec![at("/wt/first")]);
+    folders.show(Owner::Proposal(second.clone()), vec![at("/wt/second")]);
 
     let listed: HashSet<&ProposalId> = folders.proposals().collect();
     assert_eq!(listed, HashSet::from([&first, &second]));

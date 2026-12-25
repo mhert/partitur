@@ -66,7 +66,6 @@
 //! [`App::sync_settings_rows`]: super::App::sync_settings_rows
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 
 use super::AppError;
 use super::ids::Ids;
@@ -74,6 +73,7 @@ use crate::backend::{AgentUpdate, BackendEvent, ConfigCategory, ConfigChoice, Co
 use crate::ids::{
     BackendId, ConfigId, ConfigValueId, ProjectId, RepositoryId, RequestId, SessionId,
 };
+use crate::machine_path::MachinePath;
 use crate::proposal_settings::{CACHE_TTL, ModelCache};
 
 #[cfg(test)]
@@ -124,7 +124,7 @@ pub(super) struct Wanted {
     /// What wants the lists.
     pub(super) demand: ModelDemand,
     /// The folder of the demand's repository, `None` when it cannot be found.
-    pub(super) folder: Option<PathBuf>,
+    pub(super) folder: Option<MachinePath>,
 }
 
 /// What the probes ask to happen outside them, in the order they return them.
@@ -139,7 +139,7 @@ pub(super) enum ProbeEffect {
         /// The backend the probe runs on.
         backend: BackendId,
         /// The folder the probe runs in.
-        folder: PathBuf,
+        folder: MachinePath,
     },
     /// Switch the probe's model option to `model`.
     SetModel {

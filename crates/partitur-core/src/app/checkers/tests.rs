@@ -3,6 +3,7 @@
 use super::*;
 use crate::backend::{ConfigChoice, ConfigOption, PermissionKind, SessionFailure};
 use crate::ids::{BackendSessionId, PermissionOptionId, ToolCallId};
+use crate::testing::at;
 
 /// The backend called `name`.
 fn backend(name: &str) -> BackendId {
@@ -31,7 +32,7 @@ fn request_on(
         permission: PermissionId(permission),
         backend: backend(backend_name),
         model: model.into(),
-        cwd: PathBuf::from("/work"),
+        cwd: at("/work"),
         prompt: format!("judge {permission}"),
     }
 }
@@ -143,7 +144,7 @@ fn a_check_starts_a_checker_and_prompts_once_it_is_ready() {
             request: RequestId(1),
             session: session.clone(),
             backend: backend("claude"),
-            cwd: PathBuf::from("/work"),
+            cwd: at("/work"),
         }]
     );
     assert!(checkers.is_checker(&session));
@@ -765,7 +766,7 @@ fn the_texts_name_what_failed() {
 fn the_folders_are_the_orchestrators_its_repositories_and_its_childrens_worktrees() {
     let repository = |path: &str| Repository {
         id: crate::ids::RepositoryId::try_from("api").unwrap(),
-        path: PathBuf::from(path),
+        path: at(path),
         name: "api".into(),
         instruction_files: Vec::new(),
         is_root: false,
@@ -773,23 +774,15 @@ fn the_folders_are_the_orchestrators_its_repositories_and_its_childrens_worktree
 
     assert_eq!(
         protected_folders(
-            Path::new("/p"),
+            &at("/p"),
             &[repository("/p/api"), repository("/p/web")],
-            &[Path::new("/wt/a")],
+            &[&at("/wt/a")],
         ),
-        [
-            PathBuf::from("/p"),
-            PathBuf::from("/p/api"),
-            PathBuf::from("/p/web"),
-            PathBuf::from("/wt/a"),
-        ]
+        [at("/p"), at("/p/api"), at("/p/web"), at("/wt/a"),]
     );
     assert_eq!(
-        workflow_folders(Path::new("/p")),
-        [
-            PathBuf::from("/p/docs/superpowers"),
-            PathBuf::from("/p/.superpowers"),
-        ]
+        workflow_folders(&at("/p")),
+        [at("/p/docs/superpowers"), at("/p/.superpowers"),]
     );
 }
 

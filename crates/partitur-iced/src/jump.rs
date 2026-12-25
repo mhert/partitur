@@ -528,6 +528,7 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use partitur_core::testing::at;
     use std::path::PathBuf;
 
     use crate::test_support::simulator;
@@ -587,7 +588,7 @@ mod tests {
             .map(|(name, sessions)| ProjectNode {
                 id: ProjectId::new(),
                 name: name.into(),
-                root: PathBuf::from("/work").join(name),
+                root: at(PathBuf::from("/work").join(name)),
                 instruction_files: Vec::new(),
                 sessions,
                 archived: Vec::new(),

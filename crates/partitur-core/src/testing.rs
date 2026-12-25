@@ -30,7 +30,7 @@
 //! [`at`] and [`at_host`] name a path on this computer and on another machine.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -46,6 +46,7 @@ use crate::ids::{
     BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, PermissionId,
     PermissionOptionId, ProjectId, RequestId, SessionId,
 };
+use crate::machine_path::MachinePath;
 use crate::project::Project;
 use crate::prompt_draft::PromptDraft;
 use crate::record::TranscriptRecord;
@@ -69,7 +70,7 @@ pub use config_file::{ConfigCall, ScriptedConfigFile};
 pub(crate) use files::discovered;
 pub use files::{MemoryFiles, apply_files, open_project};
 pub use notifier::{NotifierCall, RecordingNotifier};
-pub use paths::{at, at_host};
+pub use paths::{TestPath, at, at_host, on_disk};
 pub use project_settings_file::{ProjectSettingsCall, ScriptedProjectSettingsFile};
 pub use search::MemorySearch;
 pub use updates::RecordingUpdates;
@@ -150,7 +151,7 @@ pub enum Call {
         /// The configured backend to run it on.
         backend: BackendId,
         /// The working directory.
-        cwd: PathBuf,
+        cwd: MachinePath,
         /// The tools the session is offered.
         role: ToolRole,
     },
@@ -165,7 +166,7 @@ pub enum Call {
         /// The backend's id of the session to resume.
         backend_session: BackendSessionId,
         /// The working directory.
-        cwd: PathBuf,
+        cwd: MachinePath,
         /// The tools the session is offered.
         role: ToolRole,
     },
@@ -208,7 +209,7 @@ pub enum Call {
 
 impl Call {
     /// The request, session and working directory when this is a [`Call::NewSession`].
-    pub fn as_new_session(&self) -> Option<(RequestId, &SessionId, &Path)> {
+    pub fn as_new_session(&self) -> Option<(RequestId, &SessionId, &MachinePath)> {
         match self {
             Self::NewSession {
                 request,
@@ -303,14 +304,14 @@ impl Backend for RecordingBackend {
         request: RequestId,
         session: SessionId,
         backend: &BackendId,
-        cwd: &Path,
+        cwd: &MachinePath,
         setup: SessionSetup,
     ) -> Result<(), BackendError> {
         let call = Call::NewSession {
             request,
             session: session.clone(),
             backend: backend.clone(),
-            cwd: cwd.to_path_buf(),
+            cwd: cwd.clone(),
             role: setup.role,
         };
         self.record_open(&session, setup, call)
@@ -322,7 +323,7 @@ impl Backend for RecordingBackend {
         session: SessionId,
         backend: &BackendId,
         backend_session: &BackendSessionId,
-        cwd: &Path,
+        cwd: &MachinePath,
         setup: SessionSetup,
     ) -> Result<(), BackendError> {
         let call = Call::LoadSession {
@@ -330,7 +331,7 @@ impl Backend for RecordingBackend {
             session: session.clone(),
             backend: backend.clone(),
             backend_session: backend_session.clone(),
-            cwd: cwd.to_path_buf(),
+            cwd: cwd.clone(),
             role: setup.role,
         };
         self.record_open(&session, setup, call)
@@ -920,17 +921,21 @@ fn simulated_failure(path: String) -> StoreError {
 /// # Examples
 ///
 /// ```
-/// use std::path::Path;
 /// use partitur_core::testing::repo_info;
 ///
-/// let info = repo_info(Path::new("/p/api"), "main", &["main", "dev"], &["origin/main"]);
+/// let info = repo_info("/p/api", "main", &["main", "dev"], &["origin/main"]);
 /// assert_eq!(info.current_branch(), Some("main"));
 /// assert_eq!(info.fetch_remote("main"), Some("origin"));
 /// ```
-pub fn repo_info(path: &Path, current: &str, branches: &[&str], remote: &[&str]) -> RepoInfo {
+pub fn repo_info(
+    path: impl TestPath,
+    current: &str,
+    branches: &[&str],
+    remote: &[&str],
+) -> RepoInfo {
     RepoInfo {
         worktrees: vec![WorktreeInfo {
-            path: path.to_path_buf(),
+            path: path.on_its_machine(),
             head: Head::Branch(current.to_owned()),
             prunable: false,
         }],
@@ -949,18 +954,18 @@ pub fn repo_info(path: &Path, current: &str, branches: &[&str], remote: &[&str])
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GitCall {
     /// [`GitQuery::Inspect`].
-    Inspect(PathBuf),
+    Inspect(MachinePath),
     /// [`GitStep::Fetch`].
     Fetch {
         /// The repository to fetch into.
-        repository: PathBuf,
+        repository: MachinePath,
         /// The remote to fetch.
         remote: String,
     },
     /// [`GitStep::CreateBranch`].
     CreateBranch {
         /// The repository whose main checkout switches.
-        repository: PathBuf,
+        repository: MachinePath,
         /// The new branch.
         branch: String,
         /// What it starts from.
@@ -969,9 +974,9 @@ pub enum GitCall {
     /// [`GitStep::AddWorktree`].
     AddWorktree {
         /// The repository the worktree belongs to.
-        repository: PathBuf,
+        repository: MachinePath,
         /// Where the new worktree goes.
-        path: PathBuf,
+        path: MachinePath,
         /// The new branch checked out in it.
         branch: String,
         /// What it starts from.
@@ -980,54 +985,54 @@ pub enum GitCall {
     /// [`GitStep::CheckoutWorktree`].
     CheckoutWorktree {
         /// The repository the worktree belongs to.
-        repository: PathBuf,
+        repository: MachinePath,
         /// Where the new worktree goes.
-        path: PathBuf,
+        path: MachinePath,
         /// The existing branch checked out in it.
         branch: String,
     },
     /// [`GitStep::RestoreHead`].
     RestoreHead {
         /// The repository whose main checkout switches.
-        repository: PathBuf,
+        repository: MachinePath,
         /// The branch or commit to switch to.
         head: Head,
     },
     /// [`GitStep::RemoveWorktree`].
     RemoveWorktree {
         /// The repository the worktree belongs to.
-        repository: PathBuf,
+        repository: MachinePath,
         /// The worktree to remove.
-        path: PathBuf,
+        path: MachinePath,
     },
     /// [`GitStep::DeleteBranch`].
     DeleteBranch {
         /// The repository the branch lives in.
-        repository: PathBuf,
+        repository: MachinePath,
         /// The branch to delete.
         branch: String,
     },
     /// [`GitQuery::Changes`].
-    Changes(PathBuf),
+    Changes(MachinePath),
     /// [`GitQuery::TrackedChanges`].
-    TrackedChanges(PathBuf),
+    TrackedChanges(MachinePath),
     /// [`GitQuery::IsMerged`].
     IsMerged {
         /// The repository both branches live in.
-        repository: PathBuf,
+        repository: MachinePath,
         /// The branch that may be merged.
         branch: String,
         /// The branch it may be merged into.
         base: String,
     },
     /// [`GitQuery::Toplevel`].
-    Toplevel(PathBuf),
+    Toplevel(MachinePath),
     /// [`GitQuery::Head`].
-    Head(PathBuf),
+    Head(MachinePath),
     /// [`GitQuery::MergeBase`].
     MergeBase {
         /// The folder asked in.
-        folder: PathBuf,
+        folder: MachinePath,
         /// The first revision.
         a: String,
         /// The second revision.
@@ -1036,7 +1041,7 @@ pub enum GitCall {
     /// [`GitQuery::Log`].
     Log {
         /// The folder asked in.
-        folder: PathBuf,
+        folder: MachinePath,
         /// The revision the range starts after.
         from: String,
         /// The revision the range ends at.
@@ -1045,7 +1050,7 @@ pub enum GitCall {
     /// [`GitQuery::Diff`].
     Diff {
         /// The folder asked in.
-        folder: PathBuf,
+        folder: MachinePath,
         /// The revision compared with, `None` for the empty tree.
         from: Option<String>,
         /// The revision compared.
@@ -1194,16 +1199,16 @@ fn not_known(op: GitOp) -> GitError {
 
 #[derive(Debug, Default)]
 struct GitModel {
-    repositories: HashMap<PathBuf, RepoInfo>,
-    changes: HashMap<PathBuf, usize>,
-    tracked_changes: HashMap<PathBuf, usize>,
-    toplevels: HashMap<PathBuf, PathBuf>,
-    merged: HashMap<(PathBuf, String), bool>,
-    heads: HashMap<PathBuf, String>,
-    merge_bases: HashMap<(PathBuf, String, String), String>,
-    logs: HashMap<(PathBuf, String, String), Vec<CommitInfo>>,
-    diffs: HashMap<(PathBuf, Option<String>, String), Diff>,
-    failures: Vec<(GitOp, PathBuf)>,
+    repositories: HashMap<MachinePath, RepoInfo>,
+    changes: HashMap<MachinePath, usize>,
+    tracked_changes: HashMap<MachinePath, usize>,
+    toplevels: HashMap<MachinePath, MachinePath>,
+    merged: HashMap<(MachinePath, String), bool>,
+    heads: HashMap<MachinePath, String>,
+    merge_bases: HashMap<(MachinePath, String, String), String>,
+    logs: HashMap<(MachinePath, String, String), Vec<CommitInfo>>,
+    diffs: HashMap<(MachinePath, Option<String>, String), Diff>,
+    failures: Vec<(GitOp, MachinePath)>,
     refuse_next: bool,
     calls: Vec<GitCall>,
     waiting: VecDeque<GitRequest>,
@@ -1211,7 +1216,7 @@ struct GitModel {
 
 impl GitModel {
     /// Takes a failure planned for `op` in `repository`, if one is planned.
-    fn take_failure(&mut self, op: GitOp, repository: &Path) -> Result<(), GitError> {
+    fn take_failure(&mut self, op: GitOp, repository: &MachinePath) -> Result<(), GitError> {
         let planned = self
             .failures
             .iter()
@@ -1479,13 +1484,18 @@ impl MemoryGit {
     }
 
     /// Makes the repository at `path` known, as `info` describes it.
-    pub fn add_repository(&self, path: impl Into<PathBuf>, info: RepoInfo) {
-        locked(&self.state).repositories.insert(path.into(), info);
+    pub fn add_repository(&self, path: impl TestPath, info: RepoInfo) {
+        locked(&self.state)
+            .repositories
+            .insert(path.on_its_machine(), info);
     }
 
     /// The repository at `path` as the model has it now, `None` when it is unknown.
-    pub fn repository(&self, path: &Path) -> Option<RepoInfo> {
-        locked(&self.state).repositories.get(path).cloned()
+    pub fn repository(&self, path: impl TestPath) -> Option<RepoInfo> {
+        locked(&self.state)
+            .repositories
+            .get(&path.on_its_machine())
+            .cloned()
     }
 
     /// Every query and step, recorded when it is queued (before it is answered).
@@ -1513,10 +1523,10 @@ impl MemoryGit {
 
     /// Makes the next `op` in `repository` fail with [`GitError::Failed`] without changing the
     /// model; in a [`run`](Git::run) the later steps then do not run.
-    pub fn fail_next(&self, op: GitOp, repository: &Path) {
+    pub fn fail_next(&self, op: GitOp, repository: impl TestPath) {
         locked(&self.state)
             .failures
-            .push((op, repository.to_path_buf()));
+            .push((op, repository.on_its_machine()));
     }
 
     /// The next `query` or `run` returns `Err(GitError::Unavailable)` and queues nothing.
@@ -1525,65 +1535,69 @@ impl MemoryGit {
     }
 
     /// Makes [`GitQuery::Changes`] for `worktree` answer `count`; unset, it answers 0.
-    pub fn set_changes(&self, worktree: &Path, count: usize) {
+    pub fn set_changes(&self, worktree: impl TestPath, count: usize) {
         locked(&self.state)
             .changes
-            .insert(worktree.to_path_buf(), count);
+            .insert(worktree.on_its_machine(), count);
     }
 
     /// Makes [`GitQuery::TrackedChanges`] for `worktree` answer `count`; unset, it answers 0.
-    pub fn set_tracked_changes(&self, worktree: &Path, count: usize) {
+    pub fn set_tracked_changes(&self, worktree: impl TestPath, count: usize) {
         locked(&self.state)
             .tracked_changes
-            .insert(worktree.to_path_buf(), count);
+            .insert(worktree.on_its_machine(), count);
     }
 
     /// Makes [`GitQuery::Toplevel`] for `folder` answer `top`, as for a folder reached through
     /// a symlink; unset, it answers `folder` itself.
-    pub fn set_toplevel(&self, folder: &Path, top: &Path) {
+    pub fn set_toplevel(&self, folder: impl TestPath, top: impl TestPath) {
         locked(&self.state)
             .toplevels
-            .insert(folder.to_path_buf(), top.to_path_buf());
+            .insert(folder.on_its_machine(), top.on_its_machine());
     }
 
     /// Makes [`GitQuery::IsMerged`] for `branch` in `repository` answer `merged`, whatever
     /// the base; unset, it answers `false`.
-    pub fn set_merged(&self, repository: &Path, branch: &str, merged: bool) {
+    pub fn set_merged(&self, repository: impl TestPath, branch: &str, merged: bool) {
         locked(&self.state)
             .merged
-            .insert((repository.to_path_buf(), branch.to_owned()), merged);
+            .insert((repository.on_its_machine(), branch.to_owned()), merged);
     }
 
     /// Makes [`GitQuery::Head`] for `folder` answer `commit`; unset, it fails.
-    pub fn set_head(&self, folder: &Path, commit: &str) {
+    pub fn set_head(&self, folder: impl TestPath, commit: &str) {
         locked(&self.state)
             .heads
-            .insert(folder.to_path_buf(), commit.to_owned());
+            .insert(folder.on_its_machine(), commit.to_owned());
     }
 
     /// Makes [`GitQuery::MergeBase`] of `a` and `b` in `folder` answer `commit`; unset, it
     /// fails.
-    pub fn set_merge_base(&self, folder: &Path, a: &str, b: &str, commit: &str) {
+    pub fn set_merge_base(&self, folder: impl TestPath, a: &str, b: &str, commit: &str) {
         locked(&self.state).merge_bases.insert(
-            (folder.to_path_buf(), a.to_owned(), b.to_owned()),
+            (folder.on_its_machine(), a.to_owned(), b.to_owned()),
             commit.to_owned(),
         );
     }
 
     /// Makes [`GitQuery::Log`] of `from` to `to` in `folder` answer `commits`; unset, it
     /// answers no commits.
-    pub fn set_log(&self, folder: &Path, from: &str, to: &str, commits: Vec<CommitInfo>) {
+    pub fn set_log(&self, folder: impl TestPath, from: &str, to: &str, commits: Vec<CommitInfo>) {
         locked(&self.state).logs.insert(
-            (folder.to_path_buf(), from.to_owned(), to.to_owned()),
+            (folder.on_its_machine(), from.to_owned(), to.to_owned()),
             commits,
         );
     }
 
     /// Makes [`GitQuery::Diff`] of `from` to `to` in `folder` answer `diff`; unset, it answers
     /// an empty diff.
-    pub fn set_diff(&self, folder: &Path, from: Option<&str>, to: &str, diff: Diff) {
+    pub fn set_diff(&self, folder: impl TestPath, from: Option<&str>, to: &str, diff: Diff) {
         locked(&self.state).diffs.insert(
-            (folder.to_path_buf(), from.map(str::to_owned), to.to_owned()),
+            (
+                folder.on_its_machine(),
+                from.map(str::to_owned),
+                to.to_owned(),
+            ),
             diff,
         );
     }
@@ -1697,6 +1711,7 @@ mod tests {
 
     use super::*;
     use crate::session::Role;
+    use std::path::Path;
 
     use crate::session::{Scope, Status, Workspace};
     use crate::settings::Level;
@@ -1817,7 +1832,7 @@ mod tests {
             id: SessionId::new(),
             project,
             scope: Scope::Project,
-            cwd: PathBuf::from("/work"),
+            cwd: at("/work"),
             title: "t".into(),
             backend_session: None,
             backend: BackendId::trusted("claude"),
@@ -1867,7 +1882,7 @@ mod tests {
                 RequestId(1),
                 session.clone(),
                 &claude,
-                Path::new("/a"),
+                &at("/a"),
                 SessionSetup::for_role(ToolRole::Orchestrator),
             )
             .unwrap();
@@ -1877,7 +1892,7 @@ mod tests {
                 session.clone(),
                 &work,
                 &backend_session,
-                Path::new("/b"),
+                &at("/b"),
                 SessionSetup {
                     role: ToolRole::Plain,
                     instructions: "loaded".into(),
@@ -1919,7 +1934,7 @@ mod tests {
                     request: RequestId(1),
                     session: session.clone(),
                     backend: claude,
-                    cwd: PathBuf::from("/a"),
+                    cwd: at("/a"),
                     role: ToolRole::Orchestrator,
                 },
                 Call::LoadSession {
@@ -1927,7 +1942,7 @@ mod tests {
                     session: session.clone(),
                     backend: work,
                     backend_session,
-                    cwd: PathBuf::from("/b"),
+                    cwd: at("/b"),
                     role: ToolRole::Plain,
                 },
                 Call::Prompt {
@@ -1961,13 +1976,13 @@ mod tests {
             request: RequestId(4),
             session: session.clone(),
             backend: BackendId::trusted("claude"),
-            cwd: PathBuf::from("/a"),
+            cwd: at("/a"),
             role: ToolRole::Plain,
         };
 
         assert_eq!(
             new.as_new_session(),
-            Some((RequestId(4), &session, Path::new("/a")))
+            Some((RequestId(4), &session, &at("/a")))
         );
         assert_eq!(Call::Cancel { session }.as_new_session(), None);
     }
@@ -2083,7 +2098,7 @@ mod tests {
         let projects = vec![Project {
             id: ProjectId::new(),
             name: "p".into(),
-            root: "/p".into(),
+            root: at("/p"),
             repositories: Vec::new(),
             instruction_files: Vec::new(),
             closed: false,
@@ -2193,7 +2208,7 @@ mod tests {
         let store = MemoryStore::new();
         let project = Project {
             id: ProjectId::new(),
-            root: PathBuf::from("/p"),
+            root: at("/p"),
             name: "p".into(),
             repositories: Vec::new(),
             instruction_files: Vec::new(),
@@ -2556,33 +2571,30 @@ mod tests {
         assert_eq!(store.load_sessions(project).unwrap().len(), 1);
     }
 
-    fn api() -> PathBuf {
-        PathBuf::from("/p/api")
+    fn api() -> MachinePath {
+        at("/p/api")
     }
 
-    fn add_worktree(repository: &Path, branch: &str) -> GitStep {
+    fn add_worktree(repository: &MachinePath, branch: &str) -> GitStep {
         GitStep::AddWorktree {
-            repository: repository.to_path_buf(),
-            path: PathBuf::from(format!("/wt/{branch}")),
+            repository: repository.clone(),
+            path: at(format!("/wt/{branch}")),
             branch: branch.into(),
             start: "main".into(),
         }
     }
 
-    fn checkout_worktree(repository: &Path, branch: &str) -> GitStep {
+    fn checkout_worktree(repository: &MachinePath, branch: &str) -> GitStep {
         GitStep::CheckoutWorktree {
-            repository: repository.to_path_buf(),
-            path: PathBuf::from(format!("/wt/{branch}")),
+            repository: repository.clone(),
+            path: at(format!("/wt/{branch}")),
             branch: branch.into(),
         }
     }
 
     fn git_with_api() -> MemoryGit {
         let git = MemoryGit::new();
-        git.add_repository(
-            api(),
-            repo_info(&api(), "main", &["main"], &["origin/main"]),
-        );
+        git.add_repository(api(), repo_info(api(), "main", &["main"], &["origin/main"]));
         git
     }
 
@@ -2603,13 +2615,13 @@ mod tests {
 
     #[test]
     fn repo_info_describes_a_main_checkout_with_its_branches() {
-        let info = repo_info(Path::new("/r"), "dev", &["main", "dev"], &["origin/main"]);
+        let info = repo_info(at("/r"), "dev", &["main", "dev"], &["origin/main"]);
 
         assert_eq!(
             info,
             RepoInfo {
                 worktrees: vec![WorktreeInfo {
-                    path: PathBuf::from("/r"),
+                    path: at("/r"),
                     head: Head::Branch("dev".into()),
                     prunable: false,
                 }],
@@ -2631,7 +2643,7 @@ mod tests {
     #[test]
     fn memory_git_queues_without_answering() {
         let git = git_with_api();
-        let before = git.repository(&api()).unwrap();
+        let before = git.repository(api()).unwrap();
 
         git.query(GitRequestId(1), vec![GitQuery::Inspect(api())])
             .unwrap();
@@ -2640,7 +2652,7 @@ mod tests {
         git.run(GitRequestId(2), vec![add_worktree(&api(), "b")])
             .unwrap();
         assert_eq!(git.waiting(), 2);
-        assert_eq!(git.repository(&api()).unwrap(), before);
+        assert_eq!(git.repository(api()).unwrap(), before);
 
         let events = git.answer();
 
@@ -2660,8 +2672,8 @@ mod tests {
         );
         assert_eq!(git.waiting(), 0);
         assert!(git.answer().is_empty());
-        let after = git.repository(&api()).unwrap();
-        assert_eq!(after.checked_out_at("b"), Some(Path::new("/wt/b")));
+        let after = git.repository(api()).unwrap();
+        assert_eq!(after.checked_out_at("b"), Some(&at("/wt/b")));
         assert!(after.has_branch("b"));
         assert_eq!(after.current_branch(), Some("main"));
     }
@@ -2675,7 +2687,7 @@ mod tests {
             GitRequestId(1),
             vec![
                 GitQuery::Inspect(api()),
-                GitQuery::Changes("/wt/b".into()),
+                GitQuery::Changes(at("/wt/b")),
                 GitQuery::IsMerged {
                     repository: api(),
                     branch: "b".into(),
@@ -2703,7 +2715,7 @@ mod tests {
                 },
                 GitStep::RemoveWorktree {
                     repository: api(),
-                    path: "/wt/b".into(),
+                    path: at("/wt/b"),
                 },
                 GitStep::DeleteBranch {
                     repository: api(),
@@ -2717,7 +2729,7 @@ mod tests {
             git.calls(),
             [
                 GitCall::Inspect(api()),
-                GitCall::Changes("/wt/b".into()),
+                GitCall::Changes(at("/wt/b")),
                 GitCall::IsMerged {
                     repository: api(),
                     branch: "b".into(),
@@ -2734,7 +2746,7 @@ mod tests {
                 },
                 GitCall::AddWorktree {
                     repository: api(),
-                    path: "/wt/b".into(),
+                    path: at("/wt/b"),
                     branch: "b".into(),
                     start: "main".into(),
                 },
@@ -2744,7 +2756,7 @@ mod tests {
                 },
                 GitCall::RemoveWorktree {
                     repository: api(),
-                    path: "/wt/b".into(),
+                    path: at("/wt/b"),
                 },
                 GitCall::DeleteBranch {
                     repository: api(),
@@ -2775,7 +2787,7 @@ mod tests {
         )
         .unwrap();
         git.answer();
-        let created = git.repository(&api()).unwrap();
+        let created = git.repository(api()).unwrap();
         assert_eq!(created.current_branch(), Some("c"));
         assert_eq!(created.branch_names(), ["c", "main"]);
 
@@ -2791,16 +2803,16 @@ mod tests {
         )
         .unwrap();
         git.answer();
-        let added = git.repository(&api()).unwrap();
+        let added = git.repository(api()).unwrap();
         assert_eq!(added.head(), Some(&detached));
-        assert_eq!(added.checked_out_at("b"), Some(Path::new("/wt/b")));
+        assert_eq!(added.checked_out_at("b"), Some(&at("/wt/b")));
 
         git.run(
             GitRequestId(3),
             vec![
                 GitStep::RemoveWorktree {
                     repository: api(),
-                    path: "/wt/b".into(),
+                    path: at("/wt/b"),
                 },
                 GitStep::DeleteBranch {
                     repository: api(),
@@ -2810,7 +2822,7 @@ mod tests {
         )
         .unwrap();
         git.answer();
-        let removed = git.repository(&api()).unwrap();
+        let removed = git.repository(api()).unwrap();
         assert_eq!(removed.worktrees.len(), 1);
         assert_eq!(removed.head(), Some(&detached));
         assert_eq!(removed.branch_names(), ["c", "main"]);
@@ -2819,7 +2831,7 @@ mod tests {
     #[test]
     fn memory_git_runs_steps_in_order_and_stops_at_the_first_failure() {
         let git = git_with_api();
-        git.fail_next(GitOp::AddWorktree, &api());
+        git.fail_next(GitOp::AddWorktree, api());
 
         git.run(
             GitRequestId(1),
@@ -2838,7 +2850,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(git.answer(), [ran(1, 1, Err(simulated("worktree add")))]);
-        let after = git.repository(&api()).unwrap();
+        let after = git.repository(api()).unwrap();
         assert!(after.has_branch("main"));
         assert!(!after.has_branch("b"));
         assert_eq!(after.worktrees.len(), 1);
@@ -2847,7 +2859,7 @@ mod tests {
     #[test]
     fn memory_git_counts_tracked_changes_apart_from_all_changes() {
         let git = MemoryGit::new();
-        let worktree = PathBuf::from("/wt/b");
+        let worktree = at("/wt/b");
         git.set_changes(&worktree, 3);
         git.set_tracked_changes(&worktree, 1);
 
@@ -2855,7 +2867,7 @@ mod tests {
             GitRequestId(1),
             vec![
                 GitQuery::TrackedChanges(worktree.clone()),
-                GitQuery::TrackedChanges("/wt/clean".into()),
+                GitQuery::TrackedChanges(at("/wt/clean")),
             ],
         )
         .unwrap();
@@ -2871,7 +2883,7 @@ mod tests {
             git.calls(),
             [
                 GitCall::TrackedChanges(worktree),
-                GitCall::TrackedChanges("/wt/clean".into())
+                GitCall::TrackedChanges(at("/wt/clean"))
             ]
         );
     }
@@ -2879,15 +2891,15 @@ mod tests {
     #[test]
     fn memory_git_answers_every_query_even_after_a_failure() {
         let git = MemoryGit::new();
-        let worktree = PathBuf::from("/wt/b");
+        let worktree = at("/wt/b");
         git.set_changes(&worktree, 3);
 
         git.query(
             GitRequestId(1),
             vec![
-                GitQuery::Inspect("/nowhere".into()),
+                GitQuery::Inspect(at("/nowhere")),
                 GitQuery::Changes(worktree),
-                GitQuery::Changes("/wt/clean".into()),
+                GitQuery::Changes(at("/wt/clean")),
             ],
         )
         .unwrap();
@@ -2911,8 +2923,8 @@ mod tests {
     #[test]
     fn memory_git_answers_whether_a_branch_is_merged() {
         let git = git_with_api();
-        git.set_merged(&api(), "done", true);
-        git.set_merged(&api(), "undone", false);
+        git.set_merged(api(), "done", true);
+        git.set_merged(api(), "undone", false);
         let is_merged = |branch: &str| GitQuery::IsMerged {
             repository: api(),
             branch: branch.into(),
@@ -2959,10 +2971,10 @@ mod tests {
                 removed: 0,
             }],
         };
-        git.set_head(&api(), "h1");
-        git.set_merge_base(&api(), "a", "b", "m1");
-        git.set_log(&api(), "a", "b", vec![commit.clone()]);
-        git.set_diff(&api(), Some("a"), "b", diff.clone());
+        git.set_head(api(), "h1");
+        git.set_merge_base(api(), "a", "b", "m1");
+        git.set_log(api(), "a", "b", vec![commit.clone()]);
+        git.set_diff(api(), Some("a"), "b", diff.clone());
         let folder = api();
         git.query(
             GitRequestId(1),
@@ -2983,7 +2995,7 @@ mod tests {
                     from: Some("a".into()),
                     to: "b".into(),
                 },
-                GitQuery::Head(PathBuf::from("/p/unknown")),
+                GitQuery::Head(at("/p/unknown")),
                 GitQuery::MergeBase {
                     folder: folder.clone(),
                     a: "x".into(),
@@ -3039,9 +3051,9 @@ mod tests {
     #[test]
     fn memory_git_fails_the_next_review_query_of_a_kind() {
         let git = git_with_api();
-        git.set_head(&api(), "h1");
+        git.set_head(api(), "h1");
         for op in [GitOp::Head, GitOp::MergeBase, GitOp::Log, GitOp::Diff] {
-            git.fail_next(op, &api());
+            git.fail_next(op, api());
         }
         let folder = api();
 
@@ -3088,9 +3100,9 @@ mod tests {
     #[test]
     fn memory_git_fails_exactly_the_next_op_in_that_repository() {
         let git = git_with_api();
-        let web = PathBuf::from("/p/web");
+        let web = at("/p/web");
         git.add_repository(&web, repo_info(&web, "main", &["main"], &[]));
-        git.fail_next(GitOp::AddWorktree, &api());
+        git.fail_next(GitOp::AddWorktree, api());
 
         for (request, repository) in [(1, &web), (2, &api()), (3, &api())] {
             git.run(GitRequestId(request), vec![add_worktree(repository, "b")])
@@ -3106,13 +3118,13 @@ mod tests {
             ]
         );
         assert!(git.repository(&web).unwrap().has_branch("b"));
-        assert!(git.repository(&api()).unwrap().has_branch("b"));
+        assert!(git.repository(api()).unwrap().has_branch("b"));
     }
 
     #[test]
     fn memory_git_fails_each_op_with_its_command_without_changing_the_model() {
         let git = git_with_api();
-        let before = git.repository(&api()).unwrap();
+        let before = git.repository(api()).unwrap();
         let cases = [
             (
                 GitOp::Fetch,
@@ -3162,7 +3174,7 @@ mod tests {
             ),
         ];
         for (op, command, step) in cases {
-            git.fail_next(op, &api());
+            git.fail_next(op, api());
             git.run(GitRequestId(1), vec![step]).unwrap();
 
             assert_eq!(
@@ -3170,7 +3182,7 @@ mod tests {
                 [ran(1, 0, Err(simulated(command)))],
                 "{command}"
             );
-            assert_eq!(git.repository(&api()).unwrap(), before, "{command}");
+            assert_eq!(git.repository(api()).unwrap(), before, "{command}");
         }
         let queries = [
             (GitOp::Inspect, "worktree list", GitQuery::Inspect(api())),
@@ -3191,7 +3203,7 @@ mod tests {
             ),
         ];
         for (op, command, query) in queries {
-            git.fail_next(op, &api());
+            git.fail_next(op, api());
             git.query(GitRequestId(2), vec![query]).unwrap();
 
             assert_eq!(
@@ -3212,7 +3224,7 @@ mod tests {
         git.query(GitRequestId(1), vec![GitQuery::Inspect(api())])
             .unwrap();
 
-        assert_eq!(git.repository(&api()), None);
+        assert_eq!(git.repository(api()), None);
         assert_eq!(
             git.answer(),
             [GitEvent::Answered {
@@ -3252,7 +3264,7 @@ mod tests {
                 })
             )]
         );
-        assert_eq!(git.repository(&api()), None);
+        assert_eq!(git.repository(api()), None);
     }
 
     /// Runs `step` alone in a fresh `api` repository that also has branch `b` checked out in
@@ -3262,12 +3274,12 @@ mod tests {
         git.run(GitRequestId(1), vec![add_worktree(&api(), "b")])
             .unwrap();
         git.answer();
-        let before = git.repository(&api()).unwrap();
+        let before = git.repository(api()).unwrap();
 
         git.run(GitRequestId(2), vec![step]).unwrap();
         let events = git.answer();
 
-        assert_eq!(git.repository(&api()).unwrap(), before);
+        assert_eq!(git.repository(api()).unwrap(), before);
         events
     }
 
@@ -3301,7 +3313,7 @@ mod tests {
     fn memory_git_refuses_to_add_a_worktree_for_a_branch_that_exists() {
         let mut step = add_worktree(&api(), "main");
         if let GitStep::AddWorktree { path, .. } = &mut step {
-            *path = PathBuf::from("/wt/other");
+            *path = at("/wt/other");
         }
 
         assert_eq!(
@@ -3313,13 +3325,13 @@ mod tests {
     #[test]
     fn memory_git_checks_out_an_existing_branch_in_a_new_worktree() {
         let git = MemoryGit::new();
-        git.add_repository(api(), repo_info(&api(), "main", &["main", "feat/x"], &[]));
+        git.add_repository(api(), repo_info(api(), "main", &["main", "feat/x"], &[]));
 
         git.run(GitRequestId(1), vec![checkout_worktree(&api(), "feat/x")])
             .unwrap();
 
         assert_eq!(git.answer(), [ran(1, 1, Ok(()))]);
-        let info = git.repository(&api()).unwrap();
+        let info = git.repository(api()).unwrap();
         assert_eq!(
             info.worktrees.last().map(|worktree| &worktree.head),
             Some(&Head::Branch("feat/x".into()))
@@ -3329,7 +3341,7 @@ mod tests {
             git.calls(),
             [GitCall::CheckoutWorktree {
                 repository: api(),
-                path: "/wt/feat/x".into(),
+                path: at("/wt/feat/x"),
                 branch: "feat/x".into(),
             }]
         );
@@ -3368,7 +3380,7 @@ mod tests {
     #[test]
     fn memory_git_can_fail_a_worktree_for_an_existing_branch() {
         let git = git_with_api();
-        git.fail_next(GitOp::CheckoutWorktree, &api());
+        git.fail_next(GitOp::CheckoutWorktree, api());
 
         git.run(GitRequestId(1), vec![checkout_worktree(&api(), "main")])
             .unwrap();
@@ -3435,7 +3447,7 @@ mod tests {
     fn memory_git_refuses_to_remove_a_path_that_is_no_worktree() {
         let events = refused(GitStep::RemoveWorktree {
             repository: api(),
-            path: "/wt/none".into(),
+            path: at("/wt/none"),
         });
 
         assert_eq!(
@@ -3482,7 +3494,7 @@ mod tests {
 
         assert_eq!(git.answer(), [ran(1, 1, Ok(()))]);
         assert_eq!(
-            git.repository(&api()).unwrap().current_branch(),
+            git.repository(api()).unwrap().current_branch(),
             Some("main")
         );
     }
@@ -3513,12 +3525,12 @@ mod tests {
         let git = MemoryGit::default();
         let clone = git.clone();
 
-        clone.add_repository(api(), repo_info(&api(), "main", &["main"], &[]));
+        clone.add_repository(api(), repo_info(api(), "main", &["main"], &[]));
         clone
             .query(GitRequestId(1), vec![GitQuery::Inspect(api())])
             .unwrap();
 
-        assert!(git.repository(&api()).is_some());
+        assert!(git.repository(api()).is_some());
         assert_eq!(git.waiting(), 1);
     }
 

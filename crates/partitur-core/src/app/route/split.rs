@@ -14,8 +14,6 @@
 //!
 //! [`Splits`]: crate::app::splits::Splits
 
-use std::path::{Path, PathBuf};
-
 use super::draft::branch_context;
 use crate::GitEvent;
 use crate::app::folders::Owner;
@@ -32,6 +30,7 @@ use crate::app::{App, AppError};
 use crate::backend::Decision;
 use crate::files::FilesRequestId;
 use crate::ids::{ProposalId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::orchestrator::rejection_prompt;
 use crate::view_model::{ApprovalView, ChildCheck};
 
@@ -252,7 +251,7 @@ impl App {
         let settings = self.project_settings(&project.id)?.clone();
         self.proposal_rules(&project.id)
             .map_err(AppError::ProjectRules)?;
-        let busy = |repository: &Path| self.git_queue.is_busy(repository);
+        let busy = |repository: &MachinePath| self.git_queue.is_busy(repository);
         let unread = self.splits.unread(
             session,
             proposal,
@@ -281,7 +280,7 @@ impl App {
                     .check(proposal, &project, &settings, children, context)
             },
         );
-        let worktrees: Vec<PathBuf> = checked
+        let worktrees: Vec<MachinePath> = checked
             .iter()
             .filter_map(|child| child.check.worktree.clone())
             .collect();

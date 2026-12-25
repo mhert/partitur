@@ -4,14 +4,13 @@
 //!
 //! [`Ids`]: crate::app::ids::Ids
 
-use std::path::Path;
-
 use crate::app::files_ask::FilesAsk;
 use crate::app::ids::FilesOwner;
 use crate::app::opening::OpeningEffect;
 use crate::app::{App, AppError, FilesAnswers};
 use crate::files::{FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId};
 use crate::ids::ProjectId;
+use crate::machine_path::MachinePath;
 
 impl App {
     /// Queues `queries` at the files port for the caller and returns the request, which the
@@ -43,13 +42,11 @@ impl App {
     ///
     /// ```
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
-    /// use std::path::Path;
-    ///
     /// use partitur_core::testing::{
     ///     FixedClock, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, apply_files,
     ///     single_claude,
     /// };
-    /// use partitur_core::{App, GlobalSettings};
+    /// use partitur_core::{App, GlobalSettings, MachinePath};
     ///
     /// let files = MemoryFiles::new();
     /// files.add_folder("/work/shop/api/.git");
@@ -67,7 +64,7 @@ impl App {
     ///     Box::new(FixedClock::default()),
     /// )?;
     ///
-    /// app.open_project(Path::new("/work/shop"));
+    /// app.open_project(&MachinePath::local("/work/shop"));
     /// assert_eq!(app.tree().opening[0].name, "shop");
     /// assert!(app.tree().projects.is_empty());
     ///
@@ -78,7 +75,7 @@ impl App {
     /// # Ok(())
     /// # }
     /// ```
-    pub fn open_project(&mut self, root: &Path) {
+    pub fn open_project(&mut self, root: &MachinePath) {
         let ask = self
             .openings
             .open(root, self.sessions.projects(), &mut self.ids);
@@ -133,14 +130,14 @@ impl App {
 
     /// Asks whether the folder `path` exists, unless that is on its way already; with
     /// `again` unset, only when it was never answered either.
-    pub(in crate::app) fn ask_folder(&mut self, path: &Path, again: bool) {
+    pub(in crate::app) fn ask_folder(&mut self, path: &MachinePath, again: bool) {
         let ask = self.folders.ask(path, again, &mut self.ids);
         self.perform_files(ask);
     }
 
     /// Asks whether the folder `path` exists, even while an answer is on its way; the
     /// question's request.
-    pub(in crate::app) fn ask_folder_now(&mut self, path: &Path) -> FilesRequestId {
+    pub(in crate::app) fn ask_folder_now(&mut self, path: &MachinePath) -> FilesRequestId {
         let ask = self.folders.ask_now(path, &mut self.ids);
         let request = ask.request;
         self.perform_files([ask]);

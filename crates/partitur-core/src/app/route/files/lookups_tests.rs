@@ -6,10 +6,9 @@
     clippy::indexing_slicing
 )]
 
-use std::path::PathBuf;
-
 use crate::app::test_support::fixture;
 use crate::files::{FilesAnswer, FilesEvent, FilesQuery, FilesRequestId};
+use crate::testing::at;
 
 #[test]
 fn a_question_of_the_caller_goes_to_the_port_and_its_answer_waits_to_be_taken() {
@@ -18,8 +17,8 @@ fn a_question_of_the_caller_goes_to_the_port_and_its_answer_waits_to_be_taken() 
     std::fs::write(dir.path().join("plan.md"), "# Plan\n").unwrap();
 
     let request = fixture.app.ask_files(vec![
-        FilesQuery::Read(dir.path().join("plan.md")),
-        FilesQuery::Read(dir.path().join("none.md")),
+        FilesQuery::Read(at(dir.path().join("plan.md"))),
+        FilesQuery::Read(at(dir.path().join("none.md"))),
     ]);
     assert!(fixture.app.take_files_answers().is_empty());
 
@@ -45,10 +44,10 @@ fn answers_are_taken_in_the_order_they_arrived() {
     let mut fixture = fixture();
     let first = fixture
         .app
-        .ask_files(vec![FilesQuery::Resolve(vec![PathBuf::from("/a")])]);
+        .ask_files(vec![FilesQuery::Resolve(vec![at("/a")])]);
     let second = fixture
         .app
-        .ask_files(vec![FilesQuery::Resolve(vec![PathBuf::from("/b")])]);
+        .ask_files(vec![FilesQuery::Resolve(vec![at("/b")])]);
     assert_ne!(first, second);
 
     let mut events = fixture.files.answer();

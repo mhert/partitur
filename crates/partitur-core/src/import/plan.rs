@@ -214,11 +214,12 @@ mod tests {
     use crate::import::ClaudeSession;
     use crate::project::Repository;
     use crate::session::Fold;
+    use crate::testing::at;
 
     fn project(root: &str, repos: &[&str]) -> Project {
         Project {
             id: ProjectId::new(),
-            root: root.into(),
+            root: at(root),
             name: root.rsplit('/').next().unwrap().to_owned(),
             repositories: repos
                 .iter()
@@ -226,7 +227,7 @@ mod tests {
                     let name = path.rsplit('/').next().unwrap().to_owned();
                     Repository {
                         id: RepositoryId::try_from(name.as_str()).unwrap(),
-                        path: (*path).into(),
+                        path: at(*path),
                         name,
                         instruction_files: vec![],
                         is_root: *path == root,

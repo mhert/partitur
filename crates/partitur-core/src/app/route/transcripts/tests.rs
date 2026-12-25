@@ -5,6 +5,7 @@
     clippy::indexing_slicing
 )]
 
+use crate::testing::at;
 use std::slice;
 use std::sync::Arc;
 
@@ -36,7 +37,7 @@ struct Stored {
 
 fn stored(store: MemoryStore) -> Stored {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut old = stored_session(&project, "old", 1);
     old.instructions_injected = true;
     // With its first prompt known, a prompt reads nothing from the store.

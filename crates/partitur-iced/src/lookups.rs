@@ -8,10 +8,11 @@
 //! the view that asked.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use iced::Task;
-use partitur_core::{FilesAnswer, FilesAnswers, FilesQuery, FilesRequestId, SessionId};
+use partitur_core::{
+    FilesAnswer, FilesAnswers, FilesQuery, FilesRequestId, MachinePath, SessionId,
+};
 
 use crate::app::{Message, State};
 use crate::spec_view::state as flow;
@@ -68,7 +69,7 @@ pub(crate) fn answered(state: &mut State) -> Task<Message> {
 /// The paths the first of `answers`, to a [`FilesQuery::Resolve`], found something at: those
 /// that resolve, as a symbolic link that leads nowhere does not. `None` when the port could
 /// not tell.
-fn existing(answers: &FilesAnswers) -> Option<Vec<PathBuf>> {
+fn existing(answers: &FilesAnswers) -> Option<Vec<MachinePath>> {
     match answers.first() {
         Some(Ok(FilesAnswer::Resolved(resolved))) => Some(
             resolved
@@ -82,6 +83,6 @@ fn existing(answers: &FilesAnswers) -> Option<Vec<PathBuf>> {
 }
 
 /// Whether `found`, the paths a question found something at, holds `path`.
-pub(crate) fn holds(found: &[PathBuf], path: &Path) -> bool {
+pub(crate) fn holds(found: &[MachinePath], path: &MachinePath) -> bool {
     found.iter().any(|existing| existing == path)
 }

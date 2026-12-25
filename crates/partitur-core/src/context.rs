@@ -9,12 +9,11 @@
 //! the workflow modules' configurations. A file that is missing is absent from it; one that
 //! could not be read is skipped from the chain with the reason and absent from the rest.
 
-use std::path::{Path, PathBuf};
-
 use crate::files::{FilesAnswer, FilesError, FilesQuery};
 use crate::instructions::{
     InstructionChain, InstructionRead, InstructionScope, instruction_chain, instruction_paths,
 };
+use crate::machine_path::MachinePath;
 use crate::orchestrator::{INSTRUCTIONS_FILE, orchestrated_repositories};
 use crate::project::Project;
 use crate::session::{Scope, Session};
@@ -27,7 +26,7 @@ pub(crate) struct SessionContext {
     pub(crate) chain: InstructionChain,
     /// The text of each orchestrated repository's `AGENTS.md`, by the repository's path; only
     /// an orchestrator's context has them.
-    pub(crate) agents_md: Vec<(PathBuf, String)>,
+    pub(crate) agents_md: Vec<(MachinePath, String)>,
     /// The text of each workflow module's configuration file in the session's working folder;
     /// only an orchestrator's context has them.
     pub(crate) workflow_config: Vec<(ModuleId, String)>,
@@ -35,7 +34,7 @@ pub(crate) struct SessionContext {
 
 impl SessionContext {
     /// The text of the `AGENTS.md` of the repository at `repository`, when it was read.
-    pub(crate) fn agents_md_of(&self, repository: &Path) -> Option<&str> {
+    pub(crate) fn agents_md_of(&self, repository: &MachinePath) -> Option<&str> {
         self.agents_md
             .iter()
             .find(|(path, _)| path == repository)
@@ -57,7 +56,7 @@ pub(crate) enum Wanted {
     /// An instruction file of the chain, applying with this scope.
     Instructions(InstructionScope),
     /// The `AGENTS.md` of the repository at this path, for an orchestrator's preamble.
-    RepositoryNote(PathBuf),
+    RepositoryNote(MachinePath),
     /// This workflow module's configuration file.
     WorkflowConfig(ModuleId),
 }
@@ -65,7 +64,7 @@ pub(crate) enum Wanted {
 /// The files to read for `session` of `project`, each with what it is read for, in the order
 /// the context takes them.
 #[must_use]
-pub(crate) fn context_reads(project: &Project, session: &Session) -> Vec<(PathBuf, Wanted)> {
+pub(crate) fn context_reads(project: &Project, session: &Session) -> Vec<(MachinePath, Wanted)> {
     let repository = match &session.scope {
         Scope::Project => None,
         Scope::Repository(id) => project
@@ -73,7 +72,7 @@ pub(crate) fn context_reads(project: &Project, session: &Session) -> Vec<(PathBu
             .iter()
             .find(|repository| &repository.id == id),
     };
-    let mut reads: Vec<(PathBuf, Wanted)> = instruction_paths(project, repository)
+    let mut reads: Vec<(MachinePath, Wanted)> = instruction_paths(project, repository)
         .into_iter()
         .map(|(path, scope)| (path, Wanted::Instructions(scope)))
         .collect();
@@ -98,7 +97,7 @@ pub(crate) fn context_reads(project: &Project, session: &Session) -> Vec<(PathBu
 
 /// The queries that read `reads`, one [`FilesQuery::Read`] per file, in order.
 #[must_use]
-pub(crate) fn context_queries(reads: &[(PathBuf, Wanted)]) -> Vec<FilesQuery> {
+pub(crate) fn context_queries(reads: &[(MachinePath, Wanted)]) -> Vec<FilesQuery> {
     reads
         .iter()
         .map(|(path, _)| FilesQuery::Read(path.clone()))
@@ -108,7 +107,7 @@ pub(crate) fn context_queries(reads: &[(PathBuf, Wanted)]) -> Vec<FilesQuery> {
 /// The context the `answers` to [`context_queries`] of `reads` make, one answer per read.
 #[must_use]
 pub(crate) fn context_from(
-    reads: Vec<(PathBuf, Wanted)>,
+    reads: Vec<(MachinePath, Wanted)>,
     answers: Vec<Result<FilesAnswer, FilesError>>,
 ) -> SessionContext {
     let mut instructions = Vec::new();
@@ -160,6 +159,7 @@ mod tests {
     use super::*;
     use crate::files::ProjectListing;
     use crate::instructions::{InstructionFile, SkippedInstruction};
+    use crate::testing::at;
     use crate::testing::discovered;
 
     fn project_session(project: &Project, scope: Scope) -> Session {
@@ -173,7 +173,7 @@ mod tests {
         for name in ["api", "web"] {
             std::fs::create_dir_all(dir.path().join(name).join(".git")).unwrap();
         }
-        let project = discovered(dir.path());
+        let project = discovered(&at(dir.path()));
         (dir, project)
     }
 
@@ -187,11 +187,11 @@ mod tests {
             context_reads(&project, &session),
             [
                 (
-                    dir.path().join("AGENTS.md"),
+                    at(dir.path().join("AGENTS.md")),
                     Wanted::Instructions(InstructionScope::Global)
                 ),
                 (
-                    dir.path().join("api/AGENTS.md"),
+                    at(dir.path().join("api/AGENTS.md")),
                     Wanted::Instructions(InstructionScope::Repository)
                 ),
             ]
@@ -203,7 +203,7 @@ mod tests {
         let (dir, project) = orchestrated();
         let mut session = project_session(&project, Scope::Project);
         session.role = crate::session::Role::Orchestrator;
-        session.cwd = PathBuf::from("/cwd");
+        session.cwd = at("/cwd");
 
         let reads = context_reads(&project, &session);
 
@@ -211,26 +211,26 @@ mod tests {
             reads,
             [
                 (
-                    dir.path().join("AGENTS.md"),
+                    at(dir.path().join("AGENTS.md")),
                     Wanted::Instructions(InstructionScope::Global)
                 ),
                 (
-                    dir.path().join("api/AGENTS.md"),
-                    Wanted::RepositoryNote(dir.path().join("api"))
+                    at(dir.path().join("api/AGENTS.md")),
+                    Wanted::RepositoryNote(at(dir.path().join("api")))
                 ),
                 (
-                    dir.path().join("web/AGENTS.md"),
-                    Wanted::RepositoryNote(dir.path().join("web"))
+                    at(dir.path().join("web/AGENTS.md")),
+                    Wanted::RepositoryNote(at(dir.path().join("web")))
                 ),
                 (
-                    PathBuf::from("/cwd/_bmad/config.toml"),
+                    at("/cwd/_bmad/config.toml"),
                     Wanted::WorkflowConfig(ModuleId::BmadV6_12)
                 ),
             ]
         );
         assert_eq!(
             context_queries(&reads)[3],
-            FilesQuery::Read(PathBuf::from("/cwd/_bmad/config.toml"))
+            FilesQuery::Read(at("/cwd/_bmad/config.toml"))
         );
     }
 
@@ -238,30 +238,24 @@ mod tests {
     fn the_answers_make_the_context() {
         let reads = vec![
             (
-                PathBuf::from("/w/AGENTS.md"),
+                at("/w/AGENTS.md"),
                 Wanted::Instructions(InstructionScope::Global),
             ),
             (
-                PathBuf::from("/w/x/AGENTS.md"),
+                at("/w/x/AGENTS.md"),
                 Wanted::Instructions(InstructionScope::Repository),
             ),
+            (at("/w/api/AGENTS.md"), Wanted::RepositoryNote(at("/w/api"))),
+            (at("/w/web/AGENTS.md"), Wanted::RepositoryNote(at("/w/web"))),
             (
-                PathBuf::from("/w/api/AGENTS.md"),
-                Wanted::RepositoryNote(PathBuf::from("/w/api")),
-            ),
-            (
-                PathBuf::from("/w/web/AGENTS.md"),
-                Wanted::RepositoryNote(PathBuf::from("/w/web")),
-            ),
-            (
-                PathBuf::from("/w/_bmad/config.toml"),
+                at("/w/_bmad/config.toml"),
                 Wanted::WorkflowConfig(ModuleId::BmadV6_12),
             ),
         ];
         let answers = vec![
             Ok(FilesAnswer::Read(Some("rules".into()))),
             Err(FilesError::Io {
-                path: PathBuf::from("/w/x/AGENTS.md"),
+                path: at("/w/x/AGENTS.md"),
                 message: "denied".into(),
             }),
             Ok(FilesAnswer::Read(Some("Keep it.".into()))),
@@ -274,7 +268,7 @@ mod tests {
         assert_eq!(
             context.chain.files,
             [InstructionFile {
-                path: PathBuf::from("/w/AGENTS.md"),
+                path: at("/w/AGENTS.md"),
                 scope: InstructionScope::Global,
                 content: "rules".into(),
             }]
@@ -282,13 +276,13 @@ mod tests {
         assert_eq!(
             context.chain.skipped,
             [SkippedInstruction {
-                path: PathBuf::from("/w/x/AGENTS.md"),
+                path: at("/w/x/AGENTS.md"),
                 scope: InstructionScope::Repository,
                 reason: "denied".into(),
             }]
         );
-        assert_eq!(context.agents_md_of(Path::new("/w/api")), Some("Keep it."));
-        assert_eq!(context.agents_md_of(Path::new("/w/web")), None);
+        assert_eq!(context.agents_md_of(&at("/w/api")), Some("Keep it."));
+        assert_eq!(context.agents_md_of(&at("/w/web")), None);
         assert_eq!(context.config_of(ModuleId::BmadV6_12), Some("[core]"));
         assert_eq!(context.config_of(ModuleId::SuperpowersV7), None);
     }
@@ -296,25 +290,22 @@ mod tests {
     #[test]
     fn an_unusable_answer_is_skipped_or_absent() {
         let listing = FilesAnswer::Scanned(ProjectListing {
-            root: PathBuf::from("/w"),
+            root: at("/w"),
             entries: Vec::new(),
             children: Vec::new(),
         });
         let reads = vec![
             (
-                PathBuf::from("/w/AGENTS.md"),
+                at("/w/AGENTS.md"),
                 Wanted::Instructions(InstructionScope::Global),
             ),
             (
-                PathBuf::from("/w/x/AGENTS.md"),
+                at("/w/x/AGENTS.md"),
                 Wanted::Instructions(InstructionScope::Repository),
             ),
+            (at("/w/api/AGENTS.md"), Wanted::RepositoryNote(at("/w/api"))),
             (
-                PathBuf::from("/w/api/AGENTS.md"),
-                Wanted::RepositoryNote(PathBuf::from("/w/api")),
-            ),
-            (
-                PathBuf::from("/w/_bmad/config.toml"),
+                at("/w/_bmad/config.toml"),
                 Wanted::WorkflowConfig(ModuleId::BmadV6_12),
             ),
         ];

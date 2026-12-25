@@ -6,6 +6,8 @@
     clippy::indexing_slicing
 )]
 
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -264,7 +266,7 @@ fn show_image(fixture: &mut Fixture, session: &SessionId, path: &str) -> Arc<Rec
 }
 
 /// The copies the files port was asked to make, as the source and the folder of each.
-fn copies_asked(fixture: &Fixture) -> Vec<(PathBuf, PathBuf)> {
+fn copies_asked(fixture: &Fixture) -> Vec<(MachinePath, PathBuf)> {
     fixture
         .files
         .queries()
@@ -315,7 +317,7 @@ fn an_image_is_answered_once_it_is_kept() {
     assert_eq!(fixture.app.take_shown(), None);
     assert_eq!(
         copies_asked(&fixture),
-        [("/work/shot.png".into(), dir.clone())]
+        [(at("/work/shot.png"), dir.clone())]
     );
 
     answer_files(&mut fixture);

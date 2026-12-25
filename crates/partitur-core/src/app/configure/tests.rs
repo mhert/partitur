@@ -3,8 +3,8 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use crate::testing::at;
 use std::cell::Cell;
-use std::path::PathBuf;
 
 use super::*;
 use crate::app::test_support::{backend_id, stored_session};
@@ -27,7 +27,7 @@ fn project(root_repo: bool) -> Project {
     let repositories = if root_repo {
         vec![Repository {
             id: RepositoryId::try_from("shop").unwrap(),
-            path: PathBuf::from("/work/shop"),
+            path: at("/work/shop"),
             name: "shop".into(),
             instruction_files: Vec::new(),
             is_root: true,
@@ -37,7 +37,7 @@ fn project(root_repo: bool) -> Project {
     };
     Project {
         id,
-        root: PathBuf::from("/work/shop"),
+        root: at("/work/shop"),
         name: "shop".into(),
         repositories,
         instruction_files: Vec::new(),

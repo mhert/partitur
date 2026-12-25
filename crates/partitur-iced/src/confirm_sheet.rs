@@ -380,9 +380,9 @@ fn cleanup_block<'a>(
     let removing = boxes.is_some_and(|boxes| boxes.remove_worktree);
     let mut block = column![heading()].spacing(6);
     if let Some(worktree) = &line.worktree {
-        let home = std::env::home_dir();
+        let home = home_path::home();
         let path = keep_end(
-            &home_path::abbreviated(&worktree.path, home.as_deref()),
+            &home_path::abbreviated(&worktree.path, home.as_ref()),
             PATH_BUDGET,
         );
         let blocked = in_use(&worktree.used_by);
@@ -599,6 +599,7 @@ mod tests {
     use futures::channel::mpsc;
     use iced::Point;
     use iced::widget::Id;
+    use partitur_core::testing::at;
     use std::path::PathBuf;
 
     use partitur_core::testing::{
@@ -1020,7 +1021,7 @@ mod tests {
                     branch: "feat/x".into(),
                     base: "main".into(),
                     fetched: false,
-                    path: wt.clone(),
+                    path: at(wt.clone()),
                 };
             } else {
                 session.title = "signup".into();
@@ -1037,14 +1038,14 @@ mod tests {
         let git = MemoryGit::new();
         let mut info = repo_info(&api, "main", &["main", "feat/x", "feat/y"], &[]);
         info.worktrees.push(WorktreeInfo {
-            path: wt.clone(),
+            path: at(wt.clone()),
             head: Head::Branch("feat/x".into()),
             prunable: false,
         });
         git.add_repository(api.clone(), info);
         git.add_repository(
             root.join("web"),
-            repo_info(&root.join("web"), "main", &["main"], &[]),
+            repo_info(root.join("web"), "main", &["main"], &[]),
         );
         git.set_changes(&wt, 3);
         git.set_merged(&api, "feat/y", true);
@@ -1143,7 +1144,7 @@ mod tests {
         assert!(ui.find("checking…").is_err());
         // The view cuts a long path, and a temp folder's length depends on the platform.
         let path = keep_end(
-            &home_path::abbreviated(&fixture.wt, std::env::home_dir().as_deref()),
+            &home_path::abbreviated(&at(&fixture.wt), home_path::home().as_ref()),
             PATH_BUDGET,
         );
         ui.find(format!("Remove worktree {path}").as_str()).unwrap();
@@ -1237,8 +1238,8 @@ mod tests {
         assert_eq!(
             removals(&fixture.git),
             [GitCall::RemoveWorktree {
-                repository: fixture.api.clone(),
-                path: fixture.wt.clone(),
+                repository: at(fixture.api.clone()),
+                path: at(fixture.wt.clone()),
             }]
         );
         assert_eq!(fixture.state.error, None);
@@ -1292,11 +1293,11 @@ mod tests {
             removals(&fixture.git),
             [
                 GitCall::RemoveWorktree {
-                    repository: fixture.api.clone(),
-                    path: fixture.wt.clone(),
+                    repository: at(fixture.api.clone()),
+                    path: at(fixture.wt.clone()),
                 },
                 GitCall::DeleteBranch {
-                    repository: fixture.api.clone(),
+                    repository: at(fixture.api.clone()),
                     branch: "feat/x".into(),
                 },
             ]
@@ -1310,7 +1311,7 @@ mod tests {
         let other = fixture.wt.with_file_name("other");
         let mut info = fixture.git.repository(&fixture.api).unwrap();
         info.worktrees.push(WorktreeInfo {
-            path: other.clone(),
+            path: at(other.clone()),
             head: Head::Branch("feat/y".into()),
             prunable: false,
         });
@@ -1338,7 +1339,7 @@ mod tests {
         let gone = fixture.wt.with_file_name("gone");
         let mut info = fixture.git.repository(&fixture.api).unwrap();
         info.worktrees.push(WorktreeInfo {
-            path: gone,
+            path: at(gone),
             head: Head::Branch("feat/y".into()),
             prunable: true,
         });
@@ -1453,7 +1454,7 @@ mod tests {
         let mut fixture = cleaning_with(|sessions, wt| {
             let signup = sessions.iter_mut().find(|s| s.title == "signup").unwrap();
             signup.title = "B".into();
-            signup.cwd = wt.to_path_buf();
+            signup.cwd = at(wt.to_path_buf());
         });
         let orchestrator = fixture.orchestrator.clone();
         send(&mut fixture.state, ask(Action::Delete, orchestrator));
@@ -1486,7 +1487,7 @@ mod tests {
                 ..another(signup, "on y")
             };
             let in_wt = |title: &str| Session {
-                cwd: wt.to_path_buf(),
+                cwd: at(wt.to_path_buf()),
                 workspace: Workspace::CheckedOut,
                 ..another(signup, title)
             };

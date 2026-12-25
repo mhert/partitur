@@ -71,7 +71,6 @@
 
 use iced::widget::Widget as _;
 use std::fmt;
-use std::path::Path;
 
 use iced::widget::{
     Column, Row, button, column, container, pick_list, row, space, text, text_editor, text_input,
@@ -80,9 +79,9 @@ use iced::widget::{
 use iced::{Alignment, Border, Element, Length, Task, Theme, border};
 use partitur_core::{
     App, AppError, Approval, BackendId, Blocker, BranchChoice, BranchKind, BranchMode, ChildCheck,
-    ChildChoice, ConfigValueId, Decision, Entry, Folder, Picked, ProposalId, ProposedChild,
-    RepositoryId, RepositoryNode, ReviewMode, SessionId, SessionViewModel, SplitDraft,
-    StartSettings, Suggested, TitleSource,
+    ChildChoice, ConfigValueId, Decision, Entry, Folder, MachinePath, Picked, ProposalId,
+    ProposedChild, RepositoryId, RepositoryNode, ReviewMode, SessionId, SessionViewModel,
+    SplitDraft, StartSettings, Suggested, TitleSource,
 };
 
 use super::entries::LINE;
@@ -306,7 +305,7 @@ impl ProposalDraft {
     /// Keeps a picker for every child and each picker's list in step with the branches the
     /// last check of its child offers, their worktrees written from `home` with `~`; what is
     /// typed in a picker survives while its branches stay the same.
-    fn sync_picks(&mut self, home: Option<&Path>) {
+    fn sync_picks(&mut self, home: Option<&MachinePath>) {
         self.picks
             .resize_with(self.split.children.len(), ExistingPick::default);
         for (index, pick) in self.picks.iter_mut().enumerate() {
@@ -335,7 +334,7 @@ impl ProposalDraft {
 pub(crate) fn sync_drafts(state: &mut State) {
     make_drafts(state);
     settings_proposal::make_drafts(state);
-    let home = state.home.as_deref();
+    let home = state.home.as_ref();
     // What agents reported since may offer a suggestion a child could not use before.
     for ((session, id), draft) in &mut state.session.proposals {
         let before = draft.split.children.clone();
@@ -391,7 +390,7 @@ fn make_drafts(state: &mut State) {
         {
             // A draft made just now is for an undecided proposal of the current session.
             let _wanted = draft.split.check(&mut state.app, &session, &id, false);
-            draft.sync_picks(state.home.as_deref());
+            draft.sync_picks(state.home.as_ref());
         }
     }
 }
@@ -420,7 +419,7 @@ fn start_of(
 /// that waited for git, or whose orchestrator is gone, is dropped.
 pub(crate) fn refresh_checks(state: &mut State) {
     let app = &mut state.app;
-    let home = state.home.as_deref();
+    let home = state.home.as_ref();
     state.session.proposals.retain(|(session, id), draft| {
         let undecided = draft.split.check(app, session, id, false);
         draft.sync_picks(home);
@@ -1121,7 +1120,7 @@ fn form<'a>(
         controls = controls.push(container(done).id(edit.widget("done")).boxed());
     }
     let settings = settings::rows(edit, child, parts.settings, parts.proposer);
-    let branch = branch_form(edit, &child.branch, pick, std::env::home_dir().as_deref());
+    let branch = branch_form(edit, &child.branch, pick, home_path::home().as_ref());
     let line = row![
         container(repository_cell(name).font(theme::UI_MEDIUM))
             .width(REPOSITORY_WIDTH)
@@ -1144,7 +1143,7 @@ fn branch_form<'a>(
     edit: &Edit<'_>,
     branch: &'a BranchChoice,
     pick: Option<&'a ExistingPick>,
-    home: Option<&Path>,
+    home: Option<&MachinePath>,
 ) -> Element<'a, Message> {
     let defaults = edit.defaults;
     let (id, index) = (edit.id, edit.index);
@@ -1576,7 +1575,7 @@ pub(crate) fn update(state: &mut State, id: ProposalId, message: ProposalMessage
             // The draft was found undecided on the current session above. The check keeps
             // the core's rows as they are now, so it fetches the model lists they need.
             let _wanted = draft.split.check(&mut state.app, &current, &id, changed);
-            draft.sync_picks(state.home.as_deref());
+            draft.sync_picks(state.home.as_ref());
             draft.sync_settings(&state.app, &current);
             Task::none()
         }

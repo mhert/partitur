@@ -31,7 +31,6 @@
 //! records on the session with the time and answers.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::git_ask::GitAsk;
@@ -40,6 +39,7 @@ use super::reviews::{self, UNEXPECTED};
 use super::tools::DELETED_SESSION;
 use crate::git::{GitAnswer, GitError, GitQuery};
 use crate::ids::{GitRequestId, ReviewId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::session::Session;
 use crate::tool_call::{ToolAnswer, ToolReply};
 use crate::tools::REVIEWS_OFF;
@@ -385,7 +385,7 @@ fn opening(
 }
 
 /// The query for the merge base of `start` and the head in `folder`.
-fn merge_base(folder: PathBuf, start: String) -> GitQuery {
+fn merge_base(folder: MachinePath, start: String) -> GitQuery {
     GitQuery::MergeBase {
         folder,
         a: start,

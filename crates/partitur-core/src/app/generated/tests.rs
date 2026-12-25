@@ -1,7 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::path::PathBuf;
-
 use super::*;
 use crate::app::test_support::stored_session;
 use crate::backend::{ChildWait, StopReason};
@@ -9,6 +7,7 @@ use crate::ids::ProjectId;
 use crate::project::Project;
 use crate::question::Question;
 use crate::session::Fold;
+use crate::testing::at;
 
 /// The repository `api`.
 fn api() -> RepositoryId {
@@ -54,7 +53,7 @@ fn proposal(child: &SessionId, title: &str, proposed: &str) -> TitleProposal {
 fn project() -> Project {
     Project {
         id: ProjectId::new(),
-        root: PathBuf::from("/work/shop"),
+        root: at("/work/shop"),
         name: "shop".into(),
         repositories: Vec::new(),
         instruction_files: Vec::new(),

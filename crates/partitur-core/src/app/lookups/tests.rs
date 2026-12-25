@@ -1,11 +1,10 @@
-use std::path::PathBuf;
-
 use super::*;
 use crate::files::FilesAnswer;
+use crate::testing::at;
 
 /// A query reading `path`.
 fn read(path: &str) -> FilesQuery {
-    FilesQuery::Read(PathBuf::from(path))
+    FilesQuery::Read(at(path))
 }
 
 /// The answers of a read that found nothing.

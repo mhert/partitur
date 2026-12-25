@@ -12,7 +12,7 @@ use std::path::Path;
 use iced::widget::Widget as _;
 use iced::widget::{button, row, space, text};
 use iced::{Alignment, Element, Length};
-use partitur_core::{DrawingKind, Entry, ToShow};
+use partitur_core::{DrawingKind, Entry, MachinePath, ToShow};
 
 use super::entries::{LINE, PART_GAP, label, relative};
 use crate::app::Message;
@@ -27,7 +27,7 @@ const FILE_BUDGET: usize = 60;
 pub(super) fn shown_row<'a>(
     entry: &Entry,
     attachments: Option<&Path>,
-    cwd: &Path,
+    cwd: &MachinePath,
 ) -> Option<Element<'a, Message>> {
     let (what, file, shown) = if let Entry::ShownImage(picture) = entry {
         let file = keep_end(&relative(&picture.path, cwd), FILE_BUDGET);
@@ -74,6 +74,7 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use partitur_core::testing::at;
     use partitur_core::{Drawing, KeptImage, ToolCallId, ToolKind, ToolStatus};
 
     use super::*;
@@ -108,7 +109,7 @@ mod tests {
     }
 
     fn row_of(entry: &Entry, attachments: Option<&str>) -> Element<'static, Message> {
-        shown_row(entry, attachments.map(Path::new), Path::new("/work")).unwrap()
+        shown_row(entry, attachments.map(Path::new), &at("/work")).unwrap()
     }
 
     /// Checks that a click on `label` of the row of `entry` opens `shown`, and nothing else.
@@ -185,11 +186,7 @@ mod tests {
 
     #[test]
     fn an_entry_that_showed_nothing_has_no_row() {
-        let row = shown_row(
-            &Entry::Agent("hi".into()),
-            Some(Path::new("/a")),
-            Path::new("/"),
-        );
+        let row = shown_row(&Entry::Agent("hi".into()), Some(Path::new("/a")), &at("/"));
 
         assert!(row.is_none());
     }

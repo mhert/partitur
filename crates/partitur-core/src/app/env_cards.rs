@@ -18,7 +18,6 @@
 //! nothing.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use super::git_ask::GitAsk;
 use super::ids::{GitOwner, Ids};
@@ -26,13 +25,14 @@ use super::sessions::Sessions;
 use crate::git::{GitAnswer, GitError, GitQuery, Head, RepoInfo};
 use crate::git_card::LiveGit;
 use crate::ids::{GitRequestId, SessionId};
+use crate::machine_path::MachinePath;
 
 #[cfg(test)]
 mod tests;
 
 /// What the card reads: the session `sessions` shows, its repository's path and its folder, when
 /// the session is live and runs in a repository its project still has.
-pub(super) fn target(sessions: &Sessions) -> Option<(SessionId, PathBuf, PathBuf)> {
+pub(super) fn target(sessions: &Sessions) -> Option<(SessionId, MachinePath, MachinePath)> {
     let session = sessions.get(sessions.current()?)?;
     if session.archived.is_some() {
         return None;
@@ -49,7 +49,7 @@ pub(super) struct EnvRead {
     /// The session read.
     pub(super) session: SessionId,
     /// The folder as git resolved it, when the worktree was found.
-    pub(super) folder: Option<PathBuf>,
+    pub(super) folder: Option<MachinePath>,
     /// The branch the worktree is on, when it is on one.
     pub(super) branch: Option<String>,
 }
@@ -60,7 +60,7 @@ struct Reading {
     /// The request; its answer is the only one taken.
     request: GitRequestId,
     /// The folder the session worked in when the reading was asked.
-    folder: PathBuf,
+    folder: MachinePath,
 }
 
 /// One session's card: the reading in flight, if any, and what the card shows.
@@ -110,8 +110,8 @@ impl EnvCards {
     pub(super) fn check(
         &mut self,
         session: SessionId,
-        repository: PathBuf,
-        folder: PathBuf,
+        repository: MachinePath,
+        folder: MachinePath,
         ids: &mut Ids,
     ) -> GitAsk {
         let request = ids.git(GitOwner::EnvCheck);
@@ -198,7 +198,10 @@ impl EnvCards {
 
 /// What the answers to `[Inspect, Changes, Toplevel]` of a session in `folder` tell the
 /// card, and the folder as git resolved it when the worktree was found.
-fn reading(folder: &Path, answers: Vec<Result<GitAnswer, GitError>>) -> (LiveGit, Option<PathBuf>) {
+fn reading(
+    folder: &MachinePath,
+    answers: Vec<Result<GitAnswer, GitError>>,
+) -> (LiveGit, Option<MachinePath>) {
     let mut answers = answers.into_iter();
     let info = match answers.next() {
         Some(Ok(GitAnswer::Repo(info))) => info,
@@ -241,9 +244,9 @@ fn failed(answer: Option<Result<GitAnswer, GitError>>) -> LiveGit {
 
 /// The head of the worktree `info` lists at `folder`, as the session records it or as git
 /// resolved it to `top`, a prunable one aside.
-fn head_at<'a>(info: &'a RepoInfo, folder: &Path, top: &Path) -> Option<&'a Head> {
+fn head_at<'a>(info: &'a RepoInfo, folder: &MachinePath, top: &MachinePath) -> Option<&'a Head> {
     info.worktrees
         .iter()
-        .find(|worktree| !worktree.prunable && (worktree.path == top || worktree.path == folder))
+        .find(|worktree| !worktree.prunable && (worktree.path == *top || worktree.path == *folder))
         .map(|worktree| &worktree.head)
 }

@@ -5,8 +5,6 @@
     clippy::indexing_slicing
 )]
 
-use std::path::PathBuf;
-
 use super::*;
 use crate::app::review_tab::Shown;
 use crate::app::test_support::stored_session;
@@ -16,6 +14,7 @@ use crate::project::Project;
 use crate::record::TranscriptRecord;
 use crate::review::ReviewScope;
 use crate::session::{Fold, Role};
+use crate::testing::at;
 use crate::view_model::ReviewContent;
 use crate::workflow::{WorkflowEvent, apply};
 
@@ -23,7 +22,7 @@ use crate::workflow::{WorkflowEvent, apply};
 fn session() -> Session {
     let project = Project {
         id: ProjectId::new(),
-        root: PathBuf::from("/work/shop"),
+        root: at("/work/shop"),
         name: "shop".into(),
         repositories: Vec::new(),
         instruction_files: Vec::new(),

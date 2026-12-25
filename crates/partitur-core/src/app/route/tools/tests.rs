@@ -6,8 +6,9 @@
     clippy::indexing_slicing
 )]
 
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use tempfile::TempDir;
@@ -122,7 +123,7 @@ fn a_proposal_for_an_unknown_repository_is_refused_and_names_the_repositories() 
 fn a_root_only_orchestrator_proposes_children_in_the_root() {
     let dir = project_dir(&["."]);
     let mut fixture = fixture_with(MemoryStore::new());
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let root = fixture.app.sessions.projects()[0].repositories[0].clone();
     assert!(root.is_root);
     let parent = attached_session(&mut fixture, &project, Scope::Project);
@@ -172,7 +173,7 @@ fn a_proposal_for_the_root_beside_nested_repositories_is_refused() {
                 0,
                 Repository {
                     id: RepositoryId::try_from(name.as_str()).unwrap(),
-                    path,
+                    path: at(path),
                     name: name.clone(),
                     instruction_files: Vec::new(),
                     is_root: true,
@@ -395,7 +396,7 @@ fn send_to_a_bmad_child_at_a_gate_names_the_gate_word() {
 }
 
 /// A request of `kind` about the files `locations`.
-fn request_at(kind: ToolKind, locations: &[PathBuf]) -> AgentUpdate {
+fn request_at(kind: ToolKind, locations: &[MachinePath]) -> AgentUpdate {
     let AgentUpdate::PermissionRequested {
         id,
         tool_call_id,
@@ -414,7 +415,10 @@ fn request_at(kind: ToolKind, locations: &[PathBuf]) -> AgentUpdate {
         kind,
         options,
         name,
-        locations: locations.to_vec(),
+        locations: locations
+            .iter()
+            .map(|location| location.as_path().to_path_buf())
+            .collect(),
         partitur_tool: false,
         command: None,
     }
@@ -438,8 +442,8 @@ struct Disk {
 }
 
 impl Disk {
-    fn path(&self, relative: &str) -> PathBuf {
-        self.root.path().join(relative)
+    fn path(&self, relative: &str) -> MachinePath {
+        at(self.root.path().join(relative))
     }
 }
 
@@ -457,7 +461,7 @@ fn disk() -> Disk {
     Disk { root }
 }
 
-fn in_worktree(fixture: &mut Fixture, session: &SessionId, path: PathBuf) {
+fn in_worktree(fixture: &mut Fixture, session: &SessionId, path: MachinePath) {
     fixture
         .app
         .change_session(session.clone(), |worktree| {
@@ -543,7 +547,7 @@ fn an_orchestrator_reads_in_a_childs_worktree_without_asking() {
 
 #[test]
 fn a_read_outside_the_childrens_worktrees_still_asks() {
-    type Locations = fn(&Disk) -> Vec<PathBuf>;
+    type Locations = fn(&Disk) -> Vec<MachinePath>;
     let cases: [Locations; 7] = [
         |disk| vec![disk.path("api/src/main.rs"), disk.path("outside/secret")],
         |disk| vec![disk.path("outside/secret")],
@@ -552,13 +556,13 @@ fn a_read_outside_the_childrens_worktrees_still_asks() {
         |disk| vec![disk.path("api/../outside/secret")],
         // A sibling that merely starts with the worktree's name.
         |disk| {
-            fs::create_dir_all(disk.path("api-x")).unwrap();
-            fs::write(disk.path("api-x/a.rs"), "x").unwrap();
+            fs::create_dir_all(disk.path("api-x").as_path()).unwrap();
+            fs::write(disk.path("api-x/a.rs").as_path(), "x").unwrap();
             vec![disk.path("api-x/a.rs")]
         },
         // A file that does not exist cannot be resolved.
         |disk| vec![disk.path("api/src/missing.rs")],
-        |_| vec![PathBuf::from("api/src/main.rs")],
+        |_| vec![at("api/src/main.rs")],
     ];
     for (index, locations) in cases.into_iter().enumerate() {
         let outcome = ask_with_worktree_child(WebWorktree::Nobody, |disk| {
@@ -717,9 +721,9 @@ fn an_orchestrators_edit_in_the_folder_bmads_configuration_names_is_asked() {
         ..
     } = family();
     let cwd = fixture.app.session(&parent).unwrap().cwd.clone();
-    fs::create_dir_all(cwd.join("_bmad")).unwrap();
+    fs::create_dir_all(cwd.join("_bmad").as_path()).unwrap();
     fs::write(
-        cwd.join("_bmad/config.toml"),
+        cwd.join("_bmad/config.toml").as_path(),
         "[core]\noutput_folder = \"out\"\n",
     )
     .unwrap();
@@ -3372,7 +3376,7 @@ fn configure_children_checks_a_model_against_the_childs_pending_backend() {
     );
     let mut fixture = crate::app::test_support::fixture_on(store, backends, default);
     let dir = project_dir(&["api", "web"]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
     let model = || crate::Suggested {
@@ -4012,7 +4016,7 @@ fn configure_children_checks_a_model_against_the_backend_it_suggests() {
     );
     let mut fixture = crate::app::test_support::fixture_on(store, backends, default);
     let dir = project_dir(&["api", "web"]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let parent = attached_session(&mut fixture, &project, Scope::Project);
     let child = attached_child(&mut fixture, &project, &parent, "api", "API endpoint");
     let on = |backend: Option<&str>, model: &str| crate::Suggested {

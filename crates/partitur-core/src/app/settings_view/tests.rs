@@ -5,8 +5,6 @@
     clippy::indexing_slicing
 )]
 
-use std::path::PathBuf;
-
 use super::{project_fallback, project_model_blocks, settings_demand};
 use crate::app::ids::Ids;
 use crate::app::probes::{ModelDemand, Probes, Wanted};
@@ -26,6 +24,7 @@ use crate::project_settings_file::{
 };
 use crate::session::{Fold, Scope};
 use crate::settings::{GlobalSettings, Level, ProjectSettings, SettingsLayer};
+use crate::testing::at;
 
 /// The time every probe and cache of these tests works at.
 const NOW: u64 = 0;
@@ -52,7 +51,7 @@ fn list(items: &[&str]) -> Vec<String> {
 
 /// The open project `shop` with the repositories `api` and `web`.
 fn shop() -> Project {
-    let root = PathBuf::from("/work/shop");
+    let root = at("/work/shop");
     Project {
         id: ProjectId::new(),
         repositories: ["api", "web"]
@@ -108,10 +107,10 @@ fn opened(project: &Project, settings: &Settings, values: ProjectValues) -> Sett
     let [ConfigEffect::ReadProject { request, .. }] = reads.as_slice() else {
         panic!("not one read: {reads:?}");
     };
-    let path = PathBuf::from("/work/shop/.partitur/settings.toml");
+    let path = at("/work/shop/.partitur/settings.toml");
     let snapshot = ProjectSnapshot {
         project: project.id.clone(),
-        path: path.clone(),
+        path: path.clone().as_path().to_path_buf(),
         fingerprint: Fingerprint(1),
         values,
         applied: Ok(ProjectSettings::default()),
@@ -120,7 +119,7 @@ fn opened(project: &Project, settings: &Settings, values: ProjectValues) -> Sett
         ProjectSettingsEvent::Read {
             request: *request,
             project: project.id.clone(),
-            path,
+            path: path.as_path().to_path_buf(),
             outcome: Ok(snapshot),
         },
         &projects,
@@ -159,7 +158,7 @@ fn probing(backends: &[BackendId]) -> Probes {
                 repository: repository("api"),
                 model: None,
             },
-            folder: Some(PathBuf::from("/work/shop/api")),
+            folder: Some(at("/work/shop/api")),
         })
         .collect();
     probes.sync(&wanted, &mut Ids::new(), NOW);

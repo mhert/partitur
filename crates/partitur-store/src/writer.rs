@@ -680,6 +680,7 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use partitur_core::testing::at;
     use std::time::{Duration, Instant};
 
     use partitur_core::{BackendId, LoadId, Scope, Status, Workspace};
@@ -690,7 +691,7 @@ mod tests {
         Project {
             id: ProjectId::new(),
             name: "p".into(),
-            root: root.to_path_buf(),
+            root: at(root.to_path_buf()),
             repositories: Vec::new(),
             instruction_files: Vec::new(),
             closed: false,
@@ -703,7 +704,7 @@ mod tests {
             id: SessionId::new(),
             project: project.clone(),
             scope: Scope::Project,
-            cwd: "/work".into(),
+            cwd: at("/work"),
             title: "t".into(),
             backend_session: None,
             backend: BackendId::try_from("claude").unwrap(),

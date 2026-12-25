@@ -6,12 +6,11 @@
 //! [`Ids`]: crate::app::ids::Ids
 //! [`GitQueue`]: crate::app::git_queue::GitQueue
 
-use std::path::PathBuf;
-
 use crate::app::ids::GitOwner;
 use crate::app::{App, AppError};
 use crate::git::GitEvent;
 use crate::ids::GitRequestId;
+use crate::machine_path::MachinePath;
 
 impl App {
     /// Applies a git outcome to the component that asked for it, as the app recorded it; an
@@ -124,7 +123,7 @@ impl App {
 
     /// Keeps `repositories` busy, as the request it returns, until it is
     /// [released](Self::release); nothing is queued at the git port.
-    pub(in crate::app) fn git_hold(&mut self, repositories: Vec<PathBuf>) -> GitRequestId {
+    pub(in crate::app) fn git_hold(&mut self, repositories: Vec<MachinePath>) -> GitRequestId {
         self.git_queue.hold(repositories, &mut self.ids)
     }
 

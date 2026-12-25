@@ -9,6 +9,7 @@ use crate::Role;
 use crate::app::generated::{Generated, final_message};
 use crate::app::{App, AppError};
 use crate::backend::{AgentUpdate, ChildState, ChildWait, SessionFailure};
+use crate::testing::at;
 use crate::transcript::Transcript;
 
 use crate::backend::{
@@ -580,7 +581,7 @@ fn a_closed_project_keeps_results_without_starting_turns() {
     assert_eq!(deferred(&fixture.app, &parent), 1);
     assert_eq!(status(&fixture.app, &parent), Status::Idle);
 
-    fixture.open(dir.path());
+    fixture.open(&at(dir.path()));
     select(&mut fixture.app, &fixture.store, parent.clone());
     fixture.app.submit_prompt("Status?").unwrap();
     send(
@@ -1253,7 +1254,7 @@ fn refusing_the_summary_of_a_child_reads_nothing_from_git() {
     let Family {
         mut fixture, child, ..
     } = family();
-    let worktree = std::path::PathBuf::from("/wt/api-endpoint");
+    let worktree = at("/wt/api-endpoint");
     fixture
         .app
         .change_session(child.clone(), |made| {
@@ -4005,7 +4006,7 @@ fn a_generated_prompt_for_a_session_in_a_turn_of_an_unknown_project_waits() {
     // A session the store holds under a project it names no longer: the list of that project
     // is saved with it, the project itself is not known.
     let dir = crate::app::test_support::project_dir(&["api"]);
-    let project = crate::testing::discovered(dir.path());
+    let project = crate::testing::discovered(&at(dir.path()));
     let mut stored = crate::app::test_support::stored_session(&project, "stray", 1);
     stored.project = crate::ids::ProjectId::new();
     let store = crate::app::test_support::store_with(&project, &[stored.clone()]);
@@ -4103,7 +4104,7 @@ fn waits_at_start_reach_the_orchestrators_in_the_order_of_the_session_list() {
 fn waits_at_start_are_asked_of_orchestrators_only() {
     // Only stored records give a session that is no orchestrator a child.
     let dir = crate::app::test_support::project_dir(&["api", "web"]);
-    let project = crate::testing::discovered(dir.path());
+    let project = crate::testing::discovered(&at(dir.path()));
     let plain = crate::app::test_support::stored_session(&project, "plain", 1);
     let mut child = crate::app::test_support::stored_session(&project, "child", 2);
     child.role = Role::Child {

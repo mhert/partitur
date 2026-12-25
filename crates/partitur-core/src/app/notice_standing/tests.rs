@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::testing::at;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 use super::*;
 use crate::app::test_support::stored_session;
@@ -160,11 +160,11 @@ impl World {
 fn shop(name: &str) -> Project {
     Project {
         id: ProjectId::new(),
-        root: PathBuf::from("/work/shop"),
+        root: at("/work/shop"),
         name: name.into(),
         repositories: vec![Repository {
             id: api(),
-            path: PathBuf::from("/work/shop/api"),
+            path: at("/work/shop/api"),
             name: "API".into(),
             instruction_files: Vec::new(),
             is_root: false,

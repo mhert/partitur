@@ -47,12 +47,12 @@
 //! [`Checkers::refused`].
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
 
 use super::ids::Ids;
 use crate::backend::{AgentUpdate, BackendEvent, ConfigCategory, PermissionOption, StopReason};
 use crate::command_check::{CommandVerdict, read_answer};
 use crate::ids::{BackendId, ConfigId, ConfigValueId, PermissionId, RequestId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::project::Repository;
 use crate::proposal_settings::find_choice;
 
@@ -80,23 +80,23 @@ pub(super) fn unavailable_notice(error: &str) -> String {
 /// The folders whose files must not change for an orchestrator working in `cwd`: that folder,
 /// the folders of its project's `repositories` and its children's `worktrees`.
 pub(super) fn protected_folders(
-    cwd: &Path,
+    cwd: &MachinePath,
     repositories: &[Repository],
-    worktrees: &[&Path],
-) -> Vec<PathBuf> {
-    std::iter::once(cwd.to_path_buf())
+    worktrees: &[&MachinePath],
+) -> Vec<MachinePath> {
+    std::iter::once(cwd.clone())
         .chain(
             repositories
                 .iter()
                 .map(|repository| repository.path.clone()),
         )
-        .chain(worktrees.iter().map(|worktree| worktree.to_path_buf()))
+        .chain(worktrees.iter().copied().cloned())
         .collect()
 }
 
 /// The workflow folders under an orchestrator's folder `cwd`, where the workflows' own files
 /// may change.
-pub(super) fn workflow_folders(cwd: &Path) -> [PathBuf; 2] {
+pub(super) fn workflow_folders(cwd: &MachinePath) -> [MachinePath; 2] {
     [cwd.join("docs/superpowers"), cwd.join(".superpowers")]
 }
 
@@ -127,7 +127,7 @@ pub(super) struct CheckRequest {
     /// The model the checker runs.
     pub(super) model: String,
     /// The folder the checker is opened in.
-    pub(super) cwd: PathBuf,
+    pub(super) cwd: MachinePath,
     /// The prompt that asks the checker to judge the command.
     pub(super) prompt: String,
 }
@@ -144,7 +144,7 @@ pub(super) enum CheckerEffect {
         /// The backend the checker runs on.
         backend: BackendId,
         /// The folder the checker is opened in.
-        cwd: PathBuf,
+        cwd: MachinePath,
     },
     /// Switch the checker's model option to `value`.
     SetModel {

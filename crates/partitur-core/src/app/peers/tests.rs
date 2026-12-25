@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use crate::testing::at;
 use std::io;
 use std::path::PathBuf;
 
@@ -19,17 +20,17 @@ use crate::session::{BranchMode, Role};
 fn project(names: &[&str], root: bool) -> Project {
     Project {
         id: ProjectId::new(),
-        root: PathBuf::from("/work/shop"),
+        root: at("/work/shop"),
         name: "shop".into(),
         repositories: names
             .iter()
             .enumerate()
-            .map(|(at, name)| Repository {
+            .map(|(index, name)| Repository {
                 id: RepositoryId::try_from(*name).unwrap(),
-                path: PathBuf::from("/work/shop").join(name),
+                path: at("/work/shop").join(name),
                 name: (*name).into(),
                 instruction_files: Vec::new(),
-                is_root: root && at == 0,
+                is_root: root && index == 0,
             })
             .collect(),
         instruction_files: Vec::new(),

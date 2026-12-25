@@ -23,8 +23,8 @@ use partitur_config::{
     launcher, listing, resolution, update_check,
 };
 use partitur_core::{
-    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, ProjectSettingsEvent,
-    Search, SearchEvent, SettingsLayer, StoreEvent, ToolCall,
+    App, BackendEvent, ConfigEvent, FilesEvent, GitEvent, GlobalSettings, MachinePath,
+    ProjectSettingsEvent, Search, SearchEvent, SettingsLayer, StoreEvent, ToolCall,
 };
 use partitur_git::GitCli;
 use partitur_mcp::{HtmlOffer, ToolServer};
@@ -96,7 +96,7 @@ pub fn compose(setup: Setup) -> anyhow::Result<Composed> {
     let update_check = update_check(&config);
     let global = GlobalSettings {
         layer,
-        home: BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
+        home: BaseDirs::new().map(|dirs| MachinePath::local(dirs.home_dir())),
         temp_dirs: both_spellings(std::env::temp_dir()),
     };
     let paths = StatePaths::under(&data_dir);
@@ -200,11 +200,14 @@ fn load_config(path: &Path) -> (Config, SettingsLayer, Option<ConfigError>) {
 /// `path` as it is named and, when it resolves to another spelling, as it resolves. Start-up
 /// only: the temporary folder is resolved once here, before the window opens, so the core
 /// never reads the disk for it.
-fn both_spellings(path: PathBuf) -> Vec<PathBuf> {
+fn both_spellings(path: PathBuf) -> Vec<MachinePath> {
     let resolved = partitur_process::canonical(&path)
         .ok()
         .filter(|resolved| *resolved != path);
-    std::iter::once(path).chain(resolved).collect()
+    std::iter::once(path)
+        .chain(resolved)
+        .map(MachinePath::local)
+        .collect()
 }
 
 /// `error` and each error that caused it, joined by colons.
@@ -250,6 +253,7 @@ fn project_settings_port(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+    use partitur_core::testing::at;
     use std::fs;
     use std::io;
 
@@ -269,13 +273,13 @@ mod tests {
         let real = partitur_process::canonical(folder.path()).unwrap();
         let missing = real.join("missing");
 
-        assert_eq!(both_spellings(real.clone()), std::slice::from_ref(&real));
-        assert_eq!(both_spellings(missing.clone()), [missing]);
+        assert_eq!(both_spellings(real.clone()), [at(&real)]);
+        assert_eq!(both_spellings(missing.clone()), [at(missing)]);
         #[cfg(unix)]
         {
             let link = real.join("link");
             std::os::unix::fs::symlink(&real, &link).unwrap();
-            assert_eq!(both_spellings(link.clone()), [link, real]);
+            assert_eq!(both_spellings(link.clone()), [at(link), at(real)]);
         }
     }
 

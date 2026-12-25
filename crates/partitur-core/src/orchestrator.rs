@@ -14,6 +14,7 @@ use crate::child_settings::ConfiguredChild;
 use crate::context::SessionContext;
 use crate::files::{FilesAnswer, FilesError, FilesQuery, ResolvedPath};
 use crate::ids::{RepositoryId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::project::{Project, Repository};
 use crate::session::{BranchMode, Role, Scope};
 use crate::tools::{self, ToolName};
@@ -159,9 +160,10 @@ pub(crate) fn restrained(kind: ToolKind) -> Option<&'static str> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PathCheck {
     kind: ToolKind,
+    /// The paths the call names, as the agent wrote them.
     locations: Vec<PathBuf>,
-    cwd: PathBuf,
-    worktrees: Vec<PathBuf>,
+    cwd: MachinePath,
+    worktrees: Vec<MachinePath>,
 }
 
 /// What [`PathCheck::check`] found about an orchestrator's call.
@@ -181,17 +183,14 @@ impl PathCheck {
     pub(crate) fn new(
         kind: ToolKind,
         locations: &[PathBuf],
-        cwd: &Path,
-        worktrees: &[&Path],
+        cwd: &MachinePath,
+        worktrees: &[&MachinePath],
     ) -> Self {
         Self {
             kind,
             locations: locations.to_vec(),
-            cwd: cwd.to_path_buf(),
-            worktrees: worktrees
-                .iter()
-                .map(|worktree| worktree.to_path_buf())
-                .collect(),
+            cwd: cwd.clone(),
+            worktrees: worktrees.iter().copied().cloned().collect(),
         }
     }
 
@@ -236,20 +235,21 @@ impl PathCheck {
 
     /// Every path whose facts [`check`](Self::check) may look at, each once, as written: the
     /// working folder, the worktrees and, for each absolute location, the location with each
-    /// folder above it and each of its leading parts.
-    pub(crate) fn paths(&self) -> Vec<PathBuf> {
-        let mut paths: Vec<PathBuf> = Vec::new();
+    /// folder above it and each of its leading parts. All are on the machine of the working
+    /// folder.
+    pub(crate) fn paths(&self) -> Vec<MachinePath> {
+        let mut paths: Vec<MachinePath> = Vec::new();
         let mut add = |path: &Path| {
             if !paths
                 .iter()
-                .any(|known| known.as_os_str() == path.as_os_str())
+                .any(|known| known.as_path().as_os_str() == path.as_os_str())
             {
-                paths.push(path.to_path_buf());
+                paths.push(self.cwd.beside(path));
             }
         };
-        add(&self.cwd);
+        add(self.cwd.as_path());
         for worktree in &self.worktrees {
-            add(worktree);
+            add(worktree.as_path());
         }
         for location in self
             .locations
@@ -290,7 +290,7 @@ impl PathCheck {
     }
 
     /// Each workflow module's configuration file in the working folder, with its module.
-    fn config_files(&self) -> Vec<(ModuleId, PathBuf)> {
+    fn config_files(&self) -> Vec<(ModuleId, MachinePath)> {
         ModuleId::ALL
             .into_iter()
             .filter_map(|module| Some((module, self.cwd.join(module.config_file()?))))
@@ -307,12 +307,12 @@ impl<'a> Facts<'a> {
     fn of(self, path: &Path) -> Option<&'a ResolvedPath> {
         self.0
             .iter()
-            .find(|fact| fact.given.as_os_str() == path.as_os_str())
+            .find(|fact| fact.given.as_path().as_os_str() == path.as_os_str())
     }
 
     /// The canonical form of `path`, `None` when it cannot be resolved or was not asked
     /// about.
-    fn canonical(self, path: &Path) -> Option<&'a PathBuf> {
+    fn canonical(self, path: &Path) -> Option<&'a MachinePath> {
         self.of(path)?.canonical.as_ref()
     }
 }
@@ -329,12 +329,12 @@ impl<'a> Facts<'a> {
 fn reads_only_in(
     kind: ToolKind,
     locations: &[PathBuf],
-    worktrees: &[PathBuf],
+    worktrees: &[MachinePath],
     facts: Facts<'_>,
 ) -> bool {
-    let roots: Vec<&PathBuf> = worktrees
+    let roots: Vec<&MachinePath> = worktrees
         .iter()
-        .filter_map(|worktree| facts.canonical(worktree))
+        .filter_map(|worktree| facts.canonical(worktree.as_path()))
         .collect();
     kind == ToolKind::Read
         && !locations.is_empty()
@@ -358,17 +358,17 @@ fn reads_only_in(
 fn writes_only_in_workflow_folders(
     kind: ToolKind,
     locations: &[PathBuf],
-    cwd: &Path,
+    cwd: &MachinePath,
     context: &SessionContext,
     facts: Facts<'_>,
 ) -> bool {
     if kind != ToolKind::Edit || locations.is_empty() {
         return false;
     }
-    let Some(real_cwd) = facts.canonical(cwd) else {
+    let Some(real_cwd) = facts.canonical(cwd.as_path()) else {
         return false;
     };
-    let folders: Vec<PathBuf> = workflow_folders(context)
+    let folders: Vec<MachinePath> = workflow_folders(context)
         .iter()
         .map(|folder| real_cwd.join(folder))
         .collect();
@@ -392,7 +392,7 @@ pub(crate) fn workflow_folders(context: &SessionContext) -> Vec<PathBuf> {
 /// for a relative path, a dangling link, or a path with a `..` below its deepest existing
 /// ancestor, which cannot be resolved without guessing, and for a path the facts do not
 /// cover.
-fn resolved(path: &Path, facts: Facts<'_>) -> Option<PathBuf> {
+fn resolved(path: &Path, facts: Facts<'_>) -> Option<MachinePath> {
     if !path.is_absolute() || steps_back_below_missing(path, facts)? {
         return None;
     }
@@ -701,11 +701,12 @@ mod tests {
     use crate::ids::ProjectId;
     use crate::project::Repository;
     use crate::question::{Question, QuestionOption};
+    use crate::testing::{at, at_host};
 
     fn repository(name: &str, is_root: bool) -> Repository {
         Repository {
             id: RepositoryId::try_from(name).unwrap(),
-            path: PathBuf::from("/work").join(name),
+            path: at("/work").join(name),
             name: name.into(),
             instruction_files: Vec::new(),
             is_root,
@@ -715,7 +716,7 @@ mod tests {
     fn project(repositories: Vec<Repository>) -> Project {
         Project {
             id: ProjectId::new(),
-            root: PathBuf::from("/work"),
+            root: at("/work"),
             name: "work".into(),
             repositories,
             instruction_files: Vec::new(),
@@ -730,7 +731,7 @@ mod tests {
         SessionContext {
             agents_md: agents_md
                 .iter()
-                .map(|(path, text)| (PathBuf::from(path), (*text).to_owned()))
+                .map(|(path, text)| (at(path), (*text).to_owned()))
                 .collect(),
             workflow_config: config
                 .map(|config| (ModuleId::BmadV6_12, config.to_owned()))
@@ -1251,6 +1252,22 @@ Repositories:
         assert!(text.contains("\n- .superpowers/\n- out/\n\n"), "{text}");
     }
 
+    /// The check of a call on this computer.
+    fn path_check(
+        kind: ToolKind,
+        locations: &[PathBuf],
+        cwd: &Path,
+        worktrees: &[&Path],
+    ) -> PathCheck {
+        let worktrees: Vec<MachinePath> = worktrees.iter().map(|worktree| at(*worktree)).collect();
+        PathCheck::new(
+            kind,
+            locations,
+            &at(cwd),
+            &worktrees.iter().collect::<Vec<_>>(),
+        )
+    }
+
     /// What the checks below are set up in: a working folder and a folder outside it.
     struct Place {
         work: PathBuf,
@@ -1352,8 +1369,8 @@ Repositories:
         fn fact(&self, path: &Path) -> ResolvedPath {
             let unfollowed = self.walk(path, false, 0);
             ResolvedPath {
-                given: path.to_path_buf(),
-                canonical: self.walk(path, true, 0),
+                given: at(path),
+                canonical: self.walk(path, true, 0).map(at),
                 is_symlink: unfollowed
                     .as_ref()
                     .is_some_and(|at| matches!(self.nodes.get(at), Some(Node::Link(_)))),
@@ -1363,7 +1380,11 @@ Repositories:
 
         /// What the files port reports about the paths `check` asks about.
         fn facts(&self, check: &PathCheck) -> Vec<ResolvedPath> {
-            check.paths().iter().map(|path| self.fact(path)).collect()
+            check
+                .paths()
+                .iter()
+                .map(|path| self.fact(path.as_path()))
+                .collect()
         }
     }
 
@@ -1438,7 +1459,7 @@ Repositories:
         move |place| {
             let locations: Vec<PathBuf> =
                 relative.iter().map(|path| place.work.join(path)).collect();
-            PathCheck::new(ToolKind::Edit, &locations, &place.work, &[])
+            path_check(ToolKind::Edit, &locations, &place.work, &[])
         }
     }
 
@@ -1475,18 +1496,18 @@ Repositories:
         let work = Path::new(if cfg!(windows) { r"C:\w" } else { "/w" });
         let mut tree = Tree::default();
         tree.folder(&work.join("docs/plans"));
-        let at = |relative: &str| {
+        let steps_back = |relative: &str| {
             let path = work.join(relative);
-            let check = PathCheck::new(ToolKind::Edit, std::slice::from_ref(&path), work, &[]);
+            let check = path_check(ToolKind::Edit, std::slice::from_ref(&path), work, &[]);
             let facts = tree.facts(&check);
             steps_back_below_missing(&path, Facts(&facts))
         };
 
-        assert_eq!(at("docs/plans/../x.md"), Some(false));
-        assert_eq!(at("docs/plans/new.md"), Some(false));
-        assert_eq!(at("docs/plans/new/../x.md"), Some(true));
+        assert_eq!(steps_back("docs/plans/../x.md"), Some(false));
+        assert_eq!(steps_back("docs/plans/new.md"), Some(false));
+        assert_eq!(steps_back("docs/plans/new/../x.md"), Some(true));
         // Once a folder is missing, a `..` any number of names later still counts.
-        assert_eq!(at("docs/new/deeper/../x.md"), Some(true));
+        assert_eq!(steps_back("docs/new/deeper/../x.md"), Some(true));
         // A part the facts do not cover is not guessed.
         assert_eq!(
             steps_back_below_missing(&work.join("docs/x.md"), Facts(&[])),
@@ -1499,8 +1520,8 @@ Repositories:
         assert_eq!(resolved(Path::new("."), Facts(&[])), None);
         // Not even when the facts know where it leads.
         let fact = ResolvedPath {
-            given: PathBuf::from("x"),
-            canonical: Some(PathBuf::from("/w/x")),
+            given: at("x"),
+            canonical: Some(at("/w/x")),
             is_symlink: false,
             present: true,
         };
@@ -1540,7 +1561,7 @@ Repositories:
             assert!(!edit_allowed(paths, nothing), "{paths:?}");
         }
         let relative = decided(nothing, |place| {
-            PathCheck::new(
+            path_check(
                 ToolKind::Edit,
                 &[PathBuf::from("docs/superpowers/plans/x.md")],
                 &place.work,
@@ -1549,7 +1570,7 @@ Repositories:
         });
         assert!(!relative.writes_in_workflow_folders);
         let no_working_folder = decided(nothing, |place| {
-            PathCheck::new(
+            path_check(
                 ToolKind::Edit,
                 &[place.work.join("docs/superpowers/plans/x.md")],
                 &place.work.join("missing"),
@@ -1570,7 +1591,7 @@ Repositories:
         ] {
             let decision = decided(nothing, |place| {
                 let locations = [place.work.join("docs/superpowers/plans/x.md")];
-                PathCheck::new(kind, &locations, &place.work, &[])
+                path_check(kind, &locations, &place.work, &[])
             });
             assert!(!decision.writes_in_workflow_folders, "{kind:?}");
         }
@@ -1579,16 +1600,13 @@ Repositories:
     #[test]
     fn only_a_read_or_an_edit_naming_paths_needs_facts() {
         let work = PathBuf::from("/w");
-        let at = [work.join("a.md")];
+        let named = [work.join("a.md")];
         for kind in [ToolKind::Read, ToolKind::Edit] {
             assert!(
-                PathCheck::new(kind, &at, &work, &[]).needs_facts(),
+                path_check(kind, &named, &work, &[]).needs_facts(),
                 "{kind:?}"
             );
-            assert!(
-                !PathCheck::new(kind, &[], &work, &[]).needs_facts(),
-                "{kind:?}"
-            );
+            assert!(!path_check(kind, &[], &work, &[]).needs_facts(), "{kind:?}");
         }
         for kind in [
             ToolKind::Delete,
@@ -1601,7 +1619,7 @@ Repositories:
             ToolKind::Other,
         ] {
             assert!(
-                !PathCheck::new(kind, &at, &work, &[]).needs_facts(),
+                !path_check(kind, &named, &work, &[]).needs_facts(),
                 "{kind:?}"
             );
         }
@@ -1612,7 +1630,7 @@ Repositories:
     #[test]
     fn the_check_asks_about_every_part_of_each_absolute_path_once() {
         let work = PathBuf::from("/w");
-        let check = PathCheck::new(
+        let check = path_check(
             ToolKind::Edit,
             &[
                 PathBuf::from("/w/docs/../x.md"),
@@ -1634,17 +1652,17 @@ Repositories:
                 "/",
                 "/w/x.md"
             ]
-            .map(PathBuf::from)
+            .map(at)
         );
         assert_eq!(
             check.queries()[1..],
-            [FilesQuery::Read(PathBuf::from("/w/_bmad/config.toml"))]
+            [FilesQuery::Read(at("/w/_bmad/config.toml"))]
         );
     }
 
     #[test]
     fn a_failed_resolution_lets_nothing_through() {
-        let check = PathCheck::new(
+        let check = path_check(
             ToolKind::Edit,
             &[PathBuf::from("/w/docs/superpowers/x.md")],
             Path::new("/w"),
@@ -1666,7 +1684,7 @@ Repositories:
         let work = Path::new(if cfg!(windows) { r"C:\w" } else { "/w" });
         let mut tree = Tree::default();
         tree.folder(work);
-        let check = PathCheck::new(ToolKind::Edit, &[work.join("out/prd.md")], work, &[]);
+        let check = path_check(ToolKind::Edit, &[work.join("out/prd.md")], work, &[]);
         let resolved = || Ok(FilesAnswer::Resolved(tree.facts(&check)));
         let config = "[core]\noutput_folder = \"out\"\n";
 
@@ -1687,7 +1705,7 @@ Repositories:
         move |place| {
             let worktrees = worktrees(place);
             let worktrees: Vec<&Path> = worktrees.iter().map(PathBuf::as_path).collect();
-            PathCheck::new(ToolKind::Read, &locations(place), &place.work, &worktrees)
+            path_check(ToolKind::Read, &locations(place), &place.work, &worktrees)
         }
     }
 
@@ -1743,6 +1761,60 @@ Repositories:
         assert!(!no_worktree.reads_in_worktrees);
     }
 
+    #[test]
+    fn facts_are_found_by_the_path_as_written() {
+        let root = Path::new(if cfg!(windows) { r"C:\w" } else { "/w" });
+        let worktree = root.join("api");
+        let written = worktree.join("./a.rs");
+        let check = path_check(
+            ToolKind::Read,
+            std::slice::from_ref(&written),
+            root,
+            &[&worktree],
+        );
+        let fact = |path: &Path| ResolvedPath {
+            given: at(path),
+            canonical: Some(at(path.components().collect::<PathBuf>())),
+            is_symlink: false,
+            present: true,
+        };
+        let reads = |facts: &[ResolvedPath]| {
+            check
+                .check(facts, &SessionContext::default())
+                .reads_in_worktrees
+        };
+
+        // `Path` calls the two spellings equal, but only one was asked about.
+        assert!(!reads(&[fact(&worktree), fact(&worktree.join("a.rs"))]));
+        assert!(reads(&[fact(&worktree), fact(&written)]));
+        assert!(
+            check
+                .paths()
+                .iter()
+                .any(|path| path.as_path().as_os_str() == written.as_os_str())
+        );
+    }
+
+    #[test]
+    fn a_check_asks_about_paths_on_the_machine_of_its_working_folder() {
+        let (work, worktree) = (at_host("pc", "/w"), at_host("pc", "/w/api"));
+        let check = PathCheck::new(
+            ToolKind::Read,
+            &[PathBuf::from("/w/api/a.rs")],
+            &work,
+            &[&worktree],
+        );
+
+        assert!(
+            check
+                .paths()
+                .iter()
+                .all(|path| path.machine() == work.machine()),
+            "{:?}",
+            check.paths()
+        );
+    }
+
     // Windows symlinks need developer mode, which a runner or user may not have.
     #[cfg(unix)]
     #[test]
@@ -1789,7 +1861,7 @@ Repositories:
         };
         let through_link = decided(linked, |place| {
             let cwd = place.outside.join("project");
-            PathCheck::new(
+            path_check(
                 ToolKind::Edit,
                 &[cwd.join("docs/superpowers/plans/x.md")],
                 &cwd,
@@ -1797,7 +1869,7 @@ Repositories:
             )
         });
         let real_path = decided(linked, |place| {
-            PathCheck::new(
+            path_check(
                 ToolKind::Edit,
                 &[place.work.join("docs/superpowers/plans/x.md")],
                 &place.outside.join("project"),

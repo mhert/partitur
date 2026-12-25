@@ -7,7 +7,8 @@
 )]
 
 use super::*;
-use std::path::{Path, PathBuf};
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 
 fn words(command: &str) -> Vec<String> {
     command.split(' ').map(str::to_owned).collect()
@@ -660,11 +661,11 @@ fn a_long_reason_is_cut() {
 
 #[test]
 fn the_prompt_names_the_command_and_every_folder() {
-    let protected = [PathBuf::from("/p/one"), PathBuf::from("/p/two")];
-    let workflow = [PathBuf::from("/p/one/docs/plans")];
+    let protected = [at("/p/one"), at("/p/two")];
+    let workflow = [at("/p/one/docs/plans")];
     let prompt = check_prompt(&CheckFacts {
         command: "rm -rf x",
-        folder: Path::new("/p/run"),
+        folder: &at("/p/run"),
         protected: &protected,
         workflow: &workflow,
     })
@@ -684,10 +685,10 @@ fn the_prompt_names_the_command_and_every_folder() {
 }
 
 fn prompt_for(command: &str, folder: &str, protected: &[&str]) -> Option<String> {
-    let protected: Vec<PathBuf> = protected.iter().map(PathBuf::from).collect();
+    let protected: Vec<MachinePath> = protected.iter().map(at).collect();
     check_prompt(&CheckFacts {
         command,
-        folder: Path::new(folder),
+        folder: &at(folder),
         protected: &protected,
         workflow: &[],
     })
@@ -711,11 +712,11 @@ fn text_that_could_break_out_of_the_prompt_is_not_asked() {
     }
     assert_eq!(prompt_for("ls", "/p\nx", &["/p"]), None);
     assert_eq!(prompt_for("ls", "/p", &["/a", "/b\nc"]), None);
-    let workflow = [PathBuf::from("/w\u{1b}")];
+    let workflow = [at("/w\u{1b}")];
     assert_eq!(
         check_prompt(&CheckFacts {
             command: "ls",
-            folder: Path::new("/p"),
+            folder: &at("/p"),
             protected: &[],
             workflow: &workflow,
         }),

@@ -23,6 +23,7 @@ use super::ids::{FilesOwner, Ids};
 use crate::drawing::{KeptImage, ToShow};
 use crate::files::{FilesAnswer, FilesQuery, FilesRequestId};
 use crate::ids::{ProjectId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::session::Session;
 use crate::tool_call::{ToolAnswer, ToolReply};
 
@@ -39,8 +40,8 @@ struct PendingImage {
     project: ProjectId,
     /// The session that called the tool.
     session: SessionId,
-    /// The picture file, as an absolute path.
-    path: PathBuf,
+    /// The picture file, on the session's machine.
+    path: MachinePath,
     /// The attachment folder of the session, which the copy goes to.
     dir: PathBuf,
     /// Where the answer to the call goes.
@@ -135,7 +136,7 @@ impl ShownImages {
                     session: pending.session,
                     shown: ToShow::Image(pending.dir.join(&copy)),
                     image: KeptImage {
-                        path: pending.path,
+                        path: pending.path.as_path().to_path_buf(),
                         copy,
                     },
                     to: pending.reply,

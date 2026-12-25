@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
+use crate::testing::at;
 use std::collections::HashMap;
 
 use super::*;
@@ -16,7 +17,7 @@ fn draft(text: &str) -> PromptDraft {
 /// Two sessions of one project, in that order.
 fn two_sessions() -> Vec<Session> {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     vec![
         stored_session(&project, "first", 1),
         stored_session(&project, "second", 2),

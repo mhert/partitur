@@ -6,7 +6,8 @@
     clippy::indexing_slicing
 )]
 
-use std::path::{Path, PathBuf};
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 use std::sync::Arc;
 
 use crate::app::AppError;
@@ -22,7 +23,7 @@ use crate::tool_call::{PartiturTool, ToolCall};
 
 const NOW: u64 = 4_242;
 
-fn api(fixture: &Fixture, project: &ProjectId) -> PathBuf {
+fn api(fixture: &Fixture, project: &ProjectId) -> MachinePath {
     fixture
         .app
         .project(project)
@@ -35,9 +36,9 @@ fn api(fixture: &Fixture, project: &ProjectId) -> PathBuf {
         .clone()
 }
 
-fn worktree(path: &Path, head: Head, prunable: bool) -> WorktreeInfo {
+fn worktree(path: &MachinePath, head: Head, prunable: bool) -> WorktreeInfo {
     WorktreeInfo {
-        path: path.to_path_buf(),
+        path: path.clone(),
         head,
         prunable,
     }
@@ -52,7 +53,7 @@ fn branch(name: &str) -> LocalBranch {
 
 /// Lets git know `api` with its main checkout on `main`, the branches `main` and `feat/x`,
 /// and the extra `worktrees`.
-fn api_knows(family: &Family, worktrees: Vec<WorktreeInfo>) -> PathBuf {
+fn api_knows(family: &Family, worktrees: Vec<WorktreeInfo>) -> MachinePath {
     let path = api(&family.fixture, &family.project);
     let mut all = vec![worktree(&path, Head::Branch("main".into()), false)];
     all.extend(worktrees);
@@ -72,7 +73,7 @@ fn call(
     session: &SessionId,
     repository: Option<&str>,
     branch: &str,
-    worktree: Option<&Path>,
+    worktree: Option<&MachinePath>,
 ) -> Arc<RecordingReply> {
     fixture.clock.set(NOW);
     let reply = RecordingReply::new();
@@ -83,7 +84,7 @@ fn call(
             tool: PartiturTool::ReportWorkspace {
                 repository: repository.map(crate::app::test_support::repository),
                 branch: branch.into(),
-                worktree: worktree.map(Path::to_path_buf),
+                worktree: worktree.map(|worktree| worktree.as_path().to_path_buf()),
             },
             reply: reply.clone(),
         })
@@ -101,11 +102,11 @@ fn reported(fixture: &Fixture, session: &SessionId) -> Vec<ReportedWorkspace> {
     fixture.app.session(session).unwrap().reported.clone()
 }
 
-fn kept(branch: &str, worktree: Option<&Path>) -> ReportedWorkspace {
+fn kept(branch: &str, worktree: Option<&MachinePath>) -> ReportedWorkspace {
     ReportedWorkspace {
         repository: repository("api"),
         branch: branch.into(),
-        worktree: worktree.map(Path::to_path_buf),
+        worktree: worktree.cloned(),
         at: NOW,
     }
 }
@@ -189,28 +190,28 @@ fn a_worktree_is_recorded_as_git_resolves_it() {
     let real = family.dir.path().join("wt-real");
     api_knows(
         &family,
-        vec![worktree(&real, Head::Branch("feat/x".into()), false)],
+        vec![worktree(&at(&real), Head::Branch("feat/x".into()), false)],
     );
     let child = family.child.clone();
     let cwd = family.fixture.app.session(&child).unwrap().cwd.clone();
     family
         .fixture
         .git
-        .set_toplevel(&cwd.join("../wt-link"), &real);
+        .set_toplevel(cwd.join("../wt-link"), &real);
 
     let reply = call(
         &mut family.fixture,
         &child,
         None,
         "feat/x",
-        Some(Path::new("../wt-link")),
+        Some(&at("../wt-link")),
     );
     answer(&mut family.fixture);
 
     assert_eq!(reply.answers(), ok("recorded"));
     assert_eq!(
         reported(&family.fixture, &child),
-        [kept("feat/x", Some(&real))]
+        [kept("feat/x", Some(&at(&real)))]
     );
     assert!(
         family
@@ -233,7 +234,7 @@ fn a_worktree_git_does_not_list_is_refused() {
         &child,
         None,
         "feat/x",
-        Some(&elsewhere),
+        Some(&at(&elsewhere)),
     );
     answer(&mut family.fixture);
 
@@ -250,12 +251,18 @@ fn a_worktree_git_cannot_resolve_is_refused() {
     let real = family.dir.path().join("wt");
     api_knows(
         &family,
-        vec![worktree(&real, Head::Branch("feat/x".into()), false)],
+        vec![worktree(&at(&real), Head::Branch("feat/x".into()), false)],
     );
     let child = family.child.clone();
     family.fixture.git.fail_next(GitOp::Toplevel, &real);
 
-    let reply = call(&mut family.fixture, &child, None, "feat/x", Some(&real));
+    let reply = call(
+        &mut family.fixture,
+        &child,
+        None,
+        "feat/x",
+        Some(&at(&real)),
+    );
     answer(&mut family.fixture);
 
     assert_eq!(
@@ -270,11 +277,17 @@ fn a_prunable_worktree_is_refused() {
     let real = family.dir.path().join("wt");
     api_knows(
         &family,
-        vec![worktree(&real, Head::Branch("feat/x".into()), true)],
+        vec![worktree(&at(&real), Head::Branch("feat/x".into()), true)],
     );
     let child = family.child.clone();
 
-    let reply = call(&mut family.fixture, &child, None, "feat/x", Some(&real));
+    let reply = call(
+        &mut family.fixture,
+        &child,
+        None,
+        "feat/x",
+        Some(&at(&real)),
+    );
     answer(&mut family.fixture);
 
     assert_eq!(
@@ -289,11 +302,17 @@ fn a_worktree_on_another_branch_is_refused() {
     let real = family.dir.path().join("wt");
     api_knows(
         &family,
-        vec![worktree(&real, Head::Branch("main".into()), false)],
+        vec![worktree(&at(&real), Head::Branch("main".into()), false)],
     );
     let child = family.child.clone();
 
-    let reply = call(&mut family.fixture, &child, None, "feat/x", Some(&real));
+    let reply = call(
+        &mut family.fixture,
+        &child,
+        None,
+        "feat/x",
+        Some(&at(&real)),
+    );
     answer(&mut family.fixture);
 
     assert_eq!(
@@ -311,11 +330,17 @@ fn a_detached_worktree_is_refused() {
     let real = family.dir.path().join("wt");
     api_knows(
         &family,
-        vec![worktree(&real, Head::Detached("abc123".into()), false)],
+        vec![worktree(&at(&real), Head::Detached("abc123".into()), false)],
     );
     let child = family.child.clone();
 
-    let reply = call(&mut family.fixture, &child, None, "feat/x", Some(&real));
+    let reply = call(
+        &mut family.fixture,
+        &child,
+        None,
+        "feat/x",
+        Some(&at(&real)),
+    );
     answer(&mut family.fixture);
 
     assert_eq!(
@@ -383,7 +408,7 @@ fn an_orchestrator_is_refused() {
 fn a_project_session_reports_in_its_only_repository() {
     let dir = project_dir(&["api"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = attached_session(&mut fixture, &project, Scope::Project);
     let path = api(&fixture, &project);
     fixture.git.add_repository(
@@ -406,7 +431,7 @@ fn a_project_session_reports_in_its_only_repository() {
 fn a_project_without_repositories_has_nothing_to_report_in() {
     let dir = project_dir(&[]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = attached_session(&mut fixture, &project, Scope::Project);
 
     let reply = call(&mut fixture, &session, None, "feat/x", None);
@@ -419,7 +444,7 @@ fn a_plain_project_session_of_several_repositories_must_name_one() {
     // A session made while the project had one repository stays plain when a second appears.
     let dir = project_dir(&["api", "web"]);
     let mut fixture = fixture();
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = attached_session(&mut fixture, &project, Scope::Project);
     fixture
         .app

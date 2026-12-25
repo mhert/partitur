@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::testing::at;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 use super::*;
 use crate::app::test_support::proposal_settings;
@@ -29,8 +29,8 @@ fn settings() -> Settings {
     Settings::new(
         GlobalSettings {
             layer: layer("open"),
-            home: Some(PathBuf::from("/home/me")),
-            temp_dirs: vec![PathBuf::from("/tmp")],
+            home: Some(at("/home/me")),
+            temp_dirs: vec![at("/tmp")],
         },
         vec![backend("claude")],
         BackendId::try_from("claude").unwrap(),
@@ -54,8 +54,8 @@ fn apply_replaces_layer_backends_and_default_and_keeps_home_and_temp_dirs() {
         settings.global(),
         &GlobalSettings {
             layer: layer("xdg-open"),
-            home: Some(PathBuf::from("/home/me")),
-            temp_dirs: vec![PathBuf::from("/tmp")],
+            home: Some(at("/home/me")),
+            temp_dirs: vec![at("/tmp")],
         }
     );
     assert_eq!(settings.backends(), &[backend("codex"), backend("gemini")]);

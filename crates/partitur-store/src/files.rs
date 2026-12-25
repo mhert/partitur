@@ -7,6 +7,10 @@
 //! returned; when that receiver is gone the event is dropped. A request whose thread cannot be
 //! started is answered at once with [`FilesError::Unavailable`] for each query.
 //!
+//! The port reads this computer's disk: a query that names a path on another machine is
+//! answered with [`FilesError::WrongMachine`] before anything is read, and the request's other
+//! queries go on. Every path it answers is on this computer.
+//!
 //! A scan resolves the folder to its canonical path, checks it is a directory, and looks for
 //! each of the [`SCAN_ENTRIES`] in it; a check that fails is [`FilesError::Io`]. Unless the
 //! folder holds `.git`, it then lists the folder's child directories, each with the entries it
@@ -16,14 +20,14 @@
 //! [`keep_image`](crate::attachments) describes.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use partitur_core::files::SCAN_ENTRIES;
 use partitur_core::{
-    Files, FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId, FolderListing,
-    ProjectListing, ResolvedPath, Store as _,
+    Files, FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId, FolderListing, Machine,
+    MachinePath, ProjectListing, ResolvedPath, Store as _, WrongMachine,
 };
 
 use crate::FileStore;
@@ -84,23 +88,40 @@ fn answer_unstarted(
 
 fn answer(store: &FileStore, query: &FilesQuery) -> Result<FilesAnswer, FilesError> {
     match query {
-        FilesQuery::Scan(root) => scan_folder(root).map(FilesAnswer::Scanned),
-        FilesQuery::Read(path) => match read_text(path) {
-            Ok(text) => Ok(FilesAnswer::Read(Some(text))),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(FilesAnswer::Read(None)),
-            Err(error) => Err(io_error(path, &error)),
-        },
-        FilesQuery::Resolve(paths) => Ok(FilesAnswer::Resolved(
-            paths.iter().map(|path| resolve(path)).collect(),
-        )),
+        FilesQuery::Scan(root) => scan_folder(here(root)?).map(FilesAnswer::Scanned),
+        FilesQuery::Read(path) => {
+            let path = here(path)?;
+            match read_text(path) {
+                Ok(text) => Ok(FilesAnswer::Read(Some(text))),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    Ok(FilesAnswer::Read(None))
+                }
+                Err(error) => Err(io_error(path, &error)),
+            }
+        }
+        FilesQuery::Resolve(paths) => {
+            let paths = paths.iter().map(here).collect::<Result<Vec<_>, _>>()?;
+            Ok(FilesAnswer::Resolved(
+                paths.into_iter().map(resolve).collect(),
+            ))
+        }
         FilesQuery::Settings(project) => store
             .load_settings(project.clone())
             .map(FilesAnswer::Settings)
             .map_err(|error| FilesError::Settings(error.to_string())),
-        FilesQuery::KeepImage { source, dir } => keep_image(dir, source)
+        FilesQuery::KeepImage { source, dir } => keep_image(dir, here(source)?)
             .map(FilesAnswer::ImageKept)
             .map_err(FilesError::Image),
     }
+}
+
+/// `path` on this computer, whose file system the port reads.
+///
+/// # Errors
+///
+/// Returns [`WrongMachine`] when it is on another machine.
+fn here(path: &MachinePath) -> Result<&Path, WrongMachine> {
+    path.on(&Machine::Local)
 }
 
 /// The text of the file at `path`; a file that is not UTF-8 fails with the conversion's own
@@ -119,10 +140,12 @@ fn read_text(path: &Path) -> io::Result<String> {
 /// check or the listing fails.
 pub fn scan_folder(given: &Path) -> Result<ProjectListing, FilesError> {
     let root = partitur_process::canonical(given).map_err(|_| FilesError::NotADirectory {
-        path: given.to_path_buf(),
+        path: MachinePath::local(given),
     })?;
     if !root.is_dir() {
-        return Err(FilesError::NotADirectory { path: root });
+        return Err(FilesError::NotADirectory {
+            path: MachinePath::local(root),
+        });
     }
     let entries = entries(&root).map_err(|error| io_error(&root, &error))?;
     let children = if entries.iter().any(|entry| entry == SCAN_ENTRIES[0]) {
@@ -131,7 +154,7 @@ pub fn scan_folder(given: &Path) -> Result<ProjectListing, FilesError> {
         children(&root).map_err(|error| io_error(&root, &error))?
     };
     Ok(ProjectListing {
-        root,
+        root: MachinePath::local(root),
         entries,
         children,
     })
@@ -156,7 +179,7 @@ fn children(root: &Path) -> io::Result<Vec<FolderListing>> {
         if path.is_dir() {
             children.push(FolderListing {
                 entries: entries(&path).unwrap_or_default(),
-                path,
+                path: MachinePath::local(path),
             });
         }
     }
@@ -166,8 +189,10 @@ fn children(root: &Path) -> io::Result<Vec<FolderListing>> {
 fn resolve(path: &Path) -> ResolvedPath {
     let meta = path.symlink_metadata();
     ResolvedPath {
-        given: path.to_path_buf(),
-        canonical: partitur_process::canonical(path).ok(),
+        given: MachinePath::local(path),
+        canonical: partitur_process::canonical(path)
+            .ok()
+            .map(MachinePath::local),
         is_symlink: meta
             .as_ref()
             .is_ok_and(|meta| meta.file_type().is_symlink()),
@@ -177,7 +202,7 @@ fn resolve(path: &Path) -> ResolvedPath {
 
 fn io_error(path: &Path, error: &io::Error) -> FilesError {
     FilesError::Io {
-        path: PathBuf::from(path),
+        path: MachinePath::local(path),
         message: error.to_string(),
     }
 }
@@ -191,6 +216,7 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use partitur_core::testing::{at, at_host};
     use std::fs;
 
     use futures::StreamExt;
@@ -226,7 +252,7 @@ mod tests {
     }
 
     fn scanned(root: &Path) -> ProjectListing {
-        match answers(vec![FilesQuery::Scan(root.to_path_buf())]).remove(0) {
+        match answers(vec![FilesQuery::Scan(at(root.to_path_buf()))]).remove(0) {
             Ok(FilesAnswer::Scanned(listing)) => listing,
             other => panic!("not a listing: {other:?}"),
         }
@@ -239,7 +265,7 @@ mod tests {
         image::RgbImage::new(4, 2).save(&source).unwrap();
         let dir = tmp.path().join("kept");
         let keep = |source: &Path| FilesQuery::KeepImage {
-            source: source.to_path_buf(),
+            source: at(source.to_path_buf()),
             dir: dir.clone(),
         };
         let gone = tmp.path().join("gone.png");
@@ -255,6 +281,44 @@ mod tests {
     }
 
     #[test]
+    fn another_machines_path_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("shot.png");
+        image::RgbImage::new(4, 2).save(&file).unwrap();
+        let kept = tmp.path().join("kept");
+        let folder = at_host("pc", tmp.path());
+        let picture = at_host("pc", &file);
+        let refused = |path: &MachinePath| {
+            Err(FilesError::WrongMachine(
+                path.on(&Machine::Local).unwrap_err(),
+            ))
+        };
+
+        let answers = answers(vec![
+            FilesQuery::Scan(folder.clone()),
+            FilesQuery::Read(picture.clone()),
+            FilesQuery::Resolve(vec![at(&file), picture.clone()]),
+            FilesQuery::KeepImage {
+                source: picture.clone(),
+                dir: kept.clone(),
+            },
+            FilesQuery::Read(at(tmp.path().join("AGENTS.md"))),
+        ]);
+
+        assert_eq!(
+            answers,
+            [
+                refused(&folder),
+                refused(&picture),
+                refused(&picture),
+                refused(&picture),
+                Ok(FilesAnswer::Read(None)),
+            ]
+        );
+        assert!(!kept.exists());
+    }
+
+    #[test]
     fn scan_folder_lists_repositories() {
         let dir = tempfile::tempdir().unwrap();
         let root = partitur_process::canonical(dir.path()).unwrap();
@@ -263,7 +327,7 @@ mod tests {
 
         let listing = scan_folder(&root).unwrap();
 
-        assert_eq!(listing.root, root);
+        assert_eq!(listing.root, at(&root));
         assert_eq!(listing.entries, ["CLAUDE.md"]);
         assert_eq!(listing.children.len(), 1);
         assert!(matches!(
@@ -288,22 +352,24 @@ mod tests {
         // Through a spelling that is not canonical.
         let mut listing = scanned(&root.join("c/.."));
 
-        listing.children.sort_by(|x, y| x.path.cmp(&y.path));
-        assert_eq!(listing.root, root);
+        listing
+            .children
+            .sort_by_key(|child| child.path.display().to_string());
+        assert_eq!(listing.root, at(&root));
         assert_eq!(listing.entries, ["CLAUDE.md"]);
         assert_eq!(
             listing.children,
             [
                 FolderListing {
-                    path: root.join("a"),
+                    path: at(root.join("a")),
                     entries: vec![".git".into(), "AGENTS.md".into(), "CLAUDE.md".into()],
                 },
                 FolderListing {
-                    path: root.join("b"),
+                    path: at(root.join("b")),
                     entries: vec![".git".into()],
                 },
                 FolderListing {
-                    path: root.join("c"),
+                    path: at(root.join("c")),
                     entries: vec![],
                 },
             ]
@@ -331,15 +397,15 @@ mod tests {
         fs::write(&file, "x").unwrap();
 
         let answers = answers(vec![
-            FilesQuery::Scan(missing.clone()),
-            FilesQuery::Scan(file.clone()),
+            FilesQuery::Scan(at(missing.clone())),
+            FilesQuery::Scan(at(file.clone())),
         ]);
 
         assert_eq!(
             answers,
             [
-                Err(FilesError::NotADirectory { path: missing }),
-                Err(FilesError::NotADirectory { path: file }),
+                Err(FilesError::NotADirectory { path: at(missing) }),
+                Err(FilesError::NotADirectory { path: at(file) }),
             ]
         );
         assert!(
@@ -357,15 +423,15 @@ mod tests {
         fs::write(dir.path().join("AGENTS.md"), "rules").unwrap();
 
         let answers = answers(vec![
-            FilesQuery::Read(dir.path().join("AGENTS.md")),
-            FilesQuery::Read(dir.path().join("CLAUDE.md")),
-            FilesQuery::Read(dir.path().to_path_buf()),
+            FilesQuery::Read(at(dir.path().join("AGENTS.md"))),
+            FilesQuery::Read(at(dir.path().join("CLAUDE.md"))),
+            FilesQuery::Read(at(dir.path().to_path_buf())),
         ]);
 
         assert_eq!(answers[0], Ok(FilesAnswer::Read(Some("rules".into()))));
         assert_eq!(answers[1], Ok(FilesAnswer::Read(None)));
         assert!(
-            matches!(&answers[2], Err(FilesError::Io { path, .. }) if path == dir.path()),
+            matches!(&answers[2], Err(FilesError::Io { path, .. }) if *path == at(dir.path())),
             "{answers:?}"
         );
     }
@@ -376,7 +442,7 @@ mod tests {
         let path = dir.path().join("AGENTS.md");
         fs::write(&path, [0xff, 0xfe, 0xfd]).unwrap();
 
-        let answers = answers(vec![FilesQuery::Read(path.clone())]);
+        let answers = answers(vec![FilesQuery::Read(at(path.clone()))]);
 
         let expected = String::from_utf8(vec![0xff, 0xfe, 0xfd])
             .unwrap_err()
@@ -384,7 +450,7 @@ mod tests {
         assert_eq!(
             answers[0],
             Err(FilesError::Io {
-                path,
+                path: at(path),
                 message: expected
             })
         );
@@ -397,21 +463,21 @@ mod tests {
         fs::create_dir(root.join("real")).unwrap();
 
         let answers = answers(vec![FilesQuery::Resolve(vec![
-            root.join("real/../real"),
-            root.join("missing"),
+            at(root.join("real/../real")),
+            at(root.join("missing")),
         ])]);
 
         assert_eq!(
             answers,
             [Ok(FilesAnswer::Resolved(vec![
                 ResolvedPath {
-                    given: root.join("real/../real"),
-                    canonical: Some(root.join("real")),
+                    given: at(root.join("real/../real")),
+                    canonical: Some(at(root.join("real"))),
                     is_symlink: false,
                     present: true,
                 },
                 ResolvedPath {
-                    given: root.join("missing"),
+                    given: at(root.join("missing")),
                     canonical: None,
                     is_symlink: false,
                     present: false,
@@ -430,21 +496,21 @@ mod tests {
         std::os::unix::fs::symlink(root.join("gone"), root.join("dangling")).unwrap();
 
         let answers = answers(vec![FilesQuery::Resolve(vec![
-            root.join("link"),
-            root.join("dangling"),
+            at(root.join("link")),
+            at(root.join("dangling")),
         ])]);
 
         assert_eq!(
             answers,
             [Ok(FilesAnswer::Resolved(vec![
                 ResolvedPath {
-                    given: root.join("link"),
-                    canonical: Some(root.join("real")),
+                    given: at(root.join("link")),
+                    canonical: Some(at(root.join("real"))),
                     is_symlink: true,
                     present: true,
                 },
                 ResolvedPath {
-                    given: root.join("dangling"),
+                    given: at(root.join("dangling")),
                     canonical: None,
                     is_symlink: true,
                     present: true,
@@ -515,7 +581,7 @@ mod tests {
 
         files.query(
             FilesRequestId(5),
-            vec![FilesQuery::Read(data.path().join("x"))],
+            vec![FilesQuery::Read(at(data.path().join("x")))],
         );
     }
 
@@ -549,12 +615,12 @@ mod tests {
             fs::create_dir(&root).unwrap();
             set_mode(&root, 0o300);
 
-            let result = answers(vec![FilesQuery::Scan(root.clone())]);
+            let result = answers(vec![FilesQuery::Scan(at(root.clone()))]);
             set_mode(&root, 0o755);
 
             assert!(
                 !enforced
-                    || matches!(&result[0], Err(FilesError::Io { path, .. }) if *path == root),
+                    || matches!(&result[0], Err(FilesError::Io { path, .. }) if *path == at(root)),
                 "{result:?}"
             );
         }
@@ -569,7 +635,7 @@ mod tests {
             fs::create_dir(&root).unwrap();
             set_mode(&root, 0o000);
 
-            let result = answers(vec![FilesQuery::Scan(root.clone())]);
+            let result = answers(vec![FilesQuery::Scan(at(root.clone()))]);
             set_mode(&root, 0o755);
 
             assert!(
@@ -594,7 +660,7 @@ mod tests {
             let held = listing
                 .children
                 .iter()
-                .find(|listed| listed.path == child)
+                .find(|listed| listed.path == at(&child))
                 .map(|listed| listed.entries.clone());
             assert!(!enforced || held == Some(Vec::new()), "{listing:?}");
         }

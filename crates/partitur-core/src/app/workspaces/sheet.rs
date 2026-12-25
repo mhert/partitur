@@ -2,13 +2,12 @@
 //! them, as the sheet showed it; the rules of [`Workspaces`](super::Workspaces) that read them,
 //! and those that plan the removal again from its fresh reading.
 
-use std::path::{Path, PathBuf};
-
 use super::Cleanup;
 use crate::app::sessions::Sessions;
 use crate::files::FilesRequestId;
 use crate::git::{GitAnswer, GitError, GitQuery, GitStep, Head, RepoInfo, WorktreeInfo};
 use crate::ids::{GitRequestId, ProjectId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::project::{Project, Repository};
 use crate::session::{Scope, Session};
 use crate::view_model::{BranchCleanup, WorktreeCleanup};
@@ -38,9 +37,9 @@ pub(in crate::app) struct Line {
     /// The branch it made and the branch it started it from, `None` when it made none.
     pub(super) branch: Option<(String, String)>,
     /// The worktree it made, as recorded, `None` when it made none.
-    pub(super) worktree: Option<PathBuf>,
+    pub(super) worktree: Option<MachinePath>,
     /// The canonical form of `worktree`, once resolved, `None` when it cannot be resolved.
-    pub(super) canonical: Option<PathBuf>,
+    pub(super) canonical: Option<MachinePath>,
     /// The sessions outside the family that may work in `worktree`, in the order they were
     /// added.
     outsiders: Vec<Outsider>,
@@ -56,7 +55,7 @@ pub(in crate::app) struct Line {
 #[derive(Debug)]
 struct Outsider {
     title: String,
-    folders: Vec<PathBuf>,
+    folders: Vec<MachinePath>,
 }
 
 /// What a line offers to remove.
@@ -90,7 +89,7 @@ pub(super) struct Removing {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ShownWorktree {
     /// Where it is, as git listed it.
-    pub(super) path: PathBuf,
+    pub(super) path: MachinePath,
     /// What it had checked out.
     head: Head,
     /// How many uncommitted or untracked entries the sheet showed, `None` when git could
@@ -98,7 +97,7 @@ pub(super) struct ShownWorktree {
     changes: Option<usize>,
     /// The folders a session working in it has: as git listed it, as the session recorded it
     /// and in its canonical form.
-    folders: Vec<PathBuf>,
+    folders: Vec<MachinePath>,
 }
 
 /// A branch checked for deletion, as the sheet showed it.
@@ -145,7 +144,7 @@ pub(in crate::app) fn line(
         .made_branch()
         .zip(workspace.base())
         .map(|(branch, base)| (branch.to_owned(), base.to_owned()));
-    let worktree = workspace.made_worktree().map(Path::to_path_buf);
+    let worktree = workspace.made_worktree().cloned();
     if branch.is_none() && worktree.is_none() {
         return None;
     }
@@ -217,7 +216,10 @@ fn works_on(
 /// Whether a session with the `folders` it works in works in the worktree with the folders
 /// `worktree`: one of its folders is one of them or lies below one, compared by whole path
 /// components, so `/wt/feat-x-2` is not below `/wt/feat-x`.
-fn works_in<'a>(folders: impl IntoIterator<Item = &'a PathBuf>, worktree: &[&Path]) -> bool {
+fn works_in<'a>(
+    folders: impl IntoIterator<Item = &'a MachinePath>,
+    worktree: &[&MachinePath],
+) -> bool {
     folders
         .into_iter()
         .any(|folder| worktree.iter().any(|at| folder.starts_with(at)))
@@ -231,8 +233,8 @@ impl Line {
         let Some(recorded) = &self.worktree else {
             return Vec::new();
         };
-        let worktree: Vec<&Path> = std::iter::once(recorded.as_path())
-            .chain(self.canonical.as_deref())
+        let worktree: Vec<&MachinePath> = std::iter::once(recorded)
+            .chain(self.canonical.as_ref())
             .collect();
         self.outsiders
             .iter()
@@ -273,7 +275,7 @@ fn offer(
     };
     let listed = line
         .worktree
-        .as_deref()
+        .as_ref()
         .and_then(|recorded| listed_worktree(&info, recorded, line.canonical.as_ref()));
     let own = listed.map(|worktree| worktree.path.clone());
     let head = listed.map(|worktree| worktree.head.clone());
@@ -285,11 +287,11 @@ fn offer(
     let made = line.branch.as_ref().map(|(name, _)| name);
     let branch = made.filter(|name| info.has_branch(name)).map(|name| {
         let at = info.checked_out_at(name);
-        let in_own_worktree = at.is_some() && at == own.as_deref();
+        let in_own_worktree = at.is_some() && at == own.as_ref();
         BranchCleanup {
             name: name.clone(),
             merged,
-            checked_out: at.filter(|_| !in_own_worktree).map(Path::to_path_buf),
+            checked_out: at.filter(|_| !in_own_worktree).cloned(),
             in_own_worktree,
             prunable: info.worktrees.iter().any(|worktree| {
                 worktree.prunable
@@ -310,11 +312,11 @@ fn offer(
 /// besides the main checkout, or only a prunable one.
 fn listed_worktree<'a>(
     info: &'a RepoInfo,
-    recorded: &Path,
-    canonical: Option<&PathBuf>,
+    recorded: &MachinePath,
+    canonical: Option<&MachinePath>,
 ) -> Option<&'a WorktreeInfo> {
     info.worktrees.iter().skip(1).find(|worktree| {
-        !worktree.prunable && (worktree.path == recorded || canonical == Some(&worktree.path))
+        !worktree.prunable && (worktree.path == *recorded || canonical == Some(&worktree.path))
     })
 }
 
@@ -431,7 +433,7 @@ fn branch_kept(
     info: &RepoInfo,
     shown: &ShownBranch,
     merged: bool,
-    removed: Option<&Path>,
+    removed: Option<&MachinePath>,
 ) -> Option<String> {
     let name = &shown.name;
     if !info.has_branch(name) {
@@ -439,7 +441,7 @@ fn branch_kept(
     }
     let holding = info.worktrees.iter().find(|worktree| {
         matches!(&worktree.head, Head::Branch(held) if held == name)
-            && Some(worktree.path.as_path()) != removed
+            && Some(&worktree.path) != removed
     });
     if let Some(worktree) = holding {
         let at = worktree.path.display();
@@ -480,7 +482,7 @@ pub(super) fn plan(
                     repository: path.clone(),
                     path: shown.path.clone(),
                 });
-                removed = Some(shown.path.as_path());
+                removed = Some(&shown.path);
             }
         }
         if let Some(shown) = &member.branch {
@@ -542,7 +544,7 @@ pub(super) fn hold_back(
 /// Why the worktree `shown` is kept because one of the `sessions` works in it or in a folder
 /// below it now, of any project, open or closed, archived or not; `None` when none does.
 fn worktree_held(sessions: &Sessions, shown: &ShownWorktree) -> Option<String> {
-    let worktree: Vec<&Path> = shown.folders.iter().map(PathBuf::as_path).collect();
+    let worktree: Vec<&MachinePath> = shown.folders.iter().collect();
     let using = sessions.all().iter().filter(|session| {
         works_in(
             std::iter::once(&session.cwd).chain(&session.resolved_cwd),

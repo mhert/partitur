@@ -38,8 +38,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding, Pixels, Size, Theme, border};
 use partitur_core::{
-    Entry, PermissionKind, PermissionOption, PermissionOptionId, SentAttachment, SessionViewModel,
-    StopReason, ToolContent, ToolKind, ToolStatus,
+    Entry, MachinePath, PermissionKind, PermissionOption, PermissionOptionId, SentAttachment,
+    SessionViewModel, StopReason, ToolContent, ToolKind, ToolStatus,
 };
 
 use super::shown_row::shown_row;
@@ -758,7 +758,7 @@ fn calls_count(count: usize) -> String {
 /// What the `calls` do, in one line: each call's verb and file, parted by dots. The first
 /// call is always named; further ones as long as they fit [`TOOLS_BUDGET`], and the rest
 /// is counted as `+N more`. Paths are written relative to the session's folder `cwd`.
-fn summary<'a>(calls: &'a [Entry], cwd: &Path) -> Element<'a, Message> {
+fn summary<'a>(calls: &'a [Entry], cwd: &MachinePath) -> Element<'a, Message> {
     let mut line = Row::<Element<'_, Message>>::new()
         .spacing(PART_GAP)
         .align_y(Alignment::Center);
@@ -809,7 +809,7 @@ impl Mention {
     /// Sums up a call of `kind` titled `title` that touches `locations`. A call with a
     /// verb names its first file, relative to the session's folder `cwd`, or its title
     /// when it touches no file; a call without a verb is its title alone.
-    fn of(title: &str, kind: ToolKind, locations: &[PathBuf], cwd: &Path) -> Self {
+    fn of(title: &str, kind: ToolKind, locations: &[PathBuf], cwd: &MachinePath) -> Self {
         let verb = verb(kind);
         match verb.and(locations.first()) {
             Some(file) => Self {
@@ -878,11 +878,11 @@ fn verb(kind: ToolKind) -> Option<&'static str> {
 
 /// `file` as a summary writes it: relative to the session's folder `cwd` when it lies in
 /// it (`.` for the folder itself), as it is otherwise.
-pub(super) fn relative(file: &Path, cwd: &Path) -> String {
-    match file.strip_prefix(cwd) {
-        Ok(inside) if inside.as_os_str().is_empty() => ".".to_owned(),
-        Ok(inside) => inside.display().to_string(),
-        Err(_) => file.display().to_string(),
+pub(super) fn relative(file: &Path, cwd: &MachinePath) -> String {
+    match cwd.below(file) {
+        Some(inside) if inside.as_os_str().is_empty() => ".".to_owned(),
+        Some(inside) => inside.display().to_string(),
+        None => file.display().to_string(),
     }
 }
 
@@ -1250,6 +1250,7 @@ mod tests {
 
     use crate::test_support::simulator;
     use iced::widget::Id;
+    use partitur_core::testing::at;
     use tempfile::TempDir;
 
     use iced::widget::image::Handle;
@@ -1589,7 +1590,7 @@ mod tests {
 
     #[test]
     fn a_path_is_written_relative_to_the_sessions_folder() {
-        let cwd = Path::new("/work/api");
+        let cwd = &at("/work/api");
 
         assert_eq!(
             relative(Path::new("/work/api/src/main.rs"), cwd),
@@ -1605,7 +1606,7 @@ mod tests {
 
     #[test]
     fn a_call_with_a_verb_names_its_first_file_and_else_its_title() {
-        let cwd = Path::new("/work");
+        let cwd = &at("/work");
         let files = [PathBuf::from("/work/src/a.rs"), PathBuf::from("/work/b.rs")];
 
         let read = Mention::of("Read a.rs", ToolKind::Read, &files, cwd);

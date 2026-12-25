@@ -9,12 +9,11 @@
 //! flags v0.4.0 reads instead, derived from the list, and a project saved by v0.4.0, which has
 //! only the flags, loads with the list built from them.
 
-use std::path::{Path, PathBuf};
-
 use serde::{Deserialize, Serialize};
 
 use crate::files::ProjectListing;
 use crate::ids::{ProjectId, RepositoryId};
+use crate::machine_path::{MachinePath, stored};
 use crate::session::{Fold, Scope};
 
 const GIT_ENTRY: &str = ".git";
@@ -30,7 +29,7 @@ pub struct Project {
     /// Stable identity, kept across rescans.
     pub id: ProjectId,
     /// The folder the project was opened from.
-    pub root: PathBuf,
+    pub root: MachinePath,
     /// Display name, the root folder's name.
     pub name: String,
     /// The repositories in the project, sorted by name.
@@ -54,7 +53,7 @@ impl Project {
     /// # Errors
     ///
     /// Returns the id of the repository when the project has no repository with that id.
-    pub(crate) fn folder_of(&self, scope: &Scope) -> Result<PathBuf, RepositoryId> {
+    pub(crate) fn folder_of(&self, scope: &Scope) -> Result<MachinePath, RepositoryId> {
         match scope {
             Scope::Project => Ok(self.root.clone()),
             Scope::Repository(id) => self
@@ -84,7 +83,7 @@ pub struct Repository {
     /// The repository's directory name.
     pub id: RepositoryId,
     /// The repository's working directory.
-    pub path: PathBuf,
+    pub path: MachinePath,
     /// Display name, the same as the directory name.
     pub name: String,
     /// The names of the agent instruction files (`AGENTS.md`, `CLAUDE.md`) found directly in
@@ -105,7 +104,8 @@ pub struct Repository {
 #[derive(Serialize, Deserialize)]
 struct ProjectWire {
     id: ProjectId,
-    root: PathBuf,
+    #[serde(with = "stored")]
+    root: MachinePath,
     name: String,
     repositories: Vec<Repository>,
     has_global_instructions: bool,
@@ -155,7 +155,8 @@ impl From<Project> for ProjectWire {
 #[derive(Serialize, Deserialize)]
 struct RepositoryWire {
     id: RepositoryId,
-    path: PathBuf,
+    #[serde(with = "stored")]
+    path: MachinePath,
     name: String,
     has_instructions: bool,
     #[serde(default)]
@@ -274,12 +275,12 @@ fn instruction_files(entries: &[String]) -> Vec<String> {
 /// Builds the repository at `path`, which holds `entries`, or `None` when its name cannot
 /// serve as a [`RepositoryId`] (for example it contains a backslash, or `path` has no file
 /// name).
-fn repository_at(path: &Path, entries: &[String], is_root: bool) -> Option<Repository> {
+fn repository_at(path: &MachinePath, entries: &[String], is_root: bool) -> Option<Repository> {
     let name = display_name(path);
     let id = RepositoryId::try_from(name.as_str()).ok()?;
     Some(Repository {
         id,
-        path: path.to_path_buf(),
+        path: path.clone(),
         name,
         instruction_files: instruction_files(entries),
         is_root,
@@ -288,14 +289,14 @@ fn repository_at(path: &Path, entries: &[String], is_root: bool) -> Option<Repos
 
 /// The name a folder at `path` is shown by: its last component, or the whole path when it
 /// has none, as `/`.
-pub(crate) fn display_name(path: &Path) -> String {
+pub(crate) fn display_name(path: &MachinePath) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
     )
 }
 
-fn is_hidden(path: &Path) -> bool {
+fn is_hidden(path: &MachinePath) -> bool {
     display_name(path).starts_with('.')
 }
 
@@ -310,19 +311,20 @@ mod tests {
 
     use super::*;
     use crate::files::{FolderListing, SCAN_ENTRIES};
+    use crate::testing::at;
 
     #[test]
     fn a_session_works_in_the_root_or_in_the_folder_of_its_repository() {
         let api = Repository {
             id: RepositoryId::try_from("api").unwrap(),
-            path: PathBuf::from("/work/api"),
+            path: at("/work/api"),
             name: "api".into(),
             instruction_files: Vec::new(),
             is_root: false,
         };
         let project = Project {
             id: ProjectId::new(),
-            root: PathBuf::from("/work"),
+            root: at("/work"),
             name: "work".into(),
             repositories: vec![api.clone()],
             instruction_files: Vec::new(),
@@ -331,13 +333,10 @@ mod tests {
         };
         let missing = RepositoryId::try_from("web").unwrap();
 
-        assert_eq!(
-            project.folder_of(&Scope::Project),
-            Ok(PathBuf::from("/work"))
-        );
+        assert_eq!(project.folder_of(&Scope::Project), Ok(at("/work")));
         assert_eq!(
             project.folder_of(&Scope::Repository(api.id)),
-            Ok(PathBuf::from("/work/api"))
+            Ok(at("/work/api"))
         );
         assert_eq!(
             project.folder_of(&Scope::Repository(missing.clone())),
@@ -355,14 +354,14 @@ mod tests {
 
     fn child(path: &str, entries: &[&str]) -> FolderListing {
         FolderListing {
-            path: PathBuf::from(path),
+            path: at(path),
             entries: names(entries),
         }
     }
 
     fn listing(entries: &[&str], children: Vec<FolderListing>) -> ProjectListing {
         ProjectListing {
-            root: PathBuf::from("/work/project"),
+            root: at("/work/project"),
             entries: names(entries),
             children,
         }
@@ -391,12 +390,12 @@ mod tests {
 
         assert_eq!(repository_ids(&project), ["a", "b"]);
         let a = &project.repositories[0];
-        assert_eq!(a.path, Path::new("/work/project/a"));
+        assert_eq!(a.path, at("/work/project/a"));
         assert_eq!(a.name, "a");
         assert_eq!(a.instruction_files, ["AGENTS.md", "CLAUDE.md"]);
         assert!(!a.is_root);
         assert!(project.repositories[1].instruction_files.is_empty());
-        assert_eq!(project.root, Path::new("/work/project"));
+        assert_eq!(project.root, at("/work/project"));
         assert_eq!(project.name, "project");
         assert!(project.instruction_files.is_empty());
         assert!(!project.closed);
@@ -415,7 +414,7 @@ mod tests {
         assert_eq!(project.repositories.len(), 1);
         let repository = &project.repositories[0];
         assert!(repository.is_root);
-        assert_eq!(repository.path, Path::new("/work/project"));
+        assert_eq!(repository.path, at("/work/project"));
         assert_eq!(repository.id.as_str(), "project");
         assert_eq!(repository.name, "project");
         assert_eq!(repository.instruction_files, ["AGENTS.md"]);
@@ -515,7 +514,7 @@ mod tests {
     #[derive(Debug, Serialize, Deserialize)]
     struct V040Project {
         id: ProjectId,
-        root: PathBuf,
+        root: std::path::PathBuf,
         name: String,
         repositories: Vec<V040Repository>,
         has_global_instructions: bool,
@@ -531,7 +530,7 @@ mod tests {
     #[derive(Debug, Serialize, Deserialize)]
     struct V040Repository {
         id: RepositoryId,
-        path: PathBuf,
+        path: std::path::PathBuf,
         name: String,
         has_instructions: bool,
         #[serde(default)]
@@ -542,6 +541,18 @@ mod tests {
     /// A project list entry as v0.4.0 writes it: the root holds `CLAUDE.md`, `api` holds both
     /// files and `web` none.
     const V0_4_0_PROJECT: &str = r#"{"id":"0b5c3a46-3f7e-4f61-9a39-1a5d0c4b8e21","root":"/work","name":"work","repositories":[{"id":"api","path":"/work/api","name":"api","has_instructions":true,"has_claude_md":true,"is_root":false},{"id":"web","path":"/work/web","name":"web","has_instructions":false,"has_claude_md":false,"is_root":false}],"has_global_instructions":false,"has_global_claude_md":true,"closed":true,"fold":"Folded"}"#;
+
+    /// A project as Partitur stored it before its paths named a machine.
+    const STORED_PROJECT: &str = r#"{"id":"0b5c3a46-3f7e-4f61-9a39-1a5d0c4b8e21","root":"/w/shop","name":"shop","repositories":[{"id":"api","path":"/w/shop/api","name":"api","has_instructions":true,"has_claude_md":false,"is_root":false,"instruction_files":["AGENTS.md"]}],"has_global_instructions":false,"has_global_claude_md":true,"closed":false,"fold":"Open","instruction_files":["CLAUDE.md"]}"#;
+
+    #[test]
+    fn a_stored_project_keeps_its_bytes() {
+        let project: Project = serde_json::from_str(STORED_PROJECT).unwrap();
+
+        assert_eq!(project.root, at("/w/shop"));
+        assert_eq!(project.repositories[0].path, at("/w/shop/api"));
+        assert_eq!(serde_json::to_string(&project).unwrap(), STORED_PROJECT);
+    }
 
     #[test]
     fn old_project_booleans_read_as_instruction_files() {
@@ -596,12 +607,12 @@ mod tests {
 
     #[test]
     fn display_name_falls_back_to_the_whole_path_without_a_file_name() {
-        assert_eq!(display_name(Path::new("/")), "/");
-        assert_eq!(display_name(Path::new("/tmp/project")), "project");
+        assert_eq!(display_name(&at("/")), "/");
+        assert_eq!(display_name(&at("/tmp/project")), "project");
     }
 
     #[test]
     fn a_root_without_a_usable_name_has_no_root_repository() {
-        assert_eq!(repository_at(Path::new("/"), &names(&[".git"]), true), None);
+        assert_eq!(repository_at(&at("/"), &names(&[".git"]), true), None);
     }
 }

@@ -8,10 +8,10 @@
 //! session.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use iced::widget::markdown;
-use partitur_core::{Entry, SessionId, SessionViewModel, Status, linkify};
+use partitur_core::{Entry, MachinePath, SessionId, SessionViewModel, Status, linkify};
 
 /// The parsed Markdown of every agent answer seen so far, by session and entry index.
 #[derive(Debug, Default)]
@@ -22,8 +22,8 @@ pub struct MarkdownCache {
 /// One session's parsed answers and what is known about the paths they name.
 #[derive(Debug, Default)]
 struct Session {
-    /// The folder relative paths in the answers are read from.
-    cwd: PathBuf,
+    /// The folder relative paths in the answers are read from, once synced.
+    cwd: Option<MachinePath>,
     /// The parsed answers by entry index.
     answers: HashMap<usize, Parsed>,
     /// Every path an answer named, as written, with whether it exists once known.
@@ -74,7 +74,7 @@ impl MarkdownCache {
     ///
     /// ```
     /// use partitur_core::testing::single_claude;
-    /// use partitur_core::{Entry, SessionId, SessionViewModel, Status};
+    /// use partitur_core::{Entry, MachinePath, SessionId, SessionViewModel, Status};
     /// use partitur_iced::bench::MarkdownCache;
     ///
     /// let (backends, backend) = single_claude();
@@ -101,7 +101,7 @@ impl MarkdownCache {
     ///     review: partitur_core::ReviewMode::None,
     ///     backends,
     ///     backend,
-    ///     cwd: "/work".into(),
+    ///     cwd: MachinePath::local("/work"),
     ///     archived: None,
     ///     child_defaults: None,
     ///     siblings: None,
@@ -119,9 +119,9 @@ impl MarkdownCache {
     /// cache.sync(&model, None);
     /// assert_eq!(cache.items(&session, 0).map(<[_]>::len), Some(1));
     /// ```
-    pub fn sync(&mut self, model: &SessionViewModel<'_>, home: Option<&Path>) {
+    pub fn sync(&mut self, model: &SessionViewModel<'_>, home: Option<&MachinePath>) {
         let session = self.sessions.entry(model.id.clone()).or_default();
-        session.cwd.clone_from(&model.cwd);
+        session.cwd = Some(model.cwd.clone());
         let Session {
             answers,
             checks,
@@ -156,14 +156,14 @@ impl MarkdownCache {
 
     /// The paths answers named whose existence nobody was asked about yet, each with its
     /// session and the places to look for it: the path read from the session's folder.
-    pub fn take_checks(&mut self) -> Vec<(SessionId, PathBuf, Vec<PathBuf>)> {
+    pub fn take_checks(&mut self) -> Vec<(SessionId, PathBuf, Vec<MachinePath>)> {
         self.sessions
             .iter_mut()
             .flat_map(|(id, session)| {
                 let cwd = &session.cwd;
                 session.asks.drain(..).map(move |path| {
-                    let candidate = cwd.join(&path);
-                    (id.clone(), path, vec![candidate])
+                    let candidates = cwd.iter().map(|cwd| cwd.join(&path)).collect();
+                    (id.clone(), path, candidates)
                 })
             })
             .collect()
@@ -240,7 +240,8 @@ mod tests {
         clippy::indexing_slicing
     )]
 
-    use std::path::{Path, PathBuf};
+    use partitur_core::testing::at;
+    use std::path::PathBuf;
 
     use iced::widget::markdown;
     use partitur_core::testing::single_claude;
@@ -272,7 +273,7 @@ mod tests {
             review: partitur_core::ReviewMode::None,
             backends,
             backend,
-            cwd: PathBuf::from("/work"),
+            cwd: at("/work"),
             archived: None,
             child_defaults: None,
             siblings: None,
@@ -448,7 +449,7 @@ mod tests {
             [(
                 session.clone(),
                 PathBuf::from("src/a.rs"),
-                vec![PathBuf::from("/work/src/a.rs")]
+                vec![at("/work/src/a.rs")]
             )]
         );
         assert!(cache.take_checks().is_empty());
@@ -601,7 +602,7 @@ mod tests {
 
         cache.sync(
             &model(&session, &[Entry::Agent("see ~/notes.md now".into())]),
-            Some(Path::new("/home/me")),
+            Some(&at("/home/me")),
         );
 
         assert_eq!(
@@ -609,7 +610,7 @@ mod tests {
             [(
                 session.clone(),
                 PathBuf::from("/home/me/notes.md"),
-                vec![PathBuf::from("/home/me/notes.md")]
+                vec![at("/home/me/notes.md")]
             )]
         );
     }

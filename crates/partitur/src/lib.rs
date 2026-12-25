@@ -93,7 +93,7 @@ use std::time::Instant;
 use anyhow::Context;
 use directories::BaseDirs;
 use partitur_config::Config;
-use partitur_core::{App, NoNotifier, Notifier, NotifierEvent, UpdatesEvent, Version};
+use partitur_core::{App, MachinePath, NoNotifier, Notifier, NotifierEvent, UpdatesEvent, Version};
 use partitur_mcp::HtmlOffer;
 use partitur_store::{DiskAttachments, LockError};
 use partitur_widget_host::{NoWidgetHost, WidgetHost};
@@ -382,7 +382,7 @@ fn start(command: &Command) -> anyhow::Result<()> {
     if let Some(folder) = project_to_open(command, env::var_os("PARTITUR_OPEN")) {
         // Scanned in the background like a picked folder: the project shows once the scan
         // arrives, and a folder that cannot be opened is reported in the window.
-        app.open_project(&folder);
+        app.open_project(&MachinePath::local(folder));
     }
 
     let (widget_host, widget_events) = widget_host(widget_engine, command, &html_offer)?;

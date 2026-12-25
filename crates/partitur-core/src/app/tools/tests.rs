@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::path::PathBuf;
+use crate::testing::at;
 use std::sync::Arc;
 
 use super::*;
@@ -20,7 +20,7 @@ use crate::workflow::{ModuleEvent, bmad_v6_12, superpowers_v7};
 fn project() -> Project {
     Project {
         id: ProjectId::new(),
-        root: PathBuf::from("/work/shop"),
+        root: at("/work/shop"),
         name: "shop".into(),
         repositories: Vec::new(),
         instruction_files: Vec::new(),

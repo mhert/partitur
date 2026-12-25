@@ -26,7 +26,7 @@ const ACTIONS: [FamilyAction; 3] = [
 /// A project of its own, in a folder of its own.
 fn a_project() -> Project {
     let dir = project_dir(&[]);
-    discovered(dir.path())
+    discovered(&crate::testing::at(dir.path()))
 }
 
 /// A plain idle session of `project`.

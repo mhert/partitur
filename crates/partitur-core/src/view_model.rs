@@ -29,6 +29,7 @@ use crate::ids::{
     ReviewId, SessionId,
 };
 use crate::instructions::{InstructionChain, InstructionScope};
+use crate::machine_path::MachinePath;
 use crate::orchestrator::orchestrated_repositories;
 use crate::peers::SiblingDefaults;
 use crate::project::{Project, Repository};
@@ -60,7 +61,7 @@ pub struct OpeningNode {
     /// The folder's name.
     pub name: String,
     /// The folder as it was picked.
-    pub folder: PathBuf,
+    pub folder: MachinePath,
 }
 
 /// One open project in the navigation tree.
@@ -71,7 +72,7 @@ pub struct ProjectNode {
     /// Display name.
     pub name: String,
     /// The folder the project was opened from.
-    pub root: PathBuf,
+    pub root: MachinePath,
     /// The names of the agent instruction files in the project root, as
     /// [`Project::instruction_files`] lists them.
     pub instruction_files: Vec<String>,
@@ -343,7 +344,7 @@ fn child_documents(child: &Session) -> Vec<(OutlineBlock, DocRef)> {
                 key,
                 label: format!("{} · {}", child.title, document.label),
                 reported: Some(ReportedDoc {
-                    path: child.cwd.join(reported.path),
+                    path: child.cwd.join(reported.path).as_path().to_path_buf(),
                     ..reported
                 }),
                 tasks: document.tasks,
@@ -427,7 +428,7 @@ pub struct SessionViewModel<'a> {
     pub backend: BackendId,
     /// The folder the agent runs in, which the paths of its tool calls are shown relative
     /// to.
-    pub cwd: PathBuf,
+    pub cwd: MachinePath,
     /// When the session was archived, `None` while it is live. An archived session is shown
     /// read-only.
     pub archived: Option<Archived>,
@@ -552,7 +553,7 @@ pub struct DraftView {
     pub review_offered: bool,
     /// The folder the session shares with other sessions, when it works in the main checkout
     /// as it is or in a worktree that exists already, so their commits and edits count too.
-    pub review_shares: Option<String>,
+    pub review_shares: Option<MachinePath>,
     /// How far the warm session has started.
     pub warmup: Warmup,
     /// The branch and worktree box.
@@ -596,7 +597,7 @@ pub struct ExistingOption {
     pub name: String,
     /// The worktree it is checked out in, never the main checkout nor a prunable one; `None`
     /// when it has none.
-    pub worktree: Option<PathBuf>,
+    pub worktree: Option<MachinePath>,
     /// Whether the main checkout has it checked out.
     pub main: bool,
     /// Whether its only worktree is prunable, its folder gone.
@@ -632,7 +633,7 @@ pub struct BranchView {
     /// The worktree the session runs in, for a repository session: in Worktree mode where the
     /// new branch's worktree goes, once it has a name; in Existing worktree mode the worktree
     /// git lists for the picked branch, else where a new one goes for it.
-    pub worktree: Option<PathBuf>,
+    pub worktree: Option<MachinePath>,
     /// The existing branch picked, `None` when none was.
     pub existing: Option<String>,
     /// The local branches of a repository session's repository to work on: those checked out
@@ -671,7 +672,7 @@ pub struct ChildCheck {
     /// The worktree the child runs in, as [`BranchView::worktree`] has it: in Worktree mode
     /// where the new branch's worktree goes, once it has a name; in Existing worktree mode the
     /// worktree git lists for the picked branch, else where a new one goes for it.
-    pub worktree: Option<PathBuf>,
+    pub worktree: Option<MachinePath>,
     /// The local branches of the child's repository to work on, as
     /// [`BranchView::existing_options`] lists them; empty while loading and for a Checked-out
     /// child.
@@ -750,7 +751,7 @@ pub struct EnvViewModel {
     /// tools spell it; `None` without pending settings.
     pub pending: Option<String>,
     /// The folder the agent runs in.
-    pub cwd: PathBuf,
+    pub cwd: MachinePath,
     /// The latest context usage as `(used, size)` tokens, if the agent reported any.
     pub usage: Option<(u64, u64)>,
     /// The first prompt the session's orchestrator sent it: the brief it was started with.
@@ -823,7 +824,7 @@ pub struct CleanupView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeCleanup {
     /// Where it is, as git lists it.
-    pub path: PathBuf,
+    pub path: MachinePath,
     /// How many uncommitted or untracked entries it has, `None` when git could not tell.
     pub changes: Option<usize>,
     /// The titles of the sessions outside the deleted family, of any project, archived ones and
@@ -842,7 +843,7 @@ pub struct BranchCleanup {
     pub merged: bool,
     /// The worktree, other than the session's own, that has it checked out: it cannot be
     /// deleted then.
-    pub checked_out: Option<PathBuf>,
+    pub checked_out: Option<MachinePath>,
     /// Whether the session's own worktree has it checked out: it can be deleted only
     /// together with that worktree.
     pub in_own_worktree: bool,
@@ -859,7 +860,7 @@ pub struct BranchCleanup {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstructionFileView {
     /// The file's location.
-    pub path: PathBuf,
+    pub path: MachinePath,
     /// Where the file applies.
     pub scope: InstructionScope,
     /// Whether the file was sent to the agent with the session's first prompt.
@@ -1560,7 +1561,9 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use crate::testing::at;
     use std::collections::HashMap;
+    use std::path::Path;
     use std::sync::LazyLock;
 
     use super::*;
@@ -1575,7 +1578,7 @@ mod tests {
     fn project() -> Project {
         Project {
             id: ProjectId::new(),
-            root: PathBuf::from("/work"),
+            root: at("/work"),
             name: "work".into(),
             repositories: Vec::new(),
             instruction_files: Vec::new(),
@@ -1634,7 +1637,7 @@ mod tests {
     fn repository(name: &str, is_root: bool) -> Repository {
         Repository {
             id: RepositoryId::try_from(name).unwrap(),
-            path: PathBuf::from("/work").join(name),
+            path: at("/work").join(name),
             name: name.into(),
             instruction_files: Vec::new(),
             is_root,
@@ -2060,7 +2063,7 @@ mod tests {
     fn child_in(parent: &Session, created_at: u64, title: &str, cwd: &str) -> Session {
         let mut child = session(&project(), created_at, Status::Idle, Some(parent));
         child.title = title.into();
-        child.cwd = PathBuf::from(cwd);
+        child.cwd = at(cwd);
         child
     }
 
@@ -2138,9 +2141,9 @@ mod tests {
 
         let prd = view.document(&format!("{}/document", child.id)).unwrap();
         let path = &prd.reported.as_ref().unwrap().path;
-        assert_eq!(path, &PathBuf::from("/work/api-wt/docs/prd.md"));
+        assert_eq!(path, Path::new("/work/api-wt/docs/prd.md"));
         // Joined to the orchestrator's folder, an absolute path stays as it is.
-        assert_eq!(&orchestrator.cwd.join(path), path);
+        assert_eq!(orchestrator.cwd.join(path), at(path));
     }
 
     #[test]
@@ -2689,7 +2692,7 @@ mod tests {
     fn the_session_view_names_the_folder_the_agent_runs_in() {
         let project = project();
         let mut session = session(&project, 1, Status::Idle, None);
-        session.cwd = PathBuf::from("/work/api");
+        session.cwd = at("/work/api");
         let transcript = Transcript::default();
 
         let view = SessionViewModel::build(
@@ -2702,7 +2705,7 @@ mod tests {
             &[],
         );
 
-        assert_eq!(view.cwd, PathBuf::from("/work/api"));
+        assert_eq!(view.cwd, at("/work/api"));
     }
 
     #[test]
@@ -2877,7 +2880,7 @@ mod tests {
             branch: "feature-x".into(),
             base: "main".into(),
             fetched: false,
-            path: PathBuf::from("/work/api-wt"),
+            path: at("/work/api-wt"),
         };
 
         let defaults = view_siblings(&proposer, &[]).unwrap();
@@ -2904,7 +2907,7 @@ mod tests {
         let mut proposer = api_session();
         proposer.workspace = Workspace::ExistingWorktree {
             branch: "feat/y".into(),
-            path: PathBuf::from("/work/api-y"),
+            path: at("/work/api-y"),
         };
         let defaults = view_siblings(&proposer, &[]).unwrap();
         assert_eq!(defaults.choice.mode, BranchMode::Worktree);
@@ -3009,7 +3012,7 @@ mod tests {
         ProjectNode {
             id: ProjectId::new(),
             name: "work".into(),
-            root: PathBuf::from("/work"),
+            root: at("/work"),
             instruction_files: Vec::new(),
             sessions,
             archived,
@@ -3324,7 +3327,7 @@ mod tests {
         let (cleaning, quiet) = (project(), project());
         let opening = vec![OpeningNode {
             name: "new".into(),
-            folder: PathBuf::from("/new"),
+            folder: at("/new"),
         }];
 
         let tree = TreeModel::build(
@@ -3451,8 +3454,8 @@ mod tests {
         let session = session(&project, 1, Status::Idle, None);
         let transcript = touching_outside();
         let boundary = Boundary {
-            inside: vec![PathBuf::from("/work")],
-            ignored: vec![PathBuf::from("/store/att")],
+            inside: vec![at("/work")],
+            ignored: vec![at("/store/att")],
             home: None,
         };
 
@@ -3461,7 +3464,7 @@ mod tests {
 
         let card = env.git.unwrap();
         assert_eq!(card.live, LiveGit::Checking);
-        assert_eq!(card.outside, [PathBuf::from("/elsewhere/a.rs")]);
+        assert_eq!(card.outside, [at("/elsewhere/a.rs")]);
     }
 
     #[test]

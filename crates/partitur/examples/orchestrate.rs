@@ -61,8 +61,8 @@ use partitur::{Composed, Setup, compose};
 use partitur_backend_acp::ADAPTER_COMMAND;
 use partitur_core::{
     AgentUpdate, App, Approval, BackendEvent, BranchChoice, ChildChoice, ChildOutcome, Entry,
-    FilesEvent, ModuleEvent, OrchestratorTool, PartiturTool, PeerTool, ProjectId, Scope, SessionId,
-    SessionNode, SessionTool, Status, StopReason, ToolCall, ToolStatus,
+    FilesEvent, MachinePath, ModuleEvent, OrchestratorTool, PartiturTool, PeerTool, ProjectId,
+    Scope, SessionId, SessionNode, SessionTool, Status, StopReason, ToolCall, ToolStatus,
 };
 use partitur_process::ProcessEnv;
 use partitur_store::StatePaths;
@@ -115,7 +115,7 @@ fn opened(
     events: &mut UnboundedReceiver<FilesEvent>,
     folder: &Path,
 ) -> Result<ProjectId, BoxError> {
-    app.open_project(folder);
+    app.open_project(&MachinePath::local(folder));
     loop {
         let event = block_on(events.next()).ok_or("the files port stopped")?;
         if let Some(project) = app.apply_files_event(event)? {

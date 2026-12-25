@@ -7,12 +7,13 @@ use crate::drawing::{ShownMark, ToShow};
 use crate::ids::ToolCallId;
 use crate::project::Project;
 use crate::session::Role;
+use crate::testing::at;
 use crate::testing::discovered;
 
 /// A project of its own, in a folder of its own.
 fn a_project() -> Project {
     let dir = project_dir(&[]);
-    discovered(dir.path())
+    discovered(&at(dir.path()))
 }
 
 /// A plain session of `project` titled `title`.
@@ -701,7 +702,7 @@ fn only_a_known_project_that_is_not_closed_is_open() {
 #[test]
 fn reopening_a_project_rescans_it_and_clears_closed() {
     let dir = project_dir(&["api"]);
-    let mut project = discovered(dir.path());
+    let mut project = discovered(&at(dir.path()));
     project.closed = true;
     let mut sessions = Sessions::default();
     sessions.add_project(project.clone());
@@ -946,7 +947,7 @@ fn the_child_worktrees_are_those_of_the_children_that_work_in_one_in_list_order(
             branch: title.into(),
             base: "main".into(),
             fetched: false,
-            path: path.into(),
+            path: at(path),
         };
         child
     };
@@ -963,7 +964,7 @@ fn the_child_worktrees_are_those_of_the_children_that_work_in_one_in_list_order(
 
     assert_eq!(
         sessions.child_worktrees(&root.id),
-        [Path::new("/wt/first"), Path::new("/wt/second")]
+        [&at("/wt/first"), &at("/wt/second")]
     );
     assert!(sessions.child_worktrees(&SessionId::new()).is_empty());
 }

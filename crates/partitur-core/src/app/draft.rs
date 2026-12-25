@@ -69,7 +69,6 @@
 //! is ignored.
 
 use std::convert::Infallible;
-use std::path::{Path, PathBuf};
 
 use super::AppError;
 use super::git_ask::GitAsk;
@@ -83,6 +82,7 @@ use crate::ids::{
     BackendId, BackendInfo, BackendSessionId, ConfigId, ConfigValueId, GitRequestId, ProjectId,
     RequestId, SessionId,
 };
+use crate::machine_path::MachinePath;
 use crate::orchestrator::{is_orchestrator, orchestrated_repositories};
 use crate::project::{Project, Repository};
 use crate::record::TranscriptRecord;
@@ -255,9 +255,9 @@ pub(super) struct CheckAsk {
     /// The reading.
     pub(super) ask: GitAsk,
     /// The repositories it keeps busy.
-    pub(super) held: Vec<PathBuf>,
+    pub(super) held: Vec<MachinePath>,
     /// The worktree folder to ask about.
-    pub(super) worktree: Option<PathBuf>,
+    pub(super) worktree: Option<MachinePath>,
 }
 
 /// The git work of a Create: the steps to run under the id their outcome comes back with.
@@ -315,7 +315,7 @@ pub(super) enum CheckOutcome {
     /// The reading waits for the folder answer: hold `repositories` meanwhile.
     Park {
         /// The repositories to keep busy.
-        repositories: Vec<PathBuf>,
+        repositories: Vec<MachinePath>,
     },
     /// The reading was checked: show the folder the box shows, and run the git work, when
     /// there is one.
@@ -354,7 +354,7 @@ pub(super) enum Ran {
 struct Settings {
     project: ProjectId,
     scope: Scope,
-    cwd: PathBuf,
+    cwd: MachinePath,
     orchestrator: bool,
     backend: BackendId,
     /// The model wanted, kept where the agent lists it.
@@ -389,12 +389,12 @@ impl Settings {
     /// that other sessions may use too: the main checkout as it is now, or a worktree that
     /// exists already. Not an orchestrator, whose children pick their own, and not outside a
     /// repository.
-    fn review_shares(&self) -> Option<String> {
+    fn review_shares(&self) -> Option<MachinePath> {
         if self.orchestrator || !self.review_offered() {
             return None;
         }
         let view = self.branch.view();
-        let folder = match view.mode {
+        match view.mode {
             BranchMode::CheckedOut => Some(self.cwd.clone()),
             BranchMode::ExistingWorktree => view
                 .existing_options
@@ -402,8 +402,7 @@ impl Settings {
                 .find(|option| Some(&option.name) == view.existing.as_ref())
                 .and_then(|option| option.worktree.clone()),
             BranchMode::Worktree | BranchMode::NewBranch | BranchMode::ExistingBranch => None,
-        };
-        folder.map(|folder| folder.display().to_string())
+        }
     }
 }
 
@@ -411,7 +410,7 @@ impl Settings {
 #[derive(Debug)]
 pub(super) struct Place {
     /// The folder the session works in.
-    pub(super) cwd: PathBuf,
+    pub(super) cwd: MachinePath,
     /// Whether the session is an orchestrator.
     pub(super) orchestrator: bool,
     /// The branch box, reading the scope's repositories.
@@ -425,7 +424,7 @@ impl Place {
     /// [refreshed](Self::refresh).
     pub(super) fn new(
         project: Project,
-        cwd: PathBuf,
+        cwd: MachinePath,
         orchestrator: bool,
         target: Target,
         choice: BranchChoice,
@@ -449,7 +448,7 @@ impl Place {
 /// the router shows it for the sheet and, when there is one, asks whether it exists.
 #[must_use]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Worktree(pub(super) Option<PathBuf>);
+pub(super) struct Worktree(pub(super) Option<MachinePath>);
 
 /// What a change of the branch box did: the folder the refreshed box shows, and why the
 /// change was refused, `None` when it was taken.
@@ -507,7 +506,7 @@ pub(super) struct Warm {
     /// The backend it runs on.
     pub(super) backend: BackendId,
     /// The folder it works in.
-    pub(super) cwd: PathBuf,
+    pub(super) cwd: MachinePath,
     /// Whether it gets the orchestrator's tools.
     pub(super) role: ToolRole,
 }
@@ -955,7 +954,7 @@ impl Draft {
                 queries: vec![GitQuery::Inspect(path.clone())],
             },
             held: vec![path],
-            worktree: planned.make.new_worktree().map(Path::to_path_buf),
+            worktree: planned.make.new_worktree().cloned(),
         };
         sheet.create = Some(Create {
             request: check.ask.request,

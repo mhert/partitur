@@ -11,6 +11,7 @@ use crate::ids::SessionId;
 use crate::prompt_draft::PromptDraft;
 use crate::settings::GlobalSettings;
 use crate::store::Store as _;
+use crate::testing::at;
 use crate::testing::{
     FixedClock, MemoryFiles, MemoryGit, MemoryStore, RecordingBackend, discovered, single_claude,
 };
@@ -25,7 +26,7 @@ fn draft(text: &str) -> PromptDraft {
 /// A store holding one project with one session, and that session's id.
 fn one_session() -> (MemoryStore, SessionId) {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let session = stored_session(&project, "s", 1);
     let id = session.id.clone();
     (store_with(&project, &[session]), id)

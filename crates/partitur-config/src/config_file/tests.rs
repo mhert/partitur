@@ -5,6 +5,7 @@
     clippy::indexing_slicing
 )]
 
+use partitur_core::testing::at;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -626,7 +627,7 @@ fn open_failure(
         RequestId(7),
         SessionId::new(),
         backend,
-        dir,
+        &at(dir),
         partitur_core::SessionSetup::for_role(ToolRole::Plain),
     )
     .unwrap();

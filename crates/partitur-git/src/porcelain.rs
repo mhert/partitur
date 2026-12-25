@@ -3,11 +3,9 @@
 //! The parsers are pure and forgiving: a line they do not recognise is skipped rather than
 //! failing the whole answer, so a newer git that adds attributes keeps working.
 
-use std::path::PathBuf;
-
 use partitur_core::{
     CommitInfo, Diff, DiffLine, FileDiff, FileStatus, Head, Hunk, LineKind, LocalBranch,
-    WorktreeInfo,
+    MachinePath, WorktreeInfo,
 };
 
 /// The worktrees in the output of `git worktree list --porcelain -z`, main checkout first.
@@ -15,7 +13,7 @@ use partitur_core::{
 /// Every attribute ends with a NUL and every record with one more. A record names its path
 /// with `worktree`, its commit with `HEAD` and its branch with `branch refs/heads/<name>`; a
 /// record without a branch is detached. The bare repository's record, which has no commit, is
-/// skipped. `prunable` marks a worktree git would prune; `locked` and `detached` add nothing.
+/// skipped. The paths are on this computer, where git ran. `prunable` marks a worktree git would prune; `locked` and `detached` add nothing.
 pub(crate) fn parse_worktrees(z: &str) -> Vec<WorktreeInfo> {
     z.split("\0\0").filter_map(parse_worktree).collect()
 }
@@ -28,7 +26,7 @@ fn parse_worktree(record: &str) -> Option<WorktreeInfo> {
     for attribute in record.split('\0') {
         let (key, value) = attribute.split_once(' ').unwrap_or((attribute, ""));
         match key {
-            "worktree" => path = Some(PathBuf::from(value)),
+            "worktree" => path = Some(MachinePath::local(value)),
             "HEAD" => commit = Some(value),
             "branch" => branch = Some(value.strip_prefix("refs/heads/").unwrap_or(value)),
             "prunable" => prunable = true,
@@ -298,7 +296,7 @@ mod tests {
 
     fn worktree(path: &str, head: Head, prunable: bool) -> WorktreeInfo {
         WorktreeInfo {
-            path: PathBuf::from(path),
+            path: MachinePath::local(path),
             head,
             prunable,
         }

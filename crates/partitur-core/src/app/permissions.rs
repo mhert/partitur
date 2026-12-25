@@ -29,7 +29,7 @@
 //! is recorded as [`lapsed`].
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::files_ask::FilesAsk;
 use super::ids::{FilesOwner, Ids};
@@ -38,6 +38,7 @@ use crate::backend::{AgentUpdate, PermissionKind, PermissionOption, ToolKind};
 use crate::command_check::{AllowedCommands, CheckModel, passes};
 use crate::files::FilesRequestId;
 use crate::ids::{PermissionId, PermissionOptionId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::orchestrator::{PathCheck, PathDecision, denial_notice, restrained};
 use crate::record::TranscriptRecord;
 use crate::session::{Session, Status};
@@ -558,7 +559,7 @@ pub(super) fn after_close(
 pub(super) fn path_check(
     session: &Session,
     call: &PermissionCall,
-    child_worktrees: &[&Path],
+    child_worktrees: &[&MachinePath],
 ) -> Option<PathCheck> {
     if !session.role.is_orchestrator() {
         return None;

@@ -5,8 +5,6 @@
     clippy::indexing_slicing
 )]
 
-use std::path::{Path, PathBuf};
-
 use super::*;
 use crate::app::ids::Ids;
 use crate::app::test_support::{backend_id, backends_a_and_b, effort, model, stored_on, value};
@@ -15,12 +13,13 @@ use crate::backend::SessionFailure;
 use crate::git::{Head, LocalBranch, RepoInfo, WorktreeInfo};
 use crate::ids::RepositoryId;
 use crate::settings::{GlobalSettings, ProjectSettings};
+use crate::testing::at;
 use crate::view_model::{BranchView, ChoiceView};
 
 fn api() -> Repository {
     Repository {
         id: RepositoryId::try_from("api").unwrap(),
-        path: PathBuf::from("/p/api"),
+        path: at("/p/api"),
         name: "api".into(),
         instruction_files: Vec::new(),
         is_root: false,
@@ -30,7 +29,7 @@ fn api() -> Repository {
 fn project() -> Project {
     Project {
         id: ProjectId::new(),
-        root: PathBuf::from("/p"),
+        root: at("/p"),
         name: "p".into(),
         repositories: vec![api()],
         instruction_files: Vec::new(),
@@ -43,7 +42,7 @@ fn project() -> Project {
 fn info() -> RepoInfo {
     RepoInfo {
         worktrees: vec![WorktreeInfo {
-            path: PathBuf::from("/p/api"),
+            path: at("/p/api"),
             head: Head::Branch("main".into()),
             prunable: false,
         }],
@@ -59,20 +58,20 @@ fn info() -> RepoInfo {
 }
 
 /// Never: no repository is busy, no folder exists.
-fn never(_: &Path) -> bool {
+fn never(_: &MachinePath) -> bool {
     false
 }
 
 /// Always: every repository is busy, every folder exists.
-fn always(_: &Path) -> bool {
+fn always(_: &MachinePath) -> bool {
     true
 }
 
 /// What the box reads: no sessions, `global`, and `busy` and `exists` as given.
 fn context<'a>(
     global: &'a GlobalSettings,
-    busy: &'a dyn Fn(&Path) -> bool,
-    exists: &'a dyn Fn(&Path) -> bool,
+    busy: &'a dyn Fn(&MachinePath) -> bool,
+    exists: &'a dyn Fn(&MachinePath) -> bool,
 ) -> Context<'a> {
     Context {
         sessions: &[],
@@ -332,7 +331,7 @@ fn the_newest_session_seeds_the_branch_mode_and_fetch() {
         branch: "x".into(),
         base: "main".into(),
         fetched: false,
-        path: PathBuf::from("/wt/x"),
+        path: at("/wt/x"),
     };
     let seeded = seed_branch(Some(&plain));
     assert_eq!(seeded.mode, BranchMode::Worktree);
@@ -855,7 +854,7 @@ fn worktree_choice() -> BranchChoice {
 
 /// The folder a worktree for `feat/x` of `api` goes to.
 fn feat_x_folder() -> Worktree {
-    Worktree(Some(PathBuf::from("/p/api-wt/feat/x")))
+    Worktree(Some(at("/p/api-wt/feat/x")))
 }
 
 /// A sheet for a session of `api`, read already, starting from `choice`.
@@ -1114,7 +1113,7 @@ fn existing_choice(mode: BranchMode) -> BranchChoice {
 fn info_with_x_worktree() -> RepoInfo {
     let mut info = info();
     info.worktrees.push(WorktreeInfo {
-        path: PathBuf::from("/p/api-wt/x"),
+        path: at("/p/api-wt/x"),
         head: Head::Branch("x".into()),
         prunable: false,
     });
@@ -1362,10 +1361,10 @@ fn reusing_a_worktree_launches_at_once_with_that_workspace() {
         session.workspace,
         Workspace::ExistingWorktree {
             branch: "x".into(),
-            path: PathBuf::from("/p/api-wt/x"),
+            path: at("/p/api-wt/x"),
         }
     );
-    assert_eq!(session.cwd, PathBuf::from("/p/api-wt/x"));
+    assert_eq!(session.cwd, at("/p/api-wt/x"));
     // Before the agent answered, the session records the wanted values as they are.
     assert_eq!(held.agent, None);
     assert_eq!(held.id, warm.session);
@@ -1874,7 +1873,7 @@ fn a_run_that_worked_launches_with_the_workspace_made() {
     else {
         panic!("a launch: {ran:?}");
     };
-    let path = PathBuf::from("/p/api-wt/feat/x");
+    let path = at("/p/api-wt/feat/x");
     assert_eq!(
         session.workspace,
         Workspace::Worktree {
@@ -2152,15 +2151,15 @@ fn a_session_in_a_worktree_starts_fresh_under_a_new_id_without_a_backend_session
             branch: "x".into(),
             base: "main".into(),
             fetched: true,
-            path: PathBuf::from("/p/api-wt/x"),
+            path: at("/p/api-wt/x"),
         },
         Workspace::WorktreeOnExisting {
             branch: "x".into(),
-            path: PathBuf::from("/p/api-wt/x"),
+            path: at("/p/api-wt/x"),
         },
         Workspace::ExistingWorktree {
             branch: "x".into(),
-            path: PathBuf::from("/p/api-wt/x"),
+            path: at("/p/api-wt/x"),
         },
     ];
     for workspace in worktrees {

@@ -26,12 +26,12 @@
 //! and has the answers about folders nothing shows forgotten.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use super::files_ask::FilesAsk;
 use super::ids::{FilesOwner, Ids};
 use crate::files::{FilesAnswer, FilesError, FilesQuery, FilesRequestId};
 use crate::ids::ProposalId;
+use crate::machine_path::MachinePath;
 
 /// What shows the folders new worktrees would go to.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -47,16 +47,16 @@ pub(super) enum Owner {
 pub(super) struct Folders {
     /// Whether each folder exists, by the answer to the newest question about it that was
     /// answered, with that question.
-    known: HashMap<PathBuf, (FilesRequestId, bool)>,
+    known: HashMap<MachinePath, (FilesRequestId, bool)>,
     /// The questions on their way, each with the folder it asks about.
-    asked: Vec<(FilesRequestId, PathBuf)>,
+    asked: Vec<(FilesRequestId, MachinePath)>,
     /// The folders each owner shows now.
-    shown: HashMap<Owner, Vec<PathBuf>>,
+    shown: HashMap<Owner, Vec<MachinePath>>,
 }
 
 impl Folders {
     /// Whether the latest answer about `path` says it exists; `false` before the first.
-    pub(super) fn exists(&self, path: &Path) -> bool {
+    pub(super) fn exists(&self, path: &MachinePath) -> bool {
         self.known.get(path).is_some_and(|(_, exists)| *exists)
     }
 
@@ -78,7 +78,7 @@ impl Folders {
 
     /// Records that `owner` shows the folders `paths` now, and forgets the answers about
     /// folders nothing shows any more.
-    pub(super) fn show(&mut self, owner: Owner, paths: Vec<PathBuf>) {
+    pub(super) fn show(&mut self, owner: Owner, paths: Vec<MachinePath>) {
         self.shown.insert(owner, paths);
         self.forget_unshown();
     }
@@ -100,7 +100,12 @@ impl Folders {
     /// `again` unset, only when it was never answered either. Returns the request to send to
     /// the port, under the next files id drawn for the folders, or `None` when nothing is
     /// asked.
-    pub(super) fn ask(&mut self, path: &Path, again: bool, ids: &mut Ids) -> Option<FilesAsk> {
+    pub(super) fn ask(
+        &mut self,
+        path: &MachinePath,
+        again: bool,
+        ids: &mut Ids,
+    ) -> Option<FilesAsk> {
         if self.asked.iter().any(|(_, asked)| asked == path)
             || (!again && self.known.contains_key(path))
         {
@@ -111,12 +116,12 @@ impl Folders {
 
     /// Asks whether the folder `path` exists, even while an answer is on its way, under the
     /// next files id drawn for the folders; the request to send to the port.
-    pub(super) fn ask_now(&mut self, path: &Path, ids: &mut Ids) -> FilesAsk {
+    pub(super) fn ask_now(&mut self, path: &MachinePath, ids: &mut Ids) -> FilesAsk {
         let request = ids.files(FilesOwner::Folders);
-        self.asked.push((request, path.to_path_buf()));
+        self.asked.push((request, path.clone()));
         FilesAsk {
             request,
-            queries: vec![FilesQuery::Resolve(vec![path.to_path_buf()])],
+            queries: vec![FilesQuery::Resolve(vec![path.clone()])],
         }
     }
 

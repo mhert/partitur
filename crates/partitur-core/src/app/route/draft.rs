@@ -11,8 +11,6 @@
 //!
 //! [`Draft`]: crate::app::draft::Draft
 
-use std::path::Path;
-
 use crate::GitEvent;
 use crate::app::draft::{
     CheckOutcome, Created, Discarded, FolderAnswered, Place, Press, Ran, Rewarm, Seed, Warm,
@@ -28,6 +26,7 @@ use crate::backend::{BackendEvent, SessionSetup};
 use crate::files::FilesRequestId;
 use crate::git::GitQuery;
 use crate::ids::{BackendId, ConfigValueId, ProjectId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::orchestrator::is_orchestrator;
 use crate::review::ReviewMode;
 use crate::session::{BranchChoice, BranchKind, BranchMode, Folder, Scope, Session};
@@ -685,8 +684,8 @@ pub(super) fn branch_context<R>(
     folders: &Folders,
     read: impl FnOnce(&Context<'_>) -> R,
 ) -> R {
-    let busy = |repository: &Path| git_queue.is_busy(repository);
-    let exists = |folder: &Path| folders.exists(folder);
+    let busy = |repository: &MachinePath| git_queue.is_busy(repository);
+    let exists = |folder: &MachinePath| folders.exists(folder);
     read(&Context {
         sessions,
         global: settings.global(),

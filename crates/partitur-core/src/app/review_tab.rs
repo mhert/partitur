@@ -18,7 +18,6 @@
 //! [`ReviewTab::accepted`] or [`ReviewTab::refused`].
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::git_ask::GitAsk;
@@ -26,6 +25,7 @@ use super::ids::{GitOwner, Ids};
 use super::reviews::{self, UNEXPECTED};
 use crate::git::{GitAnswer, GitError, GitQuery};
 use crate::ids::{GitRequestId, ReviewId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::review::{OpenReview, ReviewScope};
 use crate::session::Session;
 use crate::view_model::ReviewContent;
@@ -269,7 +269,7 @@ fn queries(
 }
 
 /// The queries for the commits and the diff of the range `from` to `to`.
-fn range_queries(folder: PathBuf, from: String, to: String) -> Vec<GitQuery> {
+fn range_queries(folder: MachinePath, from: String, to: String) -> Vec<GitQuery> {
     vec![
         GitQuery::Log {
             folder: folder.clone(),

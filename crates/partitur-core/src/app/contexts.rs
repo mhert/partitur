@@ -10,7 +10,6 @@
 //! no context and no read on its way. Kept in memory only.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use super::files_ask::FilesAsk;
 use super::ids::{FilesOwner, Ids};
@@ -18,6 +17,7 @@ use super::lookups::FilesAnswers;
 use crate::context::{SessionContext, Wanted, context_from, context_queries};
 use crate::files::FilesRequestId;
 use crate::ids::SessionId;
+use crate::machine_path::MachinePath;
 
 /// A read of a session's context on its way.
 #[derive(Debug)]
@@ -25,7 +25,7 @@ struct ContextRead {
     /// The request; only its answer is taken.
     request: FilesRequestId,
     /// The files it reads, each with what it is read for, in query order.
-    reads: Vec<(PathBuf, Wanted)>,
+    reads: Vec<(MachinePath, Wanted)>,
 }
 
 /// The context of each session that arrived, and the latest read of it on its way.
@@ -44,7 +44,7 @@ impl Contexts {
     pub(super) fn read(
         &mut self,
         session: &SessionId,
-        reads: Vec<(PathBuf, Wanted)>,
+        reads: Vec<(MachinePath, Wanted)>,
         ids: &mut Ids,
     ) -> FilesAsk {
         let request = ids.files(FilesOwner::Context);

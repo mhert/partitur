@@ -1,7 +1,5 @@
 #![allow(clippy::unwrap_used)]
 
-use std::path::PathBuf;
-
 use super::*;
 use crate::app::generated::Generated;
 use crate::app::test_support::stored_session;
@@ -13,6 +11,7 @@ use crate::question::Question;
 use crate::record::TranscriptRecord;
 use crate::review::ReviewState;
 use crate::session::{Fold, Role, Scope};
+use crate::testing::at;
 use crate::workflow::{WorkflowEvent, apply};
 
 /// Everything a session can wait for, one at a time.
@@ -57,7 +56,7 @@ impl World {
     fn add(&mut self, status: Status) -> SessionId {
         let project = Project {
             id: ProjectId::new(),
-            root: PathBuf::from("/work/shop"),
+            root: at("/work/shop"),
             name: "shop".into(),
             repositories: Vec::new(),
             instruction_files: Vec::new(),
@@ -852,7 +851,7 @@ fn parked_answers_unknown_project_for_a_session_whose_project_is_gone() {
     let orphan = stored_session(
         &Project {
             id: ProjectId::new(),
-            root: PathBuf::from("/work/gone"),
+            root: at("/work/gone"),
             name: "gone".into(),
             repositories: Vec::new(),
             instruction_files: Vec::new(),
@@ -1282,7 +1281,7 @@ fn a_session_whose_project_is_unknown_is_not_among_the_interrupted_ones() {
     let mut orphan = stored_session(
         &Project {
             id: ProjectId::new(),
-            root: PathBuf::from("/work/gone"),
+            root: at("/work/gone"),
             name: "gone".into(),
             repositories: Vec::new(),
             instruction_files: Vec::new(),
@@ -1331,7 +1330,7 @@ fn orphan_at_a_gate(world: &mut World) -> SessionId {
     let mut orphan = stored_session(
         &Project {
             id: ProjectId::new(),
-            root: PathBuf::from("/work/gone"),
+            root: at("/work/gone"),
             name: "gone".into(),
             repositories: Vec::new(),
             instruction_files: Vec::new(),

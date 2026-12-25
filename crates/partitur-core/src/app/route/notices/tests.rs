@@ -20,6 +20,7 @@ use crate::record::TranscriptRecord;
 use crate::session::{Role, Scope, Status};
 use crate::settings::{GlobalSettings, Level, ProjectSettings, RepositorySettings, SettingsLayer};
 use crate::store::Store as _;
+use crate::testing::at;
 use crate::testing::{MemoryStore, NotifierCall, RecordingNotifier, discovered, single_claude};
 use crate::tool_call::{PeerTool, ToolCall};
 
@@ -77,7 +78,7 @@ fn key(session: &SessionId) -> NoticeKey {
 /// An open project without repositories and an attached project session in it.
 fn plain(fixture: &mut Fixture) -> (tempfile::TempDir, ProjectId, SessionId) {
     let dir = project_dir(&[]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = attached_session(fixture, &project, Scope::Project);
     (dir, project, session)
 }
@@ -145,7 +146,7 @@ fn fail(fixture: &mut Fixture, session: &SessionId, request: RequestId) {
 #[test]
 fn the_first_sync_records_without_posting() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut done = stored_session(&project, "done", 1);
     done.status = Status::Idle;
     let mut failed = stored_session(&project, "failed", 2);
@@ -162,7 +163,7 @@ fn the_first_sync_records_without_posting() {
 #[test]
 fn a_session_marked_interrupted_at_start_notifies() {
     let dir = project_dir(&[]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut running = stored_session(&project, "running", 1);
     running.status = Status::Running;
     let done = stored_session(&project, "done", 2);
@@ -263,7 +264,7 @@ fn only_the_state_after_an_update_counts() {
 fn a_disabled_event_does_not_notify_but_a_lower_enabled_one_does() {
     let mut fixture = fixture_with(notify_store(&["running"]));
     let dir = project_dir(&["api"]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let session = attached_session(&mut fixture, &project, Scope::Repository(repository("api")));
     let notifier = watched(&mut fixture);
     fixture.app.sync_notifications();
@@ -590,7 +591,7 @@ fn opening_withdraws_and_counts_as_seen() {
 fn nothing_posts_while_focused() {
     let mut fixture = fixture();
     let dir = project_dir(&[]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let notifier = RecordingNotifier::new();
     fixture.app.set_notifier(Box::new(notifier.clone()));
     fixture.app.set_window_focused(true);
@@ -607,7 +608,7 @@ fn nothing_posts_while_focused() {
 #[test]
 fn a_proposal_reloaded_with_a_history_does_not_notify() {
     let dir = project_dir(&["api"]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let planner = stored_session(&project, "planner", 1);
     let store = store_with(&project, std::slice::from_ref(&planner));
     store
@@ -726,7 +727,7 @@ fn a_second_permission_request_under_the_same_reason_replaces_the_title() {
 fn a_renamed_sessions_notice_is_replaced_but_a_seen_one_stays_away() {
     let mut fixture = fixture();
     let dir = project_dir(&[]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let notifier = watched(&mut fixture);
     let (session, request) = created(&mut fixture, &project);
     fixture.app.sync_notifications();
@@ -761,7 +762,7 @@ fn a_renamed_sessions_notice_is_replaced_but_a_seen_one_stays_away() {
 fn an_archived_session_withdraws_its_notice() {
     let mut fixture = fixture();
     let dir = project_dir(&[]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let notifier = watched(&mut fixture);
     let (session, request) = created(&mut fixture, &project);
     fixture.app.sync_notifications();
@@ -785,7 +786,7 @@ fn an_archived_session_withdraws_its_notice() {
 fn a_closed_projects_sessions_withdraw_their_notices() {
     let mut fixture = fixture();
     let dir = project_dir(&[]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let notifier = watched(&mut fixture);
     let (session, request) = created(&mut fixture, &project);
     fixture.app.sync_notifications();
@@ -807,7 +808,7 @@ fn broken_project_settings_use_the_default() {
     store.fail_next_settings_load();
     let mut fixture = fixture_with(store);
     let dir = project_dir(&[]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let notifier = watched(&mut fixture);
     let (session, request) = created(&mut fixture, &project);
     fixture.app.sync_notifications();
@@ -830,7 +831,7 @@ fn broken_project_settings_use_the_default() {
 fn every_reason_reads_as_its_text() {
     let mut fixture = fixture();
     let dir = project_dir(&["api"]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let api = || Scope::Repository(repository("api"));
     let gate = attached_session(&mut fixture, &project, api());
     let question = attached_session(&mut fixture, &project, api());
@@ -1095,7 +1096,7 @@ fn a_session_notifies_for_exactly_the_event_its_setting_names() {
     for (name, what, act) in cases {
         let mut fixture = fixture_with(notify_store(&[name]));
         let dir = project_dir(&["api"]);
-        let project = fixture.open(dir.path());
+        let project = fixture.open(&at(dir.path()));
         let notifier = watched(&mut fixture);
         fixture.app.sync_notifications();
 
@@ -1215,7 +1216,7 @@ fn a_plain_session_does_not_notify_for_the_child_forms() {
     // `child_failed` and `child_idle`.
     let mut fixture = fixture_with(notify_store(&["child_failed", "child_idle"]));
     let dir = project_dir(&[]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let notifier = watched(&mut fixture);
     fixture.app.sync_notifications();
 
@@ -1230,7 +1231,7 @@ fn a_plain_session_does_not_notify_for_the_child_forms() {
 fn a_session_left_in_a_turn_notifies_for_interrupted_and_a_child_for_its_child_form() {
     for (name, interrupted) in [("interrupted", "solo"), ("child_interrupted", "child")] {
         let dir = project_dir(&["api"]);
-        let project = discovered(dir.path());
+        let project = discovered(&at(dir.path()));
         let mut solo = stored_session(&project, "solo", 1);
         solo.status = Status::Running;
         let mut parent = stored_session(&project, "parent", 2);
@@ -1278,7 +1279,7 @@ fn the_first_open_reason_in_the_order_of_the_events_wins() {
     for (names, what) in lists {
         let mut fixture = fixture_with(notify_store(names));
         let dir = project_dir(&["api"]);
-        let project = fixture.open(dir.path());
+        let project = fixture.open(&at(dir.path()));
         let session = attached_session(&mut fixture, &project, api());
         let notifier = watched(&mut fixture);
         fixture.app.sync_notifications();
@@ -1460,7 +1461,7 @@ fn an_unknown_session_opens_itself() {
 fn sessions_reach_the_hub_in_the_order_of_the_sessions() {
     let mut fixture = fixture();
     let dir = project_dir(&[]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let notifier = watched(&mut fixture);
     let (first, first_request) = created(&mut fixture, &project);
     let (second, second_request) = created(&mut fixture, &project);
@@ -1485,8 +1486,8 @@ fn a_session_names_its_own_project_among_several() {
     let mut fixture = fixture();
     let first_dir = project_dir(&[]);
     let second_dir = project_dir(&[]);
-    let first = fixture.open(first_dir.path());
-    let second = fixture.open(second_dir.path());
+    let first = fixture.open(&at(first_dir.path()));
+    let second = fixture.open(&at(second_dir.path()));
     assert_ne!(name_of(&fixture, &first), name_of(&fixture, &second));
     let notifier = watched(&mut fixture);
     let (session, request) = created(&mut fixture, &second);
@@ -1516,7 +1517,7 @@ fn a_repository_layer_beats_the_project_layer_for_its_sessions_only() {
     store.set_default_settings(settings);
     let mut fixture = fixture_with(store);
     let dir = project_dir(&["api", "web"]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let notifier = watched(&mut fixture);
     fixture.app.sync_notifications();
     let mut failed = Vec::new();
@@ -1549,7 +1550,7 @@ fn the_global_layer_applies_when_the_project_sets_nothing() {
     };
     let mut fixture = fixture_global(MemoryStore::new(), backends, default, global);
     let dir = project_dir(&[]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let notifier = watched(&mut fixture);
     let (session, request) = created(&mut fixture, &project);
     fixture.app.sync_notifications();
@@ -1564,7 +1565,7 @@ fn the_global_layer_applies_when_the_project_sets_nothing() {
 fn a_restored_session_notifies_again_although_it_was_opened_while_archived() {
     let mut fixture = fixture();
     let dir = project_dir(&[]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let notifier = watched(&mut fixture);
     let (session, request) = created(&mut fixture, &project);
     fixture.app.sync_notifications();
@@ -1586,7 +1587,7 @@ fn a_restored_session_notifies_again_although_it_was_opened_while_archived() {
 fn a_reopened_project_notifies_again_although_a_session_was_opened_while_it_was_closed() {
     let mut fixture = fixture();
     let dir = project_dir(&[]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     let notifier = watched(&mut fixture);
     let (session, request) = created(&mut fixture, &project);
     fixture.app.sync_notifications();
@@ -1597,7 +1598,7 @@ fn a_reopened_project_notifies_again_although_a_session_was_opened_while_it_was_
     assert_eq!(shown(&notifier).len(), 1);
 
     fixture.app.notices_opened(&session);
-    fixture.open(dir.path());
+    fixture.open(&at(dir.path()));
     fixture.app.sync_notifications();
 
     assert_eq!(shown(&notifier).len(), 2);
@@ -1606,7 +1607,7 @@ fn a_reopened_project_notifies_again_although_a_session_was_opened_while_it_was_
 #[test]
 fn a_stored_childs_undecided_proposal_notifies_for_the_proposal_event() {
     let dir = project_dir(&["api"]);
-    let project = discovered(dir.path());
+    let project = discovered(&at(dir.path()));
     let mut parent = stored_session(&project, "parent", 1);
     parent.role = Role::Orchestrator;
     let mut child = stored_session(&project, "child", 2);

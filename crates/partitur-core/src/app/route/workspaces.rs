@@ -21,6 +21,7 @@ use crate::app::{App, AppError};
 use crate::files::{FilesAnswer, FilesError, FilesRequestId};
 use crate::git::Head;
 use crate::ids::{ProjectId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::project::Repository;
 use crate::session::Workspace;
 use crate::view_model::CleanupView;
@@ -29,7 +30,7 @@ impl App {
     /// The cleanup lines of the latest [`delete_summary`](Self::delete_summary) for
     /// `session`, as far as git has answered; empty when it has no line or none was asked.
     pub fn cleanup(&self, session: &SessionId) -> Vec<CleanupView> {
-        let busy = |path: &std::path::Path| self.git_queue.is_busy(path);
+        let busy = |path: &MachinePath| self.git_queue.is_busy(path);
         self.workspaces.view(session, &busy)
     }
 
@@ -85,7 +86,7 @@ impl App {
         project: &ProjectId,
         confirmed: Confirmed,
     ) -> Vec<AppError> {
-        let busy = |path: &std::path::Path| self.git_queue.is_busy(path);
+        let busy = |path: &MachinePath| self.git_queue.is_busy(path);
         let Removals { kept, asks } =
             self.workspaces
                 .remove(project, confirmed, &self.sessions, &busy, &mut self.ids);

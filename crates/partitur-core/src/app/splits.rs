@@ -40,7 +40,6 @@
 //! proposal records nothing. A `propose_session` call always proposes exactly one child.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use super::AppError;
 use super::git_ask::GitAsk;
@@ -60,6 +59,7 @@ use crate::git::{GitAnswer, GitError, GitQuery, GitStep};
 use crate::ids::{
     BackendId, ConfigValueId, GitRequestId, ProjectId, ProposalId, RepositoryId, SessionId,
 };
+use crate::machine_path::MachinePath;
 use crate::orchestrator::orchestrated_repositories;
 use crate::project::{Project, Repository};
 use crate::proposal_settings::{Picked, Suggested};
@@ -133,8 +133,8 @@ pub(super) struct Approving {
 impl Approving {
     /// The repositories the children's git work happens in, each once, in child order; a
     /// reused worktree needs no git work.
-    fn repositories(&self) -> Vec<PathBuf> {
-        let mut repositories: Vec<PathBuf> = Vec::new();
+    fn repositories(&self) -> Vec<MachinePath> {
+        let mut repositories: Vec<MachinePath> = Vec::new();
         for planned in self.changes() {
             if !repositories.contains(&planned.repository.path) {
                 repositories.push(planned.repository.path.clone());
@@ -159,9 +159,9 @@ pub(super) struct ApprovalAsk {
     /// The reading.
     pub(super) ask: GitAsk,
     /// The repositories it keeps busy.
-    pub(super) held: Vec<PathBuf>,
+    pub(super) held: Vec<MachinePath>,
     /// The worktree folders the approval makes, to ask whether they exist.
-    pub(super) worktrees: Vec<PathBuf>,
+    pub(super) worktrees: Vec<MachinePath>,
 }
 
 /// What pressing Approve comes to.
@@ -194,7 +194,7 @@ pub(super) enum CheckAnswered {
         /// The reading.
         request: GitRequestId,
         /// The repositories to keep busy.
-        repositories: Vec<PathBuf>,
+        repositories: Vec<MachinePath>,
     },
     /// The card of `proposal` took the reading: go on with the approval.
     Read {
@@ -279,7 +279,7 @@ struct Card {
     /// The session that proposed it.
     session: SessionId,
     /// What git answered about each child repository read so far, by folder.
-    reads: HashMap<PathBuf, RepoState>,
+    reads: HashMap<MachinePath, RepoState>,
     /// The git request of the approval's fresh reading, set when git accepted that reading and
     /// kept until the approval ends, `None` while no approval is in flight. While the run is
     /// out, under a request of its own that only `approvals` knows, it still names the
@@ -311,7 +311,7 @@ impl Card {
     /// Takes the fresh reading `answers` of `repositories`, in order.
     fn take_fresh(
         &mut self,
-        repositories: Vec<PathBuf>,
+        repositories: Vec<MachinePath>,
         answers: Vec<Result<GitAnswer, GitError>>,
     ) {
         let mut answers = answers.into_iter();
@@ -373,7 +373,7 @@ struct Reading {
     /// The proposal whose card asked.
     proposal: ProposalId,
     /// The repositories read, in the order of the queries.
-    repositories: Vec<PathBuf>,
+    repositories: Vec<MachinePath>,
 }
 
 impl Splits {
@@ -395,7 +395,7 @@ impl Splits {
         project: &Project,
         children: &[ChildChoice],
         retry: bool,
-        busy: &dyn Fn(&Path) -> bool,
+        busy: &dyn Fn(&MachinePath) -> bool,
         ids: &mut Ids,
     ) -> Option<GitAsk> {
         let card = self
@@ -406,7 +406,7 @@ impl Splits {
             card.reads
                 .retain(|_, state| !matches!(state, RepoState::Failed(_)));
         }
-        let mut unread: Vec<PathBuf> = Vec::new();
+        let mut unread: Vec<MachinePath> = Vec::new();
         for child in children
             .iter()
             .filter(|child| child.branch.mode != BranchMode::CheckedOut)
@@ -526,7 +526,7 @@ impl Splits {
 
     /// Forgets the failed readings of `freed`, repositories no changing request keeps busy any
     /// more, so the next check of a card reads them again.
-    pub(super) fn forget_failed_reads(&mut self, freed: &[PathBuf]) {
+    pub(super) fn forget_failed_reads(&mut self, freed: &[MachinePath]) {
         for card in self.cards.values_mut() {
             card.reads.retain(|repository, state| {
                 !(matches!(state, RepoState::Failed(_)) && freed.contains(repository))
@@ -737,7 +737,7 @@ impl Splits {
             .plans
             .iter()
             .flatten()
-            .filter_map(|planned| planned.make.new_worktree().map(Path::to_path_buf))
+            .filter_map(|planned| planned.make.new_worktree().cloned())
             .collect();
         let ask = GitAsk {
             request: ids.git(GitOwner::ApprovalCheck),

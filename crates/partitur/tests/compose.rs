@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use futures::channel::mpsc::{TryRecvError, UnboundedReceiver};
 use partitur::{Composed, Setup, compose};
-use partitur_core::{ConfigEvent, ProjectId, ProjectSettingsEvent, StoreEvent};
+use partitur_core::{ConfigEvent, MachinePath, ProjectId, ProjectSettingsEvent, StoreEvent};
 use partitur_process::ProcessEnv;
 use partitur_store::StatePaths;
 use tempfile::TempDir;
@@ -60,7 +60,7 @@ fn composed(config: &str) -> (Composed, TempDir, TempDir) {
 
 /// Opens `folder` as a project and waits for the files port to scan it and read its settings.
 fn open(composed: &mut Composed, folder: &Path) -> ProjectId {
-    composed.app.open_project(folder);
+    composed.app.open_project(&MachinePath::local(folder));
     loop {
         let event = next(&mut composed.files_events, "the files port");
         if let Some(project) = composed.app.apply_files_event(event).unwrap() {

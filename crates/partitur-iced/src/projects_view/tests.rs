@@ -5,6 +5,7 @@
     clippy::indexing_slicing
 )]
 
+use partitur_core::testing::at;
 use std::fs;
 
 use crate::test_support::simulator;
@@ -98,9 +99,9 @@ fn state_with_project_and_files(
     let (mut state, backend, files) = empty_state();
     apply(
         &mut state,
-        [ProjectsMessage::FolderPicked(Some(
-            dir.path().to_path_buf(),
-        ))],
+        [ProjectsMessage::FolderPicked(Some(at(dir
+            .path()
+            .to_path_buf())))],
     );
     settle_files(&mut state, &files);
     let project = state.app.tree().projects[0].id.clone();
@@ -206,7 +207,7 @@ fn an_open_project_lists_its_sessions() {
     let (state, _backend, [first, second]) = state_with_project(&dir);
     let project = state.app.tree().projects[0].clone();
     let folder = keep_end(
-        &home_path::abbreviated(&project.root, std::env::home_dir().as_deref()),
+        &home_path::abbreviated(&project.root, home_path::home().as_ref()),
         PATH_BUDGET,
     );
     let mut ui = simulator(view(&state));
@@ -272,7 +273,7 @@ fn the_header_reads_name_repos_path_then_instruction_files() {
     let (state, _backend, _) = state_with_project(&dir);
     let project = state.app.tree().projects[0].clone();
     let folder = keep_end(
-        &home_path::abbreviated(&project.root, std::env::home_dir().as_deref()),
+        &home_path::abbreviated(&project.root, home_path::home().as_ref()),
         PATH_BUDGET,
     );
 
@@ -1152,7 +1153,7 @@ fn new_session_for_the_project_runs_in_the_project_root() {
 
     let calls = backend.calls();
     let (_, _, cwd) = calls.last().and_then(Call::as_new_session).unwrap();
-    assert_eq!(cwd, dir.path());
+    assert_eq!(cwd, &at(dir.path()));
     assert_eq!(state.tab, Tab::Session);
 }
 
@@ -1773,9 +1774,9 @@ fn pending_project_row_shows() {
 
     apply(
         &mut state,
-        [ProjectsMessage::FolderPicked(Some(
-            dir.path().to_path_buf(),
-        ))],
+        [ProjectsMessage::FolderPicked(Some(at(dir
+            .path()
+            .to_path_buf())))],
     );
 
     for mode in [iced::theme::Mode::Light, iced::theme::Mode::Dark] {
@@ -1805,7 +1806,7 @@ fn a_picked_folder_that_cannot_be_opened_is_reported() {
 
     apply(
         &mut state,
-        [ProjectsMessage::FolderPicked(Some(missing.clone()))],
+        [ProjectsMessage::FolderPicked(Some(at(missing.clone())))],
     );
     assert_eq!(state.error, None);
     settle_files(&mut state, &files);

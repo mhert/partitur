@@ -33,6 +33,9 @@
 //! environment, after waiting until it is known; the runner's own variables are added after it
 //! and win.
 //!
+//! Git runs on this computer, so a path that is on another machine is refused with
+//! [`GitError::WrongMachine`] before a git process starts that would be given it.
+//!
 //! A revision, branch, remote or path the port hands over is never put where git could read it
 //! as an option: a value that starts with `-` is refused with [`GitError::Rejected`] before any
 //! git process starts. Such values may come from stored session state, so this is checked here,
@@ -48,7 +51,10 @@ use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use partitur_core::{EMPTY_TREE, GitAnswer, GitError, GitQuery, GitStep, Head, RepoInfo};
+use partitur_core::{
+    EMPTY_TREE, GitAnswer, GitError, GitQuery, GitStep, Head, Machine, MachinePath, RepoInfo,
+    WrongMachine,
+};
 use partitur_process::{ProcessEnv, kill_tree, no_window, own_group};
 
 use crate::porcelain::{
@@ -174,9 +180,11 @@ impl Runner {
         }
         self.check_version()?;
         match query {
-            GitQuery::Inspect(repository) => self.inspect(repository).map(GitAnswer::Repo),
-            GitQuery::Changes(worktree) => self.changes(worktree, "--untracked-files=all"),
-            GitQuery::TrackedChanges(worktree) => self.changes(worktree, "--untracked-files=no"),
+            GitQuery::Inspect(repository) => self.inspect(here(repository)?).map(GitAnswer::Repo),
+            GitQuery::Changes(worktree) => self.changes(here(worktree)?, "--untracked-files=all"),
+            GitQuery::TrackedChanges(worktree) => {
+                self.changes(here(worktree)?, "--untracked-files=no")
+            }
             GitQuery::IsMerged {
                 repository,
                 branch,
@@ -185,7 +193,8 @@ impl Runner {
                 // Full refs, so a tag named like either branch never answers for it.
                 let (branch, base) = (format!("refs/heads/{branch}"), format!("refs/heads/{base}"));
                 let args = ["--is-ancestor", &branch, &base].map(OsStr::new);
-                let output = self.within(repository, "merge-base", &args, self.read_limit)?;
+                let output =
+                    self.within(here(repository)?, "merge-base", &args, self.read_limit)?;
                 match output.status.code() {
                     Some(0) => Ok(GitAnswer::Merged(true)),
                     Some(1) => Ok(GitAnswer::Merged(false)),
@@ -193,15 +202,18 @@ impl Runner {
                 }
             }
             GitQuery::Toplevel(folder) => {
-                let top = self.read_text(folder, "rev-parse", &[OsStr::new("--show-toplevel")])?;
-                Ok(GitAnswer::Folder(top.trim_end_matches(['\n', '\r']).into()))
+                let top =
+                    self.read_text(here(folder)?, "rev-parse", &[OsStr::new("--show-toplevel")])?;
+                Ok(GitAnswer::Folder(MachinePath::local(
+                    top.trim_end_matches(['\n', '\r']),
+                )))
             }
             GitQuery::Head(folder) => {
-                let head = self.read_text(folder, "rev-parse", &[OsStr::new("HEAD")])?;
+                let head = self.read_text(here(folder)?, "rev-parse", &[OsStr::new("HEAD")])?;
                 Ok(GitAnswer::Commit(head.trim().to_owned()))
             }
             GitQuery::MergeBase { folder, a, b } => {
-                let base = self.read_text(folder, "merge-base", &[a, b].map(OsStr::new))?;
+                let base = self.read_text(here(folder)?, "merge-base", &[a, b].map(OsStr::new))?;
                 Ok(GitAnswer::Commit(base.trim().to_owned()))
             }
             GitQuery::Log { folder, from, to } => {
@@ -212,7 +224,7 @@ impl Runner {
                     &range,
                 ]
                 .map(OsStr::new);
-                let log = self.read_text(folder, "log", &args)?;
+                let log = self.read_text(here(folder)?, "log", &args)?;
                 Ok(GitAnswer::Log(parse_log(&log)))
             }
             GitQuery::Diff { folder, from, to } => {
@@ -235,7 +247,7 @@ impl Runner {
                     to,
                 ]
                 .map(OsStr::new);
-                let diff = self.read_text(folder, "diff", &args)?;
+                let diff = self.read_text(here(folder)?, "diff", &args)?;
                 Ok(GitAnswer::Diff(parse_diff(&diff)))
             }
         }
@@ -243,6 +255,7 @@ impl Runner {
 
     /// Runs `step`.
     pub(crate) fn step(&self, step: &GitStep) -> Result<(), GitError> {
+        let repository = here(step.repository())?;
         match step {
             GitStep::Fetch { remote, .. } => plain("fetch", [remote])?,
             GitStep::CreateBranch { branch, start, .. } => plain("switch", [branch, start])?,
@@ -253,49 +266,41 @@ impl Runner {
                 ..
             } => {
                 plain("worktree add", [branch, start])?;
-                plain_path("worktree add", path)?;
+                plain_path("worktree add", here(path)?)?;
             }
             GitStep::CheckoutWorktree { path, branch, .. } => {
                 plain("worktree add", [branch])?;
-                plain_path("worktree add", path)?;
+                plain_path("worktree add", here(path)?)?;
             }
             GitStep::RestoreHead { head, .. } => match head {
                 Head::Branch(name) | Head::Detached(name) => plain("switch", [name])?,
             },
-            GitStep::RemoveWorktree { path, .. } => plain_path("worktree remove", path)?,
+            GitStep::RemoveWorktree { path, .. } => plain_path("worktree remove", here(path)?)?,
             GitStep::DeleteBranch { branch, .. } => plain("branch", [branch])?,
         }
         self.check_version()?;
         match step {
-            GitStep::Fetch { repository, remote } => self.fetch(repository, remote),
-            GitStep::CreateBranch {
-                repository,
-                branch,
-                start,
-            } => {
+            GitStep::Fetch { remote, .. } => self.fetch(repository, remote),
+            GitStep::CreateBranch { branch, start, .. } => {
                 let args = ["--no-track", "-c", branch, start].map(OsStr::new);
                 self.text(repository, "switch", &args).map(drop)
             }
             GitStep::AddWorktree {
-                repository,
                 path,
                 branch,
                 start,
+                ..
             } => {
                 let args = [
                     OsStr::new("--no-track"),
                     OsStr::new("-b"),
                     OsStr::new(branch),
-                    path.as_os_str(),
+                    here(path)?.as_os_str(),
                     OsStr::new(start),
                 ];
                 self.text(repository, "worktree add", &args).map(drop)
             }
-            GitStep::CheckoutWorktree {
-                repository,
-                path,
-                branch,
-            } => {
+            GitStep::CheckoutWorktree { path, branch, .. } => {
                 // `worktree add` would create a missing branch from a remote namesake, tracking
                 // it, instead of failing; and it has no `--no-guess`.
                 let local = format!("refs/heads/{branch}");
@@ -307,10 +312,10 @@ impl Runner {
                         stderr: format!("invalid reference: {branch}"),
                     });
                 }
-                let args = [path.as_os_str(), OsStr::new(branch)];
+                let args = [here(path)?.as_os_str(), OsStr::new(branch)];
                 self.text(repository, "worktree add", &args).map(drop)
             }
-            GitStep::RestoreHead { repository, head } => {
+            GitStep::RestoreHead { head, .. } => {
                 let args = match head {
                     // Without `--no-guess`, a missing branch with a remote namesake would be
                     // created, tracking the remote, instead of failing.
@@ -319,11 +324,11 @@ impl Runner {
                 };
                 self.text(repository, "switch", &args).map(drop)
             }
-            GitStep::RemoveWorktree { repository, path } => {
-                let args = [OsStr::new("--force"), path.as_os_str()];
+            GitStep::RemoveWorktree { path, .. } => {
+                let args = [OsStr::new("--force"), here(path)?.as_os_str()];
                 self.text(repository, "worktree remove", &args).map(drop)
             }
-            GitStep::DeleteBranch { repository, branch } => {
+            GitStep::DeleteBranch { branch, .. } => {
                 let args = ["-D", branch].map(OsStr::new);
                 self.text(repository, "branch", &args).map(drop)
             }
@@ -470,6 +475,15 @@ fn plain<'a>(command: &str, values: impl IntoIterator<Item = &'a String>) -> Res
     }
 }
 
+/// `path` on this computer, where git runs.
+///
+/// # Errors
+///
+/// Returns [`WrongMachine`] when it is on another machine.
+pub(crate) fn here(path: &MachinePath) -> Result<&Path, WrongMachine> {
+    path.on(&Machine::Local)
+}
+
 /// Refuses `path`, a folder `command` is to be given, when it starts with `-`, as [`plain`]
 /// refuses a revision.
 ///
@@ -518,8 +532,6 @@ fn failed(command: &str, output: &Output) -> GitError {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::path::PathBuf;
-
     #[cfg(unix)]
     use partitur_process::testing::alive;
 
@@ -540,7 +552,7 @@ mod tests {
     #[test]
     fn a_git_that_cannot_be_started_is_a_spawn_error() {
         let runner = missing_program();
-        let here = PathBuf::from(".");
+        let here = MachinePath::local(".");
 
         let answer = runner.query(&GitQuery::Changes(here.clone()));
         let fetched = runner.step(&GitStep::Fetch {
@@ -573,7 +585,7 @@ mod tests {
         };
 
         let result = runner
-            .query(&GitQuery::Changes(PathBuf::from(".")))
+            .query(&GitQuery::Changes(MachinePath::local(".")))
             .map(drop);
 
         assert!(
@@ -672,9 +684,9 @@ mod tests {
             minimum: "2.36".into(),
         });
 
-        let answer = runner.query(&GitQuery::Changes(PathBuf::from(".")));
+        let answer = runner.query(&GitQuery::Changes(MachinePath::local(".")));
         let stepped = runner.clone().step(&GitStep::DeleteBranch {
-            repository: PathBuf::from("."),
+            repository: MachinePath::local("."),
             branch: "old".into(),
         });
 
@@ -694,7 +706,7 @@ mod tests {
                 ..missing_program()
             };
 
-            let answer = runner.query(&GitQuery::Changes(PathBuf::from(".")));
+            let answer = runner.query(&GitQuery::Changes(MachinePath::local(".")));
 
             assert_eq!(answer, Ok(GitAnswer::Changes(0)), "{version}");
         }
@@ -713,7 +725,7 @@ mod tests {
         let started = Instant::now();
 
         let stepped = runner.step(&GitStep::DeleteBranch {
-            repository: PathBuf::from("."),
+            repository: MachinePath::local("."),
             branch: "gone".into(),
         });
 
@@ -752,7 +764,7 @@ mod tests {
         };
         let started = Instant::now();
 
-        let answer = runner.query(&GitQuery::Changes(PathBuf::from(".")));
+        let answer = runner.query(&GitQuery::Changes(MachinePath::local(".")));
 
         assert_eq!(
             answer,
@@ -793,7 +805,7 @@ mod tests {
             ..missing_program()
         };
 
-        let answer = runner.query(&GitQuery::Changes(PathBuf::from(".")));
+        let answer = runner.query(&GitQuery::Changes(MachinePath::local(".")));
 
         assert_eq!(
             answer,
@@ -837,7 +849,7 @@ mod tests {
     #[test]
     fn a_query_refuses_a_value_git_would_read_as_an_option() {
         let runner = missing_program();
-        let folder = PathBuf::from(".");
+        let folder = MachinePath::local(".");
         let (option, fine) = (OPTION.to_owned(), "main".to_owned());
         let queries = [
             GitQuery::IsMerged {
@@ -891,9 +903,9 @@ mod tests {
     #[test]
     fn a_step_refuses_a_value_git_would_read_as_an_option() {
         let runner = missing_program();
-        let repository = PathBuf::from(".");
+        let repository = MachinePath::local(".");
         let (option, fine) = (OPTION.to_owned(), "main".to_owned());
-        let (dashed, path) = (PathBuf::from(OPTION), PathBuf::from("/tmp/w"));
+        let (dashed, path) = (MachinePath::local(OPTION), MachinePath::local("/tmp/w"));
         let steps = [
             GitStep::Fetch {
                 repository: repository.clone(),
@@ -964,7 +976,7 @@ mod tests {
     #[test]
     fn a_refusal_names_the_command_and_the_value() {
         let fetched = missing_program().step(&GitStep::Fetch {
-            repository: PathBuf::from("."),
+            repository: MachinePath::local("."),
             remote: "--upload-pack=touch x".into(),
         });
 
@@ -988,7 +1000,7 @@ mod tests {
         let written = dir.path().join("written");
 
         let diff = runner.query(&GitQuery::Diff {
-            folder: dir.path().to_path_buf(),
+            folder: MachinePath::local(dir.path()),
             from: None,
             to: format!("--output={}", written.display()),
         });
@@ -1001,7 +1013,7 @@ mod tests {
     fn a_value_with_a_dash_inside_is_handed_on() {
         // Not refused: git is asked, and this runner's git cannot be started.
         let merged = missing_program().query(&GitQuery::MergeBase {
-            folder: PathBuf::from("."),
+            folder: MachinePath::local("."),
             a: "feature-x".into(),
             b: "origin/fix-1".into(),
         });

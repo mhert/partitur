@@ -12,10 +12,11 @@
 //! configuration and memory), and is no file the user attached to a prompt. Where the file
 //! system ignores letter case, as on Windows, folders are compared ignoring it too.
 
-use std::path::{Component, Components, Path, PathBuf};
+use std::path::{Component, Components, PathBuf};
 
 use crate::backend::SentAttachment;
 use crate::git::Head;
+use crate::machine_path::MachinePath;
 use crate::session::{Session, Workspace};
 use crate::settings::GlobalSettings;
 use crate::transcript::{Entry, Transcript};
@@ -41,7 +42,7 @@ pub struct GitCardView {
     /// What the latest reading of git found.
     pub live: LiveGit,
     /// The files the session touched outside its folder, each once, in first-touched order.
-    pub outside: Vec<PathBuf>,
+    pub outside: Vec<MachinePath>,
 }
 
 /// The state of the background reading of a session's repository.
@@ -95,12 +96,12 @@ pub fn head_label(head: &Head) -> String {
 pub(crate) struct Boundary {
     /// The session's folder, in every spelling it is known by, such as as it was given and in
     /// its canonical form.
-    pub inside: Vec<PathBuf>,
+    pub inside: Vec<MachinePath>,
     /// Folders whose files never count as outside, such as the temporary folder and the
     /// session's attachment folder.
-    pub ignored: Vec<PathBuf>,
+    pub ignored: Vec<MachinePath>,
     /// The home folder, whose hidden folders never count as outside.
-    pub home: Option<PathBuf>,
+    pub home: Option<MachinePath>,
 }
 
 impl Boundary {
@@ -114,7 +115,7 @@ impl Boundary {
         attachment_dir: Option<PathBuf>,
     ) -> Self {
         let mut ignored = global.temp_dirs.clone();
-        ignored.extend(attachment_dir);
+        ignored.extend(attachment_dir.map(MachinePath::local));
         let inside = std::iter::once(session.cwd.clone())
             .chain(session.resolved_cwd.clone())
             .collect();
@@ -126,28 +127,35 @@ impl Boundary {
     }
 
     /// Whether touching `path` takes the session outside its folder.
-    fn leaves(&self, path: &Path) -> bool {
-        let inside = |folder: &PathBuf| within(path, folder, IGNORE_CASE);
-        path.has_root()
+    fn leaves(&self, path: &MachinePath) -> bool {
+        let inside = |folder: &MachinePath| within(path, folder, IGNORE_CASE);
+        path.as_path().has_root()
             && !self.inside.iter().any(inside)
             && !self.ignored.iter().any(inside)
             && !self
                 .home
-                .as_deref()
+                .as_ref()
                 .is_some_and(|home| in_hidden_folder(path, home))
     }
 }
 
-/// Whether `path` lies in `folder` or is it, comparing names ignoring letter case when
+/// Whether `path` lies in `folder` or is it, on the same machine, comparing names ignoring letter case when
 /// `ignore_case` is set.
-fn within(path: &Path, folder: &Path, ignore_case: bool) -> bool {
+fn within(path: &MachinePath, folder: &MachinePath, ignore_case: bool) -> bool {
     remainder(path, folder, ignore_case).is_some()
 }
 
 /// What follows `folder` in `path`, when `path` lies in it.
-fn remainder<'a>(path: &'a Path, folder: &Path, ignore_case: bool) -> Option<Components<'a>> {
-    let mut rest = path.components();
-    for part in folder.components() {
+fn remainder<'a>(
+    path: &'a MachinePath,
+    folder: &MachinePath,
+    ignore_case: bool,
+) -> Option<Components<'a>> {
+    if path.machine() != folder.machine() {
+        return None;
+    }
+    let mut rest = path.as_path().components();
+    for part in folder.as_path().components() {
         let next = rest.next()?;
         if !same(next, part, ignore_case) {
             return None;
@@ -167,16 +175,20 @@ fn same(one: Component<'_>, other: Component<'_>, ignore_case: bool) -> bool {
 }
 
 /// Whether `path` lies in a folder directly in `home` whose name starts with a dot.
-fn in_hidden_folder(path: &Path, home: &Path) -> bool {
+fn in_hidden_folder(path: &MachinePath, home: &MachinePath) -> bool {
     remainder(path, home, IGNORE_CASE)
         .and_then(|mut rest| rest.next())
         .is_some_and(|first| first.as_os_str().to_string_lossy().starts_with('.'))
 }
 
 /// The paths the transcript's tool calls touched outside `boundary`, each once, in the order
-/// they were first touched. A file the user attached to a prompt does not count.
-pub(crate) fn outside_paths(transcript: &Transcript, boundary: &Boundary) -> Vec<PathBuf> {
-    let attached: Vec<&Path> = transcript
+/// they were first touched, on the machine of the session's folder; none without a folder. A file
+/// the user attached to a prompt, which is on this computer, does not count.
+pub(crate) fn outside_paths(transcript: &Transcript, boundary: &Boundary) -> Vec<MachinePath> {
+    let Some(folder) = boundary.inside.first() else {
+        return Vec::new();
+    };
+    let attached: Vec<MachinePath> = transcript
         .entries()
         .iter()
         .flat_map(|entry| match entry {
@@ -184,18 +196,18 @@ pub(crate) fn outside_paths(transcript: &Transcript, boundary: &Boundary) -> Vec
             _ => &[],
         })
         .filter_map(|attachment| match attachment {
-            SentAttachment::File { path, .. } => Some(path.as_path()),
+            SentAttachment::File { path, .. } => Some(MachinePath::local(path)),
             SentAttachment::Image { .. } => None,
         })
         .collect();
-    let mut outside: Vec<PathBuf> = Vec::new();
+    let mut outside: Vec<MachinePath> = Vec::new();
     let touched = transcript.entries().iter().flat_map(|entry| match entry {
         Entry::ToolCall { locations, .. } => locations.as_slice(),
         _ => &[],
     });
-    for path in touched {
-        if boundary.leaves(path) && !attached.contains(&path.as_path()) && !outside.contains(path) {
-            outside.push(path.clone());
+    for path in touched.map(|path| folder.beside(path)) {
+        if boundary.leaves(&path) && !attached.contains(&path) && !outside.contains(&path) {
+            outside.push(path);
         }
     }
     outside
@@ -205,8 +217,6 @@ pub(crate) fn outside_paths(transcript: &Transcript, boundary: &Boundary) -> Vec
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-    use std::path::PathBuf;
-
     use super::*;
     use crate::app::test_support::{project_at, stored_session};
     use crate::backend::{SentAttachment, ToolKind, ToolStatus};
@@ -215,14 +225,15 @@ mod tests {
     use crate::record::TranscriptRecord;
     use crate::session::Workspace;
     use crate::settings::GlobalSettings;
+    use crate::testing::{at, at_host};
     use crate::transcript::Transcript;
 
     /// The global settings with the temporary folders `/tmp` and `/private/tmp` and the home
     /// folder `/home/me`.
     fn global() -> GlobalSettings {
         GlobalSettings {
-            temp_dirs: vec![PathBuf::from("/tmp"), PathBuf::from("/private/tmp")],
-            home: Some(PathBuf::from("/home/me")),
+            temp_dirs: vec![at("/tmp"), at("/private/tmp")],
+            home: Some(at("/home/me")),
             ..GlobalSettings::default()
         }
     }
@@ -231,21 +242,17 @@ mod tests {
     fn a_session_works_in_both_spellings_of_its_folder_and_ignores_temp_and_attachments() {
         let project = project_at("/p", "p");
         let mut session = stored_session(&project, "api", 1);
-        session.cwd = PathBuf::from("/p/api");
-        session.resolved_cwd = Some(PathBuf::from("/var/p/api"));
+        session.cwd = at("/p/api");
+        session.resolved_cwd = Some(at("/var/p/api"));
 
         let boundary = Boundary::of(&session, &global(), Some(PathBuf::from("/store/att")));
 
         assert_eq!(
             boundary,
             Boundary {
-                inside: vec![PathBuf::from("/p/api"), PathBuf::from("/var/p/api")],
-                ignored: vec![
-                    PathBuf::from("/tmp"),
-                    PathBuf::from("/private/tmp"),
-                    PathBuf::from("/store/att"),
-                ],
-                home: Some(PathBuf::from("/home/me")),
+                inside: vec![at("/p/api"), at("/var/p/api")],
+                ignored: vec![at("/tmp"), at("/private/tmp"), at("/store/att"),],
+                home: Some(at("/home/me")),
             }
         );
     }
@@ -254,7 +261,7 @@ mod tests {
     fn a_session_without_a_resolved_folder_or_an_attachment_folder_has_neither() {
         let project = project_at("/p", "p");
         let mut session = stored_session(&project, "api", 1);
-        session.cwd = PathBuf::from("/p/api");
+        session.cwd = at("/p/api");
         let global = GlobalSettings::default();
 
         let boundary = Boundary::of(&session, &global, None);
@@ -262,7 +269,7 @@ mod tests {
         assert_eq!(
             boundary,
             Boundary {
-                inside: vec![PathBuf::from("/p/api")],
+                inside: vec![at("/p/api")],
                 ignored: Vec::new(),
                 home: global.home.clone(),
             }
@@ -291,7 +298,7 @@ mod tests {
     /// home folder.
     fn in_api() -> Boundary {
         Boundary {
-            inside: vec![PathBuf::from("/p/api")],
+            inside: vec![at("/p/api")],
             ignored: Vec::new(),
             home: None,
         }
@@ -301,19 +308,19 @@ mod tests {
     fn a_path_in_another_spelling_of_the_folder_is_inside() {
         let transcript = touching(&["/var/home/me/api/a.rs"]);
         let mut boundary = in_api();
-        boundary.inside.push(PathBuf::from("/var/home/me/api"));
+        boundary.inside.push(at("/var/home/me/api"));
         assert!(outside_paths(&transcript, &boundary).is_empty());
     }
 
     #[test]
     fn a_folder_matches_in_another_letter_case_only_where_case_is_ignored() {
-        let path = Path::new("/P/Api/a.rs");
-        let folder = Path::new("/p/api");
+        let path = &at("/P/Api/a.rs");
+        let folder = &at("/p/api");
         assert!(within(path, folder, true));
         assert!(!within(path, folder, false));
-        assert!(within(Path::new("/p/api/a.rs"), folder, false));
-        assert!(!within(Path::new("/p/api-old/a.rs"), folder, true));
-        assert!(!within(Path::new("/p"), folder, true));
+        assert!(within(&at("/p/api/a.rs"), folder, false));
+        assert!(!within(&at("/p/api-old/a.rs"), folder, true));
+        assert!(!within(&at("/p"), folder, true));
     }
 
     #[test]
@@ -324,13 +331,68 @@ mod tests {
             "/home/me/notes/todo.md",
         ]);
         let boundary = Boundary {
-            ignored: vec![PathBuf::from("/tmp")],
-            home: Some(PathBuf::from("/home/me")),
+            ignored: vec![at("/tmp")],
+            home: Some(at("/home/me")),
             ..in_api()
         };
         assert_eq!(
             outside_paths(&transcript, &boundary),
-            [PathBuf::from("/home/me/notes/todo.md")]
+            [at("/home/me/notes/todo.md")]
+        );
+    }
+
+    #[test]
+    fn a_touched_file_is_on_the_sessions_machine() {
+        let boundary = Boundary {
+            inside: vec![at_host("pc", "/w")],
+            ..Boundary::default()
+        };
+
+        assert_eq!(
+            outside_paths(&touching(&["/etc/x", "/w/a.rs"]), &boundary),
+            [at_host("pc", "/etc/x")]
+        );
+    }
+
+    #[test]
+    fn the_temporary_folder_of_another_machine_does_not_count() {
+        let touched = touching(&["/tmp/x", "/home/me/.claude/y"]);
+        let on_the_host = Boundary {
+            inside: vec![at_host("pc", "/w")],
+            ignored: vec![at("/tmp")],
+            home: Some(at("/home/me")),
+        };
+        let its_own = Boundary {
+            ignored: vec![at_host("pc", "/tmp")],
+            home: Some(at_host("pc", "/home/me")),
+            ..on_the_host.clone()
+        };
+
+        assert_eq!(
+            outside_paths(&touched, &on_the_host),
+            [at_host("pc", "/tmp/x"), at_host("pc", "/home/me/.claude/y")]
+        );
+        assert!(outside_paths(&touched, &its_own).is_empty());
+    }
+
+    #[test]
+    fn a_file_attached_from_this_computer_does_not_excuse_one_of_the_sessions_machine() {
+        let mut transcript = touching(&["/home/me/spec.pdf"]);
+        transcript.apply(&TranscriptRecord::UserText("read it".into()));
+        transcript.apply(&TranscriptRecord::UserAttachments(vec![
+            SentAttachment::File {
+                name: "spec.pdf".into(),
+                path: PathBuf::from("/home/me/spec.pdf"),
+            },
+        ]));
+        let boundary = Boundary {
+            inside: vec![at_host("pc", "/w")],
+            ..Boundary::default()
+        };
+
+        assert_eq!(
+            outside_paths(&transcript, &boundary),
+            [at_host("pc", "/home/me/spec.pdf")]
         );
     }
 
@@ -346,7 +408,7 @@ mod tests {
         ]));
         assert_eq!(
             outside_paths(&transcript, &in_api()),
-            [PathBuf::from("/home/me/other.pdf")]
+            [at("/home/me/other.pdf")]
         );
     }
 
@@ -377,10 +439,7 @@ mod tests {
             "/p/web/b.rs",
             "/p/api/sub/c.rs",
         ]);
-        assert_eq!(
-            outside_paths(&transcript, &in_api()),
-            [PathBuf::from("/p/web/b.rs")]
-        );
+        assert_eq!(outside_paths(&transcript, &in_api()), [at("/p/web/b.rs")]);
     }
 
     #[test]
@@ -388,7 +447,7 @@ mod tests {
         let transcript = touching(&["/p/api-old/x.rs"]);
         assert_eq!(
             outside_paths(&transcript, &in_api()),
-            [PathBuf::from("/p/api-old/x.rs")]
+            [at("/p/api-old/x.rs")]
         );
     }
 

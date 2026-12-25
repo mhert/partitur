@@ -5,7 +5,9 @@
 //! [`classify`] is a pure function of the text, so it never touches the file system; whether a
 //! relative path exists is decided later, from the [`FileTarget::candidates`] it yields.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+
+use crate::machine_path::MachinePath;
 
 /// What a clicked target points at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,7 +38,7 @@ impl FileTarget {
     /// non-empty remains; the first of them is the line and the column is dropped. A leading
     /// `~`, `~/` or `~\` becomes `home` when it is given. Empty text names nothing.
     #[must_use]
-    pub fn parse(text: &str, home: Option<&Path>) -> Option<Self> {
+    pub fn parse(text: &str, home: Option<&MachinePath>) -> Option<Self> {
         if text.is_empty() {
             return None;
         }
@@ -47,15 +49,27 @@ impl FileTarget {
         })
     }
 
-    /// The places the file may be, in the order to try them: an absolute path alone,
-    /// otherwise the path joined to each of `bases`.
+    /// The places the file may be, in the order to try them: an absolute path alone, on the
+    /// machine of the first of `bases`, otherwise the path joined to each of them. Without a
+    /// base there is none, since nothing says which machine the target is on.
     #[must_use]
-    pub fn candidates(&self, bases: &[&Path]) -> Vec<PathBuf> {
-        if self.path.is_absolute() {
-            vec![self.path.clone()]
+    pub fn candidates(&self, bases: &[&MachinePath]) -> Vec<MachinePath> {
+        let tried = if self.path.is_absolute() {
+            1
         } else {
-            bases.iter().map(|base| base.join(&self.path)).collect()
-        }
+            bases.len()
+        };
+        bases
+            .iter()
+            .take(tried)
+            .map(|base| {
+                if self.path.is_absolute() {
+                    base.beside(&self.path)
+                } else {
+                    base.join(&self.path)
+                }
+            })
+            .collect()
     }
 }
 
@@ -66,7 +80,7 @@ impl FileTarget {
 /// (`a.rs:12`). A `file:` link, in any letter case, is never a web link: one that names no
 /// local file is an [`LinkTarget::Anchor`]. An empty target is an [`LinkTarget::Anchor`], which opens nothing.
 #[must_use]
-pub fn classify(target: &str, home: Option<&Path>) -> LinkTarget {
+pub fn classify(target: &str, home: Option<&MachinePath>) -> LinkTarget {
     let target = target.trim();
     if target.is_empty() || target.starts_with('#') {
         return LinkTarget::Anchor;
@@ -94,7 +108,7 @@ fn file_scheme_rest(target: &str) -> Option<&str> {
 /// The file a `file:` link names, with a `#L<n>` fragment as its line. After `//` it is a URL
 /// that must name a local file; otherwise the rest is a path as written. A link that names no
 /// local file is an anchor, never a web link.
-fn file_link(rest: &str, home: Option<&Path>) -> LinkTarget {
+fn file_link(rest: &str, home: Option<&MachinePath>) -> LinkTarget {
     let (body, fragment) = rest.split_once('#').unwrap_or((rest, ""));
     let fragment_line = fragment_line(fragment);
     let found = if body.starts_with("//") {
@@ -162,14 +176,14 @@ fn split_number(text: &str) -> Option<(&str, u32)> {
 }
 
 /// `path` with a leading `~`, `~/` or `~\` replaced by `home`; as written without one.
-fn expand_home(path: &str, home: Option<&Path>) -> PathBuf {
+fn expand_home(path: &str, home: Option<&MachinePath>) -> PathBuf {
     let Some(home) = home else {
         return PathBuf::from(path);
     };
     match path.strip_prefix('~') {
-        Some("") => home.to_path_buf(),
+        Some("") => home.as_path().to_path_buf(),
         Some(rest) => match rest.strip_prefix(['/', '\\']) {
-            Some(below) => home.join(below),
+            Some(below) => home.as_path().join(below),
             None => PathBuf::from(path),
         },
         None => PathBuf::from(path),
@@ -232,6 +246,7 @@ mod tests {
     )]
 
     use super::*;
+    use crate::testing::{at, at_host};
 
     fn file(path: &str, line: Option<u32>) -> LinkTarget {
         LinkTarget::File(FileTarget {
@@ -338,7 +353,8 @@ mod tests {
 
     #[test]
     fn a_leading_tilde_is_the_home_folder() {
-        let home = Some(Path::new("/home/u"));
+        let home = at("/home/u");
+        let home = Some(&home);
         assert_eq!(classify("~/x/a.rs", home), file("/home/u/x/a.rs", None));
         assert_eq!(classify("~", home), file("/home/u", None));
         assert_eq!(classify(r"~\x", home), file("/home/u/x", None));
@@ -353,8 +369,8 @@ mod tests {
             line: None,
         };
         assert_eq!(
-            t.candidates(&[Path::new("/doc"), Path::new("/w")]),
-            [PathBuf::from("/doc/a.rs"), PathBuf::from("/w/a.rs")]
+            t.candidates(&[&at("/doc"), &at("/w")]),
+            [at("/doc/a.rs"), at("/w/a.rs")]
         );
         // Windows calls a path absolute only with its drive.
         let absolute = if cfg!(windows) {
@@ -366,10 +382,33 @@ mod tests {
             path: absolute.into(),
             line: None,
         };
+        assert_eq!(t.candidates(&[&at("/doc"), &at("/w")]), [at(absolute)]);
+    }
+
+    #[test]
+    fn an_absolute_link_is_on_the_machine_of_its_session() {
+        // Windows calls a path absolute only with its drive.
+        let absolute = if cfg!(windows) {
+            r"C:\abs\a.rs"
+        } else {
+            "/abs/a.rs"
+        };
+        let target = FileTarget::parse(absolute, None).unwrap();
+
         assert_eq!(
-            t.candidates(&[Path::new("/doc"), Path::new("/w")]),
-            [PathBuf::from(absolute)]
+            target.candidates(&[&at_host("pc", "/w/docs"), &at_host("pc", "/w")]),
+            [at_host("pc", absolute)]
         );
+    }
+
+    #[test]
+    fn a_link_without_a_base_has_no_candidates() {
+        let absolute = if cfg!(windows) { r"C:\a.rs" } else { "/a.rs" };
+        for text in ["a.rs", absolute] {
+            let target = FileTarget::parse(text, None).unwrap();
+
+            assert!(target.candidates(&[]).is_empty(), "{text}");
+        }
     }
 
     #[test]

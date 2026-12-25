@@ -6,7 +6,7 @@
     clippy::indexing_slicing
 )]
 
-use std::path::{Path, PathBuf};
+use crate::testing::at;
 use std::sync::Arc;
 
 use super::*;
@@ -25,7 +25,7 @@ const ROOT: &str = "/work/shop";
 
 /// A project at [`ROOT`] with a repository below it for each of `names`.
 fn project(names: &[&str]) -> Project {
-    let root = PathBuf::from(ROOT);
+    let root = at(ROOT);
     Project {
         id: ProjectId::new(),
         root: root.clone(),
@@ -61,8 +61,8 @@ fn in_project(project: &Project) -> Session {
 }
 
 /// The path of the repository `name` of the project at [`ROOT`].
-fn path_of(name: &str) -> PathBuf {
-    Path::new(ROOT).join(name)
+fn path_of(name: &str) -> MachinePath {
+    at(ROOT).join(name)
 }
 
 /// A reply that records what it is sent, and the same reply as the component takes it.
@@ -79,7 +79,7 @@ fn ask(
     ids: &mut Ids,
     found: (&Session, &Project),
     branch: &str,
-    worktree: Option<&Path>,
+    worktree: Option<&MachinePath>,
     reply: &Arc<dyn ToolReply>,
 ) -> GitAsk {
     let reported = reports
@@ -87,7 +87,7 @@ fn ask(
             Ok(found),
             None,
             branch,
-            worktree.map(Path::to_path_buf),
+            worktree.map(|worktree| worktree.as_path().to_path_buf()),
             reply,
             ids,
         )
@@ -102,7 +102,7 @@ fn ask(
 /// `feat/x`, the extra `worktrees`, and then the folder it resolved the named worktree to.
 fn api_answers(
     worktrees: Vec<WorktreeInfo>,
-    resolved: Option<&Path>,
+    resolved: Option<&MachinePath>,
 ) -> Vec<Result<GitAnswer, crate::git::GitError>> {
     let mut all = vec![WorktreeInfo {
         path: path_of("api"),
@@ -119,7 +119,7 @@ fn api_answers(
         branches: vec![branch("main"), branch("feat/x")],
         remote_branches: Vec::new(),
     }))];
-    answers.extend(resolved.map(|folder| Ok(GitAnswer::Folder(folder.to_path_buf()))));
+    answers.extend(resolved.map(|folder| Ok(GitAnswer::Folder(folder.clone()))));
     answers
 }
 
@@ -302,13 +302,13 @@ fn a_confirmed_report_is_handed_on_to_be_recorded() {
     let (recording, reply) = reply();
     let project = project(&["api"]);
     let session = in_api(&project);
-    let wt = Path::new(ROOT).join("wt");
+    let wt = &at(ROOT).join("wt");
     let ask = ask(
         &mut reports,
         &mut ids,
         (&session, &project),
         "feat/x",
-        Some(&wt),
+        Some(wt),
         &reply,
     );
     let listed = WorktreeInfo {
@@ -317,7 +317,7 @@ fn a_confirmed_report_is_handed_on_to_be_recorded() {
         prunable: false,
     };
 
-    let effect = reports.answered(ask.request, api_answers(vec![listed], Some(&wt)));
+    let effect = reports.answered(ask.request, api_answers(vec![listed], Some(wt)));
 
     let (reporter, report) = recorded(effect);
     assert_eq!(reporter, session.id);
@@ -326,7 +326,7 @@ fn a_confirmed_report_is_handed_on_to_be_recorded() {
         Confirmed {
             repository: repository("api"),
             branch: "feat/x".into(),
-            worktree: Some(wt),
+            worktree: Some(wt.clone()),
         }
     );
     assert_eq!(recording.answers(), [Ok("probe".to_owned())]);

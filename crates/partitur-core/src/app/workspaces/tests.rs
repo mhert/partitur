@@ -5,8 +5,6 @@
     clippy::indexing_slicing
 )]
 
-use std::path::{Path, PathBuf};
-
 use super::sheet::{Line, line};
 use super::*;
 use crate::app::files_ask::FilesAsk;
@@ -19,6 +17,7 @@ use crate::git::{GitAnswer, GitError, GitQuery, GitStep, Head, LocalBranch, Work
 use crate::ids::{GitRequestId, ProjectId, RepositoryId, SessionId};
 use crate::project::{Project, Repository};
 use crate::session::{Scope, Session, Workspace};
+use crate::testing::at;
 use crate::testing::repo_info;
 use crate::view_model::CleanupView;
 
@@ -32,15 +31,15 @@ fn repository(name: &str) -> Repository {
     }
 }
 
-fn path(name: &str) -> PathBuf {
-    PathBuf::from(format!("/p/{name}"))
+fn path(name: &str) -> MachinePath {
+    at(format!("/p/{name}"))
 }
 
 /// A project with the repositories `api` and `web` below its root.
 fn project() -> Project {
     Project {
         id: ProjectId::new(),
-        root: PathBuf::from("/p"),
+        root: at("/p"),
         name: "p".into(),
         repositories: vec![repository("api"), repository("web")],
         instruction_files: Vec::new(),
@@ -59,12 +58,12 @@ fn session(project: &Project, title: &str, name: &str, workspace: Workspace) -> 
     }
 }
 
-fn worktree(branch: &str, path: &Path) -> Workspace {
+fn worktree(branch: &str, path: &MachinePath) -> Workspace {
     Workspace::Worktree {
         branch: branch.into(),
         base: "main".into(),
         fetched: false,
-        path: path.to_path_buf(),
+        path: path.clone(),
     }
 }
 
@@ -82,7 +81,7 @@ fn line_of(project: &Project, session: &Session) -> Line {
 }
 
 /// A Worktree session `feat/x` in `api` at `wt`, and its line.
-fn worktree_line(project: &Project, wt: &Path) -> (Session, Line) {
+fn worktree_line(project: &Project, wt: &MachinePath) -> (Session, Line) {
     let made = session(project, "login", "api", worktree("feat/x", wt));
     let line = line_of(project, &made);
     (made, line)
@@ -90,10 +89,10 @@ fn worktree_line(project: &Project, wt: &Path) -> (Session, Line) {
 
 /// What git answers about `api` with `feat/x` checked out in a worktree at `listed`, which
 /// has `changes` uncommitted files, and the branch merged.
-fn answered(listed: &Path, changes: usize) -> Vec<Result<GitAnswer, GitError>> {
-    let mut info = repo_info(&path("api"), "main", &["main", "feat/x"], &[]);
+fn answered(listed: &MachinePath, changes: usize) -> Vec<Result<GitAnswer, GitError>> {
+    let mut info = repo_info(path("api"), "main", &["main", "feat/x"], &[]);
     info.worktrees.push(WorktreeInfo {
-        path: listed.to_path_buf(),
+        path: listed.clone(),
         head: Head::Branch("feat/x".into()),
         prunable: false,
     });
@@ -105,16 +104,19 @@ fn answered(listed: &Path, changes: usize) -> Vec<Result<GitAnswer, GitError>> {
 }
 
 /// The files answer resolving `given` to `canonical`.
-fn resolution(given: &Path, canonical: Option<&Path>) -> Vec<Result<FilesAnswer, FilesError>> {
+fn resolution(
+    given: &MachinePath,
+    canonical: Option<&MachinePath>,
+) -> Vec<Result<FilesAnswer, FilesError>> {
     vec![Ok(FilesAnswer::Resolved(vec![ResolvedPath {
-        given: given.to_path_buf(),
-        canonical: canonical.map(Path::to_path_buf),
+        given: given.clone(),
+        canonical: canonical.cloned(),
         is_symlink: false,
         present: canonical.is_some(),
     }]))]
 }
 
-fn never(_: &Path) -> bool {
+fn never(_: &MachinePath) -> bool {
     false
 }
 
@@ -178,7 +180,7 @@ fn the_undo_of_several_goes_last_made_first_and_names_each_steps_repository() {
         make: Make::NewWorktree {
             base: "main".into(),
             fetch: None,
-            path: PathBuf::from("/w/web"),
+            path: at("/w/web"),
         },
         before: Head::Branch("main".into()),
     };
@@ -190,7 +192,7 @@ fn the_undo_of_several_goes_last_made_first_and_names_each_steps_repository() {
         vec![
             GitStep::RemoveWorktree {
                 repository: path("web"),
-                path: PathBuf::from("/w/web"),
+                path: at("/w/web"),
             },
             GitStep::DeleteBranch {
                 repository: path("web"),
@@ -290,14 +292,14 @@ fn a_sheet_without_lines_asks_nothing_and_drops_the_old_sheet() {
         GitRequestId(first.request.0 + 1),
         "no id was drawn"
     );
-    workspaces.read(first.request, answered(Path::new("/wt/x"), 0));
+    workspaces.read(first.request, answered(&at("/wt/x"), 0));
     assert!(view(&workspaces, &made.id).is_empty());
 }
 
 #[test]
 fn a_sheet_reads_each_line_in_order() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let (in_api, api_line) = worktree_line(&project, &wt);
     let in_web = session(&project, "page", "web", new_branch("feat/w"));
     let web_line = line_of(&project, &in_web);
@@ -331,7 +333,7 @@ fn a_sheet_reads_each_line_in_order() {
     let titles: Vec<&str> = lines.iter().map(|line| line.title.as_str()).collect();
     assert_eq!(titles, ["login", "page"]);
     assert!(lines.iter().all(|line| line.loading));
-    let busy = |at: &Path| at == path("web");
+    let busy = |at: &MachinePath| *at == path("web");
     let lines = workspaces.view(&in_api.id, &busy);
     assert_eq!(
         lines.iter().map(|line| line.busy).collect::<Vec<_>>(),
@@ -342,7 +344,7 @@ fn a_sheet_reads_each_line_in_order() {
 #[test]
 fn a_refused_reading_offers_nothing_and_resolves_nothing() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let (made, line) = worktree_line(&project, &wt);
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
@@ -383,7 +385,7 @@ fn worktrees_are_resolved_only_when_a_line_recorded_one() {
     );
     assert_eq!(files, None);
 
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let (made, line) = worktree_line(&project, &wt);
     let (_, files) = opened(&mut workspaces, &made.id, vec![line], &mut ids);
     let files = files.unwrap();
@@ -394,7 +396,7 @@ fn worktrees_are_resolved_only_when_a_line_recorded_one() {
 #[test]
 fn git_answering_first_is_kept_until_the_worktrees_are_resolved() {
     let project = project();
-    let (recorded, real) = (PathBuf::from("/wt/x"), PathBuf::from("/real/x"));
+    let (recorded, real) = (at("/wt/x"), at("/real/x"));
     let (made, line) = worktree_line(&project, &recorded);
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
@@ -435,7 +437,7 @@ fn git_answering_first_is_kept_until_the_worktrees_are_resolved() {
 #[test]
 fn a_failed_resolve_compares_the_worktrees_as_recorded() {
     let project = project();
-    let (recorded, real) = (PathBuf::from("/wt/x"), PathBuf::from("/real/x"));
+    let (recorded, real) = (at("/wt/x"), at("/real/x"));
     let failed = || vec![Err(FilesError::Unavailable("gone".into()))];
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
@@ -469,7 +471,7 @@ fn a_failed_resolve_compares_the_worktrees_as_recorded() {
 #[test]
 fn a_second_sheet_ignores_the_answers_of_the_first() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let (made, line) = worktree_line(&project, &wt);
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
@@ -495,7 +497,7 @@ fn a_second_sheet_ignores_the_answers_of_the_first() {
 #[test]
 fn forgetting_a_family_drops_its_sheets_and_their_late_answers() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let (made, line) = worktree_line(&project, &wt);
     let other = session(&project, "page", "web", new_branch("feat/w"));
     let mut workspaces = Workspaces::default();
@@ -527,7 +529,7 @@ fn forgetting_a_family_drops_its_sheets_and_their_late_answers() {
 #[test]
 fn confirming_takes_the_sheet_and_keeps_only_checked_lines_git_answered() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let (made, line) = worktree_line(&project, &wt);
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
@@ -548,7 +550,7 @@ fn confirming_takes_the_sheet_and_keeps_only_checked_lines_git_answered() {
     let (ask, files) = opened(&mut workspaces, &made.id, lines, &mut ids);
     workspaces.resolved(files.unwrap().request, resolution(&wt, Some(&wt)));
     let mut answers = answered(&wt, 1);
-    let mut web = repo_info(&path("web"), "main", &["main"], &[]);
+    let mut web = repo_info(path("web"), "main", &["main"], &[]);
     web.branches.push(LocalBranch {
         name: "feat/w".into(),
         upstream_remote: None,
@@ -580,23 +582,23 @@ fn confirming_takes_the_sheet_and_keeps_only_checked_lines_git_answered() {
 }
 
 /// A session of `project` titled `title` in `api` whose folder is `folder`.
-fn in_folder(project: &Project, title: &str, folder: &Path) -> Session {
+fn in_folder(project: &Project, title: &str, folder: &MachinePath) -> Session {
     Session {
-        cwd: folder.to_path_buf(),
+        cwd: folder.clone(),
         ..session(project, title, "api", Workspace::CheckedOut)
     }
 }
 
 /// What git answers about `web` with `feat/w` there, not merged.
 fn web_answered() -> Vec<Result<GitAnswer, GitError>> {
-    let mut web = repo_info(&path("web"), "main", &["main", "feat/w"], &[]);
+    let mut web = repo_info(path("web"), "main", &["main", "feat/w"], &[]);
     web.worktrees[0].head = Head::Branch("main".into());
     vec![Ok(GitAnswer::Repo(web)), Ok(GitAnswer::Merged(false))]
 }
 
 /// What git answers about `api` with `feat/x` in a worktree at `wt` and `branches` besides,
 /// for a worktree line and then a New branch line, both merged.
-fn api_answered(wt: &Path, branches: &[&str]) -> Vec<Result<GitAnswer, GitError>> {
+fn api_answered(wt: &MachinePath, branches: &[&str]) -> Vec<Result<GitAnswer, GitError>> {
     let mut answers = answered(wt, 0);
     if let Some(Ok(GitAnswer::Repo(info))) = answers.first_mut() {
         info.branches
@@ -645,7 +647,7 @@ fn users(project: &Project, sessions: &[Session]) -> Sessions {
 fn removing_worktree(
     workspaces: &mut Workspaces,
     project: &Project,
-    wt: &Path,
+    wt: &MachinePath,
     ids: &mut Ids,
 ) -> RemovalAsk {
     let (made, line) = worktree_line(project, wt);
@@ -668,7 +670,7 @@ fn removing_branch(workspaces: &mut Workspaces, project: &Project, ids: &mut Ids
 #[test]
 fn what_a_session_uses_now_is_kept_and_a_kept_worktree_keeps_its_branch() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let (made, api_line) = worktree_line(&project, &wt);
     let in_web = session(&project, "page", "web", new_branch("feat/w"));
     let mut answers = answered(&wt, 0);
@@ -752,12 +754,12 @@ fn a_session_whose_project_is_not_known_holds_no_branch() {
 /// same names as in [`project`], other repositories.
 fn elsewhere() -> Project {
     let at_q = |name: &str| Repository {
-        path: PathBuf::from(format!("/q/{name}")),
+        path: at(format!("/q/{name}")),
         ..repository(name)
     };
     Project {
         id: ProjectId::new(),
-        root: PathBuf::from("/q"),
+        root: at("/q"),
         repositories: vec![at_q("api"), at_q("web")],
         ..project()
     }
@@ -777,7 +779,7 @@ fn holding(projects: &[&Project], sessions: &[Session]) -> Sessions {
 
 /// A session of another project, of a closed one and an archived session of another project,
 /// each titled `outside` and working in the folder `folder` in `api`, with their projects.
-fn outside_users(folder: &Path) -> Vec<(Project, Session)> {
+fn outside_users(folder: &MachinePath) -> Vec<(Project, Session)> {
     let other = elsewhere();
     let closed = Project {
         closed: true,
@@ -797,7 +799,7 @@ fn outside_users(folder: &Path) -> Vec<(Project, Session)> {
 #[test]
 fn a_worktree_a_session_of_another_or_a_closed_project_works_in_is_kept() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     for (owner, user) in outside_users(&wt) {
         let (made, line) = worktree_line(&project, &wt);
         let mut workspaces = Workspaces::default();
@@ -844,7 +846,7 @@ fn a_worktree_a_session_of_another_or_a_closed_project_works_in_is_kept() {
 #[test]
 fn the_sheet_names_a_session_of_another_or_a_closed_project_in_the_worktree() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     for (owner, user) in outside_users(&wt) {
         let made = session(&project, "login", "api", worktree("feat/x", &wt));
         let projects = [project.clone(), owner];
@@ -961,7 +963,7 @@ fn a_branch_of_the_same_name_in_another_repository_is_not_held() {
 /// `user`, a session of `owner`, works where it does now: what the delete keeps, what the
 /// fresh reading keeps and whom the sheet names in the worktree.
 fn worktree_outcome(
-    wt: &Path,
+    wt: &MachinePath,
     owner: &Project,
     user: &Session,
 ) -> (Vec<Kept>, Vec<String>, Vec<String>) {
@@ -1002,13 +1004,13 @@ fn worktree_outcome(
 
 #[test]
 fn a_session_working_below_a_worktree_holds_it() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let below = wt.join("packages").join("app");
     let other = elsewhere();
     let in_cwd = in_folder(&other, "outside", &below);
     let resolved = Session {
         resolved_cwd: Some(below.clone()),
-        ..in_folder(&other, "outside", Path::new("/link/app"))
+        ..in_folder(&other, "outside", &at("/link/app"))
     };
     for user in [in_cwd, resolved] {
         let (kept, read, used_by) = worktree_outcome(&wt, &other, &user);
@@ -1037,13 +1039,13 @@ fn a_session_working_below_a_worktree_holds_it() {
 
 #[test]
 fn a_sibling_folder_with_the_worktrees_name_or_the_folder_above_it_does_not_hold_it() {
-    let wt = PathBuf::from("/wt/feat-x");
+    let wt = at("/wt/feat-x");
     let other = elsewhere();
     for folder in ["/wt/feat-x-2", "/wt/feat-x-2/app", "/wt"] {
-        let in_cwd = in_folder(&other, "outside", Path::new(folder));
+        let in_cwd = in_folder(&other, "outside", &at(folder));
         let resolved = Session {
-            resolved_cwd: Some(PathBuf::from(folder)),
-            ..in_folder(&other, "outside", Path::new("/link/app"))
+            resolved_cwd: Some(at(folder)),
+            ..in_folder(&other, "outside", &at("/link/app"))
         };
         for user in [in_cwd, resolved] {
             let (kept, read, used_by) = worktree_outcome(&wt, &other, &user);
@@ -1127,7 +1129,7 @@ fn a_branch_a_session_of_a_closed_project_or_an_archived_one_works_on_is_kept() 
 #[test]
 fn a_line_in_a_busy_repository_is_kept() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let (made, line) = worktree_line(&project, &wt);
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
@@ -1138,7 +1140,7 @@ fn a_line_in_a_busy_repository_is_kept() {
         answered(&wt, 0),
         &mut ids,
     );
-    let busy = |at: &Path| at == path("api");
+    let busy = |at: &MachinePath| *at == path("api");
     let now = [session(&project, "other", "api", new_branch("feat/x"))];
     let last = ids.git(GitOwner::Hold);
 
@@ -1175,7 +1177,7 @@ fn a_line_in_a_busy_repository_is_kept() {
 #[test]
 fn the_lines_of_one_repository_are_read_afresh_in_one_request_that_holds_it() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let (made, api_line) = worktree_line(&project, &wt);
     let child = session(&project, "child", "api", new_branch("feat/y"));
     let lines = vec![api_line, line_of(&project, &child)];
@@ -1225,7 +1227,7 @@ fn the_lines_of_one_repository_are_read_afresh_in_one_request_that_holds_it() {
 #[test]
 fn two_repositories_are_read_in_line_order() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let (made, api_line) = worktree_line(&project, &wt);
     let in_web = session(&project, "page", "web", new_branch("feat/w"));
     let mut answers = web_answered();
@@ -1262,13 +1264,13 @@ fn a_refused_fresh_reading_is_forgotten() {
     let project = project();
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
-    let asked = removing_worktree(&mut workspaces, &project, Path::new("/wt/x"), &mut ids);
+    let asked = removing_worktree(&mut workspaces, &project, &at("/wt/x"), &mut ids);
     assert!(workspaces.cleaning(&project.id));
 
     workspaces.removal_refused(&asked.ask);
 
     assert!(!workspaces.cleaning(&project.id));
-    let late = answered(Path::new("/wt/x"), 0);
+    let late = answered(&at("/wt/x"), 0);
     let read = workspaces.removal_read(asked.ask.request, late, &users(&project, &[]), &mut ids);
     assert_eq!(read, None);
 }
@@ -1278,7 +1280,7 @@ fn an_unreadable_repository_keeps_everything_and_runs_nothing() {
     let project = project();
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
-    let asked = removing_worktree(&mut workspaces, &project, Path::new("/wt/x"), &mut ids);
+    let asked = removing_worktree(&mut workspaces, &project, &at("/wt/x"), &mut ids);
     let failed = vec![Err(GitError::Unavailable("down".into()))];
 
     let read = workspaces.removal_read(asked.ask.request, failed, &users(&project, &[]), &mut ids);
@@ -1293,7 +1295,7 @@ fn an_unreadable_repository_keeps_everything_and_runs_nothing() {
     );
     assert!(!workspaces.cleaning(&project.id));
 
-    let asked = removing_worktree(&mut workspaces, &project, Path::new("/wt/x"), &mut ids);
+    let asked = removing_worktree(&mut workspaces, &project, &at("/wt/x"), &mut ids);
     let nothing = Vec::new();
     let read = workspaces.removal_read(asked.ask.request, nothing, &users(&project, &[]), &mut ids);
     assert_eq!(
@@ -1305,7 +1307,7 @@ fn an_unreadable_repository_keeps_everything_and_runs_nothing() {
 #[test]
 fn only_what_still_is_what_the_sheet_showed_is_removed_each_worktree_before_its_branch() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let (made, api_line) = worktree_line(&project, &wt);
     let child = session(&project, "child", "api", new_branch("feat/y"));
     let lines = vec![api_line, line_of(&project, &child)];
@@ -1352,7 +1354,7 @@ fn only_what_still_is_what_the_sheet_showed_is_removed_each_worktree_before_its_
 #[test]
 fn a_session_that_started_using_it_before_the_fresh_reading_keeps_it() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
     let asked = removing_worktree(&mut workspaces, &project, &wt, &mut ids);
@@ -1398,7 +1400,7 @@ fn a_session_that_started_using_it_before_the_fresh_reading_keeps_it() {
 #[test]
 fn a_fresh_reading_nobody_waits_for_gives_nothing() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
 
@@ -1430,7 +1432,7 @@ fn a_fresh_reading_nobody_waits_for_gives_nothing() {
 #[test]
 fn a_refused_run_is_forgotten() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
     let asked = removing_worktree(&mut workspaces, &project, &wt, &mut ids);
@@ -1454,7 +1456,7 @@ fn a_refused_run_is_forgotten() {
 #[test]
 fn a_removal_that_ran_names_its_repository_once() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
     let asked = removing_worktree(&mut workspaces, &project, &wt, &mut ids);
@@ -1482,7 +1484,7 @@ fn a_removal_that_ran_names_its_repository_once() {
 fn a_project_is_cleaning_from_the_fresh_reading_until_its_last_removal_answered() {
     let project = project();
     let other = self::project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
     assert!(!workspaces.cleaning(&project.id));
@@ -1522,7 +1524,7 @@ fn a_project_is_cleaning_from_the_fresh_reading_until_its_last_removal_answered(
 #[test]
 fn an_answer_of_the_wrong_kind_forgets_what_waited_for_it() {
     let project = project();
-    let wt = PathBuf::from("/wt/x");
+    let wt = at("/wt/x");
     let mut workspaces = Workspaces::default();
     let mut ids = Ids::new();
     let reading = removing_worktree(&mut workspaces, &project, &wt, &mut ids);

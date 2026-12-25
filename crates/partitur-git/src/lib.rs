@@ -17,6 +17,10 @@
 //! [`GitCli::with_step_limit`]; each is reported as [`GitError::TimedOut`]. A git older than
 //! 2.36 is refused with [`GitError::TooOld`].
 //!
+//! Git runs on this computer. A query about a path that is on another machine is refused with
+//! [`GitError::WrongMachine`]. A [`Git::run`] request that names such a path in any of its steps
+//! is refused as a whole, before its first step runs, so it changes nothing.
+//!
 //! The steps of [`Git::run`] requests that change one repository run one request after
 //! another: before its first step a request takes a lock for every repository its steps name,
 //! in a fixed order so two requests never wait on each other, and holds them until its last
@@ -33,10 +37,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use partitur_core::{Git, GitError, GitEvent, GitQuery, GitRequestId, GitStep};
+use partitur_core::{Git, GitError, GitEvent, GitQuery, GitRequestId, GitStep, WrongMachine};
 use partitur_process::ProcessEnv;
 
-use crate::cli::Runner;
+use crate::cli::{Runner, here};
 
 /// The [`Git`] port, running the `git` program on one thread per request.
 #[derive(Debug, Clone)]
@@ -73,6 +77,32 @@ fn with_held<T>(locks: &[Arc<Mutex<()>>], work: impl FnOnce() -> T) -> T {
         .map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner))
         .collect();
     work()
+}
+
+/// The repository each of `steps` changes, once every path the steps name is known to be on
+/// this computer.
+///
+/// # Errors
+///
+/// Returns [`WrongMachine`] for the first path that is on another machine.
+fn repositories_here(steps: &[GitStep]) -> Result<Vec<&Path>, WrongMachine> {
+    steps
+        .iter()
+        .map(|step| {
+            match step {
+                GitStep::AddWorktree { path, .. }
+                | GitStep::CheckoutWorktree { path, .. }
+                | GitStep::RemoveWorktree { path, .. } => {
+                    here(path)?;
+                }
+                GitStep::Fetch { .. }
+                | GitStep::CreateBranch { .. }
+                | GitStep::RestoreHead { .. }
+                | GitStep::DeleteBranch { .. } => {}
+            }
+            here(step.repository())
+        })
+        .collect()
 }
 
 impl GitCli {
@@ -197,7 +227,17 @@ impl Git for GitCli {
     fn run(&self, request: GitRequestId, steps: Vec<GitStep>) -> Result<(), GitError> {
         let locks = Arc::clone(&self.locks);
         self.spawn(request, move |runner| {
-            let held = locks.of(steps.iter().map(GitStep::repository));
+            let repositories = match repositories_here(&steps) {
+                Ok(repositories) => repositories,
+                Err(error) => {
+                    return GitEvent::Ran {
+                        request,
+                        done: 0,
+                        result: Err(error.into()),
+                    };
+                }
+            };
+            let held = locks.of(repositories);
             let (done, result) = with_held(&held, || {
                 let mut done = 0;
                 for step in &steps {

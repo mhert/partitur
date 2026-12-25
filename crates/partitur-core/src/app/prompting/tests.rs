@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use crate::testing::at;
 use std::cell::Cell;
-use std::path::PathBuf;
 
 use super::*;
 use crate::app::reviews::REVIEWS_OFF_NOTE;
@@ -137,7 +137,7 @@ fn context() -> SessionContext {
     SessionContext {
         chain: InstructionChain {
             files: vec![InstructionFile {
-                path: PathBuf::from("/work/shop/AGENTS.md"),
+                path: at("/work/shop/AGENTS.md"),
                 scope: InstructionScope::Global,
                 content: "Be kind.".into(),
             }],
@@ -150,7 +150,7 @@ fn context() -> SessionContext {
 /// The repository's `AGENTS.md`, skipped as not UTF-8.
 fn skipped() -> SkippedInstruction {
     SkippedInstruction {
-        path: PathBuf::from("/work/shop/api/AGENTS.md"),
+        path: at("/work/shop/api/AGENTS.md"),
         scope: InstructionScope::Repository,
         reason: "not UTF-8".into(),
     }

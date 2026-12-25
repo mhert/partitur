@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 
+use crate::testing::at;
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use super::*;
 use crate::app::ids::Ids;
@@ -41,7 +41,7 @@ impl World {
         let mut settings = Settings::new(GlobalSettings::default(), backends, backend_id("claude"));
         let project = Project {
             id: ProjectId::new(),
-            root: PathBuf::from("/work/shop"),
+            root: at("/work/shop"),
             name: "shop".into(),
             repositories: Vec::new(),
             instruction_files: Vec::new(),
@@ -138,7 +138,7 @@ impl World {
                 repository: RepositoryId::try_from("repo").unwrap(),
                 model: None,
             },
-            folder: Some(PathBuf::from("/repo")),
+            folder: Some(at("/repo")),
         };
         assert!(!self.probes.sync(&[wanted], &mut Ids::new(), NOW).is_empty());
     }

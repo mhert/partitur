@@ -26,7 +26,7 @@
 //! records on the session with the time and answers as [`answer`] says.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::AppError;
@@ -34,6 +34,7 @@ use super::git_ask::GitAsk;
 use super::ids::{GitOwner, Ids};
 use crate::git::{GitAnswer, GitError, GitQuery, Head};
 use crate::ids::{GitRequestId, RepositoryId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::orchestrator::orchestrated_repositories;
 use crate::project::{Project, Repository};
 use crate::session::{Scope, Session};
@@ -69,7 +70,7 @@ struct PendingReport {
     /// The branch reported, trimmed.
     branch: String,
     /// The worktree reported, counted from the session's folder when it was relative.
-    worktree: Option<PathBuf>,
+    worktree: Option<MachinePath>,
 }
 
 /// What a `report_workspace` call comes to at once.
@@ -89,7 +90,7 @@ pub(super) struct Confirmed {
     /// The branch reported.
     pub(super) branch: String,
     /// The worktree reported as git resolved it, `None` for none or the main checkout.
-    pub(super) worktree: Option<PathBuf>,
+    pub(super) worktree: Option<MachinePath>,
 }
 
 /// What a report that took git's answers in asks the router to do.
@@ -221,7 +222,7 @@ impl WorkspaceReports {
 fn confirmed(
     pending: &PendingReport,
     answers: Vec<Result<GitAnswer, GitError>>,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<MachinePath>, String> {
     let repository = &pending.repository.name;
     let branch = &pending.branch;
     let mut answers = answers.into_iter();
@@ -264,8 +265,8 @@ fn confirmed(
 
 /// The worktree to record for the one git lists at `index`, at `path`: `None` for the main
 /// checkout, which git lists first.
-fn listed(index: usize, path: &Path) -> Option<PathBuf> {
-    (index > 0).then(|| path.to_path_buf())
+fn listed(index: usize, path: &MachinePath) -> Option<MachinePath> {
+    (index > 0).then(|| path.clone())
 }
 
 /// The answer to a confirmed report: [`RECORDED`] when it was `added` to the session,

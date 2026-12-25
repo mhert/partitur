@@ -7,7 +7,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
 
 use thiserror::Error;
 
@@ -15,6 +14,7 @@ use crate::command_check::{AllowedCommands, CheckModel};
 use crate::file_opener::{FileOpener, FileOpenerError};
 use crate::ids::RepositoryId;
 use crate::link_opener::{LinkOpener, LinkOpenerError};
+use crate::machine_path::MachinePath;
 use crate::notify_event::{NotifyEventError, NotifyEvents};
 use crate::worktree_path::{PatternError, WorktreePattern};
 
@@ -435,12 +435,12 @@ pub struct GlobalSettings {
     /// The global layer.
     pub layer: SettingsLayer,
     /// The user's home folder, used to expand a leading `~` in a worktree path.
-    pub home: Option<PathBuf>,
+    pub home: Option<MachinePath>,
     /// The temporary folder in every spelling a path may name it by: as the system names it
     /// and, when that differs, with its symbolic links resolved. A file an agent touches
     /// there never counts as outside its session's folder. Whoever composes the app resolves
     /// them, since the core reads no disk.
-    pub temp_dirs: Vec<PathBuf>,
+    pub temp_dirs: Vec<MachinePath>,
 }
 
 #[cfg(test)]

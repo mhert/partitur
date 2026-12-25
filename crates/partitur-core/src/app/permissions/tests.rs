@@ -1,7 +1,5 @@
 #![allow(clippy::unwrap_used)]
 
-use std::path::PathBuf;
-
 use super::*;
 use crate::app::test_support::{project_at, stored_session};
 use crate::backend::{PermissionKind, ToolKind};
@@ -11,6 +9,7 @@ use crate::ids::RepositoryId;
 use crate::ids::ToolCallId;
 use crate::record::TranscriptRecord;
 use crate::session::{Role, Scope};
+use crate::testing::at;
 use crate::view_model::ChildPermission;
 
 /// An option `id` of `kind`.
@@ -46,7 +45,7 @@ fn check() -> PathCheck {
     PathCheck::new(
         ToolKind::Read,
         &[PathBuf::from("/work/a.rs")],
-        std::path::Path::new("/work"),
+        &at("/work"),
         &[],
     )
 }
@@ -724,15 +723,15 @@ fn session_with(role: Role) -> Session {
 #[test]
 fn an_orchestrators_read_naming_paths_is_checked_against_its_folder_and_childrens_worktrees() {
     let orchestrator = session_with(Role::Orchestrator);
-    let worktree = PathBuf::from("/work/.worktrees/api");
+    let worktree = at("/work/.worktrees/api");
 
     assert_eq!(
-        path_check(&orchestrator, &call(), &[worktree.as_path()]),
+        path_check(&orchestrator, &call(), &[&at(worktree.as_path())]),
         Some(PathCheck::new(
             ToolKind::Read,
             &[PathBuf::from("/work/a.rs")],
-            std::path::Path::new("/work"),
-            &[worktree.as_path()],
+            &at("/work"),
+            &[&at(worktree.as_path())],
         ))
     );
 }
@@ -747,7 +746,7 @@ fn an_orchestrators_edit_naming_paths_is_checked_with_its_kind() {
         Some(PathCheck::new(
             ToolKind::Edit,
             &edit.locations,
-            std::path::Path::new("/work"),
+            &at("/work"),
             &[],
         ))
     );
@@ -878,7 +877,7 @@ fn the_direct_childrens_requests_waiting_for_the_user_come_in_arrival_order_with
     let mut project = project_at("/work", "work");
     project.repositories.push(crate::project::Repository {
         id: RepositoryId::try_from("api").unwrap(),
-        path: PathBuf::from("/work/api"),
+        path: at("/work/api"),
         name: "API repo".into(),
         instruction_files: Vec::new(),
         is_root: false,

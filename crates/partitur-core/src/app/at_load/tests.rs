@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use crate::testing::at;
 use std::cell::Cell;
 
 use super::*;
@@ -14,7 +15,7 @@ use crate::workflow::{WorkflowEvent, apply};
 /// A stored session titled "stored" with `status`, without marks.
 fn stored(status: Status) -> Session {
     let dir = project_dir(&[]);
-    let mut session = stored_session(&discovered(dir.path()), "stored", 1);
+    let mut session = stored_session(&discovered(&at(dir.path())), "stored", 1);
     session.status = status;
     session
 }

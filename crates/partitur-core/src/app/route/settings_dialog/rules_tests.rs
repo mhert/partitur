@@ -5,6 +5,8 @@
     clippy::indexing_slicing
 )]
 
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -129,7 +131,7 @@ fn unread() -> Page {
     let config = ScriptedConfigFile::new();
     fixture.app.set_config_file(Box::new(config.clone()));
     let dir = project_dir(&["api"]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     fixture.app.open_settings();
     Page {
         fixture,
@@ -880,7 +882,7 @@ fn an_entry_that_names_no_model_is_not_written_back() {
 }
 
 /// The creates the backend received: request, session, backend and folder, and the role.
-fn creates(page: &Page) -> Vec<(RequestId, SessionId, String, PathBuf, ToolRole)> {
+fn creates(page: &Page) -> Vec<(RequestId, SessionId, String, MachinePath, ToolRole)> {
     page.fixture
         .backend
         .calls()
@@ -1011,7 +1013,7 @@ fn an_open_page_starts_a_probe_per_allowed_backend() {
     assert_eq!(started.len(), 1);
     let (_, _, backend, cwd, role) = &started[0];
     assert_eq!(backend, "work");
-    assert!(cwd.ends_with("api"));
+    assert!(cwd.as_path().ends_with("api"));
     assert_eq!(*role, ToolRole::Plain);
 }
 

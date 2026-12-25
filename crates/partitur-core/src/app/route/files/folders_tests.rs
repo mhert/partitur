@@ -6,13 +6,13 @@
     clippy::indexing_slicing
 )]
 
-use std::path::{Path, PathBuf};
-
 use crate::app::folders::Owner;
 use crate::app::test_support::{answer_files, fixture};
 use crate::files::{FilesAnswer, FilesError, FilesEvent, FilesQuery, FilesRequestId, ResolvedPath};
+use crate::machine_path::MachinePath;
+use crate::testing::at;
 
-fn resolves(files: &crate::testing::MemoryFiles) -> Vec<PathBuf> {
+fn resolves(files: &crate::testing::MemoryFiles) -> Vec<MachinePath> {
     files
         .queries()
         .into_iter()
@@ -27,8 +27,8 @@ fn resolves(files: &crate::testing::MemoryFiles) -> Vec<PathBuf> {
 fn a_folder_is_asked_about_once_at_a_time_and_again_only_when_wanted() {
     let mut fixture = fixture();
     let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("wt");
-    let never = dir.path().join("never");
+    let folder = at(dir.path().join("wt"));
+    let never = at(dir.path().join("never"));
     fixture
         .app
         .folders
@@ -39,7 +39,7 @@ fn a_folder_is_asked_about_once_at_a_time_and_again_only_when_wanted() {
     assert_eq!(resolves(&fixture.files), std::slice::from_ref(&folder));
     assert!(!fixture.app.folders.exists(&folder));
 
-    std::fs::create_dir(&folder).unwrap();
+    std::fs::create_dir(folder.as_path()).unwrap();
     answer_files(&mut fixture);
     assert!(fixture.app.folders.exists(&folder));
 
@@ -47,7 +47,7 @@ fn a_folder_is_asked_about_once_at_a_time_and_again_only_when_wanted() {
     assert_eq!(resolves(&fixture.files).len(), 1);
     fixture.app.ask_folder(&folder, true);
     assert_eq!(resolves(&fixture.files).len(), 2);
-    std::fs::remove_dir(&folder).unwrap();
+    std::fs::remove_dir(folder.as_path()).unwrap();
     answer_files(&mut fixture);
     assert!(!fixture.app.folders.exists(&folder));
 
@@ -59,11 +59,8 @@ fn a_folder_is_asked_about_once_at_a_time_and_again_only_when_wanted() {
 #[test]
 fn a_folder_the_port_could_not_tell_about_counts_as_missing() {
     let mut fixture = fixture();
-    let folder = Path::new("/wt/feat-x");
-    fixture
-        .app
-        .folders
-        .show(Owner::Draft, vec![folder.to_path_buf()]);
+    let folder = &at("/wt/feat-x");
+    fixture.app.folders.show(Owner::Draft, vec![folder.clone()]);
     let request = |fixture: &mut crate::app::test_support::Fixture| {
         fixture.app.ask_folder(folder, true);
         let FilesEvent::Answered { request, .. } = fixture.files.answer().pop().unwrap();
@@ -74,8 +71,8 @@ fn a_folder_the_port_could_not_tell_about_counts_as_missing() {
         vec![Err(FilesError::Unavailable("gone".into()))],
         vec![Ok(FilesAnswer::Read(None))],
         vec![Ok(FilesAnswer::Resolved(vec![ResolvedPath {
-            given: PathBuf::from("/elsewhere"),
-            canonical: Some(PathBuf::from("/elsewhere")),
+            given: at("/elsewhere"),
+            canonical: Some(at("/elsewhere")),
             is_symlink: false,
             present: true,
         }]))],
@@ -89,8 +86,8 @@ fn a_folder_the_port_could_not_tell_about_counts_as_missing() {
 
     let request = request(&mut fixture);
     let found = vec![Ok(FilesAnswer::Resolved(vec![ResolvedPath {
-        given: folder.to_path_buf(),
-        canonical: Some(folder.to_path_buf()),
+        given: folder.clone(),
+        canonical: Some(folder.clone()),
         is_symlink: false,
         present: true,
     }]))];
@@ -116,39 +113,45 @@ fn only_the_answers_about_folders_still_shown_are_kept() {
     fixture
         .app
         .folders
-        .show(Owner::Proposal(proposal.clone()), vec![first.clone()]);
-    fixture.app.ask_folder(&first, true);
+        .show(Owner::Proposal(proposal.clone()), vec![at(first.clone())]);
+    fixture.app.ask_folder(&at(&first), true);
     answer_files(&mut fixture);
-    assert!(fixture.app.folders.exists(&first));
+    assert!(fixture.app.folders.exists(&at(&first)));
 
     // Another owner showing another folder keeps the first.
-    fixture.app.folders.show(Owner::Draft, vec![second.clone()]);
-    assert!(fixture.app.folders.exists(&first));
+    fixture
+        .app
+        .folders
+        .show(Owner::Draft, vec![at(second.clone())]);
+    assert!(fixture.app.folders.exists(&at(&first)));
     // An answer about a folder nothing shows is not kept.
     fixture.app.folders.show(Owner::Draft, Vec::new());
-    fixture.app.ask_folder(&second, true);
+    fixture.app.ask_folder(&at(&second), true);
     std::fs::create_dir(&second).unwrap();
     answer_files(&mut fixture);
-    fixture.app.folders.show(Owner::Draft, vec![second.clone()]);
-    assert!(!fixture.app.folders.exists(&second));
+    fixture
+        .app
+        .folders
+        .show(Owner::Draft, vec![at(second.clone())]);
+    assert!(!fixture.app.folders.exists(&at(&second)));
 
     fixture.app.folders.hide(&Owner::Proposal(proposal.clone()));
     fixture
         .app
         .folders
-        .show(Owner::Proposal(proposal), vec![first.clone()]);
-    assert!(!fixture.app.folders.exists(&first));
+        .show(Owner::Proposal(proposal), vec![at(first.clone())]);
+    assert!(!fixture.app.folders.exists(&at(&first)));
 }
 
 #[test]
 fn an_older_answer_arriving_last_does_not_undo_a_newer_one() {
     let mut fixture = fixture();
     let dir = tempfile::tempdir().unwrap();
-    let folder = dir.path().join("wt");
+    let folder = at(dir.path().join("wt"));
     fixture.app.folders.show(Owner::Draft, vec![folder.clone()]);
     fixture.app.ask_folder(&folder, true);
     let older = fixture.files.answer();
-    std::fs::create_dir(&folder).unwrap();
+    std::fs::create_dir(folder.as_path()).unwrap();
     fixture.app.ask_folder_now(&folder);
     let newer = fixture.files.answer();
 

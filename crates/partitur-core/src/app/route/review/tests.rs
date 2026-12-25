@@ -13,13 +13,15 @@ use crate::app::test_support::{
 };
 use crate::git::GitAnswer;
 use crate::ids::GitRequestId;
+use crate::machine_path::MachinePath;
 use crate::record::TranscriptRecord;
 use crate::review::{ReviewMode, ReviewState};
 use crate::store::Store as _;
+use crate::testing::at;
 use crate::testing::{GitCall, settle};
 
-fn api_folder(family: &Family) -> std::path::PathBuf {
-    partitur_process::canonical(family.dir.path().join("api")).unwrap()
+fn api_folder(family: &Family) -> MachinePath {
+    at(partitur_process::canonical(family.dir.path().join("api")).unwrap())
 }
 
 /// Approves a child in `api` that reviews as `mode`, and lets git answer.
@@ -76,7 +78,7 @@ fn split_children_inherit_the_orchestrators_review_mode() {
         family.fixture.app.session_view().unwrap().review,
         ReviewMode::AtEnd
     );
-    family.fixture.git.set_head(&api_folder(&family), "x");
+    family.fixture.git.set_head(api_folder(&family), "x");
 
     let child = approve_child(&mut family, ReviewMode::AtEnd);
 
@@ -92,7 +94,7 @@ fn split_children_inherit_the_orchestrators_review_mode() {
 #[test]
 fn start_commit_is_recorded_once_the_child_launches() {
     let mut family = family();
-    family.fixture.git.set_head(&api_folder(&family), "abc123");
+    family.fixture.git.set_head(api_folder(&family), "abc123");
 
     let child = approve_child(&mut family, ReviewMode::EachUnit);
     assert_eq!(
@@ -294,7 +296,7 @@ fn a_start_commit_read_after_a_review_opened_keeps_the_state() {
 #[test]
 fn a_start_commit_answer_for_a_session_deleted_meanwhile_changes_nothing() {
     let mut family = family();
-    family.fixture.git.set_head(&api_folder(&family), "abc");
+    family.fixture.git.set_head(api_folder(&family), "abc");
     let parent = family.parent.clone();
     let child = approve_child(&mut family, ReviewMode::EachUnit);
     // The reading of the start commit waits for git, so its answer comes after the delete.
@@ -334,9 +336,9 @@ fn an_answer_that_names_no_answer_is_an_error() {
 fn a_refused_reading_does_not_stop_the_split() {
     let mut family = family();
     let parent = family.parent.clone();
-    family.fixture.git.set_head(&api_folder(&family), "abc");
+    family.fixture.git.set_head(api_folder(&family), "abc");
     family.fixture.git.set_head(
-        &partitur_process::canonical(family.dir.path().join("web")).unwrap(),
+        partitur_process::canonical(family.dir.path().join("web")).unwrap(),
         "def",
     );
     call_propose(
@@ -470,7 +472,7 @@ mod request {
         family
             .fixture
             .git
-            .set_tracked_changes(&folder(&family.fixture, &session), 2);
+            .set_tracked_changes(folder(&family.fixture, &session), 2);
 
         let reply = request(&mut family.fixture, &session, "Done");
         assert_eq!(reply.answers(), []);
@@ -494,7 +496,7 @@ mod request {
         family
             .fixture
             .git
-            .set_changes(&folder(&family.fixture, &session), 2);
+            .set_changes(folder(&family.fixture, &session), 2);
 
         let reply = request(&mut family.fixture, &session, "Done");
         assert!(settle(&mut family.fixture.app, &family.fixture.git).is_empty());

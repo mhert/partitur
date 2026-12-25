@@ -11,6 +11,8 @@ use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::machine_path::MachinePath;
+
 /// The pattern used when no settings layer sets one: next to the repository, grouped by name.
 pub const DEFAULT_WORKTREE_PATH: &str = "{repo_path}/../{repo}-wt/{branch}";
 
@@ -34,7 +36,7 @@ pub enum PatternError {
 #[derive(Debug, Clone, Copy)]
 pub struct PatternValues<'a> {
     /// The repository's folder.
-    pub repo_path: &'a Path,
+    pub repo_path: &'a MachinePath,
     /// The repository's name.
     pub repo: &'a str,
     /// The project's name.
@@ -114,32 +116,36 @@ impl WorktreePattern {
         &self.text
     }
 
-    /// The worktree folder for `values`, an absolute path when `values.repo_path` is one.
+    /// The worktree folder for `values`, on the machine of `values.repo_path` and an absolute
+    /// path when that is one.
     ///
-    /// A leading `~` (alone or followed by `/`) expands to `home`; any other `~` stays
-    /// literal. A path that is relative after that is taken relative to `values.repo_path`.
+    /// A leading `~` (alone or followed by `/`) expands to `home`, which counts
+    /// only on the same machine; any other `~` stays literal. A path that is relative after that is taken relative to `values.repo_path`.
     /// `.` and `..` components are resolved lexically, and a `..` at the root is dropped.
     ///
     /// # Errors
     ///
-    /// Returns [`PatternError::NoHome`] for a leading `~` when `home` is `None`.
+    /// Returns [`PatternError::NoHome`] for a leading `~` when `home` is `None` or on another
+    /// machine.
     pub fn resolve(
         &self,
         values: &PatternValues<'_>,
-        home: Option<&Path>,
-    ) -> Result<PathBuf, PatternError> {
+        home: Option<&MachinePath>,
+    ) -> Result<MachinePath, PatternError> {
         let mut text = String::new();
         for part in &self.parts {
             match part {
                 Part::Text(literal) => text.push_str(literal),
-                Part::RepoPath => text.push_str(&values.repo_path.to_string_lossy()),
+                Part::RepoPath => text.push_str(&values.repo_path.as_path().to_string_lossy()),
                 Part::Repo => text.push_str(values.repo),
                 Part::Project => text.push_str(values.project),
                 Part::Branch => text.push_str(values.branch),
             }
         }
-        let expanded = expand_home(&text, home)?;
-        Ok(normalise(&values.repo_path.join(expanded)))
+        let repository = values.repo_path;
+        let home = home.filter(|home| home.machine() == repository.machine());
+        let expanded = expand_home(&text, home.map(MachinePath::as_path))?;
+        Ok(repository.beside(normalise(repository.join(expanded).as_path())))
     }
 }
 
@@ -182,10 +188,11 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::testing::{at, at_host};
 
-    fn values() -> PatternValues<'static> {
+    fn values(repo_path: &MachinePath) -> PatternValues<'_> {
         PatternValues {
-            repo_path: Path::new("/code/api"),
+            repo_path,
             repo: "api",
             project: "shop",
             branch: "feat/login-retry",
@@ -195,8 +202,10 @@ mod tests {
     #[test]
     fn the_default_pattern_puts_worktrees_next_to_the_repository() {
         assert_eq!(
-            WorktreePattern::default().resolve(&values(), None).unwrap(),
-            PathBuf::from("/code/api-wt/feat/login-retry")
+            WorktreePattern::default()
+                .resolve(&values(&at("/code/api")), None)
+                .unwrap(),
+            at("/code/api-wt/feat/login-retry")
         );
         assert_eq!(
             WorktreePattern::default(),
@@ -209,15 +218,16 @@ mod tests {
     fn every_placeholder_is_substituted() {
         let p = WorktreePattern::parse("/w/{project}/{repo}/{branch}{repo_path}").unwrap();
         assert_eq!(
-            p.resolve(&values(), None).unwrap(),
-            PathBuf::from("/w/shop/api/feat/login-retry/code/api")
+            p.resolve(&values(&at("/code/api")), None).unwrap(),
+            at("/w/shop/api/feat/login-retry/code/api")
         );
     }
 
     #[test]
     fn a_leading_tilde_expands_and_nothing_else_does() {
-        let values = values();
-        let home = Path::new("/home/me");
+        let repository = at("/code/api");
+        let values = values(&repository);
+        let home = &at("/home/me");
         let resolve = |text: &str, home| {
             WorktreePattern::parse(text)
                 .unwrap()
@@ -226,16 +236,16 @@ mod tests {
         };
         assert_eq!(
             resolve("~/wt/{project}/{repo}/{branch}", Some(home)),
-            PathBuf::from("/home/me/wt/shop/api/feat/login-retry")
+            at("/home/me/wt/shop/api/feat/login-retry")
         );
-        assert_eq!(resolve("~", Some(home)), PathBuf::from("/home/me"));
+        assert_eq!(resolve("~", Some(home)), at("/home/me"));
         assert_eq!(
             resolve("/x/~/{branch}", Some(home)),
-            PathBuf::from("/x/~/feat/login-retry")
+            at("/x/~/feat/login-retry")
         );
         assert_eq!(
             resolve("~user/{branch}", Some(home)),
-            PathBuf::from("/code/api/~user/feat/login-retry")
+            at("/code/api/~user/feat/login-retry")
         );
     }
 
@@ -253,7 +263,8 @@ mod tests {
 
     #[test]
     fn a_leading_tilde_without_a_home_folder_is_an_error() {
-        let values = values();
+        let repository = at("/code/api");
+        let values = values(&repository);
         for text in ["~", "~/a/{branch}"] {
             assert_eq!(
                 WorktreePattern::parse(text).unwrap().resolve(&values, None),
@@ -268,22 +279,20 @@ mod tests {
 
     #[test]
     fn a_relative_pattern_is_resolved_against_the_repository() {
-        let values = values();
+        let repository = at("/code/api");
+        let values = values(&repository);
         let resolve = |text: &str| {
             WorktreePattern::parse(text)
                 .unwrap()
                 .resolve(&values, None)
                 .unwrap()
         };
-        assert_eq!(
-            resolve("../wt/{branch}"),
-            PathBuf::from("/code/wt/feat/login-retry")
-        );
+        assert_eq!(resolve("../wt/{branch}"), at("/code/wt/feat/login-retry"));
         assert_eq!(
             resolve("trees/{branch}"),
-            PathBuf::from("/code/api/trees/feat/login-retry")
+            at("/code/api/trees/feat/login-retry")
         );
-        assert_eq!(resolve("."), PathBuf::from("/code/api"));
+        assert_eq!(resolve("."), at("/code/api"));
     }
 
     #[test]
@@ -312,10 +321,44 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_is_on_its_repositorys_machine() {
+        assert_eq!(
+            WorktreePattern::default()
+                .resolve(
+                    &PatternValues {
+                        branch: "x",
+                        ..values(&at_host("pc", "/w/api"))
+                    },
+                    None
+                )
+                .unwrap(),
+            at_host("pc", "/w/api-wt/x")
+        );
+    }
+
+    #[test]
+    fn the_home_of_another_machine_is_not_used() {
+        let pattern = WorktreePattern::parse("~/wt/{branch}").unwrap();
+        let repository = at_host("pc", "/w/api");
+
+        assert_eq!(
+            pattern.resolve(&values(&repository), Some(&at("/home/me"))),
+            Err(PatternError::NoHome)
+        );
+        assert_eq!(
+            pattern
+                .resolve(&values(&repository), Some(&at_host("pc", "/home/me")))
+                .unwrap(),
+            at_host("pc", "/home/me/wt/feat/login-retry")
+        );
+    }
+
+    #[test]
     fn dot_dot_and_dot_are_resolved_lexically() {
+        let repository = at("/code/api");
         let values = PatternValues {
             branch: "x",
-            ..values()
+            ..values(&repository)
         };
         let resolve = |text: &str| {
             WorktreePattern::parse(text)
@@ -323,17 +366,14 @@ mod tests {
                 .resolve(&values, None)
                 .unwrap()
         };
-        assert_eq!(resolve("/a/b/../c/./{branch}"), PathBuf::from("/a/c/x"));
-        assert_eq!(resolve("/../x"), PathBuf::from("/x"));
-        assert_eq!(resolve("/a/../../x"), PathBuf::from("/x"));
+        assert_eq!(resolve("/a/b/../c/./{branch}"), at("/a/c/x"));
+        assert_eq!(resolve("/../x"), at("/x"));
+        assert_eq!(resolve("/a/../../x"), at("/x"));
         let relative = PatternValues {
-            repo_path: Path::new("./api"),
+            repo_path: &at("./api"),
             ..values
         };
         let pattern = WorktreePattern::parse("../../{branch}").unwrap();
-        assert_eq!(
-            pattern.resolve(&relative, None).unwrap(),
-            PathBuf::from("../x")
-        );
+        assert_eq!(pattern.resolve(&relative, None).unwrap(), at("../x"));
     }
 }

@@ -5,8 +5,9 @@
     clippy::indexing_slicing
 )]
 
+use crate::testing::at;
+use std::path::Path;
 use std::path::PathBuf;
-
 use tempfile::TempDir;
 
 use crate::app::App;
@@ -181,7 +182,7 @@ fn pages() -> Pages {
         .app
         .set_project_settings_file(Box::new(port.clone()));
     let dir = project_dir(&["api", "web"]);
-    let project = fixture.open(dir.path());
+    let project = fixture.open(&at(dir.path()));
     Pages {
         fixture,
         port,
@@ -207,7 +208,7 @@ impl Pages {
     /// Opens another project of `repositories`; its id.
     fn open_another(&mut self, repositories: &[&str]) -> ProjectId {
         let dir = project_dir(repositories);
-        let project = self.fixture.open(dir.path());
+        let project = self.fixture.open(&at(dir.path()));
         self.dirs.push(dir);
         project
     }
@@ -432,7 +433,7 @@ fn a_valid_commit_writes_with_the_snapshot_fingerprint() {
     pages.app().open_settings();
     let read = snapshot(&pages.project.clone(), 7, ProjectValues::default());
     pages.answer_read(read);
-    assert_eq!(pages.page().path(), Some(std::path::Path::new(PATH)));
+    assert_eq!(pages.page().path(), Some(Path::new(PATH)));
     assert_eq!(pages.page().values(), Some(&ProjectValues::default()));
 
     pages.set(&api(), SettingField::LinkOpener, "firefox");
@@ -956,7 +957,7 @@ fn nothing_is_editable_in_an_unreadable_file() {
     assert_eq!(pages.page().file_error(), Some(&error));
     assert_eq!(pages.page().values(), None);
     // The user has to fix the file by hand, so the page names it.
-    assert_eq!(pages.page().path(), Some(std::path::Path::new(PATH)));
+    assert_eq!(pages.page().path(), Some(Path::new(PATH)));
     assert_eq!(pages.fixture.app.project_problem(&project), None);
     assert!(!pages.editable(&Scope::Project, ProjectKey::LinkOpener));
     assert!(!pages.editable(&api(), ProjectKey::Notify));

@@ -5,6 +5,7 @@
     clippy::indexing_slicing
 )]
 
+use partitur_core::testing::on_disk;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -132,7 +133,7 @@ fn fixture_in(
         .calls()
         .first()
         .and_then(Call::as_new_session)
-        .map(|(request, session, cwd)| (request, session.clone(), cwd.to_path_buf()))
+        .map(|(request, session, cwd)| (request, session.clone(), cwd.clone()))
         .unwrap();
     let created = BackendEvent::SessionCreated {
         request,
@@ -4858,7 +4859,7 @@ fn a_permission_whose_paths_are_being_checked_cannot_be_allowed_yet() {
                 },
             ],
             name: None,
-            locations: vec![cwd.join("api/main.rs")],
+            locations: vec![on_disk(&cwd).join("api/main.rs")],
             partitur_tool: false,
             command: None,
         };
@@ -5954,7 +5955,7 @@ fn answer_links(fixture: &Fixture, index: usize) -> Vec<String> {
 }
 
 /// The places the files port was asked to resolve, over every request.
-fn resolves(fixture: &Fixture) -> Vec<PathBuf> {
+fn resolves(fixture: &Fixture) -> Vec<MachinePath> {
     fixture
         .files
         .queries()
@@ -5986,8 +5987,8 @@ fn a_path_the_files_port_finds_becomes_a_link_in_the_answer() {
         "edit src/a.rs and src/b.rs now".into(),
     )]);
     let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
-    std::fs::create_dir_all(cwd.join("src")).unwrap();
-    std::fs::write(cwd.join("src/a.rs"), "").unwrap();
+    std::fs::create_dir_all(on_disk(&cwd).join("src")).unwrap();
+    std::fs::write(on_disk(&cwd).join("src/a.rs"), "").unwrap();
     // Forgetting the session's answers asks for its paths anew.
     fixture.state.session.markdown.forget(&fixture.session);
     sync_markdown(&mut fixture.state);
@@ -6004,8 +6005,8 @@ fn a_path_the_files_port_finds_becomes_a_link_in_the_answer() {
 fn paths_stay_text_when_the_files_port_cannot_tell() {
     let mut fixture = fixture([TranscriptRecord::AgentText("edit src/a.rs now".into())]);
     let cwd = fixture.state.app.session_view().unwrap().cwd.clone();
-    std::fs::create_dir_all(cwd.join("src")).unwrap();
-    std::fs::write(cwd.join("src/a.rs"), "").unwrap();
+    std::fs::create_dir_all(on_disk(&cwd).join("src")).unwrap();
+    std::fs::write(on_disk(&cwd).join("src/a.rs"), "").unwrap();
     fixture.state.session.markdown.forget(&fixture.session);
     sync_markdown(&mut fixture.state);
     let checks = vec![(PathBuf::from("src/a.rs"), vec![cwd.join("src/a.rs")])];

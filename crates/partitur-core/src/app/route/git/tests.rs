@@ -1,13 +1,13 @@
 #![allow(clippy::panic)]
 
-use std::path::{Path, PathBuf};
-
 use crate::app::test_support::{fixture, next_git_id};
 use crate::app::{App, AppError};
 use crate::git::{Head, WorktreeInfo};
 use crate::ids::{GitRequestId, RepositoryId};
+use crate::machine_path::MachinePath;
 use crate::project::Repository;
 use crate::session::Workspace;
+use crate::testing::at;
 use crate::testing::repo_info;
 
 /// The id drawn right after `request`.
@@ -18,17 +18,17 @@ fn after(request: GitRequestId) -> GitRequestId {
 /// Queues, through `app`, a changing request in the repository at `repository`: the undo of a
 /// worktree made there for an existing branch. The run is an arbitrary changing work, chosen
 /// only as an example.
-fn run_in(app: &mut App, repository: &Path) -> Result<(), AppError> {
+fn run_in(app: &mut App, repository: &MachinePath) -> Result<(), AppError> {
     let api = Repository {
         id: RepositoryId::try_from("api").unwrap_or_else(|error| panic!("{error}")),
-        path: repository.to_path_buf(),
+        path: repository.clone(),
         name: "api".into(),
         instruction_files: Vec::new(),
         is_root: false,
     };
     let made = Workspace::WorktreeOnExisting {
         branch: "feat/x".into(),
-        path: PathBuf::from("/w/api"),
+        path: at("/w/api"),
     };
     app.undo(&api, &made, &Head::Branch("main".into()))
 }
@@ -36,7 +36,7 @@ fn run_in(app: &mut App, repository: &Path) -> Result<(), AppError> {
 #[test]
 fn a_run_the_port_accepts_keeps_the_repositories_busy_until_its_event() {
     let mut fixture = fixture();
-    let api = PathBuf::from("/p/api");
+    let api = at("/p/api");
 
     let before = next_git_id(&mut fixture.app);
 
@@ -57,7 +57,7 @@ fn a_run_the_port_accepts_keeps_the_repositories_busy_until_its_event() {
 #[test]
 fn a_released_hold_leaves_no_owner() {
     let mut fixture = fixture();
-    let hold = fixture.app.git_hold(vec![PathBuf::from("/p/api")]);
+    let hold = fixture.app.git_hold(vec![at("/p/api")]);
     assert!(!fixture.app.ids.owns_no_git());
 
     fixture.app.release(hold);
@@ -68,7 +68,7 @@ fn a_released_hold_leaves_no_owner() {
 #[test]
 fn an_answered_request_leaves_no_owner() {
     let mut fixture = fixture();
-    let api = PathBuf::from("/p/api");
+    let api = at("/p/api");
     run_in(&mut fixture.app, &api)
         .unwrap_or_else(|error| panic!("expected the port to accept the run: {error}"));
     assert!(!fixture.app.ids.owns_no_git());
@@ -83,11 +83,11 @@ fn an_answered_request_leaves_no_owner() {
 #[test]
 fn an_answer_that_arrives_twice_changes_nothing_the_second_time() {
     let mut fixture = fixture();
-    let api = PathBuf::from("/p/api");
+    let api = at("/p/api");
     // The worktree the undo removes is there, so the first answer is a success.
     let mut info = repo_info(&api, "main", &["main", "feat/x"], &[]);
     info.worktrees.push(WorktreeInfo {
-        path: PathBuf::from("/w/api"),
+        path: at("/w/api"),
         head: Head::Branch("feat/x".into()),
         prunable: false,
     });

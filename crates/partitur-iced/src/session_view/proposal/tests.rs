@@ -5,6 +5,8 @@
     clippy::indexing_slicing
 )]
 
+use partitur_core::testing::at;
+use partitur_core::testing::on_disk;
 use std::path::PathBuf;
 
 use crate::test_support::simulator;
@@ -892,7 +894,7 @@ fn a_value_that_still_equals_the_orchestrators_is_marked() {
         ui.find(widget(&id, part)).unwrap();
     }
     let worktree = fixture.check(&id, 0).worktree.unwrap();
-    let written = crate::home_path::abbreviated(&worktree, std::env::home_dir().as_deref());
+    let written = home_path::abbreviated(&worktree, home_path::home().as_ref());
     assert_eq!(shown(&mut ui, &written), 1);
     assert_eq!(shown(&mut ui, "Fetch origin and start from origin/main"), 1);
     drop(ui);
@@ -914,8 +916,7 @@ fn a_value_that_still_equals_the_orchestrators_is_marked() {
         fixture
             .check(&id, 0)
             .worktree
-            .unwrap()
-            .ends_with("api-wt/feat/y")
+            .is_some_and(|worktree| on_disk(&worktree).ends_with("api-wt/feat/y"))
     );
 
     apply(
@@ -1023,7 +1024,7 @@ fn a_worktree_folder_that_exists_shows_once_the_files_port_says_so() {
     let id = fixture.propose();
     fixture.settle();
     let folder = fixture.check(&id, 0).worktree.unwrap();
-    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(on_disk(&folder)).unwrap();
     // A change to the card asks about the folder again.
     apply(
         &mut fixture.state,
@@ -1130,12 +1131,12 @@ fn approving_sends_each_childs_branch_choice() {
     fixture.settle();
 
     assert_eq!(fixture.state.error, None);
-    let cwds: Vec<PathBuf> = fixture.backend.calls()[before..]
+    let cwds: Vec<MachinePath> = fixture.backend.calls()[before..]
         .iter()
         .filter_map(Call::as_new_session)
         .map(|(_, _, cwd)| cwd.to_owned())
         .collect();
-    assert_eq!(cwds, [worktree, fixture.root.join("web")]);
+    assert_eq!(cwds, [worktree, at(fixture.root.join("web"))]);
     let model = fixture.state.app.session_view().unwrap();
     let approved = model
         .entries
@@ -1222,7 +1223,7 @@ fn unreadable_repositories_settle_until_the_user_edits_the_card() {
         for name in ["api", "web"] {
             fixture
                 .git
-                .fail_next(GitOp::Inspect, &fixture.root.join(name));
+                .fail_next(GitOp::Inspect, fixture.root.join(name));
         }
     }
     let before = fixture.git.calls().len();
@@ -1339,7 +1340,7 @@ fn a_failed_approval_keeps_the_card_with_the_error() {
     // The worktree in `api` is made, the one in `web` fails, so the first is undone.
     fixture
         .git
-        .fail_next(GitOp::AddWorktree, &fixture.root.join("web"));
+        .fail_next(GitOp::AddWorktree, fixture.root.join("web"));
     let before = fixture.new_sessions();
 
     fixture.click_text("Approve split");
@@ -1560,8 +1561,12 @@ fn a_child_switches_to_an_existing_branch() {
     // Only the folder still equals the orchestrator's; the branch picked is never marked.
     assert_eq!(fixture.branch_marks(&id), 1);
     let worktree = check.worktree.unwrap();
-    assert!(worktree.ends_with("api-wt/dev"), "{}", worktree.display());
-    let written = crate::home_path::abbreviated(&worktree, std::env::home_dir().as_deref());
+    assert!(
+        on_disk(&worktree).ends_with("api-wt/dev"),
+        "{}",
+        worktree.display()
+    );
+    let written = home_path::abbreviated(&worktree, home_path::home().as_ref());
     assert_eq!(fixture.count(&written), 1);
 
     // The row names the existing branch.
@@ -1649,7 +1654,7 @@ fn two_children_share_a_worktree_and_say_so() {
     std::fs::create_dir_all(&tree).unwrap();
     let mut info = repo_info(&api, "main", &["dev", "main"], &["origin/main"]);
     info.worktrees.push(WorktreeInfo {
-        path: tree.clone(),
+        path: at(tree.clone()),
         head: Head::Branch("dev".into()),
         prunable: false,
     });
@@ -1681,7 +1686,7 @@ fn two_children_share_a_worktree_and_say_so() {
     assert_eq!(fixture.check(&id, 2).note.as_deref(), Some(second));
     assert_eq!(fixture.check(&id, 0).problem, None);
     assert_eq!(fixture.check(&id, 2).problem, None);
-    assert_eq!(fixture.check(&id, 0).worktree.as_ref(), Some(&tree));
+    assert_eq!(fixture.check(&id, 0).worktree.as_ref(), Some(&at(&tree)));
     // Each row notes the other.
     assert_eq!(fixture.count(first), 1);
     assert_eq!(fixture.count(second), 1);
@@ -2511,7 +2516,7 @@ fn picking_a_childs_settings_reads_no_repository_again() {
     let mut fixture = worktree_fixture();
     fixture
         .git
-        .fail_next(GitOp::Inspect, &fixture.root.join("api"));
+        .fail_next(GitOp::Inspect, fixture.root.join("api"));
     let id = fixture.propose();
     fixture.settle();
     assert!(fixture.check(&id, 0).problem.is_some());
@@ -2917,7 +2922,7 @@ fn a_settled_suggestion_asks_for_its_efforts() {
 
 impl Fixture {
     /// The folder of the last session started on any backend.
-    fn last_folder(&self) -> PathBuf {
+    fn last_folder(&self) -> MachinePath {
         self.backend
             .calls()
             .iter()
@@ -2933,7 +2938,7 @@ impl Fixture {
 /// The folder the probe starts in when the orchestrator's card has an `api` row and a second
 /// orchestrator's card a `web` row, both on `claude`, once the model lists they started from
 /// expired; with the second orchestrator shown when `second`, else the first.
-fn probe_folder_showing(second: bool) -> PathBuf {
+fn probe_folder_showing(second: bool) -> MachinePath {
     let mut fixture = fixture();
     let effort = partitur_core::ConfigOption {
         id: partitur_core::ConfigId::new("effort"),
@@ -2984,7 +2989,7 @@ fn probe_folder_showing(second: bool) -> PathBuf {
 fn the_shown_sessions_cards_pick_the_probes_folder() {
     // Each fixture holds its drafts in a map of its own, so several cover their orders.
     for _ in 0..4 {
-        assert!(probe_folder_showing(false).ends_with("api"));
-        assert!(probe_folder_showing(true).ends_with("web"));
+        assert!(on_disk(&probe_folder_showing(false)).ends_with("api"));
+        assert!(on_disk(&probe_folder_showing(true)).ends_with("web"));
     }
 }

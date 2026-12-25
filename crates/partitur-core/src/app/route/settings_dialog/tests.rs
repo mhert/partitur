@@ -5,8 +5,10 @@
     clippy::indexing_slicing
 )]
 
+use crate::testing::at;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::path::PathBuf;
 
 use crate::app::App;
 use crate::app::settings_dialog::{
@@ -835,7 +837,7 @@ fn a_draft_a_pending_write_already_carries_is_not_written_twice() {
 fn a_written_snapshot_updates_global_backends_and_default() {
     let dir = crate::app::test_support::project_dir(&[]);
     let mut dialog = dialog();
-    let project = dialog.fixture.open(dir.path());
+    let project = dialog.fixture.open(&at(dir.path()));
     let session = dialog.app().new_session(project, Scope::Project).unwrap();
     let updates = RecordingUpdates::new();
     dialog
@@ -871,7 +873,7 @@ fn a_written_snapshot_updates_global_backends_and_default() {
 fn a_changed_global_file_rewrites_the_tool_notes() {
     let dir = crate::app::test_support::project_dir(&[]);
     let mut dialog = dialog();
-    let project = dialog.fixture.open(dir.path());
+    let project = dialog.fixture.open(&at(dir.path()));
     let session = dialog.app().new_session(project, Scope::Project).unwrap();
     dialog.open_on(snapshot(1, values()));
     let notes = crate::ToolNotes::default();
@@ -1485,7 +1487,7 @@ fn projects_naming_a_backend_are_listed() {
     let projects: Vec<_> = dirs
         .iter()
         .take(3)
-        .map(|dir| crate::testing::discovered(dir.path()))
+        .map(|dir| crate::testing::discovered(&at(dir.path())))
         .collect();
     let store = MemoryStore::new();
     store.save_projects(&projects).unwrap();
@@ -1504,7 +1506,7 @@ fn projects_naming_a_backend_are_listed() {
     let mut dialog = dialog_on(fixture_with(store.clone()));
     // A project whose settings cannot be read names nothing.
     store.fail_next_settings_load();
-    dialog.fixture.open(dirs[3].path());
+    dialog.fixture.open(&at(dirs[3].path()));
     let names = |id: &str| dialog.fixture.app.projects_naming(&backend_id(id));
 
     assert_eq!(
@@ -1895,11 +1897,11 @@ fn a_new_backend_edited_on_while_written_stays_one_backend() {
 #[test]
 fn a_running_session_keeps_its_backend_after_a_rename() {
     let dir = crate::app::test_support::project_dir(&[]);
-    let project = crate::testing::discovered(dir.path());
+    let project = crate::testing::discovered(&at(dir.path()));
     let stored = crate::app::test_support::stored_session(&project, "old", 1);
     let store = crate::app::test_support::store_with(&project, std::slice::from_ref(&stored));
     let mut dialog = dialog_on(fixture_with(store));
-    let opened = dialog.fixture.open(dir.path());
+    let opened = dialog.fixture.open(&at(dir.path()));
     let running =
         crate::app::test_support::attached_session(&mut dialog.fixture, &opened, Scope::Project);
     dialog

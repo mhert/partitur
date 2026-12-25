@@ -56,7 +56,6 @@
 //! there.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use self::sheet::{
     Line, Offer, Removal, Removing, Sheet, hold_back, line_queries, plan, removal_queries,
@@ -71,6 +70,7 @@ use super::workspace::Undo;
 use crate::files::{FilesAnswer, FilesError, FilesQuery, FilesRequestId};
 use crate::git::{GitAnswer, GitError, GitStep};
 use crate::ids::{GitRequestId, ProjectId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::project::Repository;
 use crate::view_model::CleanupView;
 
@@ -125,7 +125,7 @@ pub(super) struct RemovalAsk {
     /// The repository's name.
     pub(super) repository: String,
     /// What it keeps busy.
-    pub(super) held: Vec<PathBuf>,
+    pub(super) held: Vec<MachinePath>,
 }
 
 /// What a delete comes to: what was kept, in line order, and the fresh readings to ask, one
@@ -285,7 +285,7 @@ impl Workspaces {
     /// their resolution, under a new id the sheet waits for too.
     pub(super) fn open_accepted(&mut self, ask: &GitAsk, ids: &mut Ids) -> Option<FilesAsk> {
         let sheet = self.waiting_for(ask.request)?;
-        let worktrees: Vec<PathBuf> = sheet
+        let worktrees: Vec<MachinePath> = sheet
             .lines
             .iter()
             .filter_map(|line| line.worktree.clone())
@@ -357,7 +357,7 @@ impl Workspaces {
     pub(super) fn view(
         &self,
         session: &SessionId,
-        busy: &dyn Fn(&Path) -> bool,
+        busy: &dyn Fn(&MachinePath) -> bool,
     ) -> Vec<CleanupView> {
         let Some(sheet) = self.sheets.get(session) else {
             return Vec::new();
@@ -407,7 +407,7 @@ impl Workspaces {
         project: &ProjectId,
         confirmed: Confirmed,
         sessions: &Sessions,
-        busy: &dyn Fn(&Path) -> bool,
+        busy: &dyn Fn(&MachinePath) -> bool,
         ids: &mut Ids,
     ) -> Removals {
         let mut kept = Vec::new();

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use super::ClaudeSession;
 use crate::history_marks::HistoryMarks;
 use crate::ids::{BackendId, BackendSessionId, ProjectId, SessionId};
+use crate::machine_path::MachinePath;
 use crate::project::Project;
 use crate::review::ReviewMode;
 use crate::session::{
@@ -160,7 +161,7 @@ pub fn new_project_roots(
             fact.exists
                 .then(|| fact.main_checkout.clone().unwrap_or_else(|| folder.clone()))
         })
-        .filter(|root| projects.iter().all(|p| p.root != *root))
+        .filter(|root| projects.iter().all(|p| p.root != MachinePath::local(root)))
         .collect();
     roots.into_iter().collect()
 }
@@ -175,11 +176,11 @@ pub fn place(
 ) -> Option<Placement> {
     let folder = &c.session.cwd;
     let fact = facts.get(folder).cloned().unwrap_or_default();
-    let mapped = if fact.exists {
+    let mapped = MachinePath::local(if fact.exists {
         main_checkout_path(folder, &fact)
     } else {
         folder.clone()
-    };
+    });
     let (project, scope, repo_path) = projects
         .iter()
         .find(|p| p.root == mapped)
@@ -189,7 +190,7 @@ pub fn place(
                 .iter()
                 .flat_map(|p| p.repositories.iter().map(move |r| (p, r)))
                 .filter(|(_, r)| mapped.starts_with(&r.path))
-                .max_by_key(|(_, r)| r.path.components().count())
+                .max_by_key(|(_, r)| r.path.as_path().components().count())
                 .map(|(p, r)| (p, Scope::Repository(r.id.clone()), Some(&r.path)))
         })?;
     let linked = fact.exists
@@ -198,7 +199,7 @@ pub fn place(
         && fact.git_top != fact.main_checkout;
     let gone_worktree = !fact.exists
         && repo_path.is_some_and(|repo| {
-            folder.strip_prefix(repo).is_ok_and(|below| {
+            folder.strip_prefix(repo.as_path()).is_ok_and(|below| {
                 below
                     .components()
                     .any(|part| is_worktrees(part.as_os_str()))
@@ -207,7 +208,7 @@ pub fn place(
     let workspace = if linked || gone_worktree {
         Workspace::ExistingWorktree {
             branch: c.session.branch.clone().unwrap_or_default(),
-            path: folder.clone(),
+            path: MachinePath::local(folder),
         }
     } else {
         Workspace::CheckedOut
@@ -252,7 +253,7 @@ pub fn imported_session(c: &Candidate, placement: &Placement) -> Session {
         id: SessionId::new(),
         project: placement.project.clone(),
         scope: placement.scope.clone(),
-        cwd: s.cwd.clone(),
+        cwd: MachinePath::local(&s.cwd),
         title,
         backend_session: Some(s.id.clone()),
         backend: c.backend.clone(),
@@ -294,12 +295,13 @@ mod tests {
     use super::*;
     use crate::ids::RepositoryId;
     use crate::project::Repository;
+    use crate::testing::at;
 
     fn repo(path: &str, is_root: bool) -> Repository {
         let name = path.rsplit('/').next().unwrap().to_owned();
         Repository {
             id: RepositoryId::try_from(name.as_str()).unwrap(),
-            path: path.into(),
+            path: at(path),
             name,
             instruction_files: vec![],
             is_root,
@@ -309,7 +311,7 @@ mod tests {
     fn project(root: &str, repos: &[&str]) -> Project {
         Project {
             id: ProjectId::new(),
-            root: root.into(),
+            root: at(root),
             name: root.rsplit('/').next().unwrap().to_owned(),
             repositories: repos.iter().map(|r| repo(r, *r == root)).collect(),
             instruction_files: vec![],
@@ -379,7 +381,7 @@ mod tests {
     fn existing_worktree(branch: &str, path: &str) -> Workspace {
         Workspace::ExistingWorktree {
             branch: branch.into(),
-            path: path.into(),
+            path: at(path),
         }
     }
 
@@ -833,7 +835,7 @@ mod tests {
         assert_eq!(s.project, p.project);
         assert_eq!(s.scope, p.scope);
         assert_eq!(s.workspace, p.workspace);
-        assert_eq!(s.cwd, PathBuf::from("/w/iqip/iqip-api"));
+        assert_eq!(s.cwd, at("/w/iqip/iqip-api"));
         assert_eq!(s.backend_session, Some(BackendSessionId::new("sid")));
         assert_eq!(s.backend, BackendId::trusted("claude"));
         assert_eq!(s.skill.as_deref(), Some("/brainstorming"));

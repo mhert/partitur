@@ -4,7 +4,7 @@
 //! once. Outcomes arrive later as [`BackendEvent`] values on a channel owned by the backend
 //! crate, so the core never sees a future.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -16,6 +16,7 @@ use crate::ids::{
     BackendId, BackendSessionId, ConfigId, ConfigValueId, PermissionId, PermissionOptionId,
     RepositoryId, RequestId, SessionId, ToolCallId,
 };
+use crate::machine_path::{MachinePath, WrongMachine};
 use crate::proposal_settings::Suggested;
 use crate::question::Question;
 use crate::session::{BranchMode, TitleSource};
@@ -617,6 +618,9 @@ pub enum BackendError {
     /// The backend is not running or cannot be reached.
     #[error("backend unavailable: {0}")]
     Unavailable(String),
+    /// The session's folder is on another machine than the backend runs agents on.
+    #[error(transparent)]
+    WrongMachine(#[from] WrongMachine),
     /// The command names a session the backend does not know.
     #[error("unknown session {0}")]
     UnknownSession(SessionId),
@@ -661,7 +665,7 @@ pub trait Backend: Send {
         request: RequestId,
         session: SessionId,
         backend: &BackendId,
-        cwd: &Path,
+        cwd: &MachinePath,
         setup: SessionSetup,
     ) -> Result<(), BackendError>;
 
@@ -677,7 +681,7 @@ pub trait Backend: Send {
         session: SessionId,
         backend: &BackendId,
         backend_session: &BackendSessionId,
-        cwd: &Path,
+        cwd: &MachinePath,
         setup: SessionSetup,
     ) -> Result<(), BackendError>;
 
@@ -740,6 +744,7 @@ mod tests {
         clippy::indexing_slicing
     )]
 
+    use crate::testing::at;
     use std::sync::{Arc, Mutex};
 
     use super::*;
@@ -781,7 +786,7 @@ mod tests {
             _: RequestId,
             _: SessionId,
             _: &BackendId,
-            _: &Path,
+            _: &MachinePath,
             _: SessionSetup,
         ) -> Result<(), BackendError> {
             self.log("new_session");
@@ -794,7 +799,7 @@ mod tests {
             _: SessionId,
             _: &BackendId,
             _: &BackendSessionId,
-            _: &Path,
+            _: &MachinePath,
             _: SessionSetup,
         ) -> Result<(), BackendError> {
             self.log("load_session");
@@ -867,7 +872,7 @@ mod tests {
         let backend: Box<dyn Backend> = Box::new(Arc::clone(&recorder));
         std::thread::spawn(move || {
             let session = SessionId::new();
-            let cwd = Path::new("/work");
+            let cwd = &at("/work");
             let claude = BackendId::try_from("claude").unwrap();
             backend
                 .new_session(

@@ -49,12 +49,12 @@
 //! needs no git step.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use crate::git::{
     GitAnswer, GitError, GitQuery, GitStep, Head, RepoInfo, WorktreeInfo, is_valid_branch_name,
 };
 use crate::ids::{GitRequestId, RepositoryId};
+use crate::machine_path::MachinePath;
 use crate::orchestrator::orchestrated_repositories;
 use crate::project::{Project, Repository};
 use crate::session::{BranchChoice, BranchKind, BranchMode, Folder, Scope, Session, Workspace};
@@ -112,25 +112,25 @@ pub(super) enum Make {
         /// The remote fetched first, `None` when nothing is fetched.
         fetch: Option<String>,
         /// Where the worktree goes.
-        path: PathBuf,
+        path: MachinePath,
     },
     /// A switch of the main checkout to the existing branch.
     SwitchTo,
     /// A new worktree on the existing branch.
     AddWorktree {
         /// Where the worktree goes.
-        path: PathBuf,
+        path: MachinePath,
     },
     /// The worktree the existing branch is checked out in already, used as it is.
     Reuse {
         /// Where the worktree is.
-        path: PathBuf,
+        path: MachinePath,
     },
 }
 
 impl Make {
     /// Where the worktree this makes goes, `None` when it makes none.
-    pub(super) fn new_worktree(&self) -> Option<&Path> {
+    pub(super) fn new_worktree(&self) -> Option<&MachinePath> {
         match self {
             Self::NewWorktree { path, .. } | Self::AddWorktree { path } => Some(path),
             Self::NewBranch { .. } | Self::SwitchTo | Self::Reuse { .. } => None,
@@ -268,8 +268,8 @@ pub(super) fn workspace_of(planned: &Planned) -> Workspace {
 /// `[RestoreHead(before), DeleteBranch]`. A switch to an existing branch is undone with
 /// `[RestoreHead(before)]` and a new worktree on an existing branch with `[RemoveWorktree]`,
 /// leaving the branch. A checked-out workspace or a reused worktree made nothing to undo.
-fn undo_steps(repository: &Path, workspace: &Workspace, before: &Head) -> Vec<GitStep> {
-    let repository = repository.to_path_buf();
+fn undo_steps(repository: &MachinePath, workspace: &Workspace, before: &Head) -> Vec<GitStep> {
+    let repository = repository.clone();
     let undo = match workspace {
         Workspace::CheckedOut | Workspace::ExistingWorktree { .. } => return Vec::new(),
         Workspace::Worktree { path, .. } | Workspace::WorktreeOnExisting { path, .. } => {
@@ -607,7 +607,10 @@ fn picked(view: &BranchView) -> Option<&ExistingOption> {
 }
 
 /// The live sessions, those not archived, that work in `folder`.
-fn users<'a>(sessions: &'a [Session], folder: &'a Path) -> impl Iterator<Item = &'a Session> {
+fn users<'a>(
+    sessions: &'a [Session],
+    folder: &'a MachinePath,
+) -> impl Iterator<Item = &'a Session> {
     sessions
         .iter()
         .filter(move |session| session.archived.is_none() && works_in(session, folder))
@@ -615,18 +618,21 @@ fn users<'a>(sessions: &'a [Session], folder: &'a Path) -> impl Iterator<Item = 
 
 /// Whether `session` works in `folder`, by its own folder or the one git resolved it to, as
 /// cleanup counts it.
-fn works_in(session: &Session, folder: &Path) -> bool {
-    session.cwd == folder || session.resolved_cwd.as_deref() == Some(folder)
+fn works_in(session: &Session, folder: &MachinePath) -> bool {
+    session.cwd == *folder || session.resolved_cwd.as_ref() == Some(folder)
 }
 
 /// The note's end naming the sessions that work in `folder` too, archived ones included, since
 /// restoring them must find their folder, as [`also_used_by`] names them.
-fn sharing(sessions: &[Session], folder: &Path) -> String {
+fn sharing(sessions: &[Session], folder: &MachinePath) -> String {
     also_used_by(titles_in(sessions, folder))
 }
 
 /// The titles of the `sessions` that work in `folder`, archived ones included.
-fn titles_in<'a>(sessions: &'a [Session], folder: &'a Path) -> impl Iterator<Item = &'a str> {
+fn titles_in<'a>(
+    sessions: &'a [Session],
+    folder: &'a MachinePath,
+) -> impl Iterator<Item = &'a str> {
     sessions
         .iter()
         .filter(move |session| works_in(session, folder))
@@ -726,9 +732,9 @@ pub(super) struct Context<'a> {
     /// The global settings layer and home folder.
     pub(super) global: &'a GlobalSettings,
     /// Whether a changing git request is in flight for a repository.
-    pub(super) busy: &'a dyn Fn(&Path) -> bool,
+    pub(super) busy: &'a dyn Fn(&MachinePath) -> bool,
     /// Whether a folder a worktree would go to is known to exist.
-    pub(super) exists: &'a dyn Fn(&Path) -> bool,
+    pub(super) exists: &'a dyn Fn(&MachinePath) -> bool,
 }
 
 impl Branching {
@@ -1044,7 +1050,7 @@ impl Branching {
         view: &BranchView,
         repository: &Repository,
         global: &GlobalSettings,
-    ) -> Result<Option<PathBuf>, String> {
+    ) -> Result<Option<MachinePath>, String> {
         let branch = match view.mode {
             BranchMode::Worktree => view.branch.trim(),
             BranchMode::ExistingWorktree => {
@@ -1078,7 +1084,7 @@ impl Branching {
                     mode: view.mode,
                     name,
                     base: view.base.as_deref(),
-                    worktree: view.worktree.as_deref(),
+                    worktree: view.worktree.as_ref(),
                     existing: view.existing.as_deref(),
                 };
                 repository_blocker(repository, state, &wanted, context)
@@ -1096,7 +1102,7 @@ impl Branching {
 /// `None` for a new branch in a worktree.
 fn mode_note(view: &BranchView, repository: &Repository, sessions: &[Session]) -> Option<String> {
     let repo = &repository.name;
-    let shared = |folder: &Path| sharing(sessions, folder);
+    let shared = |folder: &MachinePath| sharing(sessions, folder);
     match view.mode {
         BranchMode::CheckedOut => Some(as_is_note(repository, &shared)),
         BranchMode::NewBranch => Some(format!("switches {repo} itself to the new branch")),
@@ -1109,7 +1115,7 @@ fn mode_note(view: &BranchView, repository: &Repository, sessions: &[Session]) -
 
 /// `works in <repo> as it is now`, for `repository`'s main checkout, ended with what `shared`
 /// says about the others working there.
-fn as_is_note(repository: &Repository, shared: &dyn Fn(&Path) -> String) -> String {
+fn as_is_note(repository: &Repository, shared: &dyn Fn(&MachinePath) -> String) -> String {
     format!(
         "works in {} as it is now{}",
         repository.name,
@@ -1126,7 +1132,7 @@ fn existing_note(
     mode: BranchMode,
     option: Option<&ExistingOption>,
     repository: &Repository,
-    shared: &dyn Fn(&Path) -> String,
+    shared: &dyn Fn(&MachinePath) -> String,
 ) -> Option<String> {
     let repo = &repository.name;
     let option = option.filter(|option| !option.gone)?;
@@ -1158,7 +1164,7 @@ pub(super) fn worktree_at(
     project: &Project,
     repository: &Repository,
     branch: &str,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<Option<MachinePath>, String> {
     if branch.is_empty() {
         return Ok(None);
     }
@@ -1170,7 +1176,7 @@ pub(super) fn worktree_at(
     };
     settings
         .worktree_path(&global.layer, &repository.id)
-        .resolve(&values, global.home.as_deref())
+        .resolve(&values, global.home.as_ref())
         .map(Some)
         .map_err(|error| error.to_string())
 }
@@ -1184,7 +1190,7 @@ struct Wanted<'a> {
     /// The branch it starts from, `None` when there is none.
     base: Option<&'a str>,
     /// Where the worktree goes, `None` in the main checkout or without a name.
-    worktree: Option<&'a Path>,
+    worktree: Option<&'a MachinePath>,
     /// The existing branch picked, `None` when none is.
     existing: Option<&'a str>,
 }
@@ -1339,15 +1345,15 @@ pub(super) struct CheckedChild {
 struct Place {
     /// Its folder: the main checkout, or its worktree once that has a name; `None` when the
     /// project has no such repository.
-    folder: Option<PathBuf>,
+    folder: Option<MachinePath>,
     /// Whether the folder is a worktree the approval makes.
     made: bool,
 }
 
 impl Place {
     /// The worktree the approval makes for the child, `None` when it makes none.
-    fn new_worktree(&self) -> Option<&Path> {
-        self.folder.as_deref().filter(|_| self.made)
+    fn new_worktree(&self) -> Option<&MachinePath> {
+        self.folder.as_ref().filter(|_| self.made)
     }
 }
 
@@ -1362,10 +1368,10 @@ pub(super) fn check_children(
     project: &Project,
     settings: &ProjectSettings,
     children: &[SplitChild<'_>],
-    reads: &HashMap<PathBuf, RepoState>,
+    reads: &HashMap<MachinePath, RepoState>,
     context: &Context<'_>,
 ) -> Vec<CheckedChild> {
-    let resolved: Vec<(Result<Option<PathBuf>, String>, bool)> = children
+    let resolved: Vec<(Result<Option<MachinePath>, String>, bool)> = children
         .iter()
         .map(|child| child_worktree(project, settings, reads, context.global, child))
         .collect();
@@ -1408,10 +1414,10 @@ pub(super) fn check_children(
 fn child_worktree(
     project: &Project,
     settings: &ProjectSettings,
-    reads: &HashMap<PathBuf, RepoState>,
+    reads: &HashMap<MachinePath, RepoState>,
     global: &GlobalSettings,
     child: &SplitChild<'_>,
-) -> (Result<Option<PathBuf>, String>, bool) {
+) -> (Result<Option<MachinePath>, String>, bool) {
     let Some(repository) = child.repository else {
         return (Ok(None), false);
     };
@@ -1441,7 +1447,7 @@ struct Split<'a> {
     children: &'a [SplitChild<'a>],
     /// Where each child works.
     places: &'a [Place],
-    reads: &'a HashMap<PathBuf, RepoState>,
+    reads: &'a HashMap<MachinePath, RepoState>,
     context: &'a Context<'a>,
 }
 
@@ -1451,13 +1457,13 @@ impl Split<'_> {
         &self,
         index: usize,
         child: &SplitChild<'_>,
-        worktree: Option<&PathBuf>,
+        worktree: Option<&MachinePath>,
     ) -> CheckedChild {
         let Some(repository) = child.repository else {
             return refused(format!("unknown repository \"{}\"", child.id));
         };
         if child.choice.mode == BranchMode::CheckedOut {
-            let shared = |folder: &Path| self.sharing(index, folder);
+            let shared = |folder: &MachinePath| self.sharing(index, folder);
             return CheckedChild {
                 check: ChildCheck {
                     note: Some(as_is_note(repository, &shared)),
@@ -1496,7 +1502,7 @@ impl Split<'_> {
             mode: choice.mode,
             name: choice.branch.trim(),
             base,
-            worktree: worktree.map(PathBuf::as_path),
+            worktree,
             existing: choice.existing.as_deref(),
         };
         let option = wanted
@@ -1528,7 +1534,7 @@ impl Split<'_> {
             make,
             before: before.clone(),
         });
-        let shared = |folder: &Path| self.sharing(index, folder);
+        let shared = |folder: &MachinePath| self.sharing(index, folder);
         CheckedChild {
             check: ChildCheck {
                 loading: false,
@@ -1548,15 +1554,13 @@ impl Split<'_> {
 
     /// The note's end naming the other children of the split that work in `folder`, then the
     /// sessions that do, as [`sharing`] names them; the child at `index` is not named.
-    fn sharing(&self, index: usize, folder: &Path) -> String {
+    fn sharing(&self, index: usize, folder: &MachinePath) -> String {
         let children = self
             .children
             .iter()
             .zip(self.places)
             .enumerate()
-            .filter(|(other, (_, place))| {
-                *other != index && place.folder.as_deref() == Some(folder)
-            })
+            .filter(|(other, (_, place))| *other != index && place.folder.as_ref() == Some(folder))
             .map(|(_, (other, _))| other.title.as_str());
         also_used_by(children.chain(titles_in(self.context.sessions, folder)))
     }
@@ -1611,7 +1615,7 @@ impl Split<'_> {
                         && other.choice.mode == BranchMode::ExistingWorktree
                         && other.choice.existing.as_deref() == Some(name)
                 })
-                .find_map(|(other, _)| self.places.get(other)?.folder.as_deref())
+                .find_map(|(other, _)| self.places.get(other)?.folder.as_ref())
         {
             return Some(format!(
                 "{name} is checked out in {} — pick Worktree",
@@ -1634,7 +1638,7 @@ fn child_make(
     choice: &BranchChoice,
     base: Option<&str>,
     fetch_remote: Option<&str>,
-    worktree: Option<&PathBuf>,
+    worktree: Option<&MachinePath>,
     switches: bool,
     option: Option<&ExistingOption>,
 ) -> Option<Make> {

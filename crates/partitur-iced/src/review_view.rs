@@ -1734,7 +1734,7 @@ mod tests {
         apply(&mut fixture.state, [Message::SelectTab(Tab::Review)]);
         fixture.git.fail_next(
             partitur_core::testing::GitOp::Log,
-            &fixture.child_folder.clone(),
+            fixture.child_folder.clone(),
         );
         let _task = settle_git(&mut fixture.state, &fixture.git);
         assert!(matches!(

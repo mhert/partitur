@@ -22,6 +22,7 @@
 //! cargo run --release -p partitur-iced --example transcript_bench
 //! ```
 
+use partitur_core::testing::at;
 use std::borrow::Cow;
 use std::error::Error;
 use std::fs;
@@ -317,7 +318,7 @@ fn model<'a>(id: &SessionId, transcript: &'a Transcript) -> SessionViewModel<'a>
         review: partitur_core::ReviewMode::None,
         backends,
         backend,
-        cwd: PathBuf::from("/work"),
+        cwd: at("/work"),
         archived: None,
         child_defaults: None,
         siblings: None,
