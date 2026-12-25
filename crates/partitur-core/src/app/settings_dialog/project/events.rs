@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use super::{NOT_EDITABLE, configured_for, edit_allowed};
+use super::{backends_known, edit_refusal};
 use crate::app::ids::Ids;
 use crate::app::settings::Settings;
 use crate::app::settings_dialog::{ConfigEffect, NOT_SAVED, SettingField, SettingsEditor};
@@ -62,7 +62,8 @@ impl SettingsEditor {
     /// The write of the next waiting edit of `project`'s page, when it can go out, with the
     /// next config id. An edit the file as the page has it no longer lets be made, as it
     /// waited across a read or a write that found the file broken, is dropped with the page's
-    /// failure saying so.
+    /// failure saying so, and so is a change of the rules whose project's host was lost while
+    /// it waited.
     pub(in crate::app::settings_dialog) fn pump_project(
         &mut self,
         project: &ProjectId,
@@ -77,21 +78,22 @@ impl SettingsEditor {
         else {
             return Vec::new();
         };
-        let configured = configured_for(projects, settings, project);
+        let known = backends_known(projects, settings, project);
         let fingerprint = page.snapshot.as_ref().map(|snapshot| snapshot.fingerprint);
         while let Some((waiting, fingerprint)) = page.writes.next(fingerprint) {
-            if edit_allowed(projects, configured, project, page, &waiting.edit) {
-                let request = ids.config();
-                let edit = waiting.edit.clone();
-                page.writes.sent(request, waiting);
-                return vec![ConfigEffect::WriteProject {
-                    request,
-                    project: project.clone(),
-                    edit,
-                    fingerprint,
-                }];
+            if let Some(reason) = edit_refusal(projects, &known, project, page, &waiting.edit) {
+                page.failure = Some(format!("{reason}{NOT_SAVED}"));
+                continue;
             }
-            page.failure = Some(format!("{NOT_EDITABLE}{NOT_SAVED}"));
+            let request = ids.config();
+            let edit = waiting.edit.clone();
+            page.writes.sent(request, waiting);
+            return vec![ConfigEffect::WriteProject {
+                request,
+                project: project.clone(),
+                edit,
+                fingerprint,
+            }];
         }
         Vec::new()
     }

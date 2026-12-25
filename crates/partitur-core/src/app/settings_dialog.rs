@@ -56,7 +56,8 @@ mod writes;
 pub use backends::{BackendDraft, BackendPart};
 pub use project::{Fallback, FallbackFrom, NotifyChoice, ProjectPage, SettingsGroup};
 pub(super) use project::{
-    configured_for, default_text, editable_in, machine_in, notify_choice, problem_in, text_of,
+    backends_known, configured_for, default_text, editable_in, machine_in, notify_choice,
+    problem_in, text_of,
 };
 pub use rules::{BackendRow, ModelBlock, ModelRow, Shift};
 pub(super) use rules::{backend_key, entries_of, model_rows, unconfigured_blocks};

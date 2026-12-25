@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use tempfile::TempDir;
 
 use crate::app::ChildChoice;
-use crate::app::settings_dialog::{BackendRow, ModelBlock, ModelRow, Shift};
+use crate::app::settings_dialog::{BackendRow, ModelBlock, ModelRow, SettingField, Shift};
 use crate::app::test_support::{
     Fixture, attached_session, backend_id, choice, closed, connect_pc, fixture_on, lose_pc, on_pc,
     project_dir, proposal_id, proposal_settings, proposed, remote_project, repository, send,
@@ -271,6 +271,40 @@ impl Page {
         self.fixture
             .app
             .apply_project_settings_event(ProjectSettingsEvent::Written { request, snapshot });
+    }
+
+    /// Chooses the project's own events instead of the inherited ones.
+    fn choose_notify(&mut self) {
+        let project = self.project.clone();
+        self.fixture
+            .app
+            .set_project_notify_inherited(&project, &Scope::Project, false);
+    }
+
+    /// Answers the last write, one of the events, with a file whose rules are still the ones
+    /// the page was opened on: `work` alone.
+    fn answer_notify_write(&mut self) {
+        let request = self
+            .port
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|call| match call {
+                ProjectSettingsCall::Write(request, ..) => Some(request),
+                ProjectSettingsCall::Read(..) => None,
+            })
+            .unwrap();
+        let snapshot = snapshot(&self.project, 2, Some(list(&["work"])), None);
+        self.fixture
+            .app
+            .apply_project_settings_event(ProjectSettingsEvent::Written { request, snapshot });
+    }
+
+    /// Opens the dialog again and answers its read of the project with `snapshot`.
+    fn read_again(&mut self, snapshot: ProjectSnapshot) {
+        self.fixture.app.close_settings();
+        self.fixture.app.open_settings();
+        self.answer_read(snapshot);
     }
 
     /// Makes the `work` backend report the models `choices`, as `(id, name)`.
@@ -1293,9 +1327,12 @@ fn a_changed_config_file_leaves_a_remote_projects_page() {
     );
 }
 
+/// What a page says about a change of its rules while its host `pc` is not connected.
+const PC_NOT_CONNECTED: &str = "pc is not connected — not saved";
+
 #[test]
-fn a_page_of_a_host_that_is_not_connected_has_no_configured_backend() {
-    let mut page = opened_on_pc(Some(&["work"]), None);
+fn a_page_of_a_host_that_is_not_connected_has_no_configured_backend_and_no_problem() {
+    let mut page = opened_on_pc(Some(&["work"]), Some(&["work/opus"]));
 
     lose_pc(&mut page.fixture.app);
 
@@ -1306,5 +1343,136 @@ fn a_page_of_a_host_that_is_not_connected_has_no_configured_backend() {
             ..checked("work", "work")
         }]
     );
-    assert!(page.blocks().is_empty());
+    assert_eq!(page.problem(), None);
+    for key in [
+        ProjectKey::LinkOpener,
+        ProjectKey::Notify,
+        ProjectKey::Backends,
+        ProjectKey::Models,
+    ] {
+        assert!(page.editable(&Scope::Project, key), "{key:?}");
+    }
+}
+
+#[test]
+fn the_rules_of_a_host_are_judged_again_once_it_is_connected() {
+    let mut page = opened_on_pc(Some(&["work"]), None);
+    lose_pc(&mut page.fixture.app);
+    assert_eq!(page.problem(), None);
+
+    connect_pc(&mut page.fixture.app, &["private"]);
+
+    assert!(page.problem().is_some());
+    assert!(!page.editable(&Scope::Project, ProjectKey::LinkOpener));
+}
+
+#[test]
+fn a_change_of_the_rules_is_refused_while_the_host_is_not_connected() {
+    let changes: [fn(&mut Page); 5] = [
+        |page| page.toggle("work"),
+        |page| page.toggle("ghost"),
+        |page| page.shift("private", Shift::Up),
+        |page| page.toggle_model(&work(), "opus"),
+        |page| page.add_model(&work(), "sonnet"),
+    ];
+    for change in changes {
+        let mut page = opened_on_pc(Some(&["work", "private"]), Some(&["work/opus"]));
+        lose_pc(&mut page.fixture.app);
+
+        change(&mut page);
+
+        assert!(page.writes().is_empty());
+        assert_eq!(page.failure().as_deref(), Some(PC_NOT_CONNECTED));
+
+        connect_pc(&mut page.fixture.app, &["work", "private"]);
+        page.toggle("private");
+        assert_eq!(
+            page.writes(),
+            vec![rules(Some(&["work"]), Some(&["work/opus"]))]
+        );
+    }
+}
+
+#[test]
+fn another_key_waiting_for_a_write_goes_out_though_the_host_was_lost() {
+    let mut page = opened_on_pc(Some(&["work"]), None);
+    page.toggle("private");
+    page.choose_notify();
+    assert_eq!(page.writes().len(), 1);
+    lose_pc(&mut page.fixture.app);
+
+    page.answer_write();
+
+    let writes = page.writes();
+    assert_eq!(writes.len(), 2);
+    assert!(
+        matches!(&writes[1], ProjectEdit::Notify { .. }),
+        "{writes:?}"
+    );
+    assert_eq!(page.failure(), None);
+}
+
+#[test]
+fn another_key_is_written_while_the_host_is_not_connected() {
+    let mut page = opened_on_pc(Some(&["work"]), None);
+    lose_pc(&mut page.fixture.app);
+
+    page.choose_notify();
+    let project = page.project.clone();
+    let app = &mut page.fixture.app;
+    app.edit_project_setting(
+        &project,
+        Scope::Project,
+        SettingField::LinkOpener,
+        "firefox".into(),
+    );
+    app.commit_project_setting(&project, &Scope::Project, SettingField::LinkOpener);
+    assert_eq!(page.writes().len(), 1);
+    page.answer_notify_write();
+
+    let writes = page.writes();
+    assert!(
+        matches!(
+            &writes[..],
+            [ProjectEdit::Notify { .. }, ProjectEdit::Text { .. }]
+        ),
+        "{writes:?}"
+    );
+    assert_eq!(page.failure(), None);
+}
+
+#[test]
+fn a_change_of_the_rules_that_waited_is_refused_when_the_host_was_lost() {
+    let mut page = opened_on_pc(Some(&["work"]), None);
+    page.toggle("private");
+    page.toggle_model(&work(), "opus");
+    assert_eq!(page.writes().len(), 1);
+    lose_pc(&mut page.fixture.app);
+
+    page.answer_write();
+
+    assert_eq!(page.writes().len(), 1);
+    assert_eq!(page.failure().as_deref(), Some(PC_NOT_CONNECTED));
+}
+
+#[test]
+fn a_broken_file_keeps_its_problem_while_the_host_is_not_connected() {
+    let mut page = opened_on_pc(Some(&["work"]), None);
+    lose_pc(&mut page.fixture.app);
+    let problem = ProjectProblem {
+        at: ProjectProblemAt::File,
+        message: "it is broken".into(),
+        reason: "it is broken".into(),
+    };
+
+    page.read_again(ProjectSnapshot {
+        applied: Err(problem.clone()),
+        ..snapshot(&page.project, 2, Some(list(&["work"])), None)
+    });
+
+    assert_eq!(page.problem(), Some(problem));
+    assert!(!page.editable(&Scope::Project, ProjectKey::LinkOpener));
+    page.toggle("work");
+    assert!(page.writes().is_empty());
+    assert_eq!(page.failure(), None);
 }

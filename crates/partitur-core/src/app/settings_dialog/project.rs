@@ -39,6 +39,7 @@ use crate::app::ids::Ids;
 use crate::app::settings::Settings;
 use crate::config_file::{ConfigFileError, ConfigRequestId};
 use crate::file_opener::FileOpener;
+use crate::host::NotConnected;
 use crate::ids::{BackendInfo, ProjectId, RepositoryId};
 use crate::link_opener::LinkOpener;
 use crate::machine_path::Machine;
@@ -402,7 +403,7 @@ impl SettingsEditor {
         let Some(page) = shown_page(&mut self.dialog, project).filter(|page| {
             editable_in(
                 projects,
-                configured_for(projects, settings, project),
+                backends_known(projects, settings, project).ok(),
                 project,
                 page,
                 scope,
@@ -560,7 +561,7 @@ impl SettingsEditor {
         let Some(page) = shown_page(&mut self.dialog, project).filter(|page| {
             editable_in(
                 projects,
-                configured_for(projects, settings, project),
+                backends_known(projects, settings, project).ok(),
                 project,
                 page,
                 scope,
@@ -642,18 +643,35 @@ pub(in crate::app) fn configured_for<'a>(
     settings.backends(machine_in(projects, project))
 }
 
-/// Why the file of `project`'s `page` does not apply, over the `configured` backends, as
-/// [`App::project_problem`] describes.
+/// The backends `project`'s rules are judged by: those [`configured_for`] it, where its machine
+/// can tell them.
+///
+/// # Errors
+///
+/// Returns [`NotConnected`] while the project's machine is a host that is not connected.
+pub(in crate::app) fn backends_known<'a>(
+    projects: &[Project],
+    settings: &'a Settings,
+    project: &ProjectId,
+) -> Result<&'a [BackendInfo], NotConnected> {
+    settings
+        .facts(machine_in(projects, project))
+        .map(|facts| facts.backends.as_slice())
+}
+
+/// Why the file of `project`'s `page` does not apply, over the `known` backends, as
+/// [`App::project_problem`] describes. While none are known, as the project's host is not
+/// connected, nothing is said of the rules.
 ///
 /// [`App::project_problem`]: crate::App::project_problem
 pub(in crate::app) fn problem_in(
     projects: &[Project],
-    configured: &[BackendInfo],
+    known: Option<&[BackendInfo]>,
     project: &ProjectId,
     page: &ProjectPage,
 ) -> Option<ProjectProblem> {
     let problem = match &page.snapshot.as_ref()?.applied {
-        Ok(settings) => return rules_problem(settings, configured),
+        Ok(settings) => return rules_problem(settings, known?),
         Err(problem) => problem,
     };
     let shown = match &problem.at {
@@ -676,7 +694,7 @@ pub(in crate::app) fn problem_in(
 /// [`App::project_editable`]: crate::App::project_editable
 pub(in crate::app) fn editable_in(
     projects: &[Project],
-    configured: &[BackendInfo],
+    known: Option<&[BackendInfo]>,
     project: &ProjectId,
     page: &ProjectPage,
     scope: &Scope,
@@ -686,7 +704,7 @@ pub(in crate::app) fn editable_in(
     if page.snapshot.is_none() || !allowed || !has_scope(projects, project, scope) {
         return false;
     }
-    match problem_in(projects, configured, project, page).map(|problem| problem.at) {
+    match problem_in(projects, known, project, page).map(|problem| problem.at) {
         None => true,
         Some(ProjectProblemAt::Setting { scope: at, key: of }) => {
             at == *scope && (of == key || (is_rules(of) && is_rules(key)))
@@ -700,22 +718,27 @@ fn is_rules(key: ProjectKey) -> bool {
     matches!(key, ProjectKey::Backends | ProjectKey::Models)
 }
 
-/// Whether the file of `project`'s `page` lets `edit` be made, over the `configured`
-/// backends.
-fn edit_allowed(
+/// Why `edit` cannot be made in the file of `project`'s `page`, over the `known` backends, or
+/// `None` when it can: the file no longer lets it be made, or it changes the rules, which
+/// nothing can judge while the project's host is not connected.
+fn edit_refusal(
     projects: &[Project],
-    configured: &[BackendInfo],
+    known: &Result<&[BackendInfo], NotConnected>,
     project: &ProjectId,
     page: &ProjectPage,
     edit: &ProjectEdit,
-) -> bool {
-    let editable =
-        |scope: &Scope, key| editable_in(projects, configured, project, page, scope, key);
-    match edit {
-        ProjectEdit::Text { scope, field, .. } => editable(scope, ProjectKey::of(*field)),
-        ProjectEdit::Notify { scope, .. } => editable(scope, ProjectKey::Notify),
-        ProjectEdit::Rules { .. } => editable(&Scope::Project, ProjectKey::Backends),
+) -> Option<String> {
+    let backends = known.as_ref().ok().copied();
+    let (scope, key) = match edit {
+        ProjectEdit::Text { scope, field, .. } => (scope, ProjectKey::of(*field)),
+        ProjectEdit::Notify { scope, .. } => (scope, ProjectKey::Notify),
+        ProjectEdit::Rules { .. } => (&Scope::Project, ProjectKey::Backends),
+    };
+    if !editable_in(projects, backends, project, page, scope, key) {
+        return Some(NOT_EDITABLE.to_owned());
     }
+    let lost = known.as_ref().err().filter(|_| is_rules(key))?;
+    Some(lost.to_string())
 }
 
 /// The page of `project` in the dialog in `slot`, while both show.

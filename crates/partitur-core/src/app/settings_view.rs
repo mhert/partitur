@@ -8,8 +8,9 @@ use crate::app::probes::{ModelDemand, Probes};
 use crate::app::settings::Settings;
 use crate::app::settings_dialog::{
     BackendRow, Fallback, FallbackFrom, ModelBlock, NotifyChoice, ProjectPage, SettingField,
-    SettingsEditor, SettingsGroup, backend_key, configured_for, default_text, editable_in,
-    entries_of, machine_in, model_rows, notify_choice, problem_in, text_of, unconfigured_blocks,
+    SettingsEditor, SettingsGroup, backend_key, backends_known, configured_for, default_text,
+    editable_in, entries_of, machine_in, model_rows, notify_choice, problem_in, text_of,
+    unconfigured_blocks,
 };
 use crate::ids::{BackendId, ProjectId};
 use crate::machine_path::Machine;
@@ -75,7 +76,7 @@ pub(super) fn project_problem(
 ) -> Option<ProjectProblem> {
     problem_in(
         projects,
-        configured_for(projects, settings, project),
+        backends_known(projects, settings, project).ok(),
         project,
         editor.project_page(project)?,
     )
@@ -91,10 +92,10 @@ pub(super) fn project_editable(
     scope: &Scope,
     key: ProjectKey,
 ) -> bool {
-    let configured = configured_for(projects, settings, project);
+    let known = backends_known(projects, settings, project).ok();
     editor
         .project_page(project)
-        .is_some_and(|page| editable_in(projects, configured, project, page, scope, key))
+        .is_some_and(|page| editable_in(projects, known, project, page, scope, key))
 }
 
 /// What `field` of `scope`'s section of `project`'s page falls back to while it is unset: on a

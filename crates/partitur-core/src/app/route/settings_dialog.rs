@@ -157,8 +157,9 @@ impl App {
 
     /// Why the file of `project`'s page does not apply: the problem its reading found, else
     /// why its `backends` and `models` do not fit the configured backends, which is checked
-    /// anew on every call so a change of `config.toml` shows at once. A problem at a
-    /// repository the project does not have lies in the file as a whole, as no page shows
+    /// anew on every call so a change of `config.toml` shows at once. While the project's host
+    /// is not connected its backends are not known, and nothing is said of those two. A problem
+    /// at a repository the project does not have lies in the file as a whole, as no page shows
     /// that repository.
     #[must_use]
     pub fn project_problem(&self, project: &ProjectId) -> Option<ProjectProblem> {
@@ -174,7 +175,9 @@ impl App {
     /// the section may set while the file applies, only the setting its problem lies in while
     /// it does not, and nothing before it was read, while it cannot be read or while its
     /// problem lies in the file as a whole. A problem at `backends` or `models` lets both be
-    /// edited, as one edit writes them together.
+    /// edited, as one edit writes them together. While the project's host is not connected both
+    /// can be tried, and a change of them is refused with `<host> is not connected`, as the
+    /// page's failure.
     #[must_use]
     pub fn project_editable(&self, project: &ProjectId, scope: &Scope, key: ProjectKey) -> bool {
         settings_view::project_editable(

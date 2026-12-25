@@ -1,7 +1,9 @@
 //! The backends and models a project lets proposals suggest, as its page edits them.
 //!
 //! The configured backends are those of the machine the project is on: `config.toml` here is the
-//! one of that machine, and while it is a host that is not connected no backend is configured.
+//! one of that machine. While it is a host that is not connected they are not known: the page
+//! shows none, nothing is said of the file's rules, and a change of them is refused with
+//! `<host> is not connected`.
 //!
 //! The backend checklist lists the checked backends first, in the order `backends` gives
 //! them, then the configured backends it leaves out, in `config.toml`'s order; a name the
@@ -33,7 +35,8 @@ use crate::session::Scope;
 use crate::settings::{Level, ProjectSettings, SettingsLayer};
 
 use super::project::{
-    ProjectPage, ProjectWaiting, configured_for, editable_in, problem_in, shown_page,
+    ProjectPage, ProjectWaiting, backends_known, configured_for, editable_in, problem_in,
+    shown_page,
 };
 use super::{ConfigEffect, NOT_SAVED, SettingsEditor};
 
@@ -218,7 +221,7 @@ impl SettingsEditor {
 
     /// Queues the edit that writes `backends` and `models` to `project`'s file, as the module
     /// describes, then sends the page's next waiting edit. An edit that changes nothing is not
-    /// queued.
+    /// queued, and none is while the project's host is not connected.
     fn queue_rules(
         &mut self,
         project: &ProjectId,
@@ -228,30 +231,32 @@ impl SettingsEditor {
         settings: &Settings,
         ids: &mut Ids,
     ) -> Vec<ConfigEffect> {
-        let configured = configured_for(projects, settings, project);
+        let known = backends_known(projects, settings, project);
+        let Some(page) = shown_page(&mut self.dialog, project).filter(|page| {
+            let known = known.as_ref().ok().copied();
+            let key = ProjectKey::Backends;
+            editable_in(projects, known, project, page, &Scope::Project, key)
+        }) else {
+            return Vec::new();
+        };
+        let configured = match known {
+            Ok(configured) => configured,
+            Err(lost) => {
+                page.failure = Some(format!("{lost}{NOT_SAVED}"));
+                return Vec::new();
+            }
+        };
         let backends = (!backends.is_empty()).then_some(backends);
         let models: Vec<String> = models
             .into_iter()
             .filter(|entry| allowed(configured, backends.as_deref(), entry))
             .collect();
         let models = (!models.is_empty()).then_some(models);
-        if self.page_backends(project) == backends && self.page_models(project) == models {
+        if page.backends() == backends && page.models() == models {
             return Vec::new();
         }
-        let Some(page) = shown_page(&mut self.dialog, project).filter(|page| {
-            editable_in(
-                projects,
-                configured,
-                project,
-                page,
-                &Scope::Project,
-                ProjectKey::Backends,
-            )
-        }) else {
-            return Vec::new();
-        };
         // While the rules can be edited, a problem of the file can only lie in them.
-        let fixing = problem_in(projects, configured, project, page).is_some();
+        let fixing = problem_in(projects, Some(configured), project, page).is_some();
         match check(backends.as_deref(), models.as_deref(), configured) {
             Err(reason) if !fixing => {
                 page.failure = Some(format!("{reason}{NOT_SAVED}"));
