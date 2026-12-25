@@ -10,22 +10,27 @@ use tempfile::TempDir;
 
 use crate::app::test_support::{
     Fixture, answer_files, attached_session, backend_id, choice, connect_pc, decision, effort,
-    fixture_on, from_card, lose_pc, model, on_pc, project_dir, proposal_settings, proposed,
-    remote_app, remote_app_with, remote_project, repository, select, send, store_with,
-    stored_session, two_children, waiting_on_the_card,
+    fixture_on, from_card, lose_pc, model, on_pc, project_dir, prompts, proposal_settings,
+    proposed, remote_app, remote_app_with, remote_project, repository, saved, select, send,
+    store_with, stored_session, two_children, waiting_on_the_card,
 };
+use crate::app::tests::load_request;
 use crate::app::{AppError, Approval, ChildChoice};
 use crate::backend::{
-    AgentUpdate, PermissionKind, PermissionOption, StopReason, ToolKind, ToolStatus,
+    AgentUpdate, BackendError, BackendEvent, PermissionKind, PermissionOption, SessionFailure,
+    StopReason, ToolKind, ToolStatus,
 };
+use crate::host::NotConnected;
 use crate::ids::{
-    BackendId, BackendInfo, ConfigValueId, PermissionId, PermissionOptionId, ProjectId, SessionId,
-    ToolCallId,
+    BackendId, BackendInfo, BackendSessionId, ConfigValueId, HostId, PermissionId,
+    PermissionOptionId, ProjectId, RequestId, SessionId, ToolCallId,
 };
 use crate::machine_path::{Machine, MachinePath};
 use crate::project::Project;
 use crate::record::TranscriptRecord;
-use crate::session::{BranchChoice, BranchMode, ReportedWorkspace, Scope, Session, Workspace};
+use crate::session::{
+    BranchChoice, BranchMode, ReportedWorkspace, Scope, Session, Status, Workspace,
+};
 use crate::settings::{GlobalSettings, Level, ProjectSettings, SettingsLayer};
 use crate::store::Store as _;
 use crate::testing::{Call, at, at_host, single_claude};
@@ -650,4 +655,111 @@ fn a_project_of_an_unknown_host_loads() {
     assert!(fixture.app.transcript(&session.id).is_some());
     assert_not_connected(fixture.app.submit_prompt("Go on"));
     assert!(fixture.backend.calls().is_empty());
+}
+
+/// An app with a session of a project on `pc`, which is connected, whose agent conversation
+/// `backend-remote` is being loaded for the prompt `Go on`; the session and the load's request.
+fn loading_on_pc() -> (Fixture, Session, RequestId) {
+    let project = remote_project();
+    let stored = Session {
+        backend: backend_id("remote"),
+        instructions_injected: true,
+        ..read_back(&project, "remote", Workspace::CheckedOut)
+    };
+    let (backends, default) = single_claude();
+    let store = store_with(&project, std::slice::from_ref(&stored));
+    let mut fixture = fixture_on(store, backends, default);
+    connect_pc(&mut fixture.app, &["remote"]);
+    select(&mut fixture.app, &fixture.store, stored.id.clone());
+    fixture.app.submit_prompt("Go on").unwrap();
+    let request = load_request(&fixture.backend);
+    (fixture, stored, request)
+}
+
+/// The failure of the load `request` of `session` because of `why`.
+fn load_failed(session: &Session, request: RequestId, why: &str) -> BackendEvent {
+    BackendEvent::RequestFailed {
+        request,
+        session: session.id.clone(),
+        error: SessionFailure::RequestFailed(why.into()),
+    }
+}
+
+#[test]
+fn a_load_that_a_lost_host_cut_off_is_done_again_once_it_is_back() {
+    for loss_known in [true, false] {
+        let (mut fixture, session, request) = loading_on_pc();
+        let failure = load_failed(&session, request, "the connection to pc was lost");
+
+        if loss_known {
+            lose_pc(&mut fixture.app);
+            fixture.app.apply_event(failure).unwrap();
+        } else {
+            let refusal = BackendError::NotConnected(NotConnected(HostId::new("pc")));
+            fixture.backend.fail_next_call_with(refusal);
+            fixture.app.apply_event(failure).unwrap();
+            lose_pc(&mut fixture.app);
+        }
+
+        let after = saved(&fixture.store, &session.project, &session.id);
+        assert_eq!(after.status, Status::Failed, "loss known: {loss_known}");
+        assert_eq!(after.backend_session, session.backend_session);
+        assert!(after.instructions_injected);
+        let notice = TranscriptRecord::Notice("the connection to pc was lost".into());
+        let records = fixture
+            .store
+            .load_records(session.project.clone(), session.id.clone())
+            .unwrap();
+        assert_eq!(records.last(), Some(&notice), "loss known: {loss_known}");
+
+        connect_pc(&mut fixture.app, &["remote"]);
+        fixture.app.submit_prompt("Again").unwrap();
+
+        let again = load_request(&fixture.backend);
+        assert_ne!(again, request);
+        assert!(
+            matches!(
+                fixture.backend.calls().pop().unwrap(),
+                Call::LoadSession { backend_session, .. }
+                    if Some(&backend_session) == session.backend_session.as_ref()
+            ),
+            "loss known: {loss_known}"
+        );
+        fixture
+            .app
+            .apply_event(BackendEvent::SessionLoaded {
+                request: again,
+                session: session.id.clone(),
+                config: Vec::new(),
+            })
+            .unwrap();
+        // The prompt whose load was cut off is gone, as it is when a session cannot be created.
+        assert_eq!(prompts(&fixture.backend, &session.id), ["Again"]);
+    }
+}
+
+#[test]
+fn a_load_that_a_connected_host_refuses_falls_back_to_a_new_session() {
+    let (mut fixture, session, request) = loading_on_pc();
+
+    let failure = load_failed(&session, request, "pc is not connected");
+    fixture.app.apply_event(failure).unwrap();
+
+    let fresh = fixture.backend.calls().pop().unwrap();
+    let (request, created, _) = fresh.as_new_session().unwrap();
+    assert_eq!(created, &session.id);
+    let after = saved(&fixture.store, &session.project, &session.id);
+    assert_eq!(after.status, Status::Running);
+    assert_eq!(after.backend_session, None);
+    fixture
+        .app
+        .apply_event(BackendEvent::SessionCreated {
+            request,
+            session: session.id.clone(),
+            backend_session: BackendSessionId::new("fresh"),
+            config: Vec::new(),
+        })
+        .unwrap();
+    answer_files(&mut fixture);
+    assert_eq!(prompts(&fixture.backend, &session.id).len(), 1);
 }

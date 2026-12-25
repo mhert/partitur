@@ -2476,7 +2476,8 @@ impl App {
     /// the agent forgets the earlier turns, so the instructions are sent again and a notice
     /// says so; the waiting prompts go to the fresh session. A failed create marks the
     /// session [`Failed`](Status::Failed), drops its waiting prompts and tells the user why in
-    /// a notice.
+    /// a notice. So does a load that failed because the session's host is not connected: the
+    /// agent has forgotten nothing, and the next prompt loads the same backend session again.
     ///
     /// Any of these three for a request that is no longer pending (the session was switched
     /// to another backend meanwhile) is ignored.
@@ -2619,7 +2620,7 @@ impl App {
                 session,
                 error,
             } => match self.settle(request, &session)? {
-                Some(Request::Load) => self.fall_back_to_new_session(&session),
+                Some(Request::Load) => self.load_refused(&session, error.to_string()),
                 Some(Request::Create) => self.fail_session(&session, error.to_string()),
                 None => Ok(()),
             },
@@ -2945,11 +2946,36 @@ impl App {
         }
     }
 
-    /// Replaces a stored backend session that no longer loads with a fresh one.
-    fn fall_back_to_new_session(&mut self, id: &SessionId) -> Result<(), AppError> {
+    /// Replaces a stored backend session that did not load, for `error`, with a fresh one,
+    /// unless it did not load because its machine is a host that is not connected: then the
+    /// agent still has it, so it is kept for the next prompt, and the session
+    /// [fails](Self::fail_session).
+    ///
+    /// The app may not have heard yet that the connection was lost. The backend port has, and
+    /// refuses the fresh session as [`BackendError::NotConnected`].
+    fn load_refused(&mut self, id: &SessionId, error: String) -> Result<(), AppError> {
+        if self.check_connected(id).is_err() {
+            return self.fail_session(id, error);
+        }
+        let session = self.session(id)?;
+        let (kept, instructed) = (
+            session.backend_session.clone(),
+            session.instructions_injected,
+        );
         self.change_session(id.clone(), Session::start_afresh)?;
-        self.request_backend_session(id.clone())?;
-        self.apply_update(id, &TranscriptRecord::Notice(RESUMED_NOTICE.into()))
+        match self.request_backend_session(id.clone()) {
+            Err(AppError::Backend(BackendError::NotConnected(_))) => {
+                self.change_session(id.clone(), |session| {
+                    session.backend_session = kept;
+                    session.instructions_injected = instructed;
+                })?;
+                self.fail_session(id, error)
+            }
+            requested => {
+                requested?;
+                self.apply_update(id, &TranscriptRecord::Notice(RESUMED_NOTICE.into()))
+            }
+        }
     }
 
     /// Forgets a backend session that ended outside a turn. Its waiting permission requests
@@ -2994,11 +3020,12 @@ impl App {
         }
     }
 
-    /// Fails a session whose backend session could not be created: its waiting prompts are
-    /// dropped, its waiting permission requests lapse and a notice says why. A child in an
-    /// open turn reports `error` to its parent as the failure; one whose turn had already
-    /// ended reported then. Prompts Partitur deferred for the session stay queued, since a
-    /// session that cannot be created would only fail them again.
+    /// Fails a session whose backend session could not be created, or could not be loaded
+    /// because its host is not connected: its waiting prompts are dropped, its waiting
+    /// permission requests lapse and a notice says why. A child in an open turn reports `error`
+    /// to its parent as the failure; one whose turn had already ended reported then. Prompts
+    /// Partitur deferred for the session stay queued, since a session that cannot be opened
+    /// would only fail them again.
     fn fail_session(&mut self, id: &SessionId, error: String) -> Result<(), AppError> {
         let turn_open = self.turn_open(id)?;
         self.agents.failed(id);
