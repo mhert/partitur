@@ -441,7 +441,21 @@ fn every_claim_gets_its_own_generation() {
     let connections = Connections::default();
     let first = connections.claim(SessionId::new(), events.clone());
     let second = connections.claim(SessionId::new(), events);
-    assert_eq!((first.generation, second.generation), (0, 1));
+    assert_ne!(first.generation, second.generation);
+}
+
+#[test]
+fn two_backends_of_one_process_give_a_session_different_folders() {
+    let (events, _inbox) = event_channel::unbounded();
+    let session = SessionId::new();
+    let folder = |backend: &Connections| {
+        let reporter = backend.claim(session.clone(), events.clone());
+        session_folder(Path::new("/data"), &session, reporter.generation())
+    };
+
+    let (old, new) = (Connections::default(), Connections::default());
+
+    assert_ne!(folder(&old), folder(&new));
 }
 
 #[test]

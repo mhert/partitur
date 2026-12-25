@@ -2737,13 +2737,28 @@ fn unwritable_dir() -> (PathBuf, PathBuf) {
     (blocker.join("agent-instructions"), blocker)
 }
 
-/// The folder under `dir` that holds the instructions of `session`'s connection `generation`,
-/// the backend counting its connections from 0: in the run folder of this process, which the
-/// backend runs in. It follows `runtime::session_folder`, which is not public.
-fn session_folder(dir: &Path, session: &SessionId, generation: u64) -> PathBuf {
-    dir.join("sessions")
-        .join(std::process::id().to_string())
-        .join(format!("{session}.{generation}"))
+/// The run folder of this process, which the backend runs in, under `dir`. It follows
+/// `runtime::run_folder`, which is not public.
+fn run_folder(dir: &Path) -> PathBuf {
+    dir.join("sessions").join(std::process::id().to_string())
+}
+
+/// The folder under `dir` that holds the instructions of `session`'s only connection, `None`
+/// without one. It is named after the session and the connection's number, which counts the
+/// connections of the whole process, those of the other tests included.
+fn session_folder(dir: &Path, session: &SessionId) -> Option<PathBuf> {
+    let mut folders = std::fs::read_dir(run_folder(dir))
+        .expect("the run folder is read")
+        .map(|entry| entry.expect("the entry is read").path())
+        .filter(|folder| folder.file_stem() == Some(session.to_string().as_ref()));
+    let folder = folders.next();
+    assert_eq!(folders.next(), None, "another connection has a folder too");
+    folder
+}
+
+/// The folder [`session_folder`] finds, which has to be there.
+fn open_folder(dir: &Path, session: &SessionId) -> PathBuf {
+    session_folder(dir, session).expect("the session has a folder")
 }
 
 /// Waits until `path` is gone, failing the test when it is still there after [`WAIT`].
@@ -2769,7 +2784,7 @@ fn the_instructions_folder_reaches_the_agent() {
     let mut fake = Fake::with(only_claude(config));
     let (session, _) = create_on_copilot(&mut fake);
     fake.prompt(&session);
-    let dir = session_folder(&dir, &session, 0);
+    let dir = open_folder(&dir, &session);
     let dir = dir.display();
     assert_eq!(
         fake.take(3),
@@ -2830,7 +2845,7 @@ fn a_session_on_an_unprepared_folder_writes_no_folder_of_its_own() {
     );
     // Its run folder holds no lock, so the session runs uninstructed rather than from a folder
     // another Partitur could remove.
-    assert!(!session_folder(&dir, &session, 0).exists());
+    assert_eq!(session_folder(&dir, &session), None);
     let left: Vec<_> = std::fs::read_dir(&run)
         .expect("the run folder is read")
         .map(|entry| entry.expect("the entry is read").file_name())
@@ -2877,7 +2892,7 @@ fn a_written_instructions_folder_brings_no_notice() {
     let (session, _) = create_on_copilot(&mut fake);
     assert_nothing_more(&mut fake, &session);
     assert!(
-        session_folder(&root.join("agent-instructions"), &session, 0)
+        open_folder(&root.join("agent-instructions"), &session)
             .join("partitur.instructions.md")
             .is_file()
     );
@@ -2895,7 +2910,7 @@ fn a_session_folder_holds_the_setups_instructions_while_open() {
         role: ToolRole::Child,
         instructions: "the session's own text".to_owned(),
     });
-    let folder = session_folder(&dir, &session, 0);
+    let folder = open_folder(&dir, &session);
     assert_eq!(
         std::fs::read_to_string(folder.join("partitur.instructions.md"))
             .expect("the session's instructions are written"),
@@ -2918,13 +2933,13 @@ fn an_ending_connection_leaves_a_newer_ones_folder() {
     let mut fake = Fake::with(only_claude(agent));
     let session = SessionId::new();
     fake.create_on(RequestId(1), &session, &claude(), "fake-1");
-    let first = session_folder(&dir, &session, 0);
+    let first = open_folder(&dir, &session);
     assert!(first.join("partitur.instructions.md").is_file());
     // Reopening the session replaces its connection, which closes the first one.
     fake.create_on(RequestId(2), &session, &claude(), "fake-1");
     wait_until_gone(&first);
     assert_eq!(
-        std::fs::read_to_string(session_folder(&dir, &session, 1).join("partitur.instructions.md"))
+        std::fs::read_to_string(open_folder(&dir, &session).join("partitur.instructions.md"))
             .expect("the newer connection's instructions stay"),
         partitur_core::tool_instructions(ToolRole::Plain)
     );
@@ -2941,11 +2956,17 @@ fn an_unwritable_session_folder_marks_the_session_uninstructed() {
     // The first session shows the folder was prepared, and brings no notice.
     let prepared = fake.create();
     assert_nothing_more_on_v2(&mut fake, &prepared);
-    // A file in the place of the next connection's folder, the backend's second, keeps it
-    // from being created.
+    // A file in the place of the next connection's folder keeps it from being created. Its
+    // number is one of the next: the other tests open connections in this process meanwhile.
+    let last: u64 = open_folder(&dir, &prepared)
+        .extension()
+        .and_then(|number| number.to_str()?.parse().ok())
+        .expect("the folder ends in the connection's number");
     let session = SessionId::new();
-    std::fs::write(session_folder(&dir, &session, 1), "a file, not a folder")
-        .expect("the blocker is written");
+    for number in last + 1..=last + 1000 {
+        let place = run_folder(&dir).join(format!("{session}.{number}"));
+        std::fs::write(place, "a file, not a folder").expect("the blocker is written");
+    }
     fake.create_on(RequestId(2), &session, &claude(), "fake-1");
     assert_eq!(
         fake.next(),
@@ -3098,7 +3119,7 @@ fn generic_v1_agent_still_gets_the_instructions_folder() {
     let mut fake = Fake::with(only_claude(config));
     let (session, _) = create_on_copilot(&mut fake);
     fake.prompt(&session);
-    let dir = session_folder(&dir, &session, 0);
+    let dir = open_folder(&dir, &session);
     let dir = dir.display();
     assert_eq!(
         fake.take(3),
@@ -3528,7 +3549,7 @@ fn a_checkers_folder_goes_with_its_session() {
     agent.instructions_dir = Some(dir.clone());
     let mut fake = Fake::with(only_claude(agent));
     let session = fake.create_with(checker_setup());
-    let work = session_folder(&dir, &session, 0).join("work");
+    let work = open_folder(&dir, &session).join("work");
     assert!(work.is_dir(), "{work:?}");
     assert_eq!(std::fs::read_dir(&work).expect("readable").count(), 0);
     fake.backend

@@ -51,6 +51,7 @@ use std::fs::{self, File, TryLockError};
 use std::hash::BuildHasher;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -99,9 +100,14 @@ pub type Resolution = HashMap<BackendId, Result<AcpConfig, SessionFailure>>;
 /// The resolved backends as the runtime keeps them.
 type Backends = HashMap<BackendId, Result<Arc<AcpConfig>, SessionFailure>>;
 
-/// The number the runtime gives every connection it opens, so a session's newer connection
-/// is told apart from the one it replaced.
+/// The number every connection is given when it is opened, so a session's newer connection is
+/// told apart from the one it replaced. No two connections of one process share a number, also
+/// those of different backends: it names the folder of the connection's instructions, and the
+/// backends of one process keep those in the same run folder.
 pub(crate) type Generation = u64;
+
+/// The next connection's number.
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// The folder under an instructions folder that holds a run folder per running Partitur, each
 /// with one folder per open connection.
@@ -131,10 +137,9 @@ struct Current {
     live: bool,
 }
 
-/// Every session's current connection and the next connection's number.
+/// Every session's current connection.
 #[derive(Debug, Default)]
 struct Registry {
-    next: Generation,
     current: HashMap<SessionId, Current>,
 }
 
@@ -154,10 +159,8 @@ impl Connections {
     /// Makes a new connection, not yet live, the current one of `session` and returns the
     /// reporter it sends its events through.
     pub(crate) fn claim(&self, session: SessionId, events: Events) -> Reporter {
-        let mut registry = lock(&self.0);
-        let generation = registry.next;
-        registry.next += 1;
-        registry.current.insert(
+        let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+        lock(&self.0).current.insert(
             session.clone(),
             Current {
                 generation,
