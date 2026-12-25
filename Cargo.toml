@@ -12,6 +12,7 @@ members = [
     "crates/partitur-notify",
     "crates/partitur-notify-mac",
     "crates/partitur-process",
+    "crates/partitur-remote",
     "crates/partitur-store",
     "crates/partitur-update",
     "crates/partitur-widget-engine",
@@ -43,6 +44,7 @@ partitur-notify = { path = "crates/partitur-notify" }
 partitur-notify-mac = { path = "crates/partitur-notify-mac" }
 partitur-update = { path = "crates/partitur-update" }
 partitur-process = { path = "crates/partitur-process" }
+partitur-remote = { path = "crates/partitur-remote" }
 partitur-widget-host = { path = "crates/partitur-widget-host" }
 partitur-workflow = { path = "crates/partitur-workflow" }
 thiserror = "2"

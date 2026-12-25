@@ -1,0 +1,42 @@
+# partitur-remote only carries what the ports say: it reads no file and starts no process, which the adapters
+# behind those ports do. It does not say either which machine a path is on or read one on a machine. The
+# tests build their paths with `partitur_core::testing::at`.
+disallowed-methods = [
+    { path = "std::fs::read", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::read_to_string", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::write", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::read_dir", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::metadata", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::symlink_metadata", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::canonicalize", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::create_dir_all", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::remove_file", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::remove_dir_all", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::rename", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::copy", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::create_dir", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::remove_dir", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::read_link", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::hard_link", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::set_permissions", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::soft_link", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::path::Path::try_exists", reason = "partitur-remote does no file I/O; ask the Files port" },
+    { path = "std::path::Path::symlink_metadata", reason = "partitur-remote does no file I/O; ask the Files port" },
+    { path = "std::path::Path::read_link", reason = "partitur-remote does no file I/O; ask the Files port" },
+    { path = "std::path::Path::is_symlink", reason = "partitur-remote does no file I/O; ask the Files port" },
+    { path = "std::path::Path::exists", reason = "partitur-remote does no file I/O; ask the Files port" },
+    { path = "std::path::Path::is_dir", reason = "partitur-remote does no file I/O; ask the Files port" },
+    { path = "std::path::Path::is_file", reason = "partitur-remote does no file I/O; ask the Files port" },
+    { path = "std::path::Path::canonicalize", reason = "partitur-remote does no file I/O; ask the Files port" },
+    { path = "std::path::Path::read_dir", reason = "partitur-remote does no file I/O; ask the Files port" },
+    { path = "std::path::Path::metadata", reason = "partitur-remote does no file I/O; ask the Files port" },
+    { path = "partitur_core::MachinePath::local", reason = "a path belongs to the machine it was sent from or to; place it with the port types" },
+    { path = "partitur_core::MachinePath::new", reason = "a path belongs to the machine it was sent from or to; place it with the port types" },
+    { path = "partitur_core::MachinePath::on", reason = "the host's adapters read a path on their machine; this crate only carries it" },
+]
+disallowed-types = [
+    { path = "std::fs::File", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::OpenOptions", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::fs::DirBuilder", reason = "partitur-remote does no file I/O; the host's Files port does" },
+    { path = "std::process::Command", reason = "partitur-remote starts no process; the adapters do, through partitur-process" },
+]

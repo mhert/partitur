@@ -235,9 +235,13 @@ impl MachinePath {
 }
 
 /// How a [`MachinePath`] is kept and sent, for `#[serde(with = "stored")]`: as its plain text,
-/// which is read back as a path on this computer. Like `PathBuf`'s own form, it is an error for
-/// a path that is not UTF-8, which is never written changed.
-pub(crate) mod stored {
+/// which is read back as a path on this computer. So a path written on another machine is read
+/// as the reading machine's own, and whoever reads it has to place it on the machine it came
+/// from. Like `PathBuf`'s own form, it is an error for a path that is not UTF-8, which is never
+/// written changed.
+///
+/// Other crates name it `partitur_core::stored_path`.
+pub mod stored {
     use std::path::PathBuf;
 
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -245,15 +249,20 @@ pub(crate) mod stored {
     use super::{Machine, MachinePath};
 
     /// Writes `path` as its plain text.
-    pub(crate) fn serialize<S: Serializer>(
-        path: &MachinePath,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
+    ///
+    /// # Errors
+    ///
+    /// Returns the serializer's error, as for a path that is not UTF-8.
+    pub fn serialize<S: Serializer>(path: &MachinePath, serializer: S) -> Result<S::Ok, S::Error> {
         path.path.serialize(serializer)
     }
 
     /// Reads plain text as a path on this computer.
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+    ///
+    /// # Errors
+    ///
+    /// Returns the deserializer's error when there is no text to read.
+    pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<MachinePath, D::Error> {
         PathBuf::deserialize(deserializer).map(read)

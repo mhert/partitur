@@ -3758,6 +3758,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "partitur-remote"
+version = "0.9.0"
+dependencies = [
+ "partitur-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "partitur-store"
 version = "0.9.0"
 dependencies = [
