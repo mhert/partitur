@@ -18,6 +18,10 @@
 //! that failed to resolve fails each open on it with the reason it failed for, and a resolver
 //! that panics leaves every backend unconfigured.
 //!
+//! A close silences its session at once, on the caller's thread, before it is queued: once
+//! [`Backend::close_session`] returned, the connection the session had reports nothing more,
+//! however long the runtime takes to end it.
+//!
 //! While it runs, the runtime takes newly resolved backends through a [`Reconfigurer`]: every
 //! session opened afterwards starts from them, as does an open still held for a pending
 //! resolution, which is then ignored. A session already opened keeps the adapter and config it
@@ -138,7 +142,8 @@ struct Registry {
 ///
 /// Opening a connection makes it its session's current one, which silences an older
 /// connection of that session for good: whatever the older one still reports is dropped,
-/// including how it ends. Forgetting a session silences its current connection the same way.
+/// including how it ends. Forgetting a session silences its current connection the same way;
+/// a close does so as soon as it is asked for, and again when the runtime takes it.
 /// A session is live from the moment its current connection reports
 /// it until that connection ends, so [`AcpBackend`] can reject commands for unknown sessions
 /// synchronously.
@@ -833,7 +838,8 @@ pub(crate) enum Command {
         /// What to do.
         command: SessionCommand,
     },
-    /// Closes one session's connection, which ends its adapter, and silences it.
+    /// Closes one session's connection, which ends its adapter. The connection was silenced
+    /// before this was queued; one opened by a command queued earlier is silenced now.
     Close {
         /// The session to close.
         session: SessionId,
@@ -872,7 +878,8 @@ impl Reconfigurer {
 /// Each session runs the adapter configured for the backend it was opened on. Opening a
 /// session that already has a connection replaces that connection: the old one is closed
 /// and nothing it still reports reaches the core. Closing a session does the same without a
-/// successor; a session still being opened closes once its adapter answered the open.
+/// successor, and silences the connection before the close returns; a session still being
+/// opened closes once its adapter answered the open.
 ///
 /// Dropping the backend shuts it down like [`AcpBackend::shutdown`]. The `tools` guard handed
 /// to [`AcpBackend::start`] is dropped last, after every session's adapter was told to stop
@@ -1172,9 +1179,12 @@ impl Backend for AcpBackend {
     /// runtime does not know, is closed or ignored in the order the commands were queued.
     ///
     /// The session's token is forgotten at once, before the close is queued, so an open of the
-    /// same session that follows is given a new one.
+    /// same session that follows is given a new one. Its connection is forgotten at once too:
+    /// when this returns, the connection reports nothing more, and the session's commands are
+    /// refused as those of an unknown session.
     fn close_session(&self, session: SessionId) -> Result<(), BackendError> {
         self.tool_endpoint.forget(&session);
+        self.connections.forget(&session);
         self.send(Command::Close { session })
     }
 
@@ -1437,6 +1447,9 @@ fn close_all(routes: &mut HashMap<SessionId, Route>) {
 /// Closes `session`'s current connection: forgets it first, so nothing the connection still
 /// reports reaches the core, then cancels its turn and drops its route, which ends its command
 /// loop and closes its adapter. A session without a connection is only forgotten.
+///
+/// [`AcpBackend::close_session`] forgot the connection the session had then. An open queued
+/// before the close may have made its connection the current one since, so it is forgotten here.
 fn close(routes: &mut HashMap<SessionId, Route>, connections: &Connections, session: &SessionId) {
     connections.forget(session);
     if let Some(route) = routes.remove(session) {

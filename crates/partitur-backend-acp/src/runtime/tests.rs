@@ -1299,11 +1299,14 @@ fn opens_held_until_the_backends_resolve_run_in_order_without_closed_sessions() 
     create(&backend, 1, &first);
     create(&backend, 2, &closed);
     create(&backend, 3, &last);
-    // The registry entry stands in for a connection the close forgets, which shows when
-    // the runtime took the close; only then are the backends resolved.
+    backend.close_session(closed.clone()).unwrap();
+    // The registry entry stands in for a connection the runtime forgets when it takes a close.
+    // A second close, queued behind the first, shows that the runtime took both; only then are
+    // the backends resolved.
     let (unheard, _inbox) = event_channel::unbounded();
     backend.connections.claim(closed.clone(), unheard);
-    backend.close_session(closed.clone()).unwrap();
+    let session = closed.clone();
+    backend.send(Command::Close { session }).unwrap();
     let waiting = std::time::Instant::now();
     while current(&backend.connections, &closed).is_some() {
         assert!(
@@ -1646,6 +1649,40 @@ fn closing_a_session_forgets_its_token_before_the_close_is_queued() {
         queued.try_recv(),
         Ok(Command::Close { session: closed }) if closed == session
     ));
+}
+
+#[test]
+fn a_session_is_silent_as_soon_as_its_close_returns() {
+    let (events, mut inbox) = event_channel::unbounded();
+    let connections = Connections::default();
+    let session = SessionId::new();
+    let reported = live(&connections, &session, &events);
+    let _ = inbox.try_recv();
+    let being_opened = SessionId::new();
+    let unreported = connections.claim(being_opened.clone(), events);
+    // No runtime thread: the closes stay queued.
+    let (commands, mut queued) = mpsc::unbounded_channel();
+    let backend = AcpBackend {
+        commands,
+        connections: connections.clone(),
+        tool_endpoint: Box::new(Forgetful::default()),
+        thread: None,
+        tools: None,
+    };
+
+    backend.close_session(session.clone()).unwrap();
+    backend.close_session(being_opened.clone()).unwrap();
+
+    reported.update(AgentUpdate::Notice("late".into()));
+    reported.retire(|_| Some(notice(&session, "ended")));
+    assert!(!unreported.go_live(notice(&being_opened, "created")));
+    unreported.retire(|_| Some(notice(&being_opened, "failed")));
+    assert!(inbox.try_recv().is_err());
+    assert_eq!(
+        backend.cancel(session.clone()),
+        Err(BackendError::UnknownSession(session))
+    );
+    assert!(matches!(queued.try_recv(), Ok(Command::Close { .. })));
 }
 
 #[test]
