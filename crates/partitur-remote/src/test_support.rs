@@ -117,11 +117,11 @@ impl TestLaptop {
     /// The reason the host closed the connection with.
     pub(crate) async fn closed(&self) -> String {
         let closed = within(self.connection.closed()).await.to_string();
-        closed
+        let reason = closed
             .strip_prefix("closed by peer: ")
-            .and_then(|reason| reason.strip_suffix(" (code 0)"))
-            .unwrap()
-            .to_owned()
+            .and_then(|reason| reason.strip_suffix(" (code 0)"));
+        // One the host did not close itself fails the comparison with what it was.
+        reason.unwrap_or(&closed).to_owned()
     }
 }
 

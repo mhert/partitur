@@ -137,9 +137,8 @@ impl HostedSession {
                 backend.respond_permission(id, permission, option)
             }
             SessionCommand::Answer { call, answer } => {
-                if !self.calls.answer(call, answer) {
-                    tracing::debug!(session = %id, "an answer came for a call that does not wait");
-                }
+                let waited = self.calls.answer(call, answer);
+                tracing::debug!(session = %id, waited, "the laptop answered a call");
                 return;
             }
         };

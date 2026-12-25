@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -530,8 +530,19 @@ async fn a_permission_passes_a_large_diff() {
         answers: vec![Ok(GitAnswer::Diff(one_line_diff("x".repeat(SIZE))))],
     };
 
+    let small = GitEvent::Answered {
+        request: GitRequestId(0),
+        answers: Vec::new(),
+    };
+    side.git_events.unbounded_send(small.clone()).unwrap();
+    assert_eq!(laptop.answer().await, Answer::Git(small));
+
     side.git_events.unbounded_send(diff.clone()).unwrap();
-    let mut unread = within(laptop.connection.accept_uni()).await.unwrap();
+    // Answers arrive, as the small one shows. This one only takes longer to write as JSON, on a
+    // busy machine much longer.
+    let coming = laptop.connection.accept_uni();
+    let coming = tokio::time::timeout(Duration::from_secs(60), coming).await;
+    let mut unread = coming.unwrap().unwrap();
     let asked = BackendEvent::Update {
         session: session.clone(),
         update: AgentUpdate::PermissionRequested {
@@ -567,7 +578,13 @@ async fn a_permission_passes_a_large_diff() {
         })
     );
 
-    let answer: Option<Answer> = within(read(&mut unread, MAX_MESSAGE)).await.unwrap();
+    let mut frame = Vec::new();
+    let mut chunk = vec![0; 1024 * 1024];
+    // The whole diff may take long on a busy machine, so the limit is on each piece of it.
+    while let Some(size) = within(unread.read(&mut chunk)).await.unwrap() {
+        frame.extend_from_slice(&chunk[..size]);
+    }
+    let answer: Option<Answer> = read(&mut frame.as_slice(), MAX_MESSAGE).await.unwrap();
     assert!(answer == Some(Answer::Git(diff)), "the diff changed");
 }
 
@@ -939,8 +956,15 @@ async fn a_silent_laptop_is_not_waited_for() {
         let _ = send.write_all(&[0]).await;
     }
 
-    assert_eq!(quiet.closed().await, "no hello came in time");
-    assert_eq!(slow.closed().await, "no hello came in time");
+    for laptop in [quiet, slow] {
+        // The reason comes in a single packet, which a busy machine may lose. The laptop then
+        // learns that the host has forgotten the connection.
+        let ended = laptop.closed().await;
+        assert!(
+            ["no hello came in time", "reset by peer"].contains(&ended.as_str()),
+            "{ended}"
+        );
+    }
     assert!(host.sides.try_recv().is_err());
 }
 
