@@ -26,6 +26,7 @@ toml_edit.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+partitur-core = { workspace = true, features = ["testing"] }
 futures = { workspace = true, features = ["std", "executor"] }
 tempfile.workspace = true
 # Captures the log a test expects.
