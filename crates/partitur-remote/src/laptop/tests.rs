@@ -441,6 +441,23 @@ async fn a_host_of_another_version_is_lost_with_both_versions() {
 }
 
 #[tokio::test]
+async fn a_host_of_a_long_version_is_lost_with_a_short_reason() {
+    let host = ScriptedHost::listen();
+    let mut window = host.connect(Setup::default());
+    let (_connection, mut control) = host.accept().await;
+    let hello = Hello {
+        version: format!("0.8.0-{}", "a".repeat(60_000)),
+    };
+    let frame = encode(&hello, MAX_HELLO).unwrap();
+    within(control.send.write_all(&frame)).await.unwrap();
+
+    let reason = window.lost().await;
+
+    assert!(reason.len() < 200, "{}", reason.len());
+    assert!(reason.ends_with("; update pc"), "{reason}");
+}
+
+#[tokio::test]
 async fn a_host_whose_version_is_no_version_is_lost_with_a_short_reason() {
     let host = ScriptedHost::listen();
     let mut window = host.connect(Setup::default());

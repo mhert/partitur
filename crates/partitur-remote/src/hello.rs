@@ -12,6 +12,10 @@ use thiserror::Error;
 use crate::frame::{self, FrameError, MAX_HELLO, encode};
 use crate::message::Hello;
 
+/// The most characters of the host's version that the user is told. A version may have a
+/// pre-release and a build part of any length.
+const MAX_VERSION: usize = 100;
+
 /// Why two sides did not greet each other.
 #[derive(Debug, Error)]
 pub(crate) enum HelloError {
@@ -102,14 +106,19 @@ fn stream_failed(error: FrameError) -> HelloError {
 }
 
 /// What the user is told when `host` runs another version than this computer: both versions, and
-/// which side to update, the older one.
+/// which side to update, the older one. Of the host's version it holds at most [`MAX_VERSION`]
+/// characters.
 #[must_use]
 pub(crate) fn versions_differ(host: &HostId, ours: &Version, theirs: &Version) -> String {
     let older = match ours.cmp(theirs) {
         Ordering::Less => "this computer",
         Ordering::Equal | Ordering::Greater => host.as_str(),
     };
-    format!("this computer runs Partitur {ours} and {host} runs {theirs}; update {older}")
+    // Shortened as text, since a `Version` ignores the precision it is formatted with.
+    let theirs = theirs.to_string();
+    format!(
+        "this computer runs Partitur {ours} and {host} runs {theirs:.MAX_VERSION$}; update {older}"
+    )
 }
 
 #[cfg(test)]
@@ -201,6 +210,22 @@ mod tests {
                 if *ours == version("0.10.0") && *theirs == version("0.9.0")),
             "{host:?}"
         );
+    }
+
+    #[test]
+    fn a_long_version_of_the_host_leaves_which_side_to_update() {
+        let pc = HostId::new("pc");
+        let ours = version("0.9.0");
+        for (number, older) in [("0.8.0", "pc"), ("1.0.0", "this computer")] {
+            let theirs = version(&format!("{number}-{}", "a".repeat(60_000)));
+
+            // Its first 100 characters.
+            let shown = format!("{number}-{}", "a".repeat(94));
+            assert_eq!(
+                versions_differ(&pc, &ours, &theirs),
+                format!("this computer runs Partitur 0.9.0 and pc runs {shown}; update {older}")
+            );
+        }
     }
 
     #[test]
