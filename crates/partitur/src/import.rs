@@ -412,7 +412,7 @@ mod tests {
     )]
 
     use partitur_core::testing::at;
-    use partitur_core::{RepositoryId, Scope};
+    use partitur_core::{HostId, Machine, MachinePath, RepositoryId, Scope};
 
     use super::git::tests::init_repo;
     use super::*;
@@ -1000,5 +1000,78 @@ mod tests {
             sessions[0].scope,
             Scope::Repository(RepositoryId::try_from("b").unwrap())
         );
+    }
+
+    /// Every file below `dir` with its bytes, sorted by path.
+    fn files_below(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut files = Vec::new();
+        for entry in entries(dir) {
+            if entry.is_dir() {
+                files.extend(files_below(&entry));
+            } else {
+                files.push((entry.clone(), fs::read(&entry).unwrap()));
+            }
+        }
+        files.sort();
+        files
+    }
+
+    #[test]
+    fn an_import_leaves_a_remote_project_alone() {
+        let _processes = processes();
+        let (_dir, root) = workspace();
+        let repo = root.join("p");
+        init_repo(&repo);
+        let setup = Setup::new();
+        // The same folder as the session's, but on another computer.
+        let pc = Machine::Host(HostId::new("pc"));
+        let mut remote = discover_project(&scan_folder(&repo).unwrap());
+        remote.root = MachinePath::new(pc.clone(), &repo);
+        for repository in &mut remote.repositories {
+            repository.path = MachinePath::new(pc.clone(), &repo);
+        }
+        setup
+            .store()
+            .save_projects(std::slice::from_ref(&remote))
+            .unwrap();
+        let session = partitur_core::import::imported_session(
+            &Candidate {
+                backend: id("claude-main"),
+                account: setup.home.join(".claude-main"),
+                file: PathBuf::new(),
+                session: parse_session("s-0", &session_text(&repo, &"Old".into())).unwrap(),
+            },
+            &partitur_core::import::Placement {
+                project: remote.id.clone(),
+                scope: Scope::Project,
+                workspace: partitur_core::Workspace::CheckedOut,
+            },
+        );
+        setup
+            .store()
+            .save_sessions(remote.id.clone(), std::slice::from_ref(&session))
+            .unwrap();
+        let project_dir = StatePaths::under(&setup.data)
+            .session_dir(&remote.id, &session.id)
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let before = files_below(&project_dir);
+        setup.session("s-1", &session_text(&repo, &"Fix it".into()));
+
+        let outcome = setup.run(false).unwrap();
+
+        assert!(
+            outcome.report.ends_with("Imported 1, skipped 0."),
+            "{}",
+            outcome.report
+        );
+        assert_eq!(files_below(&project_dir), before);
+        let projects = setup.store().load_projects().unwrap();
+        assert_eq!(projects.len(), 2);
+        assert_eq!(projects[0], remote);
+        assert_eq!(projects[1].root, at(&repo));
+        let imported = setup.store().load_sessions(projects[1].id.clone()).unwrap();
+        assert_eq!(imported.len(), 1);
     }
 }

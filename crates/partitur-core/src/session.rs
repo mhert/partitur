@@ -39,6 +39,10 @@
 //! the user last showed it, stored as `unread` only while it is true. What its agent showed that
 //! still waits for the user to open the session is stored after it, last, as `shown_waiting`,
 //! only while there is any.
+//!
+//! Its folders, the one it runs in, its worktree and the ones its agent reported, are stored as
+//! bare paths: they are on the machine of its project, where the app puts them when it loads
+//! the session.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -47,7 +51,8 @@ use crate::archive::Archived;
 use crate::child_settings::ChildSettings;
 use crate::drawing::ShownMark;
 use crate::history_marks::HistoryMarks;
-use crate::machine_path::{MachinePath, stored};
+use crate::machine_path::{Machine, MachinePath, stored};
+use crate::project::placed;
 use crate::review::{ReviewMode, ReviewState};
 
 use crate::ids::{
@@ -340,6 +345,42 @@ pub enum Workspace {
 }
 
 impl Workspace {
+    /// The workspace with its worktree, if it has one, on `machine`.
+    fn placed_on(self, machine: &Machine) -> Self {
+        match self {
+            Self::CheckedOut => Self::CheckedOut,
+            Self::NewBranch {
+                branch,
+                base,
+                fetched,
+            } => Self::NewBranch {
+                branch,
+                base,
+                fetched,
+            },
+            Self::Worktree {
+                branch,
+                base,
+                fetched,
+                path,
+            } => Self::Worktree {
+                branch,
+                base,
+                fetched,
+                path: placed(&path, machine),
+            },
+            Self::ExistingBranch { branch } => Self::ExistingBranch { branch },
+            Self::WorktreeOnExisting { branch, path } => Self::WorktreeOnExisting {
+                branch,
+                path: placed(&path, machine),
+            },
+            Self::ExistingWorktree { branch, path } => Self::ExistingWorktree {
+                branch,
+                path: placed(&path, machine),
+            },
+        }
+    }
+
     /// The mode this workspace was made in.
     pub fn mode(&self) -> BranchMode {
         match self {
@@ -616,6 +657,102 @@ pub struct ReportedWorkspace {
 }
 
 impl Session {
+    /// The session with every folder of its own on `machine`, the machine of its project: a
+    /// stored session holds bare paths, which are read as this computer's.
+    pub(crate) fn placed_on(self, machine: &Machine) -> Self {
+        let Self {
+            id,
+            project,
+            scope,
+            cwd,
+            title,
+            backend_session,
+            backend,
+            model,
+            effort,
+            status,
+            role,
+            auto_allow,
+            instructions_injected,
+            created_at,
+            archived,
+            workspace,
+            child_defaults,
+            first_prompt,
+            skill,
+            title_source,
+            last_activity,
+            children,
+            workflow,
+            question,
+            wait_reported,
+            seen_branch,
+            review,
+            review_state,
+            resolved_cwd,
+            history,
+            reported,
+            pending_settings,
+            review_note,
+            unread,
+            shown_waiting,
+        } = self;
+        let reported = reported
+            .into_iter()
+            .map(|report| {
+                let ReportedWorkspace {
+                    repository,
+                    branch,
+                    worktree,
+                    at,
+                } = report;
+                ReportedWorkspace {
+                    repository,
+                    branch,
+                    worktree: worktree.map(|path| placed(&path, machine)),
+                    at,
+                }
+            })
+            .collect();
+        Self {
+            id,
+            project,
+            scope,
+            cwd: placed(&cwd, machine),
+            title,
+            backend_session,
+            backend,
+            model,
+            effort,
+            status,
+            role,
+            auto_allow,
+            instructions_injected,
+            created_at,
+            archived,
+            workspace: workspace.placed_on(machine),
+            child_defaults,
+            first_prompt,
+            skill,
+            title_source,
+            last_activity,
+            children,
+            workflow,
+            question,
+            wait_reported,
+            seen_branch,
+            review,
+            review_state,
+            resolved_cwd: resolved_cwd.map(|path| placed(&path, machine)),
+            history,
+            reported,
+            pending_settings,
+            review_note,
+            unread,
+            shown_waiting,
+        }
+    }
+
     /// Keeps `report` unless one with the same repository, branch and worktree is kept
     /// already; returns whether it was kept.
     pub fn add_reported(&mut self, report: ReportedWorkspace) -> bool {

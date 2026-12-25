@@ -10,8 +10,9 @@ use tempfile::TempDir;
 
 use crate::app::test_support::{
     Fixture, answer_files, attached_session, backend_id, choice, connect_pc, decision, effort,
-    from_card, lose_pc, model, on_pc, project_dir, proposal_settings, proposed, remote_app,
-    remote_app_with, repository, select, send, two_children, waiting_on_the_card,
+    fixture_on, from_card, lose_pc, model, on_pc, project_dir, proposal_settings, proposed,
+    remote_app, remote_app_with, remote_project, repository, select, send, store_with,
+    stored_session, two_children, waiting_on_the_card,
 };
 use crate::app::{AppError, Approval, ChildChoice};
 use crate::backend::{
@@ -22,10 +23,12 @@ use crate::ids::{
     ToolCallId,
 };
 use crate::machine_path::{Machine, MachinePath};
-use crate::session::{BranchChoice, BranchMode, Scope};
+use crate::project::Project;
+use crate::record::TranscriptRecord;
+use crate::session::{BranchChoice, BranchMode, ReportedWorkspace, Scope, Session, Workspace};
 use crate::settings::{GlobalSettings, Level, ProjectSettings, SettingsLayer};
 use crate::store::Store as _;
-use crate::testing::{Call, at, at_host};
+use crate::testing::{Call, at, at_host, single_claude};
 use crate::tool_notes::ToolNotes;
 
 /// The machine `pc`.
@@ -557,4 +560,94 @@ fn a_backend_of_this_computer_is_named_by_no_remote_project() {
     let name = fixture.app.project(&local).unwrap().name.clone();
 
     assert_eq!(fixture.app.projects_naming(&backend_id("claude")), [name]);
+}
+
+/// A session of `project` as the store gives it back: its folder as a bare path, which reads as
+/// this computer's, in the worktree `workspace` names.
+fn read_back(project: &Project, title: &str, workspace: Workspace) -> Session {
+    Session {
+        cwd: bare(&project.root),
+        workspace,
+        ..stored_session(project, title, 1)
+    }
+}
+
+/// `path` without its machine, as it is stored.
+fn bare(path: &MachinePath) -> MachinePath {
+    at(path.as_path())
+}
+
+#[test]
+fn a_remote_projects_sessions_load_on_its_host() {
+    let project = remote_project();
+    let tree = on_pc("/trees/x");
+    let branch = || "feat/x".to_owned();
+    let mut made = read_back(
+        &project,
+        "made",
+        Workspace::Worktree {
+            branch: branch(),
+            base: "main".into(),
+            fetched: false,
+            path: bare(&tree),
+        },
+    );
+    made.resolved_cwd = Some(bare(&project.root.join("real")));
+    made.add_reported(ReportedWorkspace {
+        repository: repository("api"),
+        branch: branch(),
+        worktree: Some(bare(&tree)),
+        at: 1,
+    });
+    let on_existing = read_back(
+        &project,
+        "on existing",
+        Workspace::WorktreeOnExisting {
+            branch: branch(),
+            path: bare(&tree),
+        },
+    );
+    let found = read_back(
+        &project,
+        "found",
+        Workspace::ExistingWorktree {
+            branch: branch(),
+            path: bare(&tree),
+        },
+    );
+    let sessions = [made, on_existing, found];
+    let (backends, default) = single_claude();
+
+    let fixture = fixture_on(store_with(&project, &sessions), backends, default);
+
+    for stored in &sessions {
+        let loaded = fixture.app.session(&stored.id).unwrap();
+        assert_eq!(loaded.cwd, project.root, "{}", stored.title);
+        assert_eq!(loaded.workspace.worktree(), Some(&tree), "{}", stored.title);
+    }
+    let made = fixture.app.session(&sessions[0].id).unwrap();
+    assert_eq!(made.resolved_cwd, Some(project.root.join("real")));
+    assert_eq!(made.reported[0].worktree, Some(tree));
+}
+
+#[test]
+fn a_project_of_an_unknown_host_loads() {
+    let project = remote_project();
+    let session = read_back(&project, "remote", Workspace::CheckedOut);
+    let store = store_with(&project, std::slice::from_ref(&session));
+    store
+        .append_record(
+            project.id.clone(),
+            session.id.clone(),
+            &TranscriptRecord::UserText("Hello".into()),
+        )
+        .unwrap();
+    let (backends, default) = single_claude();
+    let mut fixture = fixture_on(store, backends, default);
+
+    select(&mut fixture.app, &fixture.store, session.id.clone());
+
+    assert!(fixture.app.transcript(&session.id).is_some());
+    assert_not_connected(fixture.app.submit_prompt("Go on"));
+    assert!(fixture.backend.calls().is_empty());
 }

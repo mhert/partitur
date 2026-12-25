@@ -8,12 +8,17 @@
 //! in a shape v0.4.0 still reads: next to the list they write the `AGENTS.md` and `CLAUDE.md`
 //! flags v0.4.0 reads instead, derived from the list, and a project saved by v0.4.0, which has
 //! only the flags, loads with the list built from them.
+//!
+//! A project's paths are all on one machine. Stored paths are bare, so a project on a host also
+//! stores that host's name, as `host`, and is read back with its paths there; a project of this
+//! computer stores none. Its sessions' paths are placed on the same machine when the app loads
+//! them.
 
 use serde::{Deserialize, Serialize};
 
 use crate::files::ProjectListing;
-use crate::ids::{ProjectId, RepositoryId};
-use crate::machine_path::{MachinePath, stored};
+use crate::ids::{HostId, ProjectId, RepositoryId};
+use crate::machine_path::{Machine, MachinePath, stored};
 use crate::session::{Fold, Scope};
 
 const GIT_ENTRY: &str = ".git";
@@ -47,6 +52,47 @@ pub struct Project {
 }
 
 impl Project {
+    /// The project with its folder and its repositories' on `machine`, wherever they were.
+    pub(crate) fn placed_on(self, machine: &Machine) -> Self {
+        let Self {
+            id,
+            root,
+            name,
+            repositories,
+            instruction_files,
+            closed,
+            fold,
+        } = self;
+        let repositories = repositories
+            .into_iter()
+            .map(|repository| {
+                let Repository {
+                    id,
+                    path,
+                    name,
+                    instruction_files,
+                    is_root,
+                } = repository;
+                Repository {
+                    id,
+                    path: placed(&path, machine),
+                    name,
+                    instruction_files,
+                    is_root,
+                }
+            })
+            .collect();
+        Self {
+            id,
+            root: placed(&root, machine),
+            name,
+            repositories,
+            instruction_files,
+            closed,
+            fold,
+        }
+    }
+
     /// The folder a session of `scope` works in when it has no worktree of its own: the project
     /// root for the whole project, else the folder of the repository it names.
     ///
@@ -76,6 +122,15 @@ impl Project {
     }
 }
 
+/// The stored `path`, which was read as this computer's, on the `machine` of its project.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a stored path is on its project's machine"
+)]
+pub(crate) fn placed(path: &MachinePath, machine: &Machine) -> MachinePath {
+    MachinePath::new(machine.clone(), path.as_path())
+}
+
 /// A git repository belonging to a [`Project`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "RepositoryWire", into = "RepositoryWire")]
@@ -94,7 +149,7 @@ pub struct Repository {
 }
 
 /// How a [`Project`] is stored: v0.4.0's fields, names, order and attributes, with
-/// `instruction_files` added last.
+/// `instruction_files` added after them and `host` last.
 ///
 /// Reading takes `instruction_files` when it is there, so it wins over the flags should a hand
 /// edit make them disagree; v0.4.0 rewrites a project without the list, so its own writes
@@ -117,11 +172,15 @@ struct ProjectWire {
     fold: Fold,
     #[serde(default)]
     instruction_files: Option<Vec<String>>,
+    /// The host the paths are on, only for a project that is not this computer's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host: Option<HostId>,
 }
 
 impl From<ProjectWire> for Project {
     fn from(wire: ProjectWire) -> Self {
-        Self {
+        let machine = wire.host.map_or(Machine::Local, Machine::Host);
+        let project = Self {
             id: wire.id,
             root: wire.root,
             name: wire.name,
@@ -131,13 +190,19 @@ impl From<ProjectWire> for Project {
             }),
             closed: wire.closed,
             fold: wire.fold,
-        }
+        };
+        project.placed_on(&machine)
     }
 }
 
 impl From<Project> for ProjectWire {
     fn from(project: Project) -> Self {
+        let host = match project.root.machine() {
+            Machine::Local => None,
+            Machine::Host(host) => Some(host.clone()),
+        };
         Self {
+            host,
             id: project.id,
             root: project.root,
             name: project.name,
@@ -311,7 +376,47 @@ mod tests {
 
     use super::*;
     use crate::files::{FolderListing, SCAN_ENTRIES};
-    use crate::testing::at;
+    use crate::testing::{at, at_host};
+
+    /// An open project at `root` with the repository `api` in it.
+    fn project_at(root: MachinePath) -> Project {
+        let api = Repository {
+            id: RepositoryId::try_from("api").unwrap(),
+            path: root.join("api"),
+            name: "api".into(),
+            instruction_files: Vec::new(),
+            is_root: false,
+        };
+        Project {
+            id: ProjectId::new(),
+            root,
+            name: "w".into(),
+            repositories: vec![api],
+            instruction_files: Vec::new(),
+            closed: false,
+            fold: Fold::Open,
+        }
+    }
+
+    #[test]
+    fn a_remote_project_keeps_its_host() {
+        let project = project_at(at_host("pc", "/w"));
+
+        let bytes = serde_json::to_string(&project).unwrap();
+
+        assert!(bytes.contains(r#""host":"pc""#), "{bytes}");
+        assert!(bytes.contains(r#""root":"/w""#), "{bytes}");
+        let read: Project = serde_json::from_str(&bytes).unwrap();
+        assert_eq!(read, project);
+        assert_eq!(read.repositories[0].path, at_host("pc", "/w").join("api"));
+    }
+
+    #[test]
+    fn a_local_project_names_no_host() {
+        let bytes = serde_json::to_string(&project_at(at("/w"))).unwrap();
+
+        assert!(!bytes.contains("host"), "{bytes}");
+    }
 
     #[test]
     fn a_session_works_in_the_root_or_in_the_folder_of_its_repository() {

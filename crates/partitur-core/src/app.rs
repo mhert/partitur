@@ -665,7 +665,8 @@ impl App {
     /// open ones appear in the [`tree`](Self::tree).
     ///
     /// `backends` are the configured backends and `default` the one new sessions run on. A
-    /// stored session saved before sessions named their backend is given `default`. `git` is
+    /// stored session saved before sessions named their backend is given `default`. The folders
+    /// of a stored session are put on the machine its project is on, connected or not. `git` is
     /// the port every git request goes through, `files` the port every later read of the file
     /// system goes through, and `global` the settings from `config.toml` that every project's
     /// settings layer over.
@@ -726,7 +727,11 @@ impl App {
         let mut sessions = sessions::Sessions::default();
         let mut interrupted = HashSet::new();
         for project in &projects {
-            let mut loaded = store.load_sessions(project.id.clone())?;
+            let mut loaded: Vec<_> = store
+                .load_sessions(project.id.clone())?
+                .into_iter()
+                .map(|session| session.placed_on(project.root.machine()))
+                .collect();
             let mut changed = false;
             for session in &mut loaded {
                 let start = at_load::start(session, &default, || {
